@@ -5,12 +5,9 @@
 --
 --   bus ──> this actor ──> mag process ──> this actor ──> bus
 --
--- It also gives every node module (nodes/init.lua) its actor, because the two share
--- what doesn't go over the bus:
---
---   * the firings of models and inboxes, and their answers (private_firings.lua)
---   * a file a tool has read. MAG gets the text for the model of this round; the bus
---     gets a marker, and the session what the model could see of it
+-- It also gives every node module (nodes/init.lua) its actor, because the two share some
+-- of what doesn't go over the bus (actors.lua): the firings of models and inboxes with
+-- their answers, and the files that were read.
 local envelope = require("core.envelope")
 local event = require("core.event")
 local conversation = require("nefor.conversation_protocol")
@@ -34,7 +31,7 @@ read_by_mag(graph.load.kind, graph.build.kind, graph.execute.kind, graph.apply.k
 -- What the tools reply to the nodes that run them.
 read_by_mag(tool.pending_result_kind, tool.result.kind, tool.stream.kind, "tool.file_allowed")
 -- Agents that answer with a value of a type, not with text, run inside the process. They
--- are the other half of nodes/model: these are what their requests come back with.
+-- do there what nodes/turn/ does here: these are what their requests come back with.
 read_by_mag(provider.context_included.kind, provider.event.kind, conversation.fact_recorded.kind,
   conversation.fact_rejected.kind, conversation.context_snapshot.kind, conversation.query_rejected.kind,
   conversation.context_notice_accepted.kind, conversation.context_notice_rejected.kind,

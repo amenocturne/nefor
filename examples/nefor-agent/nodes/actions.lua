@@ -77,6 +77,15 @@ function M.new(publish, executor)
     end
   end
 
+  -- Stop what the node does. A cancelled action isn't answered.
+  local function cancel(queue)
+    if not queue.id then return false end
+    asked[queue.id] = nil
+    publish(action.cancel { executor = executor, id = queue.id })
+    queue.id = nil
+    return true
+  end
+
   local function finished(body)
     local queue = body.caller == M.name and asked[body.id]
     if not queue then return end
@@ -103,14 +112,10 @@ function M.new(publish, executor)
       queue[#queue + 1] = firing
       if #queue == 1 then start(queue) end
     end,
-    cancel = function(queue, reason)
-      if not queue.id then return end
-      asked[queue.id] = nil
-      publish(action.cancel { executor = executor, id = queue.id })
-      queue.id = nil
-      -- A cancelled action isn't answered.
-      if reason == "interrupt" then fail_all(queue, "interrupted") end
+    interrupt = function(queue)
+      if cancel(queue) then fail_all(queue, "interrupted") end
     end,
+    retire = cancel,
   })
 
   return function(body)

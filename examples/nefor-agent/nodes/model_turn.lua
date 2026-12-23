@@ -1,12 +1,15 @@
 -- The `model-turn` node: the model of an agent. The lead's lives as long as the
--- session (mag/lead.mag); a text agent of a workflow has one of its own.
+-- session (mag/lead.mag); a text agent of a workflow has one of its own. An agent that
+-- answers with a value of a type doesn't use it (nodes/init.lua).
 --
 -- What reaches the node is one of its inputs, and each gets an answer:
 --
 --   Begin, Left, Messages, Projected, Followup    a prompt, in the forms it can have.
 --                    It starts a turn. The turn ends with Finished or Cancelled; the
 --                    lead's host hears of its own turns as a Report.
---   Right            what the tools returned for the calls of the turn
+--   Right            what the tools returned for the calls of the turn. (An edge that can
+--                    bring one of two things brings MAG's Either: Left is the prompt and
+--                    Right the results.)
 --   Options          the person chose another model; it is used from the next request on
 --   Steer            what the person says during the turn; it goes with the next request
 --   StopTurn, Cancel end the turn
@@ -150,14 +153,14 @@ function M.new(publish, registered)
     spec.compaction.self_compact(node, function()
       ask_again(node, turn.firing, turn.held_nudges)
       turn.held_nudges = nil
-    end, function(err) turns.stop(node, err) end)
+    end, function(err) turns.fail(node, err) end)
   end
 
   -- === Stopping ===
 
-  local function cancel(node, reason)
+  local function stop_now(node, reason)
     local turn = node.turn
-    turns.interrupt(node, reason)
+    turns.stop(node, reason)
     -- The lead's host can go on at once. The next prompt still waits until the end of
     -- the turn is in the conversation.
     if turn.occurrence and not turn.compaction_ends then
@@ -175,24 +178,23 @@ function M.new(publish, registered)
     end
     local turn = node.turn
     if not turn or (turn_id and turn.turn_id ~= turn_id) or turn.phase == "closing" or turn.stopping then return end
-    if turn.phase ~= "feedback" then return cancel(node, reason) end
+    if turn.phase ~= "feedback" then return stop_now(node, reason) end
     turn.stopping = reason
     return { cancel_group = turn.cancel_group, interruption = reason }
   end
 
-  function spec.cancel(node, reason)
-    if reason ~= "retired" then return stop(node, reason) end
+  function spec.interrupt(node) stop(node, "interrupt") end
+
+  function spec.retire(node)
     -- The graph can't bring results any more, but the tools may still finish. So
     -- nothing is said about the calls.
     if node.turn then node.turn.calls = nil end
-    turns.interrupt(node, reason)
+    turns.stop(node, "retired")
   end
 
   function spec.finished(node, turn)
-    if turn.firing_error then return publish(nodes.failed(turn.firing, turn.firing_error)) end
-    -- A provider that breaks off ends the turn as interrupted, but nobody cancelled it.
-    local cancelled = not turn.provider_interrupted and turn.interruption or nil
-    if not turn.reported then report(turn.firing, turn.occurrence, turn.result, cancelled) end
+    if turn.run_error then return publish(nodes.failed(turn.firing, turn.run_error)) end
+    if not turn.reported then report(turn.firing, turn.occurrence, turn.result, turn.stopped) end
     start_next(node)
   end
 
@@ -252,8 +254,8 @@ function M.new(publish, registered)
       -- The graph is wired wrong. That fails the run, and nothing of these results
       -- belongs in the conversation.
       tool_replies.report_unused(publish, node.run_id, handle, "feedback_rejected")
-      turn.calls, turn.firing_error = nil, err
-      return turns.stop(node, err)
+      turn.calls = nil
+      return turns.fail_run(node, err)
     end
     local stopped = turn.stopping
     for _, result in ipairs(handle.results) do
@@ -268,7 +270,7 @@ function M.new(publish, registered)
       else turn.held_nudges[#turn.held_nudges + 1] = message end
     end
     turn.calls = nil
-    if stopped then return cancel(node, stopped) end
+    if stopped then return stop_now(node, stopped) end
     turn.phase = "siblings"
     if not next(turn.pending) then spec.after_siblings(node, turn) end
   end

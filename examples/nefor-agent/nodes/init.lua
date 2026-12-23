@@ -21,12 +21,16 @@
 --   process-exec, shell-script, actions.lua        a program, a script, a Git worktree
 --   worktree-create, -open
 --
--- Some nodes are answered inside the process: those that only route values, the one
--- that runs an agent's tool calls (run-tool), and the models of agents that answer with
--- a value of a type. declarations.json lists every node with the types of its values
--- and says which need an actor (`run.send`, the kind of the firing). It belongs to
--- nefor's MAG library (mag/lib/nefor), whose functions make these nodes, and has to
--- match it.
+-- An agent that answers with a value of a type, and not with text, does NOT use the model
+-- nodes of this config: its model is answered inside the process, in plugins/mag. What you
+-- change in model_turn.lua or turn/ changes the lead and the text agents only.
+--
+-- Two more kinds are answered inside the process: the nodes that only route values, and the
+-- one that runs an agent's tool calls (run-tool).
+--
+-- declarations.json lists every node with the types of its values and says which need an
+-- actor (`run.send`, the kind of the firing). It belongs to nefor's MAG library
+-- (mag/lib/nefor), whose functions make these nodes, and has to match it.
 --
 -- One turn of the lead, or of a text agent:
 --
@@ -44,8 +48,13 @@
 --   tool_replies.lua  what the tools returned, until the turn takes it
 --   compaction.lua    keeping the conversation within what the model can read
 --
--- To add a node: declare it in declarations.json, answer it with a module like
--- options.lua, add that here, and give graphs a MAG function that makes it.
+-- To change what a node does, replace its actor: put a module of your own in its place in
+-- the list below. It is given the same firings and owes the same answers (node.lua), and no
+-- graph has to change. options.lua is the shortest example.
+--
+-- A new kind of node is advanced work, since MAG has to know it too: declare it in
+-- declarations.json, answer it with a module that you add below, and write a MAG function
+-- that makes it, for the graphs that use it.
 
 -- `actions` is the name of the actions actor, `tools` the names of the tools a model
 -- may be offered (turn/tools.lua).

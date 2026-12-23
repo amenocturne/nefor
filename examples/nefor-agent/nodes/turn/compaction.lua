@@ -291,16 +291,16 @@ function M.new(publish)
 
   -- Give up what is going on, then `close` the turn. A checkpoint that is already being
   -- made can still be finished, so its end is waited for.
-  local function cancel(node, close)
+  local function give_up(node, close)
     local round = rounds[node.id]
     if not round then return close() end
     local function finish(compacted, err)
       rounds[node.id] = nil
       -- With results that aren't the calls', no call gets one (model_turn.lua).
-      if not round.turn.firing_error then answer_self_calls(round, compacted, err) end
+      if not round.turn.run_error then answer_self_calls(round, compacted, err) end
       close()
     end
-    if round.turn.firing_error then return finish() end
+    if round.turn.run_error then return finish() end
     if round.answered and not round.delivered then
       -- The model has read the notice. That should be known before the turn ends.
       round.when_delivered = function() finish(nil, "compaction_interrupted") end
@@ -341,7 +341,7 @@ function M.new(publish)
     else asked.done(value) end
   end
 
-  return { before = before, success = success, split = split, self_compact = self_compact, cancel = cancel,
+  return { before = before, success = success, split = split, self_compact = self_compact, give_up = give_up,
     receive = receive }
 end
 

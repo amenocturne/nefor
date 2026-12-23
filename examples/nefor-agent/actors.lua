@@ -11,7 +11,19 @@
 --   mag, nodes      the graphs, and the work of their nodes
 --   conversations   what was said, for the providers and the chat
 --
--- Three things are said about each: who it is (a name others use), what it may do
+-- Some things are too long for the bus, where every actor would read them and the session
+-- would save them. They go from one actor to another directly, and the bus gets a short
+-- message in their place, so that the order of things stays the same:
+--
+--   a file that was read       from the file tools to `mag`, for the model that asked
+--                              (`tools.file_replies`)
+--   the result of a tool       from `mag` to the conversation (`settlements`)
+--   what a model or an inbox   between `mag` and the actors of these nodes
+--     is given, and answers    (nodes/private_firings.lua)
+--   a long result, when the    from the conversation to the chat (`agent.inspector`)
+--     person looks at it
+--
+-- Three things are said about each actor: who it is (a name others use), what it may do
 -- (settings, tools, prompts), and whom it tells when something is lost.
 
 -- Those that others have to name.
@@ -141,8 +153,6 @@ return function(root, packages, programs, settings, providers, launch)
 
   -- === Graphs ===
 
-  -- A tool's result goes from a node to the conversation without being on the bus as a
-  -- whole; `settlements` is that way.
   local settlements = require("libs.conversation-manager.settlement-ingress").new()
   agent.mag = require("nodes.mag_process")({
     programs["mag-plugin"],
@@ -157,8 +167,6 @@ return function(root, packages, programs, settings, providers, launch)
 
   -- === Conversations ===
 
-  -- A long tool result is only given to the chat when the person looks at it, and not over
-  -- the bus (`inspector`).
   agent.inspector = launch.frontend == "tui" and require("libs.conversation-manager.inspector-transport").new() or nil
   local conversations = require("libs.conversation-manager.runtime")
   agent.validate_saved = conversations.validate_import

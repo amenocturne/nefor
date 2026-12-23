@@ -11,7 +11,7 @@
 -- Every firing gets one answer: a value, or an error, which fails the run. A
 -- `graph.node.cancel` says one of two things:
 --
---   interrupt   the run was interrupted. What is being worked on should end now,
+--   interrupt   the run is interrupted. What is being worked on should end now,
 --               and still needs its answer.
 --   retired     the node is gone. Nobody waits for an answer any more.
 --
@@ -33,14 +33,14 @@ end
 --
 --   on.open(firing)        what a node remembers, when it is first asked
 --   on.fire(node, firing)  answer a firing, at once or later
---   on.cancel(node, reason)    optional
+--   on.interrupt(node), on.retire(node)    optional: the two of `graph.node.cancel`
 --   on.signal(node, name, message)    optional: what `mag.signal_node` tells a node
 --
 -- Returns a function for every message.
 function M.receiver(kinds, on)
   local runs = {}
 
-  local function retire(run_id, node_id)
+  local function forget(run_id, node_id)
     local nodes = runs[run_id]
     nodes[node_id] = nil
     if not next(nodes) then runs[run_id] = nil end
@@ -60,8 +60,12 @@ function M.receiver(kinds, on)
     elseif body.kind == "graph.node.cancel" then
       local node = known(body)
       if not node then return end
-      if body.reason == "retired" then retire(body.run_id, body.node_id) end
-      if on.cancel then on.cancel(node, body.reason) end
+      if body.reason == "retired" then
+        forget(body.run_id, body.node_id)
+        if on.retire then on.retire(node) end
+      elseif on.interrupt then
+        on.interrupt(node)
+      end
     elseif body.kind == "graph.node.signal" and on.signal then
       local node = known(body)
       if node then on.signal(node, body.name, body.message) end

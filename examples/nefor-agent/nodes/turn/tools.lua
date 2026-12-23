@@ -1,4 +1,7 @@
 -- The tools a model may call, and what the graph needs to run a call.
+--
+-- What a request tells the model of them is called the offer: { names, specs, request_only }.
+-- `specs` describes those that no actor has registered, and `request_only` names them.
 local uuid = require("core.envelope").uuid_lite
 
 local M = {}

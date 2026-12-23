@@ -58,7 +58,7 @@ for _, outcome in ipairs({ "failed", "completed" }) do
   snapshot()
   local request = trace.last
   assert(request.kind == conversation.context_compact_request.kind and request.model == "a")
-  actor.cancel(node, function()
+  actor.give_up(node, function()
     assert(not trace.closed and #trace.messages == 1)
     trace.closed = true
   end)

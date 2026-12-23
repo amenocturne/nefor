@@ -50,10 +50,11 @@ function M.new(publish)
     start_next(node)
   end
 
-  function spec.cancel(node)
+  function spec.interrupt(node)
     for _, waiting in ipairs(node.queue) do waiting.interrupted = true end
-    turns.interrupt(node, "model-prompt interrupted")
+    turns.stop(node, "model-prompt interrupted")
   end
+  spec.retire = spec.interrupt
 
   return turns.receiver(publish, spec)
 end

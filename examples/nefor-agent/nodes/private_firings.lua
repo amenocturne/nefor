@@ -1,9 +1,8 @@
--- Firings and answers that stay off the bus.
+-- Firings and answers that stay off the bus (actors.lua says what else does).
 --
 -- What a model or an inbox is given, and what it answers, can be a whole prompt or a
--- list of long results. On the bus every actor would read it and the session would
--- save it, although only MAG and the node need it. So the bus gets a receipt, and the
--- body waits here until its reader comes to the receipt.
+-- list of long results, and only MAG and the node need it. So the bus gets a receipt, and
+-- the body waits here until its reader comes to the receipt.
 --
 -- It isn't handed over at once: then it would overtake what was said on the bus
 -- before it, such as a cancellation.

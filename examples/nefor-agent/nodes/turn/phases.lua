@@ -10,23 +10,44 @@
 --   input ─> preflight ─> provider ─┬─> calls ─> feedback ─> input …
 --                                   └─> answer ─> closing
 --
---   input      the prompt, or what the tools returned, is being written
---   preflight  is there room for it? (compaction.lua)
---   provider   the provider answers (stream.lua)
---   calls      the tool calls it wants are being written
---   feedback   the graph runs the tools
---   answer     the final answer is being written
---   closing    the end of the turn is being written, however it ended
+--   phase      entered in           meanwhile
+--   input      M.ask                the prompt, or what the tools returned, is being written
+--   preflight  prepare_request      is there room for it? (compaction.lua)
+--   provider   send_request         the provider answers: provider_event, and stream.lua
+--   calls      answered             the tool calls it wants are being written
+--   feedback   after.calls          the graph runs the tools; spec.calls has asked for it
+--   answer     answered             the final answer is being written
+--   closing    after.answer, finish the end of the turn is being written, however it ended
 --
--- Three more belong to compaction: `delivery` waits until a notice counts as read,
--- `siblings` until the results of the other calls of a round are written, and
--- `self` while the model compacts its own conversation.
+-- Three more belong to compaction:
 --
--- Two nodes use this file: model_turn.lua and model_prompt.lua. Each is a table:
+--   delivery   provider_completed   waits until a notice counts as read
+--   siblings   model_turn.lua       the results of the other calls of a round are being written
+--   self       model_turn.lua       the model compacts its own conversation
+--
+-- A turn ends in one of these ways:
+--
+--   function     who asks for it                the conversation has  the graph gets
+--   answered     the model has answered         a completed turn      the answer
+--   M.fail       the provider, compaction or    a failed turn         the error, as the
+--                the conversation says no                             agent's result
+--   M.fail_run   the request can't be made, or  a failed turn         a failed node, and
+--                the graph is wired wrong                             with it a failed run
+--   M.stop       the person or the graph stops  an interrupted turn   model-turn: Cancelled;
+--                it, the run is interrupted,                          model-prompt: an error
+--                or the node is gone                                  (when the node is gone,
+--                                                                     nobody reads it)
+--
+-- A provider can also break off by itself (provider_failed). That is written like a stop,
+-- and the graph gets an error, because nobody asked for it.
+--
+-- Two nodes use this file: model_turn.lua and model_prompt.lua. Each gives it a table,
+-- called `spec` here:
 --
 --   name, kinds                as for every node (node.lua)
 --   fire(node, firing)         start a turn or go on with one
---   cancel(node, reason)       the run is interrupted, or the node gone
+--   interrupt(node)            the run is interrupted
+--   retire(node)               the node is gone
 --   read_calls(turn, result)   the tool calls of an answer; an error; and whether
 --                              the model can correct it
 --   finished(node, turn)       the turn is over, and turn.result says how
@@ -66,26 +87,47 @@ end
 -- session's own.
 function M.open(node, firing, selection, opening)
   node.turns = node.turns + 1
+  -- Everything that is remembered of a turn, and who writes it.
   local turn = {
+    -- What it was opened with.
     turn_id = opening.turn_id or ("turn:" .. node.turns),
-    occurrence = opening.occurrence,  -- which of the lead's turns it is, for its report
+    occurrence = opening.occurrence,  -- the number the lead's host gave the prompt; the report names it
     policy = opening.policy,          -- the approval policy of its tool calls
-    offer = opening.offer,            -- the tools it may call (tools.lua)
+    offer = opening.offer,            -- the tools the model is told of (tools.lua)
     compaction_policy = opening.compaction_policy,
+    recorder = nil,     -- writes to the conversation
 
+    -- This file.
     phase = nil,
     firing = nil,       -- the firing that waits for an answer
     selection = nil,    -- the provider and model of the request
     pending = {},       -- the facts without a receipt
     last_input = nil,   -- the last fact the request must see …
-    watermark = nil,    -- … and its place in the conversation
+    watermark = nil,    -- … and its number there, called the watermark: whoever reads the
+                        -- conversation for the request must have come that far.
+                        -- compaction.lua moves it on, after what it writes
     request = nil,      -- what the provider works on
     calls = nil,        -- the calls of the last answer, until their results come
     measurement = nil,  -- how full the context was, as the provider counted
     result = nil,       -- how the turn ended
-    firing_error = nil, -- set when that fails the run, not just the turn
-    -- Whoever needs more keeps it here too: stream.lua what was streamed, compaction.lua
-    -- the notice of the request, model_turn.lua what was said and stopped meanwhile.
+    stopped = nil,      -- why, if somebody stopped it
+    run_error = nil,    -- why, if that fails the run and not just the turn
+    compaction_ends = nil, -- the end waits for what compaction.lua still has to write
+
+    -- stream.lua: what came of the answer.
+    message = nil, text = nil, streamed_calls = nil, native = nil, native_order = nil,
+
+    -- compaction.lua.
+    notice_id = nil, epoch_id = nil, -- the notice in the request, if it has one
+    just_compacted = nil,            -- the model has done it, so it isn't done again at once
+
+    -- model_turn.lua, and tools.lua for the first.
+    cancel_group = nil,              -- the calls the graph runs, to stop them together
+    steer = nil, delivered = nil,    -- what the person said meanwhile, and what of it came already
+    stopping = nil,                  -- why the turn will stop when the tools have ended
+    compacts = nil,                  -- one of the calls is the model's own compaction …
+    held_nudges = nil,               -- … and these wait for it
+    reported = nil,                  -- the lead's host knows already that it was stopped
   }
   node.turn = turn
   local provenance = { run_id = firing.run_id, actor_id = firing.node_id,
@@ -158,18 +200,17 @@ local function prepare_request(node)
   if not node.compaction then return send_request(node, id) end
   node.compaction.before(node, turn, function() send_request(node, id) end, function(reason)
     -- Not being able to ask at all fails the run; a failed answer is the turn's.
-    if turn.phase == "preflight" then turn.firing_error = reason end
-    M.stop(node, reason)
+    if turn.phase == "preflight" then M.fail_run(node, reason) else M.fail(node, reason) end
   end)
 end
 
 -- === Ending without an answer ===
 
--- Stop the turn. `detail` is what the provider said of a failure.
-function M.stop(node, reason, interrupted, detail)
+-- Write the end of the turn. `ending` is how it is recorded, "failed" or "interrupted", and
+-- `detail` what the provider said of it.
+local function finish(node, reason, ending, detail)
   local turn = node.turn
   turn.result = M.failure(reason)
-  turn.interruption = interrupted and reason or nil
   if turn.phase == "closing" then return end
   turn.phase = "closing"
   local function close()
@@ -182,7 +223,7 @@ function M.stop(node, reason, interrupted, detail)
     stream.close(turn, reason)
     detail = detail or {}
     detail.reason = reason
-    detail.error = detail.error or turn.firing_error
+    detail.error = detail.error or turn.run_error
     if turn.measurement then
       detail.completion = { latest_response_usage = turn.measurement, provider = turn.selection.provider }
     end
@@ -193,22 +234,39 @@ function M.stop(node, reason, interrupted, detail)
         error = "Tool result unavailable: " .. reason }, nil, "continuation")
     end
     turn.calls = nil
-    if interrupted then turn.recorder:interrupt_turn(detail) else turn.recorder:fail_turn(detail) end
+    if ending == "interrupted" then turn.recorder:interrupt_turn(detail) else turn.recorder:fail_turn(detail) end
   end
   if not node.compaction then return close() end
-  turn.compaction_ends = true -- its last facts come before the end of the turn
-  node.compaction.cancel(node, close)
+  turn.compaction_ends = true
+  node.compaction.give_up(node, close)
 end
 
--- Stop the turn because somebody wants that, unless it is ending already.
-function M.interrupt(node, reason)
-  if node.turn and node.turn.phase ~= "closing" then M.stop(node, reason, true) end
+-- What went wrong is the answer of the agent, and the graph goes on with it. It counts
+-- also when the turn is being stopped already: then the graph hears of the error.
+function M.fail(node, reason)
+  node.turn.stopped = nil
+  finish(node, reason, "failed")
+end
+
+-- There can be no answer. The node fails, and the run with it.
+function M.fail_run(node, reason)
+  node.turn.run_error = reason
+  M.fail(node, reason)
+end
+
+-- Somebody wants the turn to stop. If it is ending already, it just ends.
+function M.stop(node, reason)
+  local turn = node.turn
+  if not turn or turn.phase == "closing" then return end
+  turn.stopped = reason
+  finish(node, reason, "interrupted")
 end
 
 -- What is recorded of a failure. Never the answer or what the provider keeps for
 -- itself, which can be in the same message.
 local FAILURE_FIELDS = { "error", "message", "code", "effects", "duration_ms" }
 
+-- `ending` is "failed", "error", or "interrupted" when the provider broke off by itself.
 local function provider_failed(node, body, ending)
   local detail = {}
   for _, source in ipairs({ body, body.result or {} }) do
@@ -218,19 +276,18 @@ local function provider_failed(node, body, ending)
   end
   local err = detail.error
   if type(err) == "table" then err = err.message or err.code end
-  local interrupted = ending == "interrupted"
-  node.turn.provider_interrupted = interrupted
-  M.stop(node, tostring(detail.message or err or ending), interrupted, detail)
+  node.turn.stopped = nil
+  finish(node, tostring(detail.message or err or ending), ending == "interrupted" and "interrupted" or "failed", detail)
 end
 
 -- === The answer ===
 
-local function complete(node, spec, body, measurement)
+local function answered(node, spec, body, measurement)
   local turn, result = node.turn, body.result or body
   stream.close(turn, "provider completion ended before native tool execution completed")
   local calls, err, correctable = spec.read_calls(turn, result)
   if correctable then return spec.correct(node, turn, err) end
-  if err then return M.stop(node, err) end
+  if err then return M.fail(node, err) end
   -- The person has read the streamed text, so it stays. The final text can go on
   -- from there, or differ from it; then only the graph gets the final one.
   local streamed = table.concat(turn.text)
@@ -257,9 +314,9 @@ local function provider_completed(node, spec, body)
   if result.finish_reason == "error" or result.finish_reason == "interrupted" then
     return provider_failed(node, body, result.finish_reason)
   end
-  if not node.compaction then return complete(node, spec, body) end
+  if not node.compaction then return answered(node, spec, body) end
   turn.phase = "delivery"
-  node.compaction.success(node, body, function(measurement) complete(node, spec, body, measurement) end)
+  node.compaction.success(node, body, function(measurement) answered(node, spec, body, measurement) end)
 end
 
 local FAILURES = { failed = true, error = true, interrupted = true }
@@ -312,8 +369,8 @@ local function receipt(node, spec, fact, rejection)
   turn.pending[fact.event_id] = nil
   if rejection then
     local reason = "conversation fact rejected: " .. rejection
-    if turn.firing_error then turn.firing_error = turn.firing_error .. "; " .. reason end
-    M.stop(node, reason)
+    if turn.run_error then turn.run_error = turn.run_error .. "; " .. reason end
+    M.fail(node, reason)
   elseif fact.event_id == turn.last_input then
     turn.watermark = fact.sequence
   end
@@ -356,9 +413,10 @@ function M.receiver(publish, spec)
       return node
     end,
     fire = spec.fire,
-    cancel = function(node, reason)
-      if reason == "retired" then conversations[node.id] = nil end
-      spec.cancel(node, reason)
+    interrupt = spec.interrupt,
+    retire = function(node)
+      conversations[node.id] = nil
+      spec.retire(node)
     end,
     signal = spec.signal,
   })
@@ -378,7 +436,7 @@ function M.receiver(publish, spec)
       if not node or not node.turn or not node.turn.request or node.turn.request ~= body.request_id then return end
       if body.kind == provider.event.kind then return provider_event(node, spec, body) end
       node.turn.request = nil
-      M.stop(node, "provider invocation rejected: " .. body.code)
+      M.fail(node, "provider invocation rejected: " .. body.code)
     else
       on_node(body)
     end
