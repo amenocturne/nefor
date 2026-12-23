@@ -2885,7 +2885,6 @@ end
             .is_some_and(|s| !s.is_empty()));
         assert!(failure["message"].as_str().unwrap().contains(message));
         assert_eq!(failure["session_id"], "corrupt");
-        assert_eq!(failure["before_activation"], true);
         assert!(failure["resume_id"]
             .as_str()
             .is_some_and(|id| !id.is_empty()));
@@ -3029,7 +3028,6 @@ end
         .collect::<Vec<_>>();
     assert_eq!(failures.len(), 1);
     assert_eq!(failures[0]["body"]["session_id"], session);
-    assert_eq!(failures[0]["body"]["before_activation"], true);
     assert!(!rows
         .iter()
         .any(|row| row["body"]["kind"] == "sessions.resume_done"));
@@ -4826,7 +4824,6 @@ fn example_cold_import_rejects_bad_rows_before_activation() {
             assert_eq!(failure["kind"], "sessions.transition_failed");
             assert_eq!(failure["session_id"], id);
             assert_eq!(failure["operation"], "resume");
-            assert_eq!(failure["before_activation"], true);
             assert_eq!(failure["request_id"], opening["request_id"]);
             assert_eq!(failure["resume_id"], opening["resume_id"]);
             for key in ["request_id", "resume_id"] {

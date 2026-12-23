@@ -82,7 +82,6 @@ local function new(options, test_hooks)
     -- generation's first opening keeps that prefix, in log order.
     boot_pending = {},
 
-    initialised = false,
     shutting_down = false,
   }
 
@@ -265,14 +264,13 @@ local function new(options, test_hooks)
     return { ok = true, path = path }
   end
 
-  transition_failed = function(operation, request_id, session_id, message, resume_id, before_activation)
+  transition_failed = function(operation, request_id, session_id, message, resume_id)
     send_control(session_protocol.transition_failed {
       operation = operation,
       request_id = request_id,
       session_id = session_id,
       message = message or "Failed to acquire the requested session.",
       resume_id = resume_id,
-      before_activation = before_activation,
     })
   end
 
@@ -281,7 +279,7 @@ local function new(options, test_hooks)
     if valid_request and replay.optional_id(resume_id) then return true end
     local field = valid_request and "resume_id" or "request_id"
     transition_failed(operation, valid_request and request_id or nil, session_id,
-      field .. " must be absent or a non-empty string", nil, true)
+      field .. " must be absent or a non-empty string")
     return false
   end
 
@@ -354,7 +352,7 @@ local function new(options, test_hooks)
     if not valid_opening_ids("resume", target_session_id, request_id, resume_id) then return nil end
     local function reject(message)
       local function publish()
-        transition_failed("resume", request_id, target_session_id, message, resume_id, true)
+        transition_failed("resume", request_id, target_session_id, message, resume_id)
       end
       -- Recovery through the private frontend also needs the startup barrier.
       if defer_activation then defer_activation(publish) else publish() end
@@ -413,7 +411,7 @@ local function new(options, test_hooks)
       -- has installed its readers and settled its startup prerequisites.
       defer_activation(activate, function()
         local closed, failure = close_file(fh)
-        if not closed then transition_failed("resume", request_id, target_session_id, failure, resume_id, true) end
+        if not closed then transition_failed("resume", request_id, target_session_id, failure, resume_id) end
         return closed, failure
       end)
     else
@@ -443,33 +441,21 @@ local function new(options, test_hooks)
   ---@param request_id string|nil
   ---@param resume_id string|nil
   local function do_init(target_session_id, request_id, resume_id, validate_import, prepare_import, defer_activation)
-    if state.initialised then
-      if nefor.log then
-        nefor.log.warn("sessions.init: already initialised; ignoring", {
-          session_id = state.current_session_id,
-        })
-      end
-      return state.current_session_id
-    end
-
+    assert(not state.current_session_id, "sessions.init: an engine opens one session")
     local resuming = target_session_id and target_session_id ~= ""
     assert(not resuming or type(validate_import) == "function",
       "a resume reads the journal as an import: use init_import")
     if not resuming and not valid_opening_ids("new", nil, request_id, resume_id) then return nil end
-    state.initialised = true
 
     if resuming then
-      local resumed, saved_count, before_saved = open_saved(target_session_id, request_id, resume_id, validate_import, prepare_import, defer_activation)
-      if not resumed then state.initialised = false end
-      return resumed, saved_count, before_saved
+      return open_saved(target_session_id, request_id, resume_id, validate_import, prepare_import, defer_activation)
     end
 
     local id = uuid_v4()
     local acquired, error_message = acquire_session("create", id)
     if not acquired then
-      state.initialised = false
       if prepare_import and request_id ~= nil then
-        transition_failed("new", request_id, nil, error_message, nil, true)
+        transition_failed("new", request_id, nil, error_message)
       end
       return nil
     end
@@ -562,7 +548,6 @@ local function new(options, test_hooks)
       assert(type(validate_import) == "function", "init_import requires a session import validator")
       return do_init(id, request_id, resume_id, validate_import, prepare_import, defer_activation)
     end,
-    ready            = function() return state.initialised and state.current_session_path ~= nil end,
     producer_id      = function() return producer_id end,
     current_id       = function() return state.current_session_id end,
     current_path     = function() return state.current_session_path end,
@@ -588,7 +573,6 @@ local function new(options, test_hooks)
         state.current_session_id    = nil
         state.current_session_path  = nil
         state.should_prune_session  = true
-        state.initialised           = false
         state.shutting_down         = false
       end,
     }

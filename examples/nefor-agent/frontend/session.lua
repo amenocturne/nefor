@@ -149,7 +149,7 @@ function M.new(options)
   local function activate()
     phase = "active"
     if exec then exec.opened(current.session_id) end
-    if inspector then inspector.open(current) end
+    if inspector then inspector.open() end
     for _, entry in ipairs(early) do show(entry) end
     early = {}
     if chat.on_open and not exec then envelope.emit_as(SCREEN, nil, chat.on_open) end
@@ -159,7 +159,7 @@ function M.new(options)
   -- It calls back at once if it is done already, and then returns nothing.
   local function await_saved_runs()
     if not options.when_terminal_projection_ready then return end
-    cancel_saved_runs = options.when_terminal_projection_ready(current, function(_, rows)
+    cancel_saved_runs = options.when_terminal_projection_ready(function(rows)
       cancel_saved_runs = nil
       if #rows == 0 then return end
       local shown, err = show_own { from = "frontend", body = { kind = messages.saved_runs, runs = rows } }

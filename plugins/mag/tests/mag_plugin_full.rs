@@ -23,14 +23,13 @@ pub mod kernel {
     impl crate::rust_runtime::RustRuntime {
         /// Create the run's kernel context (inventory, router, observer)
         /// and emit `mag.run_started`. Run identity is injected, never ambient
-        /// (docs/ir.md). The outcome carries the stale run ids the kernel reaped
-        /// at the session boundary; a duplicate live `run_id` rejects.
+        /// (docs/ir.md). A duplicate live `run_id` rejects.
         pub(crate) fn begin_run(
             &self,
             run_id: &str,
             run_name: &str,
             session_id: Option<&str>,
-        ) -> Result<BeginRunOutcome, MagError> {
+        ) -> Result<ApplyOutcome, MagError> {
             self.begin_run_with_metadata(RunMetadata {
                 run_id,
                 run_name,

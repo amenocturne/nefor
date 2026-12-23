@@ -342,13 +342,6 @@ async fn named_host_ports_rearm_on_the_real_process_wire() {
         "actor:4:boot": {"value": [1, {"constructor": "Ready", "value": null}]}
     });
     send(&mut stdin, bootstrap_failure).await;
-    let reaped = receive(&mut reader, &mut seen, "in_reply_to", "execute").await;
-    assert_eq!(reaped["kind"], "mag.run_result", "{reaped}");
-    assert_eq!(reaped["status"], "failed", "{reaped}");
-    assert!(reaped["error"]
-        .as_str()
-        .unwrap()
-        .contains("reaped at session boundary"));
     let failed = receive(&mut reader, &mut seen, "in_reply_to", "bootstrap-failure").await;
     assert_eq!(failed["kind"], "mag.run_result", "{failed}");
     assert_eq!(failed["status"], "failed", "{failed}");
@@ -363,6 +356,10 @@ async fn named_host_ports_rearm_on_the_real_process_wire() {
     assert!(seen
         .iter()
         .any(|e| e["kind"] == "mag.run_started" && e["run_id"] == "two"));
+    send(&mut stdin, json!({"kind": "mag.kill_run", "run_id": "one"})).await;
+    let killed = receive(&mut reader, &mut seen, "in_reply_to", "execute").await;
+    assert_eq!(killed["kind"], "mag.run_result", "{killed}");
+    assert_eq!(killed["status"], "killed", "{killed}");
 
     send(
         &mut stdin,

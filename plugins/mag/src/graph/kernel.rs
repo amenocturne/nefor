@@ -34,7 +34,7 @@ use super::run::{Done, Fire, Run, RunError, WorkHost};
 use super::semantic;
 use super::topology::{InitialMessage, ResultBoundary, Topology};
 use super::work::{Answer, RunMeta, Settled, WorkRun, WorkRuns};
-use crate::kernel::{ApplyOutcome, BeginRunOutcome, RunCompletion, RunMetadata, TeardownReason};
+use crate::kernel::{ApplyOutcome, RunCompletion, RunMetadata, TeardownReason};
 
 use apply::{event, validate_logical_nodes};
 pub(crate) use services::{Clock, Collections, RunServices};
@@ -331,45 +331,20 @@ where
         })
     }
 
-    fn reap_run(&mut self, run_id: &str, reason: &str) -> bool {
-        match self.runs.remove(run_id) {
-            Some(context) => {
-                context.reap(reason);
-                true
-            }
-            None => false,
-        }
+    /// Creates a run context and emits `mag.run_started`. A run id may be live
+    /// once.
+    pub(crate) fn begin_run(&mut self, meta: RunMeta) -> ApplyOutcome {
+        outcome(self.open_run(meta))
     }
 
-    /// Creates a run context and emits `mag.run_started`. A run id may be live
-    /// once. Beginning a run under another session first reaps every context
-    /// of a previous session; their ids are returned.
-    pub(crate) fn begin_run(&mut self, meta: RunMeta) -> BeginRunOutcome {
-        let refuse = |error: String| BeginRunOutcome {
-            ok: false,
-            error: Some(error),
-            reaped: Vec::new(),
-        };
+    fn open_run(&mut self, meta: RunMeta) -> Result<(), String> {
         if meta.run_id.is_empty() {
-            return refuse("begin_run requires a string run_id".into());
+            return Err("begin_run requires a string run_id".into());
         }
         if self.runs.contains_key(&meta.run_id) {
-            return refuse(format!("run '{}' is already live", meta.run_id));
+            return Err(format!("run '{}' is already live", meta.run_id));
         }
-        let stale: Vec<String> = self
-            .runs
-            .iter()
-            .filter(|(_, context)| context.meta.session_id != meta.session_id)
-            .map(|(run_id, _)| run_id.clone())
-            .collect();
-        // A refused begin returns no reaped ids, so it must leave incumbents live.
-        let context = match self.open_context(meta) {
-            Ok(context) => context,
-            Err(error) => return refuse(error),
-        };
-        for run_id in &stale {
-            self.reap_run(run_id, "reaped");
-        }
+        let context = self.open_context(meta)?;
         let mut started = Map::new();
         started.insert("kind".into(), json!("mag.run_started"));
         for (key, value) in [
@@ -386,14 +361,10 @@ where
         }
         context.services.observe(started);
         self.runs.insert(context.meta.run_id.clone(), context);
-        BeginRunOutcome {
-            ok: true,
-            error: None,
-            reaped: stale,
-        }
+        Ok(())
     }
 
-    pub(crate) fn begin_run_with_metadata(&mut self, run: RunMetadata<'_>) -> BeginRunOutcome {
+    pub(crate) fn begin_run_with_metadata(&mut self, run: RunMetadata<'_>) -> ApplyOutcome {
         self.begin_run(RunMeta {
             run_id: run.run_id.to_owned(),
             scope: String::new(),
@@ -651,7 +622,13 @@ where
     /// Reaps a run's live actors through the fold, with `reason` on every
     /// `mag.actor_killed`, and drops the context.
     pub(crate) fn end_run(&mut self, run_id: &str, reason: TeardownReason) -> bool {
-        self.reap_run(run_id, reason.as_str())
+        match self.runs.remove(run_id) {
+            Some(context) => {
+                context.reap(reason.as_str());
+                true
+            }
+            None => false,
+        }
     }
 
     pub(crate) fn run_ids(&self) -> Vec<String> {

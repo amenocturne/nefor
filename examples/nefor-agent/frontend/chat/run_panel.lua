@@ -353,9 +353,9 @@ end
 
 -- The kill reasons that end the whole run, and what its actors then show.
 -- "run_complete" follows mag.run_complete, which has ended the run already.
--- Any other kill changes a run that goes on. An outright kill (killed,
--- reaped) has no run-level event, so its first dead actor ends the run.
-local TEARDOWN_STATUS = { run_complete = "done", run_failed = "failed", killed = "killed", reaped = "killed" }
+-- Any other kill changes a run that goes on. An outright kill has no run-level
+-- event, so its first dead actor ends the run.
+local TEARDOWN_STATUS = { run_complete = "done", run_failed = "failed", killed = "killed" }
 
 function M.actor_killed(state, msg, now_ms)
   local teardown = TEARDOWN_STATUS[msg.reason]

@@ -365,7 +365,7 @@ fn harness() -> Harness {
 }
 
 impl Harness {
-    fn begin(&mut self, run_id: &str, session_id: &str) -> BeginRunOutcome {
+    fn begin(&mut self, run_id: &str, session_id: &str) -> ApplyOutcome {
         self.kernel.begin_run(RunMeta {
             run_id: run_id.into(),
             run_name: Some(run_id.into()),
@@ -698,29 +698,10 @@ fn concurrent_runs_stay_isolated_and_replies_resolve_to_their_run() {
 }
 
 #[test]
-fn a_new_session_reaps_stale_runs_and_a_live_run_id_is_refused() {
+fn runs_live_side_by_side_and_a_live_run_id_is_refused() {
     let mut h = harness();
-    asking(&h.world);
-    let mut asker = program();
-    asker["actors"][0]["factory"] = json!("asker");
-    h.launch("run-E", "s1", &asker);
-    let begun = h.begin("run-F", "s2");
-    assert!(begun.ok);
-    assert_eq!(begun.reaped, ["run-E"]);
-    let reap = h.drain();
-    let killed = by_kind(&reap, "mag.actor_killed");
-    assert_eq!(killed.len(), 1);
-    assert_eq!(killed[0]["run_id"], "run-E");
-    assert_eq!(killed[0]["reason"], "reaped");
-    assert!(h.world.calls().contains(&"run-E:kill:agent".to_owned()));
-    assert_eq!(by_kind(&reap, "mag.run_started")[0]["scope"], "r2");
-
-    let sibling = h.begin("run-G", "s2");
-    assert!(sibling.ok);
-    assert!(
-        sibling.reaped.is_empty(),
-        "a same-session begin reaps nothing"
-    );
+    assert!(h.begin("run-F", "s2").ok);
+    assert!(h.begin("run-G", "s2").ok);
     assert_eq!(h.kernel.run_ids(), ["run-F", "run-G"]);
 
     let duplicate = h.begin("run-F", "s2");
@@ -1487,10 +1468,9 @@ fn external_interrupt_leaves_work_open_but_retirement_revokes_it() {
 #[test]
 fn external_retirement_covers_every_instance_once_on_each_run_exit() {
     for reason in [
-        Some(TeardownReason::RunComplete),
-        Some(TeardownReason::RunFailed),
-        Some(TeardownReason::Killed),
-        None,
+        TeardownReason::RunComplete,
+        TeardownReason::RunFailed,
+        TeardownReason::Killed,
     ] {
         let mut h = external_harness();
         let mut graph = program();
@@ -1504,17 +1484,11 @@ fn external_retirement_covers_every_instance_once_on_each_run_exit() {
             .push(json!({"path":["idle"],"members":["idle"]}));
         let events = h.launch("r", "s", &graph);
         assert_eq!(by_kind(&events, "test.work").len(), 1);
-        match reason {
-            Some(TeardownReason::RunComplete) => {
-                h.kernel.external_done(&external_answer()).unwrap();
-                assert!(h.kernel.take_run_complete("r").is_some());
-            }
-            Some(TeardownReason::RunFailed | TeardownReason::Killed) => {}
-            None => assert_eq!(h.begin("replacement", "next").reaped, ["r"]),
+        if matches!(reason, TeardownReason::RunComplete) {
+            h.kernel.external_done(&external_answer()).unwrap();
+            assert!(h.kernel.take_run_complete("r").is_some());
         }
-        if let Some(reason) = reason {
-            assert!(h.kernel.end_run("r", reason));
-        }
+        assert!(h.kernel.end_run("r", reason));
         assert!(!h.kernel.end_run("r", TeardownReason::Killed));
         assert!(h
             .kernel
@@ -1534,20 +1508,4 @@ fn external_retirement_covers_every_instance_once_on_each_run_exit() {
                 .any(|e| e["kind"] == "mag.actor_killed" && e["id"] == id));
         }
     }
-}
-
-#[test]
-fn external_retirement_waits_for_a_successful_session_change() {
-    let mut h = external_harness();
-    h.launch("r", "s", &program());
-    h.kernel.hosts.0.open_error = Some("cannot open work host".into());
-    assert!(!h.begin("replacement", "next").ok);
-    assert!(h.drain().is_empty());
-    assert_eq!(h.kernel.run_ids(), ["r"]);
-    assert_eq!(h.begin("replacement", "next").reaped, ["r"]);
-    let events = h.drain();
-    assert_eq!(
-        by_kind(&events, "graph.node.cancel"),
-        [&json!({"kind":"graph.node.cancel","reason":"retired","run_id":"r","node_id":"agent"})]
-    );
 }

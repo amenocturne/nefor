@@ -10,7 +10,7 @@ local function text_id(value)
 end
 
 function M.new(opts)
-  local opening
+  local opened = false
   local pending, count, pending_bytes = {}, 0, 0
   local max_pending_bytes = opts.max_pending_bytes or 4 * 1024 * 1024
 
@@ -19,22 +19,19 @@ function M.new(opts)
   end
 
   local function disconnect()
-    opening = nil
+    opened = false
     pending, count, pending_bytes = {}, 0, 0
   end
 
-  local function open(body)
-    opening = { session_id = body.session_id, producer_id = body.producer_id,
-      resume_id = body.resume_id, request_id = body.request_id }
-  end
+  local function open() opened = true end
 
   local function stage(phase, from, marker, value)
-    if not opening or count >= 64 then return false end
+    if not opened or count >= 64 then return false end
     local token = opts.mint()
     local wire = encode(from, marker { token = token })
     local bytes = #wire + (type(value) == "string" and #value or #opts.encode(value))
     if pending_bytes + bytes > max_pending_bytes then return false end
-    pending[token] = { phase = phase, opening = opening, value = value, marker = wire, bytes = bytes }
+    pending[token] = { phase = phase, value = value, marker = wire, bytes = bytes }
     count, pending_bytes = count + 1, pending_bytes + bytes
     if not opts.try_send(wire) then
       pending[token] = nil
@@ -46,7 +43,7 @@ function M.new(opts)
 
   local function take(phase, token, exact_marker)
     local slot = pending[token]
-    if not slot or slot.phase ~= phase or slot.opening ~= opening
+    if not slot or slot.phase ~= phase
         or (exact_marker and slot.marker ~= exact_marker) then return end
     pending[token] = nil
     count, pending_bytes = count - 1, pending_bytes - slot.bytes
@@ -67,15 +64,13 @@ function M.new(opts)
     return true
   end
 
-  local function take_request(entry, env, manager_opening)
+  local function take_request(entry, env)
     if env.from ~= "nefor-tui" or not replay.original_broadcast_step(entry) then return end
     local slot = take("request", env.body.token, entry.payload)
-    if not slot or not replay.same_opening(slot.opening, manager_opening or {}) then return end
-    return slot.value, slot.opening
+    return slot and slot.value
   end
 
-  local function publish_reply(body, request_opening)
-    if not opening or request_opening ~= opening then return end
+  local function publish_reply(body)
     local wire = encode("conversation-manager", body)
     stage("reply", "conversation-manager", protocol.inspector_reply_pending, wire)
   end

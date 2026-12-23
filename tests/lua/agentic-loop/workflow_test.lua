@@ -533,8 +533,7 @@ do
   raw_send_to_loop("sessions", { kind = "sessions.session_start", session_id = session_id,
     producer_id = "different-producer", from_resume = true, resume_id = "foreign-opening", request_id = false })
   marker("foreign-opening")
-  for _, mismatch in ipairs({ {request_id = "other"}, {session_id = "other"}, {producer_id = "other"},
-      {before_activation = true} }) do
+  for _, mismatch in ipairs({ {request_id = "other"}, {session_id = "other"}, {producer_id = "other"} }) do
     for _, kind in ipairs({ "sessions.resume_done", "sessions.transition_failed" }) do
       local body = { kind = kind, session_id = session_id, producer_id = "fixture-producer",
         resume_id = "fifo-opening", operation = "resume" }
@@ -673,7 +672,7 @@ do
   cold.submit("cold queued", { submission_id = "cold-input" })
   assert_eq(#decode_calls(), 0)
   local failure = { operation = "resume", session_id = "missing", request_id = "cold-request",
-  producer_id = "fixture-producer", resume_id = "cold-opening", before_activation = true }
+  producer_id = "fixture-producer", resume_id = "cold-opening" }
 failure.request_id = "other-request"
 _test.fire_bus("sessions.transition_failed", failure)
 assert_eq(#decode_calls(), 0, "cold failure must match the startup request")

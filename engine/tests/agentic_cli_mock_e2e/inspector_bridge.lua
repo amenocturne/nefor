@@ -52,7 +52,7 @@ return function(phase, value)
           end
         elseif ev.kind ~= protocol.inspector_request_pending.kind then
           local control = replay.bus_control(entry, ev.decoded)
-          if control == session_start then inspector.open(ev.body) end
+          if control == session_start then inspector.open() end
           peer.send { from = ev.decoded.from, body = ev.body }
         end
       end,

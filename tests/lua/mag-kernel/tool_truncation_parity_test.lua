@@ -43,7 +43,7 @@ local function continuation_request(results, label, history, following)
   }
   local manager = runtime.build {
     inspector_transport = {
-      take_request = function(_, env) return env.body.request, "test-opening" end,
+      take_request = function(_, env) return env.body.request end,
       publish_reply = function(reply) replies[#replies + 1] = reply end,
     },
     service = service, now = now,    emit = function(payload)

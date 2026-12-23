@@ -33,7 +33,7 @@ local bridge = {
         local wire = transport.take_reply(e)
         if wire then nefor.engine.deliver("nefor-tui", wire) end
       elseif kind ~= protocol.inspector_request_pending.kind and e.from ~= "nefor-tui" then
-        if e.body.kind == sessions.session_start.kind then transport.open(e.body) end
+        if e.body.kind == sessions.session_start.kind then transport.open() end
         nefor.engine.deliver("nefor-tui", json.encode { type = e.type, from = e.from, ts = e.ts, body = e.body })
       end
     end
@@ -49,7 +49,7 @@ local function env(payload)
   e.original_broadcast_step = true
   return e
 end
-local function request(id, opening)
+local function request(id)
   bridge.from_plugin { { from = "nefor-tui", body = protocol.tool_result_request {
     request_id = id, conversation_id = "conversation", tool_call_id = "tool",
   } } }
@@ -57,16 +57,16 @@ local function request(id, opening)
   local decoded = env(marker)
   local entry = { origin = "step", payload = marker }
   assert(decoded.body.kind == protocol.inspector_request_pending.kind and decoded.body.request_id == nil)
-  assert(not transport.take_request({ origin = "step", payload = marker, historical = true }, decoded, opening))
-  local value, scope = transport.take_request(entry, decoded, opening)
-  assert(not transport.take_request(entry, decoded, opening))
-  return value, scope
+  assert(not transport.take_request({ origin = "step", payload = marker, historical = true }, decoded))
+  local value = transport.take_request(entry, decoded)
+  assert(not transport.take_request(entry, decoded))
+  return value
 end
-local function reply(incoming, scope, text)
+local function reply(incoming, text)
   transport.publish_reply(protocol.tool_result_reply {
     request_id = incoming.request_id, conversation_id = incoming.conversation_id, tool_call_id = incoming.tool_call_id,
     text = text,
-  }, scope)
+  })
   local marker = env(bus[#bus])
   assert(marker.body.kind == protocol.inspector_reply_pending.kind and marker.body.text == nil
     and marker.body.request_id == nil and marker.body.error == nil)
@@ -74,9 +74,9 @@ local function reply(incoming, scope, text)
 end
 
 control(sessions.session_start, ordinary)
-local incoming, scope = request("first", ordinary)
-assert(incoming.request_id == "first" and scope)
-local pending = reply(incoming, scope, "private café tool text")
+local incoming = request("first")
+assert(incoming.request_id == "first")
+local pending = reply(incoming, "private café tool text")
 local delta = { type = "event", from = "conversation-manager", ts = "at", body = protocol.projection_delta { sequence = 12 } }
 assert(#socket == 1 and transport.pending_count() == 1)
 bridge.to_plugin { delta, pending, pending }
@@ -92,12 +92,12 @@ nefor.engine = previous_engine
 
 nefor.engine = { now = function() return "at" end, send = queue, deliver = deliver,
   deliver_batch = function(peer, batch) for _, p in ipairs(batch) do deliver(peer, p) end return true end }
-incoming, scope = request("before-tui-loss", ordinary)
-pending = reply(incoming, scope, "held reply")
+incoming = request("before-tui-loss")
+pending = reply(incoming, "held reply")
 assert(transport.pending_count() == 1)
 transport.disconnect()
 local offline, bus_size = #socket, #bus
 bridge.to_plugin { pending }
-transport.publish_reply(protocol.tool_result_reply { request_id = "after-queue-loss", text = "stale" }, scope)
+transport.publish_reply(protocol.tool_result_reply { request_id = "after-queue-loss", text = "stale" })
 assert(transport.pending_count() == 0 and #socket == offline and #bus == bus_size)
 nefor.engine = previous_engine

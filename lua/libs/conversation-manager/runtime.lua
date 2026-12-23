@@ -7,7 +7,6 @@ local domain = manager.domain
 local projection = require("libs.conversation-manager.projection")
 local service_lib = require("libs.conversation-manager.service")
 local evidence = require("libs.conversation-manager.image-evidence")
-local replay = require("libs.sessions.replay")
 local images = require("libs.conversation-manager.image-occurrences")
 
 local M = {}
@@ -113,8 +112,7 @@ function M.build(options)
   local media = images.new(function(id) return store:owned(id) end)
   local reader = service:reader()
   local session_id = nil
-  local active_session
-  local resuming -- The saved rows of the session are not all read yet.
+  local resuming -- the opening whose saved rows are not all read yet
   local active_conversation_id = nil
   local active_invocations = {}
 
@@ -198,7 +196,7 @@ function M.build(options)
     if not imported then project_recorded(event, session_id, send) end
   end
 
-  local function handle_tool_result(body, private_opening)
+  local function handle_tool_result(body)
     local reply = conversation_protocol.tool_result_reply {
       request_id = body.request_id,
       conversation_id = body.conversation_id,
@@ -218,7 +216,7 @@ function M.build(options)
         end
       end
     end
-    options.inspector_transport.publish_reply(reply, private_opening)
+    options.inspector_transport.publish_reply(reply)
   end
 
   local function handle_context(body)
@@ -658,13 +656,13 @@ function M.build(options)
       return
     end
     if control == session_protocol.session_start.kind then
-      if active_session and not resuming then return end -- The session is open.
-      session_id, active_session, resuming = body.session_id, body, body.from_resume
+      if session_id and not resuming then return end -- The session is open.
+      session_id, resuming = body.session_id, body.resume_id
       return
     end
     if control == session_protocol.resume_ended.kind then
-      if resuming and replay.retires_opening(active_session, body) then
-        resuming = false
+      if resuming and body.resume_id == resuming then
+        resuming = nil
         fail_abandoned_compactions()
       end
       return
@@ -688,8 +686,8 @@ function M.build(options)
     end
     if body.kind == conversation_protocol.inspector_request_pending.kind then
       if options.inspector_transport and not before_attachment then
-        local request, opening = options.inspector_transport.take_request(entry, decoded, active_session)
-        if request then handle_tool_result(request, opening) end
+        local request = options.inspector_transport.take_request(entry, decoded)
+        if request then handle_tool_result(request) end
       end
       return
     end

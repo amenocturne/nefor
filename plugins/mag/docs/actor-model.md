@@ -279,7 +279,6 @@ reason.
 | `run_complete` | run-context teardown after the selected structural result output was emitted           |
 | `run_failed`   | run-context teardown after an unhandled actor failure ended the run                    |
 | `killed`       | run-context teardown for an outright kill (`mag.kill_run`)                             |
-| `reaped`       | session-boundary sweep: a new session's `begin_run` reaped a stale context             |
 
 Consumers render `run_complete` teardown kills as completion — the node stays
 done, so a successful run never repaints as terminated — and every other

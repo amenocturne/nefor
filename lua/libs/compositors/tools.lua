@@ -59,17 +59,17 @@ function M.gate_spec(gate_name, command, opts)
 
   local instruction_cwd, cwd_err = required_string(opts.instruction_cwd, "tools.gate_spec instruction_cwd")
   if cwd_err then return nil, cwd_err end
-  local active_session
+  local session_id
   local seeded_memory = {}
-  local pending_memory
+  local resuming -- the opening whose saved rows are not all read yet
   local git = opts.instruction_actions and require("libs.instruction-files.git-root").new {
     caller = gate_name, actions = opts.instruction_actions,
   }
   local instructions = instruction_files.new { git_root_query = git and git.query, record_memory = function(principal, kind, path, scope)
     -- Subagent identity is a live run identity, not a session-wide principal.
-    if not active_session or principal ~= "lead:" .. active_session.session_id then return true end
+    if not session_id or principal ~= "lead:" .. session_id then return true end
     local sent, err = envelope.checked_emit_as(gate_name, nil, tool_protocol.instruction_memory_recorded {
-      session_id = active_session.session_id, observation = kind, path = path, scope = scope,
+      session_id = session_id, observation = kind, path = path, scope = scope,
     })
     if not sent then
       nefor.log.warn("tool-gate: could not record instruction observation", { error = tostring(err) })
@@ -90,20 +90,16 @@ function M.gate_spec(gate_name, command, opts)
     local historical = entry.historical
     local control = replay.bus_control(entry, env)
     if not historical and control == session_protocol.session_start.kind then
-      if active_session and not pending_memory then return end -- The session is open.
+      if session_id and not resuming then return end -- The session is open.
       -- The recorder has always read a saved session before it says so.
       if body.from_resume and not body.from_import then return end
-      active_session = body
-      if body.from_resume then pending_memory = { opening = body, records = seeded_memory } end
-    elseif not historical and pending_memory and control == session_protocol.resume_ended.kind
-        and replay.same_opening(pending_memory.opening, body) then
-      for _, record in ipairs(pending_memory.records) do
+      session_id, resuming = body.session_id, body.resume_id
+    elseif not historical and resuming and control == session_protocol.resume_ended.kind
+        and body.resume_id == resuming then
+      for _, record in ipairs(seeded_memory) do
         if record.session_id == body.session_id then adopt_memory(record) end
       end
-      pending_memory = nil
-    elseif not historical and pending_memory and control == session_protocol.transition_failed.kind
-        and replay.retires_opening(pending_memory.opening, body) then
-      active_session, pending_memory = nil, nil
+      resuming = nil
     elseif historical and replay.broadcast_step(entry) and env.type == "event" and env.from == gate_name
         and body.kind == tool_protocol.instruction_memory_recorded.kind and type(body.session_id) == "string" then
       seeded_memory[#seeded_memory + 1] = body

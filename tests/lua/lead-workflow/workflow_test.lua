@@ -4177,12 +4177,9 @@ do
   dispatch("mag-run-rejected")
   terminal("mag-run-rejected", "completed")
   seeding = false
-  frame("sessions.session_start", "reject", "r")
-  frame("sessions.resume_done", "reject", "wrong-request")
-  assert_eq(#recent(), 0, "an uncorrelated end cannot adopt staged metadata")
-  frame("sessions.transition_failed", "reject", "r")
-  frame("sessions.resume_done", "reject", "r")
-  assert_eq(#recent(), 0, "a rejected opening cannot publish its terminal rows")
+  frame("sessions.session_start", "resume", "r")
+  frame("sessions.resume_done", "other", "r")
+  assert_eq(#recent(), 0, "the end of another opening adopts nothing")
 
   -- Another engine, another import.
   fold = new_fold()

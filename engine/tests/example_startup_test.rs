@@ -370,7 +370,6 @@ async fn missing_cli_resume_preserves_acquisition_error_without_submit_or_flush(
     let body = &failure["body"];
     assert_eq!(body["kind"], "sessions.transition_failed");
     assert_eq!(body["operation"], "resume");
-    assert_eq!(body["before_activation"], true);
     assert_eq!(body["session_id"], "missing");
     assert_eq!(body["message"], "session 'missing' does not exist");
     assert!(

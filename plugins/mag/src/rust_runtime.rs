@@ -16,7 +16,7 @@ use crate::graph::kernel::Kernel;
 use crate::graph::registry::Registry;
 use crate::graph::run::RunError;
 use crate::graph::structural::Structural;
-use crate::kernel::{ApplyOutcome, BeginRunOutcome, RunCompletion, RunMetadata, TeardownReason};
+use crate::kernel::{ApplyOutcome, RunCompletion, RunMetadata, TeardownReason};
 use crate::work_bridge::WorkBridge;
 
 /// The test registry shared by tests.
@@ -126,12 +126,11 @@ impl RustRuntime {
         Ok(self.kernel.borrow().registry_approvals())
     }
 
-    /// Creates a run context; beginning a run under another session reaps
-    /// the previous session's contexts, whose ids come back in the outcome.
+    /// Creates a run context.
     pub(crate) fn begin_run_with_metadata(
         &self,
         run: RunMetadata<'_>,
-    ) -> Result<BeginRunOutcome, MagError> {
+    ) -> Result<ApplyOutcome, MagError> {
         Ok(self.kernel.borrow_mut().begin_run_with_metadata(run))
     }
 

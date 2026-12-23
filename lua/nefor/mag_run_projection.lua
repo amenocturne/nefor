@@ -135,7 +135,7 @@ end
 local function empty_leaf_status(run)
   if run.completed_at_ms == nil then return "pending" end
   if run.status == "failed" or run.status == "error" then return "failed" end
-  if run.status == "killed" or run.status == "reaped" then return "killed" end
+  if run.status == "killed" then return "killed" end
   return "done"
 end
 

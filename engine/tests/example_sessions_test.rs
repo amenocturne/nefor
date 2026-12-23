@@ -46,7 +46,7 @@ fn session_factory_keeps_roots_identity_and_flush_state_separate() {
       settings.root = root .. "/second"
       local second = assert(factory.new(settings))
       assert(first._internals == nil and second._internals == nil)
-      assert(first.init() and first.ready() and second.current_id() == nil and not second.ready())
+      assert(first.init() and second.current_id() == nil)
       local second_id = assert(second.init())
       assert(first.current_path() == root .. "/first/" .. first.current_id() .. ".jsonl")
       assert(second.current_path() == root .. "/second/" .. second_id .. ".jsonl")

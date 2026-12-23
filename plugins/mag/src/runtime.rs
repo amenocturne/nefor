@@ -531,37 +531,6 @@ async fn settle_run(
     send_event(out_tx, reply).await
 }
 
-/// Fail the still-pending execute replies of runs the kernel reaped at a
-/// session boundary (begin_run's `reaped` list) and flush the reap's
-/// envelopes (actor_killed events, abort/cancel emits).
-async fn settle_reaped(
-    out_tx: &mpsc::Sender<Line>,
-    host: &RustRuntime,
-    active: &mut ActiveExecutes,
-    bridge: &mut CapabilityBridge,
-    reaped: &[String],
-) -> Result<(), MagError> {
-    if reaped.is_empty() {
-        return Ok(());
-    }
-    flush_emits(out_tx, host, bridge).await?;
-    for run_id in reaped {
-        if let Some(a) = active.remove(run_id) {
-            send_event(
-                out_tx,
-                run_result_failed(
-                    a.in_reply_to.as_deref(),
-                    run_id,
-                    "run reaped at session boundary (a later session began a new run)",
-                    elapsed_ms(a.started_at),
-                ),
-            )
-            .await?;
-        }
-    }
-    Ok(())
-}
-
 /// Handle one inbound event body. We answer `mag.ping` (liveness), `mag.load`
 /// (compile a program or delta and reply with its immutable envelope). Everything else on the
 /// broadcast bus is not ours and drops silently.
@@ -1254,8 +1223,7 @@ fn parse_model_snapshot(
 /// program — replies `mag.run_result` with the sink's final result in the
 /// same turn. An async program (a provider round-trip pending)
 /// defers the reply until `mag.run_complete`. Concurrent executes are
-/// accepted within a session. A successful begin_run commits session handover
-/// before bootstrap, which can fail without restoring the reaped runs.
+/// accepted.
 async fn handle_execute(
     out_tx: &mpsc::Sender<Line>,
     source: &str,
@@ -1363,8 +1331,6 @@ async fn handle_execute(
         _ => format!("{session_id}/{run_id}"),
     };
 
-    // No earlier validation may reap the incumbent. Bootstrap runs only after
-    // begin_run commits the new context and reaps runs from other sessions.
     let started_at = Instant::now();
     let begun = host.begin_run_with_metadata(RunMetadata {
         run_id: &run_id,
@@ -1382,7 +1348,6 @@ async fn handle_execute(
     active.insert(run_id.clone(), ActiveExecute {
         in_reply_to: in_reply_to.map(str::to_owned), started_at,
     });
-    settle_reaped(out_tx, host, active, bridge, &begun.reaped).await?;
     let outcome = host.start_bound_program(&run_id, &execution.initial, &execution.operations, binding)?;
     if !outcome.ok {
         let msg = outcome.error.unwrap_or_else(|| "start failed".into());

@@ -329,12 +329,9 @@ failed_run = failed(failed_run, "failed-run", 10, "failed-run.actor", "boom")
 eq(run_projection.build_nodes(failed_run.runs["failed-run"])[1].status, "failed",
   "failed run fails an untouched leaf")
 
-for _, reason in ipairs({ "killed", "reaped" }) do
-  local killed_run = terminal_fixture(reason)
-  killed_run = killed(killed_run, reason, reason .. ".actor", 10, reason)
-  eq(run_projection.build_nodes(killed_run.runs[reason])[1].status, "killed",
-    reason .. " teardown keeps the leaf killed")
-end
+local killed_run = terminal_fixture("killed")
+killed_run = killed(killed_run, "killed", "killed.actor", 10, "killed")
+eq(run_projection.build_nodes(killed_run.runs.killed)[1].status, "killed", "a killed run keeps the leaf killed")
 
 local stage_key = run_projection.path_key({ "camera-stage" })
 local agent_key = run_projection.path_key({ "camera-stage", "agent" })

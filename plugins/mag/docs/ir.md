@@ -420,15 +420,12 @@ type, correlation, and status and also accepts legacy inline results.
 Neither reader emits messages, opens the image, or runs
 the tool again.
 
-## Session handover and modification rejection
+## Bootstrap failure and modification rejection
 
-A successful `begin_run` is the handover commit point: it reaps live contexts
-from other sessions, leaves same-session contexts alone, and creates the new
-context. MAG settles reaped executes as failed. Only then does the new run
-apply its initial modification and fire bootstrap messages. A structurally
-valid program can fail during bootstrap; that execute settles with a failed
-`mag.run_result`, and the reaped runs are not restored. Preflight does not
-execute bootstrap, and handover does not roll back graph effects.
+A run applies its initial modification and fires bootstrap messages once its
+context exists. A structurally valid program can fail during bootstrap; that
+execute settles with a failed `mag.run_result`. Preflight does not execute
+bootstrap.
 
 A modification rejected by the mid-run fold emits `mag.modification_rejected` and replies
 with `mag.applied { ok = false, error = ... }`. The active run normally remains
@@ -514,7 +511,7 @@ reports `session_id`, `run_id`, `host_binding`, the outcome `port`, the packet
 and its MAG product `semantic_type` and `semantic_type_id`. The graph explicitly
 carries the occurrence in its outputs; it may report more than one observation
 for an occurrence. `mag.run_result` remains the terminal reply for an execute
-that began a run. After termination or session handover, deliveries to the old
+that began a run. After termination, deliveries to the old
 binding are rejected. Host input is not a delta or replay log.
 
 For a live text model, `nefor.llm.live_text_model` accepts an explicit

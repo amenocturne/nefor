@@ -14,9 +14,8 @@ local actor = runtime.build({
   now = function() return "t" end,
   emit = emit,
   inspector_transport = {
-    take_request = function(_, env) return env.body.request, "test-opening" end,
-    publish_reply = function(reply, opening)
-      assert(opening == "test-opening")
+    take_request = function(_, env) return env.body.request end,
+    publish_reply = function(reply)
       emitted[#emitted + 1] = reply
     end,
   },

@@ -15,23 +15,12 @@ use serde_json::{Map, Value as JsonValue};
 
 use crate::error::MagError;
 
-/// The fold's verdict on one applied modification (`{ ok, error }` from the
-/// kernel's `start` / `apply` seams).
+/// The kernel's verdict on a run it was asked to begin or on one applied
+/// modification.
 #[derive(Debug, Clone)]
 pub(crate) struct ApplyOutcome {
     pub ok: bool,
     pub error: Option<String>,
-}
-
-/// `begin_run`'s verdict: whether the run context was created, plus the ids
-/// of stale runs the kernel reaped at the session boundary (contexts left by
-/// a previous session's never-terminated runs) — the host fails their
-/// still-pending execute replies.
-#[derive(Debug, Clone)]
-pub(crate) struct BeginRunOutcome {
-    pub ok: bool,
-    pub error: Option<String>,
-    pub reaped: Vec<String>,
 }
 
 pub(crate) struct RunMetadata<'a> {
@@ -154,8 +143,6 @@ impl ExecutionModelSnapshot {
 /// `mag.actor_killed` the teardown emits — display semantics for consumers
 /// (a completed run's sweep must not read as death), not mechanics: kill
 /// handlers run and abort envelopes flush identically for every reason.
-/// The kernel's fourth reason, `reaped` (session-boundary sweep), is minted
-/// inside `begin_run` and never passes through here.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum TeardownReason {
     RunComplete,

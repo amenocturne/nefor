@@ -325,7 +325,7 @@ local stderr = {}
 io.stderr = { write = function(_, line) stderr[#stderr + 1] = line end, flush = function() end }
 local function refused(operation, message)
   event(sessions.transition_failed { operation = operation, producer_id = 'recorder', message = message,
-    session_id = operation == 'resume' and 'current' or nil, request_id = 'switch', before_activation = true }, 'sessions')
+    session_id = operation == 'resume' and 'current' or nil, request_id = 'switch' }, 'sessions')
 end
 
 -- Quitting while a saved session is still read leaves nothing to write.

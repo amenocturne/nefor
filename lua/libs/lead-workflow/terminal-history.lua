@@ -34,9 +34,10 @@ local function batch()
 end
 
 function M.new(limit, dispatch_boundary)
-  local saved, staged = batch(), nil
-  local opening, active, adopted, accepted
-  local saved_start
+  local saved, saved_start = batch(), nil
+  local opened   -- the session's id
+  local resuming -- the opening whose saved rows are not all read yet
+  local adopted  -- the finished runs of the saved session, once they are
   local waiting
 
   local function fold(image, session_id, producer, entry, env)
@@ -125,7 +126,7 @@ function M.new(limit, dispatch_boundary)
   -- New live terminal runs displace the oldest restored rows first.
   local function recent(session_id, live_count)
     local out = {}
-    if not adopted or active.session_id ~= session_id then return out end
+    if not adopted or opened ~= session_id then return out end
     for i = math.max(1, #adopted - limit + live_count + 1), #adopted do out[#out + 1] = adopted[i] end
     table.sort(out, function(a, b) return a.sequence < b.sequence end)
     for i, item in ipairs(out) do out[i] = item.summary end
@@ -133,16 +134,15 @@ function M.new(limit, dispatch_boundary)
   end
 
   local function notify_ready()
-    if not waiting or not replay.same_opening(accepted, waiting.identity) then return end
-    local listener = waiting
+    if not waiting or not adopted then return end
+    local receive = waiting
     waiting = nil
-    listener.receive(accepted, terminal_mag.project(recent(accepted.session_id, 0)))
+    receive(terminal_mag.project(recent(opened, 0)))
   end
 
   local function observe(entry, env)
     local b = env.body
     if entry.historical then
-      if active then return end
       if replay.original_producer(entry, env) then
         if saved_start and saved_start.session_id ~= b.session_id then return end -- A file holds one session.
         saved_start = { session_id = b.session_id, producer_id = b.producer_id }
@@ -153,33 +153,20 @@ function M.new(limit, dispatch_boundary)
     end
     local control = replay.bus_control(entry, env)
     if control == session.session_start.kind then
-      if active and not opening then return end -- The session is open.
-      active = b
-      opening = b.from_resume and b or nil
-      staged = opening and batch() or nil
-      if opening and b.from_import == true and saved_start and saved_start.session_id == b.session_id then
-        staged = saved
-      end
-    elseif control == session.transition_failed.kind and replay.aborts_opening(opening, b) then
-      if waiting and replay.same_opening(waiting.identity, b) then waiting = nil end
-      opening, staged = nil, nil
-    elseif control == session.resume_ended.kind and replay.retires_opening(opening, b) then
-      adopted, accepted = staged.recent, opening
-      opening, staged = nil, nil
+      if opened and not resuming then return end -- The session is open.
+      opened, resuming = b.session_id, b.resume_id
+    elseif control == session.resume_ended.kind and resuming and b.resume_id == resuming then
+      adopted, resuming = saved.recent, nil
       notify_ready()
     end
   end
 
-  -- One private opening can await adoption. An empty projection is ready too.
-  local function when_ready(identity, receive)
-    local listener = { identity = identity, receive = receive }
-    waiting = listener
+  -- Calls `receive` with the finished runs once they are read, even if there are
+  -- none. Returns what cancels that, unless it has happened already.
+  local function when_ready(receive)
+    waiting = receive
     notify_ready()
-    if waiting == listener then
-      return function()
-        if waiting == listener then waiting = nil end
-      end
-    end
+    if waiting then return function() waiting = nil end end
   end
 
   return { observe = observe, recent = recent, when_ready = when_ready }

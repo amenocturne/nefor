@@ -48,9 +48,6 @@ local seed = {
 local opening = { from_resume = true, resume_id = 'resume', request_id = 'open' }
 local started = control('session_start', opening)
 local ended = control('resume_ended', opening)
-local failed = control('transition_failed', opening)
-local acquisition = control('transition_failed', { operation = 'resume', before_activation = true,
-  resume_id = 'resume', request_id = 'open', message = 'acquisition failed' })
 assert(runtime.validate_import(seed))
 local manager = runtime.build({ read_imported = true, emit = function() end })
 local owned = spec({ conversations = require('libs.provider-history').new() })
@@ -59,7 +56,6 @@ for _, entry in ipairs({ seed[1], seed[2], started, ended }) do
   manager.receive_msg(entry)
   owned.fold_before_egress(entry)
 end
-owned.fold_before_egress(failed)
 owned.fold_before_egress(row(fact('message_started', 3, { role = 'user', message_id = 'not-accepted' })))
 invoke(shared, 'legacy', 2)
 invoke(owned, 'legacy', 2)
@@ -67,25 +63,16 @@ assert(#delivered == 2 and delivered[1].watermark == 2 and delivered[2].watermar
   'legacy prefix/retirement parity: ' .. json.encode({ delivered = delivered, events = sent }))
 assert(require('libs.conversation-manager.domain').equal(delivered[1], delivered[2]), 'senderless legacy row changed the lowered request')
 
-local pending = spec({ conversations = require('libs.provider-history').new() })
-for _, entry in ipairs({ seed[1], seed[2], started, acquisition }) do pending.fold_before_egress(entry) end
-invoke(pending, 'still-opening', 2)
-assert(#delivered == 3, 'a before-activation failure must not retire an active opening')
-pending.fold_before_egress(failed)
-invoke(pending, 'failed-opening', 2)
-assert(#delivered == 3 and sent[#sent].error.code == 'provider_history_unavailable')
-assert(sent[#sent].error.message:find('provider_history_opening_failed', 1, true))
-
 local fresh = control('session_start')
 local create = row(fact('created', 1, { provenance = { session = 's', purpose = 'lead' } }), 'conversation-manager')
-pending = spec({ conversations = require('libs.provider-history').new() })
+local pending = spec({ conversations = require('libs.provider-history').new() })
 pending.fold_before_egress(fresh)
 pending.fold_before_egress(create)
 local bad = fact('message_started', 2, { role = 'user', message_id = 'corrupt' })
 bad.image_acceptance = { occurrence = 'missing' }
 pending.fold_before_egress(row(bad, 'conversation-manager'))
 invoke(pending, 'unresolved-receipt', 1)
-assert(#delivered == 3 and sent[#sent].error.code == 'provider_history_unavailable')
+assert(#delivered == 2 and sent[#sent].error.code == 'provider_history_unavailable')
 assert(sent[#sent].error.message:find('missing_image_occurrence', 1, true))
 
 -- A provider process that speaks JSON lines: its actor folds every broadcast
@@ -125,7 +112,6 @@ assert(#delivered == 0, 'saved, withheld, owner-only and other-addressed rows st
 process.receive_msg(control('session_start', { session_id = 'other' }))
 process.receive_msg(control('session_start', opening))
 process.receive_msg(control('session_end'))
-process.receive_msg(failed)
 process.receive_msg(invocation('live'))
 assert(#delivered == 1 and delivered[1].request_id == 'live' and delivered[1].watermark == 1,
   'the folded prefix reaches a live invocation: ' .. json.encode(delivered))

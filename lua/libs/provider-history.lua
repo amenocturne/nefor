@@ -1,7 +1,6 @@
 -- Private ordered fold for one provider instance. Nothing here can send an
 -- envelope, contact a backend, or read the manager actor's service.
 local conversation = require('nefor.conversation_protocol')
-local sessions = require('nefor.session_protocol')
 local decode = require('core.json_decode').owned
 local reducer = require('libs.conversation-manager')
 local evidence = require('libs.conversation-manager.image-evidence')
@@ -15,7 +14,7 @@ function M.new()
   local store = reducer.new()
   local media = images.new(function(id) return store:peek(id) end)
   local classify = evidence.reader()
-  local opened, pending_opening, fault
+  local fault
 
   local function rejected(err)
     if err and not fault then fault = err end
@@ -27,22 +26,8 @@ function M.new()
     if type(env) ~= 'table' or type(env.body) ~= 'table' then return end
     local body = env.body
     local historical = entry.historical
-    local lane, control = classify(entry, env)
-    if control == sessions.session_start.kind and not historical then
-      if opened and not pending_opening then return end -- The session is open.
-      opened, pending_opening = true, body.from_resume and body or nil
-      return
-    end
-    if not historical and (control == sessions.resume_ended.kind or control == sessions.transition_failed.kind)
-        and replay.retires_opening(pending_opening, body) then
-      pending_opening = nil
-      if control == sessions.transition_failed.kind then
-        rejected({ code = 'provider_history_opening_failed' })
-      end
-      return
-    end
+    local lane = classify(entry, env)
     if not replay.broadcast_step(entry) or env.type ~= 'event' then return end
-    if not entry.historical and not opened then return end
 
     local _, observation_error = media:observe(lane, body, env.from)
     -- An invalid attempt is not an accepted fact. Failure to resolve an

@@ -62,11 +62,11 @@ local function setup(empty)
     sessions = { producer_id = function() return expected.producer_id end,
       current_id = function() return expected.session_id end },
     shutdown = function() shutdowns = shutdowns + 1 end,
-    when_terminal_projection_ready = function(identity, receive)
+    when_terminal_projection_ready = function(receive)
       requests = requests + 1
-      local cancel = owner.when_ready(identity, function(adopted, rows)
+      local cancel = owner.when_ready(function(rows)
         notices = notices + 1
-        receive(adopted, rows)
+        receive(rows)
       end)
       if cancel then return function() cancels = cancels + 1; cancel() end end
     end,

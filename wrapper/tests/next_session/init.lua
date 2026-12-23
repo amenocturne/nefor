@@ -199,7 +199,7 @@ actor.spawn {
       if body.resume_id ~= opening or current_openings ~= 1 then
         return fail("wrong resume boundary reached live handler")
       end
-      assert(sessions.current_id() == resume and sessions.ready())
+      assert(sessions.current_id() == resume)
       observe_fold("late")
       finish("after-resume")
     elseif body.label then
