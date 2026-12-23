@@ -90,10 +90,8 @@ if not arg[2] or arg[2] == 'resume' then
 
   local step
   step, submit, deliver, fresh = fixture { operation = 'resume', session_id = 'saved', request_id = 'r' }
-  local opening = { session_id = 'saved', from_resume = true, resume_id = 'replay' }
-  start(deliver, opening)
   assert(#step { kind = 'input.submit', value = 'not reconstructed' } == 0 and persisted == 0)
-  deliver(session.resume_ended(opening))
+  deliver({ kind = 'saved_conversation', frames = {}, session_id = 'saved' }, 'frontend')
   fresh('after resumed session opened')
 end
 
@@ -251,9 +249,7 @@ if not arg[2] or arg[2] == 'resume-end' then
     failed = error,
   }
   local id = { session_id = 'saved', request_id = 'req', producer_id = 'recorder', resume_id = 'import' }
-  local started = session.session_start(id)
-  started.from_resume = true
-  assert(batch { { from = 'sessions', body = started }, { from = 'sessions', body = session.resume_ended(id) } })
+  assert(batch { { from = 'frontend', body = { kind = 'saved_conversation', frames = {}, session_id = id.session_id } } })
   for _, frame in ipairs(sent) do
     assert(not frame.kind:match('^scroll'), 'a restored session must stay at its newest message')
   end
@@ -300,10 +296,7 @@ if not arg[2] or arg[2] == 'resume-progress' then
     local opening = { operation = 'resume', session_id = 'saved', request_id = 'req', startup = startup }
     local spec = terminal_chat.new({}, opening)
     check(spec, spec.initial_state)
-    local started = session.session_start { session_id = 'saved', request_id = 'req', producer_id = 'recorder',
-      resume_id = 'import', from_resume = true }
-    started._event_source = 'sessions'
-    local restoring = spec.update(spec.initial_state, started)
+    local restoring = spec.initial_state
     second = 0
     assert(spec.view(restoring).content == '[loading session…]')
   end

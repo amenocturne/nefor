@@ -7,7 +7,7 @@ local function encode(value)
   return tostring(#payloads)
 end
 local function decode(payload) return assert(payloads[tonumber(payload)]) end
-local fold, stdout, connector_exit, outputs, shutdowns, reject_write
+local stdout, connector_exit, outputs, shutdowns, reject_write
 nefor = {
   json = { encode = encode, decode = decode },
   log = { error = function() end },
@@ -16,7 +16,7 @@ nefor = {
     send = function(payload, target)
       assert(target == 'sessions' and decode(payload).body.kind == 'sessions.flush_requested')
     end },
-  bus = { on_fold = function(f) fold = f end, on_event = function() end },
+  bus = { subscribe = function() end, on_event = function() end },
   process = { connect_unix_lines = function(channel, receive, closed)
     assert(channel == 'channel')
     stdout, connector_exit = receive, closed
@@ -48,8 +48,7 @@ local function setup(empty)
     local row = decode(entry.payload)
     if entry.historical then
       if owner.reads(row.body.kind) then owner.read(row.from, row.body) end
-    elseif row.body.kind == session.resume_ended.kind then
-      owner.rows_ended()
+
     end
   end
   local requests, notices, cancels = 0, 0, 0
@@ -87,59 +86,51 @@ local function setup(empty)
     rows[4] = frame(graph.run_result { run_id = id, in_reply_to = id, status = 'completed',
       output = 'must not cross' }, 'mag', { historical = true })
   end
-  local start = session.session_start(expected)
-  start.from_resume, start.from_import = true, true
-  local opening, envelope = frame(start)
-  local done = session.resume_ended(expected)
-  done.replayed = #rows
-  local done_entry, done_envelope = frame(done)
-  screen.prepare_import(rows, envelope, done_envelope)
+  screen.prepare_import(rows, expected.session_id)
   screen.start()
-  for _, entry in ipairs(rows) do fold(entry); adopt(entry) end
-  fold(opening)
-  adopt(opening)
+  for _, entry in ipairs(rows) do adopt(entry) end
   assert(#outputs == 0)
-  return adopt, done_entry, function() return requests, notices, cancels end
+  return owner.rows_ended, function() screen.present(expected.session_id) end, function() return requests, notices, cancels end
 end
 
 for _, owner_first in ipairs { false, true } do
   local adopt, done, counts = setup()
   if owner_first then
-    adopt(done)
+    adopt()
     assert(#outputs == 0 and counts() == 0)
-    fold(done)
+    done()
   else
-    fold(done)
-    assert(#outputs == 2 and counts() == 1, 'conversation completion must not wait for terminal MAG')
-    adopt(done)
+    done()
+    assert(#outputs == 1 and counts() == 1, 'conversation completion must not wait for terminal MAG')
+    adopt()
   end
   local requests, notices = counts()
-  assert(requests == 1 and notices == 1 and #outputs == 3, 'missing terminal receipt')
-  assert(outputs[1].body.kind == session.session_start.kind and outputs[2].body.kind == session.resume_ended.kind)
-  local receipt = outputs[3].body
-  assert(outputs[3].from == 'frontend' and receipt.kind == messages.saved_runs)
+  assert(requests == 1 and notices == 1 and #outputs == 2, 'missing terminal receipt')
+  assert(outputs[1].body.kind == 'saved_conversation')
+  local receipt = outputs[2].body
+  assert(outputs[2].from == 'frontend' and receipt.kind == messages.saved_runs)
   assert(#receipt.runs == 1 and receipt.runs[1].run_id == 'mag-run-terminal')
 end
 
 local adopt, done, counts = setup(true)
-fold(done); adopt(done)
+done(); adopt()
 local requests, notices = counts()
-assert(requests == 1 and notices == 1 and #outputs == 2, 'empty adoption is ready but carries no receipt')
+assert(requests == 1 and notices == 1 and #outputs == 1, 'empty adoption is ready but carries no receipt')
 
 adopt, done, counts = setup()
-reject_write = session.resume_ended.kind
-adopt(done); fold(done)
-assert(counts() == 0 and #outputs == 2 and shutdowns == 1, 'a failed atomic view stops before terminal projection')
+reject_write = 'saved_conversation'
+adopt(); done()
+assert(counts() == 0 and #outputs == 1 and shutdowns == 1, 'a failed atomic view stops before terminal projection')
 
 for _, stop in ipairs {
   function() connector_exit('peer closed') end,
   function() stdout(encode { frontend_quit = true }) end,
 } do
   adopt, done, counts = setup()
-  fold(done)
+  done()
   stop()
   local count = #outputs
-  adopt(done)
+  adopt()
   local registered, notified, cancelled = counts()
   assert(registered == 1 and notified == 0 and cancelled == 1 and #outputs == count)
 end

@@ -138,22 +138,20 @@ end
 
 local function reopened_pending_compaction_without_terminal_is_not_in_progress()
   local event = surface { operation = 'resume', session_id = 'saved', request_id = 'request' }
-  event(sessions.session_start { session_id = 'saved', from_resume = true }, 'sessions')
+  local frames = {}
   local store = require('libs.conversation-manager').new()
   local function record(fact)
     fact.conversation_id = 'lead'
     local folded, failure, _, recorded = store:append(fact)
     assert(folded, failure and failure.code)
-    local state, effects = event(conversation.fact_recorded { event = recorded, session_id = 'saved' },
-      'conversation-manager')
-    assert(#state.entries == 0 and #effects == 0)
+    frames[#frames + 1] = { body = conversation.fact_recorded { event = recorded, session_id = 'saved' } }
   end
   record { kind = 'created', event_id = 'created', provenance = { surface = 'lead' } }
   record { kind = 'active_selected', event_id = 'selected' }
   record { kind = 'context_compaction_requested', event_id = 'requested', request_id = 'old-compact',
     trigger = 'manual', provider = 'mock', model = 'mock-model', epoch_id = 'created',
     history_id = '', history_cutoff = 0, context_watermark = 2 }
-  local state, effects = event(sessions.resume_ended { session_id = 'saved', resume_id = 'import' }, 'sessions')
+  local state, effects = event({ kind = 'saved_conversation', session_id = 'saved', frames = frames }, 'frontend')
   assert(#effects == 0 and not state.opening and #state.entries == 1)
   local entry = state.entries[1]
   assert(entry.kind == 'compaction' and entry.request_id == 'old-compact')

@@ -16,7 +16,7 @@ nefor = {
     bus[#bus + 1] = { envelope = decode(payload), target = target }
   end },
   bus = {
-    on_fold = function(f) fold = f end,
+    subscribe = function(f) fold = f end,
     on_event = function(kind, f) if kind == 'sessions.flush_done' then on_flush = f end end,
   },
   process = { connect_unix_lines = function(channel, receive, closed)
@@ -64,7 +64,7 @@ local function install(resuming, current_id)
           local body = {}
           for key, value in pairs(message) do if key ~= '_event_source' then body[key] = value end end
           outputs[#outputs + 1] = { from = message._event_source, body = body }
-          if body.kind == sessions.resume_ended.kind or body.kind == messages.session_rejected then state = true end
+          if body.kind == 'saved_conversation' or body.kind == messages.session_rejected then state = true end
         end
         return state, {}
       end,
@@ -83,7 +83,7 @@ local function install(resuming, current_id)
     shutdown = function(code) shutdowns[#shutdowns + 1] = { code = code } end,
   }
   frontend.start()
-  return frontend.prepare_import
+  return frontend.prepare_import, frontend.present
 end
 local function row(body, from, flags)
   local entry = flags or {}
@@ -120,8 +120,6 @@ do
   nefor.bus.on_event = on_event
   readiness.then_activate(function() opened = opened + 1 end, function() error('unexpected startup discard') end)
 
-  deliver_hello(peer, { historical = true }, true)
-  deliver_hello(peer, { historical = true }, false)
   deliver_hello(peer, { origin = peer }, true)
   deliver_hello(peer, { target = 'private' }, true)
   deliver_hello('other-peer', nil, true)
@@ -159,23 +157,10 @@ local function input(frame)
   on_stdout(encode(frame))
 end
 local function local_effect(body) input { input = { kind = 'fixture.effect', effect = body } } end
-local expected = { session_id = 'current', producer_id = 'recorder', request_id = 'switch', resume_id = 'resume' }
-local function resume_start()
-  local body = sessions.session_start(expected)
-  body.from_resume = true
-  event(body, 'sessions')
-end
-
-local prepare = install(true)
+local prepare, present = install(true)
 assert(#views == 1 and views[1].content == 'false')
 prepare({row(chat.error_appended { message = 'old raw event' }, 'agentic-loop'), row(chat.interrupt_all {}, 'nefor-tui')},
-  { type = 'event', from = 'sessions', ts = 'stamp', body = sessions.session_start {
-    session_id = 'current', producer_id = 'recorder', request_id = 'switch', resume_id = 'resume', from_resume = true } },
-  { type = 'event', from = 'sessions', ts = 'stamp', body = sessions.resume_ended {
-    session_id = 'current', producer_id = 'recorder', request_id = 'switch', resume_id = 'resume', replayed = 2 } })
-event(chat.error_appended { message = 'old raw event' }, 'agentic-loop', { historical = true })
-event(chat.interrupt_all {}, 'nefor-tui', { historical = true })
-on_flush(row(sessions.flush_done { producer_id = 'earlier', session_id = 'current' }, 'sessions', { historical = true }))
+  'current')
 event(chat.error_appended { message = 'deferred' }, 'agentic-loop')
 event(chat.error_appended { message = 'wrong origin' }, 'agentic-loop', { origin = 'engine' })
 event(chat.error_appended { message = 'wrong target' }, 'agentic-loop', { target = 'another-peer' })
@@ -183,21 +168,17 @@ event(chat.error_appended { message = 'wrong source' }, 'mag')
 event({ kind = 'mag.host.rejected' }, 'mag')
 local_effect(chat.submitted { text = 'not admitted before opening' })
 assert(#outputs == 0 and #bus == 0)
-local done = sessions.resume_ended(expected)
-done.replayed = 2
-resume_start()
 assert(#outputs == 0)
 assert(#views == 1 and views[1].content == 'false')
-event(done, 'sessions')
-assert(#outputs == 3 and outputs[1].body.kind == sessions.session_start.kind
-  and outputs[2].body.kind == sessions.resume_ended.kind and outputs[3].body.message == 'deferred')
+present('current')
+assert(#outputs == 2 and outputs[1].body.kind == 'saved_conversation' and outputs[2].body.message == 'deferred')
 assert(#views == 2 and views[2].content == 'true')
 assert(#bus == 0)
 
 event(graph.run_started {}, 'mag')
 event(chat.auth_status {}, 'mock-plugin')
 event(approval.permission_requested {}, 'tool-validator', { target = 'nefor-tui' })
-assert(#outputs == 6 and outputs[4].from == 'mag' and outputs[5].from == 'mock-plugin' and outputs[6].from == 'tool-validator' and outputs[6].body.kind == approval.permission_requested.kind)
+assert(#outputs == 5 and outputs[3].from == 'mag' and outputs[4].from == 'mock-plugin' and outputs[5].from == 'tool-validator' and outputs[5].body.kind == approval.permission_requested.kind)
 -- Retired raw requests must still be rejected if a peer sends old wire text.
 input { input = { kind = 'sessions.new_request' } }
 input { input = { kind = 'sessions.resume_request', session_id = 'next' } }
@@ -205,12 +186,12 @@ input { input = conversation.fact_recorded {} }
 input { input = { kind = 'chat.unrecognized' } }
 assert(#bus == 0)
 input { next_session = { resume = 'bad', request_id = 'bad-request' } }
-assert(#outputs == 7 and outputs[7].from == 'frontend' and outputs[7].body.kind == messages.switch_refused
-  and outputs[7].body.message == 'invalid import' and #bus == 0 and #shutdowns == 0)
+assert(#outputs == 6 and outputs[6].from == 'frontend' and outputs[6].body.kind == messages.switch_refused
+  and outputs[6].body.message == 'invalid import' and #bus == 0 and #shutdowns == 0)
 local_effect(chat.submitted { text = 'still active' })
 assert(bus[1].envelope.from == 'nefor-tui' and bus[1].target == nil)
 input { next_session = { resume = 'next', request_id = 'next-request' } }
-assert(#preflights == 2 and #outputs == 8 and outputs[8].next_session.request_id == 'next-request' and #bus == 1)
+assert(#preflights == 2 and #outputs == 7 and outputs[7].next_session.request_id == 'next-request' and #bus == 1)
 local_effect(sessions.model_selected { model = "too late" })
 assert(#bus == 1, "ordinary input admitted before connector ACK")
 input { accepted = true }
@@ -226,7 +207,7 @@ local function flushed(failure)
 end
 event(chat.error_appended { message = 'retired' }, 'agentic-loop')
 local_effect(chat.submitted { text = 'retired' })
-assert(#shutdowns == 0 and #outputs == 8 and #bus == 2)
+assert(#shutdowns == 0 and #outputs == 7 and #bus == 2)
 flushed()
 assert(#shutdowns == 1 and shutdowns[1].code == 0)
 
@@ -255,7 +236,6 @@ do
   local shown = #outputs
   event(sessions.session_start { session_id = 'other', producer_id = 'other', from_resume = true, resume_id = 'other' }, 'sessions')
   event(sessions.session_start { session_id = 'other', producer_id = 'other' }, 'an-actor')
-  event(sessions.resume_ended { session_id = 'other', producer_id = 'other', resume_id = 'other' }, 'sessions')
   event(sessions.transition_failed { operation = 'resume', message = 'no' }, 'sessions')
   event(sessions.session_end { session_id = 'current', producer_id = 'recorder' }, 'sessions')
   assert(#outputs == shown and #shutdowns == 0)
@@ -268,19 +248,13 @@ end
 do
   local usage = require('nefor.account_usage_protocol')
   on_open = usage.query { usage_ids = { 'mock-plugin/plan' } }
-  local prepare_empty = install(true)
-  local started = sessions.session_start(expected)
-  started.from_resume = true
-  local ended = sessions.resume_ended(expected)
-  ended.replayed = 0
-  prepare_empty({}, { type = 'event', from = 'sessions', body = started },
-    { type = 'event', from = 'sessions', body = ended })
+  local prepare_empty, present_empty = install(true)
+  prepare_empty({}, 'current')
   local reported = usage.values { values = { { usage_id = 'mock-plugin/plan', usage = { kind = 'free' } } } }
   event(reported, 'mock-plugin')
   event(reported, 'unconfigured-provider')
-  resume_start()
   assert(#outputs == 0 and #bus == 0, 'nothing is asked while the session is resuming')
-  event(ended, 'sessions')
+  present_empty('current')
   local shown = #outputs
   assert(outputs[shown].from == 'mock-plugin' and outputs[shown].body.kind == usage.values.kind)
   assert(#bus == 1 and bus[1].target == nil and bus[1].envelope.from == 'nefor-tui'
@@ -310,7 +284,6 @@ local function scoped_route(body, sources, impostor)
   local count = #outputs
   event(body, impostor)
   event(body, sources[1], { target = 'another-peer' })
-  event(body, sources[1], { historical = true })
   assert(#outputs == count, 'unexpected route for ' .. body.kind)
   for i, source in ipairs(sources) do
     event(body, source, i == 1 and { target = 'nefor-tui' } or nil)
@@ -410,7 +383,6 @@ local function answer(id, kind, fields)
 end
 
 install(false)
-drops(ask_model('r0/1', 'run'), model_node, { historical = true })
 event(sessions.session_start { session_id = 'current', producer_id = 'recorder' }, 'sessions')
 for _, run in ipairs { 'run', 'other' } do
   shows(graph.run_started { run_id = run, scope = 'r1', session_id = 'current', principal = 'subagent' }, 'mag')

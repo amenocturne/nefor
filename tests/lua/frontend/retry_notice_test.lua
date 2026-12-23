@@ -16,7 +16,7 @@ nefor = {
   engine = {
     now = function() return 'now' end, check_frame = function() return true end,
   },
-  bus = { on_fold = function(callback) fold = callback end, on_event = function() end },
+  bus = { subscribe = function(callback) fold = callback end, on_event = function() end },
   process = { connect_unix_lines = function(channel)
     assert(channel == 'channel')
     return function(line)
@@ -98,7 +98,7 @@ feed(round)
 assert(#private == 4 and private[1].body.kind == session.session_start.kind)
 check(private[2], 'attempt'); check(private[4], 'round')
 for k, v in pairs(legacy.body) do assert(private[3].body[k] == v, k) end
-feed(round, { historical = true }); feed(round, { target = 'nefor-tui' }); feed(wrong_source)
+feed(round, { target = 'nefor-tui' }); feed(wrong_source)
 feed(report('round', { provider = 'another' })); feed(report('round', { event = 'retry_decision' }))
 assert(#private == 4)
 assert(notices.ttl_ms({ delay_ms = 30000 }) > 30000, 'the notice outlives the wait')

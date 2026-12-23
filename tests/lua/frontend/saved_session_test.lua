@@ -68,8 +68,7 @@ local function lifecycle(kind, generation)
   }, generation)
 end
 local opening = lifecycle(sessions.session_start, 'fresh')
-local done = lifecycle(sessions.resume_ended, 'fresh')
-local stale_done = lifecycle(sessions.resume_ended, 'old')
+local stale_done = { body = { kind = 'sessions.resume_done', session_id = 'saved-session' } }
 local function run(run_id)
   return graph.run_started { session_id = 'saved-session', run_id = run_id, scope = 'reused-scope', principal = 'lead' }
 end
@@ -113,7 +112,6 @@ save('conversation-manager', protocol.fact_recorded { event = selected.event, du
 local impostor = protocol.fact_recorded { event = { kind = 'created', conversation_id = 'impostor' } }
 save('fixture-gate', impostor)
 save('conversation-manager', impostor, 'directed')
-done.body.replayed = #rows
 local function no_artifact_read()
   error('restoration attempted artifact I/O')
 end
@@ -122,17 +120,11 @@ io.open, io.input, io.lines, io.read, io.popen = no_artifact_read, no_artifact_r
 nefor.fs = setmetatable({}, { __index = function() return no_artifact_read end })
 
 local collect = saved_session.prepare
-local empty_done = lifecycle(sessions.resume_ended, 'fresh')
-empty_done.body.replayed = 0
-assert(#collect({}, opening, empty_done) == 2, 'empty session needs only the new lifecycle pair')
-
-local frames = collect(rows, opening, done, nil, 'fixture-gate')
-assert(#frames == count + 4)
-assert(frames[1].from == 'sessions' and frames[1].body.kind == sessions.session_start.kind
-  and frames[1].body.request_id == opening.body.request_id)
-local completion = frames[#frames]
-assert(completion.from == done.from and completion.body.kind == sessions.resume_ended.kind
-  and completion.body.request_id == done.body.request_id and completion.body.replayed == #rows)
+local id_saved = opening.body.session_id
+assert(#collect({}, id_saved)[1].body.frames == 0)
+local saved = collect(rows, id_saved, 'fixture-gate')[1]
+local frames = saved.body.frames
+assert(#frames == count + 2 and saved.body.session_id == id_saved)
 local initial = require('frontend.chat.state').new { opening = { operation = 'resume', session_id = 'saved-session' } }
 local state = initial
 local function apply(body, source)
@@ -150,16 +142,14 @@ for index, frame in ipairs(frames) do
     apply({kind = 'input.submit'})
     assert(input_count == 0)
   end
-  if index > 1 and frame ~= completion then
     if frame.body.kind == protocol.fact_recorded.kind then
       admitted = admitted + 1
       assert(frame.body.event.event_id == 'fact-' .. admitted)
     else
       assert(frame.body.kind == messages.saved_notice)
     end
-  end
-  apply(frame.body, frame.from)
 end
+apply(saved.body, saved.from)
 assert(admitted == count)
 assert(next(state.conversation_projection.facts.rewinds) == nil, 'cold rewind must not retain a checkpoint')
 assert(state.conversation_projection.facts.conversations.lead.pending_edit.text == 'discarded draft')
@@ -216,7 +206,7 @@ do
     end,
   }
   nefor.log = { error = error }
-  nefor.bus = { on_fold = function(callback) fold = callback end, on_event = function() end }
+  nefor.bus = { subscribe = function(callback) fold = callback end, on_event = function() end }
   nefor.process = { connect_unix_lines = function(channel, receive)
     assert(channel == 'fixture-channel')
     ingress = receive
@@ -265,18 +255,16 @@ do
     },
   }
   assert(not ingress, 'construction must not connect the frontend')
-  engine_frontend.prepare_import(rows, opening, done)
+  engine_frontend.prepare_import(rows, id_saved)
   assert(not ingress, 'preparing the saved projection must not connect the frontend')
   engine_frontend.start()
   local function submit(text)
     ingress(encode { input = { kind = 'input.submit', target_key = 'prompt', value = text } })
   end
-  for _, row in ipairs(rows) do fold(row) end
-  fold({ origin = 'step', payload = encode(opening) })
   submit('too early at engine')
   assert(#published == 0 and #displayed == 1 and #history_writes == 0 and #screen.entries == 0)
   assert(displayed[1].kind == 'view' and displayed[1].root.content == 'Loading')
-  fold({ origin = 'step', payload = encode(done) })
+  engine_frontend.present(id_saved)
   assert(#displayed == 2 and displayed[2].kind == 'view', 'saved entries must be drawn together')
   assert(not screen.opening and displayed[2].root.children[1].content == 'real prompt'
     and displayed[2].root.children[2].content == 'real answer', 'selected transcript must commit before new input')
@@ -296,7 +284,6 @@ do
   local refusal = envelope('agentic-loop', chat.compaction_failed {
     submission_id = compact.submission_id, trigger = 'manual', message = 'nothing to compact' })
   local before_refusal = #displayed
-  fold({ origin = 'step', target = 'nefor-tui', payload = encode(refusal), historical = true })
   fold({ origin = 'step', target = 'nefor-tui', payload = encode(envelope('mag', refusal.body)) })
   assert(#displayed == before_refusal and screen.entries[#screen.entries].status == 'pending')
   fold({ origin = 'step', target = 'nefor-tui', payload = encode(refusal) })
@@ -346,10 +333,8 @@ for _, call in ipairs({'picture', 'sibling'}) do
 end
 local image_rows = {}
 for i = begin_image, #rows do image_rows[#image_rows + 1] = rows[i] end
-local image_done = lifecycle(sessions.resume_ended, 'fresh')
-image_done.body.replayed = #image_rows
 local cold = display.new()
-for _, frame in ipairs(assert(saved_session.prepare(image_rows, opening, image_done))) do
+for _, frame in ipairs(saved_session.prepare(image_rows, id_saved)[1].body.frames) do
   if frame.body.kind == protocol.fact_recorded.kind then
     local event = frame.body.event
     if event.event_id == image_fact then assert(event.result.data == nil and event.result.occurrence == nil) end

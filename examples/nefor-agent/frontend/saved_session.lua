@@ -67,7 +67,7 @@ end
 
 function M.prepare(rows, id, gate)
   local frames, graph_timeline = {}, false
-  local json_null = nefor.json.decode("null")
+  local json_null
   local observe_notice = recorded_notices.reader(id, json_null, gate)
   for _, row in ipairs(rows) do
     if shown[event.kind(row)] and (replay.broadcast_step(row, json_null)

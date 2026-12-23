@@ -2,7 +2,6 @@ local root = assert(arg[1])
 package.path = root .. '/examples/nefor-agent/?.lua;' .. root .. '/lua/?.lua;' .. package.path
 local events = {
   ignored = { kind = 'not_for_display' },
-  historical = { kind = 'shown', text = 'restored' },
   live = { kind = 'shown', text = 'Hello' },
   next = { kind = 'shown', text = 'Hello world' },
   last = { kind = 'shown', text = 'Hello world!' },
@@ -31,8 +30,7 @@ actor.install {
   end,
   failed = function(err) failure = err end,
   fold = function(receive, dispatch) fold, project = receive, dispatch end,
-  display = { shown = function(body, entry)
-    assert(not entry.historical)
+  display = { shown = function(body)
     return body
   end },
   chat = {
@@ -90,7 +88,6 @@ assert(#shrunk.root.children[1].child.children == 1)
 local both = display.update(screen({ 'one' }, '01s'), screen({ 'one more' }, '02s'))
 assert(both.kind == 'view' and both.root.children[1].child.children[1].source == 'one more')
 fold { payload = 'ignored' }
-fold { payload = 'historical', historical = true }
 fold { payload = 'live' }
 fold { payload = 'next' }
 local ok, err = project { from = 'conversation', body = events.last }

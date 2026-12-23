@@ -9,7 +9,6 @@ package.preload['libs.tui'] = function()
 end
 local manager = require('libs.conversation-manager')
 local conversation = require('nefor.conversation_protocol')
-local session = require('nefor.session_protocol')
 local chat = require('nefor.chat_protocol')
 local prepare = require('frontend.saved_session').prepare
 local controller = require('frontend.chat.controller')
@@ -95,13 +94,11 @@ end
 
 local function restore(mode, omit_block)
   local rows, final_head = fixture(mode, omit_block)
-  local start = session.session_start(identity); start.from_resume = true
-  local done = session.resume_ended(identity); done.replayed = #rows
   local admitted = 0
   local update = opening.wrap(controller.build {
     submit = function(_, state) admitted = admitted + 1; return state, {} end,
   }, slash)
-  local frames = assert(prepare(rows, frame('sessions', start), frame('sessions', done)))
+  local frames = assert(prepare(rows, identity.session_id))
   local state = require('frontend.chat.state').new { opening = { operation = 'resume' } }
   for index, value in ipairs(frames) do
     local msg = { _event_source = value.from }

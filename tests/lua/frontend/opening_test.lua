@@ -5,7 +5,6 @@ package.path = root .. '/examples/nefor-agent/?.lua;' .. root .. '/lua/?.lua;' .
 nefor = { json = {}, engine = {} }
 tui = { now_ms = function() return 0 end }
 require('frontend.chat.history').load = function() return {} end
-local session = require('nefor.session_protocol')
 local chat = require('nefor.chat_protocol')
 local conversation = require('nefor.conversation_protocol')
 local messages = require('frontend.chat.opening_messages')
@@ -19,17 +18,18 @@ for _, in_order in ipairs { false, true } do
     state, effects = spec.update(state, message)
     return effects
   end
-  step(session.session_start { session_id = 'saved', from_resume = true })
-  if in_order then step { kind = messages.saved_in_order } end
-  step(conversation.fact_recorded { event = { kind = 'created', event_id = 'e1', conversation_id = 'c', sequence = 1,
+  local frames = {}
+  local function save(body) frames[#frames + 1] = { body = body } end
+  if in_order then save { kind = messages.saved_in_order } end
+  save(conversation.fact_recorded { event = { kind = 'created', event_id = 'e1', conversation_id = 'c', sequence = 1,
     provenance = {} } })
   assert(state.opening and #state.entries == 0, 'nothing shows before the whole session is read')
-  step(conversation.fact_recorded { event = { kind = 'active_selected', event_id = 'e3', conversation_id = 'c', sequence = 3 } })
+  save(conversation.fact_recorded { event = { kind = 'active_selected', event_id = 'e3', conversation_id = 'c', sequence = 3 } })
+  step { kind = "saved_conversation", frames = frames, session_id = "saved" }
   assert(not state.opening and #state.entries == 1)
   assert(state.entries[1].title == 'Session switch failed')
   assert(state.entries[1].message:find('Cannot restore conversation:', 1, true))
   local shown = state
-  step(session.resume_ended { session_id = 'saved', resume_id = 'resume' })
   step { kind = messages.saved_runs, runs = { { run_id = 'mag-run-1', run_name = 'n', status = 'success', nodes = {} } } }
   step(chat.graph_result_appended { run_id = 'mag-run-2' })
   assert(state == shown, 'a half-read session takes nothing more')
