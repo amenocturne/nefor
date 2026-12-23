@@ -52,10 +52,16 @@ local function say(name, line)
   nefor.engine.send(json.encode(message))
 end
 
+local function say_goodbye(name)
+  room[name] = nil
+  print(name .. " left the room")
+end
+
 local function let_in(name, command)
   room[name] = assert(nefor.spawn {
     command = command,
     on_stdout = function(line) say(name, line) end,
+    on_exit = function() say_goodbye(name) end,
   })
 end
 
