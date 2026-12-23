@@ -48,7 +48,7 @@ local durations = {
   { 99 * 86400000, "99d" }, { 1000 * 86400000, "99d" },
 }
 for _, case in ipairs(durations) do
-  eq(run_panel.fmt_elapsed_ms(case[1]), case[2], "fixed-width sidebar duration")
+  eq(require("frontend.chat.chat_format").short_duration_ms(case[1]), case[2], "fixed-width sidebar duration")
 end
 
 local wall_clock_durations = {

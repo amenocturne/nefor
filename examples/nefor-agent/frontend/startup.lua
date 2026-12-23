@@ -1,6 +1,16 @@
 -- Build the frontend init.lua asked for, the terminal chat or `nefor exec`, and
 -- the functions init.lua calls to let it listen, show a saved session and take
 -- its first prompt. It listens before the first message of the session.
+--
+--   session.lua        what goes between the bus and the chat; opening and leaving
+--   routes.lua         which messages the chat shows, by sender
+--   inspector_feed.lua, retry_notice.lua    two kinds that need more than that
+--   saved_session.lua, recorded_notices.lua    what is shown of a saved session
+--   instruction_startup.lua    waits for the folder's instruction files first
+--   actor.lua          runs the chat: messages in, screens and effects out
+--   terminal_chat.lua  the chat itself, from chat/, as a terminal needs it
+--   connector.lua, display.lua    the terminal, and what changed on screen
+--   exec.lua           `nefor exec`, which has no terminal
 local M = {}
 
 -- An initial TUI prompt uses the same input as typed text, unless the lead

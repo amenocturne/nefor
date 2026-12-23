@@ -3,19 +3,23 @@
 -- (controller.lua), and one that draws it (view.lua). To follow a message, start
 -- with those.
 --
---   the transcript   entry.lua, transcript.lua    what is in it and how it changes
---                    conversation_projection.lua  what the conversation adds to it
---                    entries.lua                  how it is drawn
---                    tool_presentation.lua, raw_selector.lua    tool calls in it
---   the prompt       commands.lua, slash.lua, at_path.lua, history.lua
---                    queued_input.lua             what was sent and not recorded yet
---   workflows        run_panel.lua                the sidebar
---                    inspector_state.lua, inspector_view.lua, inspector_results.lua
---                                                 the inspector
---   popups           popups.lua, session_picker.lua, model_selection.lua
---   keys that stop   quit.lua, escape.lua
---   the status line  statusline.lua, context_bar.lua, usage_view.lua
---   opening          opening.lua, opening_messages.lua
+--   the conversation  conversation.lua             what a change of it does
+--                     conversation_projection.lua  what conversation-manager says of it
+--   the transcript    entry.lua, transcript.lua    what is in it, and its changes
+--                     entries.lua                  how it is drawn
+--                     tool_presentation.lua, raw_selector.lua    tool calls in it
+--   the prompt        prompt.lua, history.lua, input_history_codec.lua
+--                     commands.lua, slash.lua, at_path.lua    what Enter does with it
+--                     queued_input.lua             what was sent, and not recorded yet
+--   workflows         run_panel.lua                the sidebar
+--                     inspector_state.lua, inspector_view.lua, inspector_results.lua
+--                                                  the inspector
+--   popups, toasts    popups.lua, questions.lua, session_picker.lua, toasts.lua
+--   the model         model_selection.lua
+--   stopping          escape.lua, quit.lua
+--   the status line   statusline.lua, context_bar.lua, usage_view.lua, quota_policy.lua
+--   opening           opening.lua, opening_messages.lua
+--   shared            common.lua, chat_format.lua
 
 local defaults = require("config.defaults")
 local account_usage = require("nefor.account_usage_protocol")

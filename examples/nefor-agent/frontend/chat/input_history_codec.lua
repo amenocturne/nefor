@@ -1,5 +1,5 @@
--- One prompt per line of the history file: a line break inside a prompt is
--- written as `\\n`, and a backslash as two.
+-- One prompt per line of the history file. A line break inside a prompt is
+-- written as a backslash and an "n", and a backslash as two backslashes.
 local M = {}
 
 function M.encode_line(text)

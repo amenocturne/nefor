@@ -47,7 +47,29 @@ function M.pretty_json(value, indent)
   return "{\n" .. table.concat(parts, ",\n") .. "\n" .. pad .. "}"
 end
 
--- The two largest units: `850ms`, `42s`, `3m12s`, `2h5m`.
+-- === Durations ===
+--
+-- Three ways to write one, by the room there is.
+
+-- Always three columns, so that the rows of the sidebar line up: `05s`, `12m`,
+-- `03h`, `02d`.
+function M.short_duration_ms(ms)
+  local seconds = math.max(0, math.floor((ms or 0) / 1000))
+  local value, unit
+  if seconds < 100 then
+    value, unit = seconds, "s"
+  elseif seconds < 100 * 60 then
+    value, unit = math.floor(seconds / 60), "m"
+  elseif seconds < 100 * 60 * 60 then
+    value, unit = math.floor(seconds / 3600), "h"
+  else
+    value, unit = math.min(99, math.floor(seconds / 86400)), "d"
+  end
+  return string.format("%02d%s", value, unit)
+end
+
+-- The two largest units, under an answer and while the lead thinks: `850ms`,
+-- `42s`, `3m12s`, `2h5m`.
 function M.humanize_duration_ms(ms)
   if ms == nil then return nil end
   ms = math.max(0, math.floor(ms))
@@ -74,7 +96,8 @@ function M.humanize_duration_ms(ms)
   return table.concat(parts)
 end
 
--- Every unit down to seconds: `42s`, `07m 12s`, `01h 00m 05s`.
+-- Every unit down to seconds, for a finished workflow: `42s`, `07m 12s`,
+-- `01h 00m 05s`.
 function M.format_wall_clock_duration_ms(ms)
   if ms == nil then return nil end
   local total_seconds = math.max(0, math.floor(ms / 1000))
@@ -92,6 +115,8 @@ function M.format_wall_clock_duration_ms(ms)
   end
   return string.format("%02dm %02ds", minutes, seconds)
 end
+
+-- === Text ===
 
 -- What someone says to the person. An actor of the config may pass on the error
 -- it got, which is a table: { code, message, detail }.

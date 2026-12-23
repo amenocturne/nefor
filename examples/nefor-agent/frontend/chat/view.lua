@@ -104,7 +104,7 @@ local function render(state, statusline, slash)
     state          = {
       completion = not switching and state.completion or nil,
     },
-    -- The wrapper keeps this terminal alive between engines. Unmount the
+    -- The nefor program keeps this terminal alive between engines. Unmount the
     -- old draft before the new config can mount an input with the same key.
     key             = switching and "inactive-input" or "input",
     clear_on_submit = true,

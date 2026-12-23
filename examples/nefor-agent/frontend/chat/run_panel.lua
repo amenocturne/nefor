@@ -3,6 +3,7 @@
 
 local common = require("frontend.chat.common")
 local inspector_state = require("frontend.chat.inspector_state")
+local short_duration_ms = require("frontend.chat.chat_format").short_duration_ms
 local run_projection = require("nefor.mag_run_projection")
 local STYLE   = common.STYLE
 local CURSOR_ROW_STYLE = common.CURSOR_ROW_STYLE
@@ -23,22 +24,6 @@ local LOOK = {
 }
 
 local ENDED = { done = true, failed = true, killed = true }
-
-local function fmt_elapsed_ms(ms)
-  local seconds = math.max(0, math.floor((ms or 0) / 1000))
-  local value, unit
-  if seconds < 100 then
-    value, unit = seconds, "s"
-  elseif seconds < 100 * 60 then
-    value, unit = math.floor(seconds / 60), "m"
-  elseif seconds < 100 * 60 * 60 then
-    value, unit = math.floor(seconds / 3600), "h"
-  else
-    value, unit = math.min(99, math.floor(seconds / 86400)), "d"
-  end
-  return string.format("%02d%s", value, unit)
-end
-M.fmt_elapsed_ms = fmt_elapsed_ms
 
 -- A finished run stays in the panel for `LINGER_MS`, so that the person sees how
 -- it ended.
@@ -100,7 +85,7 @@ local function node_row_widget(row, now_ms, selected)
   local count = node.display_count
   return tui.row { gap = 0, children = {
     text(string.rep("  ", row.depth) .. look.glyph .. " ", style),
-    text(node.status == "waiting" and "waits" or fmt_elapsed_ms(group_elapsed_ms(node, now_ms)), style),
+    text(node.status == "waiting" and "waits" or short_duration_ms(group_elapsed_ms(node, now_ms)), style),
     text(" ", style),
     name_widget(node.name, style),
     text(count > 1 and (" (" .. count .. ")") or "", style),
@@ -138,7 +123,7 @@ local function run_header_widget(row, now_ms, selected, active_turn_id)
   local extra = (run.rejected > 0 and " ✗" .. run.rejected .. " rej" or "")
     .. (run.noops > 0 and " ⊘" .. run.noops or "")
   -- Total wall time, unlike the node rows, which count only their activity.
-  local elapsed = fmt_elapsed_ms((run.completed_at_ms or now_ms) - run.started_at_ms)
+  local elapsed = short_duration_ms((run.completed_at_ms or now_ms) - run.started_at_ms)
   return tui.row { gap = 0, children = {
     text(lead and (active_turn_id and "● " or "○ ") or "MAG ", style),
     text(lead and not active_turn_id and not run.completed_at_ms and "idle" or elapsed, style),
@@ -152,7 +137,7 @@ end
 local function stale_text(node, now_ms)
   local silent = now_ms - node.last_activity_ms
   if node.status == "working" and silent >= inspector_state.STALE_MS then
-    return "⚠ stale " .. fmt_elapsed_ms(silent)
+    return "⚠ stale " .. short_duration_ms(silent)
   end
 end
 

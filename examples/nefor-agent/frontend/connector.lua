@@ -2,7 +2,7 @@
 -- each way. What is sent there is listed in plugins/nefor-tui/README.md.
 local json = nefor.json
 local M = {}
--- `lost` hears the channel close: the wrapper or the TUI is gone.
+-- `lost` hears the channel close: the nefor program or the terminal is gone.
 function M.open(channel, receive, failed, lost)
   local accept_handoff
   local enqueue = nefor.process.connect_unix_lines(channel, function(line)

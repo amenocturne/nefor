@@ -5,6 +5,7 @@
 local tui_lib = require("libs.tui")
 local W       = tui_lib.widget
 local common  = require("frontend.chat.common")
+local chat_format = require("frontend.chat.chat_format")
 local sessions = require("frontend.chat.session_picker")
 local inspector_state = require("frontend.chat.inspector_state")
 local inspector_view  = require("frontend.chat.inspector_view")
@@ -239,7 +240,7 @@ local function actor_heading(actor_id) return text("· " .. actor_id, STYLE.popu
 
 local function last_activity(last_ms, last_kind)
   if not last_ms then return text("no activity observed yet", STYLE.status_dim) end
-  return text("last activity " .. run_panel.fmt_elapsed_ms(tui.now_ms() - last_ms)
+  return text("last activity " .. chat_format.short_duration_ms(tui.now_ms() - last_ms)
     .. " ago (" .. (last_kind or "lifecycle") .. ")", STYLE.status_dim, "none")
 end
 
