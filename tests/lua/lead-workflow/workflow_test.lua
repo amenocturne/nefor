@@ -2508,6 +2508,87 @@ for _, case in ipairs({
   assert_eq(completed.body.status, case.status, label .. " request status")
 end
 
+-- A saved workflow may have no ending, or a failure, under an ID used again by exec.
+do
+  fresh()
+  for _, body in ipairs({
+    { kind = "workflow.started", run_id = "unfinished", request_ids = { "again" } },
+    { kind = "workflow.started", run_id = "failed", request_ids = { "again" } },
+    { kind = "workflow.ended", run_id = "failed", request_ids = { "again" }, status = "failed",
+      run_name = "previous", error = "old failure", for_lead = true },
+  }) do
+    local entry = make_entry("step", body, "lead-workflow")
+    entry.historical = true
+    agentic_loop.receive_msg(entry)
+    lw.receive_msg(entry)
+  end
+  assert_eq(#decode_calls(), 0, "saved workflows do not wake the lead")
+  lead_turn("again").answer("new answer")
+  local ends = find_calls(decode_calls(), function(c) return c.body.kind == "agentic_loop.request_completed" end)
+  assert_eq(#ends, 1)
+  assert_eq(ends[1].body.request_id, "again")
+  assert_eq(ends[1].body.status, "success")
+  assert_eq(ends[1].body.answer, "new answer")
+end
+
+do
+  fresh()
+  lead_turn("compiling")
+  write_mag_file("compile-write", "compile.mag", READ_ONLY_MAG)
+  execute_mag("compile-call", "compile.mag")
+  assert_true(agentic_loop.fail_request("compiling", { code = "plugin_terminated", message = "provider gone" }))
+  feed_loaded(read_only_modification())
+  assert_eq(gate.answers["compile-call"], nil, "a late compilation cannot invite approval")
+  assert_eq(find_call(decode_calls(), function(c) return c.body.kind == "mag.execute" end), nil)
+  gate.prepared["compile-call"] = nil
+end
+
+-- The receipt lets the lead answer immediately. Exec must still wait for MAG.
+for _, first in ipairs({ "lead", "workflow" }) do
+  fresh()
+  local frames, flushes, exit = {}, 0, nil
+  local exec = require("frontend.exec").new {
+    loop = agentic_loop, tool_readiness = {}, shutdown = { stop = function(code) exit = code end },
+  }
+  local turn
+  exec.bind(function(frame) frames[#frames + 1] = frame end, function(body)
+    if body.kind == "chat.input.submit" then turn = lead_turn(body.submission_id)
+    else feed("nefor-tui", body) end
+  end, nil, function() flushes = flushes + 1 end)
+  exec.opened(sessions.current_id())
+  local readiness = require("libs.startup-readiness")
+  local wait = readiness.wait
+  readiness.wait = function(opts) opts.on_ready() end
+  exec.listen(error)
+  readiness.wait = wait
+  exec.receive { type = "control", request_id = "pending", control = { type = "prompt", text = "lead task" } }
+  write_mag_file("pending-write", "pending.mag", READ_ONLY_MAG)
+  execute_mag("pending-call", "pending.mag")
+  feed_loaded(read_only_modification())
+  assert(tool_result("pending-call"))
+  local run_id = assert(find_call(decode_calls(), function(c) return c.body.kind == "mag.execute" end)).body.run_id
+  local function finish(who)
+    if who == "lead" then turn.answer("answered")
+    else feed("mag", { kind = "mag.run_result", run_id = run_id, status = "killed" }) end
+    local ends = find_calls(decode_calls(), function(c) return c.body.kind == "agentic_loop.request_completed" end)
+    for _, c in ipairs(ends) do exec.observe(c.body) end
+    return #ends
+  end
+  if first == "lead" then assert_eq(finish(first), 0, "a receipt is not a result") end
+  exec.receive { type = "shutdown" }
+  if first == "workflow" then assert_eq(finish(first), 0, "the turn still holds the request") end
+  assert_eq(flushes, 0)
+  assert_eq(exit, nil)
+  assert_eq(finish(first == "lead" and "workflow" or "lead"), 1)
+  assert_eq(frames[#frames].type, "turn_finished")
+  assert_eq(frames[#frames].status, "interrupted")
+  assert_eq(flushes, 1)
+  exec.flushed()
+  assert_eq(exit, nil)
+  exec.receive { type = "flush_received" }
+  assert_eq(exit, 0)
+end
+
 -- Malformed, unknown, wrong-session, and expired handles fail directly.
 do
   fresh()
