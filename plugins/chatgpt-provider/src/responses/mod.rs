@@ -100,15 +100,10 @@ pub struct ModelEntry {
     /// backend may omit it for some tiers.
     #[serde(default)]
     pub priority: Option<i32>,
-    /// Whether this model accepts the `reasoning.summary` parameter on
-    /// the Responses endpoint. The Codex backend is the authoritative
-    /// source — some gpt-5 family slugs (`gpt-5.3-codex-spark`) reject
-    /// it even though the slug prefix would suggest support. Default
-    /// `false` so an unknown / missing field never tries to send the
-    /// param: the worst case is a model that COULD reason without a
-    /// summary visible, which is strictly safer than a 400.
+    /// Whether this model takes the `reasoning` field. A name can mislead:
+    /// `gpt-5.3-codex-spark` refuses it. `None` when the list does not say.
     #[serde(default)]
-    pub supports_reasoning_summaries: bool,
+    pub supports_reasoning_summaries: Option<bool>,
     /// Whether this model can emit multiple tool calls in one assistant
     /// turn. Default `true` preserves the async tool contract when a
     /// model-list entry omits the flag; the live Responses endpoint is
@@ -872,17 +867,15 @@ mod model_entry_tests {
         });
         let m: ModelEntry = serde_json::from_value(v).expect("decode");
         assert_eq!(m.slug, "gpt-5");
-        assert!(m.supports_reasoning_summaries);
+        assert_eq!(m.supports_reasoning_summaries, Some(true));
         assert!(m.supports_parallel_tool_calls);
     }
 
     #[test]
     fn model_entry_defaults_capabilities_when_absent() {
-        // Backend omitting the field MUST default to false so a missing
-        // capability never accidentally activates reasoning.
         let v = json!({ "slug": "mystery-model" });
         let m: ModelEntry = serde_json::from_value(v).expect("decode");
-        assert!(!m.supports_reasoning_summaries);
+        assert_eq!(m.supports_reasoning_summaries, None);
         assert!(m.supports_parallel_tool_calls);
     }
 
@@ -901,7 +894,7 @@ mod model_entry_tests {
         });
         let m: ModelEntry = serde_json::from_value(v).expect("decode");
         assert_eq!(m.slug, "gpt-5.3-codex-spark");
-        assert!(!m.supports_reasoning_summaries);
+        assert_eq!(m.supports_reasoning_summaries, Some(false));
         assert!(m.supports_parallel_tool_calls);
     }
 

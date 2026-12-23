@@ -34,16 +34,26 @@ impl Models {
             .or_else(|| known_context_window(model))
     }
 
-    /// Whether the model takes the `reasoning` field. The list says; before it
-    /// arrives, the name has to do.
+    /// Whether the model takes the `reasoning` field. When the list has not
+    /// arrived, or does not say, the name has to do.
     pub(crate) async fn reasons(&self, model: &str) -> bool {
         if self.without_reasoning.lock().await.contains(model) {
             return false;
         }
-        match self.listed.lock().await.get(model) {
-            Some(entry) => entry.supports_reasoning_summaries,
-            None => name_suggests_reasoning(model),
-        }
+        let listed = self.listed.lock().await;
+        listed
+            .get(model)
+            .and_then(|entry| entry.supports_reasoning_summaries)
+            .unwrap_or_else(|| name_suggests_reasoning(model))
+    }
+
+    /// Whether the model may call several tools at once. All can, unless the
+    /// list says otherwise.
+    pub(crate) async fn calls_in_parallel(&self, model: &str) -> bool {
+        let listed = self.listed.lock().await;
+        listed
+            .get(model)
+            .is_none_or(|entry| entry.supports_parallel_tool_calls)
     }
 
     pub(crate) async fn refused_reasoning(&self, model: &str) {
@@ -52,7 +62,7 @@ impl Models {
 }
 
 /// The GPT-5 family and the `o` series.
-pub(crate) fn name_suggests_reasoning(model: &str) -> bool {
+fn name_suggests_reasoning(model: &str) -> bool {
     let model = model.to_ascii_lowercase();
     ["gpt-5", "o1", "o3", "o4"]
         .iter()
@@ -132,7 +142,7 @@ fn listed(models: &[ModelEntry]) -> Value {
         if let Some(window) = model.max_context_window.filter(|window| *window > 0) {
             largest.insert(name.clone(), window.into());
         }
-        if model.supports_reasoning_summaries {
+        if model.supports_reasoning_summaries == Some(true) {
             let levels = ["none", "minimal", "low", "medium", "high", "xhigh"];
             let reasoning = json!({ "levels": levels, "default": "medium" });
             capabilities.insert(name.clone(), json!({ "reasoning": reasoning }));
@@ -238,7 +248,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_list_and_a_refusal_say_whether_a_model_reasons_and_its_name_only_before_them() {
+    async fn a_model_reasons_when_the_list_says_so_or_else_by_its_name() {
         let models = Models::default();
         for (model, expected) in [
             ("gpt-5.5", true),
@@ -248,18 +258,24 @@ mod tests {
         ] {
             assert_eq!(models.reasons(model).await, expected, "{model}");
         }
-        *models.listed.lock().await = HashMap::from([
-            (
-                "gpt-6".into(),
-                entry(json!({ "slug": "gpt-6", "supports_reasoning_summaries": true })),
-            ),
-            ("gpt-5.5".into(), entry(json!({ "slug": "gpt-5.5" }))),
-        ]);
-        assert!(models.reasons("gpt-6").await);
-        assert!(!models.reasons("gpt-5.5").await);
+        let listed = [
+            json!({ "slug": "gpt-6", "supports_reasoning_summaries": true }),
+            json!({ "slug": "gpt-5.5", "supports_reasoning_summaries": false }),
+            json!({ "slug": "gpt-5.4" }),
+        ];
+        let listed = listed.map(|fields| {
+            let model = entry(fields);
+            (model.slug.clone(), model)
+        });
+        *models.listed.lock().await = HashMap::from(listed);
+        for (model, expected) in [("gpt-6", true), ("gpt-5.5", false), ("gpt-5.4", true)] {
+            assert_eq!(models.reasons(model).await, expected, "{model}");
+        }
         models.refused_reasoning("gpt-6").await;
-        assert!(!models.reasons("gpt-6").await);
-        assert!(models.reasons("gpt-5.4").await);
+        assert!(
+            !models.reasons("gpt-6").await,
+            "a refusal outweighs the list"
+        );
     }
 
     #[test]

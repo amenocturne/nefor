@@ -349,6 +349,36 @@ async fn a_model_that_refuses_reasoning_is_asked_without_it() {
     assert_eq!(request.body["include"], json!([]));
     request.stream(&answer("done")).await;
     assert_eq!(provider.last_event("a").await["text"], "done");
+
+    provider.ask("b", json!({})).await;
+    let request = service.request().await;
+    let asked = request.body.get("reasoning");
+    assert!(asked.is_none(), "it is known from now on");
+}
+
+/// The effort the person picks reaches a model whose name says nothing about
+/// reasoning.
+#[tokio::test]
+async fn the_model_list_says_what_a_request_can_ask_of_a_model() {
+    let service = Service::start().await;
+    let mut provider = Harness::start(&service).await;
+    provider.send("models.list_requested", json!({})).await;
+    let models = json!({ "models": [
+        { "slug": "gpt-6-sol", "supports_reasoning_summaries": true },
+        { "slug": "gpt-5.5", "supports_reasoning_summaries": false,
+            "supports_parallel_tool_calls": false },
+    ] });
+    service.request().await.json(models).await;
+    provider.next_of("models.listed").await;
+    let high = json!({ "effort": "high", "summary": "concise" });
+    for (model, reasoning, parallel) in [("gpt-6-sol", Some(&high), true), ("gpt-5.5", None, false)]
+    {
+        let extra = json!({ "model": model, "reasoning_effort": "high" });
+        provider.ask(model, extra).await;
+        let request = service.request().await;
+        assert_eq!(request.body.get("reasoning"), reasoning, "{model}");
+        assert_eq!(request.body["parallel_tool_calls"], parallel, "{model}");
+    }
 }
 
 #[tokio::test]

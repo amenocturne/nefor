@@ -5,7 +5,7 @@ use serde_json::{json, Value};
 use crate::catalog::{ToolCatalog, ToolSpec};
 use crate::conversation::Conversation;
 use crate::dispatcher::{field, Provider};
-use crate::models::{name_suggests_reasoning, reasoning_effort};
+use crate::models::reasoning_effort;
 use crate::provider_tool_names::{request_tools, ProviderToolNames};
 use crate::responses::request::{ResponseItem, ResponsesApiRequest, TextControls};
 
@@ -40,9 +40,9 @@ impl Completion {
         let (tool_names, tools) = request_tools(&tools).map_err(|error| error.to_string())?;
         let mut request =
             ResponsesApiRequest::new(&model, &conversation, instructions, input, tools);
-        request.parallel_tool_calls = true;
+        request.parallel_tool_calls = provider.models.calls_in_parallel(&model).await;
         request.service_tier = service_tier(body)?;
-        request.set_reasoning(name_suggests_reasoning(&model).then_some(effort));
+        request.set_reasoning(provider.models.reasons(&model).await.then_some(effort));
         request.text = schema.map(|schema| TextControls {
             verbosity: None,
             format: Some(json!({
