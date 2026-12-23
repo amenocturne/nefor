@@ -257,7 +257,6 @@ local agentic_loop, loop_err = require("libs.agentic-loop").new {
   sessions_root = settings.sessions_root,
   current_session_id = sessions.current_id,
   resolve_model_snapshot = model_snapshot,
-  tool_gate        = TOOL_GATE,
   provider         = lead_provider,
   login_message    = settings.login_message,
   resume_overrides = {
@@ -538,7 +537,7 @@ opening, opening_err = frontend_startup.prepare {
   preferences = cfg, sessions = sessions, saved_sessions = saved_sessions,
   loop = agentic_loop, shutdown = shutdown,
   instructions = instructions, timeout_ms = settings.startup_timeout_ms,
-  stop_startup = stop_startup, apply_mode = startup_args.apply_mode,
+  stop_startup = stop_startup,
   required_plugins = { mag.name, TOOL_GATE, git_worktree_tools.name, FILE_SOURCE },
   selected_provider = selected_provider, tool_readiness = tool_readiness,
   tool_gate = TOOL_GATE, provider_peers = provider_peers, inspector = inspector_transport,

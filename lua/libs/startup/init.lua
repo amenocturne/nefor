@@ -54,7 +54,4 @@ function M.parse(argv, value_flags)
   return opts
 end
 
-function M.apply_mode(options, loop)
-  if options.mode ~= nil then loop.set_mode(options.mode) end
-end
 return M

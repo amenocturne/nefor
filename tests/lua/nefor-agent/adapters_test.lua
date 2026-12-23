@@ -31,14 +31,19 @@ local function assert_true(cond, msg)
   end
 end
 
-local agentic_loop_mod = assert(require("libs.agentic-loop").new({
-  current_session_id = function() return nil end,
-  sessions_root = "/unused/sessions",
-  cancel_workflow_request = function() end,
-  provider = "ollama", tool_gate = "tool-gate",
-  login_message = "Sign in to the configured provider before retrying.",
-  lead_program = { source_dir = NEFOR_CONFIG_DIR or ".", entry = "agentic-loop/lead.mag" },
-}, true))
+local agentic_loop_mod
+local function reset_loop()
+  agentic_loop_mod = assert(require("libs.agentic-loop").new({
+    current_session_id = function() return nil end,
+    sessions_root = "/unused/sessions",
+    cancel_workflow_request = function() end,
+    resolve_model_snapshot = function() return nil, "no lead runs here" end,
+    provider = "ollama",
+    login_message = "Sign in to the configured provider before retrying.",
+    lead_program = { source_dir = NEFOR_CONFIG_DIR or ".", entry = "agentic-loop/lead.mag" },
+  }))
+end
+
 local openai_provider  = require("libs.compositors.provider")
 
 local function build_provider_chain(name, opts)
@@ -53,10 +58,6 @@ local function build_provider_chain(name, opts)
   }
   local spec = openai_provider.spawn_spec(name, { "/bin/true" }, opts)
   return { from_plugin = spec.from_plugin, to_plugin = spec.to_plugin }
-end
-
-local function reset_loop()
-  agentic_loop_mod._internals.reset()
 end
 
 local function test_openai_adapter_static_token_injects_auth_set_on_ready()

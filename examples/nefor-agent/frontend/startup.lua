@@ -40,12 +40,6 @@ function M.prepare(opts)
   if startup.session_id then
     request_id = request_id or ("startup-resume-" .. require("core.envelope").uuid_lite())
   end
-  if opts.resume_id then
-    loop.expect_startup_resume {
-      session_id = startup.session_id, producer_id = sessions.producer_id(),
-      resume_id = opts.resume_id, request_id = request_id,
-    }
-  end
   -- What the screen shows while the session opens: a new session or the
   -- one being resumed, when the nefor program asked for one.
   local opening = (startup.session_id or opts.replacement_request_id) and {
@@ -76,7 +70,7 @@ function M.prepare(opts)
       require("core.envelope").emit_as("nefor-tui", nil, require("nefor.chat_protocol").surface_ready {})
     end
     local first_prompt = session_id and startup.prompt
-    opts.apply_mode(startup, loop)
+    require("core.envelope").emit(opts.tool_gate, require("nefor.tool_protocol").set_mode { mode = startup.mode })
     if first_prompt then submit_initial_prompt(first_prompt, loop, resuming) end
   end
   return {

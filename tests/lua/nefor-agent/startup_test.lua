@@ -36,12 +36,9 @@ do
 end
 
 do
-  local modes = {}
-  local loop = { set_mode = function(mode) modes[#modes + 1] = mode end }
-  startup.apply_mode(parse({ "--mode", "yolo", "--resume", "s1" }), loop)
-  startup.apply_mode(parse({ "--resume", "s1" }), loop)
-  startup.apply_mode(parse({ "--exec" }), loop)
-  assert_eq(table.concat(modes, ","), "yolo,safe,auto", "each opening selects its own gate mode")
+  assert_eq(parse({ "--mode", "yolo", "--resume", "s1" }).mode, "yolo")
+  assert_eq(parse({ "--resume", "s1" }).mode, "safe", "a resumed session does not keep its mode")
+  assert_eq(parse({ "--exec" }).mode, "auto")
 end
 
 assert_error({ "--mode" }, "--mode requires one of: safe, auto, yolo")

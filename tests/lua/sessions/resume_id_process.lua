@@ -28,7 +28,7 @@ local loop = assert(require("libs.agentic-loop").new {
   current_session_id = sessions.current_id,
   cancel_workflow_request = function() error("unexpected workflow cancellation") end,
   sessions_root = nefor.fs.data_root() .. "/sessions",
-  tool_gate = "fixture-gate",
+  resolve_model_snapshot = function() return nil, "no lead runs here" end,
   provider = "fixture-provider",
   login_message = "fixture",
   lead_program = { source_dir = lua_root, entry = "unused.mag" },

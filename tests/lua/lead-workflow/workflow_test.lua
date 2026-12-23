@@ -14,20 +14,36 @@ local json = nefor.json
 local lw
 local sessions_root = nefor.fs.data_root() .. "/sessions"
 local sessions = assert(require("libs.sessions").new({ root = sessions_root }, true))
-local agentic_loop = assert(require("libs.agentic-loop").new({
-  current_session_id = sessions.current_id,
-  sessions_root = sessions_root,
-  cancel_workflow_request = function(id, err) return lw.cancel_request(id, err) end,
-  provider = "ollama", model = "relay-test", tool_gate = "tool-gate",
-  login_message = "Sign in to the configured provider before retrying.",
-  lead_program = { source_dir = NEFOR_CONFIG_DIR or ".", entry = "agentic-loop/lead.mag" },
-}, true))
+local agentic_loop
+local function new_loop()
+  agentic_loop = assert(require("libs.agentic-loop").new {
+    current_session_id = sessions.current_id,
+    sessions_root = sessions_root,
+    cancel_workflow_request = function(id, err) return lw.cancel_request(id, err) end,
+    provider = "ollama", model = "relay-test",
+    login_message = "Sign in to the configured provider before retrying.",
+    lead_program = { source_dir = NEFOR_CONFIG_DIR or ".", entry = "agentic-loop/lead.mag" },
+    resolve_model_snapshot = function()
+      local profile = { provider = "ollama", model = "relay-test", compaction_policy = { kind = "Disabled" } }
+      return { provider = profile.provider, model = profile.model, compaction_policy = profile.compaction_policy,
+        profiles = { current = profile } }
+    end,
+  })
+end
+new_loop()
 local mag_workspace = require("libs.mag-workspace")
 local workspace_store = mag_workspace.new { sessions_root = sessions_root }
-local relay_completion = agentic_loop.relay_run_completion
-local loop_port = setmetatable({
-  relay_run_completion = function(...) return relay_completion(...) end,
-}, { __index = agentic_loop })
+-- lead-workflow keeps the functions it is given, so these reach the current loop.
+local relay_completion -- in place of the loop's own, when a case sets it
+local loop_port = {}
+for _, name in ipairs({ "capability_lost", "acquire_request_obligation", "settle_request_obligation",
+    "record_request_outcome", "relay_run_completion", "fail_request", "interrupt_request", "current_request_ids",
+    "mag_authority_lost" }) do
+  loop_port[name] = function(...)
+    if name == "relay_run_completion" and relay_completion then return relay_completion(...) end
+    return agentic_loop[name](...)
+  end
+end
 local function workflow_options(extra)
   local options = {
     tool_gate = "tool-gate",
@@ -225,18 +241,47 @@ local function fresh()
     return selected_model_snapshot
   end }
   configure {}
-  agentic_loop._internals.reset()
-  agentic_loop._internals.configure {
-    resolve_model_snapshot = function()
-      local profile = { provider = "ollama", model = "relay-test", compaction_policy = { kind = "Disabled" } }
-      return { provider = profile.provider, model = profile.model, compaction_policy = profile.compaction_policy,
-        profiles = { current = profile } }
-    end,
-  }
+  new_loop()
   sessions._internals.reset_state()
   sessions.init()
   _test.set_plugins({ "mag", "tool-gate", "nefor-tui" })
   _test.calls_clear()
+end
+
+-- Begins the lead's turn for one request. `answer` ends the turn, after the
+-- conversation has recorded everything the turn was sent.
+local function lead_turn(request_id)
+  local function tell(from, body) agentic_loop.receive_msg(make_entry("step", body, from)) end
+  local function sent(kind)
+    return assert(find_call(decode_calls(), function(c)
+      return c.body.kind == kind and (kind ~= "mag.load" or c.body.entry == "agentic-loop/lead.mag")
+    end), kind).body
+  end
+  agentic_loop.submit("lead task", { submission_id = request_id })
+  local conversation_id = sent("conversation.active.set").conversation_id
+  tell("mag", { kind = "mag.loaded", in_reply_to = sent("mag.load").id, hash = "sha256:lead" })
+  local run_id = sent("mag.execute").run_id
+  tell("mag", { kind = "mag.run_started", run_id = run_id })
+  local begin = sent("mag.host.input").packet.value.value
+  assert_eq(agentic_loop.current_request_ids()[1], request_id)
+  _test.calls_clear()
+  return { run_id = run_id, answer = function(text)
+    local function change(fields)
+      fields.turn_id = begin.turn_id
+      tell("conversation-manager", { kind = "conversation.projection.delta", conversation_id = conversation_id,
+        change = fields })
+    end
+    local messages = { begin.messages[1] }
+    for _, call in ipairs(find_calls(decode_calls(), function(c) return c.body.kind == "mag.host.input" end)) do
+      for _, message in ipairs(call.body.packet.value.value.messages or {}) do messages[#messages + 1] = message end
+    end
+    for _, message in ipairs(messages) do
+      change { kind = "message_completed", message = { delivery_id = message.delivery_id.value } }
+    end
+    change { kind = "turn_completed" }
+    tell("mag", { kind = "mag.host.outcome", run_id = run_id, port = "turns", packet = { occurrence = begin.occurrence,
+      value = { constructor = "Settled", value = { constructor = "Ok", value = text } } } })
+  end }
 end
 
 local ANSWERED = { settled = function() return true end, ok = function() end, err = function() end }
@@ -1970,10 +2015,6 @@ do
     end) ~= nil, "user-terminated run " .. i .. " remains visibly failed")
     assert_eq(registry():get(run_id).status, "failed")
   end
-  assert_eq(#agentic_loop._internals.state.deferred_queue, 0,
-    "user termination creates no deferred lead task")
-  assert_eq(#agentic_loop._internals.state.pending_user_inputs, 0,
-    "user termination creates no queued lead task")
   assert_eq(find_call(decode_calls(), function(c) return c.body.kind == "mag.execute" end), nil,
     "multiple killed workflows create no replacement lead turn")
 
@@ -2203,7 +2244,6 @@ do
   assert_true(type(run_id) == "string", "a run is tracked after dispatch")
 
   local captured
-  local orig = relay_completion
   relay_completion = function(c) captured = c end
   _test.calls_clear()
 
@@ -2211,7 +2251,7 @@ do
     kind = "mag.run_result", run_id = run_id,
     status = "failed", error = "interrupted by user",
   })
-  relay_completion = orig
+  relay_completion = nil
 
   assert_true(captured ~= nil,
     "the interrupted run's failure reaches agentic-loop's relay")
@@ -2446,11 +2486,8 @@ for _, case in ipairs({
 }) do
   local label = case.stop .. "/" .. case.result
   fresh()
-  local loop = agentic_loop._internals
   local request_id = "stop-request"
-  loop.request_lifecycle:accept(request_id, sessions.current_id())
-  loop.request_lifecycle:acquire(request_id, "turn:lead-live", sessions.current_id())
-  loop.state.current_turn = { run_id = "lead-live", request_ids = { request_id } }
+  local turn = lead_turn(request_id)
   write_mag_file("stop-write", "stop.mag", READ_ONLY_MAG)
   execute_mag("stop-execute", "stop.mag")
   feed_loaded(read_only_modification())
@@ -2465,9 +2502,10 @@ for _, case in ipairs({
     invoke_tool("stop-call", "mag-terminate", { run_id = run_id })
   end
   feed("mag", { kind = "mag.run_result", run_id = run_id, status = case.result })
-  loop.request_lifecycle:set_terminal({ request_id }, "success", "answered")
-  assert_eq(loop.request_lifecycle:get(request_id).terminal.status, case.status, label .. " request status")
-  loop.state.current_turn = nil
+  turn.answer("answered")
+  local completed = assert(find_call(decode_calls(), function(c)
+    return c.body.kind == "agentic_loop.request_completed" and c.body.request_id == request_id end), label)
+  assert_eq(completed.body.status, case.status, label .. " request status")
 end
 
 -- Malformed, unknown, wrong-session, and expired handles fail directly.
@@ -2642,6 +2680,7 @@ end
 for _, order in ipairs({ "receipt-first", "parent-first", "owner-gone" }) do
   fresh()
   local request = "request-delivery-rejected"
+  local turn = lead_turn(request)
   local parent_id = register_run { request_ids = { request } }.run_id
   local child_id = register_run { request_ids = { request },
     by = { run_id = parent_id, call_id = "child-invocation" } }.run_id
@@ -2650,8 +2689,7 @@ for _, order in ipairs({ "receipt-first", "parent-first", "owner-gone" }) do
   local parent_terminal = { kind = "mag.run_result", run_id = parent_id,
     status = "completed", result = { text = "parent result" } }
   local receipt = { kind = "mag.deferred_reply_received", id = "child-invocation", accepted = false }
-  agentic_loop._internals.request_lifecycle:set_terminal({ request }, "success", "lead answer")
-  local original_relay = relay_completion
+  turn.answer("lead answer")
   relay_completion = function() return false end
   if order == "owner-gone" then
     feed("mag", parent_terminal)
@@ -2672,7 +2710,7 @@ for _, order in ipairs({ "receipt-first", "parent-first", "owner-gone" }) do
       "a parent terminal does not wait for an acknowledgement")
     if order == "parent-first" then feed("mag", receipt) else feed("mag", parent_terminal) end
   end
-  relay_completion = original_relay
+  relay_completion = nil
   feed("mag", receipt)
   feed("mag", terminal)
   local calls = decode_calls()
@@ -2836,9 +2874,9 @@ end
 do
   fresh()
   local request_id = "request-authority-lost"
+  local turn = lead_turn(request_id)
   local run_id = register_run { request_ids = { request_id } }.run_id
-  agentic_loop._internals.request_lifecycle:set_terminal(
-    { request_id }, "success", "stale success")
+  turn.answer("stale success")
   _test.calls_clear()
 
   lw.reconcile_mag_authority_loss("MAG process disappeared")
@@ -3782,7 +3820,6 @@ do
   local children = {}
   for i = 1, 2 do children[i] = register_run { by = { run_id = parent, call_id = "call-" .. i } }.run_id end
   local root_deliveries = 0
-  local original_relay = agentic_loop.relay_run_completion
   relay_completion = function() root_deliveries = root_deliveries + 1; return true end
   _test.calls_clear()
   for _, i in ipairs({ 2, 1 }) do
@@ -3803,7 +3840,7 @@ do
   feed("mag", rejection)
   assert_eq(#find_calls(decode_calls(), function(c) return c.body.kind == "chat.error.append" end), 1,
     "only the rejected delivery produces a notice, even if its rejection is repeated")
-  relay_completion = original_relay
+  relay_completion = nil
 end
 
 -- A crash leaves a dispatched run with no terminal result in the journal.

@@ -1,1832 +1,687 @@
--- Host the example agent lead's live MAG program and coordinate turn delivery
--- with conversation-manager's authoritative commit and delivery fence.
+-- The lead's loop: what reaches the lead and when, and when a request is over.
+--
+--   a prompt ─────────────┐
+--   a workflow's result ──┴─> waiting ──> turn ──> the end of its requests
+--                                ^          │
+--                                └──────────┘ what the turn never read
+--
+-- The lead is a MAG graph that runs for the whole session (lead_program.lua).
+-- It asks the model, calls tools and records what is said. This actor tells it
+-- when to begin a turn, always with everything that waits (waiting.lua). A
+-- prompt that comes during a turn waits for the next one. A workflow's result
+-- goes into the turn that runs, and so does all that waits with it.
+--
+-- A turn is over when MAG has reported how it ended and the conversation has
+-- recorded that; the two come in either order. A request usually takes more
+-- turns than one, so its end is a matter of its own (requests.lua).
 
-local graph_protocol = require("nefor.graph_protocol")
-local tool_protocol = require("nefor.tool_protocol")
-local conversation_protocol = require("nefor.conversation_protocol")
 local chat_protocol = require("nefor.chat_protocol")
+local conversation_protocol = require("nefor.conversation_protocol")
+local graph_protocol = require("nefor.graph_protocol")
 local session_protocol = require("nefor.session_protocol")
+local error_value = require("nefor.error")
+local result_text = require("nefor.mag_result_text")
+local envelope = require("core.envelope")
+local ids = require("core.ids")
 local json_decode = require("core.json_decode")
-local json = nefor.json
-
-local envelope        = require("core.envelope")
-local ids             = require("core.ids")
-local result_text     = require("nefor.mag_result_text")
-local error_value     = require("nefor.error")
-local replay = require("libs.sessions.replay")
-local model_snapshot_data = require("nefor.model_snapshot")
 local mag_workspace = require("libs.mag-workspace")
-local RequestLifecycle = require("libs.agentic-loop.request-lifecycle")
+local lead_program = require("libs.agentic-loop.lead_program")
+local requests_of_session = require("libs.agentic-loop.requests")
+local selected_model = require("libs.agentic-loop.selected_model")
+local waiting_list = require("libs.agentic-loop.waiting")
 
--- Request completion belongs to a conversation turn, not the graph hosting it.
-local function turn_obligation_id(turn)
-  return "turn:" .. turn.turn_id
+local M = {}
+
+local function nonempty(value)
+  if type(value) == "string" and value ~= "" then return value end
 end
 
-local function invalid(message)
-  return nil, { code = "invalid_agentic_loop_config", message = "agentic-loop: " .. message }
+local function new_id(prefix) return prefix .. "-" .. envelope.uuid_lite() end
+
+local function publish(body) envelope.emit(nil, body) end
+local function ask_manager(body) envelope.emit("conversation-manager", body) end
+local function tell_screen(body) envelope.emit("nefor-tui", body) end
+
+-- What the person reads about a turn that failed: the reason as it came, or
+-- what to do about it when that is known.
+local function describe_failure(reason, login_message)
+  local text = reason:lower()
+  local function mentions(phrase) return text:find(phrase, 1, true) end
+  if mentions("overload") or mentions("temporarily unavailable") then
+    return { title = "Provider temporarily unavailable", retryable = true,
+      message = "The model provider is overloaded right now. Please try again." }
+  elseif mentions("auth not connected") or mentions("login required") then
+    return { title = "Login required", message = login_message, retryable = false }
+  elseif mentions("semantic_type") or mentions("constructor_id") or mentions("arrival_id") then
+    reason = "The agent run failed before producing a usable answer."
+  end
+  return { title = "Agent run failed", message = reason, retryable = false }
 end
 
--- Keep the handlers and their storage in the same instance scope.
-local function new(opts, test_hooks)
-  if type(opts) ~= "table" then return invalid("options must be a table") end
-  local current_session_id = opts.current_session_id
-  if type(current_session_id) ~= "function" then
-    return invalid("current_session_id must be a function")
-  end
-  if type(opts.cancel_workflow_request) ~= "function" then
-    return invalid("cancel_workflow_request must be a function")
-  end
-  for _, key in ipairs({ "tool_gate", "login_message", "provider", "sessions_root" }) do
-    if type(opts[key]) ~= "string" or opts[key] == "" then
-      return invalid(key .. " must be a non-empty string")
+-- The type of each option of `M.new`. One with a question mark can be left out.
+local OPTIONS = {
+  provider = "string", model = "string?", reasoning_effort = "string?", login_message = "string",
+  resolve_model_snapshot = "function", resolve_provider_readiness = "function?",
+  system = "string?", compose_context = "function?", lead_program = "table",
+  sessions_root = "string", current_session_id = "function", cancel_workflow_request = "function",
+  resume_id = "string?", resume_overrides = "table?",
+}
+
+local function option_problem(opts)
+  for name, expected in pairs(OPTIONS) do
+    local kind, optional = expected:match("^(%a+)(%??)$")
+    local value = opts[name]
+    if optional == "?" then
+      if value ~= nil and type(value) ~= kind then return name .. " must be a " .. kind end
+    elseif type(value) ~= kind or value == "" then
+      return name .. " is required and must be a " .. kind
     end
   end
-  if type(opts.lead_program) ~= "table" then return invalid("lead_program must be a table") end
-  for _, key in ipairs({ "source_dir", "entry" }) do
-    if type(opts.lead_program[key]) ~= "string" or opts.lead_program[key] == "" then
-      return invalid("lead_program." .. key .. " must be a non-empty string")
-    end
-  end
-  local cancel_workflow_request = opts.cancel_workflow_request
-  local M = {}
-  local workspace_store
+end
 
-  local active_session, startup_opening, pending_opening
-  local state = {
-    resume_id = opts.resume_id,
-    -- The active model can change in response to chat.model.set.
-    config = {
-      provider         = opts.provider,
-      model            = nil,
-      reasoning_effort = nil,
-      system           = nil,
-      compose_context  = nil,
-      resolve_model_snapshot = nil,
-      resolve_provider_readiness = nil,
-    },
-    pending_model_selection = nil, ---@type table|nil { provider, model }
+local function invalid(problem)
+  return nil, { code = "invalid_agentic_loop_config", message = "agentic-loop: " .. problem }
+end
 
-    -- The shipped lead program. `source_dir`/`entry` are composition-owned
-    -- (new { lead_program = … }). The mag plugin compiles it once per session
-    -- and keeps it: the config's own program is nothing the log has to carry.
-    lead_program = {
-      source_dir = opts.lead_program.source_dir,
-      entry      = opts.lead_program.entry,
-      module_roots = nil, ---@type string[]|nil explicit ordered search roots
-      hash       = nil,   ---@type string|nil  names the program the mag plugin keeps
-      load_id    = nil,   ---@type string|nil  in-flight mag.load request id
-    },
+-- `opts`:
+--
+--   provider, model, reasoning_effort
+--                             what the lead answers with until the person chooses.
+--   resolve_model_snapshot    (selection) -> all that a run needs to know of that
+--                             model, or nil and why it can't be used.
+--   resolve_provider_readiness
+--                             (provider) -> { status, message }, where status is
+--                             "ready", "pending" or "failed". Only for a config
+--                             whose providers can't be used at once; it calls
+--                             `provider_readiness_changed` when that changes.
+--   login_message             what to do when the provider asks for a login.
+--   system, compose_context   the lead's system prompt, and (prompt, { workspace })
+--                             -> the prompt with what the config adds to it.
+--   lead_program              the program, as lead_program.lua describes it.
+--   sessions_root, current_session_id
+--                             the folder of all sessions, and () -> the open one.
+--   cancel_workflow_request   (request_id, error): stop the request's workflows.
+--   resume_id                 names this opening when it resumes a session.
+--   resume_overrides          { provider, model, reasoning_effort } to use instead
+--                             of what the resumed session used.
+function M.new(opts)
+  local problem = option_problem(opts)
+  if problem then return invalid(problem) end
+  local program, program_problem = lead_program.new(opts.lead_program, opts.current_session_id)
+  if not program then return invalid(program_problem) end
+  local workspaces = mag_workspace.new { sessions_root = opts.sessions_root }
 
-    conversation_id = nil,
-    pending_compaction = nil,     ---@type table|nil
-    pending_context_request = nil,
-    context_error = nil,
+  -- A saved session is "reading" until its rows are, then "asking" which of its
+  -- conversations goes on, or has "failed". Prompts wait and nothing begins until
+  -- this is nil: the session is open.
+  local opening = opts.resume_id and "reading" or nil ---@type string?
+  local function restoring() return opening ~= nil and opening ~= "failed" end
+  local conversation_id
+  local questions = {} -- to the conversation manager: what to do with the answer, by ID
 
-    current_run_id = nil,         ---@type string|nil
-    -- The in-flight turn; its identity changes on every Begin.
-    current_turn   = nil,         ---@type table|nil
-    arrival_sequence = 0,
-    delivered_runs = {},
-    delivery_paused = false,
-    deferred_queue       = {},    ---@type table  queued relay texts { text }
-    pending_user_inputs  = {},    ---@type table  queued submits while busy
-    pending_steer        = nil,   ---@type table|nil delivery groups awaiting canonical receipts
-  }
+  -- After a stop nothing begins by itself: what waits, waits for a prompt.
+  local paused = false
+  local relayed = {} -- the workflows whose result is here, so that one counts once
 
-  local emit           = envelope.emit
+  -- The turn that runs:
+  --   id, begin        its ID, and the Begin that MAG was sent.
+  --   request_ids      the requests it works on. `holder` is its hold on them.
+  --   unrecorded       the messages it was sent and the conversation has not
+  --                    recorded. One sent into the turn has its number, `steer`.
+  --   has_results      it was sent a workflow's result.
+  --   stopping         it is being stopped or has ended, and takes no messages.
+  --   refuses_steers   it takes none because MAG refused one.
+  --   begun, recorded  the conversation has its first message; its end.
+  --   ending           how it ended, once MAG has said so.
+  --   lost             why MAG can say no more: the whole program ended.
+  local turn
 
-  local format_deferred = result_text.format_deferred
-  local request_lifecycle
-  local fail_open_requests
+  -- A /compact that has not ended: { submission_id, trigger, request_id }.
+  local compaction
 
-  local function restoring_opening()
-    return state.resume_id ~= nil
-        or (state.pending_context_request ~= nil and state.pending_context_request.reason == "resume")
-  end
+  -- A prompt dropped while a saved session opens ends only after that: until then
+  -- nobody shows it.
+  local requests = requests_of_session.new(publish, opts.current_session_id, restoring)
+  local waiting = waiting_list.new(requests)
+  local model, deliver_waiting, fail_all
 
-  local function opening_blocks_work()
-    return state.opening_failed or restoring_opening()
-  end
-
-  local function conversation_commit_pending()
-    return restoring_opening() or state.pending_compaction ~= nil
-        or state.pending_context_request ~= nil
-  end
-
-  request_lifecycle = RequestLifecycle.new({
-    emit = function(body) emit(nil, body) end,
-    blocked = restoring_opening,
-  })
-
-  local function append_conversation_fact(fact)
-    emit("conversation-manager", conversation_protocol.fact_append {
-      fact = fact,
-    })
+  local function record(fact)
+    fact.event_id = new_id("conversation-event")
+    fact.conversation_id = conversation_id
+    ask_manager(conversation_protocol.fact_append { fact = fact })
   end
 
-  local function model_snapshot()
-    local snapshot = {
-      provider = state.config.provider,
-      model = state.config.model,
-    }
-    if type(state.config.reasoning_effort) == "string"
-        and state.config.reasoning_effort ~= "" then
-      snapshot.reasoning_effort = state.config.reasoning_effort
-    end
-    return snapshot
+  local function record_model(kind)
+    local provenance = model.current()
+    provenance.surface = "lead"
+    record { kind = kind, provenance = provenance }
   end
 
-  local function resolve_run_model_snapshot()
-    local resolver = state.config.resolve_model_snapshot
-    if resolver == nil then return nil, nil end
-    local snapshot, err = resolver(model_snapshot())
-    if err then return nil, err end
-    local copy, snapshot_error = model_snapshot_data.copy(snapshot)
-    if copy == nil then
-      return nil, "invalid model snapshot: " .. tostring(snapshot_error)
-    end
-    return copy, nil
+  model = selected_model.new(opts, function()
+    if conversation_id then record_model("provenance_updated") end
+    deliver_waiting()
+  end)
+
+  local function system_prompt()
+    local base, session_id = nonempty(opts.system), opts.current_session_id()
+    if not opts.compose_context or not session_id then return base end
+    return nonempty(opts.compose_context(base, { workspace = workspaces.lead_workspace(session_id) }))
   end
 
-  local function configuration_provenance()
-    local snapshot = model_snapshot()
-    snapshot.surface = "lead"
-    return snapshot
-  end
-
-  local record_system_prompt
-
-  -- The log keeps its order, so everything that opens the conversation can be
-  -- on it at once, ahead of the first turn.
-  local function ensure_conversation_id()
-    if state.conversation_id ~= nil or opening_blocks_work() then return end
-    local conversation_id = "conversation-" .. envelope.uuid_lite()
-    state.conversation_id = conversation_id
-    append_conversation_fact({
-      kind = "created",
-      event_id = "conversation-event-" .. envelope.uuid_lite(),
-      conversation_id = conversation_id,
-      provenance = configuration_provenance(),
-    })
-    emit("conversation-manager", conversation_protocol.active_set {
-      request_id = "conversation-active-" .. envelope.uuid_lite(),
-      conversation_id = conversation_id,
-    })
-    record_system_prompt(conversation_id)
-  end
-
-  local function loop_ready()
-    return not state.opening_failed and state.context_error == nil and not conversation_commit_pending()
-  end
-
-  local function record_configuration()
-    if not state.conversation_id then return end
-    append_conversation_fact({
-      kind = "provenance_updated",
-      event_id = "conversation-event-" .. envelope.uuid_lite(),
-      conversation_id = state.conversation_id,
-      provenance = configuration_provenance(),
-    })
-  end
-
-  local function request_context(reason)
-    local resume = reason == "resume"
-    local request_id = "conversation-context-" .. envelope.uuid_lite()
-    state.context_error = nil
-    state.pending_context_request = { id = request_id, reason = reason }
-    emit("conversation-manager", conversation_protocol.context_request {
-      request_id = request_id,
-      scope = resume and "active_lead" or nil,
-      -- Replay restores the conversation identity and metadata, not a provider
-      -- request. Only the provider can select and admit its lowered context.
-      view = "model",
-      conversation_id = state.conversation_id,
-    })
-    return true
-  end
-
-
-  -- The lead's prompt names its workspace. The path is derived, not created: the
-  -- directory appears with the first source write.
-  local function system_with_mag_context(base)
-    local context = state.config.compose_context
-    if type(context) ~= "function" then return base end
-    local session_id = current_session_id()
-    if type(session_id) ~= "string" or session_id == "" then return base end
-    return context(base, { workspace = workspace_store.lead_workspace(session_id) })
-  end
-
-  -- Seed system content once into the append-only conversation. Provider actors
-  -- reconstruct it through conversation-manager like every other message; neither
-  -- MAG execution overlays nor provider invocation commands retain another copy.
-  record_system_prompt = function(conversation_id)
-    local base = (type(state.config.system) == "string" and #state.config.system > 0)
-      and state.config.system or nil
-    local system = system_with_mag_context(base)
-    if type(system) ~= "string" or system == "" then return end
-
+  -- The log keeps its order, so all of this can go out at once, and the first
+  -- turn comes after it.
+  local function open_conversation()
+    conversation_id = new_id("conversation")
+    record_model("created")
+    ask_manager(conversation_protocol.active_set { request_id = new_id("conversation-active"),
+      conversation_id = conversation_id })
+    local system = system_prompt()
+    if not system then return end
     local message_id = conversation_id .. ":system"
-    append_conversation_fact({
-      kind = "message_started",
-      event_id = "conversation-event-" .. envelope.uuid_lite(),
-      conversation_id = conversation_id,
-      message_id = message_id,
-      role = "system",
-    })
-    append_conversation_fact({
-      kind = "content_chunk_appended",
-      event_id = "conversation-event-" .. envelope.uuid_lite(),
-      conversation_id = conversation_id,
-      message_id = message_id,
-      chunk = { kind = "text", data = system },
-    })
-    append_conversation_fact({
-      kind = "message_completed",
-      event_id = "conversation-event-" .. envelope.uuid_lite(),
-      conversation_id = conversation_id,
-      message_id = message_id,
-      completion = {},
-    })
+    record { kind = "message_started", message_id = message_id, role = "system" }
+    record { kind = "content_chunk_appended", message_id = message_id, chunk = { kind = "text", data = system } }
+    record { kind = "message_completed", message_id = message_id, completion = {} }
   end
 
-
-  -- Resolve the ordered MAG module search path. Compositions may add their own
-  -- libraries around Nefor's standard library; the historical config-owned
-  -- root remains the exact default when no explicit roots were configured.
-  local function lead_program_module_roots(source_dir)
-    local configured = state.lead_program.module_roots
-    if configured == nil then return { source_dir .. "/mag/lib" } end
-    local roots = {}
-    for i, root in ipairs(configured) do roots[i] = root end
-    return roots
+  -- A session gets its conversation and its lead with the first thing that
+  -- waits for them.
+  local function prepare_lead()
+    if opening then return end
+    if not conversation_id then open_conversation() end
+    program.load()
   end
 
-  -- Deep-copy JSON-shaped data where event snapshots must not share tables.
-  -- Decoded JSON
-  -- arrays carry a private mlua metatable, which is the only distinction
-  -- between an empty `[]` and `{}`; semantic type descriptors rely on it.
-  local function deep_clone(value)
-    if type(value) ~= "table" then return value end
-    local out = {}
-    for k, v in pairs(value) do out[k] = deep_clone(v) end
-    if type(nefor.json.is_array) == "function" and nefor.json.is_array(value)
-        and type(nefor.json.mark_array) == "function" then
-      nefor.json.mark_array(out)
-    end
-    return out
+  local function ask_about_conversation(prefix, question, on_answer)
+    question.request_id = new_id(prefix)
+    questions[question.request_id] = on_answer
+    ask_manager(conversation_protocol.context_request(question))
   end
 
-  local handle_lead_program_error
-
-  -- Kick the lead program load handshake (idempotent while in flight). The
-  -- mag.loaded reply names the kept program and flushes queued submits.
-  local function ensure_lead_program_loaded()
-    if opening_blocks_work() then return end
-    local p = state.lead_program
-    if p.failed or p.hash ~= nil or p.load_id ~= nil then return end
-    p.load_id = "lead-turn-load-" .. envelope.uuid_lite()
-    local source_dir = p.source_dir
-    local module_roots = lead_program_module_roots(source_dir)
-    local request = mag_workspace.compile_request(p.load_id, source_dir, p.entry, module_roots, p.project_build)
-    request.keep = true
-    local admitted, err = envelope.checked_emit("mag", request)
-    if not admitted then
-      handle_lead_program_error({ in_reply_to = p.load_id, message = "Lead program load was not published: " .. tostring(err) })
-      return
-    end
-    nefor.log.info("agentic-loop: loading lead program", {
-      source_dir = source_dir, entry = p.entry,
-    })
+  local function manager_answered(body)
+    local on_answer = body.request_id and questions[body.request_id]
+    if not on_answer then return end
+    questions[body.request_id] = nil
+    on_answer(body)
   end
 
-  local flush_pending_user_inputs
-  local steer_pending_inputs
-  local settle_pending_steer
-  local handle_execute_rejection
-
-  local function release_lead_program()
-    local p = state.lead_program
-    p.commands = nil
-    p.hash = nil
-    p.run_id, p.binding, p.scope, p.failed, p.occurrence = nil, nil, nil, nil, nil
-    p.load_id = nil
+  local function fail_waiting(code, shown)
+    waiting.fail { code = code, message = shown.message }
+    tell_screen(chat_protocol.error_appended(shown))
   end
 
-  local function handle_lead_program_loaded(body)
-    local p = state.lead_program
-    if p.load_id == nil or body.in_reply_to ~= p.load_id then return end
-    p.load_id = nil
-    p.hash = body.hash
-    flush_pending_user_inputs()
-  end
-
-  handle_lead_program_error = function(body)
-    local p = state.lead_program
-    if p.load_id == nil or body.in_reply_to ~= p.load_id then return end
-    p.load_id = nil
-    emit("nefor-tui", chat_protocol.error_appended {
-      title = "Lead program failed to compile",
-      message = tostring(body.message),
-      retryable = true,
-    })
-    fail_open_requests({ code = "lead_program_failed", message = tostring(body.message) })
-  end
-
-  local function start_lead_program(snapshot)
-    local p = state.lead_program
-    p.run_id = ids.mint_chat_run_id()
-    p.binding = "lead-opening-" .. envelope.uuid_lite()
-    p.occurrence, p.commands = 0, {}
-    -- The lead program is a root; only a dispatched child has a parent_run_id.
-    local ok, failure = envelope.checked_emit_as("agentic-loop", "mag", graph_protocol.execute {
-      id = p.run_id, run_id = p.run_id, run_name = "lead",
-      conversation_id = state.conversation_id, session_id = current_session_id(),
-      principal = "lead", host_binding = p.binding, kept = p.hash, model_snapshot = snapshot,
-    })
-    if not ok then handle_execute_rejection({ in_reply_to = p.run_id, message = tostring(failure) }) end
-  end
-
-  local function optional_identifier(text)
-    return { present = text ~= nil, value = text or "" }
-  end
-
-  local function prompt_messages(messages)
-    local result = {}
-    for i, message in ipairs(messages) do
-      result[i] = { content = message.content, submission_ids = json.mark_array(message.submission_ids or {}),
-        delivery_id = optional_identifier(message.delivery_id), input_cause = optional_identifier(message.input_cause),
-        authored_prompt = optional_identifier(message.authored_prompt) }
-    end
-    return result
-  end
-
-  local handle_host_rejection
-  local function send_to_lead(id, constructor, value)
-    local p = state.lead_program
-    local occurrence = p.occurrence + 1
-    if constructor == "Begin" then
-      value.occurrence = occurrence
-      state.current_turn.occurrence = occurrence
-    end
-    p.occurrence = occurrence
-    p.commands[id] = { occurrence = occurrence, constructor = constructor,
-      turn_id = value.turn_id, retry_value = constructor ~= "Steer" and value or nil }
-    local sent, err = envelope.checked_emit_as("agentic-loop", "mag", graph_protocol.host_input {
-      id = id, run_id = p.run_id, session_id = current_session_id(), host_binding = p.binding,
-      port = "person", packet = { occurrence = occurrence, value = { constructor = constructor, value = value } },
-    })
-    if not sent then
-      handle_host_rejection({ in_reply_to = id, run_id = p.run_id, error = tostring(err) })
-    end
-    return sent
-  end
-
-  local function confirm_host_prefix(occurrence)
-    for id, command in pairs(state.lead_program.commands or {}) do
-      if command.occurrence <= occurrence then state.lead_program.commands[id] = nil end
-    end
-  end
-
-  local function submit_orchestrator_run(snapshot, user_text, submission_ids, release_obligations, intake, initial_messages)
-    assert(state.current_run_id == nil, "lead intake dispatched while busy")
-    local p = state.lead_program
-    local run_id, turn_id = p.run_id, ids.mint_chat_run_id()
-    state.current_run_id = run_id
-    state.current_turn = {
-      run_id    = run_id,
-      turn_id   = turn_id,
-      started = true,
-      user_text = user_text or "",
-      manager_terminal = false,
-      result_body = nil,
-      request_ids = RequestLifecycle.copy_ids(submission_ids),
-      intake = intake,
-    }
-    local turn_obligation = turn_obligation_id(state.current_turn)
-    request_lifecycle:acquire_all(state.current_turn.request_ids, turn_obligation,
-      current_session_id())
-    for _, obligation in ipairs(release_obligations or {}) do
-      request_lifecycle:release_all(obligation.request_ids, obligation.id)
-    end
-
-    local sent = send_to_lead(turn_id, "Begin", {
-      turn_id = turn_id, messages = prompt_messages(initial_messages),
-      selection = { provider = snapshot.provider, model = snapshot.model,
-        reasoning_effort = optional_identifier(snapshot.reasoning_effort),
-        provider_options = snapshot.provider_options or {} },
-    })
-    if not sent then return nil end
-    return run_id
-  end
-
-  -- Arrival is first acceptance in this serialized destination owner. The two
-  -- payload stores share ONE selector; retries never receive a new ordinal.
-  local function enqueue(queue, item)
-    state.arrival_sequence = state.arrival_sequence + 1
-    item.arrival = state.arrival_sequence
-    item.delivery_id = "lead-delivery-" .. envelope.uuid_lite()
-    queue[#queue + 1] = item
-  end
-
-  local function next_queue()
-    local human, completion = state.pending_user_inputs[1], state.deferred_queue[1]
-    if human == nil then return state.deferred_queue, "completion" end
-    if completion == nil or human.arrival < completion.arrival then
-      return state.pending_user_inputs, "human"
-    end
-    return state.deferred_queue, "completion"
-  end
-
-  local function take_prefix()
-    local queue, kind = next_queue()
-    if #queue == 0 then return nil end
-    local other = kind == "human" and state.deferred_queue or state.pending_user_inputs
-    local items, texts, request_ids, obligations = {}, {}, {}, {}
-    while queue[1] and (not other[1] or queue[1].arrival < other[1].arrival) do
-      local item = table.remove(queue, 1)
-      items[#items + 1] = item
-      texts[#texts + 1] = item.text
-      for _, id in ipairs(item.submission_ids or item.request_ids or {}) do
-        request_ids[#request_ids + 1] = id
-        if kind == "human" then obligations[#obligations + 1] = { id = "input:" .. id, request_ids = { id } } end
-      end
-      if item.obligation_id then
-        obligations[#obligations + 1] = { id = item.obligation_id, request_ids = item.request_ids }
-      end
-    end
-    return { kind = kind, items = items, text = table.concat(texts, kind == "human" and "\n" or "\n\n---\n\n"),
-      request_ids = RequestLifecycle.copy_ids(request_ids), obligations = obligations,
-      delivery_id = items[1].delivery_id }
-  end
-
-  local function restore_prefix(pending)
-    if pending.dropped then return end
-    local queue = pending.kind == "human" and state.pending_user_inputs or state.deferred_queue
-    for _, item in ipairs(pending.items) do
-      local ids_for_item, retained = item.submission_ids or item.request_ids or {}, {}
-      for _, id in ipairs(ids_for_item) do
-        if request_lifecycle:is_forced(id) then
-          request_lifecycle:release(id, item.obligation_id or ("input:" .. id))
-        else retained[#retained + 1] = id end
-      end
-      if #ids_for_item == 0 or #retained > 0 then
-        if item.submission_ids then item.submission_ids = retained else item.request_ids = retained end
-        queue[#queue + 1] = item
-      end
-    end
-    table.sort(queue, function(a, b) return a.arrival < b.arrival end)
-  end
-
-  local function fail_waiting_inputs(err)
-    while true do
-      local group = take_prefix()
-      if not group then return end
-      request_lifecycle:set_terminal(group.request_ids, "error", "", err)
-      for _, obligation in ipairs(group.obligations) do
-        request_lifecycle:release_all(obligation.request_ids, obligation.id)
-      end
-    end
-  end
-
-  -- Composition owns dynamic readiness; the snapshot resolver remains strict.
+  -- Whether the provider can be used. Once it has failed, so has all that waits.
   local function provider_ready()
-    local resolve = state.config.resolve_provider_readiness
-    if resolve == nil then return true end
-    local readiness = resolve(state.config.provider)
-    assert(type(readiness) == "table", "provider readiness must be a tagged state")
-    if readiness.status == "ready" then return true end
-    if readiness.status == "failed" then
-      local had_waiting_input = #state.pending_user_inputs > 0 or #state.deferred_queue > 0
-      fail_waiting_inputs({ code = "provider_unavailable", message = readiness.message })
-      if had_waiting_input then
-        emit("nefor-tui", chat_protocol.error_appended { title = "Selected provider unavailable",
-          message = readiness.message, retryable = false })
-      end
-      return false, "failed"
+    if not opts.resolve_provider_readiness then return true end
+    local provider = opts.resolve_provider_readiness(model.current().provider)
+    if provider.status == "failed" and waiting.any() then
+      fail_waiting("provider_unavailable", { title = "Selected provider unavailable",
+        message = provider.message, retryable = false })
     end
-    assert(readiness.status == "pending", "invalid provider readiness status")
-    return false, "pending"
+    return provider.status == "ready"
   end
 
-  local function flush_intake()
-    if opening_blocks_work() or state.delivery_paused then return end
-    if state.current_run_id ~= nil then
-      local turn = state.current_turn
-      if turn and turn.started and not turn.stopping and
-          (turn.auto_steer or #state.deferred_queue > 0) then steer_pending_inputs() end
+  local function work_on(request_ids)
+    requests.add_ids(turn.request_ids, request_ids)
+    requests.hold(request_ids, turn.holder)
+  end
+
+  local function begin_turn(snapshot)
+    local id = ids.mint_chat_run_id()
+    turn = { id = id, holder = "turn:" .. id, request_ids = {}, unrecorded = waiting.take() }
+    for _, message in ipairs(turn.unrecorded) do
+      work_on(message.request_ids)
+      -- If the turn fails before the conversation has the messages, a prompt fails
+      -- with it. A result comes back: its work is done, and the next turn reads it.
+      if message.source == "person" then waiting.settled(message) else turn.has_results = true end
+    end
+    turn.begin = program.begin(id, turn.unrecorded, snapshot)
+  end
+
+  -- Sends all that waits into the turn. The lead reads it with the results of
+  -- its tools, or after its answer, as one more round.
+  local function steer_waiting()
+    if not turn or turn.stopping or turn.recorded or turn.refuses_steers or not waiting.any() then return end
+    local messages = waiting.take()
+    local number = program.steer(turn.id, messages)
+    for _, message in ipairs(messages) do
+      message.steer = number
+      turn.has_results = turn.has_results or message.source == "result"
+      turn.unrecorded[#turn.unrecorded + 1] = message
+    end
+  end
+
+  -- Moves on as far as is possible now. Everything that could have held up what
+  -- waits calls this when it ends.
+  function deliver_waiting()
+    if opening or paused then return end
+    if turn then
+      -- Once a turn has a result, prompts don't wait for the next one either: the
+      -- lead reads everything in the order it came.
+      if turn.has_results or waiting.any("result") then steer_waiting() end
       return
     end
-    if state.pending_steer or conversation_commit_pending() or not state.conversation_id then return end
-    local p = state.lead_program
-    if p.hash == nil or p.failed or not provider_ready() then return end
-    if p.run_id and not p.scope then return end
-    local waiting = #state.pending_user_inputs > 0 or #state.deferred_queue > 0
-    if p.scope and not waiting then return end
-    local snapshot, err = resolve_run_model_snapshot()
+    local phase = program.phase
+    if compaction or phase ~= "loaded" and phase ~= "running" or not provider_ready() then return end
+    -- A program that is loaded starts even when nothing waits yet.
+    if phase == "running" and not waiting.any() then return end
+    local snapshot, unusable = model.snapshot()
     if not snapshot then
-      if waiting then
-        local message = err or "Lead model snapshot unavailable"
-        fail_waiting_inputs({ code = "model_unavailable", message = message })
-        emit("nefor-tui", chat_protocol.error_appended {
-          title = "Lead model unavailable", message = message, retryable = true,
-        })
+      if waiting.any() then
+        fail_waiting("model_unavailable", { title = "Lead model unavailable", message = unusable, retryable = true })
       end
-      return
-    end
-    if not p.scope then start_lead_program(snapshot); return end
-    local groups, messages, request_ids, obligations = {}, {}, {}, {}
-    local task, human_task
-    while true do
-      local group = take_prefix()
-      if not group then break end
-      groups[#groups + 1] = group
-      task = task or group.text
-      if group.kind == "human" then human_task = group.text end
-      for _, id in ipairs(group.request_ids) do request_ids[#request_ids + 1] = id end
-      for _, obligation in ipairs(group.obligations) do obligations[#obligations + 1] = obligation end
-      messages[#messages + 1] = { role = "user", content = group.text,
-        submission_ids = group.request_ids, delivery_id = group.delivery_id,
-        input_cause = group.kind == "completion" and "internal_async_completion" or nil,
-        authored_prompt = group.kind == "human" and group.text or nil }
-    end
-    -- The task retains the authored human intent, when present. Context remains
-    -- separate messages in arrival order; no completion masquerades as that task.
-    local run = submit_orchestrator_run(snapshot, human_task or task, RequestLifecycle.copy_ids(request_ids),
-      obligations, { groups = groups }, messages)
-    if run and state.current_turn then
-      for _, group in ipairs(groups) do
-        if group.kind == "completion" then state.current_turn.auto_steer = true end
-      end
+    elseif phase == "loaded" then
+      program.start(snapshot, conversation_id)
+    else
+      begin_turn(snapshot)
     end
   end
 
-  local function flush_deferred() flush_intake() end
-  flush_pending_user_inputs = flush_intake
+  local function close_turn()
+    local closed, ending = turn, turn.ending
+    turn = nil
+    program.taken(closed.begin.occurrence)
 
-  local function kill_active_lead_run()
-    local turn = state.current_turn
-    if not turn or turn.stopping or turn.result_body then return false end
-    turn.stopping = true
-    return send_to_lead("lead-cancel-" .. envelope.uuid_lite(), "Cancel", { turn_id = turn.turn_id, reason = "interrupted by user" })
+    local unread_results = false
+    for _, message in ipairs(closed.unrecorded) do
+      if not message.steer and #message.items > 0 then unread_results = true end
+    end
+    waiting.put_back(closed.unrecorded)
+    -- Whatever kept the turn from beginning would stop the next one too.
+    if unread_results and not waiting.any("person") then paused = true end
+
+    if closed.lost and ending.error == closed.lost and (closed.begun or closed.recorded) then
+      local message = closed.lost.message
+      ending = { status = "error", error = { code = "failed", message = message },
+        shown = describe_failure(message, opts.login_message) }
+    end
+    if ending.shown then tell_screen(chat_protocol.error_appended(ending.shown)) end
+    nefor.log.info("agentic-loop: a turn ended", { turn_id = closed.id, status = ending.status, error = ending.error })
+    requests.finish(closed.request_ids, ending.status, ending.answer, ending.error)
+    requests.release(closed.request_ids, closed.holder)
+
+    -- After a stop the person has the next word.
+    if ending.status ~= "interrupted" or waiting.any("person") then deliver_waiting() end
+    if closed.lost then fail_all(closed.lost) end
   end
 
-  -- Graceful interrupt of the active lead run (NOT a kill). The kernel settles
-  -- whatever capability the run is blocked on as a
-  -- failed "interrupted by user" result and cancels the real work (a bash
-  -- subprocess dies, a provider round aborts); the lead re-fires with that
-  -- failure in context and winds the turn down with a real final answer. The run
-  -- SURVIVES — `current_run_id` stays set — so the turn closes through the normal
-  -- `mag.run_result status:"completed"` path. The manager's terminal projection
-  -- is the commit boundary, so there is no completed-but-unrecorded promotion.
-  local function interrupt_active_lead_run()
-    if state.current_run_id == nil then
-      -- The lead is idle: it dispatched fire-and-forget sub-runs (the `mag`
-      -- execute tool acks "executing" and the turn completes) and is no longer
-      -- blocked on anything this entry point can see. Those detached runs are
-      -- interrupted by lead-workflow's own `chat.interrupt_all` subscription
-      -- (it owns state.active_runs). Every ordinary shutdown lands here too.
-      nefor.log.info(
-        "agentic-loop: interrupt with no active lead run — lead is idle; " ..
-        "detached dispatched runs are interrupted by lead-workflow", {})
-      return false
-    end
-    emit("mag", graph_protocol.interrupt_run { run_id = state.current_run_id })
-    nefor.log.info("agentic-loop: graceful interrupt requested for active lead run", {
-      run_id = state.current_run_id,
-    })
-    return true
+  -- `ending`: { status, answer, error, shown }, where `shown` is what the person
+  -- reads about it.
+  local function turn_ended(ending)
+    turn.ending, turn.stopping = ending, true
+    if turn.recorded then return close_turn() end
+    -- The conversation may be about to record the end, or it never will: a turn
+    -- cancelled before it began leaves nothing. The manager reads the log in
+    -- order, so by its answer to this we have seen all there is.
+    local id = turn.id
+    ask_about_conversation("lead-terminal", { conversation_id = conversation_id, turn_id = id, view = "deliveries" },
+      function()
+        if turn and turn.id == id then close_turn() end
+      end)
   end
 
-  local function discard_pending_inputs(reason)
-    reason = reason or { code = "interrupted", message = "Queued request was cancelled" }
-    local inputs = state.pending_user_inputs
-    state.pending_user_inputs = {}
-    for _, group in ipairs(state.pending_steer and state.pending_steer.groups or {}) do
-      if group.kind == "human" then
-        group.dropped = true
-        for _, input in ipairs(group.items) do inputs[#inputs + 1] = input end
-      end
-    end
-    for _, input in ipairs(inputs) do
-      for _, request_id in ipairs(input.submission_ids or {}) do
-        request_lifecycle:force(request_id, "interrupted", reason)
-        request_lifecycle:release(request_id, "input:" .. request_id)
-      end
-    end
-  end
-
-  local function interrupt_opening_inputs()
-    pending_opening, startup_opening = nil, nil
-    state.resume_id = nil
-    state.pending_context_request = nil
-    discard_pending_inputs({ code = "interrupted", message = "Session reconstruction did not complete" })
-    -- An explicit interrupt may already have released a queued input's
-    -- obligation while reconstruction still blocked its terminal event.
-    request_lifecycle:recheck_all()
-  end
-
-  local function cancel(drop_queued, turn_id)
-    if turn_id ~= nil and (not state.current_turn or state.current_turn.turn_id ~= turn_id
-        or state.current_turn.manager_terminal) then return end
-    state.delivery_paused = true
-    if drop_queued or state.current_run_id == nil then discard_pending_inputs() end
-    kill_active_lead_run()
-  end
-
-  steer_pending_inputs = function()
-    local turn = state.current_turn
-    if not turn or turn.stopping or turn.manager_terminal or turn.steer_rejected then return false end
-    local groups, messages = {}, {}
-    while true do
-      local group = take_prefix()
-      if not group then break end
-      groups[#groups + 1] = group
-      if group.kind == "completion" then turn.auto_steer = true end
-      messages[#messages + 1] = { role = "user", content = group.text,
-        submission_ids = group.request_ids, delivery_id = group.delivery_id,
-        input_cause = group.kind == "completion" and "internal_async_completion" or nil,
-        authored_prompt = group.kind == "human" and group.text or nil }
-    end
-    if #groups == 0 then return false end
-    local pending = state.pending_steer or { run_id = turn.run_id, groups = {} }
-    local id = "lead-steer-" .. envelope.uuid_lite()
-    for _, group in ipairs(groups) do
-      group.batch_id = id
-      pending.groups[#pending.groups + 1] = group
-    end
-    state.pending_steer = pending
-    return send_to_lead(id, "Steer", { turn_id = turn.turn_id, messages = prompt_messages(messages) })
-  end
-
-  local function restore_rejected_steer(turn, id)
-    local pending = state.pending_steer
-    if not pending then return end
-    local retained = {}
-    for _, group in ipairs(pending.groups) do
-      if group.batch_id == id then restore_prefix(group) else retained[#retained + 1] = group end
-    end
-    pending.groups = retained
-    if #retained == 0 then state.pending_steer = nil end
-    turn.steer_rejected = true
-  end
-
-  settle_pending_steer = function(turn)
-    local pending = state.pending_steer
-    if not pending or pending.run_id ~= turn.run_id then return end
-    state.pending_steer = nil
-    for _, group in ipairs(pending.groups) do restore_prefix(group) end
-  end
-
-  local function commit_initial_message(turn, message)
-    local groups = turn.intake and turn.intake.groups
-    if message.turn_id ~= turn.turn_id or not groups or not groups[1]
-        or groups[1].delivery_id ~= message.delivery_id then return end
-    turn.begin_observed = true
-    -- The manager's completed message is also the UI's canonical echo.
-    confirm_host_prefix(turn.occurrence)
-    table.remove(groups, 1)
-    if #groups == 0 then turn.intake = nil end
-  end
-
-  local function commit_steered_message(change)
-    local pending, turn = state.pending_steer, state.current_turn
-    local message = change.message
-    if not pending or not turn or type(message) ~= "table" or message.turn_id ~= turn.turn_id then return end
-    local group = pending.groups[1]
-    if not group or message.delivery_id ~= group.delivery_id then return end
-    local command = (state.lead_program.commands or {})[group.batch_id]
-    if command then confirm_host_prefix(command.occurrence) end
-    table.remove(pending.groups, 1)
-    if not group.dropped then
-      request_lifecycle:acquire_all(group.request_ids, turn_obligation_id(turn))
-      for _, id in ipairs(group.request_ids) do turn.request_ids[#turn.request_ids + 1] = id end
-      turn.request_ids = RequestLifecycle.copy_ids(turn.request_ids)
-      for _, obligation in ipairs(group.obligations) do
-        request_lifecycle:release_all(obligation.request_ids, obligation.id)
-      end
-    end
-    if #pending.groups == 0 then state.pending_steer = nil end
-    flush_intake()
-  end
-
-  -- Session interrupt-all: gracefully interrupt the current turn and drop
-  -- everything queued behind it. Unlike the old kill path, the run is NOT killed
-  -- — it winds down to a final answer, so we keep `current_run_id` and do NOT
-  -- force idle (the run is still working; it settles through the normal
-  -- completed path). The deferred relay queue is kept (matching the prior
-  -- behaviour): a dispatched run's completion still reaches the model on the next
-  -- submit.
-  local function cancel_all()
-    state.delivery_paused = true
-    if state.current_turn then state.current_turn.stopping = true end
-    local interrupted = interrupt_active_lead_run()
-    local dropped_inputs = #state.pending_user_inputs
-    discard_pending_inputs()
-    nefor.log.info("agentic-loop: cancel_all (graceful interrupt)", {
-      interrupted_lead_run = interrupted,
-      deferred_queued = #state.deferred_queue,
-      dropped_pending_inputs = dropped_inputs,
-    })
-    return {
-      chat = interrupted,
-      deferred = #state.deferred_queue,
-      pending_inputs = dropped_inputs,
-    }
-  end
-
-  -- The loop's own fact about a /compact it refused before the conversation
-  -- manager settled it. Frontends settle the request named by submission_id.
-  local function compaction_failure(message, pending)
-    pending = pending or {}
-    emit("nefor-tui", chat_protocol.compaction_failed {
-      submission_id = pending.submission_id,
-      provider = pending.provider or state.config.provider,
-      model = pending.model or state.config.model,
-      trigger = pending.trigger or "manual",
-      message = message,
-    })
-  end
-
-  local function handle_chat_compaction_request(body)
-    local submission_id = type(body.submission_id) == "string" and body.submission_id ~= ""
-      and body.submission_id or nil
-    local pending = { trigger = body.trigger or "manual", submission_id = submission_id }
-    if state.pending_compaction ~= nil or state.pending_context_request ~= nil then
-      compaction_failure("conversation context operation is already in progress", pending)
-      return
-    end
-    if state.current_run_id ~= nil then
-      compaction_failure("cannot compact context while a lead turn is running", pending)
-      return
-    end
-    if not state.conversation_id then
-      compaction_failure("nothing to compact", pending)
-      return
-    end
-    local request_id = "conversation-compaction-" .. envelope.uuid_lite()
-    pending.request_id = request_id
-    local run_model_snapshot, snapshot_error = resolve_run_model_snapshot()
-    if snapshot_error ~= nil then
-      compaction_failure(snapshot_error, pending)
-      return
-    end
-    state.pending_compaction = pending
-    local request = conversation_protocol.context_compact_request {
-      request_id = request_id,
-      conversation_id = state.conversation_id,
-      provider = state.config.provider,
-      model = state.config.model,
-    }
-    if run_model_snapshot ~= nil then
-      request.provider = run_model_snapshot.provider
-      request.model = run_model_snapshot.model
-      request.provider_options = run_model_snapshot.provider_options
-    end
-    pending.request = request
-    request_context("manual-compaction")
-  end
-
-  local function submit_manual_compaction(context)
-    local pending = state.pending_compaction
-    if not pending or not pending.request then return end
-    local request = pending.request
-    local cutoff = context.safe_history_cutoff
-    if context.history_length == 0 then
-      state.pending_compaction = nil
-      compaction_failure("nothing to compact", pending)
-      return
-    end
-    if context.pending_compaction or type(cutoff) ~= "number" or cutoff == 0 or type(context.policy_state) ~= "table"
-        or context.policy_state.epoch_id == nil or context.watermark == nil or context.history_id == nil then
-      state.pending_compaction = nil
-      compaction_failure("canonical context is unavailable or has no safe compaction prefix", pending)
-      return
-    end
-    request.epoch_id = context.policy_state.epoch_id
-    request.history_id = context.history_id
-    request.context_watermark = context.watermark
-    request.history_cutoff = cutoff
-    request.trigger = "manual"
-    pending.request = nil
-    emit("conversation-manager", request)
-  end
-
-  local function set_reasoning_effort(provider, effort)
-    -- An effort command is scoped to the acknowledged provider. A stale UI
-    -- command must not switch providers or pair its effort with a different model.
-    if provider ~= nil and provider ~= state.config.provider then return end
-    if type(effort) ~= "string" or #effort == 0 then return end
-    state.config.reasoning_effort = effort
-    record_configuration()
-    emit(nil, session_protocol.reasoning_selection_ack {
-      provider = state.config.provider,
-      effort   = effort,
-    })
-  end
-
-  local function set_mode(mode)
-    if mode == "normal" then mode = "safe" end
-    if mode ~= "safe" and mode ~= "auto" and mode ~= "yolo" then return end
-    emit(state.config.tool_gate, tool_protocol.set_mode {
-      mode = mode,
-    })
-    nefor.log.info("agentic-loop.set_mode: tool-gate mode requested", { mode = mode })
-  end
-
-  local lead_ended_message = "Lead host has ended; open a new session"
-  local function handle_chat_input_submit(body)
-    local text = body.text or ""
-    if type(text) ~= "string" or #text == 0 then return end
-    local request_id = type(body.submission_id) == "string" and body.submission_id
-      or "submission-" .. envelope.uuid_lite()
-    local submission_ids = { request_id }
-    if request_lifecycle:get(request_id) ~= nil then return end
-    request_lifecycle:accept(request_id, current_session_id())
-    request_lifecycle:acquire(request_id, "input:" .. request_id, current_session_id())
-
-    if state.lead_program.failed then
-      request_lifecycle:set_terminal(submission_ids, "error", "", { code = "lead_run_ended", message = lead_ended_message })
-      request_lifecycle:release_all(submission_ids, "input:" .. request_id)
-      return
-    end
-    state.delivery_paused = false
-    enqueue(state.pending_user_inputs, { text = text, submission_ids = submission_ids })
-    if state.opening_failed then discard_pending_inputs(); return end
-    if opening_blocks_work() then return end
-
-    nefor.log.info("agentic-loop: chat.input.submit received", {
-      text_len = #text,
-      text_preview = string.sub(text, 1, 80),
-      busy = state.current_run_id ~= nil,
-      deferred_queued = #state.deferred_queue,
-      user_queued = #state.pending_user_inputs - 1,
-    })
-
-    ensure_conversation_id()
-    ensure_lead_program_loaded()
-    if not provider_ready() then return end
-    flush_intake()
-  end
-
-  local function handle_chat_model_set(body)
-    local model = body.model
-    local provider = body.provider
-    if type(provider) ~= "string" or provider == ""
-        or type(model) ~= "string" or model == "" then return end
-    nefor.log.info("agentic-loop: chat.model.set received", {
-      provider = provider, model = model, previous = state.config.model,
-    })
-    state.pending_model_selection = { provider = provider, model = model }
-  end
-
-  local function handle_chat_model_set_ack(body)
-    local pending = state.pending_model_selection
-    if type(pending) ~= "table" or body.provider ~= pending.provider
-        or body.model ~= pending.model then return end
-    local provider_changed = state.config.provider ~= pending.provider
-    state.config.provider = pending.provider
-    state.config.model = pending.model
-    if type(body.reasoning_effort) == "string" and body.reasoning_effort ~= "" then
-      state.config.reasoning_effort = body.reasoning_effort
-    elseif provider_changed then
-      state.config.reasoning_effort = nil
-    end
-    state.pending_model_selection = nil
-    record_configuration()
-    flush_pending_user_inputs()
-  end
-
-  local function handle_chat_model_set_failed(body)
-    local pending = state.pending_model_selection
-    if type(pending) ~= "table" or body.provider ~= pending.provider
-        or body.model ~= pending.model then return end
-    state.pending_model_selection = nil
-  end
-
-  local function handle_chat_reasoning_set(body)
-    local effort = body.effort or body.reasoning_effort
-    local provider = body.provider
-    if type(effort) == "string" and #effort > 0 then
-      nefor.log.info("agentic-loop: chat.reasoning.set received", {
-        provider = provider, effort = effort, previous = state.config.reasoning_effort,
-      })
-      set_reasoning_effort(provider, effort)
-    end
-  end
-
-
-  local function handle_mag_run_started(body)
-    local p = state.lead_program
-    if not p.run_id or body.run_id ~= p.run_id or p.failed or p.scope then return end
-    p.scope = body.scope
-    flush_intake()
-  end
-
-  local function nested_message(value)
-    local current = value
-    for _ = 1, 8 do
-      if type(current) ~= "table" then return nil end
-      if type(current.message) == "string" and #current.message > 0 then
-        return current.message
-      end
-      current = current.value
-    end
-    return nil
-  end
-
-  local function last_output_text(value)
-    if type(value) ~= "table" then return nil end
-    local last = value.last_output
-    if type(last) == "string" and #last > 0 then return last end
-    if type(last) ~= "table" then return nil end
-    if type(last.text) == "string" and #last.text > 0 then return last.text end
-    if type(last.text_answer) == "string" and #last.text_answer > 0 then
-      return last.text_answer
-    end
-    return nil
-  end
-
-  local function error_display(raw, partial)
-    raw = type(raw) == "string" and raw
-        or "The agent run failed before producing a usable answer."
-    local lower = raw:lower()
-    if lower:find("overload", 1, true)
-        or lower:find("temporarily unavailable", 1, true) then
-      return {
-        title = "Provider temporarily unavailable",
-        message = "The model provider is overloaded right now. Please try again.",
-        retryable = true,
-        partial = partial,
-      }
-    end
-    if lower:find("auth not connected", 1, true)
-        or lower:find("login required", 1, true) then
-      return {
-        title = "Login required",
-        message = state.config.login_message,
-        retryable = false,
-        partial = partial,
-      }
-    end
-    if lower:find("semantic_type", 1, true)
-        or lower:find("constructor_id", 1, true)
-        or lower:find("arrival_id", 1, true) then
-      raw = "The agent run failed before producing a usable answer."
-    end
-    return {
-      title = "Agent run failed",
-      message = raw,
-      retryable = false,
-      partial = partial,
-    }
-  end
-
-  local function decode_terminal_result(result)
-    if type(result) ~= "table" then return { kind = "malformed" } end
-    if result.constructor == "Ok" and type(result.value) == "string" then
-      return { kind = "value", value = result.value }
-    elseif result.constructor == "Error" and type(result.value) == "table" then
-      return { kind = "error", display = error_display(nested_message(result.value.reason), last_output_text(result.value)) }
-    end
-    return { kind = "malformed" }
-  end
-
-  -- Terminal close of the lead's lead program.
-  --   completed — the answer already painted into the transcript via the
-  --     prefix-bound stream (exactly how the lead's final answer renders
-  --     today); when no stream flowed (a non-streaming provider), the text
-  --     is appended so the turn is never silently empty. Canonical history
-  --     waits for conversation-manager's correlated terminal turn projection,
-  --     so the next queued turn can only start from committed context.
-  --   failed/killed — surfaced locally after the manager has committed the
-  --     corresponding failed/interrupted terminal projection.
-  local function finish_mag_run_result(body)
-    local turn = state.current_turn
-    if turn == nil or body.run_id ~= turn.run_id then return end
-    local run_id = turn.run_id
-    settle_pending_steer(turn)
-    for _, group in ipairs(turn.intake and turn.intake.groups or {}) do
-      if group.kind == "completion" then
-        -- The manager fence proves no canonical insertion. Preserve original
-        -- obligations, and require a fresh submit rather than retrying a failure.
-        if #state.pending_user_inputs == 0 then state.delivery_paused = true end
-        for _, obligation in ipairs(group.obligations) do
-          request_lifecycle:acquire_all(obligation.request_ids, obligation.id)
-        end
-        restore_prefix(group)
-      end
-    end
-    local request_ids = turn.request_ids or {}
-    local turn_obligation = turn_obligation_id(turn)
-    state.current_run_id = nil
-    state.current_turn = nil
-
-    if body.status == "completed" then
-      local decoded = decode_terminal_result(body.result)
-      if decoded.kind == "error" or decoded.kind == "malformed" then
-        local display = decoded.display or {
-          title = "Invalid agent result",
-          message = "The agent run returned malformed typed terminal data.",
-          retryable = false,
-        }
-        emit("nefor-tui", chat_protocol.error_appended {
-          title = display.title,
-          message = display.message,
-          retryable = display.retryable,
-        })
-        nefor.log.warn("agentic-loop: lead turn returned a business error", {
-          run_id = run_id,
-          error = display.message,
-        })
-        request_lifecycle:set_terminal(request_ids, "error", "", {
-          code = decoded.kind == "malformed" and "invalid_terminal_result" or "agent_error",
-          message = display.message,
-        })
-        request_lifecycle:release_all(request_ids, turn_obligation)
-        flush_deferred()
-        flush_pending_user_inputs()
-        return
-      end
-      local answer = decoded.value
-      nefor.log.info("agentic-loop: lead turn completed", {
-        run_id = run_id,
-        answer_len = #answer,
-      })
-      request_lifecycle:set_terminal(request_ids, "success", answer)
-      request_lifecycle:release_all(request_ids, turn_obligation)
-      flush_deferred()
-      flush_pending_user_inputs()
-      return
-    end
-
-    if body.status == "killed" then
-      -- The conversation manager's interrupted projection owns durable context.
-      nefor.log.info("agentic-loop: lead turn killed", {
-        run_id = run_id,
-      })
-      request_lifecycle:set_terminal(request_ids, "interrupted", "", {
-        code = "interrupted",
-        message = "request interrupted",
-      })
-      request_lifecycle:release_all(request_ids, turn_obligation)
-      if #state.pending_user_inputs > 0 then flush_pending_user_inputs() end
-      return
-    end
-
-    -- failed (and anything else terminal we don't recognize).
-    local unobserved_host_loss = turn.host_loss and not turn.begin_observed and not turn.manager_terminal
-    local failure = (unobserved_host_loss and turn.host_loss) or {
-      code = tostring(body.status or "failed"),
-      message = tostring(body.error or "agent run failed"),
-    }
-    if not unobserved_host_loss then
-      local display = error_display(failure.message)
-      emit("nefor-tui", chat_protocol.error_appended {
-        title = display.title,
-        message = display.message,
-        retryable = display.retryable,
-      })
-    end
-    -- Durable failed-turn context was committed by conversation-manager before
-    -- this local settlement path became eligible.
-    nefor.log.warn("agentic-loop: lead turn failed", {
-      run_id = run_id, error = failure.message, status = body.status,
-    })
-    request_lifecycle:set_terminal(request_ids, "error", "", failure)
-    request_lifecycle:release_all(request_ids, turn_obligation)
-    flush_deferred()
-    flush_pending_user_inputs()
-  end
-
-  -- A rejected execute has no kernel run or manager projection to wait for.
-  -- Keep it separate from accepted-run results and ignore stale/duplicate errors.
-  handle_execute_rejection = function(body)
-    local turn = state.current_turn
-    local p = state.lead_program
-    if p.run_id and not p.scope and not p.failed and body.in_reply_to == p.run_id then
-      p.failed = true
-      fail_open_requests({ code = "lead_execute_rejected", message = tostring(body.message) })
-      return true
-    end
-    if turn == nil or turn.result_body ~= nil or body.in_reply_to ~= turn.turn_id then return false end
-    local request_ids = turn.request_ids or {}
-    for _, group in ipairs(turn.intake and turn.intake.groups or {}) do
-      if group.kind == "completion" then
-        if #state.pending_user_inputs == 0 then state.delivery_paused = true end
-        for _, obligation in ipairs(group.obligations) do request_lifecycle:acquire_all(obligation.request_ids, obligation.id) end
-        restore_prefix(group)
-      end
-    end
-    state.current_run_id = nil
-    state.current_turn = nil
-    settle_pending_steer(turn)
-    local message = tostring(body.message or "Lead execution was rejected before starting")
-    emit("nefor-tui", chat_protocol.error_appended { title = "Lead execution rejected",
-      message = message, retryable = true })
-    request_lifecycle:set_terminal(request_ids, "error", "", {
-      code = "execute_rejected", message = message,
-    })
-    request_lifecycle:release_all(request_ids, turn_obligation_id(turn))
-    flush_deferred()
-    flush_pending_user_inputs()
-    return true
-  end
-
-  local function finish_fenced_turn(turn)
-    finish_mag_run_result(turn.result_body)
-    -- Reconciliation may have restored undelivered work. A dead host can
-    -- neither accept that work nor promote the queue to another Begin.
-    if turn.host_loss then fail_open_requests(turn.host_loss) end
-  end
-
-  local function join_turn_result(body)
-    local turn = state.current_turn
-    if turn == nil or body.run_id ~= turn.run_id then return end
-    turn.result_body = deep_clone(body)
-    turn.stopping = true
-    if turn.manager_terminal then finish_fenced_turn(turn); return end
-    -- All MAG writes (including teardown) precede its terminal envelope. A query
-    -- on the same manager mailbox therefore fences both the no-activation case
-    -- and delayed projections without guessing from kernel status.
-    if turn.terminal_query == nil then
-      turn.terminal_query = "lead-terminal-" .. envelope.uuid_lite()
-      emit("conversation-manager", conversation_protocol.context_request {
-        request_id = turn.terminal_query, conversation_id = state.conversation_id, turn_id = turn.turn_id, view = "deliveries" })
-    end
-  end
-
-  local function handle_mag_run_result(body)
-    local p = state.lead_program
-    if not p.run_id or body.run_id ~= p.run_id or p.failed then return end
-    p.failed, p.scope, p.commands = true, nil, nil
-    local loss = { code = "lead_run_ended", message = tostring(body.error or body.status) }
-    local turn = state.current_turn
-    if not turn then fail_open_requests(loss); return end
-    turn.host_loss = loss
-    if not turn.result_body then
-      join_turn_result({ run_id = p.run_id, status = "failed", error = loss.message })
-    end
-  end
-
-  local function handle_host_outcome(body)
-    local p, turn = state.lead_program, state.current_turn
-    if not turn or turn.result_body or body.run_id ~= p.run_id or body.host_binding ~= p.binding
-        or body.session_id ~= current_session_id() or body.port ~= "turns" or type(body.packet) ~= "table" or type(body.packet.value) ~= "table"
-        or body.packet.occurrence ~= turn.occurrence then return end
+  local function turn_reported(body)
+    if not turn or body.run_id ~= program.run_id or body.packet.occurrence ~= turn.begin.occurrence then return end
     local report = body.packet.value
-    if report.constructor == "Settled" then
-      confirm_host_prefix(turn.occurrence)
-      join_turn_result({ run_id = p.run_id, status = "completed", result = report.value })
-    elseif report.constructor == "Cancelled" then
-      confirm_host_prefix(turn.occurrence)
-      join_turn_result({ run_id = p.run_id, status = "killed" })
-    end
-  end
-
-  handle_host_rejection = function(body)
-    local p, turn = state.lead_program, state.current_turn
-    local rejected = p.commands and p.commands[body.in_reply_to]
-    if not rejected or body.run_id ~= p.run_id
-        or (body.host_binding ~= nil and body.host_binding ~= p.binding) then return false end
-
-    -- The wire is FIFO and MAG requires contiguous occurrences. Any commands
-    -- already sent beyond the hole cannot be admitted. Retire their wire IDs
-    -- before reusing the slots, so their eventual rejections cannot rewind us.
-    p.occurrence = rejected.occurrence - 1
-    local retry_begin, retry_cancel
-    for id, command in pairs(p.commands) do
-      if command.occurrence >= rejected.occurrence then
-        p.commands[id] = nil
-        if turn and turn.turn_id == command.turn_id then
-          if command.constructor == "Steer" then
-            restore_rejected_steer(turn, id)
-          elseif command ~= rejected then
-            if command.constructor == "Begin" then retry_begin = command else retry_cancel = command end
-          end
-        end
-      end
-    end
-    if not turn or turn.result_body or turn.manager_terminal then
-      flush_intake()
-    elseif rejected.turn_id == turn.turn_id and rejected.constructor == "Begin" then
-      handle_execute_rejection({ in_reply_to = turn.turn_id, message = body.error })
-    elseif rejected.turn_id == turn.turn_id and rejected.constructor == "Cancel" then
-      turn.stopping = false
-      emit("nefor-tui", chat_protocol.error_appended { title = "Stop rejected", message = tostring(body.error), retryable = true })
+    local result = report.value
+    if report.constructor == "Cancelled" then
+      turn_ended { status = "interrupted", error = { code = "interrupted", message = "request interrupted" } }
+    elseif result.constructor == "Ok" then
+      turn_ended { status = "success", answer = result.value }
     else
-      if retry_begin then send_to_lead("lead-begin-" .. envelope.uuid_lite(), "Begin", retry_begin.retry_value) end
-      if retry_cancel and state.current_turn == turn then
-        send_to_lead("lead-cancel-" .. envelope.uuid_lite(), "Cancel", retry_cancel.retry_value)
+      local shown = describe_failure(result.value.reason.value.message, opts.login_message)
+      turn_ended { status = "error", error = { code = "agent_error", message = shown.message }, shown = shown }
+    end
+  end
+
+  local function turn_recorded(change)
+    if not turn or change.turn_id ~= turn.id then return end
+    turn.recorded = true
+    if turn.ending then close_turn() end
+  end
+
+  local function message_recorded(change)
+    local recorded = change.message or change.completed_text_message
+    for i, message in ipairs(turn and turn.unrecorded or {}) do
+      if message.id == recorded.delivery_id then
+        table.remove(turn.unrecorded, i)
+        turn.begun = true
+        work_on(message.request_ids)
+        return waiting.settled(message)
       end
     end
+  end
+
+  local function cancel_turn()
+    if not turn or turn.stopping then return end
+    turn.stopping = true
+    program.cancel(turn.id)
+  end
+
+  -- MAG refused an input, and with it everything sent after that one.
+  local function input_refused(body)
+    local inputs = program.take_refused(body.in_reply_to)
+    if not inputs then return end
+    local reason = tostring(body.error)
+
+    -- What was meant for this turn waits for the next one.
+    local back, unrecorded = {}, {}
+    for _, message in ipairs(turn and turn.unrecorded or {}) do
+      local list = message.steer and message.steer >= inputs[1].number and back or unrecorded
+      list[#list + 1] = message
+    end
+    if #back > 0 then
+      turn.unrecorded, turn.refuses_steers = unrecorded, true
+      waiting.put_back(back)
+    end
+
+    for i, input in ipairs(inputs) do
+      local kind = input.constructor
+      -- An input for a turn that is over is not needed any more.
+      local needed = turn and input.value.turn_id == turn.id and not turn.ending and not turn.recorded
+      if needed and i > 1 and kind ~= "Steer" then
+        program.send_again(input)
+      elseif needed and kind == "Begin" then
+        turn.ending = { status = "error", error = { code = "execute_rejected", message = reason },
+          shown = { title = "Lead execution rejected", message = reason, retryable = true } }
+        close_turn()
+      elseif needed and kind == "Cancel" then
+        turn.stopping = false
+        tell_screen(chat_protocol.error_appended { title = "Stop rejected", message = reason, retryable = true })
+      end
+    end
+    deliver_waiting()
+  end
+
+  -- Drops the prompts that the lead has not read.
+  local function drop_prompts(code, message)
+    local steered = {}
+    for _, sent in ipairs(turn and turn.unrecorded or {}) do
+      if sent.steer then steered[#steered + 1] = sent end
+    end
+    waiting.drop_prompts(steered, { code = code, message = message })
+  end
+
+  -- Stops the turn. With `turn_id` it is meant for that turn only.
+  local function cancel(drop_waiting, turn_id)
+    if turn_id and (not turn or turn.id ~= turn_id or turn.recorded) then return end
+    paused = true
+    if drop_waiting or not turn then drop_prompts("interrupted", "Queued request was cancelled") end
+    cancel_turn()
+  end
+
+  -- Stops everything. MAG interrupts whatever the lead's run does at the moment,
+  -- and the run goes on to its next turn.
+  local function cancel_all()
+    paused = true
+    if turn then
+      turn.stopping = true
+      envelope.emit("mag", graph_protocol.interrupt_run { run_id = program.run_id })
+    end
+    drop_prompts("interrupted", "Queued request was cancelled")
+  end
+
+  local function turn_works_on(id)
+    for _, list in ipairs(turn and { turn, table.unpack(turn.unrecorded) } or {}) do
+      for _, other in ipairs(list.request_ids) do
+        if other == id then return true end
+      end
+    end
+    return false
+  end
+
+  local function fail_request(id, failure)
+    if not requests.stop(id, "error", failure) then return false end
+    waiting.drop(id)
+    -- It ends with the turn: until then the lead can still act on it.
+    if turn_works_on(id) then
+      work_on { id }
+      cancel_turn()
+    end
+    opts.cancel_workflow_request(id, failure)
     return true
   end
 
-  local function settle_unknown_requests(err)
-    state.current_run_id = nil
-    state.current_turn = nil
-    state.pending_user_inputs = {}
-    state.deferred_queue = {}
-    state.pending_steer = nil
-    return request_lifecycle:authority_lost(err)
+  function fail_all(failure)
+    for _, id in ipairs(requests.all_open()) do fail_request(id, failure) end
   end
 
-  local function handle_terminal_snapshot(body)
-    local turn = state.current_turn
-    if not turn or body.request_id ~= turn.terminal_query or body.conversation_id ~= state.conversation_id then return end
-    turn.terminal_query = nil
-    if body.found ~= true or type(body.context) ~= "table" then
-      settle_unknown_requests({ code = "terminal_context_unavailable", message = "Canonical terminal context unavailable" })
-      return
-    end
-    -- Projections normally precede the snapshot. Reconcile by immutable identity
-    -- as well, so a duplicate/delayed projection cannot restore committed work.
-    for _, message in ipairs(body.context.messages or {}) do
-      if message.turn_id == turn.turn_id and message.status == "completed" then
-        commit_initial_message(turn, message)
-        commit_steered_message({ message = message })
-      end
-    end
-    finish_fenced_turn(turn)
-  end
-
-  local terminal_turn_changes = {
-    turn_completed = true,
-    turn_failed = true,
-    turn_interrupted = true,
-  }
-
-  local function handle_conversation_projection_delta(body)
-    local change = body.change
-    if type(change) ~= "table" then return end
-    if body.conversation_id == nil or body.conversation_id ~= state.conversation_id then return end
-    local message = change.message or change.completed_text_message
-
-    if change.kind == "rewind_committed" then
-      -- The chat replaces the old draft and its optimistic human queue. Relay
-      -- completions are separate obligations and remain queued for later.
-      state.delivery_paused = true
-      discard_pending_inputs({ code = "conversation_rewound", message = "Queued request was dropped by rewind" })
-      return
-    end
-
-    if change.kind == "message_completed" then
-      local turn = state.current_turn
-      if turn and turn.intake and type(message) == "table" then
-        commit_initial_message(turn, message)
-      end
-      commit_steered_message({ message = message })
-    end
-
-    if terminal_turn_changes[change.kind] then
-      local turn = state.current_turn
-      if turn ~= nil and change.run_id == turn.run_id
-          and change.turn_id == turn.turn_id then
-        confirm_host_prefix(turn.occurrence)
-        turn.manager_terminal = true
-        if turn.result_body ~= nil then finish_fenced_turn(turn) end
-      end
-      return
-    end
-
-    local pending = state.pending_compaction
-    local change_request_id = change.request_id
-        or (type(change.compaction) == "table" and change.compaction.request_id)
-    if type(pending) == "table" and change_request_id == pending.request_id then
-      if change.kind == "context_compaction_completed" then
-        -- Both frontends display the manager's canonical completion.
-        state.pending_compaction = nil
-        flush_pending_user_inputs()
-      elseif change.kind == "context_compaction_failed" then
-        -- Both frontends display the manager's canonical failure as well.
-        state.pending_compaction = nil
-        flush_pending_user_inputs()
-        flush_deferred()
-      end
+  local function program_failed(body)
+    local message = tostring(body.message)
+    if program.load_failed(body) then
+      tell_screen(chat_protocol.error_appended { title = "Lead program failed to compile", message = message,
+        retryable = true })
+      fail_all { code = "lead_program_failed", message = message }
+    elseif program.start_refused(body) then
+      fail_all { code = "lead_execute_rejected", message = message }
     end
   end
 
-  local overrides = opts.resume_overrides or {}
-  local function restore_generation(provenance)
-    if not active_session or not active_session.resume_id then return end
-    if type(provenance) ~= "table" or type(provenance.provider) ~= "string" or provenance.provider == ""
-        or type(provenance.model) ~= "string" or provenance.model == "" then return end
-    -- Explicit choices for this opening take precedence over the saved turn.
-    local provider = overrides.provider or provenance.provider
-    local model = overrides.model or provenance.model
-    local effort = overrides.reasoning_effort or provenance.reasoning_effort
-    if provider ~= provenance.provider then effort = state.config.reasoning_effort end
-    if type(effort) ~= "string" or effort == "" then effort = nil end
-    local changed = state.config.provider ~= provider or state.config.model ~= model
-      or state.config.reasoning_effort ~= effort
-    state.config.provider, state.config.model, state.config.reasoning_effort =
-      provider, model, effort
-    if changed then
-      nefor.log.info("agentic-loop: /resume restored canonical conversation configuration", {
-        provider = state.config.provider,
-        model = state.config.model,
-        reasoning_effort = state.config.reasoning_effort,
+  local function program_ended(body)
+    if not program.ended(body) then return end
+    local lost = { code = "lead_run_ended", message = tostring(body.error or body.status) }
+    if not turn then return fail_all(lost) end
+    turn.lost = lost
+    if not turn.ending then turn_ended { status = "error", error = lost } end
+  end
+
+  -- The chat shows a /compact at once and waits for its end. When it gets as far
+  -- as the conversation, that end is recorded there. Until then it is this.
+  local function refuse_compaction(asked, message)
+    local current = model.current()
+    tell_screen(chat_protocol.compaction_failed { submission_id = asked.submission_id, trigger = asked.trigger,
+      provider = current.provider, model = current.model, message = message })
+  end
+
+  local function compaction_over()
+    compaction = nil
+    deliver_waiting()
+  end
+
+  local function compact(body)
+    local asked = { submission_id = nonempty(body.submission_id), trigger = body.trigger or "manual" }
+    if compaction or restoring() then
+      return refuse_compaction(asked, "conversation context operation is already in progress")
+    elseif turn then
+      return refuse_compaction(asked, "cannot compact context while a lead turn is running")
+    elseif not conversation_id then
+      return refuse_compaction(asked, "nothing to compact")
+    end
+    local snapshot, unusable = model.snapshot()
+    if not snapshot then return refuse_compaction(asked, unusable) end
+
+    compaction = asked
+    asked.request_id = new_id("conversation-compaction")
+    -- How much can be compacted is the manager's to say: a tool call stays
+    -- together with its result.
+    ask_about_conversation("conversation-context", { conversation_id = conversation_id, view = "model" }, function(answer)
+      local context = answer.context
+      if context.safe_history_cutoff == 0 then
+        refuse_compaction(asked, context.history_length == 0 and "nothing to compact"
+          or "canonical context is unavailable or has no safe compaction prefix")
+        return compaction_over()
+      end
+      ask_manager(conversation_protocol.context_compact_request {
+        request_id = asked.request_id, conversation_id = conversation_id, trigger = "manual",
+        provider = snapshot.provider, model = snapshot.model, provider_options = snapshot.provider_options,
+        epoch_id = context.policy_state.epoch_id, history_id = context.history_id,
+        context_watermark = context.watermark, history_cutoff = context.safe_history_cutoff,
       })
-    end
-    emit(nil, session_protocol.model_selection_ack {
-      provider = state.config.provider,
-      model = state.config.model,
-      reasoning_effort = effort,
-      selection_origin = "session_history",
-      session_id = active_session.session_id,
-      resume_id = active_session.resume_id,
-    })
+    end)
   end
 
-  local function handle_conversation_context_snapshot(body)
-    local pending = state.pending_context_request
-    if type(pending) ~= "table" or body.request_id ~= pending.id then return end
-    state.pending_context_request = nil
-    local resume = pending.reason == "resume"
-    local empty_resume = resume and body.found == false and body.conversation_id == nil
-    local found = body.found == true and (resume or body.conversation_id == state.conversation_id)
-    if not empty_resume and not found then
-      if pending.reason == "manual-compaction" then
-        local compaction = state.pending_compaction
-        state.pending_compaction = nil
-        compaction_failure("conversation context unavailable", compaction)
-      end
-      state.context_error = "conversation context unavailable"
-      if resume then
-        state.opening_failed = true
-        interrupt_opening_inputs()
-      else
-        fail_open_requests({ code = "context_unavailable", message = state.context_error })
-      end
-      emit("nefor-tui", chat_protocol.error_appended {
-        title = "Conversation context unavailable",
-        message = "Conversation manager returned no matching context.",
-        retryable = true,
-      })
-      return
-    end
-    state.context_error = nil
-    if resume then
-      state.conversation_id = body.conversation_id
-      restore_generation(body.last_generation)
-      if empty_resume then ensure_conversation_id() end
-      ensure_lead_program_loaded()
-    end
-    if pending.reason == "manual-compaction" then submit_manual_compaction(body.context) end
-    flush_pending_user_inputs()
-    flush_deferred()
-    request_lifecycle:recheck_all()
+  -- The conversation went on between the manager's answer and our request.
+  local function fact_rejected(body)
+    if not compaction or body.event_id ~= "compaction:" .. compaction.request_id .. ":requested" then return end
+    refuse_compaction(compaction,
+      error_value.display(body, "context_compaction_rejected", "context compaction rejected"))
+    compaction_over()
   end
 
-  local function handle_conversation_rejection(body)
-    -- The manager answers a fact without an ID too; that answer is for no one.
-    if body.event_id == nil then return end
-    local pending = state.pending_compaction
-    if type(pending) == "table"
-        and body.event_id == "compaction:" .. pending.request_id .. ":requested" then
-      state.pending_compaction = nil
-      compaction_failure(error_value.display(body, "context_compaction_rejected",
-        "context compaction rejected"), pending)
-      flush_pending_user_inputs()
-      flush_deferred()
-    end
+  local function compaction_recorded(change)
+    if compaction and change.request_id == compaction.request_id then compaction_over() end
   end
 
-  local function handle_conversation_query_rejection(body)
-    if body.request_id == nil then return end
-    local turn = state.current_turn
-    if turn and body.request_id == turn.terminal_query then
-      if body.conversation_id and body.conversation_id ~= state.conversation_id then return end
-      settle_unknown_requests({ code = "terminal_context_unavailable", message = tostring(body.code) })
-      return
-    end
-    local pending = state.pending_context_request
-    if type(pending) ~= "table" or body.request_id ~= pending.id then return end
-    if pending.reason ~= "resume" and body.conversation_id and body.conversation_id ~= state.conversation_id then return end
-    local message = body.message or tostring(body.code or "conversation context query rejected")
-    state.pending_context_request = nil
-    if pending.reason == "manual-compaction" then
-      local compaction = state.pending_compaction
-      state.pending_compaction = nil
-      compaction_failure(message, compaction)
-    end
-    state.context_error = message
-    if pending.reason == "resume" then
-      state.opening_failed = true
-      interrupt_opening_inputs()
-    else
-      fail_open_requests({ code = "context_unavailable", message = message })
-    end
-    emit("nefor-tui", chat_protocol.error_appended {
-      title = "Conversation context unavailable",
-      message = state.context_error,
-      retryable = true,
-    })
-    flush_pending_user_inputs()
-    flush_deferred()
-  end
-
-
-  -- Public API (consumed by cli/init.lua + chat surfaces).
-  function M.submit(text, submit_opts)
-    handle_chat_input_submit({ text = text, submission_id = submit_opts and submit_opts.submission_id })
-    return state.current_run_id
-  end
-  function M.cancel()      cancel() end
-  function M.cancel_all()  return cancel_all() end
-  function M.model_snapshot() return model_snapshot() end
-  function M.set_mode(mode) set_mode(mode) end
-
-  -- Relay an accepted root-owned result through the same FIFO as human input.
-  -- Idle admission and busy steering retain the same identity, cause and
-  -- obligation. Nested results never enter this destination-owner seam.
-  -- `completion` shape: { run_id, status = "success"|"failed", output|error }.
-  function M.relay_run_completion(completion)
-    if state.lead_program.failed or type(completion) ~= "table" then return false end
-    local request_ids = {}
-    for _, request_id in ipairs(RequestLifecycle.copy_ids(completion.request_ids)) do
-      if not request_lifecycle:is_forced(request_id) then request_ids[#request_ids + 1] = request_id end
-    end
-    local obligation_id = "delivery:" .. tostring(completion.run_id or envelope.uuid_lite())
-    local run_id = completion.run_id
-    if type(run_id) == "string" then
-      if state.delivered_runs[run_id] then return true end
-      state.delivered_runs[run_id] = true
-    end
-    -- Nobody waits for the result of work whose every request has ended.
-    if #request_ids == 0 and #(completion.request_ids or {}) > 0 then return true end
-    request_lifecycle:acquire_all(request_ids, obligation_id)
-    enqueue(state.deferred_queue, {
-      text = format_deferred(completion),
-      request_ids = request_ids,
-      obligation_id = obligation_id,
-    })
-    ensure_conversation_id()
-    ensure_lead_program_loaded()
-    flush_deferred()
-    return true
-  end
-
-  -- Explicit seam used by lead-workflow's canonical run registry. Obligations
-  -- are acquired before an async acknowledgement and released only after result
-  -- delivery has transferred to a continuation or an owning actor has settled.
-  function M.acquire_request_obligation(request_ids, obligation_id, session_id)
-    request_lifecycle:acquire_all(request_ids, obligation_id, session_id)
-  end
-
-  function M.settle_request_obligation(request_ids, obligation_id)
-    request_lifecycle:release_all(request_ids, obligation_id)
-  end
-
-  function M.record_request_outcome(request_ids, status, err)
-    request_lifecycle:record_outcome(request_ids, status, err)
-  end
-
-  function M.current_request_ids()
-    local turn = state.current_turn
-    return RequestLifecycle.copy_ids(turn and turn.request_ids or {})
-  end
-
-  function M.request_is_failing(request_id)
-    return request_lifecycle:is_forced(request_id)
-  end
-
-  function M.interrupt_request(request_id)
-    if type(request_id) ~= "string" or request_id == "" then return false end
-    local changed = request_lifecycle:force(request_id, "interrupted", {
-      code = "interrupted",
-      message = "request interrupted",
-    })
-    request_lifecycle:recheck(request_id)
-    return changed
-  end
-
-  -- MAG authority loss has no canonical run terminal to consume. Request
-  -- lifecycle authors only the coarser fact it owns: accepted outcomes are now
-  -- unknowable, and its correlated obligations are released.
-  function M.mag_authority_lost(err)
-    err = err or {
-      code = "mag_authority_lost",
-      message = "MAG execution authority was lost before accepted work settled",
-    }
-    release_lead_program()
-    state.lead_program.failed = true
-    return settle_unknown_requests(err)
-  end
-
-  function M.provider_readiness_changed(provider)
-    if provider ~= state.config.provider or not provider_ready() then return end
-    flush_deferred()
-    flush_pending_user_inputs()
-  end
-
-  function M.is_ready()
-    return loop_ready()
-  end
-
-  function M.fail_request(request_id, err)
-    if type(request_id) ~= "string" or request_id == "" then return false end
-    if not request_lifecycle:force(request_id, "error", err) then return false end
-
-    local retained = {}
-    for _, input in ipairs(state.pending_user_inputs) do
-      local ids_for_input, matches = {}, false
-      for _, id in ipairs(input.submission_ids or {}) do
-        if id == request_id then matches = true else ids_for_input[#ids_for_input + 1] = id end
-      end
-      if matches then request_lifecycle:release(request_id, "input:" .. request_id) end
-      if #ids_for_input > 0 then
-        input.submission_ids = ids_for_input
-        retained[#retained + 1] = input
-      end
-    end
-    state.pending_user_inputs = retained
-
-    local deferred = {}
-    for _, entry in ipairs(state.deferred_queue) do
-      local retained_ids, matched = {}, false
-      for _, id in ipairs(entry.request_ids or {}) do
-        if id == request_id then matched = true else retained_ids[#retained_ids + 1] = id end
-      end
-      if matched then
-        request_lifecycle:release(request_id, entry.obligation_id)
-      end
-      if #retained_ids > 0 or #(entry.request_ids or {}) == 0 then
-        entry.request_ids = retained_ids
-        deferred[#deferred + 1] = entry
-      end
-    end
-    state.deferred_queue = deferred
-
-    local pending = state.pending_steer
-    if pending then
-      for _, group in ipairs(pending.groups) do
-        for _, id in ipairs(group.request_ids) do
-          if id == request_id then
-            -- Already accepted by an actor: kill that actor, retain its input
-            -- obligation until terminal reconciliation determines insertion.
-            if state.current_turn then
-              request_lifecycle:acquire(request_id, turn_obligation_id(state.current_turn))
-              state.current_turn.request_ids[#state.current_turn.request_ids + 1] = request_id
-            end
-            kill_active_lead_run()
-            break
-          end
-        end
-      end
-    end
-    local turn = state.current_turn
-    if turn ~= nil then
-      for _, id in ipairs(turn.request_ids or {}) do
-        if id == request_id then kill_active_lead_run(); break end
-      end
-    end
-    cancel_workflow_request(request_id, err)
-    request_lifecycle:recheck(request_id)
-    return true
-  end
-
-  fail_open_requests = function(err)
-    for request_id, request in pairs(request_lifecycle.requests) do
-      if not request.completed then M.fail_request(request_id, err) end
-    end
-  end
-
-  -- Capability loss is not an effects-free invocation rejection. Whole requests
-  -- fail unknown first; cancellation then asks the surviving MAG authority to stop.
-  function M.capability_lost(peer, message)
-    fail_open_requests({ code = "capability_lost", authority = peer, outcome = "unknown",
-      message = message or "Capability lost; accepted effects are unknown" })
-  end
-
-  function M.expect_startup_resume(opening)
-    startup_opening = opening
-    state.resume_id = opening.resume_id
-  end
-
-  local input_handler = require("nefor.message_type").receiver {
-    [chat_protocol.submitted] = handle_chat_input_submit,
-    [chat_protocol.nudged] = function(body)
-      if body.text == nil then return steer_pending_inputs() end
-      -- Text steering belongs to this turn only. Never drain queued prompts
-      -- or create another request; the graph releases it after the tools.
-      local turn = state.current_turn
-      if turn and not turn.stopping and not turn.manager_terminal and type(body.text) == "string" then
-        send_to_lead("lead-steer-" .. envelope.uuid_lite(), "Steer", {
-          turn_id = turn.turn_id, messages = prompt_messages { { content = body.text } },
-        })
-      end
+  local changes = {
+    message_completed = message_recorded,
+    turn_completed = turn_recorded, turn_failed = turn_recorded, turn_interrupted = turn_recorded,
+    context_compaction_completed = compaction_recorded, context_compaction_failed = compaction_recorded,
+    -- The person goes back to an earlier prompt. What waited belongs to the
+    -- conversation they left.
+    rewind_committed = function()
+      paused = true
+      drop_prompts("conversation_rewound", "Queued request was dropped by rewind")
     end,
-    [chat_protocol.cancel_requested] = function(body) cancel(body.drop_queued == true, body.turn_id) end,
-    [chat_protocol.interrupt_all] = function() cancel_all() end,
-    [session_protocol.model_selected] = handle_chat_model_set,
-    [session_protocol.model_selection_ack] = handle_chat_model_set_ack,
-    [session_protocol.model_selection_failed] = handle_chat_model_set_failed,
-    [session_protocol.reasoning_selected] = handle_chat_reasoning_set,
   }
 
-  local function receive_msg(entry, before_attachment)
-    -- Targeted Step entries are private to the addressed peer.
-    if entry.origin == "step" and entry.target ~= nil then return end
-
-    local decoded = json_decode.owned(entry.payload)
-    if type(decoded) ~= "table" or type(decoded.body) ~= "table" then return end
-    local body = decoded.body
-    local kind = body.kind
-    local control = replay.bus_control(entry, decoded)
-
-    if kind == conversation_protocol.projection_delta.kind then
-      handle_conversation_projection_delta(body)
-      return
-    end
-    if kind == conversation_protocol.context_snapshot.kind then
-      local turn = state.current_turn
-      if turn and body.request_id == turn.terminal_query then handle_terminal_snapshot(body); return end
-      handle_conversation_context_snapshot(body)
-      return
-    end
-    if kind == conversation_protocol.fact_rejected.kind then
-      handle_conversation_rejection(body)
-      return
-    end
-    if kind == conversation_protocol.query_rejected.kind then
-      handle_conversation_query_rejection(body)
-      return
-    end
-
-    if control == session_protocol.session_start.kind then
-      if active_session and not pending_opening then return end -- The session is open.
-      if startup_opening and not replay.same_opening(startup_opening, body) then return end
-      active_session, startup_opening = body, nil
-      pending_opening = body.resume_id and body
-      state.resume_id = body.resume_id
-      return
-    elseif control == session_protocol.transition_failed.kind or control == session_protocol.resume_ended.kind then
-      local acquisition_failed = control == session_protocol.transition_failed.kind
-        and replay.failed_acquisition(startup_opening, body)
-      if not acquisition_failed and not replay.retires_opening(pending_opening, body) then return end
-      pending_opening, startup_opening = nil, nil
-      if control == session_protocol.transition_failed.kind then
-        state.opening_failed = true
-        interrupt_opening_inputs()
-      else
-        state.resume_id = nil
-        request_context("resume")
-      end
-      return
-    end
-
-    if not before_attachment then
-      local handle_input = input_handler(kind)
-      if handle_input then handle_input(body); return end
-      if kind == chat_protocol.compaction_requested.kind then handle_chat_compaction_request(body); return end
-    end
-
-    -- Turn-program load handshake.
-    if kind == graph_protocol.loaded.kind and decoded.from == "mag" then handle_lead_program_loaded(body); return end
-    if kind == graph_protocol.error.kind and decoded.from == "mag" then
-      if handle_host_rejection({ run_id = state.lead_program.run_id, in_reply_to = body.in_reply_to, error = body.message }) then return end
-      if body.in_reply_to == state.lead_program.run_id then handle_execute_rejection(body) else handle_lead_program_error(body) end
-      return
-    end
-
-    -- Turn lifecycle.
-    if kind == graph_protocol.run_started.kind and decoded.from == "mag" then handle_mag_run_started(body); return end
-    if kind == graph_protocol.host_rejected.kind and decoded.from == "mag" then handle_host_rejection(body); return end
-    if kind == graph_protocol.host_outcome.kind and decoded.from == "mag" then handle_host_outcome(body); return end
-    if kind == graph_protocol.run_result.kind and decoded.from == "mag" then handle_mag_run_result(body); return end
-
+  local function conversation_changed(body)
+    if not conversation_id or body.conversation_id ~= conversation_id or type(body.change) ~= "table" then return end
+    local follow = changes[body.change.kind]
+    if follow then follow(body.change) end
   end
 
-  local function configure(settings)
-    for _, key in ipairs({ "provider", "sessions_root", "tool_gate", "login_message" }) do
-      local value = settings[key]
-      if value ~= nil and (type(value) ~= "string" or value == "") then
-        return invalid(key .. " must be a non-empty string")
-      end
-    end
-    for _, key in ipairs({ "model", "reasoning_effort", "system" }) do
-      local value = settings[key]
-      if value ~= nil and type(value) ~= "string" then
-        return invalid(key .. " must be a string")
-      end
-    end
-    for _, key in ipairs({ "compose_context", "resolve_model_snapshot", "resolve_provider_readiness" }) do
-      if settings[key] ~= nil and type(settings[key]) ~= "function" then
-        return invalid(key .. " must be a function")
-      end
-    end
-    local program = settings.lead_program
-    local roots, build
-    if program ~= nil then
-      if type(program) ~= "table" then return invalid("lead_program must be a table") end
-      for _, key in ipairs({ "source_dir", "entry" }) do
-        local value = program[key]
-        if value ~= nil and (type(value) ~= "string" or value == "") then
-          return invalid("lead_program." .. key .. " must be a non-empty string")
-        end
-      end
-      local build_err
-      build, build_err = mag_workspace.project_build_options(program.project_build)
-      if build_err then return invalid("lead_program." .. build_err.message) end
-      if program.module_roots ~= nil then
-        local input = program.module_roots
-        if type(input) ~= "table" or #input == 0 then
-          return invalid("lead_program.module_roots must be a non-empty list of non-empty strings")
-        end
-        roots = {}
-        local count = 0
-        for key, root in pairs(input) do
-          if type(key) ~= "number" or key % 1 ~= 0 or key < 1 or key > #input
-              or type(root) ~= "string" or root == "" then
-            return invalid("lead_program.module_roots must be a dense list of non-empty strings")
-          end
-          roots[key] = root
-          count = count + 1
-        end
-        if count ~= #input then return invalid("lead_program.module_roots must be a dense list") end
-      end
-    end
-
-    if workspace_store == nil or settings.sessions_root ~= nil then
-      workspace_store = mag_workspace.new { sessions_root = settings.sessions_root }
-    end
-    for _, key in ipairs({ "provider", "compose_context", "tool_gate", "login_message",
-        "resolve_model_snapshot", "resolve_provider_readiness" }) do
-      if settings[key] ~= nil then state.config[key] = settings[key] end
-    end
-    for _, key in ipairs({ "model", "reasoning_effort", "system" }) do
-      local value = settings[key]
-      if value and value ~= "" then state.config[key] = value end
-    end
-    if program then
-      state.lead_program.project_build = build
-      state.lead_program.source_dir = program.source_dir or state.lead_program.source_dir
-      state.lead_program.entry = program.entry or state.lead_program.entry
-      state.lead_program.module_roots = roots or state.lead_program.module_roots
-    end
-    return true
+  local function saved_session_read(body)
+    if opening ~= "reading" or body.resume_id ~= opts.resume_id then return end
+    opening = "asking"
+    ask_about_conversation("conversation-context", { scope = "active_lead", view = "model" }, function(answer)
+      opening = nil
+      conversation_id = answer.conversation_id
+      model.restore(answer.last_generation)
+      prepare_lead()
+      deliver_waiting()
+      requests.settle()
+    end)
   end
 
-  local configured, err = configure(opts)
-  if not configured then return nil, err end
-  local initial_provider, initial_gate, initial_login = state.config.provider, state.config.tool_gate, state.config.login_message
-  local initial_source, initial_entry = state.lead_program.source_dir, state.lead_program.entry
-  opts = nil
-
-
-  -- Lifecycle is consumed at the same position as ordinary intake.
-
-  M.name        = "agentic-loop"
-  M.receive_msg = receive_msg
-  M.send_msg    = function(_) end
-  if test_hooks then
-    M._internals = {
-      configure = configure,
-      state = state,
-      request_lifecycle = request_lifecycle,
-      reset = function()
-        state.config = {
-          provider = initial_provider,
-          tool_gate = initial_gate,
-          login_message = initial_login,
-          model = nil,
-          reasoning_effort = nil,
-          system = nil,
-          compose_context = nil,
-          resolve_model_snapshot = nil,
-          resolve_provider_readiness = nil,
-        }
-        state.pending_model_selection = nil
-        state.lead_program = {
-          source_dir = initial_source,
-          entry = initial_entry,
-          module_roots = nil,
-          hash = nil,
-          load_id = nil,
-        }
-        state.conversation_id = nil
-        state.pending_compaction = nil
-        state.pending_context_request = nil
-        state.context_error = nil
-        active_session, startup_opening, pending_opening = nil, nil, nil
-        state.opening_failed = nil
-        state.resume_id = nil
-        state.current_run_id = nil
-        state.current_turn = nil
-        state.deferred_queue = {}
-        state.pending_user_inputs = {}
-        state.delivered_runs = {}
-        state.delivery_paused = false
-        state.pending_steer = nil
-        request_lifecycle:reset()
-        envelope._reset()
-      end,
-    }
+  local function session_not_opened(body)
+    if opening ~= "reading" or body.resume_id ~= opts.resume_id then return end
+    opening = "failed"
+    drop_prompts("interrupted", "Session reconstruction did not complete")
+    requests.settle()
   end
 
-  return M
+  local function submit(body)
+    local text, id = nonempty(body.text), nonempty(body.submission_id)
+    if not text and not id then return end
+    id = id or new_id("submission")
+    if not requests.add(id) then return end
+    local function refuse(code, message)
+      requests.finish({ id }, "error", nil, { code = code, message = message })
+    end
+    if not text then return refuse("invalid_prompt", "A prompt needs text") end
+    if program.phase == "over" then return refuse("lead_run_ended", "Lead host has ended; open a new session") end
+
+    paused = false
+    waiting.add("person", text, { id }, "input:" .. id)
+    if opening == "failed" then return drop_prompts("interrupted", "Queued request was cancelled") end
+    prepare_lead()
+    if provider_ready() then deliver_waiting() end
+  end
+
+  -- What the person says to the turn that runs. Without text, it is what waits.
+  local function nudge(body)
+    if body.text == nil then return steer_waiting() end
+    local text = nonempty(body.text)
+    if text and turn and not turn.stopping and not turn.recorded then
+      program.steer(turn.id, { { text = text, request_ids = {} } })
+    end
+  end
+
+  local handlers = {
+    [chat_protocol.submitted.kind] = submit,
+    [chat_protocol.nudged.kind] = nudge,
+    [chat_protocol.cancel_requested.kind] = function(body) cancel(body.drop_queued == true, body.turn_id) end,
+    [chat_protocol.interrupt_all.kind] = cancel_all,
+    [chat_protocol.compaction_requested.kind] = compact,
+    [session_protocol.model_selected.kind] = model.ask,
+    [session_protocol.model_selection_ack.kind] = model.accepted,
+    [session_protocol.model_selection_failed.kind] = model.refused,
+    [session_protocol.reasoning_selected.kind] = model.set_effort,
+    [session_protocol.resume_ended.kind] = saved_session_read,
+    [session_protocol.transition_failed.kind] = session_not_opened,
+    [conversation_protocol.projection_delta.kind] = conversation_changed,
+    [conversation_protocol.context_snapshot.kind] = manager_answered,
+    [conversation_protocol.fact_rejected.kind] = fact_rejected,
+    [graph_protocol.loaded.kind] = function(body) if program.loaded(body) then deliver_waiting() end end,
+    [graph_protocol.run_started.kind] = function(body) if program.started(body) then deliver_waiting() end end,
+    [graph_protocol.error.kind] = program_failed,
+    [graph_protocol.host_outcome.kind] = turn_reported,
+    [graph_protocol.host_rejected.kind] = input_refused,
+    [graph_protocol.run_result.kind] = program_ended,
+  }
+
+  local actor = { name = "agentic-loop" }
+
+  function actor.receive_msg(entry)
+    -- A message addressed to one peer is that peer's.
+    if entry.target then return end
+    local message = json_decode.shared(entry.payload)
+    local handle = type(message) == "table" and type(message.body) == "table" and handlers[message.body.kind]
+    if handle then handle(json_decode.owned(entry.payload).body) end
+  end
+
+  function actor.submit(text, options)
+    submit { text = text, submission_id = options and options.submission_id }
+  end
+
+  function actor.cancel() cancel() end
+  actor.cancel_all = cancel_all
+  actor.model_snapshot = model.current
+
+  -- Whether the lead takes prompts.
+  function actor.is_ready() return not opening and not compaction end
+
+  function actor.provider_readiness_changed(provider)
+    if provider == model.current().provider and provider_ready() then deliver_waiting() end
+  end
+
+  actor.request_is_failing = requests.is_stopped
+  actor.fail_request = fail_request
+  function actor.interrupt_request(id)
+    return requests.stop(id, "interrupted", { code = "interrupted", message = "request interrupted" })
+  end
+
+  -- A process that did work for the lead is gone, and nobody knows how far that
+  -- work got.
+  function actor.capability_lost(peer, message)
+    fail_all { code = "capability_lost", authority = peer, outcome = "unknown",
+      message = message or "Capability lost; accepted effects are unknown" }
+  end
+
+  -- MAG itself is gone, so no turn will report its end.
+  function actor.mag_authority_lost(failure)
+    program.lost()
+    turn = nil
+    waiting.clear()
+    requests.end_all(failure)
+  end
+
+  -- The rest is for lead-workflow. A workflow holds the requests of the turn
+  -- that started it until its result is here.
+  function actor.current_request_ids()
+    return turn and table.move(turn.request_ids, 1, #turn.request_ids, 1, {}) or {}
+  end
+
+  actor.acquire_request_obligation = requests.hold
+  actor.settle_request_obligation = requests.release
+  actor.record_request_outcome = requests.workflow_failed
+
+  -- `result`: { run_id, run_name, request_ids, status, output, error }, where
+  -- status is "success" or "failed".
+  function actor.relay_run_completion(result)
+    if program.phase == "over" or relayed[result.run_id] then return end
+    relayed[result.run_id] = true
+    local all, wanting = result.request_ids or {}, {}
+    for _, id in ipairs(all) do
+      if not requests.is_stopped(id) then wanting[#wanting + 1] = id end
+    end
+    -- Nobody waits for the result of work whose every request was stopped.
+    if #all > 0 and #wanting == 0 then return end
+    waiting.add("result", result_text.format_deferred(result), wanting, "delivery:" .. result.run_id)
+    prepare_lead()
+    deliver_waiting()
+  end
+
+  return actor
 end
 
-return { new = new }
+return M

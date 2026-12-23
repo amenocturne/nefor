@@ -4389,7 +4389,7 @@ return function(phase, value)
     local frontend = require("frontend.startup")
     local prepare = frontend.prepare
     frontend.prepare = function(opts)
-      opts.apply_mode = function(_, loop) loop.set_mode("safe") end
+      opts.startup.mode = "safe"
       local opening = prepare(opts)
       local exit = opening.cli_process_exit
       local expected = {case:?} == "verdict-first" and "tool-gate" or "basic-tools"

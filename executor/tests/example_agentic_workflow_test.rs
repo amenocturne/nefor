@@ -63,6 +63,19 @@ fn selection_only_reaches_mag_with_the_next_begin() {
 }
 
 #[test]
+fn every_request_ends_once() {
+    let lua = Lua::new();
+    install_stub_nefor(&lua).expect("install nefor stub");
+    set_package_path(&lua).expect("set package.path");
+    lua.load(include_str!(
+        "../../tests/lua/agentic-loop/request_ends_test.lua"
+    ))
+    .set_name("tests/lua/agentic-loop/request_ends_test.lua")
+    .exec()
+    .expect("every request must end exactly once");
+}
+
+#[test]
 fn deferred_mag_result_text() {
     let lua = Lua::new();
     set_package_path(&lua).expect("set package.path");

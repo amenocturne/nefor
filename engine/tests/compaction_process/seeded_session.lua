@@ -34,7 +34,7 @@ function M.start(reader, resumed_sessions, resume_id)
   local loop = assert(require("libs.agentic-loop").new {
     resume_id = resume_id,
     current_session_id = sessions.current_id, sessions_root = DIR .. "/sessions",
-    cancel_workflow_request = function() end, tool_gate = "tool-gate",
+    cancel_workflow_request = function() end,
     login_message = "Sign in to the configured provider before retrying.",
     provider = "gpt", model = "gpt-test", system = "Synthetic lead",
     resolve_model_snapshot = function()

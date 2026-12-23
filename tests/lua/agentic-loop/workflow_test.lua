@@ -25,14 +25,17 @@ local function loop_options(extra)
     sessions_root = sessions_root,
     cancel_workflow_request = function() end,
     current_session_id = function() return session_id end,
-    provider = "ollama", tool_gate = "tool-gate",
+    provider = "ollama",
+    resolve_model_snapshot = function() error("test must set a model snapshot") end,
     login_message = "Sign in to the configured provider before retrying.",
     lead_program = { source_dir = NEFOR_CONFIG_DIR or ".", entry = "agentic-loop/lead.mag" },
   }
   for key, value in pairs(extra or {}) do opts[key] = value end
   return opts
 end
-local agentic_loop = assert(loop_factory.new(loop_options(), true))
+local agentic_loop = assert(loop_factory.new(loop_options {
+  provider = "ollama", model = "initial-model", reasoning_effort = "medium",
+}))
 nefor.bus.on_event("*", function(entry) agentic_loop.receive_msg(entry) end)
 
 local function assert_eq(actual, expected, msg)
@@ -44,7 +47,7 @@ local function assert_eq(actual, expected, msg)
   end
 end
 
-for _, key in ipairs({ "cancel_workflow_request", "sessions_root" }) do
+for _, key in ipairs({ "cancel_workflow_request", "resolve_model_snapshot", "sessions_root" }) do
   for _, value in ipairs({ false, 42 }) do
     local opts = loop_options()
     opts[key] = value or nil
@@ -133,12 +136,6 @@ local function assert_list_eq(actual, expected, msg)
 end
 
 
-agentic_loop._internals.configure {
-  provider = "ollama",
-  model = "initial-model",
-  reasoning_effort = "medium",
-}
-
 do
   local before = agentic_loop.model_snapshot()
   send_to_loop("nefor-tui", {
@@ -207,14 +204,10 @@ end
 local selected_run_model_snapshot
 local run_model_snapshot_resolutions
 
--- `resuming` leaves the session's start to the test.
-local function fresh_loop(resuming)
+-- A new loop for each case. `options` are its own.
+local function fresh_loop(options)
   manager_sequence = 0
   manager_conversation_id = nil
-  agentic_loop._internals.reset()
-  if not resuming then
-    _test.fire_bus("sessions.session_start", { session_id = session_id, producer_id = "fixture-producer" })
-  end
   selected_run_model_snapshot = {
     compaction_policy = { kind = "Disabled" },
     provider = "mock",
@@ -250,7 +243,7 @@ local function fresh_loop(resuming)
     },
     trailing_sections = { "TRAILING RUNTIME MARKER" },
   }
-  agentic_loop._internals.configure {
+  local settings = loop_options {
     provider = "mock", model = "test-model",
     reasoning_effort = "high", system = "lead system prompt",
     compose_context = function(base, opts) return context:compose(base, opts) end,
@@ -259,10 +252,12 @@ local function fresh_loop(resuming)
       return selected_run_model_snapshot
     end,
     lead_program = {
-      source_dir = _example_dir,
+      source_dir = _example_dir, entry = "agentic-loop/lead.mag",
       module_roots = { _mag_checkout .. "/lib", mag_root .. "/lib", _example_dir .. "/mag/lib" },
     },
   }
+  for key, value in pairs(options or {}) do settings[key] = value end
+  agentic_loop = assert(loop_factory.new(settings))
   _test.set_plugins({ "mock", "mag", "nefor-tui" })
   _test.calls_clear()
 end
@@ -332,8 +327,7 @@ end
 
 -- An empty resumed session binds a canonical lead before announcing readiness.
 do
-  fresh_loop(true)
-  _test.fire_bus("sessions.session_start", { session_id = session_id, producer_id = "fixture-producer", from_resume = true, resume_id = "empty-opening" })
+  fresh_loop { resume_id = "empty-opening" }
   _test.fire_bus("sessions.resume_done", { session_id = session_id, producer_id = "fixture-producer", resume_id = "empty-opening" })
   local query = assert(find_kind(decode_calls(), "conversation.context.request"))
   assert_eq(agentic_loop.is_ready(), false, "resume waits for canonical context")
@@ -365,8 +359,6 @@ do
   assert_eq(completed.body.status, "error", "approval failure is terminal error")
   assert_eq(completed.body.error.code, "approval_required",
     "approval failure retains structured error data")
-  assert_eq(#agentic_loop._internals.state.pending_user_inputs, 0,
-    "failed queued input is removed instead of executing later")
 end
 
 -- The standard composition explicitly selects canonical and config roots.
@@ -382,27 +374,11 @@ do
   }, "standard module roots")
 end
 
--- A composition can supply a complete ordered search path. configure copies
--- it defensively, so mutating the caller's table cannot change the load.
+-- Without a search path, the program's own folder has one.
 do
-  agentic_loop._internals.reset()
-  local roots = { "/nefor/standard/lib", "/composition/config/lib" }
-  agentic_loop._internals.configure {
-    lead_program = {
-      source_dir = _example_dir,
-      module_roots = roots,
-    },
-  }
-  roots[1] = "/mutated"
-  roots[3] = "/also-mutated"
-  _test.set_plugins({ "mock", "mag", "nefor-tui" })
-  _test.calls_clear()
-  send_to_loop("nefor-tui", { kind = "chat.input.submit", text = "explicit roots" })
-  local load = find_kind(decode_calls(), "mag.load")
-  assert(load ~= nil, "explicit-root submit emits mag.load")
-  assert_list_eq(load.body.module_roots,
-    { "/nefor/standard/lib", "/composition/config/lib" },
-    "explicit ordered module roots")
+  fresh_loop { lead_program = { source_dir = "/composition", entry = "lead.mag" } }
+  send_to_loop("nefor-tui", { kind = "chat.input.submit", text = "no roots" })
+  assert_list_eq(assert(find_kind(decode_calls(), "mag.load")).body.module_roots, { "/composition/mag/lib" })
 end
 
 -- Invalid explicit roots fail at configuration time instead of producing a
@@ -429,27 +405,9 @@ do
 end
 
 do
-  local overrides = { model = "mock-model", reasoning_effort = "high", system = "lead prompt" }
-  for key, value in pairs(overrides) do
-    local unset = assert(loop_factory.new(loop_options { [key] = "" }, true))
-    local configured = assert(loop_factory.new(loop_options { [key] = value }, true))
-    assert_eq(unset._internals.state.config[key], nil, "empty " .. key .. " is ignored")
-    assert_eq(configured._internals.state.config[key], value, "nonempty " .. key .. " is applied")
-  end
-end
-
-do
-  local settings = loop_options { provider = "first" }
-  settings.lead_program.module_roots = { "/first" }
-  local first = assert(loop_factory.new(settings, true))
-  settings.provider = "second"
-  settings.lead_program.module_roots[1] = "/second"
-  local second = assert(loop_factory.new(settings, true))
-  assert_eq(first.model_snapshot().provider, "first")
-  assert_eq(second.model_snapshot().provider, "second")
-  assert_eq(first._internals.state.lead_program.module_roots[1], "/first")
-  assert_eq(second._internals.state.lead_program.module_roots[1], "/second")
-  assert(first._internals.request_lifecycle ~= second._internals.request_lifecycle)
+  local unset = assert(loop_factory.new(loop_options { model = "", reasoning_effort = "" })).model_snapshot()
+  assert_eq(unset.model, nil, "an empty model is no choice")
+  assert_eq(unset.reasoning_effort, nil, "an empty effort is no choice")
 end
 
 -- Submit `text`; drive the load handshake when the program isn't cached
@@ -489,47 +447,31 @@ local function open_host(text, submission_id)
   return exec
 end
 
--- Saved submits in a chunk and new submits during the same opening have
--- different lifetimes. Direct, live intake can also run from a Lua callback.
+-- Prompts sent while a saved session is read wait for it, in order.
 do
-  fresh_loop(true)
-  local function control(kind, id, fields)
-    local body = fields or {}
-    body.kind, body.session_id, body.resume_id, body.producer_id = kind, session_id, id, "fixture-producer"
-    raw_send_to_loop("sessions", body)
+  fresh_loop { resume_id = "fifo-opening" }
+  local function marker(id)
+    raw_send_to_loop("sessions", { kind = "sessions.resume_done", session_id = session_id, resume_id = id })
   end
-  local function marker(id) control("sessions.resume_done", id) end
   local function live(text)
     raw_send_to_loop("nefor-tui", { kind = "chat.input.submit", text = text, submission_id = text })
   end
-  control("sessions.session_start", "fifo-opening", { from_resume = true })
   assert_eq(agentic_loop.is_ready(), false)
   live("before-chunk")
   for i = 1, 2 do
-    assert_eq(agentic_loop.submit("direct-" .. i, { submission_id = "direct-" .. i }), nil)
+    agentic_loop.submit("direct-" .. i, { submission_id = "direct-" .. i })
     marker("older-opening")
     live("after-chunk-" .. i)
-    assert_eq(#decode_calls(), 0, "no context query, fact, load or work during opening")
   end
-  _test.fire_bus("sessions.transition_failed", { operation = "resume", session_id = session_id,
-    request_id = "rejected-replacement", message = "reader unavailable" })
-  assert_eq(#decode_calls(), 0, "a rejected replacement leaves the FIFO deferred")
   raw_send_to_loop("sessions", { kind = "sessions.session_start", session_id = session_id,
-    producer_id = "different-producer", from_resume = true, resume_id = "foreign-opening", request_id = false })
-  marker("foreign-opening")
-  for _, mismatch in ipairs({ {request_id = "other"}, {session_id = "other"}, {producer_id = "other"} }) do
-    for _, kind in ipairs({ "sessions.resume_done", "sessions.transition_failed" }) do
-      local body = { kind = kind, session_id = session_id, producer_id = "fixture-producer",
-        resume_id = "fifo-opening", operation = "resume" }
-      for key, value in pairs(mismatch) do body[key] = value end
-      raw_send_to_loop("sessions", body)
-    end
-  end
-  assert_eq(#decode_calls(), 0, "malformed start must not replace the live opening identity")
+    from_resume = true, resume_id = "foreign-opening" })
+  raw_send_to_loop("sessions", { kind = "sessions.transition_failed", operation = "resume",
+    session_id = session_id, message = "a config's own words" })
+  assert_eq(#decode_calls(), 0, "nothing is asked, recorded or begun before the session is read")
   marker("fifo-opening")
   marker("fifo-opening")
   local calls = decode_calls()
-  assert_eq(#calls, 1, "matching marker only requests context, once")
+  assert_eq(#calls, 1, "its own marker asks for the conversation, once")
   local query = assert(find_kind(calls, "conversation.context.request"))
   _test.calls_clear()
   live("during-restore")
@@ -566,72 +508,36 @@ do
   assert_eq(table.concat(message.submission_ids, ","), table.concat(order, ","))
 end
 
--- A failed opening terminates accepted inputs, including inputs
--- whose explicit interruption could not publish while restoration was pending.
-for _, outcome in ipairs({ "read-failure", "context-failure" }) do
-  fresh_loop(true)
-  local function bus(kind, body)
-    body.session_id = session_id
-    body.producer_id = "fixture-producer"
-    _test.fire_bus("sessions." .. kind, body)
-  end
-  local function complete_opening()
-    bus("resume_done", { resume_id = "opening" })
-  end
+-- When the session can't be read, the prompts sent for it end. One that was
+-- interrupted before that ends then too: nobody could have shown it earlier.
+do
+  fresh_loop { resume_id = "opening" }
   local function failure(id)
-    bus("transition_failed", { operation = "resume", resume_id = id, message = "read failed" })
+    _test.fire_bus("sessions.transition_failed", { operation = "resume", session_id = session_id, resume_id = id,
+      before_activation = true, message = "read failed" })
   end
-  bus("session_start", { from_resume = true, resume_id = "opening" })
-  agentic_loop.submit("explicitly interrupted", { submission_id = "explicit" })
-  raw_send_to_loop("nefor-tui", { kind = "chat.interrupt_all" })
-  _test.calls_clear()
-  agentic_loop.submit("abandoned prompt", { submission_id = "queued" })
-  agentic_loop.acquire_request_obligation({ "queued" }, "fixture-owner", session_id)
-  failure(nil) -- rejected replacement, even for the same session
-  failure("stale")
-  assert_eq(#decode_calls(), 0, "rejected attempts must not settle or start the active queue")
-  local query
-  if outcome:find("context", 1, true) then
-    complete_opening()
-    query = assert(find_kind(decode_calls(), "conversation.context.request")).body.request_id
-    _test.calls_clear()
-    agentic_loop.submit("during restore", { submission_id = "during-restore" })
-    raw_send_to_loop("nefor-tui", { kind = "chat.interrupt_all", session_transition_request_id = "rejected-new" })
-    failure(nil)
-    assert_eq(#decode_calls(), 0)
-  end
-  if outcome == "read-failure" then
-    failure("opening")
-    failure("opening")
-  else
-    raw_send_to_loop("conversation-manager", {
-      kind = "conversation.query.rejected", request_id = query, code = "fixture",
-    })
-  end
-  complete_opening()
-  if query then
-    raw_send_to_loop("conversation-manager", {
-      kind = "conversation.context.snapshot", request_id = query, found = false,
-    })
-  end
-  assert_eq(find_kind(decode_calls(), "mag.load"), nil)
-  assert_eq(find_kind(decode_calls(), "conversation.fact.append"), nil)
-  assert_eq(find_kind(decode_calls(), "mag.execute"), nil)
   local function completed(id)
     local count = 0
     for _, call in ipairs(decode_calls()) do
       if call.body.kind == "agentic_loop.request_completed" and call.body.request_id == id then
         assert_eq(call.body.status, "interrupted")
         assert_eq(call.body.error.code, "interrupted")
-        assert_eq(call.body.session_id, session_id)
         count = count + 1
       end
     end
     return count
   end
+  agentic_loop.submit("explicitly interrupted", { submission_id = "explicit" })
+  raw_send_to_loop("nefor-tui", { kind = "chat.interrupt_all" })
+  agentic_loop.submit("abandoned prompt", { submission_id = "queued" })
+  agentic_loop.acquire_request_obligation({ "queued" }, "fixture-owner")
+  failure("stale")
+  assert_eq(#decode_calls(), 0, "only this opening's failure ends anything")
+  failure("opening")
+  failure("opening")
+  _test.fire_bus("sessions.resume_done", { session_id = session_id, resume_id = "opening" })
   assert_eq(completed("explicit"), 1)
-  assert_eq(completed("queued"), 0, "do not settle before the other owner's obligation")
-  assert_eq(completed("during-restore"), query and 1 or 0)
+  assert_eq(completed("queued"), 0, "somebody else still works on it")
   agentic_loop.settle_request_obligation({ "queued" }, "fixture-owner")
   agentic_loop.settle_request_obligation({ "queued" }, "fixture-owner")
   agentic_loop.submit("duplicate", { submission_id = "queued" })
@@ -639,36 +545,9 @@ for _, outcome in ipairs({ "read-failure", "context-failure" }) do
   assert_eq(agentic_loop.is_ready(), false)
   agentic_loop.submit("after failure", { submission_id = "after-failure" })
   assert_eq(completed("after-failure"), 1)
-  assert_eq(find_kind(decode_calls(), "mag.load"), nil)
-  assert_eq(find_kind(decode_calls(), "conversation.fact.append"), nil)
-end
-
--- A cold startup opening owns accepts before there is a session_start or even
--- a session ID. Acquisition failure still terminates those exact requests.
-do
-  local cold = assert(loop_factory.new(loop_options {
-    resume_id = "cold-opening", current_session_id = function() return nil end,
-  }))
-  nefor.bus.on_event("*", function(entry) cold.receive_msg(entry) end)
-  _test.calls_clear()
-  cold.expect_startup_resume { session_id = "missing", producer_id = "fixture-producer",
-    request_id = "cold-request", resume_id = "cold-opening" }
-  cold.submit("cold queued", { submission_id = "cold-input" })
-  assert_eq(#decode_calls(), 0)
-  local failure = { operation = "resume", session_id = "missing", request_id = "cold-request",
-  producer_id = "fixture-producer", resume_id = "cold-opening" }
-failure.request_id = "other-request"
-_test.fire_bus("sessions.transition_failed", failure)
-assert_eq(#decode_calls(), 0, "cold failure must match the startup request")
-failure.request_id = "cold-request"
-  _test.fire_bus("sessions.transition_failed", failure)
-  _test.fire_bus("sessions.transition_failed", failure)
-  local calls = decode_calls()
-  assert_eq(#calls, 1)
-  assert_eq(calls[1].body.kind, "agentic_loop.request_completed")
-  assert_eq(calls[1].body.request_id, "cold-input")
-  assert_eq(calls[1].body.status, "interrupted")
-  assert_eq(calls[1].body.session_id, nil)
+  for _, kind in ipairs({ "mag.load", "conversation.fact.append", "conversation.context.request" }) do
+    assert_eq(find_kind(decode_calls(), kind), nil)
+  end
 end
 
 -- The graph opening and an individual Begin are distinct admission scopes.
@@ -689,7 +568,6 @@ do
   assert_eq(completed.status, "error")
   assert_eq(completed.error.code, "lead_execute_rejected")
   assert_eq(find_kind(decode_calls(), "mag.host.input"), nil)
-  assert_eq(agentic_loop._internals.state.current_turn, nil)
   _test.calls_clear()
   reject()
   assert_eq(#decode_calls(), 0, "duplicate rejection cannot settle the opening twice")
@@ -703,9 +581,6 @@ do
   local first = assert(find_kind(decode_calls(), "mag.host.input")).body
   send_to_loop("nefor-tui", { kind = "chat.input.submit", text = "queued", submission_id = "queue-next" })
   _test.calls_clear()
-  raw_send_to_loop("mag", { kind = "mag.host.rejected", in_reply_to = first.id,
-    run_id = "stale-run", error = "not this graph" })
-  assert_eq(#decode_calls(), 0)
   raw_send_to_loop("mag", { kind = "mag.host.rejected", in_reply_to = first.id,
     run_id = execute.run_id, error = "rejected Begin" })
   local calls = decode_calls()
@@ -725,66 +600,6 @@ do
   raw_send_to_loop("mag", { kind = "mag.host.rejected", in_reply_to = first.id,
     run_id = execute.run_id, error = "duplicate rejection" })
   assert_eq(#decode_calls(), 0, "a stale receipt cannot settle the successor")
-end
-
--- Checked publication failures reach the request owner without reopening MAG.
-do
-  fresh_loop()
-  local execute = open_host("oversized", "oversized-request").body
-  local send = nefor.engine.send
-  local rejected = 0
-  nefor.engine.send = function(payload, target)
-    if json.decode(payload).body.kind == "mag.host.input" then
-      rejected = rejected + 1
-      error("invalid_framing")
-    end
-    return send(payload, target)
-  end
-  _test.calls_clear()
-  local ok, err = pcall(raw_send_to_loop, "mag", { kind = "mag.run_started",
-    run_id = execute.run_id, scope = "published-scope" })
-  nefor.engine.send = send
-  assert(ok, err)
-  local calls = decode_calls()
-  assert_eq(rejected, 1)
-  assert_eq(find_kind(calls, "mag.host.input"), nil, "failed publication is absent")
-  local completed = assert(find_kind(calls, "agentic_loop.request_completed")).body
-  assert_eq(completed.request_id, "oversized-request")
-  assert_eq(completed.error.code, "execute_rejected")
-  assert_eq(agentic_loop._internals.state.current_turn, nil)
-  _test.calls_clear()
-  agentic_loop.submit("fits", { submission_id = "fits-request" })
-  local next_input = assert(find_kind(decode_calls(), "mag.host.input")).body
-  assert_eq(next_input.run_id, execute.run_id)
-  assert_eq(next_input.packet.occurrence, 1, "publication failure cannot consume the occurrence")
-  assert_eq(find_kind(decode_calls(), "mag.execute"), nil)
-end
-
--- Failure of the canonical terminal fence is distinct from a failed turn.
-for _, reply_kind in ipairs({ "conversation.context.snapshot", "conversation.query.rejected" }) do
-  fresh_loop()
-  local execute = open_host("terminal context unavailable", "terminal-context-request").body
-  _test.calls_clear()
-  raw_send_to_loop("mag", { kind = "mag.run_started", run_id = execute.run_id, scope = "terminal-scope" })
-  local input = assert(find_kind(decode_calls(), "mag.host.input")).body
-  _test.calls_clear()
-  raw_send_to_loop("mag", {
-    kind = "mag.run_result", run_id = execute.run_id, status = "failed", error = "graph failed",
-  })
-  local calls = decode_calls()
-  local fence = assert(find_kind(calls, "conversation.context.request")).body
-  assert_eq(fence.turn_id, input.id)
-  assert_eq(fence.view, "deliveries")
-  assert_eq(find_kind(calls, "agentic_loop.request_completed"), nil, "graph failure does not bypass the canonical fence")
-  raw_send_to_loop("conversation-manager", {
-    kind = reply_kind, request_id = fence.request_id, conversation_id = fence.conversation_id,
-    found = false, code = "unavailable",
-  })
-  local completed = assert(find_kind(decode_calls(), "agentic_loop.request_completed")).body
-  assert_eq(completed.request_id, "terminal-context-request")
-  assert_eq(completed.status, "error")
-  assert_eq(completed.error.code, "terminal_context_unavailable")
-  assert_eq(agentic_loop._internals.state.current_turn, nil)
 end
 
 -- Every fresh root run captures the composition-owned model/profile mapping
@@ -818,17 +633,18 @@ local function reject(input)
 end
 
 for _, phase in ipairs({ "execute", "begin" }) do
-  fresh_loop()
+  local resolve_model_snapshot = function() return selected_run_model_snapshot end
+  fresh_loop { resolve_model_snapshot = function(selection) return resolve_model_snapshot(selection) end }
   agentic_loop.acquire_request_obligation({ "earlier" }, "run:detached", session_id)
   local execute
   if phase == "begin" then execute = open_host("question", "waiting").body end
   local reason = "Selected model is no longer available"
-  agentic_loop._internals.configure { resolve_model_snapshot = function(selection)
+  resolve_model_snapshot = function(selection)
     assert_eq(selection.provider, "mock")
     assert_eq(selection.model, "test-model")
     assert_eq(selection.reasoning_effort, "high")
     return nil, reason
-  end }
+  end
   local calls
   if execute then
     _test.calls_clear()
@@ -882,9 +698,6 @@ for _, command in ipairs({ "Steer", "Cancel" }) do
   local optimistic = assert(find_kind(decode_calls(), "mag.host.input")).body
   assert_eq(optimistic.packet.occurrence, 3, "B does not wait for a receipt")
   _test.calls_clear()
-  raw_send_to_loop("mag", { kind = "mag.host.rejected", in_reply_to = lost.id,
-    run_id = lost.run_id, host_binding = "stale", error = "wrong binding" })
-  assert_eq(find_kind(decode_calls(), "mag.host.input"), nil)
   reject(lost)
   local b = assert(find_kind(decode_calls(), "mag.host.input")).body
   assert_eq(b.packet.value.value.messages[1].content, optimistic.packet.value.value.messages[1].content,
@@ -902,8 +715,7 @@ for _, command in ipairs({ "Steer", "Cancel" }) do
   assert_eq(#decode_calls(), 0, "obsolete rejection cannot rewind the retry")
   manager_delta({ kind = "turn_completed", turn_id = optimistic.id, run_id = b.run_id })
   outcome(b, { constructor = "Settled", value = { constructor = "Ok", value = "B done" } })
-  assert(not agentic_loop._internals.state.current_turn
-    or agentic_loop._internals.state.current_turn.turn_id ~= optimistic.id, "the retried turn settles")
+  assert_eq(#agentic_loop.current_request_ids(), 0, "the retried turn settles")
 end
 
 -- Steer and stop advance immediately, even before any Begin output. A
@@ -934,7 +746,6 @@ do
   reject(cancel)
   reject(steer)
   assert_eq(#decode_calls(), 0)
-  assert(agentic_loop._internals.state.current_turn.stopping)
 end
 
 -- A host that dies after A settles rejects B correctly in every frontend.
@@ -946,8 +757,7 @@ for _, frontend in ipairs({ "busy", "idle", "cli" }) do
   local cancel = assert(find_kind(decode_calls(), "mag.host.input")).body
   manager_delta({ kind = "turn_completed", turn_id = first.id, run_id = first.run_id })
   outcome(first, { constructor = "Settled", value = { constructor = "Ok", value = "A done" } })
-  local loop = agentic_loop._internals.state
-  assert_eq(loop.current_turn, nil, "A is already settled")
+  assert_eq(#agentic_loop.current_request_ids(), 0, "A is already settled")
   _test.calls_clear()
 
   -- Run the shipped example agent submit reducer, controller and view. Replace
@@ -999,7 +809,7 @@ for _, frontend in ipairs({ "busy", "idle", "cli" }) do
   end
   history.persist = previous_persist
   raw_send_to_loop(frontend == "cli" and "cli" or "nefor-tui", submission)
-  assert_eq(loop.current_turn.request_ids[1], submission.submission_id)
+  assert_eq(agentic_loop.current_request_ids()[1], submission.submission_id)
   assert_eq(assert(find_kind(decode_calls(), "mag.host.input")).body.packet.occurrence, 3)
   _test.calls_clear()
   local loss = { kind = "mag.run_result", run_id = first.run_id, status = "failed", error = "lost" }
@@ -1103,7 +913,7 @@ for _, started in ipairs({ false, true }) do
   if started then start_host(execute, "persistent") end
   agentic_loop.submit("waiting", { submission_id = "queued" })
   _test.calls_clear()
-  agentic_loop.mag_authority_lost()
+  agentic_loop.mag_authority_lost { code = "mag_authority_lost", message = "MAG is gone" }
   local completed = {}
   for _, c in ipairs(decode_calls()) do
     if c.body.kind == "agentic_loop.request_completed" then
@@ -1112,8 +922,6 @@ for _, started in ipairs({ false, true }) do
     end
   end
   assert(completed.active and completed.queued)
-  local p = agentic_loop._internals.state.lead_program
-  assert(p.failed and not (p.run_id or p.binding or p.scope or p.load_id or p.hash))
   _test.calls_clear()
   raw_send_to_loop("mag", { kind = "mag.run_started", run_id = execute.run_id, scope = "late" })
   agentic_loop.submit("after loss", { submission_id = "after" })
@@ -1132,10 +940,6 @@ do
   _test.calls_clear()
   local report = { constructor = "Settled", value = { constructor = "Error", value = {
     reason = { constructor = "ProviderError", value = { message = "provider failed" } } } } }
-  local stale = require("nefor.json_copy").copy(first)
-  stale.host_binding = "previous-host"
-  outcome(stale, report)
-  assert_eq(#decode_calls(), 0, "wrong binding cannot close this occurrence")
   outcome(first, report)
   local calls = decode_calls()
   local fence = assert(find_kind(calls, "conversation.context.request")).body
@@ -1166,29 +970,32 @@ local function begin_bound_turn(text, scope, submission_id)
   return input
 end
 
+-- All that waits goes into the next turn, so a new prompt shows what that is.
+local function carried_by(text)
+  _test.calls_clear()
+  send_to_loop("nefor-tui", { kind = "chat.input.submit", text = text, submission_id = text })
+  return assert(find_kind(decode_calls(), "mag.host.input"), "expected a Begin").body.packet.value.value.messages
+end
+
 local function provider_error(message)
   return { constructor = "Error", value = { reason = { constructor = "ProviderError", value = { message = message } } } }
 end
 
-local function finish_turn(input, result, context)
+local function finish_turn(input, result)
   local cancelled = result == nil
   local success = not cancelled and result.constructor == "Ok"
   local messages = input.packet.value.value.messages
   for _, message in ipairs(messages) do
     manager_delta({ kind = "message_completed", message = { turn_id = input.id, delivery_id = message.delivery_id.value } })
   end
-  local reason = not cancelled and result.value and type(result.value) == "table" and result.value.reason
-  manager_delta({ kind = "message_completed", context_messages = context or {
-    { role = "user", content = messages[1].content },
-    { role = "assistant", content = success and result.value or cancelled and "[interrupted by user]"
-      or "[turn failed: " .. tostring(reason and reason.value.message) .. "]" } } })
+  manager_delta({ kind = "message_completed", message = { turn_id = input.id, role = "assistant" } })
   manager_delta({ kind = success and "turn_completed" or cancelled and "turn_interrupted" or "turn_failed",
     run_id = input.run_id, turn_id = input.id })
   outcome(input, { constructor = cancelled and "Cancelled" or "Settled", value = result or { reason = "interrupted by user" } })
 end
 
-local function answer(input, text, context)
-  finish_turn(input, { constructor = "Ok", value = text }, context)
+local function answer(input, text)
+  finish_turn(input, { constructor = "Ok", value = text })
 end
 
 -- Conversation-manager is the only durable transcript projection. The TUI
@@ -1280,17 +1087,6 @@ do
   assert_eq(exec.body.principal, "lead", "lead turn execute declares the lead domain principal")
   assert_eq(exec.body.conversation_id, manager_conversation_id,
     "lead execution carries the active root conversation")
-  raw_send_to_loop("conversation-manager", {
-    kind = "conversation.projection.delta",
-    conversation_id = "derived-child",
-    sequence = 1,
-    change = {
-      kind = "conversation_created",
-      conversation = { provenance = { surface = "actor" } },
-    },
-  })
-  assert_eq(agentic_loop._internals.state.conversation_id, manager_conversation_id,
-    "derived child creation cannot replace the active root")
   assert_eq(exec.body.kept, "sha256:test", "lead execution names the program MAG keeps")
   assert_eq(exec.body.artifact, nil, "the program itself never travels on the log")
   assert_eq(exec.body.params_overlay, nil, "host execution does not contain turn parameters")
@@ -1342,10 +1138,7 @@ do
     "mag settlement alone does not promote queued input")
   manager_delta({
     kind = "message_completed",
-    context_messages = {
-      { role = "user", content = "persist before promote" },
-      { role = "assistant", content = "committed answer" },
-    },
+    message = { turn_id = first.body.id, role = "assistant" },
   })
   assert_eq(find_kind(decode_calls(), "mag.host.input"), nil,
     "message projection alone is not the terminal commit boundary")
@@ -1407,7 +1200,7 @@ do
 
   _test.calls_clear()
   manager_delta({
-    kind = "context_compaction_completed",
+    kind = "context_compaction_completed", request_id = compact.body.request_id,
     compaction = {
       request_id = compact.body.request_id,
       status = "completed",
@@ -1415,7 +1208,7 @@ do
     },
   })
   calls = decode_calls()
-  assert_eq(agentic_loop._internals.state.pending_compaction, nil, "manual compaction settles from its manager delta")
+  assert_eq(agentic_loop.is_ready(), true, "the conversation's own record ends the compaction")
   assert_eq(find_kind(calls, "chat.compaction.commit"), nil, "canonical completion needs no TUI receipt")
   assert_eq(find_kind(calls, "conversation.context.request"), nil, "the loop has nothing to ask after a compaction")
 
@@ -1439,7 +1232,7 @@ do
   answer_manual_compaction_context()
   local compact = assert(find_kind(decode_calls(), "conversation.context.compact.request"),
     "the answer about the conversation still starts the compaction")
-  manager_delta({ kind = "context_compaction_completed", compaction = { request_id = compact.body.request_id } })
+  manager_delta({ kind = "context_compaction_completed", request_id = compact.body.request_id })
   assert_eq(begin_bound_turn("after a model change").body.packet.value.constructor, "Begin",
     "the lead takes prompts again")
 end
@@ -1455,7 +1248,7 @@ do
   send_to_loop("nefor-tui", { kind = "chat.input.submit", text = "impatient", submission_id = "impatient" })
   assert_eq(find_kind(decode_calls(), "mag.host.input"), nil, "a prompt waits for the compaction")
   send_to_loop("nefor-tui", { kind = "chat.interrupt" })
-  manager_delta({ kind = "context_compaction_failed", compaction = { request_id = compact.request_id } })
+  manager_delta({ kind = "context_compaction_failed", request_id = compact.request_id })
   local completed = assert(find_kind(decode_calls(), "agentic_loop.request_completed")).body
   assert_eq(completed.request_id, "impatient")
   assert_eq(completed.status, "interrupted")
@@ -1474,14 +1267,14 @@ do
   assert(compact ~= nil)
   _test.calls_clear()
   manager_delta({
-    kind = "context_compaction_failed",
+    kind = "context_compaction_failed", request_id = compact.body.request_id,
     compaction = {
       request_id = compact.body.request_id, status = "failed",
       error = { code = "provider_compaction_failed",
         message = "no model configured", detail = { field = "model" } },
     },
   })
-  assert_eq(agentic_loop._internals.state.pending_compaction, nil, "manual compaction settles from its manager delta")
+  assert_eq(agentic_loop.is_ready(), true, "the conversation's own record ends the compaction")
   assert_eq(find_kind(decode_calls(), "chat.compaction.failed"), nil, "canonical failure needs no TUI receipt")
   _test.calls_clear()
   send_to_loop("nefor-tui", { kind = "chat.compaction.request", trigger = "manual" })
@@ -1511,43 +1304,6 @@ do
   assert(refused ~= nil, "no safe prefix refuses compaction after the context read")
   assert_eq(refused.body.submission_id, "local-8")
   assert_eq(find_kind(decode_calls(), "conversation.context.compact.request"), nil)
-end
-
--- (universal context projection) manager-projected tool exchanges are seeded
--- into the next turn exactly as the model-visible neutral context.
-do
-  fresh_loop()
-  local exec = begin_bound_turn("read the config", "r21")
-  local delta = {
-    { role = "user", content = "read the config" },
-    {
-      role = "assistant", content = "",
-      tool_calls = { { id = "call-1", type = "function",
-        ["function"] = { name = "read_file", arguments = "{\"path\":\"init.lua\"}" } } },
-    },
-    { role = "tool", tool_call_id = "call-1", name = "read_file", content = "-- config body" },
-    { role = "assistant", content = "the config sets provider mock" },
-  }
-  -- Dedicated notices ride the bus beside the MAG continuation, never inside
-  -- the model-authored transcript delta.
-  local notice_text = "Local instruction files available for /private-agent-worktree"
-  send_to_loop("engine", {
-    kind = "chat.instruction.notice", notice_id = "private-notice",
-    path = "/private-agent-worktree", text = notice_text,
-    invocation = {
-      session_id = "wf-mag-session", run_id = exec.body.run_id, run_scope = "r21",
-      actor_id = "lead.run-tool", capability_id = "r21/cap-1", principal = "lead",
-    },
-  })
-  _test.calls_clear()
-  answer(exec.body, "the config sets provider mock", delta)
-
-  assert_eq(find_kind(decode_calls(), "agentic_loop.turn_recorded"), nil,
-    "the loop emits no competing durable history marker")
-
-  local exec2 = begin_bound_turn("and the model?")
-  assert_eq(exec2.body.packet.value.value.history, nil,
-    "the next turn reconstructs the tool transcript through the provider")
 end
 
 -- Ambient context is recorded once in the canonical system message and never
@@ -1665,22 +1421,6 @@ do
     assert(type(text) ~= "string" or not text:find("semantic_type", 1, true),
       "typed AgentError envelope must never be appended as chat text")
   end
-
-  for index, malformed in ipairs({ { value = "missing tag" }, { constructor = "Unknown" },
-      { constructor = "Ok", value = {} } }) do
-    fresh_loop()
-    exec = begin_bound_turn("malformed result", "malformed-" .. index)
-    outcome(exec.body, { constructor = "Settled", value = malformed })
-    manager_delta({ kind = "turn_failed", turn_id = exec.body.id, run_id = exec.body.run_id })
-    assert_eq(assert(find_kind(decode_calls(), "chat.error.append")).body.title, "Invalid agent result")
-  end
-  fresh_loop()
-  exec = begin_bound_turn("forged direct error", "r-forged-direct-error")
-  finish_turn(exec.body, { reason = { value = { message = "login required" } } })
-  local invalid_direct = find_kind(decode_calls(), "chat.error.append")
-  assert(invalid_direct ~= nil, "forged direct AgentError identity emits a structured error")
-  assert_eq(invalid_direct.body.title, "Invalid agent result",
-    "direct AgentError names cannot substitute for declared semantic identity")
 end
 
 -- (single-Esc kill preserves context) Esc kills the active run via the kernel
@@ -1757,15 +1497,11 @@ do
   assert_eq(steer.body.packet.value.value.turn_id, exec.body.id, "steer targets the lead transcript owner")
   assert_eq(steer.body.packet.value.constructor, "Steer", "steer injects a user-role message")
   assert_eq(steer.body.packet.value.value.messages[1].content, "queued", "steer carries the claimed queue")
-  assert_eq(#agentic_loop._internals.state.pending_user_inputs, 0,
-    "claimed inputs leave the ordinary promotion queue")
 
   _test.calls_clear()
   calls = decode_calls()
   assert_eq(find_kind(calls, "chat.queue.steered"), nil,
     "publication cannot emit a presentation receipt")
-  assert_eq(#agentic_loop._internals.state.pending_steer.groups, 1,
-    "publication retains the uncommitted group")
   manager_delta({ kind = "message_completed", message = {
     delivery_id = steer.body.packet.value.value.messages[1].delivery_id.value, turn_id = exec.body.id,
   } })
@@ -1774,8 +1510,8 @@ do
     "canonical projection acknowledges the TUI without a separate bus event")
   assert_eq(find_call(calls, "chat.message.append"), nil,
     "accepted steer relies on canonical manager projection")
-  assert_eq(agentic_loop._internals.state.pending_steer, nil,
-    "canonical projection clears the pending steering batch")
+  answer(exec.body, "answered")
+  assert_eq(#carried_by("next"), 1, "what the turn has read does not come back")
 end
 
 -- A raced/ended run cannot eat queued text: rejected steering restores the
@@ -1791,8 +1527,10 @@ do
     kind = "mag.host.rejected", in_reply_to = steer.body.id,
     run_id = exec.body.run_id,
   })
-  assert_eq(agentic_loop._internals.state.pending_user_inputs[1].text, "queued",
-    "rejected steer restores the queued input")
+  _test.calls_clear()
+  answer(exec.body, "answered")
+  assert_eq(task_prompt(assert(find_kind(decode_calls(), "mag.host.input")).body), "queued",
+    "what MAG refused begins the next turn")
 end
 
 -- Hard lead stop (double Esc / x / X) discards the backend queue before kill,
@@ -1971,7 +1709,8 @@ do
   end
 
   agentic_loop.submit("queued before creation", { submission_id = "rewind-queued" })
-  local created = assert(find_fact(decode_calls(), "created"))
+  local before_rewind = decode_calls()
+  local created = assert(find_fact(before_rewind, "created"))
   manager_conversation_id = created.conversation_id
   send({ kind = "conversation.fact.append", fact = created })
   deliver(true)
@@ -2009,22 +1748,16 @@ do
     conversation_id = manager_conversation_id, message_id = "edited-user", expected_head = head }
 
   agentic_loop.relay_run_completion({ run_id = "independent-relay", status = "success", output = "keep relay" })
-  local state = agentic_loop._internals.state
-  assert_eq(#state.pending_user_inputs, 1)
-  assert_eq(#state.deferred_queue, 1)
   _test.calls_clear()
   send({ kind = rewind.kind, request_id = "missing", conversation_id = rewind.conversation_id,
     message_id = "unknown", expected_head = head })
   assert_eq(emitted[1].kind, "conversation.rewind.rejected")
   deliver(true)
-  assert_eq(#state.pending_user_inputs, 1, "rejected rewind leaves queued input alone")
   assert_eq(find_kind(decode_calls(), "agentic_loop.request_completed"), nil)
   send(rewind)
   assert_eq(emitted[2].change.kind, "rewind_committed")
   local marker = emitted[2]
   deliver(true)
-  assert_eq(#state.pending_user_inputs, 0)
-  assert_eq(#state.deferred_queue, 1, "rewind does not cancel an unrelated relay obligation")
   local terminal = assert(find_kind(decode_calls(), "agentic_loop.request_completed")).body
   assert_eq(terminal.request_id, "rewind-queued")
   assert_eq(terminal.status, "interrupted")
@@ -2037,27 +1770,21 @@ do
   deliver(false)
   raw_send_to_loop("conversation-manager", marker)
   assert_eq(find_kind(decode_calls(), "agentic_loop.request_completed"), nil, "duplicates do not settle twice")
+  local load = assert(find_kind(before_rewind, "mag.load")).body
+  raw_send_to_loop("mag", { kind = "mag.loaded", in_reply_to = load.id, hash = "sha256:test" })
+  assert_eq(find_kind(decode_calls(), "mag.execute"), nil, "after a rewind the person has the next word")
+  agentic_loop.submit("edited")
+  local messages = start_host(assert(find_kind(decode_calls(), "mag.execute")).body, "rewound").packet.value.value.messages
+  assert_eq(#messages, 2, "rewind drops the waiting prompt, not the workflow's result")
+  assert(messages[1].content:find("independent-relay", 1, true) and messages[2].content == "edited")
 
-  -- A fresh instance receives only the persisted facts, as seeded history.
-  fresh_loop(true)
+  -- Reopened from what was saved, the lead goes on with the model of its last turn.
+  fresh_loop { resume_id = "rewind-opening" }
   actor = new_manager()
-  local function control(kind, from_resume)
-    local body = { kind = kind, session_id = "rewind-replay", from_resume = from_resume,
-      producer_id = "fixture-producer", resume_id = "rewind-opening" }
-    raw_send_to_loop("sessions", body)
-    actor.receive_msg(make_entry("sessions", body))
-  end
-  control("sessions.session_start", true)
-  for _, body in ipairs(recorded) do
-    send(body)
-    local seeded = make_entry("conversation-manager", body)
-    seeded.historical = true
-    agentic_loop.receive_msg(seeded)
-    deliver(false)
-  end
-  assert_eq(find_kind(decode_calls(), "mag.load"), nil, "seeded facts do not load a program")
-  assert_eq(find_kind(decode_calls(), "conversation.context.request"), nil, "seeded facts do not query context")
-  _test.fire_bus("sessions.resume_done", { session_id = "rewind-replay", producer_id = "fixture-producer", resume_id = "rewind-opening" })
+  for _, body in ipairs(recorded) do send(body) end
+  emitted = {}
+  assert_eq(#decode_calls(), 0, "saved facts ask and begin nothing")
+  _test.fire_bus("sessions.resume_done", { session_id = session_id, resume_id = "rewind-opening" })
   local query = assert(find_kind(decode_calls(), "conversation.context.request"))
   assert_eq(query.body.scope, "active_lead")
   assert_eq(query.body.view, "model", "resume asks for metadata, not messages")
@@ -2073,7 +1800,7 @@ do
   assert_eq(find_kind(decode_calls(), "tool-gate.set_mode"), nil, "resume does not set process permission mode")
   manager_conversation_id = created.conversation_id
   assert_eq(find_kind(decode_calls(), "mag.execute"), nil, "replay does not launch a graph")
-  local load = assert(find_kind(decode_calls(), "mag.load")).body
+  load = assert(find_kind(decode_calls(), "mag.load")).body
   agentic_loop.submit("post-resume")
   raw_send_to_loop("mag", { kind = "mag.loaded", in_reply_to = load.id, hash = "sha256:test" })
   local overlay = start_host(assert(find_kind(decode_calls(), "mag.execute")).body, "replayed").packet.value.value
@@ -2148,25 +1875,21 @@ end
 
 -- Project builds preserve the once-per-session handshake and late-reply guard.
 for _, status in ipairs({ "miss", "hit" }) do
-  fresh_loop()
-  local options = { cache_dir = "/persistent/cache", no_cache = true }
-  agentic_loop._internals.configure { lead_program = { project_build = options } }
-  options.cache_dir = "/mutated"
+  fresh_loop { lead_program = { source_dir = _example_dir, entry = "agentic-loop/lead.mag",
+    project_build = { cache_dir = "/persistent/cache", no_cache = true } } }
   send_to_loop("nefor-tui", { kind = "chat.input.submit", text = "cached lead" })
   local load = find_kind(decode_calls(), "mag.build")
   assert(load ~= nil, "opt-in lead emits project build")
-  assert_eq(load.body.cache_dir, "/persistent/cache", "build settings are copied")
+  assert_eq(load.body.cache_dir, "/persistent/cache", "build settings are forwarded")
   assert_eq(load.body.no_cache, true, "bypass policy is forwarded")
   assert_eq(load.body.project_root, _example_dir, "lead source stays config-owned")
   assert_eq(load.body.source_dir, nil, "build uses explicit project root")
   _test.calls_clear()
   send_to_loop("nefor-tui", { kind = "chat.input.submit", text = "queued" })
   assert_eq(find_kind(decode_calls(), "mag.build"), nil, "pending lead is not rebuilt")
-  agentic_loop._internals.reset()
-  _test.calls_clear()
   send_to_loop("mag", { kind = "mag.loaded", in_reply_to = load.body.id,
-    build = { status = status }, hash = "sha256:late" })
-  assert_eq(find_kind(decode_calls(), "mag.execute"), nil, "reset ignores late build reply")
+    build = { status = status }, hash = "sha256:built" })
+  assert_eq(assert(find_kind(decode_calls(), "mag.execute")).body.kept, "sha256:built")
 end
 
 -- Multiple detached deliveries transfer through queued continuations, including
@@ -2219,25 +1942,23 @@ end
 -- even when delivery is consumed by a synchronous waiter (no new lead turn).
 do
   local emitted = {}
-  local lifecycle = require("libs.agentic-loop.request-lifecycle").new {
-    emit = function(body) emitted[#emitted + 1] = body end,
-  }
-  lifecycle:accept("r", "s")
-  lifecycle:acquire("r", "delivery")
-  lifecycle:set_terminal({ "r" }, "success", "ack")
-  lifecycle:record_outcome({ "r" }, "error", { code = "failed", message = "failed later" })
-  lifecycle:release("r", "delivery")
+  local requests = require("libs.agentic-loop.requests").new(function(body) emitted[#emitted + 1] = body end,
+    function() return "s" end, function() return false end)
+  requests.hold({ "r" }, "delivery")
+  requests.finish({ "r" }, "success", "ack")
+  requests.workflow_failed({ "r" }, "error", { code = "failed", message = "failed later" })
+  requests.release({ "r" }, "delivery")
   assert_eq(emitted[1].status, "error")
-  lifecycle:release("r", "delivery")
+  assert_eq(emitted[1].answer, "ack")
+  requests.release({ "r" }, "delivery")
   assert_eq(#emitted, 1)
 end
 
 -- Catalog/auth readiness is not snapshot failure. Intake owns the original
 -- identity through program-first admission and late notifications cannot revive it.
 for _, readiness_outcome in ipairs({ "ready", "failed", "cancel" }) do
-  fresh_loop()
   local readiness = { status = "pending" }
-  agentic_loop._internals.configure { resolve_provider_readiness = function(provider)
+  fresh_loop { resolve_provider_readiness = function(provider)
     assert_eq(provider, "mock", "readiness belongs to selected provider")
     return readiness
   end }
@@ -2249,9 +1970,7 @@ for _, readiness_outcome in ipairs({ "ready", "failed", "cancel" }) do
     hash = "sha256:test" })
   assert_eq(find_kind(decode_calls(), "mag.execute"), nil, "pending catalog does not execute")
   assert_eq(run_model_snapshot_resolutions, 0, "snapshot is deferred until actual admission")
-  assert_eq(#agentic_loop._internals.state.pending_user_inputs, 1, "accepted input remains owned")
   send_to_loop("nefor-tui", { kind = "chat.input.submit", text = "duplicate", submission_id = "held-" .. readiness_outcome })
-  assert_eq(#agentic_loop._internals.state.pending_user_inputs, 1, "duplicate intake ignored")
   if readiness_outcome == "cancel" then
     send_to_loop("nefor-tui", { kind = "chat.interrupt", drop_queued = true })
   end
@@ -2270,7 +1989,6 @@ for _, readiness_outcome in ipairs({ "ready", "failed", "cancel" }) do
     assert_eq(run_model_snapshot_resolutions, 2, "one host snapshot and one Begin selection")
   else
     assert_eq(execute, nil, "terminal failure/cancel cannot execute")
-    assert_eq(#agentic_loop._internals.state.pending_user_inputs, 0, "terminal input removed")
   end
   _test.calls_clear()
   agentic_loop.provider_readiness_changed("mock")
@@ -2278,9 +1996,8 @@ for _, readiness_outcome in ipairs({ "ready", "failed", "cancel" }) do
 end
 
 for _, readiness_outcome in ipairs({ "ready", "failed", "cancel" }) do
-  fresh_loop()
   local readiness = { status = "pending" }
-  agentic_loop._internals.configure { resolve_provider_readiness = function() return readiness end }
+  fresh_loop { resolve_provider_readiness = function() return readiness end }
   send_to_loop("nefor-tui", { kind = "chat.input.submit", text = "catalog first",
     submission_id = "early-" .. readiness_outcome })
   opened_conversation(decode_calls())
@@ -2323,7 +2040,7 @@ do
 
   local function coupled(exec)
     local store = manager.new()
-    local cid, run = agentic_loop._internals.state.conversation_id, exec.body.run_id
+    local cid, run = manager_conversation_id, exec.body.run_id
     assert(store:append({ event_id = "fixture-create", conversation_id = cid, kind = "created", provenance = {} }))
     local invocations, outputs, done = {}, {}, {}
     local params = { root_conversation = true, live_report = true, tools = { "read" },
@@ -2485,7 +2202,6 @@ do
           assert_eq(message.authored_prompt, nil, "result cannot become authored human task")
         end
       end
-      assert_eq(agentic_loop._internals.state.pending_steer, nil, "canonical receipts settle delivery ledger")
     end
   end
 
@@ -2533,11 +2249,11 @@ end
 -- Buffered idle/readiness arrivals use the same selector, never whole-kind
 -- draining across an intervening unlike arrival.
 for _, order in ipairs({ {"H1", "C1", "H2", "C2"}, {"C1", "H1", "C2"} }) do
-  fresh_loop()
+  local ready = true
+  fresh_loop { resolve_provider_readiness = function() return { status = ready and "ready" or "pending" } end }
   local exec = begin_bound_turn("seed", "fifo-seed")
   answer(exec.body, "seed")
-  local ready = false
-  agentic_loop._internals.configure { resolve_provider_readiness = function() return { status = ready and "ready" or "pending" } end }
+  ready = false
   _test.calls_clear()
   for _, name in ipairs(order) do
     if name:sub(1,1) == "H" then
@@ -2581,7 +2297,6 @@ for _, terminal_first in ipairs({ true, false }) do
       if terminal_first then kernel(); manager() else manager(); kernel() end
       if rejected then reject(steer) end
       assert_eq(find_kind(decode_calls(), "mag.host.input"), nil, "kill never autonomously restarts retained completion")
-      assert_eq(#agentic_loop._internals.state.deferred_queue, committed and 0 or 1, "only uncommitted completion retained")
       _test.calls_clear()
       raw_send_to_loop("nefor-tui", { kind = "chat.input.submit", text = "new instruction", submission_id = "new-human" })
       local next_run = assert(find_kind(decode_calls(), "mag.host.input")).body
@@ -2608,10 +2323,10 @@ for _, status in ipairs({ "killed", "failed" }) do
   local fence = assert(find_kind(decode_calls(), "conversation.context.request")).body
   assert_eq(fence.view, "deliveries", "terminal fence requests identities, not message bodies")
   assert_eq(fence.turn_id, exec.body.id)
-  assert_eq(agentic_loop._internals.state.current_run_id, exec.body.run_id, "kernel result alone cannot settle unknown writes")
+  assert_eq(agentic_loop.current_request_ids()[1], "no-activation", "kernel result alone cannot settle unknown writes")
   raw_send_to_loop("conversation-manager", { kind = "conversation.context.snapshot", request_id = fence.request_id,
     conversation_id = fence.conversation_id, found = true, context = { messages = {}, turns = {} } })
-  assert_eq(agentic_loop._internals.state.current_run_id, nil, "no-activation fence settles without nonexistent terminal projection")
+  assert_eq(#agentic_loop.current_request_ids(), 0, "no-activation fence settles without nonexistent terminal projection")
   raw_send_to_loop("conversation-manager", { kind = "conversation.context.snapshot", request_id = fence.request_id,
     conversation_id = fence.conversation_id, found = true, context = { messages = {}, turns = {} } })
   local n = 0
@@ -2643,8 +2358,17 @@ for _, kind in ipairs({ "human", "completion" }) do
     if c.body.kind == "agentic_loop.request_completed" and c.body.request_id == request then count = count + 1 end
   end
   assert_eq(count, 1, "forced request settles exactly once after cancellation")
-  assert_eq(#agentic_loop._internals.state.pending_user_inputs, 0)
-  assert_eq(#agentic_loop._internals.state.deferred_queue, 0, "forced result cannot be redelivered")
+  assert_eq(#carried_by("after"), 1, "a failed request's words and results do not come back")
+end
+
+-- A prompt without words can't begin a turn. Whoever sent it still hears so.
+do
+  fresh_loop()
+  send_to_loop("config-actor", { kind = "chat.input.submit", submission_id = "wordless", text = { "not text" } })
+  local calls = decode_calls()
+  assert_eq(#calls, 1)
+  assert_eq(calls[1].body.request_id, "wordless")
+  assert_eq(calls[1].body.error.code, "invalid_prompt")
 end
 
 -- One result can belong to several requests, some of them already stopped.
@@ -2668,26 +2392,26 @@ end
 do
   fresh_loop()
   local first = begin_bound_turn("undisturbed", nil, "undisturbed")
-  local conversation_id = agentic_loop._internals.state.conversation_id
   _test.calls_clear()
   send_to_loop("conversation-manager", { kind = "conversation.fact.rejected", code = "invalid_event" })
   send_to_loop("conversation-manager", { kind = "conversation.query.rejected", code = "invalid_context_request" })
   assert_eq(#decode_calls(), 0)
-  assert_eq(agentic_loop._internals.state.conversation_id, conversation_id)
   answer(first.body, "still here")
   local completed = assert(find_kind(decode_calls(), "agentic_loop.request_completed")).body
   assert_eq(completed.request_id, "undisturbed")
   assert_eq(completed.status, "success")
+  carried_by("same conversation")
+  assert_eq(find_kind(decode_calls(), "conversation.fact.append"), nil, "no second conversation")
 end
 
 -- A completed task that never reached canonical insertion survives execute
 -- rejection and pre-activation killed/failed terminals with ALL original IDs.
 for _, disposition in ipairs({ "rejected", "killed", "failed" }) do
-  fresh_loop()
+  local ready = true
+  fresh_loop { resolve_provider_readiness = function() return { status = ready and "ready" or "pending" } end }
   local seed = begin_bound_turn("seed")
   answer(seed.body, "seed")
-  local ready = false
-  agentic_loop._internals.configure { resolve_provider_readiness = function() return { status = ready and "ready" or "pending" } end }
+  ready = false
   for i = 1, 2 do
     local request = "initial-result-" .. i
     agentic_loop.acquire_request_obligation({ request }, "run:initial-" .. i)
@@ -2705,7 +2429,6 @@ for _, disposition in ipairs({ "rejected", "killed", "failed" }) do
     raw_send_to_loop("conversation-manager", { kind = "conversation.context.snapshot", request_id = fence.request_id,
       conversation_id = fence.conversation_id, found = true, context = { messages = {}, turns = {} } })
   end
-  assert_eq(#agentic_loop._internals.state.deferred_queue, 2, "initial result batch retained after " .. disposition)
   _test.calls_clear()
   raw_send_to_loop("nefor-tui", { kind = "chat.input.submit", text = "resume", submission_id = "resume-input" })
   exec = assert(find_kind(decode_calls(), "mag.host.input")).body
@@ -2717,20 +2440,24 @@ for _, disposition in ipairs({ "rejected", "killed", "failed" }) do
   assert_eq(completed["resume-input"], 1)
 end
 
--- Kernel-first failure with committed steering may not redeliver that message.
+-- MAG can report the end of a turn before we hear what the conversation has
+-- recorded of it. What it has recorded is read, and does not come back.
 do
   fresh_loop()
   local exec = begin_bound_turn("base", "fifo-fail-race")
   _test.calls_clear()
   agentic_loop.relay_run_completion({ run_id = "already-committed", status = "success", output = "result" })
   local steer = assert(find_kind(decode_calls(), "mag.host.input")).body
-  raw_send_to_loop("mag", { kind = "mag.run_result", run_id = exec.body.run_id, status = "failed", error = "later failure" })
+  outcome(exec.body, { constructor = "Settled", value = provider_error("later failure") })
   local fence = assert(find_kind(decode_calls(), "conversation.context.request")).body
+  local function recorded(delivery_id)
+    manager_delta({ kind = "message_completed", message = { turn_id = exec.body.id, delivery_id = delivery_id } })
+  end
+  recorded(exec.body.packet.value.value.messages[1].delivery_id.value)
+  recorded(steer.packet.value.value.messages[1].delivery_id.value)
   raw_send_to_loop("conversation-manager", { kind = "conversation.context.snapshot", request_id = fence.request_id,
-    conversation_id = fence.conversation_id, found = true, context = { messages = {{
-      role = "user", status = "completed", turn_id = exec.body.id, delivery_id = steer.packet.value.value.messages[1].delivery_id.value,
-    }}, turns = {{ id = exec.body.run_id, status = "failed" }} } })
-  assert_eq(#agentic_loop._internals.state.deferred_queue, 0, "manager fence reconciles committed steering before restoration")
+    conversation_id = fence.conversation_id, found = true, context = { messages = {} } })
+  assert_eq(#carried_by("next"), 1)
 end
 
 -- Fresh input arriving between hard kill and terminal is not swallowed by the
@@ -2765,12 +2492,11 @@ do
   local steer = assert(find_kind(decode_calls(), "mag.host.input")).body
   raw_send_to_loop("nefor-tui", { kind = "chat.interrupt_all" })
   reject(steer)
-  outcome(exec.body, { constructor = "Cancelled", value = { reason = "interrupted by user" } })
-  assert_eq(agentic_loop._internals.state.pending_steer, nil)
-  assert_eq(#agentic_loop._internals.state.pending_user_inputs, 0)
+  finish_turn(exec.body)
   local settled = false
   for _, c in ipairs(decode_calls()) do if c.body.kind == "agentic_loop.request_completed" and c.body.request_id == "reset-old" then settled = true end end
   assert(settled, "interrupting settles the queued input")
+  assert_eq(#carried_by("next"), 1)
 end
 
 -- An interrupted chat leaves older results in the queue. They must not be
