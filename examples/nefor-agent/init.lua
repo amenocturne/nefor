@@ -96,8 +96,8 @@ if agent_err then return stop(agent_err) end
 local tools, mag = agent.tools, agent.mag
 
 -- The lead and the workflows stop first, then the graphs, then every other program.
-local shutdown = require("runtime.shutdown").new(mag.name, function(sender)
-  require("core.envelope").emit_as(sender, nil, require("nefor.chat_protocol").interrupt_all {})
+local shutdown = require("runtime.shutdown").new(mag.name, function()
+  require("core.envelope").emit_as("example-agent", nil, require("nefor.chat_protocol").interrupt_all {})
 end, agent.sessions.finish_after_flush)
 
 local function fail(message)

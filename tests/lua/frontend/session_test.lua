@@ -80,7 +80,6 @@ local function install(resuming, current_id)
         if id == 'bad' then return 'invalid import' end
       end,
     },
-    interrupt = function(sender) require('core.envelope').emit_as(sender, nil, chat.interrupt_all {}) end,
     shutdown = function(code) shutdowns[#shutdowns + 1] = { code = code } end,
   }
   frontend.start()

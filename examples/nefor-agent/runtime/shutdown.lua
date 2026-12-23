@@ -44,17 +44,9 @@ function M.new(graphs, stop_agents, finish_session)
     if not next(running) then finish() end
   end
 
-  -- The frontend can interrupt before it waits for the session to flush.
-  local interrupted = false
-  local function interrupt(sender)
-    if interrupted then return end
-    interrupted = true
-    stop_agents(sender)
-  end
-
   return {
-    interrupt = interrupt,
     started = function(name) running[name] = "open" end,
+    -- True once it was closed here, so that its end is no loss.
     input_closed = function(name) return running[name] == "closing" end,
     exited = function(name)
       if not running[name] then return end
@@ -67,7 +59,7 @@ function M.new(graphs, stop_agents, finish_session)
     stop = function(status)
       if code then return end
       code = status
-      interrupt("example-agent")
+      stop_agents()
       -- What the agents have just said is on the bus. It has to reach the programs first.
       nefor.engine.defer(function()
         closing = true

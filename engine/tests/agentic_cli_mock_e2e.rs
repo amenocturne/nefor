@@ -4547,7 +4547,8 @@ end
             );
             assert!(!dir.join("file-loss-feedback.json").exists());
             // With no native reply the graph stays blocked until exec stops it.
-            let stop = one("chat.interrupt_all");
+            // The shutdown that follows says the same once more.
+            let stop = positions("chat.interrupt_all")[0];
             let killed = one("mag.run_result");
             assert!(
                 one("basic-tools.write.result") < stop && stop < killed,

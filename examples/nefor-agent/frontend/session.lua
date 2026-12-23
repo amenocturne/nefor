@@ -249,7 +249,6 @@ function M.new(options)
       if inspector then inspector.publish_request { from = SCREEN, body = body } end
       return
     end
-    if body.kind == require("nefor.chat_protocol").interrupt_all.kind then return options.interrupt(SCREEN) end
     envelope.emit_as(SCREEN, nil, body)
   end
 
