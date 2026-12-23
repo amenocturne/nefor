@@ -19,14 +19,9 @@ function M.submit(spawn, after, timeout_ms)
         end,
       }
       if not child then return done(nil, err) end
-      -- The classifier reads a whole script, not just its first line.
+      -- A classifier that has seen enough may stop reading. Its exit code decides.
       for line in (stdin .. "\n"):gmatch("([^\n]*)\n") do
-        local ok, refused = child:write(line)
-        if not ok then
-          active = false
-          child:kill()
-          return done(nil, refused.message)
-        end
+        child:write(line)
       end
       child:close()
       stop_timer = after(timeout_ms, function()

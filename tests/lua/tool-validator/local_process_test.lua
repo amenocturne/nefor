@@ -1,4 +1,4 @@
--- The classifier runs as an child per judgment: its exit status
+-- The classifier runs as one child per judgment: its exit status
 -- is the verdict, the caller's timeout kills it, and cancelling one judgment
 -- kills only that job.
 local adapter = require("libs.tool-validator.local-process")

@@ -1,8 +1,10 @@
--- The exit callback runs after the last thing the program wrote.
+-- What the others hear when a program stops. init.lua calls this from the program's
+-- `on_exit`, after the last thing it wrote.
+--
 -- Whoever waits for an answer of that program is told first, so nobody waits for ever.
 -- Then, unless nefor is ending anyway, the person hears about it. Without the gate or the
 -- file tools the conversation can go on; every call that needs them fails and says why.
--- Without any other program it can't, and the session ends.
+-- Without any other program it can't, and init.lua ends the session.
 local chat_protocol = require("nefor.chat_protocol")
 local envelope = require("core.envelope")
 

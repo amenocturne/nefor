@@ -93,9 +93,6 @@
 ---@class nefor.runtime
 ---@field argv string[]
 
---- Fields the Rust executor installs are declared above. Lua libraries under
---- `lua/nefor/` add more at runtime (`nefor.actors`, `nefor.agent`, ...), so
---- the table also accepts any other key.
 ---@class nefor.Child
 ---@field write fun(self: nefor.Child, line: string): true?, nefor.DeliveryError?
 ---@field close fun(self: nefor.Child): true?, nefor.DeliveryError?
@@ -107,6 +104,9 @@
 ---@field on_stderr? fun(line: string)
 ---@field on_exit? fun(code: integer)
 
+--- Fields the Rust executor installs are declared above. Lua libraries under
+--- `lua/nefor/` add more at runtime (`nefor.actors`, `nefor.agent`, ...), so
+--- the table also accepts any other key.
 ---@class nefor
 ---@field spawn fun(options: nefor.SpawnOptions): nefor.Child?, string?
 ---@field version string
