@@ -22,11 +22,6 @@ local translator = {
     return { provider = "p", model = request.model, format = "alternate.scalar.v1", artifact = body.model_context_artifact }
   end,
   cancel_compaction = function(id) return { kind = "p.compaction.cancel", request_id = id } end,
-  deliver = function(body)
-    delivered[#delivered + 1] = body
-    if refuse and body.kind == refuse then return nil, { code = "writer_closed", message = "closed" } end
-    return true
-  end,
   outbound = function(env) return env.body end,
   inbound = function() return nil end,
   complete = function(request, context) return { request_id = request.request_id, messages = context.messages } end,
@@ -35,7 +30,7 @@ package.preload["operation-test-adapter"] = function() return { translator = fun
 local context = { messages = {}, watermark = 7, history_id = "m1" }
 local accepted, lookups = {}, 0
 local function new_spec()
-  return require("libs.compositors.provider").spawn_spec("p", {"unused"}, {
+  local target = require("libs.compositors.provider").spawn_spec("p", {"unused"}, {
     selected_provider = function() return "p" end,
     translator = require("operation-test-adapter").translator, conversations = {
       context = function() return context end,
@@ -46,6 +41,13 @@ local function new_spec()
         return entry.input, entry.failure
       end,
     } })
+  function target.send(value)
+    local body = value.body
+    delivered[#delivered + 1] = body
+    if refuse and body.kind == refuse then return nil, { code = "writer_closed", message = "closed" } end
+    return true
+  end
+  return target
 end
 local spec = new_spec()
 local serial = 7
@@ -149,7 +151,12 @@ translator.inbound = function(native_env)
   if native_env.body.kind == "test.operation" then return { kind = "test.native-operation" } end
 end
 local isolated = new_spec()
+local record_write = isolated.send
 local process = json_lines(isolated)
+local function write_line(_, line)
+  return record_write(nefor.json.decode(line))
+end
+process.child = { write = write_line }
 local admission = pending("unrelated")
 sent, delivered = {}, {}
 process.receive_msg(row("step", admission.from, admission.body))

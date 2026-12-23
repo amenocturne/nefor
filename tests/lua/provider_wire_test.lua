@@ -56,15 +56,30 @@ local question = "question"
 local function check(context, adapter, compatible)
   local before = json.encode(context)
   local expected = compatible and context.tail_messages or context.messages
-  local opts = { send = function(value) return nefor.engine.record_write(adapter, nefor.json.encode(value)) end }
-  local t = adapter == "chatgpt" and require("chatgpt-provider").translator(adapter, opts)
-    or provider.translator(adapter, opts)
-  local body = t.complete({ request_id = "request", provider = adapter, model = "model",
-    conversation_id = "wire", tools = { "read_image" } }, context)
-  t.deliver(body)
-  local row = _delivered_log[#_delivered_log]
-  -- The complete/deliver path must carry precisely one selected history. These
-  -- are the fields consumed by the Rust dispatcher, not transcript metadata.
+  local factory = adapter == "chatgpt" and require("chatgpt-provider").translator or provider.translator
+  local spec = require("libs.compositors.provider").spawn_spec(adapter, { "unused" }, {
+    translator = factory,
+    selected_provider = function() return adapter end,
+    conversations = { context = function() return context end },
+    tool_gate = "gate",
+  })
+  local row
+  function spec.send(value)
+    assert(value.from == adapter and not row)
+    local count = #_delivered_log
+    assert(nefor.engine.record_write(adapter, json.encode(value)))
+    row = assert(_delivered_log[count + 1])
+    return true
+  end
+  spec.to_plugin({ { from = "conversation-manager", body = {
+    kind = "conversation.provider.invoke",
+    approval_policy = "Default",
+    request_id = "request",
+    provider = adapter,
+    model = "model",
+    conversation_id = "wire",
+    tools = { "read_image" },
+  } } })
   local actual
   if compatible then
     assert(row.body.messages == nil)
@@ -98,7 +113,8 @@ local function check(context, adapter, compatible)
   end
   assert(saw_image and saw_opaque)
   if adapter == "chatgpt" then
-    local plan = assert(t.compact_context({ request = { request_id = "compact", conversation_id = "wire",
+    local translator = factory(adapter)
+    local plan = assert(translator.compact_context({ request = { request_id = "compact", conversation_id = "wire",
       provider = adapter, model = "model", trigger = "manual" }, context = context }))
     assert(domain.equal(plan.messages, actual), "compaction and completion consume the same model messages")
     if compatible then

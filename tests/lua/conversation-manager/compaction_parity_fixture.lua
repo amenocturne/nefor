@@ -99,9 +99,9 @@ function M.new(compatible, provider_options, on_recorded)
   }
 end
 
-function M.deliver_baseline(translator, baseline)
+function M.deliver_baseline(translator, baseline, send)
   local request = assert(translator.compact_context(baseline))
-  translator.deliver(request)
+  assert(send { from = M.provider, body = request })
   return request.request_id
 end
 

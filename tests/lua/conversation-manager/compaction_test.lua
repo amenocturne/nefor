@@ -255,9 +255,9 @@ nefor.engine = {
 local function write(value) return nefor.engine.record_write(provider, json.encode(value)) end
 
 local function native_frames(baseline_input)
-  local t = adapter.translator(provider, { send = write })
+  local t = adapter.translator(provider)
   native = {}
-  parity.deliver_baseline(t, baseline_input)
+  parity.deliver_baseline(t, baseline_input, write)
   return native
 end
 

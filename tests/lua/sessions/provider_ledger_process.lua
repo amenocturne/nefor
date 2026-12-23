@@ -31,8 +31,7 @@ local provider = assert(require('libs.compositors.provider').spawn_spec(meter, {
   selected_provider = function() return meter end,
   translator = function()
     return { kinds = { ready = 'ready' }, outbound = function(env) if env.body.kind == 'fixture.meter_ready' then return env.body end end,
-      inbound = function() return nil end,
-      deliver = function() error('history must not invoke the native peer') end }
+      inbound = function() return nil end }
   end,
   usage = { exposures = {{ usage_id = usage_id, initial = { kind = 'unknown' } }},
     contributions = {{ usage_id = usage_id, event_kind = recorded, extension = 'cost', currency = 'USD' }} },
@@ -60,7 +59,11 @@ local function advance()
 end
 
 actor.spawn(sessions)
-actor.spawn(require('libs.compositors.provider').json_lines(provider))
+local process = require('libs.compositors.provider').json_lines(provider)
+function provider.send()
+  error('history must not invoke the native peer')
+end
+actor.spawn(process)
 actor.spawn { name = 'ledger-witness', receive_msg = function(entry)
   local decoded = event.decode(entry)
   if not decoded then return end

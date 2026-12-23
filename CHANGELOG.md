@@ -2,6 +2,8 @@
 
 ## v0.5.0
 
+- **Breaking:** Remove `deliver` from custom provider translators. The provider actor wraps translated messages and writes to its own process. Translator factories no longer receive `opts.send`.
+
 - **Breaking:** Start programs with `nefor.spawn { command = { binary, ... }, on_stdout = ..., on_stderr = ..., on_exit = ... }`. Each call returns its own handle. Use `:write(line)`, `:close()` and `:kill()` instead of addressing programs by name. Callbacks receive one line or exit code at a time. The example agent labels stderr by program.
 
 - In the example agent, set `inspector_result_timeout_ms` in `config/settings.lua` alongside the other timeouts. The default is still 5000 ms; `config/local.lua` still overrides it.

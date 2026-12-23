@@ -23,7 +23,7 @@ end
 local case = parity.new(COMPATIBLE, { service_tier = "fast" }, record)
 local provider = parity.provider
 local adapter = require("chatgpt-provider")
-local comparator = adapter.translator(provider, {})
+local comparator = adapter.translator(provider)
 local function checked_translator(...)
   local translated = adapter.translator(...)
   if LOCAL_HISTORY then
@@ -98,7 +98,7 @@ actor.spawn {
     if not started and body.kind == "chat.auth.status" and body.provider == provider and body.state == "connected" then
       started = true
       case.baseline.request.request_id = case.event.request_id .. ":baseline"
-      baseline_id = parity.deliver_baseline(comparator, case.baseline)
+      baseline_id = parity.deliver_baseline(comparator, case.baseline, spec.send)
     elseif body.request_id == case.event.request_id then
       if body.kind == "conversation.context.compact.complete" then
         if LOCAL_HISTORY then

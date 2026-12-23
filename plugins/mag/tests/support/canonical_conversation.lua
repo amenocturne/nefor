@@ -19,8 +19,11 @@ nefor.engine = {
   now=function() return "test" end,
   check_frame=check_frame,
   send=capture,
-  deliver=function(_name,payload) delivered[#delivered+1]=nefor.json.decode(payload).body; return true end,
 }
+local function record_write(value)
+  delivered[#delivered + 1] = nefor.json.decode(nefor.json.encode(value)).body
+  return true
+end
 local function provider(name, translator)
   if not providers[name] then
     providers[name]=require("libs.compositors.provider").spawn_spec(name, {}, {
@@ -28,6 +31,7 @@ local function provider(name, translator)
       selected_provider=function() return name end,
       conversations=service:reader(),
     })
+    providers[name].send = record_write
   end
   return providers[name]
 end

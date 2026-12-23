@@ -11,16 +11,19 @@ local translator = {
   complete = function(request, context)
     return { request_id = request.request_id, messages = context.messages, watermark = context.watermark }
   end,
-  deliver = function(body)
-    if body.request_id == 'middle' then return nil, { code = 'unavailable', message = 'not admitted' } end
-    delivered[#delivered + 1] = body
-    return true
-  end,
 }
+local function send(value)
+  local body = value.body
+  if body.request_id == 'middle' then return nil, { code = 'unavailable', message = 'not admitted' } end
+  delivered[#delivered + 1] = body
+  return true
+end
 local function spec(opts)
   opts.selected_provider = function() return 'p' end
   opts.translator = function() return translator end
-  return require('libs.compositors.provider').spawn_spec('p', {'unused'}, opts)
+  local target = require('libs.compositors.provider').spawn_spec('p', {'unused'}, opts)
+  target.send = send
+  return target
 end
 local function row(body, from, historical)
   return { origin = 'step', historical = historical,
@@ -83,7 +86,6 @@ local offered = {}
 local lines_translator = {
   kinds = { completion_event = 'p.completion.event' },
   complete = translator.complete,
-  deliver = translator.deliver,
   outbound = function(env) return env.body end,
   inbound = function(env) offered[env.body.kind] = (offered[env.body.kind] or 0) + 1 end,
 }
@@ -92,6 +94,10 @@ local process = compositor.json_lines(assert(compositor.spawn_spec('p', {'unused
   translator = function() return lines_translator end,
   conversations = require('libs.provider-history').new(),
 })))
+local function process_write(_, line)
+  return send(json.decode(line))
+end
+process.child = { write = process_write }
 assert(process.name == 'p' and process.read_imported and process.on_stdout and not process.to_plugin)
 delivered, sent = {}, {}
 local function invocation(id, historical, target)

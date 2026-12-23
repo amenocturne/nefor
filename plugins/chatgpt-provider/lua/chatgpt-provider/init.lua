@@ -206,8 +206,8 @@ end
 
 local COMPACTION_FORMAT = "chatgpt.responses.compaction.v1"
 
-local function translator(name, opts)
-  local t = oa.translator(name, opts)
+local function translator(name)
+  local t = oa.translator(name)
   local kinds, prefix = t.kinds, name .. "."
   kinds.web_request = prefix .. "web.request"
   kinds.web_cancel = prefix .. "web.cancel"

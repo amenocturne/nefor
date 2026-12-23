@@ -123,7 +123,7 @@ local function model_requests(provider)
       return fail { code = "notice_not_in_submitted_context",
         message = "Canonical notice is absent from submitted model context" }
     end
-    local delivered, refused = translator.deliver(native)
+    local delivered, refused = provider.write(native)
     if not delivered then return fail(refused) end
 
     open[body.request_id] = { conversation_id = body.conversation_id, model = body.model, charged = {} }
@@ -216,7 +216,7 @@ local function compactions(provider)
   local function wait_for_list(request)
     waiting[#waiting + 1] = request
     if #waiting > 1 then return end
-    local ok, refused = translator.deliver { kind = translator.kinds.models_list_requested }
+    local ok, refused = provider.write { kind = translator.kinds.models_list_requested }
     if not ok then compaction.list_failed(refused) end
   end
 
@@ -266,7 +266,7 @@ local function compactions(provider)
     if not input then return fail(request, unreadable) end
     local native, untranslatable = translator.compact_context(input)
     if not native then return fail(request, untranslatable) end
-    local ok, refused = translator.deliver(native)
+    local ok, refused = provider.write(native)
     if not ok then return fail(request, refused) end
     running[request.request_id] = request
   end
@@ -338,7 +338,6 @@ function M.spawn_spec(name, command, opts)
   local spec
   local translator = opts.translator(name, {
     tool_gate = opts.tool_gate,
-    send = function(value) return spec.send(value) end,
   })
   local kinds, provider_tools = translator.kinds, translator.tool_source
   if provider_tools and not opts.tool_gate then
@@ -347,9 +346,13 @@ function M.spawn_spec(name, command, opts)
 
   local function publish(body) emit_as(name, nil, body) end
 
+  local function write(body)
+    return spec.send { from = name, body = body }
+  end
+
   -- For a message whose sender expects no answer.
   local function send(native)
-    local ok, err = translator.deliver(native)
+    local ok, err = write(native)
     -- A write to a process that is gone needs no line of its own: its exit is
     -- reported once and settles everything pending.
     if not ok and err.code ~= "unavailable" and err.code ~= "writer_closed" then
@@ -358,9 +361,9 @@ function M.spawn_spec(name, command, opts)
     end
   end
 
-  local accounts = provider_accounts.new(name, opts.usage or {}, publish, translator.deliver)
+  local accounts = provider_accounts.new(name, opts.usage or {}, publish, write)
   local provider = { name = name, translator = translator, conversations = opts.conversations,
-    request_additions = opts.request_additions, accounts = accounts, publish = publish, send = send }
+    request_additions = opts.request_additions, accounts = accounts, publish = publish, send = send, write = write }
   local requests, compaction = model_requests(provider), compactions(provider)
   local enter_project = opts.project_skill_notice
     and require("libs.compositors.project-skill-context").new(opts.conversations, opts.project_skill_notice,
@@ -431,13 +434,13 @@ function M.spawn_spec(name, command, opts)
     if not native then return end
     if native.kind == kinds.model_set then
       selecting = native.model
-      local ok, err = translator.deliver(native)
+      local ok, err = write(native)
       if not ok then selection_failed(err.message) end
     elseif native.kind == kinds.models_list_requested then
-      local ok, err = translator.deliver(native)
+      local ok, err = write(native)
       if not ok then publish(chat_protocol.models_list_failed { provider = name, message = err.message }) end
     elseif native.kind == kinds.web_request then
-      local ok, err = translator.deliver(native)
+      local ok, err = write(native)
       if not ok then provider_tools.result(native.id, { error = err.message }) end
     else
       send(native)

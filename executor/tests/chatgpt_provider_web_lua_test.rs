@@ -28,7 +28,6 @@ fn lua_with_adapter() -> Lua {
             local decoded = nefor.json.decode(payload)
             emitted[#emitted + 1] = decoded
           end,
-          deliver = function() return true end,
         }
         function _G.last_result(id)
           for index = #emitted, 1, -1 do
@@ -73,7 +72,7 @@ fn advertises_six_routed_read_tools_with_closed_schemas_and_content_results() {
     let lua = lua_with_adapter();
     lua.load(
         r#"
-        local t = require("chatgpt-provider").translator("chatgpt", { tool_gate = "tool-gate", send = send })
+        local t = require("chatgpt-provider").translator("chatgpt")
         local tools = t.tool_source.advertisement("tool-gate").tools
         local display = require("nefor.tool_display")
         assert(#tools == 6)
@@ -131,7 +130,7 @@ fn maps_each_tool_to_exactly_one_private_command_family() {
     let lua = lua_with_adapter();
     lua.load(
         r#"
-        local t = require("chatgpt-provider").translator("chatgpt", { tool_gate = "tool-gate", send = send })
+        local t = require("chatgpt-provider").translator("chatgpt")
         local cases = {
           { "web_search", { query = "lua", recency_days = 7, domains = nefor.json.decode('["lua.org"]') },
             "search_query", { q = "lua", recency = 7 } },
@@ -181,7 +180,7 @@ fn malformed_arguments_settle_uniformly_without_reaching_the_provider_process() 
     let lua = lua_with_adapter();
     lua.load(
         r#"
-        local t = require("chatgpt-provider").translator("chatgpt", { tool_gate = "tool-gate", send = send })
+        local t = require("chatgpt-provider").translator("chatgpt")
         local invalid = {
           { "web_search", {}, "web_search: missing required argument `query`" },
           { "web_search", { query = "ok", extra = true },
@@ -231,7 +230,7 @@ fn cancel_and_result_translation_preserve_correlation_content_and_opaque_state()
     let lua = lua_with_adapter();
     lua.load(
         r#"
-        local t = require("chatgpt-provider").translator("chatgpt", { tool_gate = "tool-gate", send = send })
+        local t = require("chatgpt-provider").translator("chatgpt")
         local invocation = {
           provider = "chatgpt", model = "gpt-test", session_id = "session-1",
           run_id = "run-1", run_scope = "r1", actor_id = "worker.run-tool",
@@ -354,7 +353,7 @@ fn raw_private_web_kinds_from_the_bus_never_reach_the_provider_process() {
     let lua = lua_with_adapter();
     lua.load(
         r#"
-        local t = require("chatgpt-provider").translator("chatgpt", { tool_gate = "tool-gate", send = send })
+        local t = require("chatgpt-provider").translator("chatgpt")
         for _, from in ipairs({ "tool-gate", "worker" }) do
           assert(t.inbound({ type = "event", from = from, body = {
             kind = "chatgpt.web.request", id = "raw-1", name = "web_search",
@@ -374,7 +373,7 @@ fn private_request_does_not_invent_a_missing_model() {
     let request: Table = lua
         .load(
             r#"
-            local t = require("chatgpt-provider").translator("chatgpt", { tool_gate = "tool-gate", send = send })
+            local t = require("chatgpt-provider").translator("chatgpt")
             return assert(t.inbound({ type = "event", from = "tool-gate", body = {
               kind = "chatgpt.tool.invoke", id = "gate-1", name = "web_search",
               args = { query = "test" }, invocation = { actor_id = "worker" } } }))
@@ -392,17 +391,27 @@ fn deliveries_to_the_chatgpt_process_are_json_lines_from_the_provider() {
         .load(
             r#"
             local lines = {}
-            local function send(value)
-              lines[#lines + 1] = nefor.json.encode(value)
+            local provider = require("libs.compositors.provider")
+            local spec = provider.spawn_spec("chatgpt", { "unused" }, {
+              translator = require("chatgpt-provider").translator,
+              tool_gate = "tool-gate",
+              conversations = {},
+              selected_provider = function() return "chatgpt" end,
+            })
+            local process = provider.json_lines(spec)
+            local function write(_, line)
+              lines[#lines + 1] = line
               return true
             end
-            local t = require("chatgpt-provider").translator("chatgpt", { tool_gate = "tool-gate", send = send })
-            t.deliver({ kind = "chatgpt.models.list_requested" })
+            process.child = { write = write }
+            spec.to_plugin({ { from = "chat", body = {
+              kind = "chat.model.list_requested", provider = "chatgpt",
+            } } })
             return lines
             "#,
         )
         .eval()
-        .expect("deliver through the chatgpt translator");
+        .expect("send through the chatgpt provider actor");
     assert_eq!(lines.len(), 1);
     let bodies: Vec<serde_json::Value> = lines
         .iter()

@@ -7,7 +7,6 @@ local supported = true
 local translator = {
   kinds={models_list_requested="p.models.list_requested",models_listed="p.models.listed"},
   compaction_capability=function()return {kind=supported and "supported" or "unsupported",reason="adapter evidence"}end,
-  deliver=function(body)native[#native+1]=body; return true end,
   outbound=function()return nil end,
   inbound=function()return nil end,
 }
@@ -15,6 +14,10 @@ package.preload["bridge-test-translator"]=function()return {translator=function(
 local spec = require("libs.compositors.provider").spawn_spec("p",{"unused"},{
   selected_provider = function() return "p" end,
   conversations={context=function()return context end},translator=require("bridge-test-translator").translator})
+function spec.send(value)
+  native[#native + 1] = value.body
+  return true
+end
 local function request(id,policy)
   spec.to_plugin({{from="mag",body={kind="conversation.compaction.prepare.request",request_id=id,provider="p",model="m",policy=policy}}})
 end

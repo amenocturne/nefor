@@ -102,14 +102,16 @@ local function mag_clean_exit(loop)
   local completions, _, deliver_loss = observe_sends({ [request[1]] = true })
   workflow(loop, protocol.workflow_started, request)
   assert(completions[request[1]] == nil)
-  -- Exercise the config's exit handler without shutting down the live fixture.
-  local observe = require("runtime.process_loss") {
-    tools = { files = { dependency_lost = function() end }, gate = {}, actions = FIXTURE_SPECS.actions },
-    providers = {}, shutdown = { input_closed = function() return false end, stopping = function() return true end, exited = function() end },
+  -- The full on_exit would tell exec that its required MAG child is gone while it is still running.
+  local report_loss = require("runtime.process_loss") {
+    tools = {
+      files = { dependency_lost = function() end },
+      gate = {},
+      actions = FIXTURE_SPECS.actions,
+    },
+    providers = {},
   }
-  observe {
-    kind = "exit", peer = "mag", outcome = { kind = "clean_exit" },
-  }
+  report_loss("mag", 0, true)
   deliver_loss(loop)
   local result = assert(completions[request[1]], "clean exit without a transport fault must settle the request")
   assert(result.status == "error" and result.error.code == "mag_authority_lost"
