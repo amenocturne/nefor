@@ -345,3 +345,25 @@ async fn kill_reaches_the_process_group_after_input_closes() {
     .await
     .unwrap();
 }
+
+#[tokio::test]
+async fn stderr_delivers_invalid_bytes_as_replacement_characters_and_keeps_reading() {
+    timeout(Duration::from_secs(2), async {
+        let (mut client, running) =
+            start_child(r"printf 'bad:\377\n' >&2; printf 'next\nlast\ntail' >&2").await;
+        for line in ["bad:\u{fffd}\n", "next\n", "last\n", "tail"] {
+            assert_eq!(
+                client.frame().await["observation"],
+                json!({"kind":"stderr","peer":"child","line":line})
+            );
+        }
+        assert_eq!(
+            client.frame().await["observation"]["outcome"]["kind"],
+            "clean_exit"
+        );
+        client.send(json!({"op":"exit","code":0})).await;
+        assert_eq!(running.await.unwrap().unwrap(), 0);
+    })
+    .await
+    .unwrap();
+}

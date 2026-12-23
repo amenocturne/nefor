@@ -70,7 +70,7 @@ mod io {
     /// Inbound signal a connection's reader sends to the broker.
     #[derive(Debug)]
     pub enum ConnectionInbound {
-        /// A raw line read from the connection, with trailing line endings stripped.
+        /// A line without its final LF, except on stderr where the LF is preserved.
         Line(String),
         /// Reader loop stopped due to EOF, framing error, invalid UTF-8, or read I/O error.
         Closed {
@@ -97,7 +97,7 @@ mod io {
         Stderr,
     }
 
-    /// Read LF-delimited UTF-8 frames, forwarding each
+    /// Read LF-delimited frames (lossy UTF-8 on stderr only), forwarding each
     /// line (including empty process output) and finally the reason the reader stopped.
     pub async fn read_frames<I: Copy>(
         id: I,
@@ -107,37 +107,34 @@ mod io {
     ) {
         let require_lf = framing == Framing::Command;
         let mut buf = BufReader::with_capacity(64 * 1024, reader);
-        let mut line = String::new();
-        loop {
-            line.clear();
-            let end = match buf.read_line(&mut line).await {
-                Ok(n) => {
-                    if n == 0 || (require_lf && !line.ends_with('\n')) {
-                        ReaderEnd::Eof
-                    } else {
-                        if framing != Framing::Stderr && line.ends_with('\n') {
-                            line.pop();
-                        }
-                        if require_lf && line.trim_end_matches('\r').is_empty() {
-                            continue;
-                        }
-                        if tx
-                            .send((id, ConnectionInbound::Line(std::mem::take(&mut line))))
-                            .is_err()
-                        {
-                            return;
-                        }
-                        continue;
-                    }
+        let reason = loop {
+            let mut bytes = Vec::new();
+            match buf.read_until(b'\n', &mut bytes).await {
+                Ok(0) => break ReaderEnd::Eof,
+                Ok(_) => {}
+                Err(_) => break ReaderEnd::IoError,
+            }
+            if require_lf && !bytes.ends_with(b"\n") {
+                break ReaderEnd::Eof;
+            }
+            if framing != Framing::Stderr && bytes.ends_with(b"\n") {
+                bytes.pop();
+            }
+            let line = match String::from_utf8(bytes) {
+                Ok(line) => line,
+                Err(error) if framing == Framing::Stderr => {
+                    String::from_utf8_lossy(error.as_bytes()).into_owned()
                 }
-                Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {
-                    ReaderEnd::InvalidUtf8
-                }
-                Err(_) => ReaderEnd::IoError,
+                Err(_) => break ReaderEnd::InvalidUtf8,
             };
-            let _ = tx.send((id, ConnectionInbound::Closed { reason: end }));
-            return;
-        }
+            if require_lf && line.trim_end_matches('\r').is_empty() {
+                continue;
+            }
+            if tx.send((id, ConnectionInbound::Line(line))).is_err() {
+                return;
+            }
+        };
+        let _ = tx.send((id, ConnectionInbound::Closed { reason }));
     }
 
     #[derive(Debug, Clone, Copy)]
