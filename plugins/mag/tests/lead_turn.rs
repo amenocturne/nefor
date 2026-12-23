@@ -39,12 +39,14 @@ fn gate_specs(lua: &mlua::Lua) -> Vec<Value> {
         }
         assert(workflow, err and err.message)
         local sources = { {name = 'basic-tools', tools = files}, discovery.source, workflow.source }
-        local catalog = require('nodes.model.tool_catalog')(sources)
         local specs = nefor.json.mark_array({})
         for _, source in ipairs(sources) do
           for _, definition in ipairs(source.tools) do
             if not definition.workflow_only then
-              specs[#specs + 1] = assert(catalog[definition.spec().name])
+              local spec = definition.spec()
+              spec.owner, spec.context = source.name, nil
+              spec.execution = spec.execution or { kind = 'routed' }
+              specs[#specs + 1] = spec
             end
           end
         end

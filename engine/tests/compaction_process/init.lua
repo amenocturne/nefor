@@ -100,16 +100,11 @@ actor.spawn(gate_actor({ BIN .. "/tool-gate" }))
 local mag = require("nodes.mag_process")({
   BIN .. "/mag-plugin", "--nodes", example .. "/nodes/declarations.json",
   "--lua-root", ROOT .. "/lua", "--tool-gate", "tool-gate",
-}, {
-  settlement_ingress = settlements, private_tool_transport = private.file_reply { source = source.name },
-})
+}, settlements, private.file_reply { source = source.name })
 actor.spawn(mag)
-local nudges = require("nodes.nudges")
-actor.spawn(mag.stock_node_actor(nudges, nil, nudges.accepts))
-actor.spawn(require("nodes.model_turn")(mag.stock_node_actor, {
-  catalog = require("nodes.model.tool_catalog")({ source }), settlement_ingress = settlements, listen_private = mag.listen_private,
-}))
-actor.spawn(require("nodes.node")(require("nodes.options")))
+actor.spawn(mag.node(require("nodes.nudges")))
+actor.spawn(mag.node(require("nodes.model_turn"), require("nodes.model.tools").registered({ source })))
+actor.spawn(mag.node(require("nodes.options")))
 if authored_cancel then return dofile(ROOT .. "/engine/tests/compaction_process/authored-cancel.lua") end
 if compile_pressure then return dofile(ROOT .. "/engine/tests/compaction_process/compile-pressure.lua") end
 if admission_case then

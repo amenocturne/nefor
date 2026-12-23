@@ -1,115 +1,133 @@
--- The MAG process speaks JSON lines. This actor reads the bus for it and
--- publishes what it says. Each line to MAG is one bus message and its sender,
--- `{ from, body }`; each line from MAG is the body of one message, published
--- here as sent by MAG. For model turns and inboxes only receipts travel on the log;
--- mag-relay holds the fire and done bodies.
+-- The `mag` process, which compiles and runs the graphs, and its place on the bus.
 --
---   actor -> live log -> MAG actor -> process
---   actor <- live log <- MAG actor <- process
-local event = require("core.event")
+-- It speaks JSON lines. This actor reads the bus for it, one `{ from, body }` line for
+-- every message it has a use for, and publishes the lines it writes, as sent by `mag`:
+--
+--   bus ──> this actor ──> mag process ──> this actor ──> bus
+--
+-- It also gives every node module (nodes/init.lua) its actor, because the two share
+-- what doesn't go over the bus:
+--
+--   * the firings of models and inboxes, and their answers (private_firings.lua)
+--   * a file a tool has read. MAG gets the text for the model of this round; the bus
+--     gets a marker, and the session what the model could see of it
 local envelope = require("core.envelope")
+local event = require("core.event")
+local conversation = require("nefor.conversation_protocol")
 local graph = require("nefor.graph_protocol")
 local json_lines_plugin = require("libs.json-lines-plugin")
-local private = require("libs.compositors.private-tool-replies")
+local private_firings = require("nodes.private_firings")
+local private_replies = require("libs.compositors.private-tool-replies")
 local provider = require("nefor.provider_protocol")
-local replay = require("libs.sessions.replay")
+local tool = require("nefor.tool_protocol")
 
-local requests = {
-  [graph.load.kind] = true, [graph.build.kind] = true,
-  [graph.execute.kind] = true, [graph.apply.kind] = true,
-  [graph.host_input.kind] = true, [graph.deferred_reply.kind] = true,
-  [graph.kill_run.kind] = true, [graph.kill_all_runs.kind] = true,
-  [graph.interrupt_run.kind] = true, [graph.resume_actor.kind] = true,
-  ["mag.ping"] = true, ["mag.signal_node"] = true,
-  ["graph.node.done"] = true,
-}
+local NAME = "mag"
 
--- Work still running inside the process needs the answers from its actors.
-local replies = {
-  [private.marker] = true,
-  ["tool.result"] = true, ["tool.stream"] = true, ["tool.file_allowed"] = true,
-  [provider.context_included.kind] = true, [provider.event.kind] = true,
-  ["conversation.fact.recorded"] = true, ["conversation.fact.rejected"] = true,
-  ["conversation.context.snapshot"] = true, ["conversation.query.rejected"] = true,
-  ["conversation.context.notice.accepted"] = true, ["conversation.context.notice.rejected"] = true,
-  ["conversation.context.compact.accepted"] = true, ["conversation.context.compact.rejected"] = true,
-  ["conversation.context.compact.cancelled"] = true, ["conversation.compaction.prepared"] = true,
-}
+local READ_BY_MAG = {}
+local function read_by_mag(...)
+  for _, kind in ipairs({ ... }) do READ_BY_MAG[kind] = true end
+end
+-- What others ask of it, and what the nodes answer.
+read_by_mag(graph.load.kind, graph.build.kind, graph.execute.kind, graph.apply.kind, graph.host_input.kind,
+  graph.deferred_reply.kind, graph.kill_run.kind, graph.kill_all_runs.kind, graph.interrupt_run.kind,
+  graph.resume_actor.kind, "mag.ping", "mag.signal_node", "graph.node.done")
+-- What the tools reply to the nodes that run them.
+read_by_mag(tool.pending_result_kind, tool.result.kind, tool.stream.kind, "tool.file_allowed")
+-- Agents that answer with a value of a type, not with text, run inside the process. They
+-- are the other half of nodes/model: these are what their requests come back with.
+read_by_mag(provider.context_included.kind, provider.event.kind, conversation.fact_recorded.kind,
+  conversation.fact_rejected.kind, conversation.context_snapshot.kind, conversation.query_rejected.kind,
+  conversation.context_notice_accepted.kind, conversation.context_notice_rejected.kind,
+  conversation.context_compact_accepted.kind, conversation.context_compact_rejected.kind,
+  conversation.context_compact_cancelled.kind, conversation.compaction_prepared.kind)
 
-return function(command, opts)
-  local name = "mag"
-  local relay = require("nodes.private_firings")(name, opts.settlement_ingress)
-  local plugin
+-- `settlements` takes the results of tools on their way into a conversation, and
+-- `file_replies` holds the files that were read (runtime/private-results.lua).
+return function(command, settlements, file_replies)
+  local bodies = private_firings.new()
+  local nodes = {} -- what the node modules do with a message
+  local mag
 
-  local function wanted(env)
-    local body = env.body
-    return requests[body.kind] or replies[body.kind] or body.file_approval_id
-  end
-
-  -- A private read has no public tool.result. Index the exact reply the
-  -- process accepted (including its framing fallback), not the marker.
-  local readers = {}
-  local function listen(receiver)
-    readers[#readers + 1] = receiver
-  end
-  local forward = private.mag_egress {
-    transport = opts.private_tool_transport,
-    ordinary = function(envs)
-      for _, env in ipairs(envs) do
-        local ok, err = plugin.send { from = env.from, body = env.body }
-        if not ok then return nil, err end
+  local forward = private_replies.mag_egress {
+    transport = file_replies,
+    ordinary = function(messages)
+      for _, message in ipairs(messages) do
+        local sent, err = mag.send { from = message.from, body = message.body }
+        if not sent then return nil, err end
       end
       return true
     end,
-    deliver = function(target, wire)
-      local ok, err = nefor.engine.deliver(target, wire)
-      if not ok then return nil, err end
-      local reply = nefor.json.decode(wire).body
-      for _, receive in ipairs(readers) do receive(reply) end
+    deliver = function(target, line)
+      local sent, err = nefor.engine.deliver(target, line)
+      if not sent then return nil, err end
+      -- The model that asked for the file has to see it too (model/tool_replies.lua).
+      local reply = nefor.json.decode(line).body
+      for _, receive in ipairs(nodes) do receive(reply) end
       return true
     end,
   }
 
-  local function send(env)
-    local ok, err = forward({ env })
-    -- A process that is gone is reported by its exit.
+  local function send(message)
+    local sent, err = forward({ message })
+    -- When the process is gone, its exit is reported on its own.
     if err and err.code ~= "unavailable" and err.code ~= "writer_closed" then
       nefor.log.warn("MAG delivery refused", {
-        kind = env.body.kind, id = env.body.id, code = err.code, error = err.message,
+        kind = message.body.kind, id = message.body.id, code = err.code, error = err.message,
       })
     end
-    return ok, err
+    return sent, err
   end
 
-  -- Every live row another actor publishes, including those before MAG is
-  -- ready: the process reads them in order once it starts reading.
-  local function receive(entry)
-    if entry.origin ~= "step" or entry.historical
-        or (entry.target ~= nil and entry.target ~= name) then return end
-    local ev = event.decode(entry)
-    if not ev or ev.decoded.type ~= "event" or ev.decoded.from == name then return end
-    -- A row without a sender comes from the engine.
-    local env = { type = "event", from = ev.decoded.from or "engine", ts = ev.decoded.ts, body = ev.body }
-    if env.body.kind == private.marker then
-      if not replay.original_broadcast_step(entry) then return end
-      env.private_tool_marker_payload = entry.payload
-    end
-    local input = relay.to_plugin(env)
-    if input and wanted(input) then return send(input) end
+  -- What another actor says, also before the process is ready: it reads from the start.
+  local function to_process(entry)
+    if entry.origin ~= "step" or entry.historical or (entry.target ~= nil and entry.target ~= NAME) then return end
+    local message = event.decode(entry)
+    if not message or message.decoded.type ~= "event" or message.decoded.from == NAME then return end
+    local body = message.body
+    if body.kind == private_firings.done then body = bodies.take(body) end
+    if not body or not (READ_BY_MAG[body.kind] or body.file_approval_id) then return end
+    -- The marker of a file is compared with the row it came in.
+    local marker = body.kind == tool.pending_result_kind and entry.payload or nil
+    -- The engine's own messages have no sender.
+    send { from = message.decoded.from or "engine", body = body, private_tool_marker_payload = marker }
   end
 
-  plugin = json_lines_plugin.new {
-    name = name, command = command,
-    -- MAG announces itself with `mag.hello`, which carries its registry.
-    on_ready = function() end,
-    on_line = function(body)
-      if not relay.from_plugin { from = name, body = body } then envelope.emit_as(name, nil, body) end
-    end,
-    receive_msg = receive,
+  local function from_process(body)
+    if bodies.keeps(body.kind) then return bodies.leave(NAME, private_firings.firing, body) end
+    if settlements.publish { from = NAME, body = body } then return end
+    envelope.emit_as(NAME, nil, body)
+  end
+
+  mag = json_lines_plugin.new {
+    name = NAME, command = command,
+    on_ready = function() end, -- it announces itself with `mag.hello`
+    on_line = from_process,
+    receive_msg = to_process,
   }
-  plugin.stock_node_actor = relay.stock_node_actor
-  plugin.listen_private = listen
-  -- A message for MAG alone, not published on the bus.
-  plugin.deliver = function(body) return send { from = "nefor-agent", body = body } end
-  return plugin
+
+  -- The actor of a node module.
+  function mag.node(module, deps)
+    local function publish(body)
+      if body.kind == "graph.node.done" and bodies.keeps(next(module.kinds)) then
+        return bodies.leave(module.name, private_firings.done, body)
+      end
+      if body.kind == conversation.fact_append.kind and settlements.publish { from = NAME, body = body } then return end
+      envelope.emit_as(module.name, nil, body)
+    end
+    local receive = module.new(publish, deps)
+    nodes[#nodes + 1] = receive
+    return { name = module.name, receive_msg = function(entry)
+      if entry.historical or (entry.target and entry.target ~= module.name) then return end
+      local message = event.decode(entry)
+      if not message or message.decoded.type ~= "event" then return end
+      local body = message.body
+      if body.kind == private_firings.firing then body = bodies.take(body, module.kinds) end
+      if body then receive(body) end
+    end }
+  end
+
+  -- Tell the process something that isn't for the bus.
+  function mag.deliver(body) return send { from = "nefor-agent", body = body } end
+
+  return mag
 end

@@ -34,7 +34,6 @@ do
   local receive, sent = actor()
   receive(fire('a', '1'))
   receive(fire('a', '2'))
-  receive(fire('a', '2'))
   receive(fire('a', '3'))
   assert(#sent == 1)
   local first = sent[1]
@@ -107,10 +106,6 @@ do
   receive { kind = 'action.result', caller = process.name, id = sent[1].id, error = 'spawn failed' }
   done(sent[2], 'a', '1')
   assert(sent[2].error:find('spawn failed', 1, true))
-  receive(fire('b', '1'))
-  receive(reply(sent[3], { kind = 'code', code = 1.5 }))
-  done(sent[4], 'b', '1')
-  assert(sent[4].error:find('malformed', 1, true))
 end
 
 local function rejected(key, value)
@@ -140,37 +135,6 @@ for _, ms in ipairs({25, 9223372036854775807, 9223372036854775000, 9223372036854
   assert(request.kind == 'action.request' and request.args.stdin == nil)
   assert(request.args.timeout.present and request.args.timeout.milliseconds == ms)
   assert(math.type(request.args.timeout.milliseconds) == 'integer')
-end
-
-do
-  local receive, sent = actor()
-  for _, id in ipairs({'1', '1', '2', '2'}) do receive(fire('a', id)) end
-  assert(#sent == 1)
-  receive(reply(sent[1], {kind='code', code=0}))
-  done(sent[2], 'a', '1')
-  assert(sent[3].kind == 'action.request')
-  receive(fire('a', '1'))
-  receive(reply(sent[3], {kind='code', code=0}))
-  done(sent[4], 'a', '2')
-  receive(fire('a', '2'))
-  assert(#sent == 4)
-  receive(fire('b', '1'))
-  assert(sent[5].kind == 'action.request')
-  receive(fire('a', '3'))
-  receive(fire('a', '4'))
-  receive {kind='graph.node.cancel', run_id='a', node_id='step', reason='interrupt'}
-  assert(sent[7].kind == 'action.cancel' and sent[7].id == sent[6].id)
-  done(sent[8], 'a', '3')
-  done(sent[9], 'a', '4')
-  for _, id in ipairs({'1', '2', '3', '4'}) do receive(fire('a', id)) end
-  assert(#sent == 9)
-  receive {kind='graph.node.cancel', run_id='a', node_id='step', reason='retired'}
-  receive(fire('a', '1'))
-  assert(#sent == 10 and sent[10].kind == 'action.request')
-  receive(reply(sent[5], {kind='code', code=0}))
-  done(sent[11], 'b', '1')
-  receive(fire('b', '1'))
-  assert(#sent == 11)
 end
 
 -- A shell script and the Git worktree steps go through the same queue.

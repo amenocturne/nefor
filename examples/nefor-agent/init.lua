@@ -431,21 +431,8 @@ local mag = require("nodes.mag_process")({
   "--file-tool-source", basic_tools.name,
   "--lua-root", LUA_ROOT,
   "--data-root=" .. nefor.fs.data_root(),
-}, {
-  settlement_ingress = settlement_ingress, private_tool_transport = private_tool_transport,
-})
+}, settlement_ingress, private_tool_transport)
 include(mag)
-
--- The graph schedules these steps, but the config counts retries, passes
--- generation choices on, and asks actions to run commands and Git worktree
--- steps after the gate has approved the workflow.
-local node_actor = require("nodes.node")
-include(node_actor(require("nodes.retry_gate")))
-local nudges = require("nodes.nudges")
-include(mag.stock_node_actor(nudges, nil, nudges.accepts))
-include(node_actor(require("nodes.options")))
-include(node_actor(require("nodes.actions"), actions.name))
-include(node_actor(require("nodes.model_prompt")))
 
 -- Check the toolsets against the tools the sources actually define before
 -- anything starts. A provider whose translator declares tools adds its own.
@@ -456,12 +443,10 @@ end
 local tool_readiness, membership_err = require("libs.tool").validate_toolsets(mag_docs.selected_toolsets, sources)
 if membership_err then return stop_startup(membership_err) end
 
--- Each round offers only the tools named by its graph, with the schemas
--- their sources advertise. The graph still sends calls through the gate.
-local round_catalog = require("nodes.model.tool_catalog")(sources)
-include(require("nodes.model_turn")(mag.stock_node_actor, {
-  catalog = round_catalog, settlement_ingress = settlement_ingress, listen_private = mag.listen_private,
-}))
+-- The actors that answer the nodes of its graphs (nodes/init.lua). A model is
+-- offered the tools its graph names, if one of these sources has them.
+local model_tools = require("nodes.model.tools").registered(sources)
+for _, node in ipairs(require("nodes")(mag, ACTIONS, model_tools)) do include(node) end
 
 -- conversation-manager: the conversation reader.
 local conversation_manager_actor = conversation_manager.build({

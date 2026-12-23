@@ -1,52 +1,25 @@
--- Each retry gate passes its input back as Continue while it has retries
--- left. Every firing after that still needs an answer: Exhausted(input).
-local M = { name = "mag-retry" }
+-- The `retry-gate` node: lets the first `max_retries` values through to be tried
+-- again (Continue), and every later one out as given up (Exhausted).
+local node = require("nodes.node")
+
+local M = { name = "mag-retry", kinds = { ["graph.node.retry_gate"] = true } }
 
 function M.new(publish)
-  local runs = {}
-
-  return function(body)
-    local run, node = body.run_id, body.node_id
-    local nodes = runs[run]
-    if body.kind == "graph.node.cancel" then
-      -- A gate answers synchronously, so an interrupt has no pending work
-      -- to cancel. Only retirement ends the lifetime of its counter.
-      if body.reason == "retired" and nodes then
-        nodes[node] = nil
-        if not next(nodes) then runs[run] = nil end
+  return node.receiver(M.kinds, {
+    open = function() return { used = 0 } end,
+    fire = function(gate, firing)
+      local maximum = firing.params.max_retries
+      -- MAG's Int can be negative.
+      if maximum < 0 then
+        return publish(node.failed(firing,
+          ("retry-gate '%s': max_retries must be a non-negative integer"):format(firing.node_id)))
       end
-      return
-    end
-    if body.kind ~= "graph.node.retry_gate" then return end
-
-    if not nodes then
-      nodes = {}
-      runs[run] = nodes
-    end
-    local gate = nodes[node] or { seen = {}, used = 0 }
-    nodes[node] = gate
-    if gate.seen[body.firing_id] then return end
-    gate.seen[body.firing_id] = true
-
-    local done = {
-      kind = "graph.node.done",
-      run_id = run,
-      node_id = node,
-      firing_id = body.firing_id,
-    }
-    local maximum = body.params and body.params.max_retries
-    if type(maximum) ~= "number" or maximum < 0 or maximum % 1 ~= 0 then
-      done.error = string.format("retry-gate '%s': max_retries must be a non-negative integer", node)
-    else
-      local retry = gate.used < maximum
-      if retry then gate.used = gate.used + 1 end
-      done.output = {
-        wire = "nefor.retry.Result",
-        value = { constructor = retry and "Continue" or "Exhausted", value = body.input },
-      }
-    end
-    publish(done)
-  end
+      local again = gate.used < maximum
+      if again then gate.used = gate.used + 1 end
+      publish(node.done(firing, "nefor.retry.Result",
+        { constructor = again and "Continue" or "Exhausted", value = firing.input }))
+    end,
+  })
 end
 
 return M

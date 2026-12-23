@@ -164,22 +164,20 @@ artifacts.compile((|g| => graph.add_edges(g, edges)) : fn(graph.Graph) -> graph.
             local stock = require('nodes.model_turn')
             return function(encoded, root)
               local fire = nefor.json.decode(encoded)
-              local settings = assert(input.resolve(fire))
+              local settings = assert(input.settings(fire))
               assert(fire.params.root_conversation == root)
               if root then
                 assert(fire.input.constructor == 'Begin')
                 assert(fire.params.model_profile.value == fire.input.value.turn_id)
               end
-              assert(settings.root == root)
+              assert(settings.is_session == root)
               local p = settings.compaction_policy
               if root then
                 assert(settings.conversation_id == 'root' and p.kind == 'Disabled')
               else
                 assert(p.kind == 'Thresholds' and p.soft_percent == 60 and p.step_percent == 10 and p.hard_percent == 90)
                 local rows = {}
-                local receive = stock(function(factory, deps)
-                  return factory.new(function(body) rows[#rows + 1] = body end, deps)
-                end, { catalog = {} })
+                local receive = stock.new(function(body) rows[#rows + 1] = body end, {})
                 receive(fire)
                 local writes = #rows
                 assert(writes > 0)

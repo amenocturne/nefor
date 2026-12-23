@@ -184,10 +184,8 @@ end
 -- bodies out. It reads the bus itself.
 local function mag_owner()
   reset()
-  return require("nodes.mag_process")({ "mag-plugin" }, {
-    private_tool_transport = { wire_open = function() return true end, close_wire = function() end },
-    settlement_ingress = { publish = function() return false end },
-  })
+  return require("nodes.mag_process")({ "mag-plugin" }, { publish = function() return false end },
+    { wire_open = function() return true end, close_wire = function() end })
 end
 
 local function lines_to_mag()

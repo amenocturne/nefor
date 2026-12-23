@@ -1,77 +1,45 @@
--- A model or inbox firing can carry a whole prompt, answer or list. Put only a
--- receipt on the log. The recipient takes the body once, at that row,
--- not synchronously in the sender's callback (which would overtake controls).
+-- Firings and answers that stay off the bus.
+--
+-- What a model or an inbox is given, and what it answers, can be a whole prompt or a
+-- list of long results. On the bus every actor would read it and the session would
+-- save it, although only MAG and the node need it. So the bus gets a receipt, and the
+-- body waits here until its reader comes to the receipt.
+--
+-- It isn't handed over at once: then it would overtake what was said on the bus
+-- before it, such as a cancellation.
 local envelope = require("core.envelope")
-local conversation = require("nefor.conversation_protocol")
-local node_actor = require("nodes.node")
 
-local fire = "mag.model_turn.pending"
-local done = "graph.node.done.pending"
+local M = {
+  firing = "mag.model_turn.pending", -- the receipt of a firing …
+  done = "graph.node.done.pending",  -- … and of its answer
+}
 
-return function(host, settlements)
-  local pending = {}
+local PRIVATE = { ["mag.model_turn"] = true, ["graph.node.nudges"] = true, ["graph.node.completion_nudges"] = true }
 
-  local function post(from, kind, body)
+function M.new()
+  local waiting = {} -- the bodies, by the token of their receipt
+  local bodies = {}
+
+  -- Whether the firings of this kind, and their answers, stay off the bus.
+  function bodies.keeps(kind) return PRIVATE[kind] == true end
+
+  -- Put a receipt of this kind on the bus instead of the body.
+  function bodies.leave(from, kind, body)
     local token = envelope.uuid_lite()
-    pending[token] = { from = from, kind = kind, body = body }
-    local sent, err = envelope.checked_emit_as(from, nil, {
-      kind = kind, token = token, run_id = body.run_id,
-      node_id = body.node_id, firing_id = body.firing_id,
-    })
-    if not sent then
-      pending[token] = nil
-      error(err, 0)
-    end
-    return true
+    waiting[token] = body
+    envelope.emit_as(from, nil, { kind = kind, token = token,
+      run_id = body.run_id, node_id = body.node_id, firing_id = body.firing_id })
   end
 
-  local function take(from, marker)
-    local slot = pending[marker.token]
-    if not slot or slot.from ~= from or slot.kind ~= marker.kind then return end
-    pending[marker.token] = nil
-    return slot.body
+  -- The body of a receipt, once. With `kinds`, only a body of one of these.
+  function bodies.take(receipt, kinds)
+    local body = waiting[receipt.token]
+    if not body or (kinds and not kinds[body.kind]) then return end
+    waiting[receipt.token] = nil
+    return body
   end
 
-  local function from_plugin(env)
-    local kind = env.body.kind
-    if kind == "mag.model_turn" or kind == "graph.node.nudges" or kind == "graph.node.completion_nudges" then
-      return post(host, fire, env.body)
-    end
-    return settlements.publish(env)
-  end
-
-  local function stock_node_actor(node, deps, accepts)
-    local function publish(body)
-      if body.kind == "graph.node.done" then
-        -- A model's next signal can change the state that supplied its
-        -- metadata. Inbox decisions transfer their values unchanged.
-        if body.metadata then body = nefor.json.decode(nefor.json.encode(body)) end
-        return post(node.name, done, body)
-      end
-      if body.kind == conversation.fact_append.kind
-          and settlements.publish { from = host, body = body } then return true end
-      return envelope.emit_as(node.name, nil, body)
-    end
-    local function resolve(body, from)
-      if body.kind == fire then
-        local slot = pending[body.token]
-        if not slot then return end
-        local kind = slot.body.kind
-        if accepts then
-          if not accepts(kind) then return end
-        elseif kind ~= "mag.model_turn" then return end
-        return take(from, body)
-      end
-      return body
-    end
-    return node_actor(node, deps, publish, resolve)
-  end
-
-  local function to_plugin(env)
-    if env.body.kind ~= done then return env end
-    local body = take(env.from, env.body)
-    if body then return { type = env.type, from = env.from, ts = env.ts, body = body } end
-  end
-
-  return { from_plugin = from_plugin, stock_node_actor = stock_node_actor, to_plugin = to_plugin }
+  return bodies
 end
+
+return M

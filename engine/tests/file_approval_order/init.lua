@@ -56,9 +56,7 @@ end
 local mag = require("nodes.mag_process")({
   BIN .. "/mag-plugin", "--nodes", ROOT .. "/examples/nefor-agent/nodes/declarations.json",
   "--lua-root", ROOT .. "/lua", "--tool-gate", "tool-gate", "--file-tool-source", "basic-tools",
-}, {
-  settlement_ingress = settlements, private_tool_transport = private.file_reply { source = "basic-tools" },
-})
+}, settlements, private.file_reply { source = "basic-tools" })
 local delayed_approvals = {}
 local canceled, detached = false, false
 actor.spawn(mag)
@@ -131,11 +129,8 @@ if CASE == "alternate-owner" then
   actor.spawn(tool.actor { source = advertised, gate = "tool-gate" })
 end
 actor.spawn(basic)
-local nudges = require("nodes.nudges")
-actor.spawn(mag.stock_node_actor(nudges, nil, nudges.accepts))
-actor.spawn(require("nodes.model_turn")(mag.stock_node_actor, {
-  catalog = require("nodes.model.tool_catalog")({ advertised }), settlement_ingress = settlements, listen_private = mag.listen_private,
-}))
+actor.spawn(mag.node(require("nodes.nudges")))
+actor.spawn(mag.node(require("nodes.model_turn"), require("nodes.model.tools").registered({ advertised })))
 
 local popup, ready, registered, started, killed, drained = nil, false, false, false, false, false
 local mixed_first, mixed_sibling, sibling_settled

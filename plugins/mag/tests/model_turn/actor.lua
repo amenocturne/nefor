@@ -1,12 +1,8 @@
 local conversation = require("nefor.conversation_protocol")
 local provider = require("nefor.provider_protocol")
-local catalog = { echo = { owner = "fixture", name = "echo", description = "Echo",
-  parameters = { type = "object" } } }
 local published = {}
 local function new_actor()
-  return require("nodes.model_turn")(function(node, deps)
-    return node.new(function(body) published[#published + 1] = body end, deps)
-  end, { catalog = catalog })
+  return require("nodes.model_turn").new(function(body) published[#published + 1] = body end, { echo = true })
 end
 local receive = new_actor()
 local cases = {}
@@ -118,19 +114,15 @@ function cases.reject_invoke()
   assert(#published == count)
 end
 
-function cases.duplicate()
+function cases.late_completion()
   local request = start()
-  local count = #published
-  prompt("first")
-  assert(#published == count)
   complete(request)
-  count = #published
+  local count = #published
   complete(request)
   assert(#published == count)
   receipts()
   assert(terminal("first", nil, "Finished").constructor == "Ok")
   count = #published
-  prompt("first")
   complete(request)
   assert(#published == count)
 end

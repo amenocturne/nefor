@@ -1,20 +1,72 @@
--- A node supplies new(publish, deps) -> receive(body, from). The sender
--- comes from the live envelope, never from the firing's context or metadata.
--- An optional relay resolves private receipts at their original bus position.
-local envelope = require("core.envelope")
-local event = require("core.event")
+-- What the actors that answer nodes have in common.
+--
+-- MAG asks for a node's work with a firing. Its kind is the `run.send` of the
+-- node's declaration (declarations.json), and it says
+--
+--   run_id, node_id, firing_id   which node of which run, and which of its firings
+--   params                       what the author of the graph wrote for the node
+--   input                        the value that arrived
+--   context                      the run: its session, conversation, agent and models
+--
+-- Every firing gets one answer: a value, or an error, which fails the run. A
+-- `graph.node.cancel` says one of two things:
+--
+--   interrupt   the run was interrupted. What is being worked on should end now,
+--               and still needs its answer.
+--   retired     the node is gone. Nobody waits for an answer any more.
+--
+-- A node that a graph goes back to is the same node, so what it must remember
+-- between two firings is kept by run and node, until it is retired.
+local M = {}
 
-return function(node, deps, publish, resolve)
-  local receive = node.new(publish or function(body) return envelope.emit_as(node.name, nil, body) end, deps)
-  return {
-    name = node.name,
-    receive_msg = function(entry)
-      if entry.historical or (entry.target and entry.target ~= node.name) then return end
-      local ev = event.decode(entry)
-      if not ev or ev.decoded.type ~= "event" then return end
-      local body, from = ev.body, ev.decoded.from
-      if resolve then body = resolve(body, from) end
-      if body then receive(body, from) end
-    end,
-  }
+function M.done(firing, wire, value, metadata)
+  return { kind = "graph.node.done", run_id = firing.run_id, node_id = firing.node_id, firing_id = firing.firing_id,
+    output = { wire = wire, value = value }, metadata = metadata }
 end
+
+function M.failed(firing, message)
+  return { kind = "graph.node.done", run_id = firing.run_id, node_id = firing.node_id, firing_id = firing.firing_id,
+    error = message }
+end
+
+-- What a module does with firings of `kinds`:
+--
+--   on.open(firing)        what a node remembers, when it is first asked
+--   on.fire(node, firing)  answer a firing, at once or later
+--   on.cancel(node, reason)    optional
+--   on.signal(node, name, message)    optional: what `mag.signal_node` tells a node
+--
+-- Returns a function for every message.
+function M.receiver(kinds, on)
+  local runs = {}
+
+  local function retire(run_id, node_id)
+    local nodes = runs[run_id]
+    nodes[node_id] = nil
+    if not next(nodes) then runs[run_id] = nil end
+  end
+
+  local function known(body)
+    local nodes = runs[body.run_id]
+    return nodes and nodes[body.node_id]
+  end
+
+  return function(body)
+    if kinds[body.kind] then
+      local nodes = runs[body.run_id] or {}
+      runs[body.run_id] = nodes
+      if not nodes[body.node_id] then nodes[body.node_id] = on.open(body) end
+      on.fire(nodes[body.node_id], body)
+    elseif body.kind == "graph.node.cancel" then
+      local node = known(body)
+      if not node then return end
+      if body.reason == "retired" then retire(body.run_id, body.node_id) end
+      if on.cancel then on.cancel(node, body.reason) end
+    elseif body.kind == "graph.node.signal" and on.signal then
+      local node = known(body)
+      if node then on.signal(node, body.name, body.message) end
+    end
+  end
+end
+
+return M

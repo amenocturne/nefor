@@ -1,31 +1,33 @@
 -- The process harness supplies gate advertisements and drives external replies.
 -- Keep the private marker bytes intact until the manager takes a settlement.
 return function(settlements, specs, translator, canonical_test_handle)
-  local sources = {}
-  for _, spec in ipairs(specs) do
-    sources[#sources + 1] = { name = assert(spec.owner), tools = {
-      { spec = function() return spec end },
-    } }
-  end
+  local registered = {}
+  for _, spec in ipairs(specs) do registered[spec.name] = true end
   -- Observe private bodies at admission without replaying them into the fold.
-  local private = {}
-  local relay = require("nodes.private_firings")("mag", {
+  local private, answered = {}, nil
+  local mag = require("nodes.mag_process")({}, {
     publish = function(env)
       local sent = settlements.publish(env)
       if sent then private[env.body.fact.event_id] = env.body end
       return sent
     end,
-  })
-  local actor = require("nodes.model_turn")(relay.stock_node_actor, {
-    catalog = require("nodes.model.tool_catalog")(sources), settlement_ingress = settlements,
-  })
+  }, { wire_open = function() return true end })
+  local actor = mag.node(require("nodes.model_turn"), registered)
   local queue
   local function enqueue(payload, target)
     assert(target == nil, "expected a broadcast")
     queue[#queue + 1] = payload
     return true
   end
-  local send, try_send = nefor.engine.send, nefor.engine.try_send
+  local engine = nefor.engine
+  local send, try_send, deliver = engine.send, engine.try_send, engine.deliver
+  -- What the config sends the process. Only the node's answers matter here.
+  local function to_process(target, line)
+    assert(target == "mag")
+    local message = nefor.json.decode(line)
+    if message.body.kind == "graph.node.done" then answered = message end
+    return true
+  end
   local request_fires = {}
   return function(source, body)
     if body.kind == "tool.result" or (body.invocation and body.invocation.tool_slot) then
@@ -41,10 +43,10 @@ return function(settlements, specs, translator, canonical_test_handle)
     end
     local rows = nefor.json.mark_array({})
     queue = {}
-    nefor.engine.try_send = enqueue
-    nefor.engine.send = enqueue
-    local input = { type = "event", from = source, ts = "test", body = body }
-    if source ~= "mag" or not relay.from_plugin(input) then enqueue(nefor.json.encode(input)) end
+    engine.try_send = enqueue
+    engine.send = enqueue
+    if source == "mag" then mag.from_plugin_lines { nefor.json.encode(body) }
+    else enqueue(nefor.json.encode { type = "event", from = source, ts = "test", body = body }) end
     local i = 1
     while i <= #queue do
       local payload = queue[i]
@@ -53,11 +55,14 @@ return function(settlements, specs, translator, canonical_test_handle)
       local row = { event = env, private_append = private[id] }
       if id then private[id] = nil end
       rows[i] = row
-      nefor.engine.send = enqueue
+      engine.send = enqueue
       actor.receive_msg { origin = "step", payload = payload }
-      nefor.engine.send = send
+      engine.send = send
       if env.body.kind == "graph.node.done.pending" then
-        row.done = assert(relay.to_plugin(env))
+        engine.deliver = to_process
+        mag.receive_msg { origin = "step", payload = payload }
+        engine.deliver = deliver
+        row.done, answered = assert(answered), nil
         row.request_fire = fire
       elseif env.from ~= "conversation-manager" then
         if env.body.kind == "conversation.provider.invoke.request" then
@@ -69,7 +74,7 @@ return function(settlements, specs, translator, canonical_test_handle)
       end
       i = i + 1
     end
-    nefor.engine.try_send = try_send
+    engine.try_send = try_send
     queue = nil
     assert(not next(private), "missing private settlement observation")
     assert(settlements.pending_count() == 0, "unconsumed private settlement")

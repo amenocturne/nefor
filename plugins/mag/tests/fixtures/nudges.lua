@@ -110,14 +110,12 @@ assert(accepted.constructor == "Answer" and idle.constructor == "Held")
 
 -- A live inbox can release feedback after the model has closed its turn.
 local diagnostic
-local stock = require("nodes.model_turn")(function(actor, deps)
-  return actor.new(function(body)
-    if body.kind == "mag.diagnostic" then
-      assert(not diagnostic and body.from == batch.executor)
-      diagnostic = body.diagnostic
-    end
-  end, deps)
-end, { catalog = {} })
+local stock = require("nodes.model_turn").new(function(body)
+  if body.kind == "mag.diagnostic" then
+    assert(not diagnostic and body.from == batch.executor)
+    diagnostic = body.diagnostic
+  end
+end, {})
 stock {kind="mag.model_turn", run_id="run", node_id="model", firing_id="feedback",
   context={scope="test"}, input={constructor="Right", value=interrupted.value.value}}
 assert(diagnostic.kind == "unused_tool_results" and diagnostic.reason == "feedback_without_waiting_turn")

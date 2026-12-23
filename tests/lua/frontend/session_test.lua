@@ -375,7 +375,7 @@ local provider = require('nefor.provider_protocol')
 local tool = require('nefor.tool_protocol')
 local gate_invoke = tool.addressed('custom-gate', tool.invoke)
 -- The node that asks the model runs in this config, not in the graph host.
-local model_node = require('nodes.model_turn')(function(node) return node.name end)
+local model_node = require('nodes.model_turn').name
 local state = { runs = {} }
 local reducers = {
   [graph.run_started.kind] = run_panel.run_started, [graph.actor_spawned.kind] = run_panel.actor_spawned,

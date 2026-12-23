@@ -31,8 +31,8 @@ fn malformed_feedback_fails_without_settling_self_calls_or_releasing_prompts() {
 }
 
 #[test]
-fn duplicate_firing_and_terminal_do_not_repeat_writes_or_results() {
-    check("duplicate");
+fn a_second_completion_does_not_repeat_writes_or_results() {
+    check("late_completion");
 }
 
 #[test]

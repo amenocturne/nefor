@@ -1,84 +1,109 @@
--- Provider-native tools are observations on the streaming assistant, never
--- requests for graph execution. Only external calls wait for a terminal batch.
-local json = require("nefor.json_copy")
+-- What a provider says while it answers: text, reasoning, tools it runs itself,
+-- and attempts it gives up. It is written to the conversation as it comes, so the
+-- chat can show it.
+--
+-- A tool the provider runs itself, such as a web search, is part of the answer.
+-- The graph runs only the calls the answer ends with.
+local utf8_prefix = require("nefor.utf8_prefix")
 local M = {}
 
+-- Forget what was streamed: for a new request, or a new attempt at one.
 function M.reset(turn)
-  turn.message, turn.chunks, turn.observed = nil, {}, {}
-  turn.native, turn.order = {}, {}
+  turn.message = nil    -- the answer in the conversation, once something of it came
+  turn.text = {}        -- the pieces of its text
+  turn.streamed_calls = {}
+  turn.native, turn.native_order = {}, {} -- the tools the provider runs, by call id and in order
 end
 
-function M.assistant(turn)
+-- The answer in the conversation. It starts with the first thing to write.
+function M.message(turn)
   turn.message = turn.message or turn.recorder:start_message("assistant")
   return turn.message
 end
 
-local function diagnostic(reason)
-  local text = tostring(reason)
-  local length = utf8.len(text)
-  if not length then return "<invalid UTF-8 diagnostic>" end
-  if length <= 160 then return text end
-  return text:sub(1, utf8.offset(text, 161) - 1) .. "…"
+local MAX_ERROR = 160 -- what the conversation keeps of a failed tool's error
+
+local function settle(recorder, call, result, err)
+  if call.settled then return end
+  call.settled = true
+  recorder:append_tool_arguments(call.exchange, call.args)
+  recorder:complete_tool_call(call.exchange, call.id, call.name, call.args)
+  if err == nil then return recorder:record_tool_result(call.exchange, result) end
+  local text, cut = utf8_prefix.take(tostring(err), MAX_ERROR)
+  recorder:record_tool_error(call.exchange, cut and text .. "…" or text)
 end
 
-local function settle(recorder, exchange, result, reason)
-  if exchange.settled then return end
-  exchange.settled = true
-  recorder:append_tool_arguments(exchange.id, exchange.args)
-  recorder:complete_tool_call(exchange.id, exchange.call, exchange.name, exchange.args)
-  if reason ~= nil then recorder:record_tool_error(exchange.id, diagnostic(reason))
-  else recorder:record_tool_result(exchange.id, result) end
+-- The answer is over. A tool that hasn't ended by now never will.
+function M.close(turn, why)
+  for _, call in ipairs(turn.native_order) do settle(turn.recorder, call, nil, why) end
 end
 
-function M.close(turn, reason)
-  for _, exchange in ipairs(turn.order) do settle(turn.recorder, exchange, nil, reason) end
+local function native_call(turn, body)
+  local call = turn.native[body.tool_call_id]
+  if not call then
+    local message = M.message(turn)
+    call = { id = body.tool_call_id, name = body.name, args = {},
+      exchange = message .. ":native-exchange:" .. #turn.native_order + 1 }
+    turn.native[call.id] = call
+    turn.native_order[#turn.native_order + 1] = call
+    turn.recorder:start_tool_exchange(message, call.exchange, call.id, call.name)
+  end
+  return call
 end
 
-local function native(turn, body)
-  local call, name = body.tool_call_id, body.name
-  if type(call) ~= "string" or call == "" or type(name) ~= "string" or name == "" then return end
-  local exchange = turn.native[call]
-  if not exchange then
-    local message = M.assistant(turn)
-    local id = message .. ":native-exchange:" .. (#turn.order + 1)
-    exchange = { id = id, call = call, name = name, args = {} }
-    turn.native[call] = exchange
-    turn.order[#turn.order + 1] = exchange
-    turn.recorder:start_tool_exchange(message, id, call, name)
-  end
-  if exchange.settled then return end
-  local args = body.arguments
-  if type(args) == "table" and not json.is_array(args) then
-    if body.event ~= "tool_execution_started" then exchange.args = {} end
-    for key, value in pairs(args) do exchange.args[key] = json.copy(value) end
-  end
-  if body.event == "tool_execution_failed" then
-    settle(turn.recorder, exchange, nil, body.error or "provider tool execution failed")
-  elseif body.event == "tool_execution_completed" and body.result ~= nil then
-    settle(turn.recorder, exchange, body.result)
-  end
+local on = {}
+
+function on.tool_execution_started(turn, body)
+  local call = native_call(turn, body)
+  for key, value in pairs(body.arguments or {}) do call.args[key] = value end
+end
+
+function on.tool_execution_completed(turn, body)
+  local call = native_call(turn, body)
+  call.args = body.arguments or call.args
+  -- Without a result yet, another event brings it.
+  if body.result ~= nil then settle(turn.recorder, call, body.result) end
+end
+
+function on.tool_execution_failed(turn, body)
+  local call = native_call(turn, body)
+  call.args = body.arguments or call.args
+  settle(turn.recorder, call, nil, body.error or "provider tool execution failed")
+end
+
+-- The provider starts over. What it had said doesn't count.
+function on.attempt_discarded(turn, body)
+  M.close(turn, "provider attempt discarded before native tool execution completed")
+  if turn.message then turn.recorder:interrupt_message(turn.message, body, "discarded") end
+  M.reset(turn)
+end
+
+function on.retry(turn, body)
+  on.attempt_discarded(turn, body)
+  -- `error` can quote the provider's response; `failure_message` never does.
+  turn.recorder:retry(body.failure_message or "provider retry", body)
+end
+
+function on.retry_decision(turn, body)
+  if body.retry then on.retry(turn, body) end
+end
+
+function on.tool_call(turn, body)
+  turn.streamed_calls[#turn.streamed_calls + 1] = body
+end
+
+function on.text_delta(turn, body)
+  if body.text == "" then return end
+  turn.text[#turn.text + 1] = body.text
+  turn.recorder:content(M.message(turn), "text", body.text)
+end
+
+function on.reasoning_delta(turn, body)
+  if body.text ~= "" then turn.recorder:content(M.message(turn), "reasoning", body.text) end
 end
 
 function M.observe(turn, body)
-  local event = body.event
-  if event == "tool_execution_started" or event == "tool_execution_completed" or event == "tool_execution_failed" then
-    native(turn, body)
-  elseif event == "attempt_discarded" or event == "retry" or (event == "retry_decision" and body.retry == true) then
-    M.close(turn, "provider attempt discarded before native tool execution completed")
-    if turn.message then turn.recorder:interrupt_message(turn.message, body, "discarded") end
-    M.reset(turn)
-    if event ~= "attempt_discarded" then
-      -- `error` can quote the upstream's response; `failure_message` never does.
-      turn.recorder:retry(body.failure_message or "provider retry", body)
-    end
-  elseif event == "tool_call" then
-    turn.observed[#turn.observed + 1] = body
-  elseif event == "text_delta" or event == "reasoning_delta" then
-    if type(body.text) ~= "string" or body.text == "" then return end
-    local text = event == "text_delta"
-    if text then turn.chunks[#turn.chunks + 1] = body.text end
-    turn.recorder:content(M.assistant(turn), text and "text" or "reasoning", body.text)
-  end
+  if on[body.event] then on[body.event](turn, body) end
 end
 
 return M

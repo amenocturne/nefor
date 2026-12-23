@@ -215,8 +215,8 @@ local function a_turn_waiting_to_retry()
   receive = node
   local function send(body) receive(body); settle() end
   send { kind = 'graph.node.model_prompt', run_id = 'r', node_id = 'n', firing_id = 'f',
-    input = { constructor = 'Left', value = 'question' }, params = { system = '', provider = 'chatgpt',
-      model = 'm', tool_approval_policy = { constructor = 'ReadOnly' } } }
+    context = { scope = 's' }, input = { constructor = 'Left', value = 'question' }, params = { system = '',
+      provider = 'chatgpt', model = 'm', reasoning_effort = { present = false, value = '' }, tool_approval_policy = { constructor = 'ReadOnly' } } }
   local function report(name, fields)
     local body = { kind = 'conversation.provider.event', conversation_id = request.conversation_id,
       provider = 'chatgpt', request_id = request.request_id, event = name }

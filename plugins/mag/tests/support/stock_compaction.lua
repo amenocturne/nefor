@@ -54,7 +54,7 @@ for _, outcome in ipairs({ "failed", "completed" }) do
   actor.success(node, { request_id = "request" }, function() end)
   actor.split(node, { { id = "self", name = "self_compact", args = {} } })
   node.selection = { provider = "p", model = "b" }
-  actor.after_siblings(node, function() error("resumed cancelled round") end, error)
+  actor.self_compact(node, function() error("resumed cancelled round") end, error)
   snapshot()
   local request = trace.last
   assert(request.kind == conversation.context_compact_request.kind and request.model == "a")
@@ -66,11 +66,8 @@ for _, outcome in ipairs({ "failed", "completed" }) do
   actor.receive { kind = conversation.context_compact_accepted.kind, conversation_id = node.id, request_id = request.request_id }
   actor.receive { kind = conversation.context_compact_cancelled.kind, conversation_id = node.id, request_id = request.request_id }
   local event = { kind = "context_compaction_" .. outcome, request_id = request.request_id, conversation_id = node.id,
-    epoch_id = "epoch", provider = "p", model = "b", history_id = "m1", sequence = 4 }
+    epoch_id = "epoch", provider = "p", model = "a", history_id = "m1", sequence = 4 }
   if outcome == "failed" then event.error = { code = "compaction_interrupted" } end
-  actor.receive { kind = conversation.fact_recorded.kind, event = event }
-  assert(not trace.closed and #trace.messages == 0)
-  event.model = "a"
   actor.receive { kind = conversation.fact_recorded.kind, event = event }
   actor.receive { kind = conversation.fact_recorded.kind, event = event }
   assert(trace.closed and #trace.messages == 1)

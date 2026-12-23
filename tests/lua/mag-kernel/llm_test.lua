@@ -1304,23 +1304,20 @@ local function generation_selection_with_compaction(tokens, same_turn)
     assert_eq(pair.provider, "q")
     assert_eq(pair.model, "new")
   end
-  local receive = stock(function(node, deps)
-    return node.new(function(body)
-      if same_turn and body.provider == "q" and (body.kind == "conversation.provider.invoke.request"
-          or body.kind == "conversation.compaction.prepare.request") then
-        assert_eq(count_kind(recorded, "generation_pair_selected"), 1, "preflight and invoke wait for pair receipt")
-      end
-      commands[#commands + 1] = json.decode(json.encode(body))
-    end, deps)
-  end, { catalog = { read = { name = "read", owner = "files", description = "Read",
-    parameters = { type = "object" }, execution = { kind = "routed" } } } })
+  local receive = stock.new(function(body)
+    if same_turn and body.provider == "q" and (body.kind == "conversation.provider.invoke.request"
+        or body.kind == "conversation.compaction.prepare.request") then
+      assert_eq(count_kind(recorded, "generation_pair_selected"), 1, "preflight and invoke wait for pair receipt")
+    end
+    commands[#commands + 1] = json.decode(json.encode(body))
+  end, { read = true })
   local params = { provider = "p", model = "old", conversation_id = cid, tools = { "read" },
     live_report = false, model_profile = { present = false, value = "" },
     reasoning_effort = { present = true, value = "low" }, tool_approval_policy = { constructor = "Default" },
     compaction_policy = { constructor = "Thresholds", value = { soft_percent = 60, step_percent = 10, hard_percent = 90 } } }
   local accepted, compact
   local function manager(body)
-    runtime.receive_msg({ origin = "step", payload = json.encode({ type = "event", from = "mag-stock-turn", ts = "test", body = body }) })
+    runtime.receive_msg({ origin = "step", payload = json.encode({ type = "event", from = "mag-model-turn", ts = "test", body = body }) })
   end
   local function pump()
     while #commands > 0 or #replies > 0 do
@@ -1546,7 +1543,7 @@ local function usage_of_resumed_request()
     emit = function(payload) replies[#replies + 1] = json.decode(payload).body end,
     check_frame = function() return true end, now = function() return "test" end })
   local function manager(body)
-    runtime.receive_msg({ origin = "step", payload = json.encode({ type = "event", from = "mag-stock-turn", ts = "test", body = body }) })
+    runtime.receive_msg({ origin = "step", payload = json.encode({ type = "event", from = "mag-model-turn", ts = "test", body = body }) })
   end
   manager({ kind = "conversation.fact.append", fact = { event_id = "created", conversation_id = cid, kind = "created" } })
   local receive
@@ -1577,9 +1574,7 @@ local function usage_of_resumed_request()
     reasoning_effort = { present = false, value = "" }, tool_approval_policy = { constructor = "Default" },
     compaction_policy = { constructor = "Disabled", value = json.decode("null") } }
   local function process(run_id, firing)
-    receive = stock(function(node, deps)
-      return node.new(function(body) commands[#commands + 1] = json.decode(json.encode(body)) end, deps)
-    end, { catalog = {} })
+    receive = stock.new(function(body) commands[#commands + 1] = json.decode(json.encode(body)) end, {})
     receive(json.decode(json.encode({ kind = "mag.model_turn", run_id = run_id, node_id = "model", firing_id = firing,
       params = params, context = { scope = "r1", session_id = "session", conversation_id = cid },
       input = { constructor = "Begin", value = { turn_id = "turn-" .. firing, occurrence = 1,

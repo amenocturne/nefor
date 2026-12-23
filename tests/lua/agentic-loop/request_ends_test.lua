@@ -11,7 +11,7 @@
 -- A failure names its seed, and the same seed makes the same script.
 
 local json = nefor.json
-local model_node = require("runtime.mag-stock-turn")
+local model_node = require("nodes.model_turn")
 local manager = require("libs.conversation-manager.runtime")
 local loop_factory = require("libs.agentic-loop")
 nefor.opaque_id = require("core.envelope").uuid_lite
@@ -71,10 +71,7 @@ local function play(seed, saved)
     lead_program = { source_dir = "/example", entry = "lead.mag" },
   })
   reader = manager.build { read_imported = saved ~= nil, resume_id = saved and "opening" or nil }
-  node = model_node(function(actor, deps)
-    return actor.new(function(body) send("lead", body) end, deps)
-  end, { catalog = { read = { name = "read", owner = "files", description = "Read", parameters = { type = "object" },
-    execution = { kind = "routed" } } } })
+  node = model_node.new(function(body) send("lead", body) end, { read = true })
 
   -- === The lead's graph around its model node ===
 

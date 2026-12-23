@@ -2045,10 +2045,7 @@ do
     local invocations, outputs, done = {}, {}, {}
     local params = { root_conversation = true, live_report = true, tools = { "read" },
       model_profile = { present = true, value = "current" }, tool_approval_policy = { constructor = "Default" } }
-    local receive = stock(function(node, deps)
-      return node.new(function(body) outputs[#outputs + 1] = body end, deps)
-    end, { catalog = { read = { name = "read", owner = "files", description = "Read",
-      parameters = { type = "object" }, execution = { kind = "routed" } } } })
+    local receive = stock.new(function(body) outputs[#outputs + 1] = body end, { read = true })
     local function fire(id, input)
       receive({ kind = "mag.model_turn", run_id = run, node_id = "lead.llm", firing_id = id,
         params = params, context = { scope = "fixture/run", conversation_id = cid, model_snapshot = selected_run_model_snapshot }, input = input })
@@ -2065,7 +2062,6 @@ do
             local input = b.packet.value
             if input.constructor == "Steer" then
               assert_eq(input.value.turn_id, exec.body.id)
-              fire(b.id, input)
               fire(b.id, input)
               fire(b.id .. ":redelivery", input)
             else

@@ -1,155 +1,121 @@
--- Run MAG's approved effect steps (a process, a script, a Git worktree)
--- through actions. Each graph instance runs one step at a time; other nodes
--- and other runs need not wait for it.
-local contracts = require("libs.actions.contracts")
+-- The nodes that run a program, a shell script or a Git worktree step. The
+-- workflow was approved as a whole before it started (init.lua), so the step only
+-- has to be done: the actions actor (lua/libs/actions) is asked for it.
+--
+-- A node does one step at a time; other nodes and runs don't wait for it.
 local action = require("nefor.action_protocol")
-local M = { name = "mag-actions" }
+local contracts = require("libs.actions.contracts")
+local node = require("nodes.node")
 
-local function process(body, operation)
-  local output = body.output
-  local term = type(output) == "table" and output.termination
-  local key = type(term) == "table" and term.kind
-  if (key ~= "code" and key ~= "signal") or math.type(term[key]) ~= "integer"
-      or type(output.stdout) ~= "string" or type(output.stderr) ~= "string" then
-    return nil, operation .. ": capability returned malformed ProcessResult"
-  end
-  -- A nonzero exit is still a result. The workflow decides what it means.
-  return { wire = "nefor.process.Result", value = {
+-- A program that fails still has a result. What it means is the workflow's call.
+local function process_result(output)
+  local ended = output.termination
+  return "nefor.process.Result", {
     stdout = output.stdout, stderr = output.stderr,
-    termination = {
-      constructor = key == "code" and "ProcessExited" or "ProcessSignaled",
-      value = { [key] = term[key] },
-    },
-  } }
+    termination = ended.kind == "code" and { constructor = "ProcessExited", value = { code = ended.code } }
+      or { constructor = "ProcessSignaled", value = { signal = ended.signal } },
+  }
 end
 
-local function worktree(body, operation)
-  local output = body.output
-  if type(output) ~= "table" then return nil, operation .. ": capability returned a non-object result" end
-  if output.ok ~= true then
-    local failure = type(output.error) == "table" and output.error or {}
-    return nil, string.format("%s: %s: %s", operation, tostring(failure.kind or "git-failed"),
-      tostring(failure.message or "git-worktree operation failed"))
-  end
-  if type(output.worktree) ~= "table" then return nil, operation .. ": capability omitted the worktree" end
-  return { wire = "nefor.worktree.Ready", value = output.worktree }
+local function worktree(output)
+  if output.ok then return "nefor.worktree.Ready", output.worktree end
+  return nil, output.error.kind .. ": " .. output.error.message
 end
 
--- The node's params are the action's arguments. Fields listed in `filled`
--- must not be empty strings.
-local steps = {
-  ["graph.node.process_exec"] = { operation = "process.exec", result = process, filled = { "cwd" } },
-  ["graph.node.shell_script"] = { operation = "shell.script", result = process, filled = { "cwd", "script" } },
+-- By the kind of the firing. The node's params are the action's arguments; the
+-- ones in `filled` must not be empty, which MAG's types can't say.
+local STEPS = {
+  ["graph.node.process_exec"] = { operation = "process.exec", result = process_result, filled = { "cwd" } },
+  ["graph.node.shell_script"] = { operation = "shell.script", result = process_result, filled = { "cwd", "script" } },
   ["graph.node.worktree_create"] = { operation = "git_worktree_create", result = worktree,
     filled = { "repository", "path", "branch", "base" } },
   ["graph.node.worktree_open"] = { operation = "git_worktree_open", result = worktree,
     filled = { "repository", "path", "branch" } },
 }
 
-local function validate(step, params)
-  local valid, err = contracts.validate(step.operation, params)
-  if not valid then return nil, err end
-  -- A step's input is never its stdin.
-  if params.stdin ~= nil then return nil, step.operation .. ": a graph step takes no stdin" end
+local M = { name = "mag-actions", kinds = STEPS }
+
+local function check(step, params)
+  local _, err = contracts.validate(step.operation, params)
+  if err then return err end
   for _, field in ipairs(step.filled) do
-    if params[field] == "" then return nil, step.operation .. ": expected non-empty " .. field end
+    if params[field] == "" then return step.operation .. ": expected non-empty " .. field end
   end
-  return true
 end
 
+-- `executor` is the name of the actions actor.
 function M.new(publish, executor)
-  local runs, pending, sequence = {}, {}, 0
+  local asked = {} -- the queue of the node that asked for an action, by the action's id
+  local count = 0
 
-  local function done(fire, output, err)
-    publish { kind = "graph.node.done", run_id = fire.run_id, node_id = fire.node_id,
-      firing_id = fire.firing_id, output = output, error = err }
-  end
-
-  -- The request carries its run's provenance, so the tool gate can remind
-  -- the run of the instruction files the step touches while the run lives.
-  -- A request id under the run's scope is what ties the two together.
+  -- A node's queue is a list of firings. The first one is being done, as the
+  -- action `queue.id`.
   local function start(queue)
-    local fire = queue[1]
-    local context = fire.context
-    sequence = sequence + 1
-    queue.id = context.scope .. "/" .. M.name .. ":" .. sequence
-    pending[queue.id] = queue
+    local firing = queue[1]
+    local context = firing.context
+    count = count + 1
+    queue.id = context.scope .. "/" .. M.name .. ":" .. count
+    asked[queue.id] = queue
     publish(action.request {
-      executor = executor, id = queue.id, from = fire.node_id,
-      operation = steps[fire.kind].operation, args = fire.params,
+      executor = executor, id = queue.id, from = firing.node_id,
+      operation = STEPS[firing.kind].operation, args = firing.params,
+      -- Which run asks. The tool gate reminds it of the instruction files in the
+      -- folder the step works in, for as long as the run lasts.
       invocation = {
-        session_id = context.session_id, run_id = fire.run_id, run_scope = context.scope,
-        actor_id = fire.node_id, model_actor_id = fire.node_id, capability_id = queue.id,
+        session_id = context.session_id, run_id = firing.run_id, run_scope = context.scope,
+        actor_id = firing.node_id, model_actor_id = firing.node_id, capability_id = queue.id,
         principal = context.principal, conversation_id = context.conversation_id,
         root_conversation_id = context.conversation_id,
       },
     })
   end
 
-  return function(body)
-    local step = steps[body.kind]
-    if body.kind == action.result.kind then
-      if body.caller ~= M.name then return end
-      local queue = pending[body.id]
-      if not queue then return end
-      pending[body.id] = nil
-      queue.id = nil
-      local fire = table.remove(queue, 1)
-      local operation = steps[fire.kind].operation
-      local output, err
-      if body.error ~= nil then
-        err = operation .. ": " .. tostring(body.error)
-      else
-        output, err = steps[fire.kind].result(body, operation)
-      end
-      done(fire, output, err)
-      -- A failed firing ends the run; don't launch another effect while
-      -- the graph is processing that failure.
-      if err then
-        for i, waiting in ipairs(queue) do
-          queue[i] = nil
-          done(waiting, nil, steps[waiting.kind].operation .. " skipped after failure")
-        end
-      elseif #queue > 0 then
-        start(queue)
-      end
-    elseif step then
-      local nodes = runs[body.run_id] or {}
-      runs[body.run_id] = nodes
-      local queue = nodes[body.node_id] or { seen = {} }
-      nodes[body.node_id] = queue
-      -- Remember only IDs once work leaves the queue. An interrupt
-      -- settles firings but does not end this node's lifetime.
-      if queue.seen[body.firing_id] then return end
-      queue.seen[body.firing_id] = true
-      local valid, err = validate(step, body.params)
-      if not valid then
-        done(body, nil, err)
-        return
-      end
-      queue[#queue + 1] = body
-      if #queue == 1 then start(queue) end
-    elseif body.kind == "graph.node.cancel" then
-      local nodes = runs[body.run_id]
-      local queue = nodes and nodes[body.node_id]
-      if not queue then return end
-      if body.reason == "retired" then
-        nodes[body.node_id] = nil
-        if not next(nodes) then runs[body.run_id] = nil end
-      end
-      if not queue.id then return end
-      pending[queue.id] = nil
-      publish(action.cancel { executor = executor, id = queue.id })
-      -- Retirement revokes all slots. Interrupt leaves them open, but
-      -- action.cancel detaches the waiter so there won't be an exit reply.
-      if body.reason == "interrupt" then
-        queue.id = nil
-        for i, fire in ipairs(queue) do
-          queue[i] = nil
-          done(fire, nil, steps[fire.kind].operation .. " interrupted")
-        end
-      end
+  local function fail_all(queue, why)
+    for i, firing in ipairs(queue) do
+      queue[i] = nil
+      publish(node.failed(firing, STEPS[firing.kind].operation .. " " .. why))
     end
+  end
+
+  local function finished(body)
+    local queue = body.caller == M.name and asked[body.id]
+    if not queue then return end
+    asked[body.id], queue.id = nil, nil
+    local firing = table.remove(queue, 1)
+    local step = STEPS[firing.kind]
+    local wire, value = nil, body.error
+    if value == nil then wire, value = step.result(body.output) end
+    if wire then
+      publish(node.done(firing, wire, value))
+      if #queue > 0 then start(queue) end
+    else
+      publish(node.failed(firing, step.operation .. ": " .. value))
+      -- The run fails with it. Nothing more should happen in the meantime.
+      fail_all(queue, "skipped after failure")
+    end
+  end
+
+  local receive = node.receiver(M.kinds, {
+    open = function() return {} end,
+    fire = function(queue, firing)
+      local problem = check(STEPS[firing.kind], firing.params)
+      if problem then return publish(node.failed(firing, problem)) end
+      queue[#queue + 1] = firing
+      if #queue == 1 then start(queue) end
+    end,
+    cancel = function(queue, reason)
+      if not queue.id then return end
+      asked[queue.id] = nil
+      publish(action.cancel { executor = executor, id = queue.id })
+      queue.id = nil
+      -- A cancelled action isn't answered.
+      if reason == "interrupt" then fail_all(queue, "interrupted") end
+    end,
+  })
+
+  return function(body)
+    if body.kind == action.result.kind then return finished(body) end
+    receive(body)
   end
 end
 

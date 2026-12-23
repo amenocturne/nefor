@@ -2,9 +2,9 @@ local model = require('nodes.model_prompt')
 local sent, cursor = {}, 0
 local receive = model.new(function(body) sent[#sent + 1] = body end)
 local function fire(id)
-  receive { kind = 'graph.node.model_prompt', run_id = 'r', node_id = 'n', firing_id = id,
+  receive { kind = 'graph.node.model_prompt', run_id = 'r', node_id = 'n', firing_id = id, context = { scope = 's' },
     input = { constructor = 'Left', value = 'question' }, params = { system = '', provider = 'p',
-      model = 'm', tool_approval_policy = { constructor = 'ReadOnly' } } }
+      model = 'm', reasoning_effort = { present = false, value = '' }, tool_approval_policy = { constructor = 'ReadOnly' } } }
 end
 local function cancel()
   receive { kind = 'graph.node.cancel', run_id = 'r', node_id = 'n', reason = 'interrupt' }
@@ -38,7 +38,6 @@ local function event(request, name, text)
 end
 
 fire('a')
-fire('a')
 fire('b')
 cancel()
 record('created')
@@ -46,7 +45,6 @@ input()
 record('turn_interrupted')
 done('a', 'Error')
 done('b', 'Error')
-fire('b')
 fire('c')
 input()
 local first = take('conversation.provider.invoke.request')

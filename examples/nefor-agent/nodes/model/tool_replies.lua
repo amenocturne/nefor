@@ -1,12 +1,14 @@
--- A tool handle names its results by the id of their tool.result. Each model
--- actor keeps the replies of its runs until a handle that names them arrives,
--- even when the graph sends the handle through an inbox first. A model's
--- finished turn waits for none, such as the late reply of an interrupted call.
+-- What the tools replied to the models of this config.
+--
+-- The graph runs the tools and hands the model a list of results, which says how
+-- each call went and names the reply by the id of its `tool.result` message. The
+-- reply itself is taken from here. A list can go through an inbox first, so a
+-- reply is kept until its list comes, or until the turn that asked for it ends.
 local M = {}
 
 function M.new()
-  local calls = {} -- by id, from the invocation on
-  local index = {}
+  local calls = {} -- by id, from the call on: { run_id, conversation, reply }
+  local replies = {}
 
   local function drop(field, value)
     for id, call in pairs(calls) do
@@ -14,68 +16,69 @@ function M.new()
     end
   end
 
-  function index.turn_ended(conversation)
-    drop("conversation", conversation)
-  end
-
-  function index.observe(body, models)
+  -- See a message. `conversations` holds those of the models that take from here.
+  function replies.observe(body, conversations)
     local invocation = body.invocation
     if body.kind == "tool.result" then
-      local call = calls[body.id]
-      if call then call.reply = body end
-    elseif invocation and body.id == invocation.capability_id and models[invocation.run_id] then
+      if calls[body.id] then calls[body.id].reply = body end
+    elseif invocation and body.id == invocation.capability_id and conversations[invocation.conversation_id] then
       calls[body.id] = { run_id = invocation.run_id, conversation = invocation.conversation_id }
     elseif body.kind == "mag.run_complete" or body.kind == "mag.run_failed" then
       drop("run_id", body.run_id)
     end
   end
 
-  function index.take(handle, conversation)
-    if type(handle) ~= "table" or type(handle.results) ~= "table" then return nil, "expected a tool handle" end
-    local results, problem = nefor.json.mark_array({}), nil
-    for i, ref in ipairs(handle.results) do
-      local kind, value = ref.settlement.constructor, ref.settlement.value
-      local result = { id = ref.id, name = ref.name }
-      if ref.origin.constructor == "Conversation" and ref.origin.value ~= conversation then
-        problem = "wrong tool conversation"
-      elseif kind == "Interrupted" or kind == "Unanswered" then
-        result.error = value
-      else
-        local reply = (calls[value] or {}).reply
-        calls[value] = nil
-        if not reply or (kind == "Failed") ~= (reply.error ~= nil) then
-          problem = problem or "missing or mismatched tool result at index " .. i
-        else
-          result.output = reply.output
-          if result.output == nil then result.output = reply.result end
-          result.error, result.output_path = reply.error, reply.output_path
-          result.full_tool_output_path = reply.full_tool_output_path
-          result.completion_delivery = reply.completion_delivery
-        end
-      end
-      results[i] = result
+  -- The late reply of an interrupted call must not wait for the end of the run.
+  function replies.turn_ended(conversation) drop("conversation", conversation) end
+
+  local function take_one(result, index, conversation)
+    local how, value = result.settlement.constructor, result.settlement.value
+    if result.origin.constructor == "Conversation" and result.origin.value ~= conversation then
+      return nil, "wrong tool conversation"
+    end
+    -- These have no reply; the value says why.
+    if how == "Interrupted" or how == "Unanswered" then
+      return { id = result.id, name = result.name, error = value }
+    end
+    local reply = calls[value] and calls[value].reply
+    calls[value] = nil
+    if not reply or (how == "Failed") ~= (reply.error ~= nil) then
+      return nil, "missing or mismatched tool result at index " .. index
+    end
+    local output = reply.output
+    if output == nil then output = reply.result end
+    return { id = result.id, name = result.name, output = output, error = reply.error, output_path = reply.output_path,
+      full_tool_output_path = reply.full_tool_output_path, completion_delivery = reply.completion_delivery }
+  end
+
+  -- The replies a list of results names, for the model with this conversation.
+  function replies.take(handle, conversation)
+    local taken, problem = {}, nil
+    for i, result in ipairs(handle.results) do
+      local reply, err = take_one(result, i, conversation)
+      taken[i], problem = reply, problem or err
     end
     if problem then return nil, problem end
-    return results
+    return taken
   end
-  return index
+
+  return replies
 end
 
-function M.unused(node, handle, reason)
-  if not handle or not handle.firing_id then return end
+-- Tell the inspector that no model will read these results.
+function M.report_unused(publish, run_id, handle, reason)
   local slots = nefor.json.mark_array({})
-  for i, ref in ipairs(handle.results) do
-    local kind = ref.settlement.constructor
-    if kind ~= "Interrupted" then
-      slots[#slots + 1] = { index = i, id = ref.id, name = ref.name,
-        conversation_id = ref.origin.constructor == "Conversation" and ref.origin.value or nil,
-        status = (kind == "Returned" or kind == "Started") and "ok" or "error" }
+  for i, result in ipairs(handle.results) do
+    local how = result.settlement.constructor
+    if how ~= "Interrupted" then
+      slots[#slots + 1] = { index = i, id = result.id, name = result.name,
+        conversation_id = result.origin.constructor == "Conversation" and result.origin.value or nil,
+        status = (how == "Returned" or how == "Started") and "ok" or "error" }
     end
   end
-  if #slots > 0 then
-    node.publish { kind = "mag.diagnostic", run_id = node.run_id, from = handle.executor,
-      diagnostic = { kind = "unused_tool_results", firing_id = handle.firing_id, reason = reason, slots = slots } }
-  end
+  if #slots == 0 then return end
+  publish { kind = "mag.diagnostic", run_id = run_id, from = handle.executor,
+    diagnostic = { kind = "unused_tool_results", firing_id = handle.firing_id, reason = reason, slots = slots } }
 end
 
 return M
