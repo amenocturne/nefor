@@ -19,8 +19,6 @@ local function receive(line)
       assert(received == 2)
       assert(not nefor.fs.exists(sessions.current_path()), "startup traffic created a file")
       nefor.engine.send(line)
-      emit("fixture", nil, protocol.resume_ended { session_id = sessions.current_id() })
-      emit("sessions", "fixture", protocol.resume_ended { session_id = sessions.current_id() })
       emit("fixture", nil, { kind = "action.request", id = "durable-action" })
       emit("fixture", nil, { kind = "sessions.new_request" })
       emit("fixture", nil, { kind = "sessions.resume_request", session_id = opened_id })
@@ -28,14 +26,12 @@ local function receive(line)
     end
 end
 
-local before_actor = [[ { "type": "event", "from": "fixture", "body": { "kind": "fixture.earliest", "id": "pre-attach" } } ]]
-nefor.engine.send(before_actor)
+local first_row = [[ { "type": "event", "from": "fixture", "body": { "kind": "fixture.earliest", "id": "pre-submit" } } ]]
 runtime.install()
 runtime.spawn(sessions)
 -- Every entry of the ordered log, read the way the session writer reads it.
 runtime.spawn {
   name = "log-witness",
-  read_all_entries = true,
   receive_msg = function(entry)
     local witness = assert(io.open(data .. "/bus.jsonl", "a"))
     assert(witness:write(nefor.json.encode { ts = entry.ts, origin = entry.origin,
@@ -43,6 +39,7 @@ runtime.spawn {
     assert(witness:close())
   end,
 }
+nefor.engine.send(first_row)
 runtime.spawn {
   name = "fixture",
   receive_msg = function(entry)
@@ -94,7 +91,7 @@ runtime.spawn {
       emit("publisher", nil, nefor.json.decode(line))
   end,
   command = { "/bin/sh", "-c", [=[
-printf '%s\n' '{"kind":"sessions.resume_done","session_id":"s","producer_id":"p","id":"wire-nonframe"}'
+printf '%s\n' '{"kind":"sessions.session_start","session_id":"s","producer_id":"p","id":"wire-nonframe"}'
 exec /bin/cat >/dev/null
 ]=] },
 }

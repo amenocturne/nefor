@@ -1081,7 +1081,7 @@ async fn live_session_rows_match_the_broker_log_including_pre_submit_and_shutdow
     assert_eq!(rows.iter().collect::<Vec<_>>(), seen);
     assert_eq!(
         rows[0]["payload"],
-        r#" { "type": "event", "from": "fixture", "body": { "kind": "fixture.earliest", "id": "pre-attach" } } "#
+        r#" { "type": "event", "from": "fixture", "body": { "kind": "fixture.earliest", "id": "pre-submit" } } "#
     );
     assert!(rows.iter().any(|row| row["origin"] == "step"
         && row["target"].is_null()

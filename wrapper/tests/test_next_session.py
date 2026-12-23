@@ -117,17 +117,17 @@ def verify_handoff(root, expected_version):
     early_rows = read_jsonl(root / "fold-early.jsonl")
     assert early_rows == read_jsonl(root / "fold-late.jsonl") == rows[:len(early_rows)]
     assert replayed["count"] == late["count"] == replayed["replayed"] == late["replayed"] == len(early_rows)
-    assert replayed["resume_id"] == late["resume_id"] != "stale"
+    assert replayed["session_id"] == late["session_id"] == session_id
+    assert isinstance(replayed["producer_id"], str) and replayed["producer_id"]
+    assert replayed["producer_id"] == late["producer_id"]
     snapshot = (root / "before.jsonl").read_bytes()
     assert snapshot == (root / "after-import.jsonl").read_bytes()
     assert session.read_bytes().startswith(snapshot)
     assert early_rows == read_jsonl(root / "before.jsonl")[1:]
-    # The gate actor forwarded the live mode change of each phase, and never a
-    # saved row after the resume.
+    # The gate actor forwards only the live mode change in each session.
     for phase in ("first", "second"):
         peer = [row["body"] for row in read_jsonl(root / f"peer-{phase}.jsonl")]
         assert [(body["kind"], body.get("label")) for body in peer] == [("tool-gate.set_mode", phase)], peer
-    assert all("historical" not in row for row in rows)
     assert late["texts"] == replayed["texts"]
     original = json.loads((root / "original-projection.json").read_bytes())
     assert "restored canonical text" in json.dumps(original["context"])
@@ -145,14 +145,13 @@ def verify_handoff(root, expected_version):
     all_bodies = bodies(rows)
     fresh = rows[len(early_rows):]
     starts = [body for body in bodies(fresh) if body["kind"] == "sessions.session_start"]
-    dones = [body for body in bodies(fresh) if body["kind"] == "sessions.resume_done"]
-    assert [body["resume_id"] for body in starts] == [replayed["resume_id"]]
-    assert [body["resume_id"] for body in dones] == [replayed["resume_id"]]
+    assert len(starts) == 1
+    assert starts[0]["session_id"] == session_id
+    assert starts[0]["producer_id"] == replayed["producer_id"]
     assert all(row["payload"].startswith("{") for row in fresh)
     assert [body["text"] for body in all_bodies if body["kind"] == "chat.input.submit"] == [
         "before-request", "after-ack", "after-resume",
     ]
-    assert [body["resume_id"] for body in all_bodies if body["kind"] == "sessions.resume_done"][0] == "stale"
     assert [body["label"] for body in bodies(early_rows) if "label" in body] == ["first"] * 4
     assert [body["label"] for body in bodies(rows[len(early_rows):]) if "label" in body] == ["second"] * 4
     assert sum(body["kind"] == "conversation.fact.recorded" for body in all_bodies) == 5

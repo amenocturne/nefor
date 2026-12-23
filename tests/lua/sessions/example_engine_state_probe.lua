@@ -11,7 +11,6 @@ local tail_settled = false
 local compaction_sequence, accepted_id
 local actor = require('core.actor')
 local event = require('core.event')
-local frames = require('libs.sessions.replay')
 local sessions = require('nefor.session_protocol')
 local chat = require('nefor.chat_protocol')
 local conversation_protocol = require('nefor.conversation_protocol')
@@ -148,7 +147,7 @@ local function inspect(path)
     actors = roster, native_peers = physical, source_tools = source_tools, registrations = registrations,
     manager = { active = active, conversations = conversations }, loop = { selection = loop.model_snapshot() }, compaction_sequence = compaction_sequence,
     manager_reply = manager_reply, provider_contexts = local_context, effects = effects, lead_hosts = lead_hosts, submitted = submitted, effects_at_submission = effects_at_submission,
-    native_work_at_submission = native_work_at_submission, from_import = opening and opening.from_import == true, native_work = native_work, rewind_sequence = rewind_sequence }), '\n'))
+    native_work_at_submission = native_work_at_submission, producer_id = opening.producer_id, native_work = native_work, rewind_sequence = rewind_sequence }), '\n'))
   assert(f:close())
 end
 
@@ -199,15 +198,14 @@ local function probe_when_ready()
   emit('fixture', nil, { kind = 'fixture.observe_provider_prefix' })
 end
 
-nefor.bus.on_event('*', function(row)
+local function observe_entry(row)
   local decoded = event.decode(row)
   if not decoded then return end
   local b = decoded.body
-  local control = frames.bus_control(row, decoded.decoded)
-  if control == sessions.session_start.kind and b.from_resume and frames.same_opening(expected_opening, b) then
-    opening, opened = b, false
-  elseif control == sessions.resume_ended.kind and frames.same_opening(opening, b) then
-    opened = true
+  if decoded.decoded.from == 'sessions' and b.kind == sessions.session_start.kind
+      and (not expected_opening.session_id or b.session_id == expected_opening.session_id)
+      and b.producer_id == expected_opening.producer_id then
+    opening, opened = b, true
   end
   if context_request_id and b.request_id == context_request_id and decoded.decoded.from == 'conversation-manager'
       and (b.kind == conversation_protocol.context_snapshot.kind or b.kind == conversation_protocol.query_rejected.kind) then
@@ -290,6 +288,9 @@ nefor.bus.on_event('*', function(row)
     if continuing then inspect('actor-after-turn.json'); signal('probe-stop') end
   end
   probe_when_ready()
-end)
+end
 
-return function(expected) expected_opening = expected end
+return function(expected)
+  expected_opening = expected
+  nefor.bus.on_entry(observe_entry, 1)
+end

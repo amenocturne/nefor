@@ -1871,7 +1871,7 @@ nefor.bus.on_event("*", function(entry)
   local env = nefor.json.decode(entry.payload or "")
   local body = type(env) == "table" and env.body
   if type(body) ~= "table" then return end
-  if body.kind == "sessions.transition_failed" or body.kind == "sessions.resume_done"
+  if body.kind == "sessions.transition_failed"
       or body.kind == "sessions.flush_request" or body.kind == "sessions.flush_done"
       or body.kind == "tool.result" or body.kind == "basic-tools.tool.invoke"
       or body.kind == "basic-tools.file.execute"
@@ -2821,8 +2821,8 @@ do
     if type(env) ~= "table" or type(env.body) ~= "table" then return end
     local kind = tostring(env.body.kind)
     if kind == "sessions.transition_failed" or kind == "sessions.session_start"
-        or kind == "sessions.session_end" or kind == "sessions.resume_done"
-        or kind == "sessions.flush_request" or kind == "sessions.flush_done"
+        or kind == "sessions.session_end" or kind == "sessions.flush_request"
+        or kind == "sessions.flush_done"
         or kind == "chat.input.submit" or kind:match("%.completion%.request$") then
       record(env.body)
     end
@@ -2903,14 +2903,11 @@ end
         let failure = &rows[0];
         assert_eq!(failure["kind"], "sessions.transition_failed");
         assert_eq!(failure["operation"], "resume");
-        assert!(failure["request_id"]
+        assert!(failure["producer_id"]
             .as_str()
             .is_some_and(|s| !s.is_empty()));
         assert!(failure["message"].as_str().unwrap().contains(message));
         assert_eq!(failure["session_id"], "corrupt");
-        assert!(failure["resume_id"]
-            .as_str()
-            .is_some_and(|id| !id.is_empty()));
     }
 }
 
@@ -3051,10 +3048,7 @@ end
         .collect::<Vec<_>>();
     assert_eq!(failures.len(), 1);
     assert_eq!(failures[0]["body"]["session_id"], session);
-    assert!(!rows
-        .iter()
-        .any(|row| row["body"]["kind"] == "sessions.resume_done"));
-    assert!(!failures[0]["body"]["request_id"]
+    assert!(!failures[0]["body"]["producer_id"]
         .as_str()
         .unwrap()
         .is_empty());
@@ -4657,18 +4651,6 @@ fn example_cold_import_supplies_context_to_first_fresh_mock_turn() {
     let mut file = fs::OpenOptions::new().append(true).open(&path).unwrap();
     for (kind, fields) in [
         (
-            "sessions.session_start",
-            json!({"session_id": id, "resume_id": "old", "from_resume": true}),
-        ),
-        (
-            "sessions.resume_done",
-            json!({"session_id": id, "resume_id": "old"}),
-        ),
-        (
-            "sessions.transition_failed",
-            json!({"resume_id": "older", "message": "historical failure"}),
-        ),
-        (
             "chat.input.submit",
             json!({"text": "historical poison", "submission_id": "historical"}),
         ),
@@ -4741,11 +4723,12 @@ fn example_cold_import_supplies_context_to_first_fresh_mock_turn() {
         let kind = kind.to_owned();
         bodies.iter().filter(move |b| b["kind"] == kind)
     };
-    let start = matching("sessions.session_start").next().unwrap();
-    let done: Vec<_> = matching("sessions.resume_done").collect();
-    assert_eq!(done.len(), 1);
-    assert_eq!(done[0]["resume_id"], start["resume_id"]);
-    assert_ne!(done[0]["resume_id"], "old");
+    let starts: Vec<_> = matching("sessions.session_start").collect();
+    assert_eq!(starts.len(), 1);
+    assert_eq!(starts[0]["session_id"], id);
+    assert!(starts[0]["producer_id"]
+        .as_str()
+        .is_some_and(|id| !id.is_empty()));
     let submits: Vec<_> = matching("chat.input.submit").collect();
     assert_eq!(submits.len(), 1);
     assert_eq!(submits[0]["text"], "fresh import witness");
@@ -4810,7 +4793,7 @@ fn example_cold_import_rejects_bad_rows_before_activation() {
             2,
         ),
     ];
-    let mut identities = std::collections::BTreeSet::new();
+    let mut producers = std::collections::BTreeSet::new();
     for (name, suffix, reason, repeats) in cases {
         let before = format!("{prefix}{suffix}");
         fs::write(&path, &before).unwrap();
@@ -4841,18 +4824,15 @@ fn example_cold_import_rejects_bad_rows_before_activation() {
                 unreachable!()
             };
             assert_eq!(opening["kind"], "opening");
+            assert_eq!(opening["session_id"], id);
+            assert!(opening["producer_id"]
+                .as_str()
+                .is_some_and(|id| !id.is_empty()));
+            assert!(producers.insert(opening["producer_id"].as_str().unwrap().to_owned()));
+            assert_eq!(failure["producer_id"], opening["producer_id"]);
             assert_eq!(failure["kind"], "sessions.transition_failed");
             assert_eq!(failure["session_id"], id);
             assert_eq!(failure["operation"], "resume");
-            assert_eq!(failure["request_id"], opening["request_id"]);
-            assert_eq!(failure["resume_id"], opening["resume_id"]);
-            for key in ["request_id", "resume_id"] {
-                let value = failure[key].as_str().filter(|s| !s.is_empty()).unwrap();
-                assert!(
-                    identities.insert(value.to_owned()),
-                    "duplicate {key}: {value}"
-                );
-            }
             let message = failure["message"].as_str().unwrap();
             assert!(message.contains(reason), "{name}: {message}");
             assert!(String::from_utf8_lossy(&rejected.stderr).contains(message));
@@ -5652,13 +5632,10 @@ fn assert_standalone_image_terminal(direct: bool) {
             .position(|row| env(row)["body"] == *body)
             .unwrap()
     };
-    let old_index = cold_terminal(&raw);
+    assert!(!cold_bus.iter().any(|row| env(row)["body"] == raw));
     let new_index = cold_terminal(&fresh);
-    assert_eq!(cold_bus[old_index]["historical"], true);
-    assert!(cold_bus[new_index].get("historical").is_none());
-    assert_eq!(decode(&cold_bus, old_index), (expected.clone(), None));
     assert_eq!(decode(&cold_bus, new_index), (fresh_expected, None));
-    for (reference, expected) in &actions {
+    for (reference, expected) in actions.iter().skip(1).step_by(2) {
         assert_eq!(
             decode_action(&cold_bus, reference),
             (expected.clone(), None)
@@ -5824,7 +5801,7 @@ fn standalone_image_occurrence_survives_cold_reopen() {
 }
 
 #[test]
-fn saved_image_producers_stay_distinct_on_third_engine_bus() {
+fn saved_image_producers_stay_distinct_on_third_opening() {
     if deadline::supervise() {
         return;
     }
@@ -5962,33 +5939,14 @@ fn saved_image_producers_stay_distinct_on_third_engine_bus() {
     let c = producer(tail);
     assert!(c.is_string() && c != a && c != b);
     assert!(fs::read_to_string(&transcript).unwrap().starts_with(&disk));
-    // Cold import seeds event rows, not the durable session file header.
-    let saved_rows = rows(&saved_ab);
-    let (header, originals) = saved_rows.split_first().expect("missing session header");
-    assert_eq!(header["_session"], true);
-    assert_eq!(header["session_id"], id);
-    assert!(header["started_at"].as_str().is_some_and(|s| !s.is_empty()));
-
-    let mut bus_rows = rows(&bus);
-    let first_historical = bus_rows
+    let starts: Vec<_> = rows(&bus)
         .iter()
-        .position(|row| row["historical"] == true)
-        .expect("C is missing seeded event rows");
-    let (seeded, live) = bus_rows[first_historical..]
-        .split_at_mut_checked(originals.len())
-        .expect("C is missing seeded event rows");
-    for (index, (seed, original)) in seeded.iter_mut().zip(originals).enumerate() {
-        assert_eq!(
-            seed.as_object_mut().unwrap().remove("historical"),
-            Some(json!(true)),
-            "C imported row {index} must be historical"
-        );
-        assert_eq!(&*seed, original, "C changed saved event row {index}");
-    }
-    assert!(
-        live.iter().all(|row| row["historical"] != true),
-        "C marked live rows historical after the saved batch"
-    );
+        .map(decode)
+        .filter(|event| event["body"]["kind"] == "sessions.session_start")
+        .collect();
+    assert_eq!(starts.len(), 1);
+    assert_eq!(starts[0]["body"]["session_id"], id);
+    assert_eq!(starts[0]["body"]["producer_id"], c);
     for png in [IMAGE_WITNESS_PNG, SECOND_PNG] {
         assert_eq!(
             disk.matches(png).count(),
@@ -5997,8 +5955,8 @@ fn saved_image_producers_stay_distinct_on_third_engine_bus() {
         );
         assert_eq!(
             bus.matches(png).count(),
-            1,
-            "one seeded payload per reference"
+            0,
+            "saved image bytes belong only in the file"
         );
     }
     let ingress = load("linked-ingress.jsonl");
@@ -6036,7 +5994,9 @@ fn saved_image_producers_stay_distinct_on_third_engine_bus() {
     }
 
     let read: Value = serde_json::from_str(&load("linked-cold-read.json")).unwrap();
-    for medium in ["disk", "bus"] {
+    assert!(read["bus"].as_object().unwrap().is_empty());
+    {
+        let medium = "disk";
         let entries = read[medium].as_array().unwrap();
         assert_eq!(
             entries.len(),
@@ -6090,6 +6050,16 @@ fn assert_linked_image_readback(dir: &Path, id: &str, before_cold: &str, transcr
             .unwrap_or_default()
     }
     let media = json!({"type":"media", "filename":"witness.png", "media_type":"image/png", "data":IMAGE_WITNESS_PNG});
+    let prior_producer = rows(before_cold)
+        .iter()
+        .map(env)
+        .find(|event| {
+            event["from"] == "sessions"
+                && event["body"]["kind"] == "sessions.session_start"
+                && event["body"]["session_id"] == id
+        })
+        .and_then(|event| event["body"]["producer_id"].as_str().map(str::to_owned))
+        .expect("saved session has a start producer");
     let actual_disk = fs::read_to_string(transcript).unwrap();
     let cold_tail = actual_disk
         .strip_prefix(before_cold)
@@ -6148,6 +6118,32 @@ fn assert_linked_image_readback(dir: &Path, id: &str, before_cold: &str, transcr
                     .map(|(i, _)| i)
                     .collect::<Vec<_>>()
             };
+            if phase == "cold" && medium == "bus" {
+                assert_eq!(text.matches(IMAGE_WITNESS_PNG).count(), 0, "{label}");
+                assert!(!events.iter().any(|event| {
+                    event["body"]["kind"] == "action.result"
+                        && event["body"].get("image_occurrence").is_some()
+                        || event["body"]["kind"] == "mag.run_result"
+                            && event["body"].get("image_references").is_some()
+                }));
+                assert!(reads[medium].as_object().unwrap().is_empty(), "{label}");
+                let starts: Vec<_> = events
+                    .iter()
+                    .filter(|event| {
+                        event["from"] == "sessions"
+                            && event["body"]["kind"] == "sessions.session_start"
+                            && event["body"]["session_id"] == id
+                    })
+                    .collect();
+                assert_eq!(starts.len(), 1, "{label}");
+                let producer = starts[0]["body"]["producer_id"]
+                    .as_str()
+                    .expect("live opening has a producer");
+                assert!(!producer.is_empty());
+                assert_ne!(producer, prior_producer);
+                continue;
+            }
+
             let sources = images("action.result", "image_occurrence");
             let terminals = images("mag.run_result", "image_references");
             assert_eq!(text.matches(IMAGE_WITNESS_PNG).count(), 1, "{label}");
@@ -6160,11 +6156,9 @@ fn assert_linked_image_readback(dir: &Path, id: &str, before_cold: &str, transcr
             let [readback] = reads[medium].as_array().unwrap().as_slice() else {
                 panic!("expected one readback in {label}: {reads}");
             };
-            let historic = phase == "cold" && medium == "bus";
             for i in [source, terminal] {
                 assert_eq!(rows[i]["origin"], "step", "{label}");
                 assert!(rows[i]["target"].is_null(), "{label}");
-                assert_eq!(rows[i]["historical"] == true, historic, "{label}");
             }
             assert!(source < terminal, "{label}");
             let raw_payloads = [
@@ -6203,44 +6197,6 @@ fn assert_linked_image_readback(dir: &Path, id: &str, before_cold: &str, transcr
             expected["result"]["value"]["results"][0]["output"] = media.clone();
             assert_eq!(readback["mag"], expected, "{label}: {readback}");
             assert!(readback["mag_error"].is_null());
-
-            if historic {
-                let control = |kind: &str, matches: &dyn Fn(&Value) -> bool| {
-                    events
-                        .iter()
-                        .enumerate()
-                        .find(|(i, e)| {
-                            rows[*i]["historical"] != true
-                                && rows[*i]["target"].is_null()
-                                && e["from"] == "sessions"
-                                && e["body"]["kind"] == kind
-                                && matches(&e["body"])
-                        })
-                        .unwrap_or_else(|| panic!("missing {kind} in {label}"))
-                };
-                let (opened, opening) = control("sessions.session_start", &|b| {
-                    b["from_resume"] == true && b["from_import"] == true && b["session_id"] == id
-                });
-                let opening = &opening["body"];
-                let (done, _) = control("sessions.resume_done", &|b| {
-                    b["resume_id"] == opening["resume_id"]
-                        && b["request_id"] == opening["request_id"]
-                        && b["producer_id"] == opening["producer_id"]
-                });
-                assert!(opening["resume_id"].is_string());
-                let producer = &events[..opened]
-                    .iter()
-                    .find(|e| {
-                        e["from"] == "sessions"
-                            && e["body"]["kind"] == "sessions.session_start"
-                            && e["body"]["session_id"] == id
-                    })
-                    .unwrap()["body"]["producer_id"];
-                assert!(producer.is_string());
-                assert!(opening["producer_id"].is_string());
-                assert_ne!(opening["producer_id"], *producer);
-                assert!(terminal < opened && opened < done);
-            }
         }
     }
     assert_eq!(actual_disk.matches(IMAGE_WITNESS_PNG).count(), 1);
@@ -6751,8 +6707,7 @@ end }
 return function(phase, value)
   if phase == "composition-start" then ACTOR_PROBE_EXPECT = dofile({probe:?}) end
   if phase == "session-opening" then
-    ACTOR_PROBE_EXPECT {{ session_id = value.session_id, producer_id = value.producer_id,
-      resume_id = value.resume_id, request_id = value.request_id }}
+    ACTOR_PROBE_EXPECT(value)
   end
   return value
 end
@@ -7055,7 +7010,9 @@ fn example_engine_owners_compare_after_a_file_only_reopen() {
     let actual = report(&dir);
     assert_eq!(actual["session_id"], id);
     assert_ne!(actual["producer_id"], rewound["producer_id"]);
-    assert_eq!(actual["from_import"], true);
+    assert!(actual["producer_id"]
+        .as_str()
+        .is_some_and(|id| !id.is_empty()));
     assert_passive(&actual, "waiting edit");
     assert_eq!(actual["manager"]["active"], conversation);
     let reply = &actual["manager_reply"];
@@ -7084,7 +7041,9 @@ fn example_engine_owners_compare_after_a_file_only_reopen() {
     let actual = report(&dir);
     assert_eq!(actual["session_id"], id);
     assert_ne!(actual["producer_id"], edited["producer_id"]);
-    assert_eq!(actual["from_import"], true);
+    assert!(actual["producer_id"]
+        .as_str()
+        .is_some_and(|id| !id.is_empty()));
     assert_passive(&actual, "edited sibling");
     assert_eq!(actual["manager"], edited["manager"]);
     assert_eq!(actual["loop"], edited["loop"]);
@@ -7215,7 +7174,9 @@ fn accepted_compaction_checkpoint_survives_file_only_reopen() {
     let actual = observe(&dir, "compact-continue", Some(id));
     assert_eq!(actual["session_id"], id);
     assert_ne!(actual["producer_id"], live["producer_id"]);
-    assert_eq!(actual["from_import"], true);
+    assert!(actual["producer_id"]
+        .as_str()
+        .is_some_and(|id| !id.is_empty()));
     assert_eq!(actual["submitted"], 0);
     for field in ["effects", "native_work"] {
         assert!(
