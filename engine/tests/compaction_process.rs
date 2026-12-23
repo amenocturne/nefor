@@ -72,7 +72,7 @@ fn run_case_with_resume(case: &str, resume: bool) -> (PathBuf, Value, Vec<Value>
         fs::write(sibling.join("program.mag"), &source).unwrap();
         fs::write(sibling.join("mag.toml"), "version = 1\n").unwrap();
     } else if case == "authored-cancel" {
-        source = include_str!("../../examples/nefor-agent/agentic-loop/lead.mag").to_owned();
+        source = include_str!("../../examples/nefor-agent/mag/lead.mag").to_owned();
     } else if case == "tool-batch" {
         source = include_str!("compaction_process/tool-batch.mag").to_owned();
     } else if case == "structured" {

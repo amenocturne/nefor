@@ -344,7 +344,7 @@ function observeLeadBuilds(env: FlowEnv, openings: readonly number[], say: Say, 
         if (!active || active.buildId || from !== "engine" || body.kind !== "mag.build" ||
             typeof body.id !== "string" || !body.id.startsWith(leadPrefix) || builds.has(body.id) ||
             body.cache_dir !== cache || body.no_cache !== false || body.project_root !== env.NEFOR_CONFIG_DIR ||
-            body.entry !== "agentic-loop/lead.mag" || JSON.stringify(body.module_roots) !== roots) {
+            body.entry !== "mag/lead.mag" || JSON.stringify(body.module_roots) !== roots) {
           fail(`expected only one stock lead Build per opening for ${env.NEFOR_CONFIG_DIR} and ${cache}`);
         }
         builds.add(body.id);

@@ -10,6 +10,7 @@
 --   actor.lua          runs the chat: messages in, screens and effects out
 --   terminal_chat.lua  the chat itself, from chat/, as a terminal needs it
 --   connector.lua, display.lua    the terminal, and what changed on screen
+--   open_link.lua      a clicked link, in the browser
 --   exec.lua           `nefor exec`, which has no terminal
 local M = {}
 
@@ -48,7 +49,7 @@ function M.prepare(opts)
   } or nil
   local frontend = require("frontend.session").new {
     exec = exec, chat = require("frontend.terminal_chat").new(opts.preferences, opening, opts.saved_sessions),
-    open_link = require("runtime.open-link"),
+    open_link = require("frontend.open_link"),
     channel = opts.channel, sessions = sessions,
     provider_peers = opts.provider_peers, tool_gate = opts.tool_gate, inspector = opts.inspector,
     validate_import = opts.validate_import,

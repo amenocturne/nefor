@@ -40,7 +40,7 @@ local function reset_loop()
     resolve_model_snapshot = function() return nil, "no lead runs here" end,
     provider = "ollama",
     login_message = "Sign in to the configured provider before retrying.",
-    lead_program = { source_dir = NEFOR_CONFIG_DIR or ".", entry = "agentic-loop/lead.mag" },
+    lead_program = { source_dir = NEFOR_CONFIG_DIR or ".", entry = "mag/lead.mag" },
   }))
 end
 

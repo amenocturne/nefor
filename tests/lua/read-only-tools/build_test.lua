@@ -67,7 +67,7 @@ assert_true(not discovery.output:find("Root repository guidance", 1, true),
 
 -- The actual example agent source advertises a surviving capability and can satisfy
 -- a readiness barrier without any deleted base tool.
-local example = require("read-only-tools").build({}, "tool-gate", READ_ONLY_TEST_WORKSPACE, 32 * 1024)
+local example = require("skills").build({}, "tool-gate", READ_ONLY_TEST_WORKSPACE, 32 * 1024)
 local example_names = advertise(example)
 assert_true(example_names.discover_instruction_files, "example agent advertises repository discovery")
 for _, name in ipairs(removed) do
@@ -288,7 +288,7 @@ do
   refuse_delivery = false
   example.receive_msg(assert(result), false)
   assert(replies["transport-failure"].error_code == "transport" and not replies["transport-failure"].output)
-  local project_notice = require("read-only-tools").deferred_project_notice
+  local project_notice = require("skills").deferred_project_notice
   local notice, prepare = project_notice({ "skills" }, root)
   local gate = assert(tools.gate_spec("tool-gate", { "tool-gate" }, {
     instruction_cwd = root, instruction_actions = actions.name,

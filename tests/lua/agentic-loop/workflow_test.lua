@@ -28,7 +28,7 @@ local function loop_options(extra)
     provider = "ollama",
     resolve_model_snapshot = function() error("test must set a model snapshot") end,
     login_message = "Sign in to the configured provider before retrying.",
-    lead_program = { source_dir = NEFOR_CONFIG_DIR or ".", entry = "agentic-loop/lead.mag" },
+    lead_program = { source_dir = NEFOR_CONFIG_DIR or ".", entry = "mag/lead.mag" },
   }
   for key, value in pairs(extra or {}) do opts[key] = value end
   return opts
@@ -252,7 +252,7 @@ local function fresh_loop(options)
       return selected_run_model_snapshot
     end,
     lead_program = {
-      source_dir = _example_dir, entry = "agentic-loop/lead.mag",
+      source_dir = _example_dir, entry = "mag/lead.mag",
       module_roots = { _mag_checkout .. "/lib", mag_root .. "/lib", _example_dir .. "/mag/lib" },
     },
   }
@@ -424,7 +424,7 @@ local function submit_input(text, submission_id)
   local load = find_kind(calls, "mag.load")
   if load ~= nil then
     assert_eq(load.target, "mag", "mag.load targets the mag plugin")
-    assert_eq(load.body.entry, "agentic-loop/lead.mag",
+    assert_eq(load.body.entry, "mag/lead.mag",
       "the shipped turn-program is the load entry")
     assert_eq(load.body.keep, true, "MAG keeps the program it compiles")
     _test.calls_clear()
@@ -1875,7 +1875,7 @@ end
 
 -- Project builds preserve the once-per-session handshake and late-reply guard.
 for _, status in ipairs({ "miss", "hit" }) do
-  fresh_loop { lead_program = { source_dir = _example_dir, entry = "agentic-loop/lead.mag",
+  fresh_loop { lead_program = { source_dir = _example_dir, entry = "mag/lead.mag",
     project_build = { cache_dir = "/persistent/cache", no_cache = true } } }
   send_to_loop("nefor-tui", { kind = "chat.input.submit", text = "cached lead" })
   local load = find_kind(decode_calls(), "mag.build")

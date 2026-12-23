@@ -1,7 +1,7 @@
 -- How to build an agent with Nefor
 --
 -- A person types into the TUI, or sends prompts and controls to exec. The
--- prompt goes to the lead: a MAG graph (agentic-loop/lead.mag) that runs for
+-- prompt goes to the lead: a MAG graph (mag/lead.mag) that runs for
 -- the whole session inside the `mag` process. Each round, the lead asks the
 -- selected provider for a reply. Tool calls in the reply go to the tool gate,
 -- which judges each call under the permission mode, asks the person when the
@@ -78,7 +78,7 @@ settings.sessions_root = env_value("NEFOR_SESSIONS_DIR") or (nefor.fs.data_root(
 -- config/local.lua can replace this list. Relative folders are looked up in
 -- each project the agent works in.
 settings.skills_folders = { ".claude/skills", ".codex/skills", ".nefor/skills" }
-settings.lead_entry = "agentic-loop/lead.mag"
+settings.lead_entry = "mag/lead.mag"
 
 -- Approval choices for commands, file writes and Git worktrees. What each
 -- choice means under the current permission mode is the gate's call.
@@ -200,8 +200,8 @@ local mag_module_roots = {
 local MAG_MODULE_ROOTS = {}
 for i, root in ipairs(mag_module_roots) do MAG_MODULE_ROOTS[i] = root.path end
 
-local read_only_tools = require("read-only-tools")
-local project_skills, prepare_project_skills = read_only_tools.deferred_project_notice(skills_folders, instruction_cwd)
+local skills = require("skills")
+local project_skills, prepare_project_skills = skills.deferred_project_notice(skills_folders, instruction_cwd)
 local prompts = prompts_lib.load(EXAMPLE_ROOT, model_context)
 local mag_prompt = require("runtime.mag-prompt")
 local catalog = require("config.mag-authoring") {
@@ -229,7 +229,7 @@ if mag_docs_err then return stop_startup(mag_docs_err) end
 
 local compose_context = mag_prompt.with_skills(mag_docs, function()
   local here = nefor.engine.cwd()
-  return here and read_only_tools.context(skills_folders, here) or ""
+  return here and skills.context(skills_folders, here) or ""
 end)
 
 -- What each agent's model runs with (runtime/model-snapshot.lua).
@@ -360,10 +360,10 @@ if workflow_err then return stop_startup(workflow_err) end
 include(lead_workflow)
 
 -- Let models discover instructions and skills without granting write access.
-local read_only_tools_actor, read_only_tools_err = read_only_tools.build(skills_folders, TOOL_GATE, instruction_cwd,
+local skill_tools, skill_tools_err = skills.build(skills_folders, TOOL_GATE, instruction_cwd,
   model_context.item_limit)
-if read_only_tools_err then return stop_startup(read_only_tools_err) end
-include(read_only_tools_actor)
+if skill_tools_err then return stop_startup(skill_tools_err) end
+include(skill_tools)
 
 -- Give the gate the file actor's name so it can route file calls to it.
 local gate_spec, gate_err = tools.gate_spec(TOOL_GATE, {
@@ -449,7 +449,7 @@ include(node_actor(require("nodes.model_prompt")))
 
 -- Check the toolsets against the tools the sources actually define before
 -- anything starts. A provider whose translator declares tools adds its own.
-local sources = { basic_tools.source, read_only_tools_actor.source, lead_workflow.source }
+local sources = { basic_tools.source, skill_tools.source, lead_workflow.source }
 for _, spec in ipairs(provider_specs) do
   if spec.source then sources[#sources + 1] = spec.source end
 end

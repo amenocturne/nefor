@@ -43,7 +43,7 @@ function M.start(reader, resumed_sessions, resume_id)
         profiles = { current = profile } }
     end,
     lead_program = {
-      source_dir = example, entry = "agentic-loop/lead.mag",
+      source_dir = example, entry = "mag/lead.mag",
       module_roots = { MAG .. "/lib", ROOT .. "/mag/lib", example .. "/mag/lib" },
     },
   })

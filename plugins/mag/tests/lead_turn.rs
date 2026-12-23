@@ -26,7 +26,7 @@ fn gate_specs(lua: &mlua::Lua) -> Vec<Value> {
         local files = require('libs.basic-tools').tools {
           max_read_bytes = 32768, decide_write = 'safe', invoke = unused,
         }
-        local discovery = assert(require('read-only-tools').build({}, gate, example, 32768))
+        local discovery = assert(require('skills').build({}, gate, example, 32768))
         local workflow, err = require('libs.lead-workflow').new {
           tool_gate = gate, sessions_root = example, current_session_id = unused,
           resolve_model_snapshot = unused, decide_capability = unused,
@@ -1826,7 +1826,7 @@ async fn start_lead(
         stdin,
         obj(json!({
             "kind": "mag.load", "id": "load", "source_dir": example_dir(),
-            "module_roots": module_roots(), "entry": "agentic-loop/lead.mag", "keep": true,
+            "module_roots": module_roots(), "entry": "mag/lead.mag", "keep": true,
         })),
     )
     .await;
@@ -1858,7 +1858,7 @@ async fn a_kept_program_runs_by_its_own_hash_and_no_other() {
     expect_ready(&mut reader).await;
     let mut kept = Vec::new();
     for (dir, entry) in [
-        (example_dir(), "agentic-loop/lead.mag"),
+        (example_dir(), "mag/lead.mag"),
         (fixture_dir(), "typed-task.mag"),
     ] {
         send_event(

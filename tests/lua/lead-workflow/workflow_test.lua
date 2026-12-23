@@ -22,7 +22,7 @@ local function new_loop()
     cancel_workflow_request = function(id, err) return lw.cancel_request(id, err) end,
     provider = "ollama", model = "relay-test",
     login_message = "Sign in to the configured provider before retrying.",
-    lead_program = { source_dir = NEFOR_CONFIG_DIR or ".", entry = "agentic-loop/lead.mag" },
+    lead_program = { source_dir = NEFOR_CONFIG_DIR or ".", entry = "mag/lead.mag" },
     resolve_model_snapshot = function()
       local profile = { provider = "ollama", model = "relay-test", compaction_policy = { kind = "Disabled" } }
       return { provider = profile.provider, model = profile.model, compaction_policy = profile.compaction_policy,
@@ -254,7 +254,7 @@ local function lead_turn(request_id)
   local function tell(from, body) agentic_loop.receive_msg(make_entry("step", body, from)) end
   local function sent(kind)
     return assert(find_call(decode_calls(), function(c)
-      return c.body.kind == kind and (kind ~= "mag.load" or c.body.entry == "agentic-loop/lead.mag")
+      return c.body.kind == kind and (kind ~= "mag.load" or c.body.entry == "mag/lead.mag")
     end), kind).body
   end
   agentic_loop.submit("lead task", { submission_id = request_id })
@@ -1503,7 +1503,7 @@ end
 
 local function has_relayed_lead_turn()
   return find_call(decode_calls(), function(c)
-    return c.body.kind == "mag.load" and c.body.entry == "agentic-loop/lead.mag"
+    return c.body.kind == "mag.load" and c.body.entry == "mag/lead.mag"
   end) ~= nil
 end
 
@@ -1694,7 +1694,7 @@ local function relayed_lead_prompt()
   local calls = decode_calls()
   local load = find_call(calls, function(c)
     return c.body.kind == "mag.load"
-       and c.body.entry == "agentic-loop/lead.mag"
+       and c.body.entry == "mag/lead.mag"
   end)
   if load ~= nil then
     agentic_loop.receive_msg(make_entry("mag", {

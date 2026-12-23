@@ -10,7 +10,7 @@ flow_assert F-tools-04 flow_answer '.answer | capture("available tools: (?<names
 flow_assert F-tools-05 test ! -e "$NEFOR_FLOW_WORKSPACE/must-not-exist.txt"
 
 # Configure the fixture tool only after the stock unavailable-tool assertions.
-cp "$NEFOR_FLOW_DIR/order-tools.lua" "$NEFOR_CONFIG_DIR/read-only-tools/init.lua"
+cp "$NEFOR_FLOW_DIR/order-tools.lua" "$NEFOR_CONFIG_DIR/skills.lua"
 toolsets="$NEFOR_CONFIG_DIR/mag/lib/nefor/toolsets.json"
 jq '.lead.tools += ["order_probe"]' "$toolsets" > "$toolsets.fixture"
 mv "$toolsets.fixture" "$toolsets"

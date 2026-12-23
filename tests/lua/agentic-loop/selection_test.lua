@@ -3,7 +3,7 @@ local loop = assert(require("libs.agentic-loop").new({
   current_session_id = function() return "selection-session" end,
   cancel_workflow_request = function() end,
   login_message = "Sign in to the configured provider.",
-  lead_program = { source_dir = ".", entry = "agentic-loop/lead.mag" },
+  lead_program = { source_dir = ".", entry = "mag/lead.mag" },
   provider = "first-provider", model = "first-model", reasoning_effort = "high",
   resolve_model_snapshot = function(selection)
     selection.compaction_policy = { kind = "Disabled" }

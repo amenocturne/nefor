@@ -940,7 +940,7 @@ fn read_only_discover_instruction_files_returns_no_found_message() {
     let payload: String = lua
         .load(format!(
             r#"
-            local actor = require("read-only-tools").build({{}}, "tool-gate", "{empty}", 32 * 1024)
+            local actor = require("skills").build({{}}, "tool-gate", "{empty}", 32 * 1024)
             actor.receive_msg({{
               origin = "agent",
               payload = nefor.json.encode({{
