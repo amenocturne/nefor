@@ -62,58 +62,45 @@ do
   nefor.bus = previous_bus
 end
 
--- A spawned process's stdout lines reach its actor's line handler as written.
+-- Each actor gets the handle and callbacks of its own process.
 do
-  local spawned, batches = {}, {}
-  local previous_plugins = nefor.plugins
-  nefor.plugins = { spawn = function(spec) spawned[#spawned + 1] = spec end }
-  actor.spawn { name = "lines", command = { "/bin/cat" }, receive_msg = function() end,
-    from_plugin_lines = function(lines) batches[#batches + 1] = lines end }
-  assert_eq(#spawned, 1)
-  assert_eq(spawned[1].name, "lines")
-  assert_eq(spawned[1].command[1], "/bin/cat")
-
-  actor.invoke_from_plugin_batch("lines", { " not json ", "{}" })
-  assert_eq(#batches, 1, "one batch, one call")
-  assert_eq(batches[1][1], " not json ", "lines arrive as written")
-  assert_eq(batches[1][2], "{}")
-  actor.invoke_from_plugin_batch("unknown", { "x" })
-  assert_eq(#batches, 1, "lines of a process no actor spawned go nowhere")
-
-  local ok, err = pcall(actor.spawn, { name = "deaf", command = { "/bin/cat" }, receive_msg = function() end })
-  assert_true(not ok and tostring(err):find("from_plugin_lines", 1, true), "a process nobody reads is refused")
-  assert_eq(#spawned, 1, "the refused process is not started")
-
-  actor._reset()
-  nefor.plugins = previous_plugins
-end
-
--- A rejected duplicate spawn leaves the original actor and its line handler in place.
-do
-  local names, original, replacement = {}, {}, {}
-  local previous_plugins, previous_bus = nefor.plugins, nefor.bus
-  local subscriptions = 0
-  nefor.plugins = { spawn = function(spec)
-    assert(not names[spec.name], "duplicate native peer")
-    names[spec.name] = true
-  end }
+  local previous_spawn, previous_bus = nefor.spawn, nefor.bus
+  local children, subscriptions = {}, 0
+  nefor.spawn = function(options)
+    if options.command[1] == "missing" then return nil, "missing program" end
+    local child = { options = options }
+    children[#children + 1] = child
+    return child
+  end
   nefor.bus = { on_event = function() subscriptions = subscriptions + 1 end }
   actor.install()
-  local function spawn(sink)
-    actor.spawn { name = "p", command = { "unused" }, receive_msg = function() end,
-      from_plugin_lines = function(lines) sink[#sink + 1] = lines[1] end }
+  local function start(name)
+    local spec = { name = name, command = { "/bin/cat" }, receive_msg = function() end }
+    spec.on_stdout = function(line) spec.line = line end
+    spec.on_stderr = function(line) spec.err = line end
+    spec.on_exit = function(code) spec.code = code end
+    actor.spawn(spec)
+    return spec
   end
-  spawn(original)
-  local ok, err = pcall(spawn, replacement)
-  assert_eq(ok, false)
-  assert_true(tostring(err):find("duplicate native peer", 1, true) ~= nil)
-  assert_eq(#actor.actors, 1, "the duplicate is not registered")
-  assert_eq(subscriptions, 1, "the duplicate is not subscribed")
-  actor.invoke_from_plugin_batch("p", { "line" })
-  assert_eq(original[1], "line", "the original handler still reads the process")
-  assert_eq(#replacement, 0)
+  local first, second = start("first"), start("second")
+  assert_eq(first.child, children[1])
+  assert_eq(second.child, children[2])
+  assert_eq(first.child.options.command[1], "/bin/cat")
+  first.child.options.on_stdout(" not json ")
+  second.child.options.on_stdout("{}")
+  first.child.options.on_stderr("diagnostic")
+  second.child.options.on_exit(3)
+  assert_eq(first.line, " not json ")
+  assert_eq(second.line, "{}")
+  assert_eq(first.err, "diagnostic")
+  assert_eq(second.code, 3)
+  local ok, err = pcall(actor.spawn, { name = "missing", command = { "missing" },
+    receive_msg = function() end, on_stdout = function() end })
+  assert_true(not ok and tostring(err):find("missing program", 1, true))
+  assert_eq(#actor.actors, 2)
+  assert_eq(subscriptions, 2, "failed starts do not subscribe")
   actor._reset()
-  nefor.plugins, nefor.bus = previous_plugins, previous_bus
+  nefor.spawn, nefor.bus = previous_spawn, previous_bus
 end
 
 -- Actors own decoded values through nefor.json_copy; a copied [] stays an array.

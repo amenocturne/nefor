@@ -335,7 +335,11 @@ function M.spawn_spec(name, command, opts)
   if type(opts.translator) ~= "function" then
     return nil, invalid_setting("provider.spawn_spec: opts.translator factory is required")
   end
-  local translator = opts.translator(name, { tool_gate = opts.tool_gate })
+  local spec
+  local translator = opts.translator(name, {
+    tool_gate = opts.tool_gate,
+    send = function(value) return spec.send(value) end,
+  })
   local kinds, provider_tools = translator.kinds, translator.tool_source
   if provider_tools and not opts.tool_gate then
     return nil, invalid_setting("provider.spawn_spec: opts.tool_gate is required for provider-owned tools")
@@ -475,7 +479,7 @@ function M.spawn_spec(name, command, opts)
     end
   end
 
-  return {
+  spec = {
     name = name,
     command = command,
     source = provider_tools,
@@ -493,9 +497,8 @@ function M.spawn_spec(name, command, opts)
         end
       end
     end,
-    -- The process has stopped or its pipe broke. Nothing more will be answered.
-    on_process_observation = function(observation)
-      if observation.peer ~= name then return end
+    process_lost = function(peer)
+      if peer ~= name then return end
       accounts.process_lost()
       compaction.process_lost()
       if selecting then selection_failed("Provider model selection delivery failed", "unknown") end
@@ -503,6 +506,7 @@ function M.spawn_spec(name, command, opts)
     end,
     _internals = { open_requests = requests.open, accounts = accounts },
   }
+  return spec
 end
 
 -- Rows only the actors that own them read: pending-result markers and recorded
@@ -536,7 +540,8 @@ function M.json_lines(spec)
   }
   plugin.read_imported = true
   plugin.source = spec.source
-  plugin.on_process_observation = spec.on_process_observation
+  spec.send = plugin.send
+  plugin.process_lost = spec.process_lost
   return plugin
 end
 

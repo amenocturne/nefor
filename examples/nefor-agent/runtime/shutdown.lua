@@ -6,7 +6,7 @@
 --   3. every other program gets no more input
 --   4. when all of them are gone, the session is written to its end, and the engine exits
 --
--- A program that has gone says so in an exit observation (process_loss.lua), after the
+-- A program that has gone says so in its exit callback, after the
 -- last thing it wrote.
 local M = {}
 
@@ -30,7 +30,7 @@ function M.new(graphs, stop_agents, finish_session)
 
   -- A program that has just gone can't be closed. It is not waited for either.
   local function close(name)
-    if nefor.engine.close_input(name) then
+    if running[name]:close() then
       running[name] = "closing"
       return true
     end
@@ -38,14 +38,12 @@ function M.new(graphs, stop_agents, finish_session)
   end
 
   local function close_the_others()
-    local names = {}
-    for name in pairs(running) do names[#names + 1] = name end
-    for _, name in ipairs(names) do close(name) end
+    for name in pairs(running) do close(name) end
     if not next(running) then finish() end
   end
 
   return {
-    started = function(name) running[name] = "open" end,
+    started = function(name, child) running[name] = child end,
     -- True once it was closed here, so that its end is no loss.
     input_closed = function(name) return running[name] == "closing" end,
     exited = function(name)

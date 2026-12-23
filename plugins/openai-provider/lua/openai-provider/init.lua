@@ -56,7 +56,7 @@ function M.context_messages(messages)
   return out
 end
 
-function M.translator(name)
+function M.translator(name, opts)
   local prefix = name .. "."
   local kinds = {
     auth_status = prefix .. "auth.status",
@@ -124,7 +124,7 @@ function M.translator(name)
 
   -- `true` once the line is queued for the process, or `nil, err`.
   local function deliver(body)
-    return nefor.engine.deliver(name, json.encode({ from = name, body = body }))
+    return opts.send { from = name, body = body }
   end
 
   local function complete(request, context)

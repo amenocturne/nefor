@@ -92,7 +92,7 @@ local process = compositor.json_lines(assert(compositor.spawn_spec('p', {'unused
   translator = function() return lines_translator end,
   conversations = require('libs.provider-history').new(),
 })))
-assert(process.name == 'p' and process.read_imported and process.from_plugin_lines and not process.to_plugin)
+assert(process.name == 'p' and process.read_imported and process.on_stdout and not process.to_plugin)
 delivered, sent = {}, {}
 local function invocation(id, historical, target)
   local entry = row({ kind = provider.generate.kind, provider = 'p', model = 'm', request_id = id,
@@ -117,8 +117,8 @@ assert(#delivered == 1 and delivered[1].request_id == 'live' and delivered[1].wa
 process.receive_msg(invocation('middle'))
 assert(#sent == 1 and sent[1].request_id == 'middle' and sent[1].event == 'failed')
 assert(sent[1].error.code == 'unavailable' and sent[1].error.message == 'not admitted')
-process.from_plugin_lines({ json.encode({ kind = 'p.completion.event', request_id = 'live',
-  event = 'completed', result = { text = 'ok' } }) })
+process.on_stdout(json.encode({ kind = 'p.completion.event', request_id = 'live',
+  event = 'completed', result = { text = 'ok' } }))
 local reported = sent[#sent]
 assert(reported.kind == provider.event_reported.kind and reported.provider == 'p'
   and reported.request_id == 'live' and reported.event == 'completed', json.encode(sent))

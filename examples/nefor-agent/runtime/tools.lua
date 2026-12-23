@@ -28,7 +28,7 @@ local function command_judge(settings, classifier)
     classifier = classifier,
     classifier_args = require("config.classifier"),
     command_fastpaths = {}, -- config/classifier.lua says it all
-    submit = require("libs.tool-validator.local-process").submit(nefor.process, settings.classifier_timeout_ms),
+    submit = require("libs.tool-validator.local-process").submit(nefor.spawn, nefor.process.after, settings.classifier_timeout_ms),
   })
   if not ok then return nil, { code = "invalid_classifier_settings", message = tostring(judge) } end
   return judge

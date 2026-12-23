@@ -47,6 +47,10 @@ nefor.engine = {
   end,
 }
 
+local function connect(spec)
+  spec.child = { write = function(_, line) return nefor.engine.deliver(spec.name, line) end }
+end
+
 local tools = require("libs.compositors.tools")
 
 local function last_sent(kind, id)
@@ -63,7 +67,7 @@ end
 -- The gate learns a plugin's tools once both have announced themselves.
 local function hello(spec)
   spec.receive_msg(raw("tool-gate", { kind = "tool-gate.hello" }))
-  spec.from_plugin_lines({ '{"ready":true}' })
+  spec.on_stdout('{"ready":true}')
   return json.decode(json.encode(last_sent("tool-gate.tools.advertise")))
 end
 
@@ -133,6 +137,7 @@ end
 eq(basic.name, "basic-tools", "actor keeps the basic-tools source name")
 eq(table.concat(basic.command, " "), "/bin/basic-tools --read-file-max-bytes 12345",
   "binary receives the read cap and no gate flag")
+connect(basic)
 same(hello(basic), read_fixture("basic-tools-advertisement.json"))
 eq(last_sent("basic-tools.hello").kind, "basic-tools.hello", "ready basic-tools plugin is announced on the bus")
 local worktree = tools.git_worktree_actor_spec {
@@ -143,10 +148,10 @@ eq(worktree.to_plugin, nil, "worktree backend reads no bus traffic, so it never 
 
 -- Both plugins reply with their own JSON lines.
 local function worktree_reply(id, output)
-  worktree.from_plugin_lines({ json.encode({ id = id, output = output }) })
+  worktree.on_stdout(json.encode({ id = id, output = output }))
 end
 local function basic_reply(line)
-  basic.from_plugin_lines({ json.encode(line) })
+  basic.on_stdout(json.encode(line))
 end
 
 -- Deliver the mock bus in append order, with production handlers on both sides.
@@ -164,7 +169,7 @@ local function pump()
   pumping = false
 end
 for _, spec in ipairs({ basic, worktree }) do
-  for _, key in ipairs({ "receive_msg", "from_plugin_lines" }) do
+  for _, key in ipairs({ "receive_msg", "on_stdout" }) do
     local handler = spec[key]
     spec[key] = function(...)
       handler(...)
@@ -172,7 +177,8 @@ for _, spec in ipairs({ basic, worktree }) do
     end
   end
 end
-worktree.from_plugin_lines({ '{"ready":true}' })
+connect(worktree)
+worktree.on_stdout('{"ready":true}')
 eq(last_sent("git-worktree.hello").kind, "git-worktree.hello", "ready worktree plugin is announced on the bus")
 
 -- Seeded (historical) invocations and pre-attachment invocations are inert.
@@ -501,8 +507,9 @@ do
       return decision, "fixture review"
     end },
   })
+  connect(ordered)
   local function ingress(line)
-    ordered.from_plugin_lines { json.encode(line) }
+    ordered.on_stdout(json.encode(line))
   end
   ingress { ready = true }
 
@@ -897,7 +904,8 @@ do
     gate = "gate", max_read_bytes = 1024,
     prepared_writes = { cwd = "/fixture", decide = function() return "safe" end },
     private_file_result_transport = stage, on_capability_lost = loss }
-  source.from_plugin_lines { '{"ready":true}' }
+  connect(source)
+  source.on_stdout('{"ready":true}')
   source.receive_msg(raw("mag", { kind = "basic-tools.file.execute", sequence = 1, id = "private",
     from = "read-node", name = "read_file", subscribed = true, args = { path = "fixture" },
     invocation = { actor_id = "read-node", capability_id = "private" } }))
@@ -917,9 +925,9 @@ do
   session(protocol.session_start.kind)
   source.dependency_lost("mag")
   source.dependency_lost("mag")
-  source.from_plugin_lines { json.encode { id = invokes[1].id, output = "late-result" } }
-  source.from_plugin_lines { json.encode { id = "write-assess",
-    output = { handle = "late", resolved = "/fixture/pending.txt" } } }
+  source.on_stdout(json.encode { id = invokes[1].id, output = "late-result" })
+  source.on_stdout(json.encode { id = "write-assess",
+    output = { handle = "late", resolved = "/fixture/pending.txt" } })
   eq(#invokes, 3, "only one discard, no read cancellation or write execution")
   eq(invokes[3].operation, "write.discard", "MAG loss retires pending write")
   eq(invokes[3].id, "write-assess", "discard addresses the pending write")
@@ -940,7 +948,8 @@ do
     private_file_result_transport = stage,
     on_capability_lost = function() capability_lost = capability_lost + 1 end,
     on_private_file_reply_lost = function() reply_lost = reply_lost + 1 end }
-  source.from_plugin_lines { '{"ready":true}' }
+  connect(source)
+  source.on_stdout('{"ready":true}')
   source.receive_msg(raw("mag", { kind = "basic-tools.file.execute", sequence = 1, id = "unreachable",
     from = "read-node", name = "read_file", subscribed = true, args = { path = "fixture" },
     invocation = { actor_id = "read-node", capability_id = "unreachable" } }))
@@ -949,8 +958,7 @@ do
   eq(capability_lost, 0, "the owner, not the file source, decides what the loss means")
 end
 
--- A pipe fault is not a caller exit. Native terminal output already accepted
--- at ingress wins; only unresolved backend work gets an unknown outcome.
+-- Only unresolved backend work gets an unknown outcome on exit.
 do
   local lost = 0
   local router = require("libs.actions.actor").new { name = "actions", on_loss = function() lost = lost + 1 end }
@@ -962,18 +970,14 @@ do
   end
   local first = request_action("before-pipe-fault")
   local second = request_action("missing-after-pipe-fault")
-  local pipe_fault = { kind = "transport_error", phase = "write", reason = { kind = "write_io" } }
-  pipe_fault.peer = "caller"
-  router.on_process_observation(pipe_fault)
   backend.result(first, { output = "accepted final output" })
   eq(last_sent("action.result", "before-pipe-fault").output, "accepted final output")
-  pipe_fault.peer = "basic-tools"
-  router.on_process_observation(pipe_fault)
+  router.process_lost("basic-tools")
   local missing = assert(last_sent("action.result", "missing-after-pipe-fault"))
   assert(missing.error:find("accepted outcomes are unknown", 1, true))
   local settled_after_fault = #sent
   backend.result(second, { output = "late" })
-  router.on_process_observation { kind = "exit", peer = "basic-tools", outcome = { kind = "clean_exit" } }
+  router.process_lost("basic-tools")
   eq(#sent, settled_after_fault, "late native output and following OS exit cannot resettle either action")
   eq(lost, 1)
 end
@@ -990,6 +994,7 @@ do
     return deliver(peer, payload)
   end
   local gate = assert(tools.gate_spec("tool-gate", {}, { instruction_cwd = "/repo", instruction_actions = "actions" }))
+  connect(gate)
   local function event(kind, id)
     return raw("basic-tools", { kind = kind, id = id })
   end
@@ -1010,6 +1015,7 @@ end
 
 do
   local gate = assert(tools.gate_spec("tool-gate", {}, { instruction_cwd = "/repo" }))
+  connect(gate)
   local function gate_request(id)
     gate.receive_msg(raw("mag", { kind = "tool-gate.tool.invoke", id = id, name = "read_file", args = { path = "x" } }))
   end
@@ -1029,6 +1035,7 @@ end
 -- messages under its name, after the hello its actor publishes for it.
 do
   local gate = assert(tools.gate_spec("tool-gate", {}, { instruction_cwd = "/repo" }))
+  connect(gate)
   local start = #delivered
   gate.receive_msg(raw("nefor-tui", { kind = "tool.permission_response", id = "outer-id-7", decision = "deny" }))
   gate.receive_msg(raw("tool-gate", { kind = "tool.permission_response", id = "own", decision = "approve" }))
@@ -1036,7 +1043,8 @@ do
   same(delivered[start + 1], { target = "tool-gate", envelope = { from = "nefor-tui",
     body = { kind = "tool.permission_response", id = "outer-id-7", decision = "deny" } } })
   local published = #sent
-  gate.from_plugin_lines({ '{"ready":true}', json.encode { kind = "tool-gate.mode_changed", mode = "safe" } })
+  gate.on_stdout('{"ready":true}')
+  gate.on_stdout(json.encode { kind = "tool-gate.mode_changed", mode = "safe" })
   eq(sent[published + 1].from, "tool-gate")
   eq(sent[published + 1].body.kind, "tool-gate.hello", "the actor announces the ready gate")
   eq(sent[published + 2].from, "tool-gate")
@@ -1083,11 +1091,11 @@ do
     }
   end }
   local plugin = tools.git_worktree_actor_spec { binary = "/bin/git-worktree", actions = stub_actions }
-  plugin.from_plugin_lines({
+  for _, line in ipairs({
     json.encode { id = "first", output = { ok = true } },
     json.encode { id = "middle", output = { ok = true } },
     json.encode { id = "last", output = { ok = true } },
-  })
+  }) do plugin.on_stdout(line) end
   eq(#settled, 3, "every call in the batch settles")
   eq(settled[1].id, "first")
   eq(settled[1].body.output.ok, true, "earlier line handled")
@@ -1098,8 +1106,7 @@ do
   eq(#logged, 1, "the failed line is logged once")
   eq(logged[1].fields.id, "middle")
 
-  -- Without an id there is no call to answer: the batch raises once it is
-  -- handled, and the executor reports it.
+  -- Without an id there is no call to answer.
   local seen = {}
   local bare = require("libs.json-lines-plugin").new {
     name = "bare", on_ready = function() end,
@@ -1108,7 +1115,9 @@ do
       seen[#seen + 1] = value.n
     end,
   }
-  local ok, err = pcall(bare.from_plugin_lines, { '{"n":1}', '{"fail":true}', '{"n":3}' })
+  bare.on_stdout('{"n":1}')
+  local ok, err = pcall(bare.on_stdout, '{"fail":true}')
+  bare.on_stdout('{"n":3}')
   assert(not ok and tostring(err):find("fixture: bare line raised", 1, true))
   eq(table.concat(seen, ","), "1,3", "lines around an unanswerable failure are handled")
   eq(#logged, 2, "the line without an id is logged")

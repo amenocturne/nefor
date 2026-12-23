@@ -41,6 +41,7 @@ local function continuation_request(results, label, history, following)
       return true
     end,
   }
+  provider.send = function(value) return nefor.engine.deliver(provider.name, json.encode(value)) end
   local manager = runtime.build {
     inspector_transport = {
       take_request = function(_, env) return env.body.request end,

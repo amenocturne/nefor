@@ -2,12 +2,12 @@
 local M = {}
 local outcomes = { [0] = "safe", [1] = "unsure", [2] = "denied" }
 
-function M.submit(process, timeout_ms)
+function M.submit(spawn, after, timeout_ms)
   return function(argv, stdin)
     return coroutine.yield(function(done)
       local active, stop_timer, stderr = true, nil, {}
-      local child, err = process.spawn {
-        cmd = argv[1], args = { table.unpack(argv, 2) }, stdin = stdin,
+      local child, err = spawn {
+        command = argv,
         on_stderr = function(line) stderr[#stderr + 1] = line end,
         on_exit = function(code)
           if not active then return end
@@ -19,7 +19,17 @@ function M.submit(process, timeout_ms)
         end,
       }
       if not child then return done(nil, err) end
-      stop_timer = process.after(timeout_ms, function()
+      -- The classifier reads a whole script, not just its first line.
+      for line in (stdin .. "\n"):gmatch("([^\n]*)\n") do
+        local ok, refused = child:write(line)
+        if not ok then
+          active = false
+          child:kill()
+          return done(nil, refused.message)
+        end
+      end
+      child:close()
+      stop_timer = after(timeout_ms, function()
         if not active then return end
         active = false
         child:kill()

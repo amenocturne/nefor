@@ -65,9 +65,7 @@ local function emit_as(from, target, body, checked)
       },
     }
     if popup and nefor.engine and nefor.engine.send then
-      for _, peer in ipairs(nefor.engine.plugins()) do
-        pcall(nefor.engine.send, popup, peer)
-      end
+      pcall(nefor.engine.send, popup)
     end
     return
   end

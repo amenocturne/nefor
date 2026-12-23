@@ -252,8 +252,10 @@ nefor.engine = {
   send = function(payload) published[#published + 1] = json.decode(payload).body end,
 }
 
+local function write(value) return nefor.engine.deliver(provider, json.encode(value)) end
+
 local function native_frames(baseline_input)
-  local t = adapter.translator(provider, {})
+  local t = adapter.translator(provider, { send = write })
   native = {}
   parity.deliver_baseline(t, baseline_input)
   return native
@@ -307,10 +309,12 @@ for _, compatible in ipairs({ true, false }) do
   assert(same_json(compact_body.model_context_artifact, compatible and source.compaction.checkpoint.artifact or nil))
 
   local function new_compositor()
-    return assert(compositor.spawn_spec(provider, { "unused" }, {
+    local spec = assert(compositor.spawn_spec(provider, { "unused" }, {
       selected_provider = function() return provider end,
       translator = adapter.translator, conversations = history_reader, tool_gate = "gate",
     }))
+    spec.send = write
+    return spec
   end
   local function notify(spec, notification, sequence)
     local wire = domain.copy(notification); wire.sequence = sequence

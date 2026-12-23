@@ -1,4 +1,4 @@
--- The classifier runs as an executor-local job per judgment: its exit status
+-- The classifier runs as an child per judgment: its exit status
 -- is the verdict, the caller's timeout kills it, and cancelling one judgment
 -- kills only that job.
 local adapter = require("libs.tool-validator.local-process")
@@ -7,6 +7,12 @@ local children, timers = {}, {}
 local process = {
   spawn = function(spec)
     local child = { spec = spec, killed = false }
+    child.lines = {}
+    function child:write(line)
+      self.lines[#self.lines + 1] = line
+      return true
+    end
+    function child:close() self.closed = true end
     function child:kill() self.killed = true end
     children[#children + 1] = child
     return child
@@ -17,7 +23,7 @@ local process = {
     return function() timer.stopped = true end
   end,
 }
-local submit = adapter.submit(process, 250)
+local submit = adapter.submit(function(opts) return process.spawn(opts) end, process.after, 250)
 
 -- Start one judgment the way the approval task does: resume the coroutine,
 -- call the yielded starter with a completion callback, keep its canceller.
@@ -37,8 +43,8 @@ end
 -- Exit status selects the verdict; the command is the classifier's stdin.
 for code, expected in pairs({ [0] = "safe", [1] = "unsure", [2] = "denied" }) do
   local judgment = start("ls " .. code)
-  assert(judgment.child.spec.cmd == "da" and judgment.child.spec.args[1] == "--policy")
-  assert(judgment.child.spec.stdin == "ls " .. code)
+  assert(judgment.child.spec.command[1] == "da" and judgment.child.spec.command[2] == "--policy")
+  assert(judgment.child.closed and judgment.child.lines[1] == "ls " .. code)
   assert(judgment.timer.ms == 250)
   judgment.child.spec.on_exit(code)
   assert(judgment.outcome == expected and judgment.detail == nil, expected)
@@ -46,7 +52,8 @@ for code, expected in pairs({ [0] = "safe", [1] = "unsure", [2] = "denied" }) do
 end
 
 -- Any other status is an error carrying the classifier's stderr.
-local broken = start("rm -rf /")
+local broken = start("first\n\nlast")
+assert(table.concat(broken.child.lines, "\n") == "first\n\nlast")
 broken.child.spec.on_stderr("bad policy")
 broken.child.spec.on_exit(3)
 assert(broken.outcome == nil and broken.detail:find("status 3", 1, true)

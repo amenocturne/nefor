@@ -88,9 +88,8 @@ function M.new(opts)
     end
   end
 
-  local function on_process_observation(observation)
-    local peer = observation.peer
-    if observation.kind == "exit" then detach_caller(peer) end
+  local function process_lost(peer)
+    detach_caller(peer)
     local backend = peers[peer]
     if backend then lose(peer, backend, "Capability backend lost; accepted outcomes are unknown") end
   end
@@ -214,7 +213,7 @@ function M.new(opts)
   end
 
   return { name = name, receive_msg = receive, attach_peer = attach_peer,
-    private_reply_binding = private_reply_binding, on_process_observation = on_process_observation }
+    private_reply_binding = private_reply_binding, process_lost = process_lost }
 end
 
 return M

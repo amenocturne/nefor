@@ -121,22 +121,36 @@ local frontend = require("frontend.startup").prepare {
 
 -- === Starting ===
 
--- The executor calls these two by name: with what a program has written, and when one
--- stops.
 local actor = require("core.actor")
-invoke_from_plugin_batch = actor.invoke_from_plugin_batch
-on_process_observation = require("runtime.process_loss") {
-  tools = tools, providers = agent.providers, mag = mag,
-  instructions = instructions, on_exit = frontend.process_exit, shutdown = shutdown,
+local report_loss = require("runtime.process_loss") {
+  tools = tools, providers = agent.providers, mag = mag, instructions = instructions,
 }
+
+-- Only a clean exit after our own EOF is expected. Without the gate or the file tools
+-- the chat can go on. `nefor exec` fails what it was asked and ends by itself.
+local function exited(name, code)
+  if code ~= 0 or not shutdown.input_closed(name) then
+    report_loss(name, code, shutdown.stopping())
+  end
+  shutdown.exited(name)
+  if shutdown.stopping() then return end
+  if frontend.process_exit then return frontend.process_exit(name) end
+  if name ~= tools.files.name and name ~= tools.gate.name then
+    shutdown.stop(code == 0 and 0 or 1)
+  end
+end
 
 -- First everybody listens, and then something is said. So nobody misses the beginning,
 -- and it doesn't matter in which order they start.
 frontend.listen()
 actor.install()
 for _, each in ipairs(agent.all) do
+  if each.command then
+    each.on_stderr = function(line) io.stderr:write(each.name, ": ", line, "\n") end
+    each.on_exit = function(code) exited(each.name, code) end
+  end
   actor.spawn(each)
-  if each.command then shutdown.started(each.name) end
+  if each.child then shutdown.started(each.name, each.child) end
 end
 if instructions then instructions.listen() end
 

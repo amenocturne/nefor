@@ -9,7 +9,7 @@ local function setup(refuse)
     now = function() return 0 end,
     send = function(message) log.notices[message.body.kind] = true end,
     defer = function(run) run() end,
-    close_input = function(peer)
+    close = function(peer)
       if refuse[peer] then return nil, { code = 'unavailable', message = peer } end
       log.closed[#log.closed + 1] = peer
       return true
@@ -17,13 +17,16 @@ local function setup(refuse)
     exit = function(code) log.exited = code end,
   } }
   local s = shutdown_module.new('mag', function() end, function(done) log.finished = log.finished + 1; done(true) end)
-  for _, peer in ipairs({ 'mag', 'basic-tools', 'tool-gate' }) do s.started(peer) end
+  for _, peer in ipairs({ 'mag', 'basic-tools', 'tool-gate' }) do
+    s.started(peer, { close = function() return nefor.engine.close(peer) end })
+  end
   return s, log
 end
 
 -- Normal order: the graph host first, then its dependencies, then the journal.
 local s, log = setup({})
 s.stop(0)
+s.stop(1)
 assert(#log.closed == 1 and log.closed[1] == 'mag')
 s.exited('mag')
 assert(#log.closed == 3 and log.exited == nil)
@@ -65,16 +68,18 @@ local function crash(peer, phase)
     shutdown = shutdown, providers = {},
     tools = {
       files = { name = 'basic-tools', dependency_lost = function() end },
-      actions = { on_process_observation = function(event) actions[event.peer] = true end },
+      actions = { process_lost = function(name) actions[name] = true end },
       gate = { name = 'tool-gate', deliver = function(_, body) gate[body.kind] = true end },
     },
     mag = { deliver = function(body) graphs[body.kind] = true end },
   }
-  local function clean(name) observe { kind = 'exit', peer = name, outcome = { kind = 'clean_exit' } } end
+  local function clean(name) shutdown.exited(name) end
   if phase ~= 'running' then shutdown.stop(0) end
   if peer == 'basic-tools' and phase == 'closed' then clean('mag') end
   assert(shutdown.input_closed(peer) == (phase == 'closed'))
-  observe { kind = 'exit', peer = peer, outcome = { kind = 'exit_code', code = 3 } }
+  observe(peer, 3, shutdown.stopping())
+  shutdown.exited(peer)
+  if phase == 'running' and peer == 'mag' then shutdown.stop(1) end
   assert(actions[peer])
   if peer == 'mag' then
     assert(trace.notices['agentic_loop.mag_lost'])

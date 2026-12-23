@@ -7,20 +7,11 @@ nefor.engine = {
 }
 
 local function noop() end
-local function hook(stopping)
-  local stops = {}
-  local on_observation = dofile(root .. "/examples/nefor-agent/runtime/process_loss.lua") {
-    tools = { files = { name = "file-source", dependency_lost = noop }, gate = { name = "tool-gate" },
-      actions = { on_process_observation = noop } },
-    providers = {},
-    shutdown = { input_closed = function() return false end,
-      stopping = function() return stopping end,
-      exited = noop,
-      stop = function(status) stops[#stops + 1] = status end,
-    },
-  }
-  return on_observation, stops
-end
+local report = dofile(root .. "/examples/nefor-agent/runtime/process_loss.lua") {
+  tools = { files = { name = "file-source", dependency_lost = noop }, gate = { name = "tool-gate" },
+    actions = { process_lost = noop } },
+  providers = {},
+}
 
 local function popups()
   local rows = {}
@@ -31,19 +22,16 @@ local function popups()
 end
 
 do
-  local on_observation, stops = hook(false)
-  on_observation { kind = "exit", peer = "basic-tools", outcome = { kind = "exit_code", code = 3 } }
+  report("basic-tools", 3, false)
   local rows = popups()
   assert(#rows == 1, "an unexpected exit publishes one popup")
   assert(rows[1].from == "example-agent", "the frontend accepts popups from example-agent")
   assert(rows[1].body.level == "error" and rows[1].body.title == "plugin stopped")
   assert(rows[1].body.message == "basic-tools stopped (3)", rows[1].body.message)
-  assert(stops[1] == 1, "the session still stops")
 end
 
 do
   sent = {}
-  local on_observation = hook(true)
-  on_observation { kind = "exit", peer = "basic-tools", outcome = { kind = "clean_exit" } }
+  report("basic-tools", 0, true)
   assert(#popups() == 0, "a plugin exiting during shutdown shows no popup")
 end

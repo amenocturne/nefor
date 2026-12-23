@@ -56,6 +56,7 @@ local function build_provider_chain(name, opts)
     watermark = function() return 0 end,
   }
   local spec = openai_provider.spawn_spec(name, { "/bin/true" }, opts)
+  spec.send = function(value) return nefor.engine.deliver(name, json.encode(value)) end
   return { from_plugin = spec.from_plugin, to_plugin = spec.to_plugin }
 end
 
@@ -183,8 +184,10 @@ end
 -- bodies out. It reads the bus itself.
 local function mag_owner()
   reset()
-  return require("nodes.mag_process")({ "mag-plugin" }, { publish = function() return false end },
+  local mag = require("nodes.mag_process")({ "mag-plugin" }, { publish = function() return false end },
     { wire_open = function() return true end, close_wire = function() end })
+  mag.child = { write = function(_, line) return nefor.engine.deliver(mag.name, line) end }
+  return mag
 end
 
 local function lines_to_mag()
@@ -207,7 +210,7 @@ local function test_mag_live_inputs()
   for _, entry in ipairs({ row(done, true), row({ kind = "mag.execute" }, true), row { kind = "mag.host.input" } }) do
     spec.receive_msg(entry, true)
   end
-  spec.from_plugin_lines({ '{"ready":true}' })
+  spec.on_stdout('{"ready":true}')
   for _, entry in ipairs({ row { kind = "graph.node.signal" }, row(done), row { kind = "mag.interrupt_run" },
       row { kind = "mag.kill_run" }, row(done, true), row { kind = "mag.signal_node" } }) do
     spec.receive_msg(entry)
@@ -246,7 +249,7 @@ local function test_mag_publications()
     factory_approvals = { custom = "safe" } } }
   local kinds = { "mag.actor_spawned", "custom.fire", "graph.node.signal", "graph.node.cancel", "mag.actor_killed" }
   for _, kind in ipairs(kinds) do lines[#lines + 1] = json.encode { kind = kind, node_id = "node" } end
-  spec.from_plugin_lines(lines)
+  for _, line in ipairs(lines) do spec.on_stdout(line) end
   local log = _test.bus_log()
   assert_eq(#log, #kinds + 1)
   local hello = json.decode(log[1].payload).body

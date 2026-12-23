@@ -232,6 +232,7 @@ do
   local actions = require("libs.actions.actor").new { name = "actions", on_loss = function() end }
   local tools = require("libs.compositors.tools")
   local git = assert(tools.git_worktree_actor_spec { binary = "git-worktree", actions = actions })
+  git.child = { write = function(_, line) return nefor.engine.deliver(git.name, line) end }
   local function event(from, body)
     return { origin = "step", payload = nefor.json.encode({ type = "event", from = from, body = body }) }
   end
@@ -258,7 +259,7 @@ do
     actions.receive_msg(assert(request), false)
   end
   local function reply(id, output)
-    git.from_plugin_lines({ nefor.json.encode({ id = id, output = output }) })
+    git.on_stdout(nefor.json.encode({ id = id, output = output }))
   end
   local function finish(output)
     reply(assert(native).id, output)
@@ -268,7 +269,7 @@ do
   start("not-ready", "nested")
   example.receive_msg(assert(result), false)
   assert(replies["not-ready"].error_code == "peer_unavailable" and not native)
-  git.from_plugin_lines({ '{"ready":true}' })
+  git.on_stdout('{"ready":true}')
   start("managed-root", "nested/CLAUDE.md")
   assert(native.operation == "git_worktree_root" and native.args.directory == root .. "/nested")
   reply("other", { ok = true, root = root })
@@ -295,6 +296,7 @@ do
   local gate = assert(tools.gate_spec("tool-gate", { "tool-gate" }, {
     instruction_cwd = root, instruction_actions = actions.name,
   }))
+  gate.child = { write = function(_, line) return nefor.engine.deliver(gate.name, line) end }
   local started, forwarded = false, {}
   nefor.engine.cwd = function() return root end
   local deliver = nefor.engine.deliver
@@ -350,7 +352,7 @@ do
   nefor.engine.send, nefor.engine.deliver = capture, deliver
 
   start("lost-peer", "nested")
-  actions.on_process_observation({ kind = "exit", peer = "git-worktree", outcome = { kind = "clean_exit" } })
+  actions.process_lost("git-worktree")
   example.receive_msg(assert(result), false)
   assert(replies["lost-peer"].error_code == "peer_unavailable" and not replies["lost-peer"].output)
   request = nil

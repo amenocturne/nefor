@@ -54,8 +54,8 @@ return function(command, settlements, file_replies)
       end
       return true
     end,
-    deliver = function(target, line)
-      local sent, err = nefor.engine.deliver(target, line)
+    deliver = function(_, line)
+      local sent, err = mag.child:write(line)
       if not sent then return nil, err end
       -- The model that asked for the file has to see it too (turn/tool_replies.lua).
       local reply = nefor.json.decode(line).body

@@ -178,10 +178,10 @@ assert(#sent == 0, "a refused stop changes nothing about the settled compaction"
 
 sent, delivered, refuse = {}, {}, nil
 isolated.to_plugin({pending("lost")})
-isolated.on_process_observation { kind = "transport_error", peer = "p", phase = "write", reason = { kind = "write_io" } }
+isolated.process_lost("p")
 assert(sent[1].kind == "conversation.context.compact.failed" and sent[1].request_id == "lost")
 assert(sent[1].error.code == "provider_delivery_failed" and sent[1].error.outcome == "unknown")
-isolated.on_process_observation { kind = "exit", peer = "p", outcome = { kind = "clean_exit" } }
+isolated.process_lost("p")
 isolated.from_plugin({terminal("lost")})
 assert(#sent == 1 and #delivered == 1, "loss settles the request once")
 

@@ -64,10 +64,9 @@ function M.new(opts)
         if action == "open" then open() elseif action == "discard" and abort then abort() end
       end
     end,
-    on_process_observation = function(observation)
-      if not state or observation.peer ~= opts.peer then return end
-      local detail = observation.reason or observation.outcome
-      finish(opts.peer .. " " .. observation.kind .. " (" .. tostring(detail.message or detail.kind) .. ") " .. state)
+    process_lost = function(name, code)
+      if not state or name ~= opts.peer then return end
+      finish(name .. " exit (" .. code .. ") " .. state)
     end,
   }
 end

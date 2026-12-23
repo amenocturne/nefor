@@ -13,16 +13,9 @@ local M = {
 --     receive_msg sees every wire envelope, send_msg emits via
 --     nefor.engine.send.
 --
---   * Process owner — `command` is a table the engine spawns as a
---     subprocess (same shape as `nefor.plugins.spawn`'s `command`
---     argument). The process speaks its own lines: `from_plugin_lines(lines)`
---     receives its stdout lines as written, and the actor writes to it with
---     `nefor.engine.deliver`. The actor decides what reaches the bus.
---     `libs.json-lines-plugin` builds such a spec.
+--   * Process owner — the actor reads stdout one line at a time and writes
+--     through its own `child` handle. It decides what reaches the bus.
 local subscribe
-
--- The line handler of each process an actor spawned, by process name.
-local line_handlers = {}
 
 function M.spawn(spec)
   if type(spec) ~= "table" then
@@ -34,25 +27,20 @@ function M.spawn(spec)
   if type(spec.receive_msg) ~= "function" then
     error("actor.spawn: spec.receive_msg must be a function", 2)
   end
-  if spec.from_plugin_lines ~= nil and type(spec.from_plugin_lines) ~= "function" then
-    error("actor.spawn: spec.from_plugin_lines must be a function or nil", 2)
-  end
-  if spec.command and spec.from_plugin_lines == nil then
-    -- Nothing else reads a spawned process's output.
-    error("actor.spawn: spec.command needs spec.from_plugin_lines to read the process's output", 2)
-  end
-
   if spec.read_imported ~= nil and type(spec.read_imported) ~= "boolean" then
     error("actor.spawn: spec.read_imported must be a boolean or nil", 2)
   end
 
   if spec.command then
-    nefor.plugins.spawn {
-      name = spec.name,
+    if type(spec.on_stdout) ~= "function" then
+      error("actor.spawn: spec.command needs spec.on_stdout to read the process's output", 2)
+    end
+    spec.child = assert(nefor.spawn {
       command = spec.command,
-      terminal = spec.terminal,
-    }
-    line_handlers[spec.name] = spec.from_plugin_lines
+      on_stdout = spec.on_stdout,
+      on_stderr = spec.on_stderr,
+      on_exit = spec.on_exit,
+    })
   end
 
   -- Only attach after native registration has accepted a command actor.
@@ -79,23 +67,11 @@ function M.install()
   M.installed = true
 end
 
--- The executor's `invoke_from_plugin_batch` hook: hand a process's stdout
--- lines, as written, to the actor that spawned it.
-function M.invoke_from_plugin_batch(source, lines)
-  local handler = line_handlers[source]
-  if not handler then
-    nefor.log.warn("actor: output from a process no actor spawned dropped", { plugin = source, lines = #lines })
-    return
-  end
-  return handler(lines)
-end
-
 -- Test-only: clear all registered actors and reset draining state.
 -- Production code should not call this.
 function M._reset()
   M.actors = {}
   M.installed = false
-  line_handlers = {}
 end
 
 return M

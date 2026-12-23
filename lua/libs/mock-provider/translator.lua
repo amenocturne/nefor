@@ -17,8 +17,8 @@ local function about_a_file_call(body)
     or body.kind:match("%.file%.%a+$")
 end
 
-local function translator(name)
-  local wire = openai.translator(name)
+local function translator(name, opts)
+  local wire = openai.translator(name, opts)
   local kinds = wire.kinds
   local inbound, outbound = wire.inbound, wire.outbound
 

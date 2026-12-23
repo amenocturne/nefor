@@ -2906,13 +2906,13 @@ for _, order in ipairs({ "receipt-first", "parent-first", "owner-gone" }) do
   check_queued_input()
 end
 
-local function observe_loss(kind, peer)
+local function observe_loss(peer)
   local function noop() end
   local observe = require("runtime.process_loss") {
-    tools = { files = { dependency_lost = noop }, gate = {}, actions = { on_process_observation = noop } },
-    providers = {}, shutdown = { input_closed = function() return false end, stopping = function() return true end, exited = noop },
+    tools = { files = { dependency_lost = noop }, gate = {}, actions = { process_lost = noop } },
+    providers = {},
   }
-  observe { kind = kind, peer = peer, outcome = { kind = "clean_exit" } }
+  observe(peer, 1, true)
   drain()
 end
 
@@ -2923,23 +2923,18 @@ do
   local run_id = register_run { request_ids = { "gate-delivery-request" } }.run_id
   feed("mag", { kind = "mag.run_started", run_id = run_id })
   _test.calls_clear()
-  for _, signal in ipairs({ "transport_error", "exit" }) do
-    observe_loss(signal, "tool-gate")
-    assert_eq(#decode_calls(), 0, "native gate loss must not interrupt MAG out of band")
-  end
+  observe_loss("tool-gate")
+  assert_eq(#decode_calls(), 0, "native gate loss must not interrupt MAG out of band")
   assert_eq(registry():get(run_id).status, "running")
 end
 
 -- A frontend failure does not invalidate the tool workflow.
-for _, body in ipairs({
-  { kind = "transport_error", peer = "nefor-tui" },
-  { kind = "exit", peer = "nefor-tui" },
-}) do
+do
   fresh()
   local run_id = register_run {}.run_id
   feed("mag", { kind = "mag.run_started", run_id = run_id })
   _test.calls_clear()
-  observe_loss(body.kind, body.peer)
+  observe_loss("nefor-tui")
   assert_eq(#decode_calls(), 0, "unrelated destination must not settle calls or interrupt runs")
   assert_eq(registry():get(run_id).status, "running")
   feed("mag", { kind = "mag.run_result", run_id = run_id, status = "completed",
@@ -2947,17 +2942,15 @@ for _, body in ipairs({
   assert_eq(registry():get(run_id).status, "completed")
 end
 
--- The live capability observation, not process exit timing, reconciles
--- MAG's loss.
-for _, kind in ipairs({ "transport_error", "exit" }) do
+do
   fresh()
   local run_id = register_run { request_ids = { "delivery-request" } }.run_id
   feed("mag", { kind = "mag.run_started", run_id = run_id })
   _test.calls_clear()
-  observe_loss(kind, "mag")
+  observe_loss("mag")
   assert_eq(registry():get(run_id).status, "unknown")
   _test.calls_clear()
-  observe_loss(kind, "mag")
+  observe_loss("mag")
   assert_eq(#find_calls(decode_calls(), function(c) return c.body.kind ~= protocol.mag_lost.kind end), 0, "duplicate uncertainty is inert")
 end
 
@@ -2977,7 +2970,7 @@ do
   assert_eq(prepared.body.decision, "safe")
   _test.calls_clear()
 
-  observe_loss("transport_error", "mag")
+  observe_loss("mag")
   local session_id = sessions.current_id()
   assert_eq(sessions.current_id(), session_id, "loss does not end the session")
   _test.calls_clear()
