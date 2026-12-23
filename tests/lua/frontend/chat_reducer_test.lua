@@ -56,13 +56,13 @@ local function what_an_actor_of_the_config_says_is_shown()
   local event, _, view = surface()
   event(sessions.session_start { session_id = 'active', producer_id = 'recorder' }, 'sessions')
   local failure = { code = 'no_space', message = 'disk full' }
-  event(chat.error_appended { title = 'Backup', message = failure }, 'engine')
+  event(chat.error_appended { title = 'Backup', message = failure }, 'agentic-loop')
   assert(contains(view(), 'no_space: disk full'))
-  event(chat.toast { text = failure }, 'engine')
+  event(chat.toast { text = failure }, 'agentic-loop')
   assert(contains(view(), 'no_space: disk full'))
-  event(chat.popup { level = 'warn', message = failure }, 'engine')
+  event(chat.popup { level = 'warn', message = failure }, 'agentic-loop')
   assert(contains(view(), 'warning'))
-  event(chat.popup { level = 'loud', message = 'odd' }, 'engine')
+  event(chat.popup { level = 'loud', message = 'odd' }, 'agentic-loop')
   assert(contains(view(), 'info'))
   event { kind = 'key.escape' }
   -- With what a message has to say left out, there is still something to draw.
@@ -70,7 +70,7 @@ local function what_an_actor_of_the_config_says_is_shown()
     chat.error_appended {}, chat.popup {}, chat.toast { level = 'loud' }, chat.graph_result_appended { run_id = 'r' },
     approval.permission_requested { id = 'p' },
   } do
-    event(body, 'engine')
+    event(body, 'agentic-loop')
     assert(view(), body.kind)
   end
 end
@@ -119,7 +119,7 @@ local function slash_compact_settles_pending_entry_when_the_loop_refuses_it()
     return entry
   end
   local function refuse(id, reason)
-    local state, effects = event(chat.compaction_failed { submission_id = id, message = reason, trigger = 'manual' }, 'engine')
+    local state, effects = event(chat.compaction_failed { submission_id = id, message = reason, trigger = 'manual' }, 'agentic-loop')
     assert(#effects == 0)
     return state
   end
@@ -223,7 +223,7 @@ local function a_turn_waiting_to_retry()
     for key, value in pairs(fields) do body[key] = value end
     send(body)
   end
-  event(chat.toast { id = 'other', text = 'unrelated', ttl_ms = 60000 }, 'engine')
+  event(chat.toast { id = 'other', text = 'unrelated', ttl_ms = 60000 }, 'agentic-loop')
   event(chat.toast { id = request.request_id, text = 'the provider\'s own report', ttl_ms = 60000 }, 'chatgpt')
   report('retry_decision', { retry = true, attempt = 1, delay_ms = 30000,
     failure_message = 'HTTP 503 Service Unavailable', error = 'HTTP 503 Service Unavailable: secret upstream text' })

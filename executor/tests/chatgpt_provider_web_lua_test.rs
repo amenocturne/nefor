@@ -391,7 +391,7 @@ fn private_request_does_not_invent_a_missing_model() {
 }
 
 #[test]
-fn deliveries_to_the_chatgpt_process_are_json_lines_from_the_engine() {
+fn deliveries_to_the_chatgpt_process_are_json_lines_from_the_provider() {
     let lua = lua_with_adapter();
     let lines: Vec<String> = lua
         .load(
@@ -414,7 +414,7 @@ fn deliveries_to_the_chatgpt_process_are_json_lines_from_the_engine() {
         .iter()
         .map(|line| {
             let value: serde_json::Value = serde_json::from_str(line).expect("one JSON object");
-            assert_eq!(value["from"], "engine", "{line}");
+            assert_eq!(value["from"], "chatgpt", "{line}");
             value["body"].clone()
         })
         .collect();

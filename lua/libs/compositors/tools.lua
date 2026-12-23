@@ -171,7 +171,7 @@ function M.gate_spec(gate_name, command, opts)
     local invocation = body.invocation
     if type(invocation) ~= "table" or invocation.actor_id ~= body.from
         or invocation.capability_id ~= body.id or not run_bindings.validate(invocation) then return done() end
-    local emitter = chat_emitter.instruction(invocation, function(event_body) return envelope.checked_emit(nil, event_body) end)
+    local emitter = chat_emitter.instruction(invocation, function(event_body) return envelope.checked_emit_as(gate_name, nil, event_body) end)
     if git then
       local live = still_live(invocation)
       return instructions.emit_reminders_deferred(body.operation, body.args, emitter, instruction_cwd, live,
@@ -244,7 +244,7 @@ function M.gate_spec(gate_name, command, opts)
         or not run_bindings.validate(invocation))) then
       invocation = nil
     end
-    local emitter = chat_emitter.instruction(invocation, function(body) return envelope.checked_emit(nil, body) end)
+    local emitter = chat_emitter.instruction(invocation, function(body) return envelope.checked_emit_as(gate_name, nil, body) end)
     if not emitter.valid() and translator.is_outbound_tool_invoke(env) then
       nefor.log.warn("tool-gate: instruction notice suppressed for invalid scope", {
         tool = env.body.name, reason = emitter.validation_error(),

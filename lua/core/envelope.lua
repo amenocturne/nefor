@@ -39,11 +39,6 @@ end
 -- Stamp outbound envelopes here; the engine carries their payloads without
 -- interpreting them. A nil target broadcasts; a peer name requests delivery
 -- to that peer.
-function M.emit(target, body)
-  return M.emit_as("engine", target, body)
-end
-
--- Emit as the actor `from`.
 local function emit_as(from, target, body, checked)
   local payload, encode_err = json.encode {
     type = "event",
@@ -61,7 +56,7 @@ local function emit_as(from, target, body, checked)
     })
     local popup = json.encode {
       type = "event",
-      from = "engine",
+      from = "core.envelope",
       ts   = nefor.engine.now(),
       body = chat_protocol.popup {
         level = "error",
@@ -93,10 +88,6 @@ end
 -- A third return value of "encoding" separates JSON errors from executor admission errors.
 function M.checked_emit_as(from, target, body)
   return emit_as(from, target, body, true)
-end
-
-function M.checked_emit(target, body)
-  return M.checked_emit_as("engine", target, body)
 end
 
 function M._reset()

@@ -47,7 +47,7 @@ end
 -- is copied.
 local function saved_graph_result(row, message)
   local b = message.body
-  if row.target ~= screen or message.decoded.from ~= "engine"
+  if row.target ~= screen or (message.decoded.from ~= "lead-workflow" and message.decoded.from ~= "engine")
       or message.kind ~= chat.graph_result_appended.kind
       or type(b.run_id) ~= "string" or b.run_id == "" or type(b.status) ~= "string" then return end
   local nodes = {}
@@ -66,9 +66,9 @@ local function saved_graph_result(row, message)
   return body
 end
 
-function M.prepare(rows, opening, done, json_null)
+function M.prepare(rows, opening, done, json_null, gate)
   local frames, graph_timeline = { frame(opening) }, false
-  local observe_notice = recorded_notices.reader(opening.body.session_id, json_null)
+  local observe_notice = recorded_notices.reader(opening.body.session_id, json_null, gate)
   for _, row in ipairs(rows) do
     if shown[event.kind(row)] and (replay.broadcast_step(row, json_null)
         or (row.origin == "step" and row.target == screen)) then

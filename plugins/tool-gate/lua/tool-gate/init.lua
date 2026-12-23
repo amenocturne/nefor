@@ -59,11 +59,6 @@ function M.translator(gate_name)
     envelope.emit_as(gate_name, target, body)
   end
 
-  -- Deliver under engine identity to a specific peer.
-  function t.emit(target, body)
-    envelope.emit(target, body)
-  end
-
   -- Emit under an arbitrary `from`. Used for the closing
   -- `tool.result { id = firing_id }` that must look like it came from
   -- the tool-executor reasoner.

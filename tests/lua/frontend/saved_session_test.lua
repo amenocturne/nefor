@@ -92,7 +92,7 @@ record('lead', 'active_selected')
 record('worker', 'active_selected')
 message('worker', 'worker-output', 'assistant', 'not the lead')
 message('lead', 'first', 'user', 'real prompt')
-save('engine', notice('saved-first', 'old-run', 'Recorded first text'))
+save('fixture-gate', notice('saved-first', 'old-run', 'Recorded first text'))
 message('lead', 'answer', 'assistant', 'real answer')
 message('lead', 'removed', 'user', 'discarded draft')
 local before_rewind = lead_messages()
@@ -100,10 +100,10 @@ record('lead', 'rewind_committed', { target_history_id = before_rewind[3].id,
   expected_head = before_rewind[3].id })
 assert(store:peek('lead').pending_edit.text == 'discarded draft')
 save('sessions', lifecycle(sessions.session_start, 'later').body)
-save('engine', notice('stale-binding', 'old-run', 'old producer binding must not admit this'))
+save('fixture-gate', notice('stale-binding', 'old-run', 'old producer binding must not admit this'))
 save('mag', run('later-run'))
-save('engine', notice('saved-first', 'later-run', 'duplicate across producers'))
-save('engine', notice('saved-second', 'later-run', 'Recorded second text'))
+save('fixture-gate', notice('saved-first', 'later-run', 'duplicate across producers'))
+save('fixture-gate', notice('saved-second', 'later-run', 'Recorded second text'))
 save('engine', { kind = 'chat.message', text = 'old notice screen update' })
 save('engine', { kind = 'chat.input.submit', text = 'never queued' })
 save('conversation-manager', protocol.projection_delta { conversation_id = 'lead', change = { kind = 'old_screen' } })
@@ -111,7 +111,7 @@ save('lead-workflow', { kind = 'chat.graph_result.append', run_id = 'not-a-fact'
 local selected = record('lead', 'active_selected')
 save('conversation-manager', protocol.fact_recorded { event = selected.event, duplicate = true })
 local impostor = protocol.fact_recorded { event = { kind = 'created', conversation_id = 'impostor' } }
-save('engine', impostor)
+save('fixture-gate', impostor)
 save('conversation-manager', impostor, 'directed')
 done.body.replayed = #rows
 local function no_artifact_read()
@@ -126,7 +126,7 @@ local empty_done = lifecycle(sessions.resume_ended, 'fresh')
 empty_done.body.replayed = 0
 assert(#collect({}, opening, empty_done) == 2, 'empty session needs only the new lifecycle pair')
 
-local frames = collect(rows, opening, done)
+local frames = collect(rows, opening, done, nil, 'fixture-gate')
 assert(#frames == count + 4)
 assert(frames[1].from == 'sessions' and frames[1].body.kind == sessions.session_start.kind
   and frames[1].body.request_id == opening.body.request_id)
@@ -189,9 +189,9 @@ assert(not restored.scope and next(restored.arrivals) == nil, 'a restored run ha
 -- the bindings. The restored IDs still participate in transcript deduplication.
 apply(run('live-run'), 'mag')
 assert(state.runs['live-run'].scope == 'reused-scope')
-apply(notice('saved-first', 'live-run', 'duplicate restored ID'), 'engine')
+apply(notice('saved-first', 'live-run', 'duplicate restored ID'), 'fixture-gate')
 assert(#state.entries == 4)
-apply(notice('live', 'live-run', 'New live text'), 'engine')
+apply(notice('live', 'live-run', 'New live text'), 'fixture-gate')
 assert(#state.entries == 5 and state.entries[5].kind == 'agents_md' and state.entries[5].text == 'New live text')
 
 -- Drive the actual session frontend with generic input and a reducer-backed
@@ -293,7 +293,7 @@ do
   local pending_entry = screen.entries[#screen.entries]
   assert(pending_entry.kind == 'compaction' and pending_entry.status == 'pending'
     and pending_entry.submission_id == compact.submission_id)
-  local refusal = envelope('engine', chat.compaction_failed {
+  local refusal = envelope('agentic-loop', chat.compaction_failed {
     submission_id = compact.submission_id, trigger = 'manual', message = 'nothing to compact' })
   local before_refusal = #displayed
   fold({ origin = 'step', target = 'nefor-tui', payload = encode(refusal), historical = true })

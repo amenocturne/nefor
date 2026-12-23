@@ -150,7 +150,7 @@ function M.start(reader, resumed_sessions, resume_id)
       elseif committed and b.event.kind == "turn_completed" then
         continued = b.event.turn_id
       end
-    elseif b.kind == "chat.compaction.commit" and message.from == "engine"
+    elseif b.kind == "chat.compaction.commit" and message.from == "agentic-loop"
         and entry.origin == "step" and entry.target == "nefor-tui" and not entry.historical then
       -- Actor handlers catch Lua errors. Fail the actual process, not only
       -- this callback, if the retired engine receipt becomes live again.

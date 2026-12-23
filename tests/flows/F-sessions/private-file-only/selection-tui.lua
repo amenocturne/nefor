@@ -14,7 +14,7 @@ return function(update)
         before_model = state.model, pending_model = pending and pending.model,
         pending_provider = pending and pending.provider, settled = next_state.pending_model_selection == nil }), '\n'))
       assert(out:close())
-      if msg._event_source == 'engine' and msg.selection_origin == 'session_history' and not restored then
+      if msg._event_source == 'agentic-loop' and msg.selection_origin == 'session_history' and not restored then
         restored = true
         local file = assert(io.open('restore-received.tmp', 'w'))
         assert(file:write(msg.session_id, '\n', msg.resume_id or '', '\n'))

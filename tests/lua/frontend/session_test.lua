@@ -168,17 +168,17 @@ end
 
 local prepare = install(true)
 assert(#views == 1 and views[1].content == 'false')
-prepare({row(chat.error_appended { message = 'old raw event' }, 'engine'), row(chat.interrupt_all {}, 'nefor-tui')},
+prepare({row(chat.error_appended { message = 'old raw event' }, 'agentic-loop'), row(chat.interrupt_all {}, 'nefor-tui')},
   { type = 'event', from = 'sessions', ts = 'stamp', body = sessions.session_start {
     session_id = 'current', producer_id = 'recorder', request_id = 'switch', resume_id = 'resume', from_resume = true } },
   { type = 'event', from = 'sessions', ts = 'stamp', body = sessions.resume_ended {
     session_id = 'current', producer_id = 'recorder', request_id = 'switch', resume_id = 'resume', replayed = 2 } })
-event(chat.error_appended { message = 'old raw event' }, 'engine', { historical = true })
+event(chat.error_appended { message = 'old raw event' }, 'agentic-loop', { historical = true })
 event(chat.interrupt_all {}, 'nefor-tui', { historical = true })
 on_flush(row(sessions.flush_done { producer_id = 'earlier', session_id = 'current' }, 'sessions', { historical = true }))
-event(chat.error_appended { message = 'deferred' }, 'engine')
-event(chat.error_appended { message = 'wrong origin' }, 'engine', { origin = 'engine' })
-event(chat.error_appended { message = 'wrong target' }, 'engine', { target = 'another-peer' })
+event(chat.error_appended { message = 'deferred' }, 'agentic-loop')
+event(chat.error_appended { message = 'wrong origin' }, 'agentic-loop', { origin = 'engine' })
+event(chat.error_appended { message = 'wrong target' }, 'agentic-loop', { target = 'another-peer' })
 event(chat.error_appended { message = 'wrong source' }, 'mag')
 event({ kind = 'mag.host.rejected' }, 'mag')
 local_effect(chat.submitted { text = 'not admitted before opening' })
@@ -196,8 +196,8 @@ assert(#bus == 0)
 
 event(graph.run_started {}, 'mag')
 event(chat.auth_status {}, 'mock-plugin')
-event(approval.permission_requested {}, 'engine', { target = 'nefor-tui' })
-assert(#outputs == 6 and outputs[4].from == 'mag' and outputs[5].from == 'mock-plugin' and outputs[6].from == 'engine' and outputs[6].body.kind == approval.permission_requested.kind)
+event(approval.permission_requested {}, 'tool-validator', { target = 'nefor-tui' })
+assert(#outputs == 6 and outputs[4].from == 'mag' and outputs[5].from == 'mock-plugin' and outputs[6].from == 'tool-validator' and outputs[6].body.kind == approval.permission_requested.kind)
 -- Retired raw requests must still be rejected if a peer sends old wire text.
 input { input = { kind = 'sessions.new_request' } }
 input { input = { kind = 'sessions.resume_request', session_id = 'next' } }
@@ -224,7 +224,7 @@ local function flushed(failure)
   on_flush(row(sessions.flush_done { producer_id = 'recorder', session_id = 'current', error = failure,
     request_id = bus[#bus].envelope.body.request_id }, 'sessions'))
 end
-event(chat.error_appended { message = 'retired' }, 'engine')
+event(chat.error_appended { message = 'retired' }, 'agentic-loop')
 local_effect(chat.submitted { text = 'retired' })
 assert(#shutdowns == 0 and #outputs == 8 and #bus == 2)
 flushed()
@@ -259,7 +259,7 @@ do
   event(sessions.transition_failed { operation = 'resume', message = 'no' }, 'sessions')
   event(sessions.session_end { session_id = 'current', producer_id = 'recorder' }, 'sessions')
   assert(#outputs == shown and #shutdowns == 0)
-  event(chat.error_appended { title = 'later', message = 'still shown' }, 'engine')
+  event(chat.error_appended { title = 'later', message = 'still shown' }, 'agentic-loop')
   assert(#outputs == shown + 1)
 end
 
@@ -318,7 +318,7 @@ local function scoped_route(body, sources, impostor)
   end
 end
 scoped_route(approval.permission_closed { id = 'closed' }, { 'custom-gate', 'mag' }, 'tool-gate')
-scoped_route(sessions.reasoning_selection_ack { effort = 'low' }, { 'engine', 'mock-plugin' }, 'unconfigured-provider')
+scoped_route(sessions.reasoning_selection_ack { effort = 'low' }, { 'agentic-loop', 'mock-plugin' }, 'unconfigured-provider')
 
 local real_stderr = io.stderr
 local stderr = {}

@@ -162,7 +162,7 @@ local function new(opts)
   local source -- the tools, defined below
 
   local function publish(target, body) envelope.emit_as(SOURCE, target, body) end
-  local function show(body) envelope.emit_as("engine", "nefor-tui", body) end
+  local function show(body) publish("nefor-tui", body) end
   local function after(seconds, callback) nefor.process.after(seconds * 1000, callback) end
 
   -- A reply that can't be encoded, such as one quoting a file that isn't UTF-8,

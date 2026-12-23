@@ -7,7 +7,7 @@
 
 local session_protocol = require("nefor.session_protocol")
 local model_snapshot = require("nefor.model_snapshot")
-local publish = require("core.envelope").emit
+local envelope = require("core.envelope")
 
 local M = {}
 
@@ -66,7 +66,7 @@ function M.new(opts, changed)
     if not effort or (body.provider and body.provider ~= selected.provider) then return end
     selected.reasoning_effort = effort
     changed()
-    publish(nil, session_protocol.reasoning_selection_ack { provider = selected.provider, effort = effort })
+    envelope.emit_as("agentic-loop", nil, session_protocol.reasoning_selection_ack { provider = selected.provider, effort = effort })
   end
 
   -- A resumed session goes on with the model of its last turn, except for what
@@ -78,7 +78,7 @@ function M.new(opts, changed)
     local effort = chosen.reasoning_effort or saved.reasoning_effort
     if provider ~= saved.provider then effort = selected.reasoning_effort end
     selected = { provider = provider, model = chosen.model or saved.model, reasoning_effort = effort }
-    publish(nil, session_protocol.model_selection_ack { provider = selected.provider, model = selected.model,
+    envelope.emit_as("agentic-loop", nil, session_protocol.model_selection_ack { provider = selected.provider, model = selected.model,
       reasoning_effort = selected.reasoning_effort, selection_origin = "session_history",
       session_id = opts.current_session_id(), resume_id = opts.resume_id })
   end

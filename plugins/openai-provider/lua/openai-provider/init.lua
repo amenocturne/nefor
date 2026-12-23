@@ -124,7 +124,7 @@ function M.translator(name)
 
   -- `true` once the line is queued for the process, or `nil, err`.
   local function deliver(body)
-    return nefor.engine.deliver(name, json.encode({ from = "engine", body = body }))
+    return nefor.engine.deliver(name, json.encode({ from = name, body = body }))
   end
 
   local function complete(request, context)

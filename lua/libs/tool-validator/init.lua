@@ -71,7 +71,6 @@ local cli          = require("libs.tool-validator.cli")
 local approval     = require("nefor.tool_approval")
 local shell        = require("nefor.shell")
 
-local emit = envelope.emit
 
 local SOURCE_NAME = "tool-validator"
 
@@ -180,7 +179,7 @@ local function build(opts)
     if type(id) ~= "string" or #id == 0 then return end
     local tool = body.tool or body.name
     if type(tool) ~= "string" or #tool == 0 then return end
-    emit(nil, approval_protocol.permission_requested {
+    envelope.emit_as(SOURCE_NAME, nil, approval_protocol.permission_requested {
       id   = id,
       tool = tool,
       args = body.args,

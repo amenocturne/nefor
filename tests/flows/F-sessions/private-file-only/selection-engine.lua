@@ -7,10 +7,10 @@ return function(entry)
     local env = nefor.json.decode(entry.payload)
     local body = type(env) == 'table' and env.body
     if type(body) == 'table' then
-      if env.from == 'engine' and body.kind == 'chat.model.set_ack'
+      if env.from == 'agentic-loop' and body.kind == 'chat.model.set_ack'
           and body.selection_origin == 'session_history' and not restored then
         restored = body
-      elseif env.from == 'engine' and body.kind == 'chat.reasoning.set_ack' and restored and not redelivered then
+      elseif env.from == 'agentic-loop' and body.kind == 'chat.reasoning.set_ack' and restored and not redelivered then
         split_reasoning = body
       elseif env.from == 'mock-plugin' and body.kind == 'chat.model.set_ack' and body.selection_origin == 'provider_boot'
           and body.model == 'boot-default-model' and restored and not redelivered then

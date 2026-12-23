@@ -6,7 +6,7 @@ local reports, finishing = {}, false
 
 nefor.bus.on_event('actor.handler_failed', function(row)
     local env = nefor.json.decode(row.payload)
-    assert(row.origin == 'step' and row.target == nil and env.type == 'event' and env.from == 'engine')
+    assert(row.origin == 'step' and row.target == nil and env.type == 'event' and env.from == 'lua-executor')
     reports[#reports + 1] = env.body.message
     if #reports < expected or finishing then return end
     finishing = true

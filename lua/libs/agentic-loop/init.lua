@@ -40,9 +40,8 @@ end
 local function new_id(prefix) return prefix .. "-" .. envelope.uuid_lite() end
 
 local function announce(body) envelope.emit_as("agentic-loop", nil, body) end
-local function publish(body) envelope.emit(nil, body) end
-local function ask_manager(body) envelope.emit("conversation-manager", body) end
-local function tell_screen(body) envelope.emit("nefor-tui", body) end
+local function ask_manager(body) envelope.emit_as("agentic-loop", "conversation-manager", body) end
+local function tell_screen(body) envelope.emit_as("agentic-loop", "nefor-tui", body) end
 
 -- What the person reads about a turn that failed: the reason as it came, or
 -- what to do about it when that is known.
@@ -142,7 +141,7 @@ function M.new(opts)
 
   -- A prompt dropped while a saved session opens ends only after that: until then
   -- nobody shows it.
-  local requests = requests_of_session.new(publish, opts.current_session_id, restoring)
+  local requests = requests_of_session.new(announce, opts.current_session_id, restoring)
   local waiting = waiting_list.new(requests)
   local model, deliver_waiting, fail_all
 
@@ -422,7 +421,7 @@ function M.new(opts)
     paused = true
     if turn then
       turn.stopping = true
-      envelope.emit("mag", graph_protocol.interrupt_run { run_id = program.run_id })
+      envelope.emit_as("agentic-loop", "mag", graph_protocol.interrupt_run { run_id = program.run_id })
     end
     drop_prompts("interrupted", "Queued request was cancelled")
   end

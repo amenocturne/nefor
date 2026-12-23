@@ -30,7 +30,7 @@ function M.live_routes(providers, gate)
     return function(source) return source == name end
   end
   local function from_provider(source) return providers[source] == true end
-  local function engine_or_provider(source) return source == "engine" or from_provider(source) end
+  local function loop_or_provider(source) return source == "agentic-loop" or from_provider(source) end
   allow(from("conversation-manager"), conversation.active_changed, conversation.fact_recorded,
     conversation.projection_delta, conversation.rewind_rejected)
   allow(from("mag"), graph.run_started, graph.nodes_declared, graph.arrival, graph.firing,
@@ -44,21 +44,25 @@ function M.live_routes(providers, gate)
     }
   end
   allow(function(source) return source == gate or source == "mag" end, approval.permission_closed)
-  allow(from("engine"), chat.instruction_notice, chat.graph_result_appended,
-    approval.permission_requested, loop.request_completed)
+  allow(from(gate), chat.instruction_notice)
+  allow(from("lead-workflow"), chat.graph_result_appended)
+  allow(from("tool-validator"), approval.permission_requested)
+  allow(from("agentic-loop"), loop.request_completed)
   -- The loop refused a /compact before anything was recorded of it.
-  allow(from("engine"), chat.compaction_failed)
+  allow(from("agentic-loop"), chat.compaction_failed)
   allow(from_provider, chat.models_listed, chat.models_list_failed, chat.auth_status, account_usage.values)
   sources[provider.event_reported.kind] = function(source, body, entry)
     return from_provider(source) and body.provider == source
       and replay.original_broadcast_step(entry) and retry_notice.eligible(body)
   end
   display[provider.event_reported.kind] = retry_notice.toast
-  allow(engine_or_provider, session.model_selection_ack, session.model_selection_failed,
+  allow(loop_or_provider, session.model_selection_ack, session.model_selection_failed,
     session.reasoning_selection_ack, chat.toast)
   allow(from("startup"), chat.submitted)
-  allow(function(source) return source == "engine" or source == "startup" or source == "example-agent" end,
-    chat.popup, chat.error_appended)
+  allow(function(source)
+    return source == "agentic-loop" or source == "lead-workflow" or source == "core.envelope"
+      or source == "startup" or source == "example-agent"
+  end, chat.popup, chat.error_appended)
   return sources, display
 end
 

@@ -296,7 +296,7 @@ function M.new(options)
   return {
     -- Build what a saved session will show, from its rows.
     prepare_import = function(rows, opening, done, json_null)
-      prepared = saved_session.prepare(rows, opening, done, json_null)
+      prepared = saved_session.prepare(rows, opening, done, json_null, gate)
     end,
     start = start,
   }

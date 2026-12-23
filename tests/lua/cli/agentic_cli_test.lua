@@ -44,7 +44,7 @@ require("frontend.actor").install {
 exec.listen(error)
 local function entry(body, historical)
   return { origin = "step", historical = historical,
-    payload = nefor.json.encode { type = "event", from = "engine", body = body } }
+    payload = nefor.json.encode { type = "event", from = "agentic-loop", body = body } }
 end
 observe(entry { kind = "mag.hello" })
 observe(entry({ kind = "mock.hello" }, true))

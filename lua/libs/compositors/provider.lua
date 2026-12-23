@@ -529,7 +529,7 @@ function M.json_lines(spec)
           or (entry.target ~= nil and entry.target ~= name) then return end
       local ev = event.decode(entry)
       if not ev or ev.decoded.type ~= "event" then return end
-      local env = { type = "event", from = ev.decoded.from or "engine", body = ev.body }
+      local env = { type = "event", from = ev.decoded.from, body = ev.body }
       if owner_only[ev.kind] then return end
       spec.to_plugin { env }
     end,

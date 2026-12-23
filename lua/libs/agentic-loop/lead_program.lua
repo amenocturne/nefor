@@ -81,7 +81,7 @@ function M.new(opts, session_id)
     local request = mag_workspace.compile_request(load_id, opts.source_dir, opts.entry, module_roots, project_build)
     -- MAG keeps the program and answers with its hash; the log need not carry it.
     request.keep = true
-    envelope.emit("mag", request)
+    publish(request)
     nefor.log.info("agentic-loop: loading the lead's program", { source_dir = opts.source_dir, entry = opts.entry })
   end
 

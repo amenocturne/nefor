@@ -79,14 +79,14 @@ return function(command, settlements, file_replies)
   local function to_process(entry)
     if entry.origin ~= "step" or entry.historical or (entry.target ~= nil and entry.target ~= NAME) then return end
     local message = event.decode(entry)
-    if not message or message.decoded.type ~= "event" or message.decoded.from == NAME then return end
+    if not message or not message.decoded.from or message.decoded.type ~= "event" or message.decoded.from == NAME then return end
     local body = message.body
     if body.kind == private_firings.done then body = bodies.take(body) end
     if not body or not (READ_BY_MAG[body.kind] or body.file_approval_id) then return end
     -- The marker of a file is compared with the row it came in.
     local marker = body.kind == tool.pending_result_kind and entry.payload or nil
     -- The engine's own messages have no sender.
-    send { from = message.decoded.from or "engine", body = body, private_tool_marker_payload = marker }
+    send { from = message.decoded.from, body = body, private_tool_marker_payload = marker }
   end
 
   local function from_process(body)
@@ -116,7 +116,7 @@ return function(command, settlements, file_replies)
     return { name = module.name, receive_msg = function(entry)
       if entry.historical or (entry.target and entry.target ~= module.name) then return end
       local message = event.decode(entry)
-      if not message or message.decoded.type ~= "event" then return end
+      if not message or not message.decoded.from or message.decoded.type ~= "event" then return end
       local body = message.body
       if body.kind == private_firings.firing then body = bodies.take(body, module.kinds) end
       if body then receive(body) end

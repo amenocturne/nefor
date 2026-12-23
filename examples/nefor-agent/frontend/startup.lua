@@ -80,7 +80,7 @@ function M.prepare(opts)
     if session_id then
       require("core.envelope").emit_as("nefor-tui", nil, require("nefor.chat_protocol").surface_ready {})
     end
-    require("core.envelope").emit(agent.gate, require("nefor.tool_protocol").set_mode { mode = launch.mode })
+    require("core.envelope").emit_as("startup", agent.gate, require("nefor.tool_protocol").set_mode { mode = launch.mode })
     if session_id and launch.prompt then submit_initial_prompt(launch.prompt, agent.loop, resuming) end
   end
 

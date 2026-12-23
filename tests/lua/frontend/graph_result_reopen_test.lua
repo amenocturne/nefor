@@ -59,12 +59,12 @@ local function fixture(mode, omit_block)
       fact('tool_result_recorded', { exchange_id = 'saved-exchange', result = 'saved tool result' })
     end
   end
-  saved(rows, 'lead-workflow', receipt('wrong-source'), 'nefor-tui')
-  saved(rows, 'engine', receipt('wrong-target'), 'other-tui')
-  saved(rows, 'engine', receipt('unaddressed'))
-  saved(rows, 'engine', receipt('wrong-origin'), 'nefor-tui', 'plugin')
-  saved(rows, 'engine', { kind = 'mag.run_result', result = 'never inspect a raw terminal' }, 'nefor-tui')
-  if not omit_block then saved(rows, 'engine', receipt('actual'), 'nefor-tui') end
+  saved(rows, 'agentic-loop', receipt('wrong-source'), 'nefor-tui')
+  saved(rows, 'lead-workflow', receipt('wrong-target'), 'other-tui')
+  saved(rows, 'lead-workflow', receipt('unaddressed'))
+  saved(rows, 'lead-workflow', receipt('wrong-origin'), 'nefor-tui', 'plugin')
+  saved(rows, 'lead-workflow', { kind = 'mag.run_result', result = 'never inspect a raw terminal' }, 'nefor-tui')
+  if not omit_block then saved(rows, 'lead-workflow', receipt('actual'), 'nefor-tui') end
   if mode == 'partial-tool' then
     fact('message_interrupted', { message_id = 'assistant' })
   elseif mode ~= 'unfinished' then
@@ -166,7 +166,7 @@ assert(order == 'first prompt | partial answer | graph:actual', order)
 local unsettled = assert(tool_entry(state, 'saved-exchange'))
 assert(unsettled.output == nil and not unsettled.error, 'no invented tool outcome in an unfinished saved prefix')
 local live = receipt('after-reopen')
-live._event_source = 'engine'
+live._event_source = 'lead-workflow'
 state = update(live, state)
 assert(state.entries[#state.entries].run_id == 'after-reopen' and not state.held_graph_results,
   'an unsettled restored tool must not buffer a new live result')

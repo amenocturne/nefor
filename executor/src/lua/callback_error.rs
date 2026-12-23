@@ -33,7 +33,7 @@ pub(crate) fn raised(lua: &Lua, callback: &str, error: &mlua::Error) {
     let Some(publish) = publish else { return };
     let report = serde_json::json!({
         "type": "event",
-        "from": "engine",
+        "from": "lua-executor",
         "ts": crate::newtypes::Timestamp::now().to_iso8601(),
         "body": { "kind": HANDLER_FAILED, "message": bounded(error.to_string()) },
     });

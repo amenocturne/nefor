@@ -277,7 +277,7 @@ nefor.bus.on_event('*', function(row)
     end
   end
   if b.kind == loop_protocol.request_completed.kind then
-    if editing and b.request_id == edit_id and decoded.decoded.from == 'engine' and b.session_id == opening.session_id then
+    if editing and b.request_id == edit_id and decoded.decoded.from == 'agentic-loop' and b.session_id == opening.session_id then
       assert(b.status == 'success', nefor.json.encode(b))
       edit_settled = true
       nefor.engine.defer(function() query_context('fixture.edited-context') end)
