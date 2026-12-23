@@ -11,6 +11,7 @@ local terminal_chat = require('frontend.terminal_chat')
 local sessions = require('nefor.session_protocol')
 local chat = require('nefor.chat_protocol')
 local conversation = require('nefor.conversation_protocol')
+local approval = require('nefor.approval_protocol')
 local warning = require('frontend.chat.quit').WARNING_TEXT
 
 local function surface(opening)
@@ -63,6 +64,32 @@ local function what_an_actor_of_the_config_says_is_shown()
   assert(contains(view(), 'warning'))
   event(chat.popup { level = 'loud', message = 'odd' }, 'engine')
   assert(contains(view(), 'info'))
+  event { kind = 'key.escape' }
+  -- With what a message has to say left out, there is still something to draw.
+  for _, body in ipairs {
+    chat.error_appended {}, chat.popup {}, chat.toast { level = 'loud' }, chat.graph_result_appended { run_id = 'r' },
+    approval.permission_requested { id = 'p' },
+  } do
+    event(body, 'engine')
+    assert(view(), body.kind)
+  end
+end
+
+-- A mistake in how an entry is drawn costs that entry, not the screen. It is
+-- reported once, and without anyone to report to it is raised.
+local function an_entry_that_cannot_be_drawn_says_so_in_its_place()
+  local spec = terminal_chat.new { local_options = {} }
+  local state = spec.update(spec.initial_state, sessions.session_start { session_id = 'active', producer_id = 'recorder' })
+  state = spec.update(state, chat.error_appended { title = 'before', message = 'fine' })
+  state.entries[2] = { role = 'system', kind = 'error', title = {}, message = 'broken' }
+  state = spec.update(state, chat.error_appended { title = 'after', message = 'fine too' })
+  assert(not pcall(spec.view, state))
+  local reported = {}
+  local function view() return spec.view(state, function(reason) reported[#reported + 1] = reason end) end
+  local screen = view()
+  assert(contains(screen, 'before') and contains(screen, 'after') and contains(screen, "couldn't draw this entry: "))
+  view()
+  assert(#reported == 1 and reported[1]:find('entries.lua', 1, true))
 end
 
 local function a_tool_call_shows_once_its_tool_is_known_however_that_describes_itself()
@@ -252,6 +279,7 @@ end
 
 fresh_instances_do_not_share_mutable_state()
 what_an_actor_of_the_config_says_is_shown()
+an_entry_that_cannot_be_drawn_says_so_in_its_place()
 a_tool_call_shows_once_its_tool_is_known_however_that_describes_itself()
 slash_compact_settles_pending_entry_when_the_loop_refuses_it()
 reopened_pending_compaction_without_terminal_is_not_in_progress()

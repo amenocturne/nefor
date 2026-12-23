@@ -60,7 +60,19 @@ local function queued_message(state)
   return nil
 end
 
-local function transcript(state, statusline)
+-- `failed` hears why an entry could not be drawn, and a line says so in its place.
+-- Without it the error goes to the caller, as in tests.
+local function draw_entry(state, entry, place, failed)
+  local function draw() return entries_mod.render(entry, place, state.expanded_details, false, state.raw_tool_id) end
+  if not failed then return draw() end
+  local drawn, result = pcall(draw)
+  if drawn then return result end
+  result = tostring(result)
+  failed(result)
+  return tui.text { content = "couldn't draw this entry: " .. result:match("^[^\n]*"), style = STYLE.status_danger, wrap = "word" }
+end
+
+local function transcript(state, statusline, failed)
   local empty_view
   if state.in_flight == nil and not state.awaiting_answer then
     empty_view = statusline.welcome_banner
@@ -68,9 +80,7 @@ local function transcript(state, statusline)
   return W.chat.view({
     key          = "transcript",
     entries      = function() return transcript_entries(state) end,
-    render_entry = function(e, i)
-      return entries_mod.render(e, i, state.expanded_details, false, state.raw_tool_id)
-    end,
+    render_entry = function(e, i) return draw_entry(state, e, i, failed) end,
     -- A change to an entry puts a new entry in the list, so each is drawn once.
     entry_look   = function(e)
       return (state.expanded_details and "expanded" or "collapsed")
@@ -81,7 +91,7 @@ local function transcript(state, statusline)
   })
 end
 
-local function render(state, statusline, slash)
+local function render(state, statusline, slash, failed)
   if state.opening and state.opening.operation == "resume" then
     local warning = quit.warning_text(state, tui.now_ms())
     local progress = "[loading session…]" .. (warning and "  " .. warning or "")
@@ -136,7 +146,7 @@ local function render(state, statusline, slash)
     gap = 0,
     children = compact {
       blank_row(),
-      tui.expanded { child = transcript(state, statusline) },
+      tui.expanded { child = transcript(state, statusline, failed) },
       queued_message(state),
       input_field,
       state.rewind_notice and tui.text {
@@ -168,8 +178,8 @@ local function render(state, statusline, slash)
 end
 
 function M.build(deps)
-  return function(state)
-    return render(state, deps.statusline, deps.slash)
+  return function(state, failed)
+    return render(state, deps.statusline, deps.slash, failed)
   end
 end
 

@@ -25,8 +25,14 @@ function M.install(options)
     return ok, err
   end
 
+  -- One entry that can't be drawn doesn't take the screen with it. It is still an
+  -- error: raised on its own, it is reported like any other (below).
+  local function entry_failed(reason)
+    nefor.engine.defer(function() error(reason, 0) end)
+  end
+
   local function render()
-    local root = chat.view(state)
+    local root = chat.view(state, entry_failed)
     if not root then return true end
     local update = display.update(shown, root)
     if not update then return true end

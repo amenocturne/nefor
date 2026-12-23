@@ -255,8 +255,8 @@ function M.new(options)
   -- A new session has nothing to show until it is open, and must not look ready.
   -- A saved one shows that it is loading.
   local view = chat.view
-  chat.view = function(state)
-    if resuming or phase ~= "waiting" then return view(state) end
+  chat.view = function(state, failed)
+    if resuming or phase ~= "waiting" then return view(state, failed) end
   end
 
   -- Something could not be sent to the terminal.
