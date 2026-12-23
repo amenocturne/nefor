@@ -218,6 +218,8 @@ assert(bus[2].target == 'sessions' and bus[2].envelope.from == 'example-agent')
 local request = bus[2].envelope.body
 assert(request.kind == sessions.flush_requested.kind and request.allow_empty_handoff == true
   and request.session_id == 'current' and request.producer_id == 'recorder' and request.request_id)
+on_flush(row(sessions.flush_done { producer_id = 'recorder', session_id = 'current', request_id = 'of another actor' },
+  'sessions'))
 local function flushed(failure)
   on_flush(row(sessions.flush_done { producer_id = 'recorder', session_id = 'current', error = failure,
     request_id = bus[#bus].envelope.body.request_id }, 'sessions'))
