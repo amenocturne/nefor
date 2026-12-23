@@ -14,7 +14,7 @@ local Entry = require("frontend.chat.entry")
 local raw_selector = require("frontend.chat.raw_selector")
 local queued_input = require("frontend.chat.queued_input")
 local model_selection = require("frontend.chat.model_selection")
-local controller = require("frontend.chat.controller")
+local opening = require("frontend.chat.opening")
 local escape = require("frontend.chat.escape")
 local quit = require("frontend.chat.quit")
 local shallow_merge = common.shallow_merge
@@ -37,7 +37,7 @@ end
 
 local commands = {}
 
-function commands.new(state) return controller.open_session(state, "new") end
+function commands.new(state) return opening.open(state, "new") end
 commands.clear = commands.new
 
 function commands.quit(state) return quit.now(state) end
@@ -134,7 +134,7 @@ function commands.compact(state)
 end
 
 function commands.resume(state, args, options)
-  if args then return controller.open_session(state, "resume", args:match("^([%w%-]+)") or args) end
+  if args then return opening.open(state, "resume", args:match("^([%w%-]+)") or args) end
   return taken(state, { popup = options.saved_sessions.picker() }), {}
 end
 

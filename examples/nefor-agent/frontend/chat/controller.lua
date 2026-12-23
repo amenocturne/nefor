@@ -40,6 +40,7 @@ local tool_display = require("nefor.tool_display")
 local escape = require("frontend.chat.escape")
 local quit = require("frontend.chat.quit")
 local questions = require("frontend.chat.questions")
+local opening = require("frontend.chat.opening")
 local queued_input = require("frontend.chat.queued_input")
 local model_selection = require("frontend.chat.model_selection")
 local opening_messages = require("frontend.chat.opening_messages")
@@ -68,57 +69,13 @@ local function close_popup(state)
   return shallow_merge(state, { popup = NIL_SENTINEL })
 end
 
--- === The session ===
-
-local requests = 0
-
--- Leave for another engine: a new session, or the saved one with this id. The
--- terminal shows the next engine's screen as soon as that one draws.
-local function open_session(state, operation, session_id)
-  requests = requests + 1
-  local request_id = "chat-transition-" .. requests
-  return shallow_merge(state, {
-    input_value = "",
-    completion = NIL_SENTINEL,
-    popup = NIL_SENTINEL,
-    opening = { operation = operation, session_id = session_id, request_id = request_id },
-  }), { { kind = "switch_session", request = { resume = session_id, request_id = request_id } } }
-end
-
-local function handle_session_start(msg, state)
-  if state.opening then
-    state = shallow_merge(state, { completion = NIL_SENTINEL })
-    -- A saved session is usable once its rows are read, at resume_done.
-    if not msg.from_resume then state = shallow_merge(state, { opening = NIL_SENTINEL }) end
-  end
-  return shallow_merge(state, { session_id = msg.session_id }), {}
-end
-
-local function handle_resume_done(msg, state)
-  return shallow_merge(state, { opening = NIL_SENTINEL, completed_resume_id = msg.resume_id }), {}
-end
-
--- The session could not be opened, or could not be left for another one.
-function M.opening_failed(state, reason)
-  return transcript.push_entry(shallow_merge(state, { opening = NIL_SENTINEL }),
-    Entry.error("Session switch failed", reason, true))
-end
-
 -- === What others report ===
-
-function M.add_instruction_notice(state, notice)
-  local seen = state.instruction_notice_ids
-  if seen[notice.notice_id] then return state end
-  return transcript.push_entry(
-    shallow_merge(state, { instruction_notice_ids = shallow_merge(seen, { [notice.notice_id] = true }) }),
-    Entry.agents_md(notice.path, notice.dir or notice.path, notice.text, notice.notice_id))
-end
 
 -- The transcript shows the instruction files the lead read, each once. What its
 -- subagents read stays out of it.
 local function handle_instruction_notice(msg, state)
   if msg.invocation.principal ~= "lead" then return state, {} end
-  return M.add_instruction_notice(state, msg), {}
+  return transcript.add_instruction_file(state, msg), {}
 end
 
 -- A prompt given on the command line. What is typed goes through commands.lua.
@@ -614,7 +571,7 @@ local popup_keys = {
 
   session_picker = function(_kind, state, msg)
     return pick_key(msg, state, state.popup.sessions, function(saved)
-      return open_session(state, "resume", saved.id)
+      return opening.open(state, "resume", saved.id)
     end)
   end,
 }
@@ -652,8 +609,8 @@ local message_handlers = {
   [chat_protocol.exit_timeout.kind] = quit.timeout,
   [chat_protocol.escape_timeout.kind] = escape.timeout,
 
-  [session_protocol.session_start.kind] = handle_session_start,
-  [session_protocol.resume_ended.kind] = handle_resume_done,
+  [session_protocol.session_start.kind] = opening.started,
+  [session_protocol.resume_ended.kind] = opening.read_back,
 
   [chat_protocol.submitted.kind] = handle_chat_submit,
   [chat_protocol.instruction_notice.kind] = handle_instruction_notice,
@@ -765,7 +722,5 @@ function M.build(options)
   add("input.submit", options and options.submit)
   return function(msg, state) return reduce(msg, state, handlers) end
 end
-
-M.open_session = open_session
 
 return M

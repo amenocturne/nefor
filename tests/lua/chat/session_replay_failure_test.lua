@@ -8,11 +8,12 @@ local reduce = controller.build()
 local live = reduce(session.session_start { session_id = "old" }, require("frontend.chat.state").new())
 assert(live.session_id == "old" and not live.opening)
 
-local leaving, effects = controller.open_session(live, "resume", "selected")
+local leaving, effects = require("frontend.chat.opening").open(live, "resume", "selected")
 local request = effects[1].request
 assert(#effects == 1 and effects[1].kind == "switch_session" and request.resume == "selected")
 assert(type(request.request_id) == "string" and request.request_id == leaving.opening.request_id)
-local refused = controller.opening_failed(leaving, "disk unavailable")
+local refused = require("frontend.chat.opening").wrap(reduce)(
+  { kind = require("frontend.chat.opening_messages").switch_refused, message = "disk unavailable" }, leaving)
 assert(refused.session_id == "old" and not refused.opening, "a refusal leaves the session usable")
 assert(#refused.entries == 1 and refused.entries[1].kind == "error")
 assert(refused.entries[1].title == "Session switch failed" and refused.entries[1].message == "disk unavailable")

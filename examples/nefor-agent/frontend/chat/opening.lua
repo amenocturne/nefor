@@ -1,14 +1,15 @@
--- What the chat does differently until its session accepts input.
+-- Opening a session, and what the chat does differently until it accepts input.
 --
--- An engine runs one session. When it opens a saved one, frontend/saved_session.lua
--- hands over everything the session said as one batch, collected here and
--- shown at once:
+-- An engine runs one session. /new and /resume leave it for another engine
+-- (`open` here, frontend/session.lua does it), and `state.opening` is set from then
+-- on. When that engine opens a saved session, frontend/saved_session.lua hands
+-- over everything the session said as one batch, collected here and shown at
+-- once:
 --
 --   session_start ──> saved rows … ──> resume_done ──> the whole conversation
 --
 -- A session that can't open says so in a popup, and /new and /resume still
--- work: they leave for another engine (frontend/switch.lua). Before that and
--- without a session, the person can only type and quit.
+-- work. Before that and without a session, the person can only type and quit.
 --
 -- `wrap` puts this around the reducer in controller.lua, which handles
 -- everything else.
@@ -18,14 +19,50 @@ local chat = require("nefor.chat_protocol")
 local common = require("frontend.chat.common")
 local new_state = require("frontend.chat.state").new
 local projection = require("frontend.chat.conversation_projection")
-local controller = require("frontend.chat.controller")
 local conversation = require("frontend.chat.conversation")
 local quit = require("frontend.chat.quit")
+local transcript = require("frontend.chat.transcript")
+local Entry = require("frontend.chat.entry")
 local messages = require("frontend.chat.opening_messages")
 local shallow_merge = common.shallow_merge
 local NIL_SENTINEL = common.NIL_SENTINEL
 
 local M = {}
+
+local requests = 0
+
+-- Leave for another engine: a new session, or the saved one with this id. The
+-- terminal shows the next engine's screen as soon as that one draws.
+function M.open(state, operation, session_id)
+  requests = requests + 1
+  local request_id = "chat-transition-" .. requests
+  return shallow_merge(state, {
+    input_value = "",
+    completion = NIL_SENTINEL,
+    popup = NIL_SENTINEL,
+    opening = { operation = operation, session_id = session_id, request_id = request_id },
+  }), { { kind = "switch_session", request = { resume = session_id, request_id = request_id } } }
+end
+
+-- The session could not be opened, or could not be left for another one.
+local function failed(state, reason)
+  return transcript.push_entry(shallow_merge(state, { opening = NIL_SENTINEL }),
+    Entry.error("Session switch failed", reason, true)), {}
+end
+
+function M.started(msg, state)
+  if state.opening then
+    state = shallow_merge(state, { completion = NIL_SENTINEL })
+    -- A saved session is usable once its rows are read, at resume_done.
+    if not msg.from_resume then state = shallow_merge(state, { opening = NIL_SENTINEL }) end
+  end
+  return shallow_merge(state, { session_id = msg.session_id }), {}
+end
+
+-- All rows of the saved session were read.
+function M.read_back(msg, state)
+  return shallow_merge(state, { opening = NIL_SENTINEL, completed_resume_id = msg.resume_id }), {}
+end
 
 local RETRY = { new = true, clear = true, resume = true }
 
@@ -54,7 +91,7 @@ end
 local function present(saved, state)
   if saved.timeline then state = conversation.show_replayed_rows(state, saved.timeline)
   else state = conversation.show_saved(state, saved.projection) end
-  for _, notice in ipairs(saved.notices) do state = controller.add_instruction_notice(state, notice) end
+  for _, notice in ipairs(saved.notices) do state = transcript.add_instruction_file(state, notice) end
   return state
 end
 
@@ -109,7 +146,7 @@ function M.wrap(update, slash)
         title = state.opening.startup and "Startup resume failed" or "Session switch failed",
       } }), {}
     elseif kind == messages.switch_refused then
-      return controller.opening_failed(state, message.message), {}
+      return failed(state, message.message)
 
     elseif broken and kind ~= chat.exit_timeout.kind then
       return state, {}
@@ -117,7 +154,7 @@ function M.wrap(update, slash)
       local ok, err = pcall(collect, saved, message, state)
       if ok then return state, {} end
       saved, broken = nil, true
-      return controller.opening_failed(state, "Cannot restore conversation: " .. tostring(err)), {}
+      return failed(state, "Cannot restore conversation: " .. tostring(err))
     end
 
     local next_state, effects = update(message, state)
@@ -126,9 +163,7 @@ function M.wrap(update, slash)
     elseif kind == session.resume_ended.kind then
       local ok, shown = pcall(present, saved, next_state)
       saved, broken = nil, not ok
-      if not ok then
-        return controller.opening_failed(state, "Cannot present conversation: " .. tostring(shown)), {}
-      end
+      if not ok then return failed(state, "Cannot present conversation: " .. tostring(shown)) end
       next_state = shown
     end
     return next_state, effects

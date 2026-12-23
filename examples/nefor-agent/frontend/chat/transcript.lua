@@ -41,6 +41,15 @@ local function answering_index(state)
   return find_last(state, is_answering) or NIL_SENTINEL
 end
 
+-- An instruction file the lead read. Each shows once.
+function M.add_instruction_file(state, notice)
+  local seen = state.instruction_notice_ids
+  if seen[notice.notice_id] then return state end
+  return M.push_entry(
+    shallow_merge(state, { instruction_notice_ids = shallow_merge(seen, { [notice.notice_id] = true }) }),
+    Entry.agents_md(notice.path, notice.dir or notice.path, notice.text, notice.notice_id))
+end
+
 -- === Answers ===
 
 -- The entry of this message, or the one being streamed when it has no id.
