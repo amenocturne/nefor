@@ -8,11 +8,15 @@ use std::{
 
 use crate::bus::{
     control::{BusCommand, BusFrame, ProcessError, ProcessName, ProcessObservation},
-    frame::{normalize_line, ConnectionId, ConnectionInbound, ReaderEnd, WriterEnd},
+    frame::{
+        normalize_line, read_frames, ConnectionId, ConnectionInbound, Framing, ReaderEnd, WriterEnd,
+    },
 };
 use futures::{
+    future::BoxFuture,
     future::{Fuse, FusedFuture},
-    FutureExt,
+    stream::FuturesUnordered,
+    FutureExt, StreamExt,
 };
 use tokio::{
     sync::{mpsc, oneshot},
@@ -20,11 +24,9 @@ use tokio::{
 };
 
 use super::{
-    connection::{
-        run_exit_watcher, run_framed_reader, run_reader, run_writer_observed, ConnectionOutbound,
-    },
+    connection::{run_writer_observed, ConnectionOutbound},
     runner::{self, ChildIo},
-    transport::{ExitOutcome, Transport},
+    transport::{ExitOutcome, ProcessGroup, Transport},
     BrokerError, ProcessSpec, TerminalMode,
 };
 
@@ -32,7 +34,8 @@ struct Peer {
     name: ProcessName,
     input: mpsc::UnboundedSender<ConnectionOutbound>,
     input_closed: bool,
-    reader_closed: bool,
+    readers: usize,
+    group: Option<ProcessGroup>,
     exit: Option<ExitOutcome>,
     writer: JoinHandle<()>,
     writer_failure: oneshot::Receiver<WriterEnd>,
@@ -41,10 +44,9 @@ struct Peer {
 struct Bus {
     log: Vec<String>,
     peers: HashMap<ConnectionId, Peer>,
-    inbound: mpsc::UnboundedReceiver<(ConnectionId, ConnectionInbound)>,
-    inbound_tx: mpsc::UnboundedSender<(ConnectionId, ConnectionInbound)>,
-    exits: mpsc::UnboundedReceiver<(ConnectionId, ExitOutcome)>,
-    exits_tx: mpsc::UnboundedSender<(ConnectionId, ExitOutcome)>,
+    inbound: mpsc::UnboundedReceiver<((ConnectionId, Framing), ConnectionInbound)>,
+    inbound_tx: mpsc::UnboundedSender<((ConnectionId, Framing), ConnectionInbound)>,
+    exits: FuturesUnordered<BoxFuture<'static, (ConnectionId, ExitOutcome)>>,
     writer_errors: mpsc::UnboundedReceiver<ConnectionId>,
     writer_errors_tx: mpsc::UnboundedSender<ConnectionId>,
     initial: ConnectionId,
@@ -96,15 +98,14 @@ impl Broker {
 impl Bus {
     fn new(transport: Transport, name: ProcessName) -> Self {
         let (inbound_tx, inbound) = mpsc::unbounded_channel();
-        let (exits_tx, exits) = mpsc::unbounded_channel();
+
         let (writer_errors_tx, writer_errors) = mpsc::unbounded_channel();
         let mut bus = Self {
             log: Vec::new(),
             peers: HashMap::new(),
             inbound,
             inbound_tx,
-            exits,
-            exits_tx,
+            exits: FuturesUnordered::new(),
             writer_errors,
             writer_errors_tx,
             initial: ConnectionId::next(),
@@ -127,23 +128,37 @@ impl Bus {
             failure_tx,
             self.writer_errors_tx.clone(),
         ));
-        if id == self.initial {
-            tokio::spawn(run_framed_reader(
-                id,
-                transport.reader,
-                self.inbound_tx.clone(),
-            ));
+        let stream = if id == self.initial {
+            Framing::Command
         } else {
-            tokio::spawn(run_reader(id, transport.reader, self.inbound_tx.clone()));
+            Framing::Stdout
+        };
+        tokio::spawn(read_frames(
+            (id, stream),
+            transport.reader,
+            self.inbound_tx.clone(),
+            stream,
+        ));
+        let readers = 1 + usize::from(transport.stderr.is_some());
+        if let Some(stderr) = transport.stderr {
+            tokio::spawn(read_frames(
+                (id, Framing::Stderr),
+                stderr,
+                self.inbound_tx.clone(),
+                Framing::Stderr,
+            ));
         }
-        tokio::spawn(run_exit_watcher(id, transport.exit, self.exits_tx.clone()));
+        // Only this loop reaps children, so a kill cannot race group ID reuse.
+        self.exits
+            .push(async move { (id, transport.exit.await) }.boxed());
         self.peers.insert(
             id,
             Peer {
                 name,
                 input,
                 input_closed: false,
-                reader_closed: false,
+                readers,
+                group: transport.group,
                 exit: None,
                 writer,
                 writer_failure,
@@ -163,8 +178,11 @@ impl Bus {
                         return Ok(self.close(code));
                     }
                 }
-                Some((id, outcome)) = self.exits.recv() => {
-                    if let Some(peer) = self.peers.get_mut(&id) { peer.exit = Some(outcome); }
+                Some((id, outcome)) = self.exits.next(), if !self.exits.is_empty() => {
+                    if let Some(peer) = self.peers.get_mut(&id) {
+                        peer.group = None;
+                        peer.exit = Some(outcome);
+                    }
                     if let Some(code) = self.finish_exit(id) {
                         return Ok(self.close(code));
                     }
@@ -195,14 +213,14 @@ impl Bus {
 
     fn handle_inbound(
         &mut self,
-        id: ConnectionId,
+        (id, stream): (ConnectionId, Framing),
         message: ConnectionInbound,
     ) -> Result<Option<i32>, BrokerError> {
         let Some(peer) = self.peers.get(&id) else {
             return Ok(None);
         };
         match message {
-            ConnectionInbound::Line(line) if id == self.initial => {
+            ConnectionInbound::Line(line) if stream == Framing::Command => {
                 match serde_json::from_str::<BusCommand>(&line) {
                     Ok(BusCommand::Exit { code }) => return Ok(Some(code)),
                     Ok(command) => {
@@ -213,6 +231,15 @@ impl Bus {
                     }
                     Err(error) => tracing::warn!(peer = %peer.name, %error, "invalid bus command"),
                 }
+            }
+            ConnectionInbound::Line(line) if stream == Framing::Stderr => {
+                self.observe(
+                    id,
+                    ProcessObservation::Stderr {
+                        peer: peer.name.clone(),
+                        line,
+                    },
+                );
             }
             ConnectionInbound::Line(line) => {
                 self.observe(
@@ -227,16 +254,24 @@ impl Bus {
                 let Some(peer) = self.peers.get_mut(&id) else {
                     return Ok(None);
                 };
-                peer.reader_closed = true;
-                if !self.writer_failed(id) {
-                    let kind = match reason {
-                        ReaderEnd::Eof => None,
-                        ReaderEnd::IoError => Some("read_io"),
-                        ReaderEnd::InvalidUtf8 => Some("invalid_utf8"),
+                peer.readers -= 1;
+                if reason != ReaderEnd::Eof && stream == Framing::Stdout {
+                    peer.input_closed = true;
+                    peer.writer.abort();
+                }
+                self.writer_failed(id);
+                let kind = match reason {
+                    ReaderEnd::Eof => None,
+                    ReaderEnd::IoError => Some("read_io"),
+                    ReaderEnd::InvalidUtf8 => Some("invalid_utf8"),
+                };
+                if let Some(kind) = kind {
+                    let phase = if stream == Framing::Stderr {
+                        "stderr"
+                    } else {
+                        "read"
                     };
-                    if let Some(kind) = kind {
-                        self.transport_error(id, "read", kind);
-                    }
+                    self.transport_error(id, phase, kind);
                 }
                 return Ok(self.finish_exit(id));
             }
@@ -274,7 +309,7 @@ impl Bus {
     /// command.
     fn finish_exit(&mut self, id: ConnectionId) -> Option<i32> {
         let peer = self.peers.get(&id)?;
-        if !peer.reader_closed {
+        if peer.readers != 0 {
             return None;
         }
         let outcome = peer.exit.clone()?;
@@ -452,6 +487,21 @@ impl Bus {
                     error: result.err(),
                 }
             }
+            BusCommand::Kill { request_id, peer } => {
+                let result = self
+                    .child(&peer)
+                    .and_then(|target| target.group.as_ref())
+                    .ok_or(ProcessError::Unavailable { peer })
+                    .and_then(|group| {
+                        group.kill().map_err(|error| ProcessError::Failed {
+                            message: error.to_string(),
+                        })
+                    });
+                BusFrame::ProcessResult {
+                    request_id,
+                    error: result.err(),
+                }
+            }
             BusCommand::Peers { request_id } => {
                 let mut peers: Vec<_> = self
                     .peers
@@ -466,12 +516,15 @@ impl Bus {
         }
     }
 
-    fn input_peer(&mut self, name: &ProcessName) -> Result<&mut Peer, ProcessError> {
+    fn child(&mut self, name: &ProcessName) -> Option<&mut Peer> {
         self.peers
             .iter_mut()
-            .find_map(|(&id, p)| {
-                (id != self.initial && &p.name == name && !p.input_closed).then_some(p)
-            })
+            .find_map(|(&id, p)| (id != self.initial && &p.name == name).then_some(p))
+    }
+
+    fn input_peer(&mut self, name: &ProcessName) -> Result<&mut Peer, ProcessError> {
+        self.child(name)
+            .filter(|p| !p.input_closed && p.exit.is_none() && !p.input.is_closed())
             .ok_or_else(|| ProcessError::Unavailable { peer: name.clone() })
     }
 }

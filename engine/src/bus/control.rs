@@ -78,6 +78,11 @@ pub enum BusCommand {
         /// Name of the process.
         peer: ProcessName,
     },
+    /// Kill the child's process group, even after closing stdin.
+    Kill {
+        request_id: NonZeroU64,
+        peer: ProcessName,
+    },
     /// List current process names.
     Peers {
         /// Correlation ID echoed by the broker.
@@ -183,6 +188,8 @@ pub enum ProcessObservation {
         /// One or more lines, without their newline delimiters.
         lines: Vec<String>,
     },
+    /// One stderr line, including the LF if present.
+    Stderr { peer: ProcessName, line: String },
     /// A wait outcome from the process watcher, not a pipe failure.
     Exit {
         /// Client-supplied peer name.

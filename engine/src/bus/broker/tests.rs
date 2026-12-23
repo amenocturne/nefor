@@ -10,6 +10,8 @@ async fn process_lines_round_trip_beyond_sixteen_mib() {
     let (read, write) = io::split(controller);
     let mut broker = Bus::new(
         Transport {
+            stderr: None,
+            group: None,
             reader: Box::pin(read),
             writer: Box::pin(write),
             exit: Box::pin(std::future::pending()),
@@ -22,6 +24,8 @@ async fn process_lines_round_trip_beyond_sixteen_mib() {
     broker.attach(
         id,
         Transport {
+            stderr: None,
+            group: None,
             reader: Box::pin(reader),
             writer: Box::pin(writer),
             exit: Box::pin(std::future::pending()),
@@ -43,7 +47,7 @@ async fn process_lines_round_trip_beyond_sixteen_mib() {
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(source, id);
+        assert_eq!(source, (id, Framing::Stdout));
         assert!(matches!(message, ConnectionInbound::Line(line) if line == expected));
     }
 }

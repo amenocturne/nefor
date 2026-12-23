@@ -24,6 +24,8 @@ impl Client {
         let (w, rx) = io::duplex(128);
         let broker = Broker::from_transport(
             Transport {
+                stderr: None,
+                group: None,
                 reader: Box::pin(r),
                 writer: Box::pin(w),
                 exit: Box::pin(std::future::pending()),
@@ -266,4 +268,80 @@ async fn spawn_process_executes_declared_command_without_a_layout_root() {
         command: vec!["echo".into()],
     };
     assert!(spawn_process(&spec).is_ok());
+}
+
+async fn start_child(
+    script: &str,
+) -> (
+    Client,
+    tokio::task::JoinHandle<Result<i32, nefor::bus::BrokerError>>,
+) {
+    let (broker, mut client) = Client::pair();
+    let running = tokio::spawn(broker.run());
+    client
+        .send(json!({"op":"read_from","request_id":1,"position":1}))
+        .await;
+    assert_eq!(client.frame().await["op"], "reading");
+    client.send(json!({"op":"spawn","request_id":2,"peer":"child","command":["sh","-c",script],"foreground":false})).await;
+    assert_eq!(
+        client.frame().await,
+        json!({"op":"process_result","request_id":2,"error":null})
+    );
+    (client, running)
+}
+
+#[tokio::test]
+async fn stdout_fault_closes_input_and_stderr_drains_before_exit() {
+    timeout(Duration::from_secs(2), async {
+        let (mut client, running) =
+            start_child(r"printf '\377\n'; read -r line || printf 'closed\n\ntail' >&2").await;
+        let fault = client.frame().await;
+        assert_eq!(fault["observation"]["reason"]["kind"], "invalid_utf8");
+        for line in ["closed\n", "\n", "tail"] {
+            assert_eq!(
+                client.frame().await["observation"],
+                json!({"kind":"stderr","peer":"child","line":line})
+            );
+        }
+        assert_eq!(
+            client.frame().await["observation"]["outcome"]["kind"],
+            "clean_exit"
+        );
+        client.send(json!({"op":"exit","code":0})).await;
+        assert_eq!(running.await.unwrap().unwrap(), 0);
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn kill_reaches_the_process_group_after_input_closes() {
+    timeout(Duration::from_secs(2), async {
+        let (mut client, running) = start_child("sleep 5 & echo ready; wait").await;
+        assert_eq!(
+            client.frame().await["observation"]["lines"],
+            json!(["ready"])
+        );
+        for op in ["close_input", "kill"] {
+            client
+                .send(json!({"op":op,"request_id":3,"peer":"child"}))
+                .await;
+            assert_eq!(
+                client.frame().await,
+                json!({"op":"process_result","request_id":3,"error":null})
+            );
+        }
+        assert_eq!(
+            client.frame().await["observation"]["outcome"],
+            json!({"kind":"signal","signal":9})
+        );
+        client
+            .send(json!({"op":"kill","request_id":4,"peer":"child"}))
+            .await;
+        assert_eq!(client.frame().await["error"]["kind"], "unavailable");
+        client.send(json!({"op":"exit","code":0})).await;
+        assert_eq!(running.await.unwrap().unwrap(), 0);
+    })
+    .await
+    .unwrap();
 }

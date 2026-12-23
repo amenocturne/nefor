@@ -6,7 +6,7 @@ use tokio::process::Command;
 
 use crate::bus::error::BrokerError;
 use crate::bus::spawn::{ProcessSpec, TerminalMode};
-use crate::bus::transport::{BoxedReader, BoxedWriter, ExitOutcome, Transport};
+use crate::bus::transport::{BoxedReader, BoxedWriter, ExitOutcome, ProcessGroup, Transport};
 use std::os::fd::AsRawFd as _;
 
 /// Spawn the subprocess explicitly declared by `spec`.
@@ -15,7 +15,7 @@ pub fn spawn_process(spec: &ProcessSpec) -> Result<Transport, BrokerError> {
 }
 
 pub(crate) enum ChildIo {
-    /// Stdin and stdout are pipes the engine reads and writes.
+    /// Stdin, stdout and stderr are pipes the engine reads and writes.
     Pipes,
     /// The initial command: its stdin is a socket carrying bus commands and
     /// frames, and it writes directly to the engine's stdout and stderr.
@@ -55,7 +55,7 @@ pub(crate) fn spawn(spec: &ProcessSpec, io: ChildIo) -> Result<Transport, Broker
     if matches!(io, ChildIo::Pipes) {
         cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::inherit());
+            .stderr(Stdio::piped());
     }
     cmd.process_group(0);
     let foreground_terminal =
@@ -83,6 +83,11 @@ pub(crate) fn spawn(spec: &ProcessSpec, io: ChildIo) -> Result<Transport, Broker
         None => stdio(&mut child)?,
     };
 
+    let group = child.id().map(|pid| ProcessGroup(pid as libc::pid_t));
+    let stderr = child
+        .stderr
+        .take()
+        .map(|pipe| Box::pin(pipe) as BoxedReader);
     let exit = Box::pin(async move {
         let waited = child.wait().await;
         drop(foreground_terminal);
@@ -98,6 +103,8 @@ pub(crate) fn spawn(spec: &ProcessSpec, io: ChildIo) -> Result<Transport, Broker
     Ok(Transport {
         reader,
         writer,
+        stderr,
+        group,
         exit,
     })
 }

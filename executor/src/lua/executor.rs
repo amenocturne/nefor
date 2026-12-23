@@ -342,6 +342,11 @@ impl PluginHooks {
         tasks: &CooperativeTasks,
         observation: ProcessObservation,
     ) -> mlua::Result<()> {
+        if let ProcessObservation::Stderr { line, .. } = observation {
+            use std::io::Write as _;
+            let _ = std::io::stderr().write_all(line.as_bytes());
+            return Ok(());
+        }
         let installed = match observation {
             ProcessObservation::Stdout { .. } => self.batch.is_some() || self.single.is_some(),
             _ => self.observation.is_some(),

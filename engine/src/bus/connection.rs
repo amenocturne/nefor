@@ -7,10 +7,8 @@ use std::time::{Duration, Instant};
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 use tokio::sync::{mpsc, oneshot};
 
-use crate::bus::frame::{read_frames, BoxedReader, ConnectionId, ConnectionInbound, WriterEnd};
+use crate::bus::frame::{read_frames, ConnectionId, ConnectionInbound, Framing, WriterEnd};
 use crate::bus::lag::{LagStep, LagWatch, REPORT_AFTER};
-
-use crate::bus::transport::{ExitOutcome, ExitWatcher};
 
 /// How often a writer checks whether its peer has fallen behind.
 const LAG_CHECK: Duration = Duration::from_millis(500);
@@ -38,15 +36,7 @@ pub async fn run_reader(
     reader: Pin<Box<dyn AsyncRead + Send + Unpin>>,
     tx: mpsc::UnboundedSender<(ConnectionId, ConnectionInbound)>,
 ) {
-    read_frames(id, reader, tx, false).await;
-}
-
-pub(super) async fn run_framed_reader(
-    id: ConnectionId,
-    reader: BoxedReader,
-    tx: mpsc::UnboundedSender<(ConnectionId, ConnectionInbound)>,
-) {
-    read_frames(id, reader, tx, true).await;
+    read_frames(id, reader, tx, Framing::Stdout).await;
 }
 
 /// Drain queued lines in order before closing on `Close` or sender drop.
@@ -217,15 +207,6 @@ async fn run_writer(
             let _ = flushed.send(());
         }
     }
-}
-
-pub async fn run_exit_watcher(
-    id: ConnectionId,
-    watcher: ExitWatcher,
-    tx: mpsc::UnboundedSender<(ConnectionId, ExitOutcome)>,
-) {
-    let outcome = watcher.await;
-    let _ = tx.send((id, outcome));
 }
 
 #[cfg(test)]

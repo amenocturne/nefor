@@ -13,7 +13,20 @@ pub struct Transport {
     pub reader: BoxedReader,
     /// Write half: opaque lines for child processes, or `BusFrame` JSON lines for command connections.
     pub writer: BoxedWriter,
+    pub stderr: Option<BoxedReader>,
+    pub group: Option<ProcessGroup>,
     pub exit: ExitWatcher,
+}
+
+pub struct ProcessGroup(pub(super) libc::pid_t);
+
+impl ProcessGroup {
+    pub(super) fn kill(&self) -> std::io::Result<()> {
+        if unsafe { libc::killpg(self.0, libc::SIGKILL) } == -1 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(())
+    }
 }
 
 /// Resolves to the process's exit outcome. For stdio transports this wraps
