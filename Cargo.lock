@@ -2695,11 +2695,7 @@ name = "tool-gate-plugin"
 version = "0.4.0"
 dependencies = [
  "clap",
- "mlua",
- "nefor-lua-executor",
  "serde_json",
- "thiserror 2.0.18",
- "tokio",
  "tracing",
  "tracing-subscriber",
 ]

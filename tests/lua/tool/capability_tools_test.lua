@@ -622,6 +622,18 @@ routed(basic, { kind = "basic-tools.tool.prepare", id = "rejected-prepare", name
 eq(last_sent("tool.prepared", "rejected-prepare"), nil, "rejected prepare did not publish")
 eq(last_sent("tool.result", "rejected-prepare").error_code, "output_rejected", "prepare has a checked terminal fallback")
 eq(#delivered, before_prepare, "no native execution on rejected prepare")
+do
+  local before_losses = #losses
+  nefor.engine.send = function(payload)
+    local kind = json.decode(payload).body.kind
+    if kind == "tool.prepared" or kind == "tool.result" then error("invalid_framing") end
+    return send(payload)
+  end
+  routed(basic, { kind = "basic-tools.tool.prepare", id = "unanswerable-prepare", name = "read_file",
+    args = { path = "x" }, approval_policy = "ReadOnly" })
+  eq(#losses, before_losses + 1, "a prepare that cannot be answered at all is a lost capability")
+  eq(#delivered, before_prepare, "and runs nothing")
+end
 nefor.engine.send = send
 
 nefor.engine.send = function(payload)

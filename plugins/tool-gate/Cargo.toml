@@ -5,25 +5,17 @@ edition.workspace = true
 authors.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Tool-call permission gate, speaking JSON lines. Sits between providers and tool-providing plugins; per-tool policy (auto/prompt/deny) with chat-rendered approval prompts."
+description = "Decides whether a tool call runs, from the caller's approval policy, the tool's own assessment and the permission mode. Speaks JSON lines."
 
 [[bin]]
 name = "tool-gate"
 path = "src/main.rs"
 
 [dependencies]
-thiserror = { workspace = true }
-tokio = { workspace = true }
 serde_json = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 clap = { workspace = true }
-
-[dev-dependencies]
-tokio = { workspace = true }
-serde_json = { workspace = true }
-mlua = { workspace = true }
-nefor-lua-executor = { path = "../../executor" }
 
 [lints]
 workspace = true
