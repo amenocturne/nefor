@@ -69,7 +69,7 @@ local second = notice('second', lead_b, 'second admitted text')
 local function project(recorded_rows)
   local event = require('core.event')
   local replay = require('libs.sessions.replay')
-  local read = recorded_notices.reader('saved', nil, 'tool-gate')
+  local read = recorded_notices.reader('saved', 'tool-gate')
   local occurrences = {}
   for index, row in ipairs(recorded_rows) do
     if replay.broadcast_step(row) then

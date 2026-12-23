@@ -57,29 +57,28 @@ local function decode_event(entry, saved)
   if type(decoded) == "table" and type(decoded.body) == "table" then return decoded end
 end
 
-local function imported_fact(entry, body, json_null)
-  return (entry.target == nil or entry.target == json_null)
+local function imported_fact(entry, body)
+  return entry.target == nil
     and type(body) == "table" and body.kind == conversation_protocol.fact_recorded.kind
 end
 
 -- Validate the whole file before any actor reads it. A rejected row must
 -- not leave an actor with a partial conversation.
 function M.validate_import(rows)
-  local json_null = nefor.json.decode("null")
   local store = manager.new()
   local media = images.new(function(id) return store:peek(id) end)
-  local saved_lane = evidence.saved_reader(json_null)
+  local saved_lane = evidence.saved_reader()
   for index, entry in ipairs(rows) do
     if type(entry.payload) == "string" and entry.payload ~= "" then
       local decoded = evidence.saved(entry.payload)
       local body = decoded and decoded.body
-      if (entry.target == nil or entry.target == json_null) and body then
+      if entry.target == nil and body then
         local lane = saved_lane(entry, decoded)
         local _, err = media:observe(lane, body, decoded.from)
         if (decoded.from == "conversation-manager" or not images.has_acceptance(body)) and not err then
           if body.kind == conversation_protocol.fact_rejected.kind then
             err = media:reject(lane, body)
-          elseif imported_fact(entry, body, json_null) then
+          elseif imported_fact(entry, body) then
             local event, commit
             event, err, commit = media:resolve(lane, body)
             if not err then
@@ -88,7 +87,7 @@ function M.validate_import(rows)
               if not err and commit then commit() end
             end
           end
-        elseif imported_fact(entry, body, json_null) then
+        elseif imported_fact(entry, body) then
           err = err or { code = "invalid_recorded_authority" }
         end
         if err then

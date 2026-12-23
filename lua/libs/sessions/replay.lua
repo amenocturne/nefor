@@ -17,8 +17,8 @@ function M.event_control(envelope)
   if kind == protocol.session_start.kind then return kind end
 end
 
-function M.broadcast_step(entry, json_null)
-  return entry.origin == "step" and (entry.target == nil or entry.target == json_null)
+function M.broadcast_step(entry)
+  return entry.origin == "step" and entry.target == nil
 end
 
 function M.original_broadcast_step(entry)
@@ -32,8 +32,8 @@ function M.bus_control(entry, envelope)
 end
 
 -- Saved starts identify producers without conferring live control authority.
-function M.original_producer(entry, envelope, json_null)
-  if M.broadcast_step(entry, json_null)
+function M.original_producer(entry, envelope)
+  if M.broadcast_step(entry)
       and M.event_control(envelope) == protocol.session_start.kind then
     return envelope.body.producer_id
   end

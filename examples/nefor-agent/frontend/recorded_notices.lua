@@ -25,12 +25,12 @@ end
 
 -- Returns a function to call with every saved row in order. It returns a notice
 -- to show, or nothing.
-function M.reader(session_id, json_null, gate)
+function M.reader(session_id, gate)
   assert(nonempty(session_id), "recorded notices require a session ID")
   local seen, bindings, producer = {}, mag_run_bindings.new(), nil
   return function(row, envelope)
     local body = envelope.body
-    local source = replay.original_producer(row, envelope, json_null)
+    local source = replay.original_producer(row, envelope)
     if source and source ~= producer then
       -- MAG scopes are producer-local; notice IDs deduplicate session-wide.
       bindings, producer = mag_run_bindings.new(), source

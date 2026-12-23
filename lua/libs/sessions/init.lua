@@ -303,7 +303,7 @@ local function new(options, test_hooks)
       end
     until offset >= total
     if offset ~= total then return nil, "session file changed during import" end
-    return { rows = rows, journal = journal, json_null = json_null }
+    return { rows = rows, journal = journal }
   end
 
   local function import_failure(err)

@@ -27,11 +27,11 @@ end
 
 -- A saved start changes the evidence segment, not the live session. Without
 -- a start, old logs still have a single independent, unknown-source segment.
-function M.saved_reader(json_null)
+function M.saved_reader()
   local saved, producer = lane(), nil
   return function(entry, envelope)
-    if envelope.type ~= "event" or not replay.broadcast_step(entry, json_null) then return end
-    local source = replay.original_producer(entry, envelope, json_null)
+    if envelope.type ~= "event" or not replay.broadcast_step(entry) then return end
+    local source = replay.original_producer(entry, envelope)
     if source and source ~= producer then saved, producer = lane(), source end
     return saved
   end

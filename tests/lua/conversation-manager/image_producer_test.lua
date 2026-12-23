@@ -265,10 +265,7 @@ elseif scenario == "seeded" then
   local b = b_finishes(clean_a)
   local saved = { table.unpack(a.rows) }
   for _, row in ipairs(b.rows) do saved[#saved + 1] = row end
-  saved[#a.rows + 1] = { origin = "step", payload = b.rows[1].payload, target = json.decode("null") }
   assert(runtime.validate_import(saved))
-  -- The reader normalizes a JSON null target to nil.
-  saved[#a.rows + 1] = b.rows[1]
   local c = engine(saved, "opening-C")
   c.send(control("session_start", "producer-C", "opening-C"), "sessions")
   assert(c.image("prior") == png_a and c.image("next") == png_b,

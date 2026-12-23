@@ -67,10 +67,9 @@ end
 
 function M.prepare(rows, id, gate)
   local frames, graph_timeline = {}, false
-  local json_null
-  local observe_notice = recorded_notices.reader(id, json_null, gate)
+  local observe_notice = recorded_notices.reader(id, gate)
   for _, row in ipairs(rows) do
-    if shown[event.kind(row)] and (replay.broadcast_step(row, json_null)
+    if shown[event.kind(row)] and (replay.broadcast_step(row)
         or (row.origin == "step" and row.target == screen)) then
       local message = event.decode(row)
       if message and message.decoded.type == "event" then
