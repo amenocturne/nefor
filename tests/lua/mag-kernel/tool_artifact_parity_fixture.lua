@@ -100,11 +100,16 @@ return function(continuation_request, batch)
       assert(message.content == without_metadata[i].content and message.tool_call_id == without_metadata[i].tool_call_id)
     end
 
-    local cold = runtime.build { read_imported = true, now = function() return "cold" end,
+    local cold = runtime.build { now = function() return "cold" end,
       emit = function() error("historical lookup or fact produced a live effect") end }
-    for _, payload in ipairs(retained) do cold.receive_msg { origin = "conversation-manager", payload = payload, historical = true } end
-    cold.receive_msg { origin = "chat", historical = true, payload = json.encode({ type = "event", from = "chat",
-      body = request("historical", slot.id) }) }
+    local rows = {}
+    for i, payload in ipairs(retained) do
+      rows[i] = { origin = "step", payload = payload }
+    end
+    rows[#rows + 1] = { origin = "step", payload = json.encode {
+      type = "event", from = "chat", body = request("saved", slot.id),
+    } }
+    cold.read_old(rows, #rows)
     local restored = assert(cold._internals.reader():context(conversation_id, { provider = "parity", model = "offline" }))
     for i = 3, #messages do
       assert(restored.messages[i].content == messages[i].content

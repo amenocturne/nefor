@@ -20,11 +20,9 @@ assert(refused.entries[1].title == "Session switch failed" and refused.entries[1
 
 local waiting = require("frontend.chat.state").new {
   opening = { operation = "resume", session_id = "selected", request_id = "r" } }
-local reading = reduce(session.session_start { session_id = "selected", from_resume = true }, waiting)
-assert(reading.session_id == "selected" and reading.opening, "a saved session is not usable until its rows are read")
-assert(reduce({ kind = "tool-gate.mode_changed", mode = "auto" }, reading).gate_mode == "auto")
-local done = reduce(session.resume_ended { session_id = "selected", resume_id = "opening-1" }, reading)
-assert(not done.opening and done.completed_resume_id == "opening-1")
+local done = reduce(session.session_start { session_id = "selected", producer_id = "p", request_id = "r" }, waiting)
+assert(done.session_id == "selected" and not done.opening)
+assert(reduce({ kind = "tool-gate.mode_changed", mode = "auto" }, done).gate_mode == "auto")
 
 -- A host that ended cannot produce a canonical echo for a subsequent submit.
 local submitted = reduce(chat.submitted { _event_source = "startup", text = "try again", submission_id = "after" },

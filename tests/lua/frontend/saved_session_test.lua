@@ -33,10 +33,10 @@ local function envelope(from, body, ts)
   return { type = 'event', from = from, ts = ts or 'saved', body = body }
 end
 local rows = {}
-local function save(from, body, target, historical)
+local function save(from, body, target)
   local key = tostring(#rows + 1)
   payloads[key] = envelope(from, body)
-  rows[#rows + 1] = { origin = 'step', target = target, payload = key, historical = historical ~= false }
+  rows[#rows + 1] = { origin = 'step', target = target, payload = key }
 end
 
 local store = manager.new()

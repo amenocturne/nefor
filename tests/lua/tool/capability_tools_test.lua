@@ -904,8 +904,8 @@ do
   local frames_before = #frames
   local protocol = require("nefor.session_protocol")
   local function session(kind)
-    source.receive_msg(raw("sessions", { kind = kind, session_id = "s", from_resume = true,
-      producer_id = "new-opening", resume_id = "r" }))
+    source.receive_msg(raw("sessions", { kind = kind, session_id = "s",
+      producer_id = "new-opening" }))
   end
   session(protocol.session_start.kind)
   source.dependency_lost("mag")

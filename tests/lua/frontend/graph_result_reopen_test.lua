@@ -15,14 +15,14 @@ local controller = require('frontend.chat.controller')
 local opening = require('frontend.chat.opening')
 local slash = require('frontend.chat.slash')
 
-local identity = { session_id = 'saved', producer_id = 'recorder', request_id = 'request', resume_id = 'resume' }
+local identity = { session_id = 'saved', producer_id = 'recorder', request_id = 'request' }
 local function frame(from, body)
   return { type = 'event', from = from, ts = 'stamp', body = body }
 end
 local function saved(rows, from, body, target, origin)
   payloads[#payloads + 1] = frame(from, body)
   rows[#rows + 1] = { origin = origin or 'step', target = target,
-    historical = true, payload = tostring(#payloads) }
+    payload = tostring(#payloads) }
 end
 local function receipt(id)
   return chat.graph_result_appended { run_id = id, run_name = 'saved workflow', status = 'success',

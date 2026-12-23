@@ -1837,10 +1837,7 @@ end
 do
   fresh_loop()
   answer(begin_bound_turn("hi", "one-session").body, "yo")
-  for _, fields in ipairs { {}, { from_resume = true, resume_id = "another" } } do
-    _test.fire_bus("sessions.session_start", { session_id = "another", producer_id = "another",
-      from_resume = fields.from_resume, resume_id = fields.resume_id })
-  end
+  _test.fire_bus("sessions.session_start", { session_id = "another", producer_id = "another" })
   _test.fire_bus("sessions.session_end", { session_id = session_id, producer_id = "fixture-producer" })
   assert_eq(agentic_loop.is_ready(), true)
   assert_eq(begin_bound_turn("again").body.packet.value.value.messages[1].content, "again")

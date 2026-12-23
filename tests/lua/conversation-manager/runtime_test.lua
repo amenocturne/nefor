@@ -577,14 +577,12 @@ do
     fields.kind, fields.event_id, fields.conversation_id = kind, id, "kept"
     send({ kind = "conversation.fact.append", fact = fields })
   end
-  local function start(id, resume_id)
-    send({ kind = "sessions.session_start", session_id = id, producer_id = "p" .. id,
-      from_resume = resume_id and true, resume_id = resume_id })
+  local function start(id)
+    send({ kind = "sessions.session_start", session_id = id, producer_id = "p" .. id })
   end
   start("own")
   append("created", "created", { provenance = {} })
   start("other")
-  start("other", "saved")
   send({ kind = "sessions.session_end", session_id = "own", producer_id = "pown" })
   append("later", "message_started", { message_id = "m", role = "user" })
   eq(last.session_id, "own")

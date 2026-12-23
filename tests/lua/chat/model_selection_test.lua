@@ -146,19 +146,19 @@ local intruder = selection.acknowledge(base, { provider = "openrouter", model = 
 eq(intruder.model, "gpt-5",
   "an unsolicited ack from a non-active provider cannot take the surface over")
 
-local opening = { session_id = "resumed", completed_resume_id = "resume-1" }
+local opening = { session_id = "resumed" }
 for k, v in pairs(base) do opening[k] = v end
 local restored = selection.acknowledge(opening, { provider = "openrouter", model = "saved-model",
-  reasoning_effort = "medium", selection_origin = "session_history", session_id = "resumed", resume_id = "resume-1", _event_source = "agentic-loop" })
+  reasoning_effort = "medium", selection_origin = "session_history", session_id = "resumed", _event_source = "agentic-loop" })
 eq(restored.provider, "openrouter", "canonical resume can restore a non-default provider")
 eq(restored.model, "saved-model")
 eq(restored.reasoning_effort, "medium")
 eq(selection.acknowledge(restored, { provider = "openrouter", model = "boot-model", selection_origin = "provider_boot" }).model,
   "saved-model", "late provider hello is not a new selection")
 eq(selection.acknowledge(opening, { provider = "openrouter", model = "not-saved", selection_origin = "session_history",
-  session_id = "resumed", resume_id = "resume-1", _event_source = "openrouter" }).model, "gpt-5", "providers cannot impersonate history")
+  session_id = "resumed", _event_source = "openrouter" }).model, "gpt-5", "providers cannot impersonate history")
 eq(selection.acknowledge(opening, { provider = "openrouter", model = "not-saved", selection_origin = "session_history",
-  session_id = "different", resume_id = "resume-1", _event_source = "agentic-loop" }).model, "gpt-5", "old session selection is inert")
+  session_id = "different", _event_source = "agentic-loop" }).model, "gpt-5", "old session selection is inert")
 local choose = select(1, selection.request(restored, "openrouter", "new-model"))
 eq(selection.acknowledge(choose, { provider = "openrouter", model = "new-model", selection_origin = "provider_boot" }).model,
   "saved-model", "hello cannot acknowledge a pending user pick")
@@ -166,7 +166,7 @@ eq(selection.acknowledge(choose, { provider = "openrouter", model = "new-model" 
   "new-model", "a real matching acknowledgment still applies")
 
 local history_ack = { provider = "openrouter", model = "saved-model", reasoning_effort = "high", selection_origin = "session_history",
-  session_id = "resumed", resume_id = "resume-1", _event_source = "agentic-loop" }
+  session_id = "resumed", _event_source = "agentic-loop" }
 local boot_ack = { provider = "openrouter", model = "boot-model", selection_origin = "provider_boot" }
 local user_ack = { provider = "openrouter", model = "new-model" }
 eq(selection.acknowledge(choose, history_ack), choose, "history cannot settle a pending pick")
@@ -200,21 +200,16 @@ local handlers = setmetatable({}, { __index = function(_, kind)
   end
 end })
 local protocol = require("nefor.session_protocol")
-local start = { session_id = "resumed", producer_id = "recorder-1", resume_id = "resume-1", from_resume = true }
+local start = { session_id = "resumed", producer_id = "recorder-1" }
 local active_opening = handlers[protocol.session_start.kind](start, require("frontend.chat.state").new())
-local function completed(opening_env, state)
-  return handlers[protocol.resume_ended.kind](opening_env, state)
-end
-active_opening = completed(start, active_opening)
 local still_open = selection.acknowledge(selection.request(active_opening, "openrouter", "new-model"), user_ack)
-local next_opening = { session_id = "resumed", producer_id = "recorder-2", resume_id = "resume-2", from_resume = true }
-local loading = handlers[protocol.session_start.kind](next_opening, require("frontend.chat.state").new())
-local reopened = completed(next_opening, loading)
+local next_opening = { session_id = "resumed", producer_id = "recorder-2" }
+local reopened = handlers[protocol.session_start.kind](next_opening, require("frontend.chat.state").new())
 local next_ack = { provider = "openrouter", model = "saved-model", reasoning_effort = "high",
-  selection_origin = "session_history", session_id = "resumed", resume_id = "resume-2", _event_source = "agentic-loop" }
+  selection_origin = "session_history", session_id = "resumed", _event_source = "agentic-loop" }
 local model_ack = handlers[protocol.model_selection_ack.kind]
-eq(model_ack(history_ack, reopened), reopened, "an older opening of the same session has no authority")
-eq(model_ack(next_ack, loading), loading, "history waits for its opening to complete")
+eq(model_ack(next_ack, require("frontend.chat.state").new()).model == "saved-model", false,
+  "history waits for its session to open")
 local next_restored = model_ack(next_ack, reopened)
 eq(next_restored.provider, "openrouter", "later opening restores provider")
 eq(next_restored.model, "saved-model", "later opening restores model")

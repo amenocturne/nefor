@@ -15,14 +15,13 @@ local function save(from, body, options)
   local index = #rows + 1
   local payload = tostring(index)
   payloads[payload] = { type = 'event', from = from, body = body }
-  rows[index] = { origin = 'step', target = options.target, payload = payload, historical = not options.live }
+  rows[index] = { origin = 'step', target = options.target, payload = payload }
   return index
 end
 
-local function start(producer, resumed)
+local function start(producer)
   save('sessions', sessions.session_start {
-    session_id = 'saved', producer_id = producer, from_resume = resumed or nil,
-    resume_id = resumed and ('opening-' .. producer) or nil,
+    session_id = 'saved', producer_id = producer,
   })
 end
 
@@ -52,7 +51,6 @@ save('mag', lead_a)
 save('mag', child)
 notice('first', child, 'child must not consume the ID')
 notice('first', lead_a, 'targeted copy', { target = 'chat' })
-notice('first', lead_a, 'live copy', { live = true })
 notice('first', lead_a, 'non-gate copy', { from = 'mag' })
 notice('first', lead_a, '')
 local first = notice('first', lead_a, 'first admitted text', { dir = '/repo' })
@@ -61,7 +59,7 @@ save('engine', { kind = 'chat.message', text = 'old screen update' })
 save('mag', other_session)
 notice('other-session', other_session, 'not this session')
 
-start('producer-b', true)
+start('producer-b')
 notice('stale', lead_a, 'previous producer must not supply a binding')
 notice('second', lead_b, 'own binding has not occurred yet')
 save('mag', lead_b)
@@ -74,7 +72,7 @@ local function project(recorded_rows)
   local read = recorded_notices.reader('saved', nil, 'tool-gate')
   local occurrences = {}
   for index, row in ipairs(recorded_rows) do
-    if row.historical and replay.broadcast_step(row) then
+    if replay.broadcast_step(row) then
       local msg = event.decode(row)
       if msg and msg.decoded.type == 'event' then
         local recorded = read(row, msg.decoded)

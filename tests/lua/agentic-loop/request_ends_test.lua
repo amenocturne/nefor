@@ -57,7 +57,7 @@ local function play(seed, saved)
     provider = "p1", model = "m1", system = roll(4) > 1 and "Be good." or nil,
     login_message = "Log in.", sessions_root = "/sessions",
     current_session_id = function() return session_id end,
-    resume_id = saved and "opening" or nil,
+    saved_session = saved and "session" or nil,
     resolve_model_snapshot = function(selection)
       if graph.no_model then return nil, "This model is gone" end
       selection.compaction_policy = { kind = "Disabled" }
@@ -67,7 +67,7 @@ local function play(seed, saved)
     end,
     lead_program = { source_dir = "/example", entry = "lead.mag" },
   })
-  reader = manager.build { read_imported = saved ~= nil, resume_id = saved and "opening" or nil }
+  reader = manager.build {}
   node = model_node.new(function(body) send("lead", body) end, { read = true })
 
   -- === The lead's graph around its model node ===
@@ -317,7 +317,6 @@ local function play(seed, saved)
       { kind = "conversation.context.request" }, { kind = "conversation.context.snapshot", found = false },
       { kind = "tool-gate.tool.invoke", id = "x", name = "read" }, { kind = "mag.error", message = "x" },
       { kind = "mag.run_result", run_id = "x", status = "failed" }, { kind = "sessions.session_start" }, {},
-      { kind = "sessions.resume_done", session_id = "session", resume_id = "opening" },
     }
     send("config", mistakes[roll(#mistakes)])
   end
@@ -330,18 +329,18 @@ local function play(seed, saved)
   for name, weight in pairs(weights) do for _ = 1, weight do bag[#bag + 1] = name end end
   table.sort(bag)
 
-  for _, row in ipairs(saved or {}) do
-    reader.receive_msg { origin = "step", target = row.target, payload = row.payload, historical = true }
+  if saved then
+    local rows = {}
+    for i, row in ipairs(saved) do
+      rows[i] = { origin = "step", target = row.target, payload = row.payload }
+    end
+    reader.read_old(rows, #rows)
   end
   local opens_at = saved and roll(9) or 1
   for step = 1, 20 + roll(120) do
     if step == opens_at then
       session_id = "session"
-      send("sessions", { kind = "sessions.session_start", session_id = "session", producer_id = "p",
-        from_resume = saved and true, resume_id = saved and "opening" })
-      if saved then
-        send("sessions", { kind = "sessions.resume_done", session_id = "session", producer_id = "p", resume_id = "opening" })
-      end
+      send("sessions", { kind = "sessions.session_start", session_id = "session", producer_id = "p" })
     end
     events[bag[roll(#bag)]]()
   end

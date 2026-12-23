@@ -143,8 +143,6 @@ do
   assert_eq(barrier.snapshot().ready, false, "another source cannot supply the catalog")
   register(tool_gate, { target = "other-peer" })
   assert_eq(barrier.snapshot().ready, false, "a targeted registration is not the public catalog")
-  register(tool_gate, { historical = true })
-  assert_eq(barrier.snapshot().ready, false, "a saved catalog does not establish current readiness")
   defer()
   assert_eq(armed, 42, "the first live turn arms the original configured budget")
   register(tool_gate)

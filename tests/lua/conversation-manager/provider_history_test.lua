@@ -25,8 +25,8 @@ local function spec(opts)
   target.send = send
   return target
 end
-local function row(body, from, historical)
-  return { origin = 'step', historical = historical,
+local function row(body, from)
+  return { origin = 'step',
     payload = json.encode({ type = 'event', from = from, body = body }) }
 end
 local function control(kind, fields)
@@ -45,10 +45,9 @@ local function invoke(s, id, watermark)
     approval_policy = require('nefor.tool_approval').ReadOnly } }})
 end
 local seed = {
-  row(fact('created', 1, { provenance = { session = 's', purpose = 'lead' } }), 'conversation-manager', true),
-  row(fact('message_started', 2, { role = 'user', message_id = 'legacy' }), nil, true),
+  row(fact('created', 1, { provenance = { session = 's', purpose = 'lead' } }), 'conversation-manager'),
+  row(fact('message_started', 2, { role = 'user', message_id = 'legacy' })),
 }
-local opening = { from_resume = true, resume_id = 'resume', request_id = 'open' }
 assert(runtime.validate_import(seed))
 local manager = runtime.build({ emit = function() end })
 local owned = spec({ conversations = require('libs.provider-history').new() })
@@ -96,22 +95,22 @@ end
 process.child = { write = process_write }
 assert(process.name == 'p' and process.read_old and process.on_stdout and not process.to_plugin)
 delivered, sent = {}, {}
-local function invocation(id, historical, target)
+local function invocation(id, target)
   local entry = row({ kind = provider.generate.kind, provider = 'p', model = 'm', request_id = id,
     conversation_id = 'c', watermark = 1, approval_policy = require('nefor.tool_approval').ReadOnly },
-    'conversation-manager', historical)
+    'conversation-manager')
   entry.target = target
   return entry
 end
 process.receive_msg(fresh)
 process.receive_msg(create)
 process.read_old({ invocation('saved') }, 1)
-process.receive_msg(invocation('elsewhere', false, 'other-provider'))
+process.receive_msg(invocation('elsewhere', 'other-provider'))
 process.receive_msg(row({ kind = 'tool.result.pending', id = 'marker' }, 'basic-tools'))
 assert(#delivered == 0, 'saved, owner-only and other-addressed rows stay off the process')
 -- A second start and an end are nobody's to send once the session is open.
 process.receive_msg(control('session_start', { session_id = 'other' }))
-process.receive_msg(control('session_start', opening))
+process.receive_msg(control('session_start', { request_id = 'open' }))
 process.receive_msg(control('session_end'))
 process.receive_msg(invocation('live'))
 assert(#delivered == 1 and delivered[1].request_id == 'live' and delivered[1].watermark == 1,

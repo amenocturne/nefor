@@ -42,12 +42,11 @@ require("frontend.actor").install {
   quit = function() flushes = flushes + 1 end,
 }
 exec.listen(error)
-local function entry(body, historical)
-  return { origin = "step", historical = historical,
+local function entry(body)
+  return { origin = "step",
     payload = nefor.json.encode { type = "event", from = "agentic-loop", body = body } }
 end
 observe(entry { kind = "mag.hello" })
-observe(entry({ kind = "mock.hello" }, true))
 exec.opened("s")
 observe(entry { kind = "tick" })
 assert(#frames == 1 and frames[1].kind == "view")
@@ -69,12 +68,11 @@ local pending = assert(commands.entries[1])
 assert(pending.status == "pending" and sent[4].trigger == "manual")
 assert(sent[4].submission_id == assert(pending.submission_id))
 assert(sent[5].kind == chat.cancel_requested.kind)
-local function complete(id, session, historical)
+local function complete(id, session)
   deliver(entry(loop.request_completed {
     request_id = id, session_id = session, status = "success", answer = "final",
-  }, historical))
+  }))
 end
-complete("a", "s", true)
 complete("other", "s")
 complete("a", "old")
 assert(frames[#frames].kind == "view")

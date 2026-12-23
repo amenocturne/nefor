@@ -248,7 +248,7 @@ if not arg[2] or arg[2] == 'resume-end' then
     fold = function(_, _, reduce_batch) batch = reduce_batch end,
     failed = error,
   }
-  local id = { session_id = 'saved', request_id = 'req', producer_id = 'recorder', resume_id = 'import' }
+  local id = { session_id = 'saved', request_id = 'req', producer_id = 'recorder' }
   assert(batch { { from = 'frontend', body = { kind = 'saved_conversation', frames = {}, session_id = id.session_id } } })
   for _, frame in ipairs(sent) do
     assert(not frame.kind:match('^scroll'), 'a restored session must stay at its newest message')

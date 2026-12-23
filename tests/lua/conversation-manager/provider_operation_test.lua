@@ -143,8 +143,8 @@ spec.from_plugin({{from = "p", body = {kind = "p.completion.event", request_id =
 assert(sent[#sent].event == "failed" and spec._internals.open_requests.native == nil)
 -- Drive the provider's JSON-lines actor through ordered live rows.
 local json_lines = require("libs.compositors.provider").json_lines
-local function row(origin, from, body, target, historical)
-  return { origin = origin, target = target, historical = historical,
+local function row(origin, from, body, target)
+  return { origin = origin, target = target,
     payload = nefor.json.encode({ type = "event", from = from, body = body }) }
 end
 translator.inbound = function(native_env)

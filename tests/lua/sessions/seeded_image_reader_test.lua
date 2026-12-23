@@ -11,9 +11,8 @@ local function append(from, body, target, origin, envelope_type)
   return index
 end
 
-local function control(kind, producer, resume)
-  return { kind = "sessions." .. kind, session_id = "session", producer_id = producer,
-    from_resume = kind == "session_start" and resume ~= nil or nil, resume_id = resume }
+local function start(producer)
+  return { kind = "sessions.session_start", session_id = "session", producer_id = producer }
 end
 
 local function record_image(producer, data, between_request_and_result)
@@ -38,38 +37,23 @@ local function record_image(producer, data, between_request_and_result)
   return { settlement = settlement, terminal = terminal, reference = reference, data = data }
 end
 
-local first_start = append("sessions", control("session_start", "first"))
+local first_start = append("sessions", start("first"))
 local first = record_image("first", "Zmlyc3Q=")
--- A cooperative opening can leave a replay.start persisted before the process dies.
-append("sessions", control("session_start", "first", "warm"))
-append("sessions", control("replay.start", "first", "warm"))
-local second_start = append("sessions", control("session_start", "second", "cold-2"))
-append("sessions", control("resume_ended", "second", "cold-2"))
+local second_start = append("sessions", start("second"))
 local second = record_image("second", "c2Vjb25k", function()
-  local malformed = control("session_start", "malformed", "lookalike")
+  local malformed = start("malformed")
   malformed.request_id = false
   append("sessions", malformed)
-  append("sessions", control("session_start", "targeted"), "files")
-  append("other", control("session_start", "foreign"))
-  append("sessions", control("session_start", "wrong-origin"), nil, "engine")
-  append("sessions", control("session_start", "wrong-envelope"), nil, nil, "response")
+  append("sessions", start("targeted"), "files")
+  append("other", start("foreign"))
+  append("sessions", start("wrong-origin"), nil, "engine")
+  append("sessions", start("wrong-envelope"), nil, nil, "response")
 end)
 
--- The cold prefix is all original JSONL rows (no header or cooperative copies).
--- The seed binding marks each original historical without replaying it.
-local seeded = {}
-for i, row in ipairs(saved) do
-  seeded[i] = { origin = row.origin, target = row.target, ts = row.ts, payload = row.payload, historical = true }
-  local envelope = json.decode(row.payload)
-  assert(replay.bus_control(seeded[i], envelope) == nil, "historical row acquired live control")
-  if i == first_start or i == second_start then
-    assert(replay.bus_control(row, envelope) == "sessions.session_start")
-  end
+for index, producer in pairs { [first_start] = "first", [second_start] = "second" } do
+  local row = saved[index]
+  assert(replay.original_producer(row, json.decode(row.payload)) == producer)
 end
-local jsonl = saved
-saved = seeded
-append("sessions", control("session_start", "third", "cold-3"))
-append("sessions", control("resume_ended", "third", "cold-3"))
 
 local failures = {}
 local function check_rows(label, rows)
@@ -90,6 +74,7 @@ local function check_rows(label, rows)
     assert(raw.occurrence == image.reference.occurrence and raw.data == nil)
   end
 end
-check_rows("JSONL", jsonl)
-check_rows("seeded bus", seeded)
+check_rows("JSONL", saved)
+append("sessions", start("third"))
+check_rows("next opening", saved)
 assert(#failures == 0, table.concat(failures, "\n"))

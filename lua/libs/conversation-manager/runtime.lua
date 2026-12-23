@@ -62,8 +62,8 @@ local function imported_fact(entry, body, json_null)
     and type(body) == "table" and body.kind == conversation_protocol.fact_recorded.kind
 end
 
--- Use the same reducer as the bus fold, but do not expose partial state if
--- any row is rejected. After admission, each subscriber folds the bus itself.
+-- Validate the whole file before any actor reads it. A rejected row must
+-- not leave an actor with a partial conversation.
 function M.validate_import(rows)
   local json_null = nefor.json.decode("null")
   local store = manager.new()

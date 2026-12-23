@@ -234,7 +234,7 @@ do
   install()
   event(sessions.session_start { session_id = 'current', producer_id = 'recorder' }, 'sessions')
   local shown = #outputs
-  event(sessions.session_start { session_id = 'other', producer_id = 'other', from_resume = true, resume_id = 'other' }, 'sessions')
+  event(sessions.session_start { session_id = 'other', producer_id = 'other' }, 'sessions')
   event(sessions.session_start { session_id = 'other', producer_id = 'other' }, 'an-actor')
   event(sessions.transition_failed { operation = 'resume', message = 'no' }, 'sessions')
   event(sessions.session_end { session_id = 'current', producer_id = 'recorder' }, 'sessions')

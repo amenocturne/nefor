@@ -20,35 +20,26 @@ for _, name in ipairs { "core.json_decode", "core.event" } do package.loaded[nam
 
 local manager = require("libs.conversation-manager.runtime")
 local saved_session = require("frontend.saved_session")
-local session = { session_id = "s", producer_id = "p", resume_id = "r", from_resume = true }
 local function envelope(from, kind, body)
   body = body or {}
   body.kind = kind
   return { type = "event", from = from, body = body }
 end
-local function control(kind, extra)
-  local body = {}
-  for key, value in pairs(session) do body[key] = value end
-  for key, value in pairs(extra or {}) do body[key] = value end
-  return envelope("sessions", kind, body)
-end
-local json_null = nefor.json.decode("null")
 
 local function open(saved)
   local rows = {}
   for i, item in ipairs(saved) do
-    rows[i] = { origin = "step", payload = nefor.json.encode(item), historical = true }
+    rows[i] = { origin = "step", payload = nefor.json.encode(item) }
   end
   local before = copies
   assert(manager.validate_import(rows))
-  assert(saved_session.prepare(rows, control("sessions.session_start"),
-    control("sessions.resume_done", { replayed = #rows }), json_null))
+  assert(saved_session.prepare(rows, "s", "tool-gate"))
   local history = require("libs.provider-history").new()
-  local reader = manager.build { read_imported = true, emit = function() end }
+  local reader = manager.build { emit = function() end }
   for _, row in ipairs(rows) do
-    history.observe(row)
-    reader.receive_msg(row)
+    history.observe(row, true)
   end
+  reader.read_old(rows, #rows)
   assert(history.fault() == nil)
   return copies - before
 end

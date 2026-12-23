@@ -482,6 +482,21 @@ function M.spawn_spec(name, command, opts)
     end
   end
 
+  local function read_old(rows, file_count)
+    for i, entry in ipairs(rows) do
+      if replay.broadcast_step(entry) then
+        if opts.conversations.observe then opts.conversations.observe(entry, i <= file_count) end
+        local env = json_decode.shared(entry.payload)
+        if type(env) == "table" and type(env.body) == "table" then
+          if opts.usage and env.from == name then accounts.restore(env.body) end
+          if i > file_count and env.type == "event" and env.body.kind == tool_protocol.registered.kind then
+            requests.remember_tools(env.body.tools)
+          end
+        end
+      end
+    end
+  end
+
   spec = {
     name = name,
     command = command,
@@ -490,20 +505,7 @@ function M.spawn_spec(name, command, opts)
     from_plugin = from_plugin,
     to_plugin = to_plugin,
     observe = opts.conversations.observe,
-    read_old = function(rows, file_count)
-      for i, entry in ipairs(rows) do
-        if replay.broadcast_step(entry) then
-          if opts.conversations.observe then opts.conversations.observe(entry, i <= file_count) end
-          local env = json_decode.shared(entry.payload)
-          if type(env) == "table" and type(env.body) == "table" then
-            if opts.usage and env.from == name then accounts.restore(env.body) end
-            if i > file_count and env.type == "event" and env.body.kind == tool_protocol.registered.kind then
-              requests.remember_tools(env.body.tools)
-            end
-          end
-        end
-      end
-    end,
+    read_old = read_old,
     process_lost = function(peer)
       if peer ~= name then return end
       accounts.process_lost()
