@@ -1,13 +1,16 @@
+mod account;
 pub mod auth;
 pub mod catalog;
+mod compaction;
+mod completion;
 pub mod config;
+mod conversation;
 pub mod dispatcher;
 pub mod error;
 pub mod installation;
+mod models;
 pub mod provider_tool_names;
 pub mod request_usage;
 pub mod responses;
-pub mod state;
-pub mod translator;
 pub mod transport;
 pub mod web;

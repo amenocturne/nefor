@@ -82,11 +82,8 @@ pub enum ResponseEvent {
         item_id: Option<String>,
     },
 
-    /// Terminal event for streaming tool-call arguments. Carries the
-    /// fully-assembled argument JSON. The Responses API emits this
-    /// before the matching `response.output_item.done`; dispatcher can
-    /// finalize on either, but using this one short-circuits the case
-    /// where deltas + done arrive keyed differently from one another.
+    /// The arguments are complete. `response.output_item.done` follows with
+    /// the whole call.
     #[serde(rename = "response.function_call_arguments.done")]
     FunctionCallArgumentsDone {
         arguments: String,
@@ -128,6 +125,11 @@ impl ResponseStream {
             usage,
             status: None,
         }
+    }
+
+    /// A response that failed before its stream began.
+    pub(crate) fn broken(error: ChatgptError) -> Self {
+        Self::new(Box::pin(futures::stream::iter([Err(error)])), None)
     }
 
     pub(crate) fn status(&self) -> Option<u16> {

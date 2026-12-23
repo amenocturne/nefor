@@ -22,12 +22,13 @@ pub use stream::{parse_sse_frame, ResponseEvent, ResponseStream};
 pub use usage::{UsageCredits, UsageRateLimit, UsageSnapshot, UsageWindow};
 
 use serde::Deserialize;
+use sha2::{Digest, Sha256};
 
 use crate::auth::AuthSnapshot;
 use crate::error::ChatgptError;
 
 pub struct ResponsesTurnContext {
-    session_id: String,
+    pub(crate) session_id: String,
     thread_id: String,
     turn_state: Option<String>,
 }
@@ -39,6 +40,15 @@ impl ResponsesTurnContext {
             thread_id: thread_id.into(),
             turn_state: None,
         }
+    }
+
+    /// The IDs the service groups one conversation by. It wants UUIDs, so they
+    /// are made from ours, the same ones each time.
+    pub(crate) fn for_conversation(conversation: &str) -> Self {
+        Self::new(
+            uuid_for("nefor.chatgpt-provider.session.v1", conversation),
+            thread_id(conversation),
+        )
     }
 
     fn add_headers(&self, headers: &mut reqwest::header::HeaderMap) -> Result<(), ChatgptError> {
@@ -59,6 +69,20 @@ impl ResponsesTurnContext {
             .and_then(|value| value.to_str().ok())
             .map(str::to_owned);
     }
+}
+
+/// Also the key of the service's prompt cache for the conversation.
+pub(crate) fn thread_id(conversation: &str) -> String {
+    uuid_for("nefor.chatgpt-provider.thread.v1", conversation)
+}
+
+fn uuid_for(namespace: &str, id: &str) -> String {
+    let digest = Sha256::digest([namespace, id].join("\0"));
+    let mut bytes = [0; 16];
+    bytes.copy_from_slice(&digest[..16]);
+    uuid::Builder::from_custom_bytes(bytes)
+        .into_uuid()
+        .to_string()
 }
 
 /// Minimal subset of the model metadata returned by
@@ -126,8 +150,7 @@ pub const DEFAULT_ORIGINATOR: &str = "nefor_cli_rs";
 /// alongside codex's releases.
 pub const CODEX_COMPAT_CLIENT_VERSION: &str = "0.177.3";
 
-/// Retry policy of the model list and of compaction. A completion has its own,
-/// in the dispatcher.
+/// Retry policy of the model list and of compaction. A completion has its own.
 ///
 /// Retries go on while the next delay still fits the budget. Delays double up
 /// to the cap. Cancellation is the caller dropping the future.
@@ -541,7 +564,6 @@ pub(crate) fn is_transient(error: &ChatgptError) -> bool {
         ChatgptError::ResponsesHeadersTimeout { .. }
         | ChatgptError::ResponsesStreamRead(_)
         | ChatgptError::ResponsesStreamIdleTimeout { .. }
-        | ChatgptError::ResponsesStreamRecoveryTimeout { .. }
         | ChatgptError::ResponsesStreamEnded => true,
         _ => false,
     }
@@ -808,6 +830,24 @@ mod retry_tests {
 mod model_entry_tests {
     use super::*;
     use serde_json::json;
+
+    /// The IDs are the service's key to a conversation's cache, so they must
+    /// not change between versions.
+    #[test]
+    fn a_conversation_keeps_its_ids() {
+        let ids = |conversation: &str| {
+            let turn = ResponsesTurnContext::for_conversation(conversation);
+            (turn.session_id, turn.thread_id)
+        };
+        assert_eq!(
+            ids("conversation-stable"),
+            (
+                "48a59d08-35c3-8551-b973-7d8ccaa34649".into(),
+                "cb865c95-36a8-8056-a13e-fee98e486e9f".into()
+            )
+        );
+        assert_ne!(ids("conversation-stable"), ids("conversation-sibling"));
+    }
 
     #[test]
     fn usage_url_uses_wham_sibling_for_codex_backend() {

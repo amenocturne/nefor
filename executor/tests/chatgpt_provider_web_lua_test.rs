@@ -149,26 +149,13 @@ fn maps_each_tool_to_exactly_one_private_command_family() {
             model = "gpt-test", invocation = {
               provider = "chatgpt", model = "gpt-test", session_id = "session-1",
               run_id = "run-1", run_scope = "r1", actor_id = "worker.run-tool",
-              capability_id = "r1/cap-" .. index, principal = "lead", future_provenance = { version = 2 },
+              capability_id = "r1/cap-" .. index, principal = "lead",
               conversation_id = "actor-conversation", root_conversation_id = "lead",
             },
           }}))
           assert(request.kind == "chatgpt.web.request")
-          assert(request.id == "gate-" .. index and request.caller_id == "r1/cap-" .. index)
-          assert(request.invoking_from == "worker.run-tool")
-          assert(request.model == "gpt-test")
-          assert(request.scope.conversation_id == "actor-conversation")
-          assert(request.scope.root_conversation_id == "lead")
-          assert(request.scope.run_scope == "r1" and request.scope.session_id == "session-1")
+          assert(request.id == "gate-" .. index and request.model == "gpt-test")
           assert(request.invocation.conversation_id == "actor-conversation")
-          assert(request.invocation.root_conversation_id == "lead")
-          assert(request.invocation.session_id == "session-1" and request.invocation.run_id == "run-1")
-          assert(request.invocation.run_scope == "r1" and request.invocation.actor_id == "worker.run-tool")
-          assert(request.invocation.capability_id == "r1/cap-" .. index and request.invocation.principal == "lead")
-          assert(request.invocation.future_provenance.version == 2)
-          assert(request.invocation.provider == "chatgpt" and request.invocation.model == "gpt-test")
-          assert(request.settings.external_web_access == true)
-          assert(#request.settings.allowed_callers == 1 and request.settings.allowed_callers[1] == "direct")
           local command_count, command
           command_count = 0
           for family, operations in pairs(request.commands) do
@@ -261,8 +248,6 @@ fn cancel_and_result_translation_preserve_correlation_content_and_opaque_state()
           kind = "chatgpt.tool.cancel", id = "gate-9",
         }}))
         assert(cancel.kind == "chatgpt.web.cancel" and cancel.id == "gate-9")
-        assert(cancel.caller_id == "r1/cap-9" and cancel.invoking_from == "worker.run-tool")
-        assert(cancel.model == "gpt-test" and cancel.invocation.capability_id == "r1/cap-9")
         assert(t.inbound({ type = "event", from = "tool-gate", body = {
           kind = "chatgpt.tool.cancel", id = "gate-9",
         }}) == nil, "a cancelled invocation is not cancelled twice")
@@ -389,7 +374,7 @@ fn raw_private_web_kinds_from_the_bus_never_reach_the_provider_process() {
 }
 
 #[test]
-fn private_request_does_not_invent_missing_model_or_scope() {
+fn private_request_does_not_invent_a_missing_model() {
     let lua = lua_with_adapter();
     let request: Table = lua
         .load(
@@ -403,7 +388,6 @@ fn private_request_does_not_invent_missing_model_or_scope() {
         .eval()
         .expect("lower request");
     assert!(request.get::<Option<String>>("model").unwrap().is_none());
-    assert!(request.get::<Option<Table>>("scope").unwrap().is_none());
 }
 
 #[test]

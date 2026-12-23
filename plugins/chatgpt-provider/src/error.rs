@@ -1,5 +1,7 @@
 //! Domain errors for chatgpt-provider.
 
+use crate::transport::TransportError;
+
 #[derive(Debug, thiserror::Error)]
 pub enum ChatgptError {
     #[error(transparent)]
@@ -50,6 +52,9 @@ pub enum ChatgptError {
     #[error("could not resolve $NEFOR_DATA_DIR or platform data dir")]
     DataDirUnavailable,
 
+    #[error("not signed in to ChatGPT")]
+    NotConnected,
+
     /// `current_access_token()` was called but the store is in
     /// `LoginRequired` — caller must drive the OAuth flow first.
     #[error("no tokens on disk; run `chatgpt-provider login` first")]
@@ -77,7 +82,7 @@ pub enum ChatgptError {
     },
 
     /// Mid-stream transport read failure (TCP reset or chunked decoder
-    /// error). The dispatcher discards the provisional attempt before replay.
+    /// error). The attempt is taken back and sent again.
     #[error("responses SSE stream read error: {0}")]
     ResponsesStreamRead(String),
 
@@ -91,13 +96,6 @@ pub enum ChatgptError {
     /// reset or truncated transfer.
     #[error("responses SSE stream idle timeout after {timeout_ms}ms without an event")]
     ResponsesStreamIdleTimeout { timeout_ms: u64 },
-
-    /// An automatically replayed request consumed the remaining recovery
-    /// window while opening or reading its response. The first request keeps
-    /// the normal provider timeouts; only replay work is constrained by this
-    /// absolute deadline.
-    #[error("responses SSE recovery budget exhausted after {budget_ms}ms")]
-    ResponsesStreamRecoveryTimeout { budget_ms: u64 },
 
     /// The transport closed cleanly without a semantic terminal event.
     /// A clean EOF is not proof that the Responses API completed the turn.
@@ -118,14 +116,7 @@ pub enum ChatgptError {
 
     /// Stdio failure: a read error or a closed writer.
     #[error(transparent)]
-    Transport(#[from] crate::transport::TransportError),
-
-    /// Bubbled out of a chats-map operation. The dispatcher catches and
-    /// translates these into wire-level error events; surfacing it as a
-    /// top-level error variant means production code paths don't have
-    /// to `unwrap` a Result<_, ChatsError>.
-    #[error("chat operation failed: {0}")]
-    Chats(#[from] crate::state::ChatsError),
+    Transport(#[from] TransportError),
 }
 
 impl ChatgptError {
@@ -134,6 +125,37 @@ impl ChatgptError {
         match self {
             Self::ResponsesEndpoint { retry_after, .. } => *retry_after,
             _ => None,
+        }
+    }
+}
+
+/// Why a request has no answer.
+pub(crate) enum Stop {
+    /// It failed, and whoever asked is told so.
+    Failed(String),
+    /// Nobody reads the output any more.
+    Unheard(TransportError),
+}
+
+impl From<TransportError> for Stop {
+    fn from(error: TransportError) -> Self {
+        Self::Unheard(error)
+    }
+}
+
+impl From<String> for Stop {
+    fn from(message: String) -> Self {
+        Self::Failed(message)
+    }
+}
+
+impl Stop {
+    /// Splits off the failure that ends the process, not just the request.
+    pub(crate) fn settle<T>(result: Result<T, Self>) -> Result<Result<T, String>, TransportError> {
+        match result {
+            Ok(answer) => Ok(Ok(answer)),
+            Err(Self::Failed(message)) => Ok(Err(message)),
+            Err(Self::Unheard(error)) => Err(error),
         }
     }
 }

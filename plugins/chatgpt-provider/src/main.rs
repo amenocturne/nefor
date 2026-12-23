@@ -9,8 +9,6 @@
 //!   JSON lines over stdio. The default subcommand: engines spawn the
 //!   binary without args and the runtime takes over.
 
-use std::sync::Arc;
-
 use anyhow::Context;
 use clap::Parser;
 use tokio::sync::mpsc;
@@ -18,18 +16,14 @@ use tokio::sync::mpsc;
 use chatgpt_provider::auth::oauth::run_login;
 use chatgpt_provider::auth::store::default_auth_path;
 use chatgpt_provider::auth::AuthStore;
-use chatgpt_provider::catalog::ToolCatalog;
-use chatgpt_provider::config::{Cli, Command, ServeArgs};
-use chatgpt_provider::dispatcher::{
-    emit_goodbye, emit_startup_events, run_dispatch_loop, send_event, DispatcherContext,
-};
+use chatgpt_provider::config::{Cli, Command};
+use chatgpt_provider::dispatcher::Provider;
 use chatgpt_provider::error::ChatgptError;
 use chatgpt_provider::installation::{default_installation_path, read_or_generate};
-use chatgpt_provider::transport::{ready_line, spawn_stdin_reader, spawn_stdout_writer, Incoming};
+use chatgpt_provider::responses::{ResponsesClient, StreamLimits, DEFAULT_ORIGINATOR};
+use chatgpt_provider::transport::{ready_line, send_line, spawn_stdin_reader, spawn_stdout_writer};
 
 const CHANNEL_CAP: usize = 256;
-use chatgpt_provider::responses::{ResponsesClient, StreamLimits, DEFAULT_ORIGINATOR};
-use chatgpt_provider::state::Chats;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -58,7 +52,7 @@ async fn main() -> anyhow::Result<()> {
         None => {
             // No subcommand → plugin mode. Engines spawn the binary
             // with `--name`/`--base-url` and we take over stdio.
-            let result = run_serve(ServeArgs::from(&cli), StreamLimits::from(&cli)).await;
+            let result = run_serve(&cli).await;
             // Dispatcher-owned work has settled before serve returns. A DNS
             // lookup can still block one of the runtime's threads; don't wait.
             match result {
@@ -72,57 +66,35 @@ async fn main() -> anyhow::Result<()> {
     }
 }
 
-async fn run_serve(args: ServeArgs, limits: StreamLimits) -> Result<(), ChatgptError> {
-    let args = Arc::new(args);
+async fn run_serve(cli: &Cli) -> Result<(), ChatgptError> {
+    // A bug in any task ends the process. Its request would never be answered
+    // otherwise, and nobody would know.
+    let report = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |panic| {
+        report(panic);
+        std::process::exit(101);
+    }));
 
-    let (out_tx, writer_handle) = spawn_stdout_writer(CHANNEL_CAP);
-    let (in_tx, in_rx) = mpsc::channel::<std::io::Result<Incoming>>(CHANNEL_CAP);
-    spawn_stdin_reader(in_tx);
+    let (out, writer) = spawn_stdout_writer(CHANNEL_CAP);
+    let (input, lines) = mpsc::channel(CHANNEL_CAP);
+    spawn_stdin_reader(input);
+    send_line(&out, ready_line()).await?;
+    tracing::info!(provider = %cli.provider_name, base_url = %cli.base_url, "ready");
 
-    send_event(&out_tx, ready_line()).await?;
-    tracing::info!(
-        provider = %args.provider_name,
-        base_url = %args.base_url,
-        "ready"
-    );
-
-    // Resolve / generate the per-machine installation id once at
-    // startup; passed on every Responses request as
-    // `x-codex-installation-id`.
-    let inst_path = default_installation_path()?;
-    let installation_id = read_or_generate(&inst_path)?;
-
-    let auth_path = default_auth_path()?;
-    let auth = Arc::new(AuthStore::load_from_disk(&auth_path).await?);
-
-    // No baked-in default model — the user picks via `/model` (or the
-    // engine sends `model.set` on startup); requests
-    // typically include `model` explicitly.
-    let chats = Arc::new(Chats::with_default_model(None));
-    let catalog = Arc::new(ToolCatalog::new());
-    let responses_client = Arc::new(ResponsesClient::new(
-        args.base_url.clone(),
-        installation_id,
+    let installation = read_or_generate(&default_installation_path()?)?;
+    let auth = AuthStore::load_from_disk(&default_auth_path()?).await?;
+    let client = ResponsesClient::new(
+        cli.base_url.clone(),
+        installation,
         DEFAULT_ORIGINATOR.to_string(),
-        limits,
-    )?);
-
-    let ctx = DispatcherContext::new(
-        args.clone(),
-        chats,
-        auth,
-        catalog,
-        responses_client,
-        out_tx.clone(),
-    );
-    emit_startup_events(&ctx).await?;
-    let result = run_dispatch_loop(ctx, in_rx).await;
-    if result.is_ok() {
-        emit_goodbye(&args, &out_tx, "stream closed").await;
-    }
-    drop(out_tx);
-    if let Err(error) = writer_handle.await {
+        StreamLimits::from(cli),
+    )?;
+    let provider = Provider::new(&cli.provider_name, auth, client, out);
+    provider.announce().await?;
+    let result = provider.serve(lines).await;
+    // Serving dropped the last sender, so the writer ends once all is written.
+    if let Err(error) = writer.await {
         panic!("stdout writer failed: {error}");
     }
-    result
+    Ok(result?)
 }

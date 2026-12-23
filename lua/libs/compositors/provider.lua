@@ -408,8 +408,6 @@ function M.spawn_spec(name, command, opts)
     return true
   end)
   on(kinds.turn_error, function(body)
-    -- With a chat it is about one request, whose own last event reports it.
-    if body.chat_id then return end
     if selecting then return selection_failed(body.message) end
     nefor.log.warn("provider: a command was refused", { provider = name, error = body.message })
   end)

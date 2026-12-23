@@ -39,7 +39,7 @@ pub enum WebError {
 
 /// Standalone client for `POST {provider-base}/alpha/search`.
 ///
-/// Authentication is supplied per call by the provider dispatcher. The client
+/// Authentication is supplied per call. The client
 /// owns no token store or invocation registry and can therefore share the same
 /// refreshed auth snapshot and cancellation lifecycle as its caller.
 #[derive(Debug, Clone)]

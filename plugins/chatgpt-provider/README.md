@@ -36,7 +36,7 @@ message, `{"from": <sender>, "body": {"kind": ..., ...}}` (other top-level
 fields are ignored; a line of another shape is logged and skipped), and writes
 one line per message it sends: the body alone. Its owning actor in the config
 translates between these lines and the bus. `from` names who registered tools
-in `tool.register`, and private web requests are accepted only from `engine`.
+in `tool.register`.
 
 ## Wire contract
 
@@ -44,7 +44,8 @@ Generation uses `<prefix>.completion.request` and `.completion.cancel` with a
 `request_id` (default prefix: `chatgpt`). Each `.completion.event` carries that
 ID and an `event` with its fields at the top level. The provider streams deltas
 and returns each `tool_call` (`id`, `name`, `arguments`) without waiting for
-its result. `completed` carries `text`, `reasoning` and `finish_reason`;
+its result. A request that cannot be read ends with `failed`, whose `error` says
+why, and one that names no `request_id` is only logged. `completed` carries `text`, `reasoning` and `finish_reason`;
 `error` carries `message`. `tool.register` advertises tools.
 
 Send one private `<prefix>.compaction.request` with `request_id`,
@@ -99,11 +100,10 @@ direct PDF URLs may fail semantically even with HTTP 200. A resolved screenshot
 currently returns plaintext plus an opaque reference, not image bytes, so media
 decoding is not implemented or claimed.
 
-The private web request kinds are not public bus capabilities. The provider
-compositor accepts routed invoke/cancel traffic only from its selected tool gate
-and delivers the lowered request under engine identity; the Rust boundary then
-revalidates provider, model, invoking actor, gate/capability correlation, and the
-shared companion-LLM conversation identity before HTTP. Large structured web
+The private web request kinds are not public bus capabilities: the provider's
+actor lowers a routed call into one `<prefix>.web.request` (`id`, `model`,
+`commands`, and the call's `invocation`, whose conversation decides the session)
+and gets one `<prefix>.web.result` for it. Large structured web
 results use the ordinary tool-gate output policy: values over the inline budget
 are JSON-encoded into the established `tool-results` store, while the routed
 result carries a bounded summary and retrievable `output_path` into model
@@ -127,14 +127,13 @@ conversation audit, but is retracted from the TUI and excluded from future model
 context. Tool calls are delivered only after a successful terminal event, so an
 abandoned attempt cannot have executed a local tool.
 
-Recovery continues until success or explicit cancellation by default. Backoff
+Recovery continues until success or cancellation. Backoff
 uses full jitter with a 30-second ceiling. Each request retries on its own; none
 waits for another. A `Retry-After` lengthens the delay, up to the same ceiling.
 `--response-headers-timeout-ms` (default 120000) bounds the wait for response
 headers and, for an error response, its whole body. `--stream-idle-timeout-ms`
 (default 300000, as in Codex) bounds the time between two SSE events; SSE comments
-don't count as events. Set `--stream-retry-timeout-seconds <seconds>` only when an
-embedding needs a finite elapsed recovery window.
+don't count as events.
 
 Compaction retries the same failures for up to five minutes, then fails with the
 last error. Each retry emits `compaction.retry` with the compaction's `request_id`,
@@ -177,16 +176,10 @@ catalog models whose `minimal_client_version` gate is newer. Run
 Spawned by the engine over stdio. Use `chatgpt-provider login` first to
 bootstrap OAuth credentials, then spawn normally in `init.lua`.
 
-## Output and transport loss
+## Stopping
 
-Stream deltas are awaited in the invocation itself; a full output queue
-applies backpressure instead of dropping progress or spawning relay tasks.
-Once stdout is gone, the turn stops and drops its active response reader.
-
-Compaction and completion slots are released by their exact generation, independently
-of each other. Required uncorrelated output
-failure, writer closure, and terminal stdin faults end the local transport;
-owned HTTP/background tasks are cancelled and joined before dispatcher exit.
-Completed tasks are reaped during operation. Bounded malformed JSON remains
-parse noise. Transport loss leaves accepted effects unknown; downstream request
-owners must reconcile capability loss without replaying accepted work.
+A full output queue makes the requests wait; nothing they say is dropped. When
+the input closes, or the output or the input breaks, the running requests are
+dropped and the process ends. Nobody hears how they would have ended, so their
+owner has to settle them. A token refresh that has started is still saved: it
+can use up the refresh token.

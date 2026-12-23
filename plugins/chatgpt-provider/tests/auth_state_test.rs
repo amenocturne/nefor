@@ -291,10 +291,7 @@ async fn logout_invalidates_late_login_success() {
         .await
         .expect("load");
     let lease = begin_login(&store).await;
-    assert_eq!(
-        store.apply_logout().await,
-        chatgpt_provider::auth::LogoutOutcome::Cleared
-    );
+    store.apply_logout().await;
     assert!(!store
         .apply_login_result(lease, dummy_tokens())
         .await

@@ -36,17 +36,22 @@ impl AuthState {
     }
 }
 
-/// Where the current credentials came from. Drives logout semantics: a
-/// token set via `chatgpt.auth.set` can be cleared at runtime; an
-/// env-supplied access token can't (the env doesn't change under us).
+/// Where the current credentials came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TokenSource {
     /// Loaded from disk via the OAuth login flow.
     Oauth,
     /// Pushed in via `<prefix>.auth.set`. No refresh token available.
     AuthSet,
-    /// Loaded from a static env var (e.g. ngrok-style fallback).
-    Env,
+}
+
+impl TokenSource {
+    pub(crate) fn wire_str(self) -> &'static str {
+        match self {
+            Self::Oauth => "oauth",
+            Self::AuthSet => "auth_set",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -54,15 +59,6 @@ pub struct AuthSnapshot {
     pub tokens: Option<TokenData>,
     pub state: AuthState,
     pub source: Option<TokenSource>,
-}
-
-/// Outcome of a logout request. The dispatcher pattern-matches on this
-/// to either emit a Connected→LoginRequired status transition or an
-/// Error status explaining the env-source refusal.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum LogoutOutcome {
-    Cleared,
-    RefusedEnv,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -222,37 +218,21 @@ impl AuthStore {
         }
     }
 
-    /// Apply `<prefix>.logout_requested`. Refuses for env-sourced
-    /// credentials so the next refresh doesn't silently re-pull from
-    /// the env. The on-disk file is left intact when source is
-    /// `AuthSet` (it was never written) but cleared when source is
-    /// `Oauth`.
-    pub async fn apply_logout(&self) -> LogoutOutcome {
+    /// Forget the credentials, on disk too when they came from there.
+    pub async fn apply_logout(&self) {
         let mut g = self.inner.lock().await;
-        g.active_login = None;
-        match g.source {
-            Some(TokenSource::Env) => LogoutOutcome::RefusedEnv,
-            Some(TokenSource::Oauth) => {
-                // Best-effort: remove the file. Any error is logged
-                // but does not block the in-memory clear — the
-                // operator's intent ("forget my creds") wins.
-                if let Err(e) = std::fs::remove_file(&g.path) {
-                    if e.kind() != std::io::ErrorKind::NotFound {
-                        tracing::warn!(error = %e, "logout: could not remove auth file");
-                    }
+        if g.source == Some(TokenSource::Oauth) {
+            // The login is over for the person even if the file stays.
+            if let Err(e) = std::fs::remove_file(&g.path) {
+                if e.kind() != std::io::ErrorKind::NotFound {
+                    tracing::warn!(error = %e, "logout: could not remove auth file");
                 }
-                g.auth = None;
-                g.state = AuthState::LoginRequired;
-                g.source = None;
-                LogoutOutcome::Cleared
-            }
-            Some(TokenSource::AuthSet) | None => {
-                g.auth = None;
-                g.state = AuthState::LoginRequired;
-                g.source = None;
-                LogoutOutcome::Cleared
             }
         }
+        g.active_login = None;
+        g.auth = None;
+        g.state = AuthState::LoginRequired;
+        g.source = None;
     }
 
     /// Transition to `Error(message)` for an explicit auth failure
@@ -378,11 +358,6 @@ impl AuthStore {
         g.state = AuthState::Connected;
         g.source = Some(TokenSource::Oauth);
         Ok(access_token)
-    }
-
-    pub async fn mark_error(&self, msg: String) {
-        let mut g = self.inner.lock().await;
-        g.state = AuthState::Error(msg);
     }
 }
 

@@ -217,7 +217,7 @@ async fn structured_request_reaches_local_responses_server_with_explicit_object_
         input_schema: json!({"type": "object"}),
         execution: chatgpt_provider::catalog::ToolExecution::Routed,
     }];
-    let (_, tools) = chatgpt_provider::translator::tools_to_responses_format(&specs, "chatgpt")
+    let (_, tools) = chatgpt_provider::provider_tool_names::request_tools(&specs)
         .expect("provider tool mapping");
     request.tools = tools;
     request.text = Some(TextControls {
@@ -331,7 +331,7 @@ async fn native_compaction_v2_posts_responses_trigger_and_accepts_streamed_item(
         input_schema: json!({"type": "object"}),
         execution: chatgpt_provider::catalog::ToolExecution::Routed,
     }];
-    let (_, tools) = chatgpt_provider::translator::tools_to_responses_format(&specs, "chatgpt")
+    let (_, tools) = chatgpt_provider::provider_tool_names::request_tools(&specs)
         .expect("provider tool mapping");
     request.tools = tools;
     request.input.push(ResponseItem::CompactionTrigger {});

@@ -12,6 +12,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 use crate::catalog::ToolSpec;
@@ -120,6 +121,31 @@ impl ProviderToolNames {
     }
 }
 
+/// The routed tools as the request describes them, and the names they go by
+/// there. A tool the provider runs itself is not a function the model calls.
+/// `strict` stays off: the tool's source checks the arguments.
+pub fn request_tools(
+    tools: &[ToolSpec],
+) -> Result<(ProviderToolNames, Vec<Value>), ProviderToolNameError> {
+    let routed: Vec<_> = tools
+        .iter()
+        .filter(|tool| tool.execution.is_routed())
+        .cloned()
+        .collect();
+    let names = ProviderToolNames::from_specs(&routed)?;
+    let tools = routed.iter().map(|tool| {
+        Ok(json!({
+            "type": "function",
+            "name": names.to_provider(&tool.name)?,
+            "description": tool.description,
+            "parameters": tool.input_schema,
+            "strict": false,
+        }))
+    });
+    let tools = tools.collect::<Result<_, _>>()?;
+    Ok((names, tools))
+}
+
 pub fn is_valid_provider_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= MAX_PROVIDER_NAME_BYTES
@@ -183,6 +209,25 @@ mod tests {
             assert_eq!(provider.len(), MAX_PROVIDER_NAME_BYTES);
             assert_eq!(first.to_internal(provider), Ok(internal));
         }
+    }
+
+    #[test]
+    fn a_request_describes_the_tools_it_can_be_asked_to_call() {
+        let mut tools = specs(&["process.exec", "web_search"]);
+        tools[0].description = "Runs a program".into();
+        tools[0].input_schema = json!({ "type": "object" });
+        tools[1].execution = crate::catalog::ToolExecution::ProviderNative {
+            provider: "chatgpt".into(),
+        };
+        let (names, described) = request_tools(&tools).expect("mapping");
+        assert_eq!(
+            described,
+            [
+                json!({ "type": "function", "name": names.to_provider("process.exec").unwrap(),
+                "description": "Runs a program", "parameters": { "type": "object" },
+                "strict": false })
+            ]
+        );
     }
 
     #[test]

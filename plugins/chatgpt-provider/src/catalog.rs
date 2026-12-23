@@ -40,16 +40,6 @@ impl ToolCatalog {
         catalog::project_names(&self.inner, names, |tool| &tool.name).await
     }
 
-    pub async fn owner_of(&self, name: &str) -> Option<String> {
-        self.inner
-            .lock()
-            .await
-            .values()
-            .flat_map(|tools| tools.iter())
-            .find(|tool| tool.name == name && tool.execution.is_routed())
-            .map(|tool| tool.owner.clone())
-    }
-
     pub fn parse_tools(value: &Value) -> Vec<ToolSpec> {
         catalog::parse_tools(value, |tool, name, owner, description, execution| {
             let input_schema = tool
@@ -70,70 +60,41 @@ impl ToolCatalog {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use serde_json::json;
 
-    fn routed(name: &str) -> ToolSpec {
-        ToolSpec {
-            name: name.into(),
-            owner: "basic-tools".into(),
-            description: "tool".into(),
-            input_schema: json!({"type":"object"}),
-            execution: ToolExecution::Routed,
-        }
-    }
+    use super::*;
 
     #[tokio::test]
-    async fn projects_names_and_routes_only_routed_owners() {
+    async fn a_registered_tool_says_who_owns_and_who_runs_it() {
+        let native = json!({ "kind": "provider_native", "provider": "chatgpt" });
+        let tools = json!([
+            { "name": "read_file", "owner": "basic-tools", "parameters": { "type": "object" } },
+            { "name": "unowned", "execution": { "kind": "routed" } },
+            { "name": "web_search", "owner": "chatgpt", "execution": native },
+            { "name": "unclear", "execution": { "kind": "future" } },
+        ]);
         let catalog = ToolCatalog::new();
-        catalog
-            .register_from(
-                "tool-gate",
-                vec![
-                    routed("read_file"),
-                    ToolSpec {
-                        name: "web_search".into(),
-                        owner: "chatgpt".into(),
-                        description: "search".into(),
-                        input_schema: json!({"type":"object"}),
-                        execution: ToolExecution::ProviderNative {
-                            provider: "chatgpt".into(),
-                        },
-                    },
-                ],
-            )
-            .await;
-        assert_eq!(catalog.project_names(&["web_search".into()]).await.len(), 1);
+        let parsed = ToolCatalog::parse_tools(&tools);
+        catalog.register_from("tool-gate", parsed).await;
+        let names = ["web_search", "unowned", "read_file", "unclear"].map(str::to_owned);
+        let found = catalog.project_names(&names).await;
+        let found: Vec<_> = found
+            .iter()
+            .map(|tool| {
+                (
+                    tool.name.as_str(),
+                    tool.owner.as_str(),
+                    tool.execution.is_routed(),
+                )
+            })
+            .collect();
         assert_eq!(
-            catalog.owner_of("read_file").await.as_deref(),
-            Some("basic-tools")
-        );
-        assert_eq!(catalog.owner_of("web_search").await, None);
-    }
-
-    #[test]
-    fn parses_owner_and_closed_execution_with_routed_omission() {
-        let parsed = ToolCatalog::parse_tools(&json!([
-            {"name":"read_file","owner":"basic-tools","parameters":{},"execution":{"kind":"routed"}},
-            {"name":"legacy","parameters":{}},
-            {"name":"web_search","owner":"chatgpt","parameters":{},"execution":{"kind":"provider_native","provider":"chatgpt"}},
-            {"name":"bad","execution":{"kind":"future"}}
-        ]));
-        assert_eq!(parsed.len(), 3);
-        assert_eq!(parsed[0].owner, "basic-tools");
-        assert!(parsed[1].execution.is_routed());
-        assert_eq!(parsed[2].execution.native_provider(), Some("chatgpt"));
-    }
-
-    #[tokio::test]
-    async fn registration_supplies_legacy_owner() {
-        let catalog = ToolCatalog::new();
-        let mut legacy = routed("read_file");
-        legacy.owner.clear();
-        catalog.register_from("tool-gate", vec![legacy]).await;
-        assert_eq!(
-            catalog.owner_of("read_file").await.as_deref(),
-            Some("tool-gate")
+            found,
+            [
+                ("web_search", "chatgpt", false),
+                ("unowned", "tool-gate", true),
+                ("read_file", "basic-tools", true),
+            ]
         );
     }
 }

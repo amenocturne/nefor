@@ -1,5 +1,6 @@
 mod client;
 mod request;
+mod routed;
 
 pub use client::{WebClient, WebError};
 pub use request::{
@@ -7,3 +8,4 @@ pub use request::{
     ScreenshotOperation, SearchEndpointResponse, SearchInput, SearchQuery, SearchRequest,
     SearchResponse, SearchSettings, WebCommand,
 };
+pub(crate) use routed::{cancel, start};

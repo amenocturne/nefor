@@ -204,15 +204,6 @@ local function lower_operation(name, args)
   return { ref_id = args.url, pageno = args.page }
 end
 
--- The IDs under which the provider groups one agent's web requests.
-local function stable_scope(invocation)
-  local scope = {}
-  for _, key in ipairs({ "conversation_id", "root_conversation_id", "run_scope", "session_id" }) do
-    scope[key] = invocation[key]
-  end
-  return next(scope) and scope or nil
-end
-
 local COMPACTION_FORMAT = "chatgpt.responses.compaction.v1"
 
 local function translator(name)
@@ -295,13 +286,9 @@ local function translator(name)
     web_request = {
       kind = kinds.web_request,
       id = call.id,
-      caller_id = body.caller_id,
-      invoking_from = body.from,
-      name = tool_name,
       model = body.model or invocation.model,
-      scope = stable_scope(invocation),
+      -- The process groups the web requests of one conversation by its ID.
       invocation = body.invocation,
-      settings = { allowed_callers = { "direct" }, external_web_access = true },
       commands = { [WEB_COMMANDS[tool_name]] = { lower_operation(tool_name, args) } },
     }
   end
@@ -323,12 +310,7 @@ local function translator(name)
       t.tool_source.invoke(body)
       return web_request
     elseif body.kind == cancel_kind then
-      local call = t.tool_source.cancel(body)
-      local request = call and call.request
-      if not request or not request.invocation then return nil end
-      return { kind = kinds.web_cancel, id = body.id, caller_id = request.caller_id,
-        invoking_from = request.from, model = request.model or request.invocation.model,
-        invocation = request.invocation }
+      return t.tool_source.cancel(body) and { kind = kinds.web_cancel, id = body.id } or nil
     end
     return base_inbound(env)
   end

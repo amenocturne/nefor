@@ -21,11 +21,6 @@ pub struct Cli {
     #[arg(long = "base-url", default_value = DEFAULT_BASE_URL, value_parser = trim_trailing_slash, global = true)]
     pub base_url: String,
 
-    /// Optional elapsed limit for recovering a transient Responses stream.
-    /// Omit it for autonomous recovery that continues until success or cancel.
-    #[arg(long = "stream-retry-timeout-seconds", global = true)]
-    pub stream_retry_timeout_seconds: Option<u64>,
-
     /// How long a request may wait for response headers before it is retried.
     #[arg(long = "response-headers-timeout-ms", default_value_t = StreamLimits::default().response_headers.as_millis() as u64, value_parser = clap::value_parser!(u64).range(1..), global = true)]
     pub response_headers_timeout_ms: u64,
@@ -51,34 +46,11 @@ pub struct LoginArgs {
     pub open_browser: bool,
 }
 
-#[derive(Debug, Clone)]
-pub struct ServeArgs {
-    pub provider_name: String,
-    pub base_url: String,
-    pub stream_retry_timeout_seconds: Option<u64>,
-}
-
-impl ServeArgs {
-    pub fn event_prefix(&self) -> String {
-        format!("{}.", self.provider_name)
-    }
-}
-
 impl From<&Cli> for StreamLimits {
     fn from(cli: &Cli) -> Self {
         Self {
             response_headers: Duration::from_millis(cli.response_headers_timeout_ms),
             idle: Duration::from_millis(cli.stream_idle_timeout_ms),
-        }
-    }
-}
-
-impl From<&Cli> for ServeArgs {
-    fn from(cli: &Cli) -> Self {
-        Self {
-            provider_name: cli.provider_name.clone(),
-            base_url: cli.base_url.clone(),
-            stream_retry_timeout_seconds: cli.stream_retry_timeout_seconds,
         }
     }
 }
@@ -97,12 +69,6 @@ mod tests {
         assert!(cli.command.is_none());
         assert_eq!(cli.provider_name, DEFAULT_PROVIDER_NAME);
         assert_eq!(cli.base_url, DEFAULT_BASE_URL);
-        assert_eq!(cli.stream_retry_timeout_seconds, None);
-    }
-
-    #[test]
-    fn removed_web_search_switch_is_rejected() {
-        assert!(Cli::try_parse_from(["chatgpt-provider", "--web-search", "cached"]).is_err());
     }
 
     #[test]
@@ -117,16 +83,6 @@ mod tests {
         .expect("parse");
         assert_eq!(cli.provider_name, "alt");
         assert_eq!(cli.base_url, "https://example.com/api");
-        let serve: ServeArgs = (&cli).into();
-        assert_eq!(serve.event_prefix(), "alt.");
-    }
-
-    #[test]
-    fn stream_retry_timeout_is_optional() {
-        let cli =
-            Cli::try_parse_from(["chatgpt-provider", "--stream-retry-timeout-seconds", "120"])
-                .expect("parse timeout");
-        assert_eq!(cli.stream_retry_timeout_seconds, Some(120));
     }
 
     #[test]

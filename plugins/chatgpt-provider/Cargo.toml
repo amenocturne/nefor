@@ -19,7 +19,7 @@ test = false
 [dependencies]
 nefor-provider-toolkit = { path = "../../crates/nefor-provider-toolkit" }
 tokio = { workspace = true }
-tokio-util = { workspace = true }
+tokio-util = { workspace = true, features = ["rt"] }
 thiserror = { workspace = true }
 anyhow = { workspace = true }
 serde = { workspace = true }

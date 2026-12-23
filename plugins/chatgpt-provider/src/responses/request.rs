@@ -37,6 +37,45 @@ pub struct ResponsesApiRequest {
     pub text: Option<TextControls>,
 }
 
+impl ResponsesApiRequest {
+    /// The fields nefor always sends the same way. The service keeps nothing
+    /// of a request: each one brings the whole conversation.
+    pub(crate) fn new(
+        model: &str,
+        conversation: &str,
+        instructions: String,
+        input: Vec<ResponseItem>,
+        tools: Vec<Value>,
+    ) -> Self {
+        Self {
+            model: model.to_owned(),
+            instructions,
+            input,
+            tools,
+            tool_choice: "auto".into(),
+            parallel_tool_calls: false,
+            reasoning: None,
+            store: false,
+            stream: true,
+            include: Vec::new(),
+            service_tier: None,
+            prompt_cache_key: Some(super::thread_id(conversation)),
+            text: None,
+        }
+    }
+
+    /// `None` for a model that does not reason: it refuses the field. The
+    /// reasoning comes back sealed, for the next request to bring along.
+    pub(crate) fn set_reasoning(&mut self, effort: Option<Option<ReasoningEffort>>) {
+        self.include = match effort {
+            Some(_) => vec!["reasoning.encrypted_content".into()],
+            None => Vec::new(),
+        };
+        let summary = Some(ReasoningSummary::Concise);
+        self.reasoning = effort.map(|effort| Reasoning { effort, summary });
+    }
+}
+
 /// Reasoning-track controls. Codex's protocol crate splits these into
 /// two enums (`ReasoningEffort` in `openai_models.rs`,
 /// `ReasoningSummary` in `config_types.rs`) — we mirror that split so
@@ -97,12 +136,8 @@ pub enum ResponseItem {
         content: Vec<MessageContent>,
     },
     FunctionCall {
-        /// Server-assigned item id (`fc_…`). Populated on items
-        /// received via SSE so the dispatcher can correlate streamed
-        /// argument-delta events (keyed by item_id) back to the
-        /// originating call. Optional + skip_serializing_if so locally
-        /// constructed calls (e.g. tests, replay paths) don't have to
-        /// invent one.
+        /// The service's own ID (`fc_…`). A call that comes from a message has
+        /// none.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         id: Option<String>,
         name: String,
