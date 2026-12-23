@@ -247,6 +247,22 @@ for _, leave in ipairs {
   assert(errors[#errors]:find('disk full', 1, true), 'the reason is logged')
 end
 
+-- Once the session is open, what the recorder says while opening one changes
+-- nothing, and the screen goes on.
+do
+  install()
+  event(sessions.session_start { session_id = 'current', producer_id = 'recorder' }, 'sessions')
+  local shown = #outputs
+  event(sessions.session_start { session_id = 'other', producer_id = 'other', from_resume = true, resume_id = 'other' }, 'sessions')
+  event(sessions.session_start { session_id = 'other', producer_id = 'other' }, 'an-actor')
+  event(sessions.resume_ended { session_id = 'other', producer_id = 'other', resume_id = 'other' }, 'sessions')
+  event(sessions.transition_failed { operation = 'resume', message = 'no' }, 'sessions')
+  event(sessions.session_end { session_id = 'current', producer_id = 'recorder' }, 'sessions')
+  assert(#outputs == shown and #shutdowns == 0)
+  event(chat.error_appended { title = 'later', message = 'still shown' }, 'engine')
+  assert(#outputs == shown + 1)
+end
+
 -- What a provider reported before the session opened is shown, and the screen
 -- asks for account usage once, after the resume has ended.
 do

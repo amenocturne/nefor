@@ -120,10 +120,12 @@ function M.new(options)
   end
 
   -- What the recorder (libs/sessions) reports. It opens one session per engine:
-  -- it says so once, or once that it can't.
+  -- it says so once, or once that it can't. The same said again is a mistake of
+  -- the config, and changes nothing.
   local on = {}
 
   on[session.session_start.kind] = function(entry, msg)
+    if phase ~= "waiting" then return end
     current = msg.body
     if current.from_resume then
       phase = "reading"
@@ -135,6 +137,7 @@ function M.new(options)
   end
 
   on[session.resume_ended.kind] = function()
+    if phase ~= "reading" then return end
     local shown, err = show_all(prepared)
     if not shown then return close(1, err) end
     prepared = nil
@@ -145,6 +148,7 @@ function M.new(options)
   -- There is no such session, or it can't be written. Nothing is lost, so the
   -- person can try another.
   on[session.transition_failed.kind] = function(_entry, msg)
+    if phase ~= "waiting" then return end
     local reason = msg.body.message
     if exec then
       print_error(reason)
