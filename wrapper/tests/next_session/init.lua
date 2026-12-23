@@ -211,7 +211,7 @@ actor.spawn {
       peer_saw_live = true
       stop_when_done()
     elseif kind == protocol.transition_failed.kind or kind == protocol.persistence_failed.kind then
-      if not (corrupt and resume and kind == protocol.transition_failed.kind) then fail(body.message) end
+      fail(body.message)
     end
   end,
 }
@@ -238,8 +238,6 @@ end
 if resume then
   local path = data .. "/sessions/" .. resume .. ".jsonl"
   if corrupt then
-    -- Valid JSON, invalid canonical row: force the seed binding to reject
-    -- the last member, after it has decoded all preceding members.
     local fh = assert(io.open(path, "a"))
     assert(fh:write('{"payload":"missing required fields"}\n'))
     assert(fh:close())
