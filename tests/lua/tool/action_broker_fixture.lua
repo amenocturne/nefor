@@ -3,8 +3,7 @@ package.path = root .. "/lua/?.lua;" .. root .. "/lua/?/init.lua;"
   .. root .. "/plugins/tool-gate/lua/?.lua;" .. root .. "/plugins/tool-gate/lua/?/init.lua;" .. package.path
 local runtime = require("core.actor")
 local sessions = assert(require("libs.sessions").new { root = nefor.fs.data_root() .. "/sessions" })
--- The saved session is published before anything else reaches the log; its
--- opening becomes live once the backend is ready.
+-- Read the saved session before actors attach. Activate it when the backend is ready.
 local saved = assert(sessions.open_saved("saved", function() end))
 local emit = require("core.envelope").emit_as
 local event = require("core.event")

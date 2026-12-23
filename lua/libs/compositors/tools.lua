@@ -504,12 +504,32 @@ function M.capability_tools_spec(opts)
 
   local gate_ready, plugin_ready = false, false
   local cancel_kind = tool_protocol.addressed(name, tool_protocol.cancel).kind
-  local function receive(entry)
+  local function tool_event(entry)
     if entry.origin ~= "step" or (entry.target ~= nil and entry.target ~= name) then return end
     local ev = event.decode(entry)
-    if not ev or ev.decoded.type ~= "event" then return end
+    if ev and ev.decoded.type == "event" then return ev end
+  end
+
+  local function gate_hello(ev)
+    return ev.decoded.from == gate and ev.kind == gate .. ".hello"
+  end
+
+  -- Only this process's gate can be ready. Commands before attachment stay inert.
+  local function read_old(rows, file_count)
+    for i = file_count + 1, #rows do
+      local ev = tool_event(rows[i])
+      if ev and gate_hello(ev) then
+        gate_ready = true
+        return
+      end
+    end
+  end
+
+  local function receive(entry)
+    local ev = tool_event(entry)
+    if not ev then return end
     local body, from = ev.body, ev.decoded.from
-    if from == gate and body.kind == gate .. ".hello" then
+    if gate_hello(ev) then
       gate_ready = true
       if plugin_ready then source.advertise(gate) end
     end
@@ -620,6 +640,7 @@ function M.capability_tools_spec(opts)
       return plugin.send { id = id, operation = "capability.cancel" }
     end,
   })
+  plugin.read_old = read_old
   plugin.source = source
   plugin.dependency_lost = dependency_lost
   return plugin
