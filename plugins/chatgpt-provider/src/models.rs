@@ -205,9 +205,17 @@ pub(crate) async fn set_reasoning(provider: &Provider, body: &Value) -> Sent {
 pub(crate) fn reasoning_effort(value: &Value) -> Result<Option<ReasoningEffort>, String> {
     match value.as_str() {
         None | Some("") => Ok(None),
-        Some(name) => serde_json::from_value(value.clone())
-            .map(Some)
-            .map_err(|_| format!("unsupported reasoning effort `{name}`")),
+        Some(name) => {
+            // The ways people write them.
+            let effort = match name.to_ascii_lowercase().as_str() {
+                "off" => "none".into(),
+                "x-high" => "xhigh".into(),
+                effort => effort.to_owned(),
+            };
+            serde_json::from_value(effort.into())
+                .map(Some)
+                .map_err(|_| format!("unsupported reasoning effort `{name}`"))
+        }
     }
 }
 
@@ -280,14 +288,18 @@ mod tests {
 
     #[test]
     fn an_effort_is_one_the_service_knows() {
-        assert_eq!(
-            reasoning_effort(&json!("xhigh")),
-            Ok(Some(ReasoningEffort::XHigh))
-        );
+        for (name, effort) in [
+            ("low", ReasoningEffort::Low),
+            ("High", ReasoningEffort::High),
+            ("off", ReasoningEffort::None),
+            ("x-high", ReasoningEffort::XHigh),
+        ] {
+            assert_eq!(reasoning_effort(&json!(name)), Ok(Some(effort)), "{name}");
+        }
         assert_eq!(reasoning_effort(&Value::Null), Ok(None));
         assert_eq!(
-            reasoning_effort(&json!("huge")),
-            Err("unsupported reasoning effort `huge`".into())
+            reasoning_effort(&json!("Huge")),
+            Err("unsupported reasoning effort `Huge`".into())
         );
     }
 }
