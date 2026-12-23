@@ -1304,7 +1304,7 @@ async fn example_openrouter_settings() -> String {
     let _ = std::fs::remove_file(example.join("config/local.lua"));
     std::fs::write(
         example.join("config/local.lua"),
-        "return { provider = 'openrouter' }\n",
+        "return { provider = 'openrouter', model = 'fixture-model' }\n",
     )
     .unwrap();
     let da = scratch.path().join("da");
@@ -1380,12 +1380,12 @@ async fn configured_openrouter_session_total_reopens_from_the_session_file_alone
         .unwrap();
         let runtime = root.join("example/runtime");
         fs::create_dir_all(&runtime).unwrap();
-        for name in ["settings.lua", "providers.lua"] {
+        for name in ["settings.lua", "providers.lua", "write_folders.lua"] {
             fs::copy(example_dir().join("runtime").join(name), runtime.join(name)).unwrap();
         }
         fs::write(
             config.join("local.lua"),
-            "return { provider = 'openrouter' }\n",
+            "return { provider = 'openrouter', model = 'fixture-model' }\n",
         )
         .unwrap();
     }

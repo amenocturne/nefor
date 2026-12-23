@@ -2,11 +2,13 @@
 
 ## Settings
 
-[`config/settings.lua`](../config/settings.lua) holds the model, the reasoning effort, skill
-folders, write folders, approvals and timeouts, and names the files for everything else.
+[`config/settings.lua`](../config/settings.lua) holds the provider, the model for each
+provider (`models`), the reasoning effort, skill folders, write folders, approvals and
+timeouts, and names the files for everything else.
 
 Settings for one machine go in `config/local.lua`, which Git ignores. It returns a table
-with the same names, and what it says wins:
+with the same names. It can also have `model`, for the provider it chooses, instead of an
+entry in `models`:
 
 ```lua
 return {
@@ -18,9 +20,12 @@ return {
 ```
 
 `NEFOR_DEFAULT_PROVIDER`, `NEFOR_DEFAULT_MODEL`, `NEFOR_SESSIONS_DIR` and
-`NEFOR_STARTUP_TIMEOUT_MS` replace a setting too, unless `config/local.lua` has it. The
-options `--model` and `--effort` win over all of them. If `config/local.lua` can't be
-loaded, startup stops and says why.
+`NEFOR_STARTUP_TIMEOUT_MS` win over `config/settings.lua`, `config/local.lua` wins over
+them, and the options `--model` and `--effort` win over everything.
+
+A setting that is misspelt, has a value of the wrong kind, or names a provider or a folder
+that doesn't exist stops the start, and the message says which one and where it was set.
+The same goes for a `config/local.lua` that can't be loaded.
 
 ## Prompts
 
@@ -37,6 +42,12 @@ folders are also looked up in every other project: when an agent first does some
 there, it is told once which skills that project has. To load one of them, it passes the
 project's path to `skill`. Starting in a subfolder of a repository doesn't make it a
 project of its own.
+
+## Tools
+
+The tools of this configuration are listed in [`tools.lua`](../tools.lua), which shows how to
+write one. `mag/lib/nefor/toolsets.json` says which agents may use it; see [Providers and
+tools](providers-and-tools.md).
 
 ## Providers
 

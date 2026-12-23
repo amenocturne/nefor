@@ -1,24 +1,28 @@
 -- Where the models are.
 --
--- The mock always starts. Another provider starts when config/settings.lua chooses it,
--- when config/local.lua says `<its name> = true`, or when its variable (`enable`) is set
--- to 1. Whichever have started can be chosen in the chat with /model.
+-- An entry without `enable`, like the mock, always starts. Another one starts when
+-- config/settings.lua chooses it, when config/local.lua says `<its name> = true`, or when
+-- the environment variable in `enable` is 1. The person can switch between those that
+-- have started with /model.
 --
--- Most services speak the protocol of OpenAI's chat completions. To use one more, copy
--- the ollama entry, or put a table like it into `extra_providers` of config/local.lua.
--- The key for such a service is read from OPENAI_PROVIDER_API_KEY.
+-- `kind` says which program talks to the provider (runtime/providers.lua): `chatgpt`,
+-- `mock`, or `openai` for the many services that speak the protocol of OpenAI's chat
+-- completions. To use one more of those, copy the ollama entry, or put a table like it
+-- into `extra_providers` of config/local.lua. All of them read their key from the one
+-- variable OPENAI_PROVIDER_API_KEY, unless the entry has a `static_token`. So two services
+-- with a key of their own need a `static_token` in at least one of them.
 
--- When a request can't be sent or breaks off: up to 8 attempts, each after twice the
--- wait of the one before, then a minute's break; 6 times that. ChatGPT has its own.
+-- What happens when a request can't be sent or breaks off. The attempts of a round wait
+-- longer and longer; after a round there is a longer break. ChatGPT has rules of its own.
 local retry = {
-  max_attempts = 8,
+  max_attempts = 8,           -- of a round
   max_rounds = 6,
-  initial_delay_ms = 500,
-  backoff_multiplier = 2,
-  max_delay_ms = 30000,
-  round_cooldown_ms = 60000,
-  jitter_bps = 1000, -- waits differ by up to 10%, so that clients don't return together
-  response_headers_timeout_ms = 120000,
+  initial_delay_ms = 500,     -- before the second attempt …
+  backoff_multiplier = 2,     -- … and this many times longer before each further one,
+  max_delay_ms = 30000,       -- up to this
+  round_cooldown_ms = 60000,  -- the break between two rounds
+  jitter_bps = 1000,          -- how much a wait may differ, in hundredths of a percent
+  response_headers_timeout_ms = 120000, -- until the answer begins
   -- The longest silence in an answer. A model that thinks for longer still sends
   -- something to say so.
   stream_idle_timeout_ms = 300000,
@@ -27,20 +31,19 @@ local retry = {
   stream_event_timeout_ms = 900000,
 }
 
--- `kind` says which program talks to the provider (runtime/providers.lua). What an
--- account has used is shown in the status line under its `usage_id`.
 return {
   retry = retry, -- for every provider of kind "openai" without a `transport_retry` of its own
   { name = "mock-plugin", kind = "mock",
     -- What it answers.
     mock_script = os.getenv("NEFOR_MOCK_PROVIDER_SCRIPT") or "mock-provider/init.lua" },
   { name = "chatgpt", kind = "chatgpt", enable = "NEFOR_ENABLE_CHATGPT",
-    usage_id = "chatgpt/subscription",
     response_headers_timeout_ms = retry.response_headers_timeout_ms,
     stream_idle_timeout_ms = retry.stream_idle_timeout_ms },
   { name = "openrouter", kind = "openai", enable = "NEFOR_ENABLE_OPENROUTER",
     base_url = "https://openrouter.ai/api",
-    usage_id = "openrouter/session-total" },
+    -- It says what each answer costs. The status line and /usage show the sum. (What is
+    -- left of a ChatGPT plan is always there.)
+    reports_cost = true },
   { name = "ollama", kind = "openai", enable = "NEFOR_ENABLE_OLLAMA",
     base_url = "http://localhost:11434",
     static_token = "ollama-local" }, -- it takes any

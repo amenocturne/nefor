@@ -5,7 +5,7 @@
 -- none of them allows is "unsure", and the permission mode decides what follows. Don't
 -- add --interactive or --autonomous: they make that decision in da.
 --
--- To allow one more command, add "--allow", "just test" to `Default`.
+-- To allow one more command, whatever follows it, add "--allow", "just test" to `Default`.
 return {
   -- For the workflows of an agent that may only read. "Unsure" is refused here in every
   -- mode, and no model is asked, so nothing gets through because it looked harmless.

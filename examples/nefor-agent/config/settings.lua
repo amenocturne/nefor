@@ -2,17 +2,21 @@
 -- relies on a value being what it is now. The next session picks it up.
 --
 -- For one machine only, put the same names in config/local.lua (Git ignores it). It
--- returns a table like this one, and what it says wins:
+-- returns a table like this one, with `model` for the model of the chosen provider:
 --
---   return { provider = "chatgpt", reasoning_effort = "medium" }
+--   return { provider = "chatgpt", model = "gpt-5.5", reasoning_effort = "medium" }
 --
--- For one start, use the command line: `nefor --model chatgpt/gpt-5.6-sol --effort low`.
+-- For one start, use the command line: `nefor --model chatgpt/gpt-5.5 --effort low`. What
+-- wins, from the weakest: this file, the environment (NEFOR_DEFAULT_PROVIDER,
+-- NEFOR_DEFAULT_MODEL, NEFOR_SESSIONS_DIR, NEFOR_STARTUP_TIMEOUT_MS), config/local.lua,
+-- the command line. A setting that is misspelt or can't be right stops the start.
 --
 -- What else there is to change, each in a file of its own:
 --
 --   config/providers.lua         where the models are, and how long to wait for them
 --   config/classifier.lua        which commands count as safe
 --   prompt-sources/              what the lead and the workers are told
+--   tools.lua                    tools of your own
 --   mag/lib/nefor/toolsets.json  which tools which agent may use
 --   config/mag-authoring.lua     what agents learn about writing workflows
 --   frontend/chat/init.lua       the welcome text, @path completion, the status line
@@ -23,14 +27,17 @@ return {
 
   -- One of config/providers.lua. The mock answers from a script and needs no account.
   provider = "mock-plugin",
-  model = "mock-model",
-  -- The model to use with a provider, instead of the one above.
-  provider_models = { chatgpt = "gpt-5.6-sol" },
+  -- The model to start with, for each provider that can be the one above.
+  models = {
+    ["mock-plugin"] = "mock-model",
+    chatgpt = "gpt-5.6-sol",
+  },
   reasoning_effort = "xhigh", -- low, medium, high or xhigh
   -- When a long conversation is shortened by itself. { kind = "Disabled" } leaves it to
   -- /compact. With { soft_percent = 60, step_percent = 10, hard_percent = 90 } the model
   -- is told when 60% of its context is used, then at 70% and 80%, and may do it itself;
-  -- at 90% it happens. Only ChatGPT can do it.
+  -- at 90% it happens. Only ChatGPT can do it. With another provider every request would
+  -- fail, so nefor doesn't start with one, and /model shouldn't switch to one.
   compaction_policy = { kind = "Disabled" },
 
   -- === Skills and sessions ===
@@ -43,16 +50,15 @@ return {
   --
   -- Each choice says what the config thinks: "safe", or "unsure" or "denied" with a
   -- reason. What follows from it depends on the permission mode: /safe asks about
-  -- "unsure", /auto refuses it, /yolo runs everything.
+  -- "unsure", /auto refuses it, /yolo runs it, and also what is "denied". An agent with
+  -- the policy ReadOnly never gets more than "safe", in any mode.
 
   -- Files may be written in the folder nefor was started in, and in these. A path is
   -- absolute or starts with ~/, and symbolic links are followed first.
   write_folders = {},
   create_worktree = { "unsure", "it creates a Git worktree and a branch" },
   open_worktree = { "unsure", "it opens a Git worktree outside the session" },
-  -- Commands that are safe without asking the classifier. Each is a function, like
-  -- function(command) return command == "git status" end.
-  command_fastpaths = {},
+  -- Which commands are safe is said in config/classifier.lua.
 
   -- === Waiting ===
 

@@ -25,8 +25,8 @@ fn run_lua_test(lua: &Lua, path: &std::path::Path) {
     }
 }
 
-#[test]
-fn example_startup_parser_and_mode_application() {
+/// A Lua state with the shared libraries, and the repository's root as `root`.
+fn lua_with_libraries() -> Lua {
     let lua = Lua::new();
     let nefor = lua.create_table().unwrap();
     nefor_lua_executor::lua::bindings::install_json(&lua, &nefor).unwrap();
@@ -45,6 +45,21 @@ fn example_startup_parser_and_mode_application() {
     lua.globals()
         .set("root", root.display().to_string())
         .unwrap();
+    lua
+}
+
+#[test]
+fn a_wrong_setting_stops_the_example_and_is_named() {
+    run_lua_test(
+        &lua_with_libraries(),
+        &repo_root().join("tests/lua/nefor-agent/settings_test.lua"),
+    );
+}
+
+#[test]
+fn example_startup_parser_and_mode_application() {
+    let lua = lua_with_libraries();
+    let root = repo_root();
     run_lua_test(&lua, &root.join("tests/lua/nefor-agent/startup_test.lua"));
     run_lua_test(
         &lua,
@@ -317,7 +332,7 @@ async fn unknown_provider_stops_startup_with_exit_2() {
         assert!(output.stdout.is_empty(), "{output:?}");
         assert!(
             String::from_utf8_lossy(&output.stderr)
-                .contains("unknown_provider_kind: extra_providers: witness has the unknown kind \"fixture-unknown\""),
+                .contains("invalid_setting: config/local.lua: `extra_providers`: \"witness\" has the kind \"fixture-unknown\""),
             "{output:?}"
         );
     }

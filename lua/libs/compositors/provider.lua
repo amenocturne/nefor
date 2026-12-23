@@ -479,6 +479,7 @@ function M.spawn_spec(name, command, opts)
     name = name,
     command = command,
     source = provider_tools,
+    compaction_capability = translator.compaction_capability,
     from_plugin = from_plugin,
     to_plugin = to_plugin,
     -- Reads every row before `to_plugin` acts on it, so a request finds its

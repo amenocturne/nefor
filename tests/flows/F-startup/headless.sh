@@ -69,7 +69,7 @@ flow_assert F-startup-06 grep -Fxq "nefor: invalid_local_config: $local_config: 
 
 printf '%s\n' 'return { extra_providers = { [1] = { kind = "mock", name = "first" }, [3] = { kind = "mock", name = "third" } } }' > "$local_config"
 flow_assert F-startup-06 reject_local_config
-flow_assert F-startup-06 grep -Fxq 'nefor: invalid_local_config: extra_providers must be a list of named provider specifications' broken.err
+flow_assert F-startup-06 grep -Fxq 'nefor: invalid_setting: config/local.lua: `extra_providers` must be a list of providers, each with a name and a kind (config/providers.lua)' broken.err
 
 # The normal runs above use the real example agent's wiring. Remove just the
 # mock provider's selection callback from the disposable copy and boot again.

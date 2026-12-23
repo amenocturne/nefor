@@ -25,10 +25,6 @@ local account_usage = require("nefor.account_usage_protocol")
 local history = require("frontend.chat.history")
 local quota_policy = require("frontend.chat.quota_policy")
 
--- What the providers say about an account: in the status line, and for /usage.
-local usage_ids = {}
-for _, provider in ipairs(require("config.providers")) do usage_ids[#usage_ids + 1] = provider.usage_id end
-
 local presentation = {
   -- One centered line per entry. Use {} to hide the welcome banner.
   welcome_banner_lines = {
@@ -47,28 +43,29 @@ local presentation = {
     },
   },
   inspector_result_timeout_ms = 5000,
-  usage = {
-    command_ids = usage_ids,
-    statusline_ids = usage_ids,
-  },
+  quota = nil, -- "none" hides what an account has used, in the status line and /usage
 }
 
 local M = {}
 
--- `opening` says which session is about to open, if the person already chose one.
-function M.new(settings, opening, saved_sessions)
-  local usage = presentation.usage
+-- `opening` says which session is about to open, if the person already chose one. `given`
+-- has the `saved_sessions` to choose from, the `popup` to begin with, and the `usage_ids`
+-- of the accounts the providers can report about.
+function M.new(settings, opening, given)
+  given = given or {}
+  local ids = given.usage_ids or {}
+  local usage = { command_ids = ids, statusline_ids = ids, quota = presentation.quota }
   local statusline = require("frontend.chat.statusline").build(usage, presentation.welcome_banner_lines)
   local slash = require("frontend.chat.slash").bind(usage, presentation.path_completion)
   local reduce = require("frontend.chat.controller").build {
-    submit = require("frontend.chat.commands").build(slash, usage, saved_sessions),
+    submit = require("frontend.chat.commands").build(slash, usage, given.saved_sessions),
   }
   reduce = require("frontend.chat.opening").wrap(reduce, slash)
   local view = require("frontend.chat.view").build { statusline = statusline, slash = slash }
 
   local initial = require("frontend.chat.state").new {
     opening = opening,
-    popup = settings.initial_popup,
+    popup = given.popup,
     provider = settings.provider,
     model = settings.model,
     reasoning_effort = settings.reasoning_effort,

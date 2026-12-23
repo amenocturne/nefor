@@ -47,15 +47,24 @@ function M.command.chatgpt(binary, provider)
   return command
 end
 
--- By `kind`. The translator turns the messages every actor knows into those of the
--- program and back.
+-- By `kind`: the program, the translator between the messages every actor knows and those
+-- of the program, what an entry must have, and what else it can have.
 local KINDS = {
-  mock = { binary = "mock-plugin", translator = "libs.mock-provider.translator" },
-  chatgpt = { binary = "chatgpt-provider", translator = "chatgpt-provider", has_tools = true },
-  openai = { binary = "openai-provider", translator = "openai-provider" },
+  mock = { binary = "mock-plugin", translator = "libs.mock-provider.translator", needs = "mock_script" },
+  chatgpt = { binary = "chatgpt-provider", translator = "chatgpt-provider", has_tools = true,
+    fields = { "base_url", "response_headers_timeout_ms", "stream_idle_timeout_ms", "extra_args" } },
+  openai = { binary = "openai-provider", translator = "openai-provider", needs = "base_url",
+    fields = { "static_token", "reports_cost", "transport_retry", "model", "extra_args" } },
 }
 
 -- === What an account has used ===
+
+-- How an account is called: `<provider>/<what is counted>`. Nothing for a provider that
+-- says nothing about it.
+function M.usage_id(provider)
+  if provider.kind == "chatgpt" then return provider.name .. "/subscription" end
+  if provider.reports_cost then return provider.name .. "/session-total" end
+end
 
 M.usage = {}
 
@@ -73,7 +82,7 @@ function M.usage.chatgpt(usage_id)
   }
 end
 
--- What the session has cost. OpenRouter says the price of an answer when it is asked to.
+-- What the session has cost, from the price of each answer. The second value asks for it.
 function M.usage.openai(usage_id)
   return {
     exposures = { { usage_id = usage_id, initial = { kind = "unknown" } } },
@@ -82,40 +91,84 @@ function M.usage.openai(usage_id)
       extension = "cost",
       byok_extension = "is_byok",
       currency = "USD",
-      event_kind = "openrouter.usage.cost_contribution.recorded",
+      event_kind = "openrouter.usage.cost_contribution.recorded", -- saved sessions have it
     } },
   }, { usage = { include = true } }
 end
 
 -- === Which ones start ===
 
+local function invalid(where, message)
+  return nil, { code = "invalid_setting", message = where .. ": " .. message }
+end
+
+-- What is wrong with an entry, or nothing. `names` are those of the entries before it.
+local function problem_with(provider, names)
+  if type(provider) ~= "table" or type(provider.name) ~= "string" or provider.name == "" then
+    return "every provider needs a name"
+  end
+  local name, kind = provider.name, KINDS[provider.kind]
+  if names[name] then return ("two providers are called %q"):format(name) end
+  if not kind then
+    return ("%q has the kind %q; there are mock, chatgpt and openai"):format(name, tostring(provider.kind))
+  end
+  if kind.needs and type(provider[kind.needs]) ~= "string" then return ("%q needs a `%s`"):format(name, kind.needs) end
+  local known = { name = true, kind = true, enable = true }
+  if kind.needs then known[kind.needs] = true end
+  for _, field in ipairs(kind.fields or {}) do known[field] = true end
+  for field in pairs(provider) do
+    if not known[field] then return ("%q has a `%s`, which a provider of kind %q doesn't use"):format(name, field, provider.kind) end
+  end
+end
+
 local YES = { ["1"] = true, ["true"] = true, ["TRUE"] = true, yes = true, YES = true }
 
--- The providers of `catalog` that start with these settings, and those the settings add.
--- `asked` is one that was named on the command line, if any.
-function M.choose(catalog, settings, asked)
-  local chosen, names = {}, {}
-  local function add(provider)
+-- The providers that start: those of `catalog` (config/providers.lua) that the settings
+-- or the environment ask for, and `extra_providers`.
+function M.choose(catalog, settings)
+  local chosen, started, names = {}, {}, {}
+  local function start(provider)
     if provider.kind == "openai" and not provider.transport_retry then
       local own = provider
       provider = { transport_retry = catalog.retry }
       for name, value in pairs(own) do provider[name] = value end
     end
-    chosen[#chosen + 1], names[provider.name] = provider, true
+    chosen[#chosen + 1], started[provider.name] = provider, true
   end
+
   for _, provider in ipairs(catalog) do
+    local problem = problem_with(provider, names)
+    if problem then return invalid("config/providers.lua", problem) end
+    names[provider.name] = true
     if not provider.enable or provider.name == settings.provider or settings[provider.name]
-        or YES[os.getenv(provider.enable)] then add(provider) end
+        or YES[os.getenv(provider.enable)] then start(provider) end
   end
   for _, provider in ipairs(settings.extra_providers or {}) do
-    if not KINDS[provider.kind] then
-      return nil, { code = "unknown_provider_kind",
-        message = ("extra_providers: %s has the unknown kind %q"):format(provider.name, provider.kind) }
-    end
-    add(provider)
+    local problem = problem_with(provider, names)
+    if problem then return invalid("config/local.lua", "`extra_providers`: " .. problem) end
+    names[provider.name] = true
+    start(provider)
   end
-  if asked and not names[asked] then return nil, { code = "unknown_provider", message = asked } end
+
+  if not started[settings.provider] then
+    local known = {}
+    for name in pairs(names) do known[#known + 1] = name end
+    table.sort(known)
+    return invalid(settings.provider_from, ("there is no provider %q; there are %s"):format(settings.provider,
+      table.concat(known, ", ")))
+  end
+  if not settings.model then
+    return invalid("config/settings.lua", ("`models` has no model for the provider %q"):format(settings.provider))
+  end
   return chosen
+end
+
+-- The accounts the chat can show, also of providers that haven't started: /usage says so.
+function M.usage_ids(catalog, settings)
+  local ids = {}
+  for _, provider in ipairs(catalog) do ids[#ids + 1] = M.usage_id(provider) end
+  for _, provider in ipairs(settings.extra_providers or {}) do ids[#ids + 1] = M.usage_id(provider) end
+  return ids
 end
 
 -- The programs of the chosen providers.
@@ -126,15 +179,16 @@ function M.binaries(chosen)
 end
 
 -- `opts`: the paths of the programs by name (`binaries`), the config's folder (`root`) and
--- the one of nefor's libraries (`lua_root`), the `tool_gate`, `selected_provider()`, and
--- `project_skills`, which says what skills a folder has (skills.lua).
+-- the one of nefor's libraries (`lua_root`), the `settings`, the `tool_gate`,
+-- `selected_provider()`, and `project_skills`, which says what skills a folder has
+-- (skills.lua).
 function M.actors(chosen, opts)
   local actors = {}
   for i, provider in ipairs(chosen) do
     local kind = KINDS[provider.kind]
     local command = M.command[provider.kind](opts.binaries[kind.binary], provider, opts.root, opts.lua_root)
-    local usage, additions
-    if provider.usage_id then usage, additions = M.usage[provider.kind](provider.usage_id) end
+    local usage_id, usage, additions = M.usage_id(provider), nil, nil
+    if usage_id then usage, additions = M.usage[provider.kind](usage_id) end
     local actor, err = compositor.spawn_spec(provider.name, command, {
       translator = require(kind.translator).translator,
       tool_gate = kind.has_tools and opts.tool_gate or nil,
@@ -146,6 +200,12 @@ function M.actors(chosen, opts)
       usage = usage,
     })
     if err then return nil, err end
+    -- Every request of such an agent would fail.
+    if provider.name == opts.settings.provider and opts.settings.compaction_policy.kind ~= "Disabled"
+        and actor.compaction_capability().kind ~= "supported" then
+      return invalid("config/settings.lua", ("`compaction_policy` needs a provider that can shorten a conversation, and %q can't; "
+        .. 'only ChatGPT can. Use { kind = "Disabled" }'):format(provider.name))
+    end
     actors[i] = compositor.json_lines(actor)
   end
   return actors

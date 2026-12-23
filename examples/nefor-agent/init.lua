@@ -12,11 +12,16 @@
 --                      tool calls │      │ results
 --                                 v      │
 --                                  gate ──> basic-tools      files
---                                       ──> read-only-tools  instructions, skills
+--                                       ──> read-only-tools  instruction files
+--                                       ──> own-tools        skills, and tools of your own
 --                                       ──> lead-workflow    workflows
 --
 -- A workflow is another graph, with agents and programs as its nodes. The lead writes
 -- one when the work is more than it should do itself, and `mag` runs it too.
+--
+-- All of this Lua runs inside nefor, in what its messages call the executor: it runs one
+-- function at a time, for each message. The programs, such as `mag` and the gate, are
+-- processes of their own.
 --
 -- This file says what is chosen, has the actors made, and starts them. To change what the
 -- agent uses, begin with config/settings.lua, which lists every place. The rest:
@@ -24,9 +29,17 @@
 --   actors.lua  who does what: the actors, and how they are connected
 --   nodes/      who does the work of a graph's nodes (the map is in nodes/init.lua)
 --   frontend/   the chat, and `nefor exec` (the map is in frontend/startup.lua)
---   skills.lua  the tool that loads a skill
+--   tools.lua   the config's own tools, and yours
+--   skills.lua  where skills are found, and what agents hear of them
 --   mag/        the lead's graph, and what workflows can import
---   runtime/    the parts that are too long for this file and actors.lua
+--   runtime/    the parts that are too long for this file and actors.lua:
+--
+--     launch_arguments.lua, settings.lua, packages.lua    what this start needs, checked
+--     prompts.lua, tools.lua, providers.lua               made for actors.lua
+--     model_snapshot.lua    which models a workflow can use
+--     write_folders.lua     where files may be written
+--     session_opening.lua, process_loss.lua, shutdown.lua    the session's beginning, what
+--                           happens when a program stops, and its end
 
 local ROOT = NEFOR_CONFIG_DIR
 local launch_arguments = dofile(ROOT .. "/runtime/launch_arguments.lua")
@@ -55,20 +68,20 @@ if only_install then return nefor.engine.exit(0) end
 -- === What is chosen ===
 
 -- From config/settings.lua, the environment, config/local.lua and the command line. The
--- later ones win.
-local settings, settings_err = require("runtime.settings").resolve(require("config.settings"))
-if settings_err then return stop(settings_err) end
-local saved_sessions = require("frontend.chat.session_picker").new(settings.sessions_folder)
-local launch, launch_err = launch_arguments.read(argv, channel, saved_sessions)
+-- later ones win, and a mistake in any of them ends the start here.
+local launch, launch_err = launch_arguments.read(argv, channel)
 if launch_err then return stop(launch_err) end
-settings.provider = launch.provider or settings.provider
-settings.model = launch.model or settings.model
-settings.reasoning_effort = launch.effort or settings.reasoning_effort
-settings.initial_popup = launch.popup
-
+local catalog = require("config.providers")
+local settings, settings_err = require("runtime.settings").resolve(require("config.settings"), catalog, launch)
+if settings_err then return stop(settings_err) end
 local providers = require("runtime.providers")
-local chosen_providers, chosen_err = providers.choose(require("config.providers"), settings, launch.provider)
+local chosen_providers, chosen_err = providers.choose(catalog, settings)
 if chosen_err then return stop(chosen_err) end
+
+-- `--last` and `--picker` need to know what is in the folder of the sessions.
+local saved_sessions = require("frontend.chat.session_picker").new(settings.sessions_folder)
+local _, session_err = launch_arguments.choose_session(launch, saved_sessions)
+if session_err then return stop(session_err) end
 
 -- Every program has to be there before anything starts.
 local programs, programs_err = packages.programs {
@@ -102,21 +115,15 @@ local instructions = agent.find_project and require("frontend.instruction_startu
   failed = fail,
 } or nil
 
-local provider_names = {}
-for _, provider in ipairs(agent.providers) do provider_names[provider.name] = true end
 local frontend = require("frontend.startup").prepare {
-  launch = launch, settings = settings, sessions = agent.sessions, saved_sessions = saved_sessions,
-  loop = loop, shutdown = shutdown, fail = fail, instructions = instructions,
-  validate_import = agent.validate_saved, timeout_ms = settings.startup_timeout_ms,
-  required_plugins = { mag.name, agent.gate, tools.git.name, agent.files },
-  selected_provider = agent.selected_provider, tool_readiness = agent.tool_readiness,
-  tool_gate = agent.gate, provider_peers = provider_names, inspector = agent.inspector,
-  when_terminal_projection_ready = workflows.when_terminal_projection_ready,
+  agent = agent, settings = settings, launch = launch, saved_sessions = saved_sessions,
+  instructions = instructions, shutdown = shutdown, fail = fail,
 }
 
 -- === Starting ===
 
--- The executor calls these two: with what a program has written, and when one stops.
+-- The executor calls these two by name: with what a program has written, and when one
+-- stops.
 local actor = require("core.actor")
 invoke_from_plugin_batch = actor.invoke_from_plugin_batch
 on_process_observation = require("runtime.process_loss") {

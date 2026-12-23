@@ -1,4 +1,4 @@
--- Whether the chat shows what accounts have used: `usage.quota = "none"` in
+-- Whether the chat shows what accounts have used: `quota = "none"` in
 -- chat/init.lua takes /usage and the status line's part away. How full the
 -- model's context is stays either way.
 

@@ -4,7 +4,7 @@ local config_root = './example'
 package.path = config_root .. '/?.lua;' .. config_root .. '/?/init.lua;'
   .. lua_root .. '/?.lua;' .. lua_root .. '/?/init.lua;'
   .. lua_root .. '/../plugins/openai-provider/lua/?/init.lua'
-local config = assert(require('runtime.settings').resolve(require('config.settings')))
+local config = assert(require('runtime.settings').resolve(require('config.settings'), {}, {}))
 local phase = assert(os.getenv('FIXTURE_PHASE'))
 local restored = os.getenv('FIXTURE_SESSION_ID')
 local actor = require('core.actor')
@@ -29,7 +29,9 @@ for _, candidate in ipairs(require("config.provider_settings")) do
   if candidate.name == 'openrouter' then p = candidate end
 end
 assert(p and p.kind == 'openai')
-local usage, request_additions = require('runtime.providers').usage[p.kind](p.usage_id)
+local providers = require('runtime.providers')
+assert(providers.usage_id(p) == usage_id)
+local usage, request_additions = providers.usage[p.kind](usage_id)
 local manager = require('libs.conversation-manager.runtime')
 local compositor = require('libs.compositors.provider')
 local provider = assert(compositor.spawn_spec(p.name, {

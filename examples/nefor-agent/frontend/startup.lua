@@ -28,12 +28,24 @@ local function submit_initial_prompt(text, loop, resuming)
   end
 end
 
--- `opts`, besides what the frontends themselves need: `launch`, what was asked for
--- (runtime/launch_arguments.lua), and `fail(message)`, which says why nefor can't go on.
+-- `opts`:
+--
+--   agent            the actors (actors.lua)
+--   settings         what is chosen (runtime/settings.lua)
+--   launch           what was asked for (runtime/launch_arguments.lua)
+--   saved_sessions   those a person can choose from
+--   instructions     the start waits for Git, if this folder can have skills
+--   shutdown         how nefor ends (runtime/shutdown.lua)
+--   fail(message)    says why nefor can't go on, and ends it
 function M.prepare(opts)
-  local launch, loop = opts.launch, opts.loop
+  local agent, settings, launch = opts.agent, opts.settings, opts.launch
   local resuming = launch.session_id ~= nil
-  local exec = launch.frontend == "exec" and require("frontend.exec").new(opts)
+  local exec = launch.frontend == "exec" and require("frontend.exec").new {
+    loop = agent.loop, shutdown = opts.shutdown, instructions = opts.instructions,
+    required_plugins = { agent.mag.name, agent.gate, agent.tools.git.name, agent.files },
+    selected_provider = agent.selected_provider, tool_readiness = agent.tool_readiness,
+    tool_gate = agent.gate, timeout_ms = settings.startup_timeout_ms,
+  }
 
   -- Names this opening in what the recorder and the chat say about it.
   local request_id = launch.request_id
@@ -46,13 +58,18 @@ function M.prepare(opts)
     operation = resuming and "resume" or "new", session_id = launch.session_id,
     request_id = request_id, startup = launch.request_id == nil,
   } or nil
+  local chat = require("frontend.terminal_chat").new(settings, opening, {
+    saved_sessions = opts.saved_sessions, popup = launch.popup,
+    usage_ids = require("runtime.providers").usage_ids(require("config.providers"), settings),
+  })
+  local provider_names = {}
+  for _, provider in ipairs(agent.providers) do provider_names[provider.name] = true end
   local frontend = require("frontend.session").new {
-    exec = exec, chat = require("frontend.terminal_chat").new(opts.settings, opening, opts.saved_sessions),
-    open_link = require("frontend.open_link"),
-    channel = launch.channel, sessions = opts.sessions,
-    provider_peers = opts.provider_peers, tool_gate = opts.tool_gate, inspector = opts.inspector,
-    validate_import = opts.validate_import,
-    when_terminal_projection_ready = opts.when_terminal_projection_ready,
+    exec = exec, chat = chat, open_link = require("frontend.open_link"),
+    channel = launch.channel, sessions = agent.sessions,
+    provider_peers = provider_names, tool_gate = agent.gate, inspector = agent.inspector,
+    validate_import = agent.validate_saved,
+    when_terminal_projection_ready = agent.workflows.when_terminal_projection_ready,
     resuming = resuming,
     shutdown = opts.shutdown.stop,
   }
@@ -63,8 +80,8 @@ function M.prepare(opts)
     if session_id then
       require("core.envelope").emit_as("nefor-tui", nil, require("nefor.chat_protocol").surface_ready {})
     end
-    require("core.envelope").emit(opts.tool_gate, require("nefor.tool_protocol").set_mode { mode = launch.mode })
-    if session_id and launch.prompt then submit_initial_prompt(launch.prompt, loop, resuming) end
+    require("core.envelope").emit(agent.gate, require("nefor.tool_protocol").set_mode { mode = launch.mode })
+    if session_id and launch.prompt then submit_initial_prompt(launch.prompt, agent.loop, resuming) end
   end
 
   return {

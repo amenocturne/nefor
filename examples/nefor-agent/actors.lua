@@ -126,8 +126,8 @@ return function(root, packages, programs, settings, providers, launch)
   -- === Providers ===
 
   agent.providers, err = require("runtime.providers").actors(providers, {
-    binaries = programs, root = root, lua_root = packages.nefor.roots.lua, tool_gate = GATE,
-    selected_provider = agent.selected_provider, project_skills = skills_of_project,
+    settings = settings, binaries = programs, root = root, lua_root = packages.nefor.roots.lua,
+    tool_gate = GATE, selected_provider = agent.selected_provider, project_skills = skills_of_project,
   })
   if err then return nil, err end
   add(table.unpack(agent.providers))

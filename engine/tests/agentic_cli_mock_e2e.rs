@@ -1497,6 +1497,21 @@ fn headless_request_resumes_with_its_history_tools_and_provider() {
     let waiting_file = waiting.join(session_file.strip_prefix(&dir).unwrap());
     std::fs::create_dir_all(waiting_file.parent().unwrap()).unwrap();
     std::fs::copy(&session_file, &waiting_file).unwrap();
+    // From now on the config starts on another provider than the session was saved with.
+    for config in [&dir, &waiting].map(|root| root.join("fixture-config")) {
+        std::fs::write(
+            config.join("mock-provider/other.lua"),
+            r#"local mock = require("libs.mock-provider")
+mock.serve { respond = function() return mock.text("not the saved provider") end }"#,
+        )
+        .unwrap();
+        std::fs::write(
+            config.join("config/local.lua"),
+            r#"return { provider = "other-default", model = "other-model",
+  extra_providers = { { kind = "mock", name = "other-default", mock_script = "mock-provider/other.lua" } } }"#,
+        )
+        .unwrap();
+    }
     // The refusal comes when the startup timeout has passed, so wait it out beside the rest.
     thread::scope(|scope| {
         scope.spawn(|| {
@@ -1511,7 +1526,6 @@ fn headless_request_resumes_with_its_history_tools_and_provider() {
                     "This prompt must not submit.",
                 ],
                 &[
-                    ("NEFOR_DEFAULT_PROVIDER", "unavailable-default"),
                     ("NEFOR_TEST_PROVIDER_HELLO", "withhold"),
                     ("NEFOR_STARTUP_TIMEOUT_MS", "8000"),
                 ],
@@ -1545,14 +1559,12 @@ fn headless_request_resumes_with_its_history_tools_and_provider() {
                 &session_id,
                 "Summarise octopuses in one sentence.",
             ],
-            &[
-                ("NEFOR_DEFAULT_PROVIDER", "unavailable-default"),
-                ("NEFOR_TEST_PROVIDER_HELLO", "delay"),
-            ],
+            &[("NEFOR_TEST_PROVIDER_HELLO", "delay")],
         );
         let saved_provider_result: serde_json::Value =
             successful_turn(&resumed_with_saved_provider);
         assert_eq!(saved_provider_result["session_id"], session_id);
+        assert_eq!(saved_provider_result["answer"], turn["answer"]);
     });
 }
 

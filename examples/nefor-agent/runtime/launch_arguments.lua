@@ -34,9 +34,8 @@ function M.split(argv)
 end
 
 -- Read the rest: { frontend = "tui" or "exec", channel, prompt, mode, provider, model,
--- effort, session_id, popup, request_id }. `saved_sessions` are those a person can choose
--- from (frontend/chat/session_picker.lua).
-function M.read(argv, channel, saved_sessions)
+-- effort, session_id, last, picker, request_id }.
+function M.read(argv, channel)
   local launch, err = require("libs.startup").parse(argv, M.value_flags)
   if err then return nil, err end
   launch.channel = channel
@@ -46,9 +45,11 @@ function M.read(argv, channel, saved_sessions)
     launch.request_id = os.getenv("NEFOR_PRIVATE_SESSION_REQUEST_ID")
     if launch.request_id == "" then return problem("Invalid wrapper session request ID") end
   end
-  return M.choose_session(launch, saved_sessions)
+  return launch
 end
 
+-- Which session `--last` means, or the popup to choose one (`launch.popup`). `saved_sessions`
+-- are those a person can choose from (frontend/chat/session_picker.lua).
 function M.choose_session(launch, saved_sessions)
   if launch.last then
     local latest = saved_sessions.list_recent(1)[1]

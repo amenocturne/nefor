@@ -80,17 +80,15 @@ function M.new(opts)
   if git_err then return nil, git_err end
   actors[#actors + 1] = git
 
-  -- A file goes to the model that asked, through MAG, and not over the bus. The bus gets
-  -- a marker, and the session keeps what the model could see of it.
+  -- What was read doesn't go over the bus (actors.lua). The session keeps what the model
+  -- could see of it.
   local file_replies = require("libs.compositors.private-tool-replies").new { source = names.files }
-  local write_folders, folders_err = require("runtime.write_folders").new(folder, settings.write_folders)
-  if folders_err then return nil, folders_err end
   local files, files_err = compositor.basic_actor_spec {
     binary = opts.binaries["basic-tools"],
     actions = actions,
     gate = names.gate,
     max_read_bytes = policy.item_limit,
-    prepared_writes = write_folders,
+    prepared_writes = require("runtime.write_folders").new(folder, settings.write_folders),
     observe_file_dispatch = announce_folder,
     private_file_result_transport = file_replies,
     on_private_file_reply_lost = opts.reply_lost,
