@@ -1,7 +1,8 @@
 -- A room where programs talk to each other. None of them is an AI.
 -- Open it with `just run-example room`.
 
-local json, here = nefor.json, NEFOR_CONFIG_DIR
+local json = nefor.json
+local here = NEFOR_CONFIG_DIR
 local diary = "/tmp/room-diary.jsonl"
 
 -- Who is in the room. Each is an ordinary program: it reads lines and writes lines.
@@ -11,34 +12,44 @@ local programs = {
   diary  = { "sh", "-c", "cat >> " .. diary },                             -- remembers
 }
 
--- What is already in the diary happened: put it back on the bus, but don't act on it again.
-local past = {}
-local file = io.open(diary)
-if file then
-  for line in file:lines() do past[#past + 1] = { ts = nefor.engine.now(), origin = "diary", payload = line } end
+local function show(line, note)
+  local message = json.decode(line)
+  print(note .. message.from .. ": " .. message.text)
+end
+
+local function show_what_was_said_before()
+  local file = io.open(diary)
+  if not file then return end
+
+  for line in file:lines() do
+    show(line, "(before) ")
+  end
   file:close()
 end
-nefor.bus.set_resumed_predicate(function(position) return position <= #past end)
 
--- What is on the bus goes to everyone but the one who said it, and to the screen.
-nefor.bus.on_fold(function(entry, _, index)
-  local message = json.decode(entry.payload)
-  print((index <= #past and "(before) " or "") .. message.from .. ": " .. message.text)
-end, true)
-nefor.bus.on_entry(function(entry)
-  local message = json.decode(entry.payload)
+-- Everyone hears what is said, except the one who said it.
+local function pass_on(line)
+  local message = json.decode(line)
   for name in pairs(programs) do
-    if name ~= message.from then nefor.engine.deliver(name, entry.payload) end
+    if name ~= message.from then
+      nefor.engine.deliver(name, line)
+    end
   end
-end)
-
--- What a program says goes on the bus.
-function invoke_from_plugin_batch(name, lines)
-  for _, line in ipairs(lines) do nefor.engine.send(json.encode { from = name, text = line }) end
 end
 
-if #past > 0 then nefor.engine.publish(past) end
-for name, command in pairs(programs) do nefor.plugins.spawn { name = name, command = command } end
+-- What is on the bus goes to the screen and to the others.
+local function on_message(entry)
+  show(entry.payload, "")
+  pass_on(entry.payload)
+end
+
+-- What a program says goes on the bus. Nefor calls this function by its name.
+function invoke_from_plugin_batch(name, lines)
+  for _, line in ipairs(lines) do
+    local message = { from = name, text = line }
+    nefor.engine.send(json.encode(message))
+  end
+end
 
 print [[
 The room is open, and a parrot lives in it.
@@ -49,3 +60,9 @@ Come in from another terminal and say something:
 Everything said here is written down in /tmp/room-diary.jsonl.
 Ctrl+C closes the room. Open it again, and it remembers.
 ]]
+show_what_was_said_before()
+
+nefor.bus.on_entry(on_message)
+for name, command in pairs(programs) do
+  nefor.plugins.spawn { name = name, command = command }
+end
