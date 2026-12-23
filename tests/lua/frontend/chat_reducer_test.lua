@@ -1,7 +1,7 @@
 local root = assert(arg[1])
 package.path = root .. '/examples/nefor-agent/?.lua;' .. root .. '/lua/?.lua;' .. root .. '/lua/?/init.lua;' .. package.path
 local now = 0
-nefor = { json = { mark_array = function(value) return value end,
+nefor = { json = { mark_array = function(value) return value end, encode = function() return '{}' end,
     decode = function(text) assert(text == 'null'); return {} end },
   engine = { now = function() return ('2026-01-01T00:00:00.%03dZ'):format(now) end } }
 local history = require('frontend.chat.history')
@@ -63,6 +63,21 @@ local function what_an_actor_of_the_config_says_is_shown()
   assert(contains(view(), 'warning'))
   event(chat.popup { level = 'loud', message = 'odd' }, 'engine')
   assert(contains(view(), 'info'))
+end
+
+local function a_tool_call_shows_once_its_tool_is_known_however_that_describes_itself()
+  local event, current, view = surface()
+  event(sessions.session_start { session_id = 'active', producer_id = 'recorder' }, 'sessions')
+  event({ kind = 'tool.register', tools = { { name = 'own-tool', display = { compact = 'wrong' } } } }, 'gate')
+  event(conversation.active_changed { conversation_id = 'c', sequence = 1 }, 'conversation-manager')
+  local function change(kind, exchange)
+    event(conversation.projection_delta { conversation_id = 'c', change = { kind = kind, exchange = exchange } },
+      'conversation-manager')
+  end
+  change('tool_exchange_started', { id = 'e' })
+  assert(#current().entries == 0)
+  change('tool_call_completed', { id = 'e', name = 'own-tool', arguments = { path = 'x' } })
+  assert(#current().entries == 1 and contains(view(), 'own-tool'))
 end
 
 local function slash_compact_settles_pending_entry_when_the_loop_refuses_it()
@@ -237,6 +252,7 @@ end
 
 fresh_instances_do_not_share_mutable_state()
 what_an_actor_of_the_config_says_is_shown()
+a_tool_call_shows_once_its_tool_is_known_however_that_describes_itself()
 slash_compact_settles_pending_entry_when_the_loop_refuses_it()
 reopened_pending_compaction_without_terminal_is_not_in_progress()
 retry_notice_ends_with_its_compaction()

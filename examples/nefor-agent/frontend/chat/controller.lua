@@ -36,6 +36,7 @@ local popups       = require("frontend.chat.popups")
 local usage_view   = require("frontend.chat.usage_view")
 local context_usage = require("nefor.context_usage")
 local Entry        = require("frontend.chat.entry")
+local tool_display = require("nefor.tool_display")
 local workflow_controls = require("frontend.chat.workflow_controls")
 local exit_controls = require("frontend.chat.exit_controls")
 local queued_input = require("frontend.chat.queued_input")
@@ -348,10 +349,13 @@ local function handle_reasoning_set_ack(msg, state)
   }), {}
 end
 
--- How each tool's calls are shown. The tool says so itself.
+-- How each tool's calls are shown. The tool says so itself. One that a config
+-- offers without libs/tool can say it wrong, and is then shown by its name.
 local function handle_tool_register(msg, state)
   local displays = {}
-  for _, tool in ipairs(msg.tools) do displays[tool.name] = tool.display end
+  for _, tool in ipairs(msg.tools) do
+    displays[tool.name] = tool_display.validate(tool.display) and tool.display or nil
+  end
   return shallow_merge(state, { tool_displays = displays }), {}
 end
 

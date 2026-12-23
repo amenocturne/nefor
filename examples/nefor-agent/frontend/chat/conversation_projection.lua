@@ -108,7 +108,10 @@ end
 
 -- === Tool calls ===
 
+-- A conversation can record a call before it is known which tool it calls. It
+-- shows once a later change says so.
 local function tool_started(actions, exchange, id, turn_id)
+  if (exchange.name or "") == "" then return end
   local arguments = exchange.arguments
   if type(arguments) == "table" then arguments = arguments.arguments or arguments.args or arguments end
   action(actions, "tool_started", {
@@ -169,12 +172,9 @@ local function draw_assistant(state, actions, message, find_exchange, has_messag
   local calls = message.tool_calls or {}
   for _, call in ipairs(calls) do
     local exchange = find_exchange(call.id)
-    -- A call still being written has no name yet; the row that completes it does.
-    if call.name and call.name ~= "" then
-      tool_started(actions, {
-        name = call.name, arguments = (exchange or call).arguments,
-      }, exchange and exchange.id or call.id, turn_id)
-    end
+    tool_started(actions, {
+      name = call.name, arguments = (exchange or call).arguments,
+    }, exchange and exchange.id or call.id, turn_id)
   end
   if not open then assistant_message(actions, message) end
   for _, call in ipairs(calls) do
@@ -432,7 +432,6 @@ function M.replay_saved_fact(state, body)
   -- How a compaction ended is shown. That one was asked for is not.
   if fact.kind == "context_compaction_requested" then return state, {} end
   local change = canonical_projection.change(folded, fact)
-  if fact.kind == "tool_exchange_started" and (change.exchange.name or "") == "" then return state, {} end
   local next_state, actions = M.reduce(state, conversation_protocol.projection_delta {
     conversation_id = fact.conversation_id, sequence = fact.sequence, change = change,
   })
