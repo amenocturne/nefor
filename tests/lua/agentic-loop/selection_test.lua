@@ -31,8 +31,6 @@ lead.run_id, lead.binding, lead.scope, lead.occurrence = "lead-run", "binding", 
 lead.hash, lead.commands = "sha256:test", {}
 loop.submit("first prompt")
 local root = assert(sent("conversation.fact.append")).fact.conversation_id
-event("conversation-manager", { kind = "conversation.projection.delta", conversation_id = root, sequence = 1,
-  change = { kind = "conversation_created", conversation = { provenance = {surface = "lead"} } } })
 local first = assert(sent("mag.host.input")).packet.value
 assert(first.constructor == "Begin" and first.value.selection.model == "first-model")
 assert(first.value.selection.reasoning_effort.value == "high")

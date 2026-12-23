@@ -267,26 +267,23 @@ local function fresh_loop(resuming)
   _test.calls_clear()
 end
 
-local function project_pending_conversation(calls)
+-- A new conversation is opened whole: created, made active, and given its
+-- system prompt, all before the first turn.
+local function opened_conversation(calls)
   local append = find_kind(calls, "conversation.fact.append")
   if append == nil or type(append.body.fact) ~= "table"
       or append.body.fact.kind ~= "created" then
     return false
   end
   manager_conversation_id = append.body.fact.conversation_id
-  manager_delta({
-    kind = "conversation_created",
-    conversation = { provenance = append.body.fact.provenance },
-  })
-  local projected_calls = decode_calls()
-  local active = find_kind(projected_calls, "conversation.active.set")
+  local active = find_kind(calls, "conversation.active.set")
   assert(active ~= nil, "canonical root creation publishes the active binding")
   assert_eq(active.target, "conversation-manager", "active binding targets the manager")
   assert_eq(active.body.conversation_id, manager_conversation_id,
     "active binding names the canonical root")
-  local system_started = find_fact(projected_calls, "message_started")
-  local system_chunk = find_fact(projected_calls, "content_chunk_appended")
-  local system_completed = find_fact(projected_calls, "message_completed")
+  local system_started = find_fact(calls, "message_started")
+  local system_chunk = find_fact(calls, "content_chunk_appended")
+  local system_completed = find_fact(calls, "message_completed")
   assert(system_started ~= nil and system_started.role == "system",
     "new root records one canonical system message")
   assert(type(system_chunk.chunk) == "table"
@@ -329,10 +326,7 @@ local function project_pending_conversation(calls)
   assert_eq(reasoner_titles, 1, "reasoner mental model is injected exactly once")
   assert_eq(core_titles, 1, "authored core guide heading is not duplicated")
   assert_eq(nefor_titles, 1, "authored Nefor guide heading is not duplicated")
-  manager_delta({
-    kind = "message_completed",
-    message = { id = system_completed.message_id, role = "system", content = {} },
-  })
+  assert_eq(system_completed.message_id, system_started.message_id)
   return true
 end
 
@@ -349,7 +343,7 @@ do
   local calls = decode_calls()
   assert_eq(find_kind(calls, "mag.host.input"), nil,
     "binding an empty resumed session does not admit a turn")
-  assert(project_pending_conversation(calls), "empty resume requests a canonical lead")
+  assert(opened_conversation(calls), "empty resume requests a canonical lead")
   assert_eq(agentic_loop.is_ready(), true, "committed root makes the opening ready")
   calls = decode_calls()
   local ready = find_kind(calls, "agentic_loop.ready")
@@ -358,8 +352,7 @@ do
     "readiness names the active session")
 end
 
--- Noninteractive approval failure can settle a request which was accepted but
--- is still queued behind canonical conversation creation.
+-- A failed approval ends a request that is still waiting for the lead.
 do
   fresh_loop()
   send_to_loop("test-frontend", {
@@ -367,15 +360,11 @@ do
     text = "requires approval",
     submission_id = "request-approval-failure",
   })
-  local pending_creation = decode_calls()
   _test.calls_clear()
   assert_eq(agentic_loop.fail_request("request-approval-failure", {
     code = "approval_required",
     message = "interactive approval is unavailable",
   }), true, "fail_request accepts a known unresolved request")
-  assert_eq(find_kind(decode_calls(), "agentic_loop.request_completed"), nil,
-    "failure waits for already accepted conversation creation/seed commit")
-  project_pending_conversation(pending_creation)
   local completed = find_kind(decode_calls(), "agentic_loop.request_completed")
   assert(completed ~= nil, "fail_request settles queued accepted work")
   assert_eq(completed.body.status, "error", "approval failure is terminal error")
@@ -478,7 +467,7 @@ local function submit_input(text, submission_id)
     submission_id = submission_id,
   })
   local calls = decode_calls()
-  if project_pending_conversation(calls) then calls = decode_calls() end
+  if opened_conversation(calls) then calls = decode_calls() end
   local load = find_kind(calls, "mag.load")
   if load ~= nil then
     assert_eq(load.target, "mag", "mag.load targets the mag plugin")
@@ -557,7 +546,7 @@ do
   local snapshot = { kind = "conversation.context.snapshot", request_id = query.body.request_id, found = false }
   raw_send_to_loop("conversation-manager", snapshot)
   local load = assert(find_kind(decode_calls(), "mag.load"))
-  assert(project_pending_conversation(decode_calls()), "empty restored session creates one conversation")
+  assert(opened_conversation(decode_calls()), "empty restored session creates one conversation")
   assert_eq(find_kind(decode_calls(), "mag.execute"), nil)
   _test.calls_clear()
   local loaded = { kind = "mag.loaded", in_reply_to = load.body.id, hash = "sha256:test" }
@@ -1230,7 +1219,7 @@ do
   send_to_loop("nefor-tui", { kind = "chat.input.submit", text = "cold one" })
   local calls = decode_calls()
   local load = find_kind(calls, "mag.load")
-  project_pending_conversation(calls)
+  opened_conversation(calls)
   assert(load ~= nil, "cold submit loads the turn program")
   assert_eq(find_call(calls, "chat.message.append"), nil,
     "cold submit emits no legacy transcript projection")
@@ -1264,7 +1253,7 @@ end
 do
   fresh_loop()
   send_to_loop("nefor-tui", { kind = "chat.input.submit", text = "configure me" })
-  project_pending_conversation(decode_calls())
+  opened_conversation(decode_calls())
 
   _test.calls_clear()
   send_to_loop("nefor-tui", {
@@ -2334,7 +2323,7 @@ for _, readiness_outcome in ipairs({ "ready", "failed", "cancel" }) do
     return readiness
   end }
   send_to_loop("nefor-tui", { kind = "chat.input.submit", text = "held catalog input", submission_id = "held-" .. readiness_outcome })
-  project_pending_conversation(decode_calls())
+  opened_conversation(decode_calls())
   local load = find_kind(decode_calls(), "mag.load")
   assert(load, "accepted input requests lead program")
   send_to_loop("mag", { kind = "mag.loaded", in_reply_to = load.body.id,
@@ -2375,7 +2364,7 @@ for _, readiness_outcome in ipairs({ "ready", "failed", "cancel" }) do
   agentic_loop._internals.configure { resolve_provider_readiness = function() return readiness end }
   send_to_loop("nefor-tui", { kind = "chat.input.submit", text = "catalog first",
     submission_id = "early-" .. readiness_outcome })
-  project_pending_conversation(decode_calls())
+  opened_conversation(decode_calls())
   local load = find_kind(decode_calls(), "mag.load")
   assert(load, "lead program remains in flight")
   if readiness_outcome == "cancel" then

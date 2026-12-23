@@ -1647,42 +1647,6 @@ end
 -- Drive the host-side startup handshake, then inspect the actual Begin packet.
 local function relayed_lead_prompt()
   local calls = decode_calls()
-  -- The loop waits for the manager to confirm the conversation it requested.
-  local created = assert(find_call(calls, function(call)
-    return call.body.kind == "conversation.fact.append" and call.body.fact.kind == "created"
-  end), "relay requests a new lead conversation").body.fact
-  local conversation_id = created.conversation_id
-  agentic_loop.receive_msg(make_entry("conversation-manager", {
-    kind = "conversation.projection.delta",
-    conversation_id = conversation_id,
-    sequence = 1,
-    change = {
-      kind = "conversation_created",
-      conversation = { provenance = created.provenance },
-    },
-  }))
-  local system_completed = find_call(decode_calls(), function(call)
-    return call.body.kind == "conversation.fact.append"
-       and type(call.body.fact) == "table"
-       and call.body.fact.kind == "message_completed"
-       and call.body.fact.conversation_id == conversation_id
-  end)
-  if system_completed ~= nil then
-    agentic_loop.receive_msg(make_entry("conversation-manager", {
-      kind = "conversation.projection.delta",
-      conversation_id = conversation_id,
-      sequence = 2,
-      change = {
-        kind = "message_completed",
-        message = {
-          id = system_completed.body.fact.message_id,
-          role = "system",
-          content = {},
-        },
-      },
-    }))
-  end
-  calls = decode_calls()
   local load = find_call(calls, function(c)
     return c.body.kind == "mag.load"
        and c.body.entry == "agentic-loop/lead.mag"

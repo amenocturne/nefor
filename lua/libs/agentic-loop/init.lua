@@ -81,8 +81,6 @@ local function new(opts, test_hooks)
     },
 
     conversation_id = nil,
-    pending_conversation_create = nil,
-    pending_system_seed = nil,    ---@type table|nil
     pending_compaction = nil,     ---@type table|nil
     pending_context_request = nil,
     prepare_requested = false,
@@ -127,10 +125,7 @@ local function new(opts, test_hooks)
 
   request_lifecycle = RequestLifecycle.new({
     emit = function(body) emit(nil, body) end,
-    blocked = function()
-      return restoring_opening() or state.pending_conversation_create ~= nil
-        or state.pending_system_seed ~= nil
-    end,
+    blocked = restoring_opening,
   })
 
   local function append_conversation_fact(fact)
@@ -169,36 +164,29 @@ local function new(opts, test_hooks)
     return snapshot
   end
 
+  local record_system_prompt
+
+  -- The log keeps its order, so everything that opens the conversation can be
+  -- on it at once, ahead of the first turn.
   local function ensure_conversation_id()
-    local conversation_id = state.conversation_id
-    if conversation_id ~= nil then return conversation_id end
-    if opening_blocks_work() then return nil end
-    conversation_id = "conversation-" .. envelope.uuid_lite()
-    local event_id = "conversation-event-" .. envelope.uuid_lite()
+    if state.conversation_id ~= nil or opening_blocks_work() then return end
+    local conversation_id = "conversation-" .. envelope.uuid_lite()
     state.conversation_id = conversation_id
-    state.pending_conversation_create = event_id
     append_conversation_fact({
       kind = "created",
-      event_id = event_id,
+      event_id = "conversation-event-" .. envelope.uuid_lite(),
       conversation_id = conversation_id,
       provenance = configuration_provenance(),
     })
-    return conversation_id
-  end
-
-  local function conversation_ready()
-    return state.conversation_id ~= nil
-        and state.pending_conversation_create == nil
-        and state.pending_system_seed == nil
+    emit("conversation-manager", conversation_protocol.active_set {
+      request_id = "conversation-active-" .. envelope.uuid_lite(),
+      conversation_id = conversation_id,
+    })
+    record_system_prompt(conversation_id)
   end
 
   local function loop_ready()
-    if state.opening_failed or state.context_error ~= nil
-        or conversation_commit_pending() then return false end
-    if state.conversation_id == nil then
-      return state.pending_conversation_create == nil
-    end
-    return conversation_ready()
+    return not state.opening_failed and state.context_error == nil and not conversation_commit_pending()
   end
 
   local function emit_ready_if_ready()
@@ -213,7 +201,7 @@ local function new(opts, test_hooks)
   end
 
   local function record_configuration()
-    if not conversation_ready() then return end
+    if not state.conversation_id then return end
     append_conversation_fact({
       kind = "provenance_updated",
       event_id = "conversation-event-" .. envelope.uuid_lite(),
@@ -224,7 +212,6 @@ local function new(opts, test_hooks)
 
   local function request_context(reason)
     local resume = reason == "resume"
-    if not resume and not conversation_ready() then return false end
     local request_id = "conversation-context-" .. envelope.uuid_lite()
     state.ready_announced = false
     state.context_error = nil
@@ -280,18 +267,13 @@ local function new(opts, test_hooks)
   -- Seed system content once into the append-only conversation. Provider actors
   -- reconstruct it through conversation-manager like every other message; neither
   -- MAG execution overlays nor provider invocation commands retain another copy.
-  local function record_system_prompt(conversation_id)
+  record_system_prompt = function(conversation_id)
     local base = (type(state.config.system) == "string" and #state.config.system > 0)
       and state.config.system or nil
     local system = system_with_mag_context(base)
-    if type(system) ~= "string" or system == "" then return false end
+    if type(system) ~= "string" or system == "" then return end
 
     local message_id = conversation_id .. ":system"
-    local completed_event_id = "conversation-event-" .. envelope.uuid_lite()
-    state.pending_system_seed = {
-      message_id = message_id,
-      completed_event_id = completed_event_id,
-    }
     append_conversation_fact({
       kind = "message_started",
       event_id = "conversation-event-" .. envelope.uuid_lite(),
@@ -308,12 +290,11 @@ local function new(opts, test_hooks)
     })
     append_conversation_fact({
       kind = "message_completed",
-      event_id = completed_event_id,
+      event_id = "conversation-event-" .. envelope.uuid_lite(),
       conversation_id = conversation_id,
       message_id = message_id,
       completion = {},
     })
-    return true
   end
 
 
@@ -587,7 +568,7 @@ local function new(opts, test_hooks)
           (turn.auto_steer or #state.deferred_queue > 0) then steer_pending_inputs() end
       return
     end
-    if state.pending_steer or conversation_commit_pending() or not conversation_ready() then return end
+    if state.pending_steer or conversation_commit_pending() or not state.conversation_id then return end
     local p = state.lead_program
     if p.hash == nil or p.failed or not provider_ready() then return end
     if p.run_id and not p.scope then return end
@@ -831,7 +812,7 @@ local function new(opts, test_hooks)
       compaction_failure("cannot compact context while a lead turn is running", pending)
       return
     end
-    if not conversation_ready() then
+    if not state.conversation_id then
       compaction_failure("nothing to compact", pending)
       return
     end
@@ -1384,32 +1365,6 @@ local function new(opts, test_hooks)
       end
     end
 
-    if change.kind == "conversation_created" then
-      state.conversation_id = body.conversation_id
-      state.pending_conversation_create = nil
-      emit("conversation-manager", conversation_protocol.active_set {
-        request_id = "conversation-active-" .. envelope.uuid_lite(),
-        conversation_id = body.conversation_id,
-      })
-      if not record_system_prompt(body.conversation_id) then
-        flush_pending_user_inputs()
-        flush_deferred()
-        emit_ready_if_ready()
-      end
-      return
-    end
-
-    local pending_system = state.pending_system_seed
-    if change.kind == "message_completed" and type(pending_system) == "table"
-        and type(message) == "table" and message.id == pending_system.message_id then
-      state.pending_system_seed = nil
-      flush_pending_user_inputs()
-      flush_deferred()
-      request_lifecycle:recheck_all()
-      emit_ready_if_ready()
-      return
-    end
-
     if change.kind == "message_completed" then
       local turn = state.current_turn
       if turn and turn.intake and type(message) == "table" then
@@ -1523,29 +1478,6 @@ local function new(opts, test_hooks)
   local function handle_conversation_rejection(body)
     -- The manager answers a fact without an ID too; that answer is for no one.
     if body.event_id == nil then return end
-    if body.event_id == state.pending_conversation_create then
-      state.pending_conversation_create = nil
-      state.conversation_id = nil
-      fail_open_requests({ code = "conversation_rejected", message = tostring(body.code) })
-      emit("nefor-tui", chat_protocol.error_appended {
-        title = "Conversation unavailable",
-        message = tostring(body.code or "conversation manager rejected creation"),
-        retryable = true,
-      })
-      return
-    end
-    local pending_system = state.pending_system_seed
-    if type(pending_system) == "table"
-        and body.event_id == pending_system.completed_event_id then
-      state.pending_system_seed = nil
-      fail_open_requests({ code = "conversation_rejected", message = tostring(body.code) })
-      emit("nefor-tui", chat_protocol.error_appended {
-        title = "Conversation unavailable",
-        message = tostring(body.code or "conversation manager rejected the system prompt"),
-        retryable = true,
-      })
-      return
-    end
     local pending = state.pending_compaction
     if type(pending) == "table"
         and body.event_id == "compaction:" .. pending.request_id .. ":requested" then
@@ -2041,8 +1973,6 @@ local function new(opts, test_hooks)
           load_id = nil,
         }
         state.conversation_id = nil
-        state.pending_conversation_create = nil
-        state.pending_system_seed = nil
         state.pending_compaction = nil
         state.pending_context_request = nil
         state.prepare_requested = false
