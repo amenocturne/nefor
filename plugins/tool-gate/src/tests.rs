@@ -500,7 +500,9 @@ fn a_mode_is_announced_each_time_it_is_set_and_an_unknown_one_is_ignored() {
     assert!(set_mode(&mut gate, "wat").is_empty());
 }
 
-/// The source runs the call it prepared, with all the caller said about it.
+/// The source runs the call it prepared, with all the caller said about it. A
+/// field the gate does not know stays behind: a source could take it for the
+/// gate's own word.
 #[test]
 fn what_the_caller_sent_reaches_the_source_and_an_approval_may_replace_the_arguments() {
     let mut gate = gate();
@@ -513,6 +515,7 @@ fn what_the_caller_sent_reaches_the_source_and_an_approval_may_replace_the_argum
         "allowlist",
         json!(["mag-apply"]),
     );
+    let call = with(call, "operator_ingress", json!(true));
     let request = one(gate.receive("mag", &with(call, "invocation", invocation.clone())));
     assert_eq!(
         request,
@@ -560,10 +563,38 @@ fn a_refusal_says_why_and_every_call_is_asked_about_anew() {
     }
 }
 
+/// Only `approve` approves.
+#[test]
+fn an_answer_that_is_not_an_approval_refuses_the_call() {
+    for decision in [json!("yes"), json!(true), Value::Null] {
+        let mut gate = gate();
+        call_at(&mut gate, "a", "asked");
+        let unclear = with(answer("a", ""), "decision", decision.clone());
+        assert_eq!(
+            kinds(&gate.receive("nefor-tui", &unclear)),
+            ["tool.result", "files.tool.cancel"],
+            "{decision}"
+        );
+    }
+}
+
+/// A source answers a prepare request once. What it says later cannot run a
+/// call the person is still asked about, or run one twice.
+#[test]
+fn a_second_answer_of_the_source_moves_nothing() {
+    for phase in ["asked", "running"] {
+        let mut gate = gate();
+        let id = call_at(&mut gate, "a", phase);
+        let safe = prepared(&id, json!({ "decision": "safe" }));
+        assert!(gate.receive("files", &safe).is_empty(), "{phase}");
+        assert_eq!(cancel(&mut gate, "a")[0]["id"], id, "{phase}: still open");
+    }
+}
+
 #[test]
 fn an_answer_belongs_to_the_question_shown_last_when_a_caller_repeats_its_id() {
     let mut gate = gate();
-    call_at(&mut gate, "a", "asked");
+    let replaced = call_at(&mut gate, "a", "asked");
     let shown = call_at(&mut gate, "a", "asked");
     assert_eq!(
         one(gate.receive("nefor-tui", &answer("a", "approve")))["id"],
@@ -572,6 +603,12 @@ fn an_answer_belongs_to_the_question_shown_last_when_a_caller_repeats_its_id() {
     assert!(gate
         .receive("nefor-tui", &answer("a", "approve"))
         .is_empty());
+    let result = json!({ "kind": "tool.result", "id": replaced, "output": "o" });
+    assert_eq!(
+        one(gate.receive("files", &result))["id"],
+        "a",
+        "it can still end"
+    );
 }
 
 /// A source may end a call at any time; what is said about it later finds
@@ -657,8 +694,18 @@ fn a_file_call_is_decided_but_not_started() {
         ["chat.tool.permission_closed", "tool.result"]
     );
 
+    // Only the file source's tools have such calls.
+    let elsewhere = with(file_call("w", 4), "name", json!("mag-apply"));
+    let request = one(gate.receive("mag", &elsewhere));
+    assert!(request.get("file_approval_id").is_none());
+    let safe = prepared(&request["id"], json!({ "decision": "safe" }));
+    assert_eq!(
+        one(gate.receive("lead-workflow", &safe))["kind"],
+        "lead-workflow.tool.invoke"
+    );
+
     // The file process stops while one file call and one other call are asked about.
-    ask(&mut gate, "d", 4);
+    ask(&mut gate, "d", 5);
     call_at(&mut gate, "other", "asked");
     let lost = |peer: &str| json!({ "kind": "tool.file_source_lost", "dependency": peer });
     assert!(gate.receive("nefor-agent", &lost("other")).is_empty());
@@ -670,7 +717,7 @@ fn a_file_call_is_decided_but_not_started() {
         .receive("nefor-tui", &answer("d", "approve"))
         .is_empty());
     assert_eq!(
-        one(gate.receive("mag", &file_call("e", 5)))["error"],
+        one(gate.receive("mag", &file_call("e", 6)))["error"],
         "File service unavailable before approval"
     );
     assert_eq!(
@@ -729,7 +776,8 @@ fn a_call_or_an_approval_from_elsewhere_is_refused() {
         ["chat.tool.permission_request"]
     );
 
-    // A config's own actor may start a workflow; only the person approves it.
+    // Only the source and the person decide about a workflow, whoever asks for
+    // one. Here it is a config's own actor, which lead-workflow then refuses.
     let own = one(gate.receive("my-actor", &invoke("w", "mag-apply", "Default")));
     assert!(gate.receive("other", &unsure(&own["id"])).is_empty());
     assert_eq!(gate.receive("lead-workflow", &unsure(&own["id"])).len(), 1);

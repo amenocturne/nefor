@@ -31,7 +31,7 @@ use calls::Calls;
 use messages::text;
 use policy::Mode;
 use registry::Registry;
-use senders::Senders;
+use senders::{Check, Senders};
 
 fn main() {
     tracing_subscriber::fmt()
@@ -69,20 +69,21 @@ fn calls_from_args() -> Calls {
     )
 }
 
-/// Reads until the input closes. Nothing here waits for anything but the next
-/// line: whatever takes time happens in a source, or with the person asked.
 fn run(mut gate: Gate, input: impl BufRead, mut out: impl Write) -> std::io::Result<()> {
     writeln!(out, "{}", json!({ "ready": true }))?;
     writeln!(out, "{}", gate.mode_changed())?;
-    let mut read = Ok(());
+    let read = answer_lines(&mut gate, input, &mut out);
+    for body in gate.calls.abandon() {
+        writeln!(out, "{body}")?;
+    }
+    read
+}
+
+/// Reads until the input closes. Nothing here waits for anything but the next
+/// line: whatever takes time happens in a source, or with the person asked.
+fn answer_lines(gate: &mut Gate, input: impl BufRead, out: &mut impl Write) -> std::io::Result<()> {
     for line in input.lines() {
-        let line = match line {
-            Ok(line) => line,
-            Err(error) => {
-                read = Err(error);
-                break;
-            }
-        };
+        let line = line?;
         let message: Value = serde_json::from_str(&line).unwrap_or_default();
         let (Some(from), Some(body)) = (text(&message, "from"), message.get("body")) else {
             tracing::warn!(line = %line.chars().take(200).collect::<String>(),
@@ -93,10 +94,7 @@ fn run(mut gate: Gate, input: impl BufRead, mut out: impl Write) -> std::io::Res
             writeln!(out, "{body}")?;
         }
     }
-    for body in gate.calls.abandon() {
-        writeln!(out, "{body}")?;
-    }
-    read
+    Ok(())
 }
 
 struct Gate {
@@ -118,8 +116,10 @@ impl Gate {
 
     /// What one message makes the gate say.
     fn receive(&mut self, from: &str, body: &Value) -> Vec<Value> {
-        if let Some(answer) = self.senders.refuse(from, body, &self.calls) {
-            return answer;
+        match self.senders.check(from, body, &self.calls) {
+            Check::Passed => {}
+            Check::Ignored => return Vec::new(),
+            Check::Refused(answer) => return vec![answer],
         }
         match (text(body, "kind").unwrap_or_default(), text(body, "id")) {
             ("tool-gate.tools.advertise", _) => self.registry.advertise(body).into_iter().collect(),

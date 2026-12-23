@@ -46,6 +46,9 @@ enum Phase {
     Preparing,
     /// The person was asked.
     Asked,
+    /// Its question was replaced by a later one under the same caller's id, so
+    /// no answer can approve it any more. Its source can still end it.
+    Superseded,
     Running,
 }
 
@@ -200,7 +203,7 @@ impl Calls {
         // the answer belongs to the question shown last.
         for older in self.open.values_mut() {
             if older.caller_id == call.caller_id && older.phase == Phase::Asked {
-                older.phase = Phase::Running;
+                older.phase = Phase::Superseded;
             }
         }
         let mut question = json!({

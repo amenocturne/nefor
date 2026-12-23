@@ -10,55 +10,76 @@ use crate::calls::Calls;
 use crate::messages::{text, tool_error};
 use crate::policy::ApprovalPolicy;
 
+/// What the checks say about one message.
+pub(crate) enum Check {
+    Passed,
+    /// Nobody is told: the answer could settle somebody else's call.
+    Ignored,
+    Refused(Value),
+}
+
+/// Also remembers MAG's last file call: each one has a higher number than the
+/// one before, so a repeated one is not decided twice.
 #[derive(Default)]
 pub(crate) struct Senders {
     last_file_approval: u64,
 }
 
 impl Senders {
-    /// `Some` is the whole answer to the message; nothing in it means that
-    /// the message is ignored.
-    pub(crate) fn refuse(&mut self, from: &str, body: &Value, calls: &Calls) -> Option<Vec<Value>> {
-        let id = text(body, "id")?;
-        match text(body, "kind")? {
-            "tool-gate.tool.invoke" => {
-                // A config's own actor may call a tool, but then without the
-                // provenance that ties a call to a MAG run.
-                if body.get("invocation").is_some() {
-                    if from != "mag" {
-                        return Some(Vec::new());
-                    }
-                    if !provenance_matches(body) {
-                        return Some(vec![tool_error(id, "Invalid MAG invocation provenance")]);
-                    }
-                }
-                if let Some(sequence) = body.get("file_approval") {
-                    let newer = |n: &u64| from == "mag" && *n > self.last_file_approval;
-                    let Some(sequence) = sequence.as_u64().filter(newer) else {
-                        return Some(Vec::new());
-                    };
-                    self.last_file_approval = sequence;
-                }
-                body.get("workflow_node").map(|_| {
-                    vec![tool_error(
-                        id,
-                        "tool.invoke no longer accepts `workflow_node`; use the workflow action endpoint",
-                    )]
-                })
-            }
-            "tool.prepared" => {
-                let call = calls.preparing(id)?;
-                let checked = call.file_only || call.source == "lead-workflow";
-                (checked && call.source != from).then(Vec::new)
-            }
-            "tool.permission_response" => {
-                let (_, call) = calls.asked(id)?;
+    pub(crate) fn check(&mut self, from: &str, body: &Value, calls: &Calls) -> Check {
+        let Some(id) = text(body, "id") else {
+            return Check::Passed;
+        };
+        match text(body, "kind") {
+            Some("tool-gate.tool.invoke") => self.check_call(from, id, body),
+            Some("tool.prepared") => ignore_if(calls.preparing(id).is_some_and(|call| {
+                (call.file_only || call.source == "lead-workflow") && call.source != from
+            })),
+            Some("tool.permission_response") => {
                 let person = from == "nefor-tui"
                     || (from == "cli" && text(body, "decision") == Some("deny"));
-                (call.source == "lead-workflow" && !person).then(Vec::new)
+                let workflow = calls
+                    .asked(id)
+                    .is_some_and(|(_, call)| call.source == "lead-workflow");
+                ignore_if(workflow && !person)
             }
-            _ => None,
+            _ => Check::Passed,
         }
+    }
+
+    /// A config's own actor may call a tool. Only MAG may say which of its
+    /// runs a call belongs to, and leave the start of a file call to itself.
+    fn check_call(&mut self, from: &str, id: &str, body: &Value) -> Check {
+        if body.get("invocation").is_some() {
+            if from != "mag" {
+                return Check::Ignored;
+            }
+            if !provenance_matches(body) {
+                return Check::Refused(tool_error(id, "Invalid MAG invocation provenance"));
+            }
+        }
+        if let Some(sequence) = body.get("file_approval") {
+            let newer = |n: &u64| from == "mag" && *n > self.last_file_approval;
+            let Some(sequence) = sequence.as_u64().filter(newer) else {
+                return Check::Ignored;
+            };
+            self.last_file_approval = sequence;
+        }
+        if body.get("workflow_node").is_some() {
+            return Check::Refused(tool_error(
+                id,
+                "tool.invoke no longer accepts `workflow_node`; use the workflow action endpoint",
+            ));
+        }
+        Check::Passed
+    }
+}
+
+fn ignore_if(wrong: bool) -> Check {
+    if wrong {
+        Check::Ignored
+    } else {
+        Check::Passed
     }
 }
 

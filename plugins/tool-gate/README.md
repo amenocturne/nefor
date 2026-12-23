@@ -86,9 +86,19 @@ executes before the decision.
 
    Run: `<source>.tool.invoke` under the id the source prepared, with
    `approval_policy`. Ask: `chat.tool.permission_request { id, tool, args,
-   approval_policy, reason? }`, answered by `tool.permission_response`. Deny:
+approval_policy, reason? }`, answered by `tool.permission_response`. Deny:
    a `tool.result` error to the caller and `<source>.tool.cancel` so the
    source drops what it prepared.
+
+MAG starts a file call itself once it is approved, so that the call survives the
+end of the node that made it. Such an invoke carries `file_approval`, a number
+that grows with each one, and names a tool of the source given with
+`--file-tool-source`. The gate sends the prepare request with
+`file_approval_id`, the caller's id, and decides as above, but instead of
+running the call it answers `tool.file_allowed { id, args }`. It tells the
+source nothing after the prepare request, a refusal included; MAG does. When the
+process behind that source stops, `tool.file_source_lost { dependency }` closes
+the open questions about its file calls and every later one is refused.
 
 A `ReadOnly` caller is never asked about and no mode widens it. The table is
 `verdict` in [`src/policy.rs`](src/policy.rs) and exists nowhere else. The
@@ -115,9 +125,11 @@ permission mode. Declared workflow actions (scripts, processes, worktrees)
 use `action.request` and are judged as part of the whole workflow before it
 starts. That judgment does not grant the actions as agent tools.
 
-One setting, on the command line:
+On the command line:
 
 - `--deny <name>` -- every call of the tool is denied, whatever the tool says
+- `--file-tool-source <source>` -- the source whose approved file calls MAG
+  starts itself
 
 There is no `--auto`, `--prompt` or `--default`: what a call means is defined
 by its tool, for every policy.
@@ -136,7 +148,13 @@ behavior is documented in [the agent example permission guide](../../examples/ne
   or `yolo`).
 - `tool-gate.mode_changed` announces the active mode after a change.
 - `tool.prepared` is a source's answer to a prepare request.
-- `tool.permission_response` answers a pending prompt with approval/rejection.
+- `tool.permission_response` answers a pending prompt: `decision = "approve"`
+  runs the call, with `args` in place of the caller's if it has them; anything
+  else refuses it, with `reason` if there is one.
+- `chat.tool.permission_closed` `{ id }` takes a question back: its call was
+  cancelled, or its file source is gone.
+- `tool.stream` from a source is passed on under the caller's id while the call
+  is open.
 - `tool-gate.tool.cancel` terminally settles a call by its outer caller ID. A
   pending permission request is removed before stale approval can forward it;
   an active source correlation is removed before cancellation is forwarded, so
