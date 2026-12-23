@@ -591,13 +591,18 @@ fn provider_usage_compositor_preserves_generic_ledger_invariants() {
         -- A resumed session counts its saved charges without publishing each one,
         -- and its next response adds to them.
         local function saved(id, amount, sender)
-          return { origin = "step", historical = true, payload = nefor.json.encode {
+          return { origin = "step", payload = nefor.json.encode {
             type = "event", from = sender or "meter", body = { kind = "meter.usage.a.recorded",
               usage_id = "meter/a", contribution_id = id, amount = amount, currency = "USD" } } }
         end
         local resumed = provider.spawn_spec("meter", { "/bin/true" }, options())
-        for _, row in ipairs({ saved("one", "0.1"), saved("two", "0.2"), saved("one", "0.1"),
-            saved("elsewhere", "9", "other") }) do resumed.fold_before_egress(row) end
+        local charges = {
+          saved("one", "0.1"),
+          saved("two", "0.2"),
+          saved("one", "0.1"),
+          saved("elsewhere", "9", "other"),
+        }
+        resumed.read_old(charges, #charges)
         assert(#_test.sent() == 0)
         assert(resumed._internals.accounts.reading("meter/a").amount == "0.3")
         charge(resumed, "more", "three", { cost_a = 99.7000001, cost_b = 1, byok_b = false })
@@ -605,8 +610,8 @@ fn provider_usage_compositor_preserves_generic_ledger_invariants() {
 
         -- Malformed durable data makes the total unknown and later valid records cannot heal it.
         local replayed = provider.spawn_spec("meter", { "/bin/true" }, options())
-        replayed.fold_before_egress(saved("bad", "free"))
-        replayed.fold_before_egress(saved("good", "0.5"))
+        local damaged = { saved("bad", "free"), saved("good", "0.5") }
+        replayed.read_old(damaged, #damaged)
         assert(replayed._internals.accounts.reading("meter/a").reason
           == "malformed_contribution_record")
 
@@ -633,11 +638,13 @@ fn provider_usage_compositor_preserves_generic_ledger_invariants() {
         local lost = {}
         charge(concurrent, "later", "charge-later", { cost_a = 1, cost_b = 1, byok_b = false })
         local reopened = provider.spawn_spec("meter", { "/bin/true" }, options())
+        local rows = {}
         for _, row in ipairs(_test.sent()) do
           if row.body.unknown then lost[row.body.usage_id] = row.body.request_id end
-          reopened.fold_before_egress { origin = "step", historical = true,
+          rows[#rows + 1] = { origin = "step",
             payload = nefor.json.encode { type = "event", from = row.from, body = row.body } }
         end
+        reopened.read_old(rows, #rows)
         for _, id in ipairs({ "meter/a", "meter/b" }) do
           assert(lost[id] == "B")
           local live, again = concurrent._internals.accounts.reading(id), reopened._internals.accounts.reading(id)
@@ -994,7 +1001,7 @@ fn provider_output_errors_and_capability_loss_release_exact_requests_once() {
         kind="engine.plugin_transport_failed", plugin="owner", phase="write", reason={kind="write_io"},
       }}
       process.receive_msg({origin="engine", payload=nefor.json.encode(fault)})
-      process.receive_msg({origin="step", payload=nefor.json.encode(fault), historical=true})
+      process.read_old({{origin="step", payload=nefor.json.encode(fault)}}, 1)
       assert(#_test.sent() == 0, "bus rows cannot act as a process observation")
       _test.delivered()
       spec.process_lost(spec.name)
