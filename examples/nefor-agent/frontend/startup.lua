@@ -43,7 +43,8 @@ function M.prepare(opts)
   local exec = launch.frontend == "exec" and require("frontend.exec").new {
     loop = agent.loop, shutdown = opts.shutdown, instructions = opts.instructions,
     required_plugins = { agent.mag.name, agent.gate, agent.tools.git.name, agent.files },
-    selected_provider = require("runtime.providers").follow_selection(settings.provider), tool_readiness = agent.tool_readiness,
+    selected_provider = require("runtime.providers").follow_selection(not agent.resume_id and settings.provider or nil),
+    tool_readiness = agent.tool_readiness,
     tool_gate = agent.gate, timeout_ms = settings.startup_timeout_ms,
   }
 

@@ -157,7 +157,10 @@ function M.new(opts)
     record { kind = kind, provenance = provenance }
   end
 
-  local function announce_model() announce(protocol.model_in_use(model.current())) end
+  local function announce_model()
+    -- While resuming, the configured default isn't the session's choice.
+    if not opening then announce(protocol.model_in_use(model.current())) end
+  end
 
   model = selected_model.new(opts, function()
     announce_model()

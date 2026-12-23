@@ -1531,8 +1531,11 @@ mock.serve { respond = function() return mock.text("not the saved provider") end
                 ],
             );
             assert_eq!(withheld.status.code(), Some(1));
-            assert!(String::from_utf8_lossy(&withheld.stderr)
-                .contains("missing plugin hello(s): mock-plugin"));
+            let stderr = String::from_utf8_lossy(&withheld.stderr);
+            assert!(
+                stderr.contains("missing plugin hello(s): mock-plugin"),
+                "{stderr}"
+            );
             assert_no_turn(&withheld);
             assert_eq!(
                 submissions(&waiting_file),
@@ -3981,7 +3984,7 @@ return function(phase, value)
     local event = nefor.json.decode(entry.payload).body.event
     if not stopped and event.kind == "turn_started" and event.actor_id == "lead-model" then
       stopped = true
-      require("core.envelope").emit(nil, { kind = "chat.interrupt", turn_id = event.turn_id, drop_queued = true })
+      require("core.envelope").emit_as("interrupt-first-turn", nil, { kind = "chat.interrupt", turn_id = event.turn_id, drop_queued = true })
     end
   end)
   return value

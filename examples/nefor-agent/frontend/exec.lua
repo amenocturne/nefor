@@ -115,7 +115,7 @@ function M.new(opts)
       required_tools = opts.tool_readiness.required_tools, tool_sources = opts.tool_readiness.tool_sources,
       tool_gate = opts.tool_gate, timeout_ms = opts.timeout_ms,
       before_timeout = opts.instructions and opts.instructions.timeout,
-      is_ready = function() return session_id ~= nil and opts.loop.is_ready() end,
+      is_ready = function() return session_id ~= nil and opts.selected_provider() ~= nil and opts.loop.is_ready() end,
       on_ready = ready, on_error = fail,
     }
   end
