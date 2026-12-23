@@ -16,7 +16,7 @@ nefor = {
     send = function(payload, target)
       assert(target == 'sessions' and decode(payload).body.kind == 'sessions.flush_requested')
     end },
-  bus = { subscribe = function() end, on_event = function() end },
+  bus = { on_entry = function() end, on_event = function() end },
   process = { connect_unix_lines = function(channel, receive, closed)
     assert(channel == 'channel')
     stdout, connector_exit = receive, closed

@@ -1,9 +1,9 @@
 -- Mirror the native bus: ordered append, one cursor per subscriber, and
 -- callbacks for emitted entries run on the next pass.
 local log, subscribers, draining = {}, {}, false
-nefor.bus = { on_event = function(pattern, receive)
-  assert(pattern == "*")
-  subscribers[#subscribers + 1] = { receive = receive, next = 1 }
+nefor.bus = { on_entry = function(receive, start)
+  subscribers[#subscribers + 1] = { receive = receive, next = start or #log + 1 }
+  return #log
 end }
 local function publish(payload)
   log[#log + 1] = { payload = payload, origin = "step" }
@@ -12,7 +12,7 @@ local function publish(payload)
   local i = 1
   while i <= #log do
     for _, sub in ipairs(subscribers) do
-      if i == sub.next then sub.next = i + 1; sub.receive(log[i]) end
+      if i == sub.next then sub.next = i + 1; sub.receive(log[i], i) end
     end
     i = i + 1
   end
@@ -52,11 +52,10 @@ local definition, define_err = actor.define {
     return { label = options.label, count = 0 }
   end,
   receive = {
-    [input] = function(state, _, entry)
+    [input] = function(state)
       state.count = state.count + 1
       record(state.label .. state.count)
-      -- The effect guard remains explicit; seeded history still updates actor state.
-      if not entry.historical and state.label == "a" then emit("fixture", nil, own {}) end
+      if state.label == "a" then emit("fixture", nil, own {}) end
     end,
     [own] = function(state) record(state.label .. ":self") end,
   },

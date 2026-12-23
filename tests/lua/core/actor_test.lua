@@ -44,8 +44,8 @@ end
 do
   local previous_bus = nefor.bus
   local deliver
-  nefor.bus = { subscribe = function(handler, all)
-    assert_true(all)
+  nefor.bus = { on_entry = function(handler, start)
+    assert_eq(start, 1)
     deliver = handler
     return 1
   end }
@@ -72,7 +72,7 @@ do
     children[#children + 1] = child
     return child
   end
-  nefor.bus = { subscribe = function() subscriptions = subscriptions + 1 end }
+  nefor.bus = { on_entry = function() subscriptions = subscriptions + 1 end }
   actor.install()
   local function start(name)
     local spec = { name = name, command = { "/bin/cat" }, receive_msg = function() end }

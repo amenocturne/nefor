@@ -16,7 +16,7 @@ nefor = {
     bus[#bus + 1] = { envelope = decode(payload), target = target }
   end },
   bus = {
-    subscribe = function(f) fold = f end,
+    on_entry = function(f) fold = f end,
     on_event = function(kind, f) if kind == 'sessions.flush_done' then on_flush = f end end,
   },
   process = { connect_unix_lines = function(channel, receive, closed)
@@ -98,9 +98,9 @@ do
   local on_event = nefor.bus.on_event
   local pattern, receive
   nefor.bus.on_event = function(kind, handler) pattern, receive = kind, handler end
-  local function deliver_hello(from, flags, before_attachment)
+  local function deliver_hello(from, flags)
     if pattern == '*' or pattern == hello.kind then
-      receive(row(hello, from, flags), before_attachment)
+      receive(row(hello, from, flags))
     end
   end
 
@@ -120,18 +120,18 @@ do
   nefor.bus.on_event = on_event
   readiness.then_activate(function() opened = opened + 1 end, function() error('unexpected startup discard') end)
 
-  deliver_hello(peer, { origin = peer }, true)
-  deliver_hello(peer, { target = 'private' }, true)
-  deliver_hello('other-peer', nil, true)
+  deliver_hello(peer, { origin = peer })
+  deliver_hello(peer, { target = 'private' })
+  deliver_hello('other-peer', nil)
   assert(prepared == 0 and opened == 0, 'only a current-launch peer broadcast can resolve instruction scope')
 
-  deliver_hello(peer, nil, true)
-  assert(prepared == 1, 'a current-launch hello already on the bus must start instruction preparation')
+  deliver_hello(peer, nil)
+  assert(prepared == 1, 'a current-launch hello must start instruction preparation')
   assert(opened == 0, 'activation must wait for the Git root reply')
-  deliver_hello(peer, nil, false)
+  deliver_hello(peer, nil)
   assert(prepared == 1 and opened == 0, 'a duplicate hello must not restart pending preparation')
   resolve_reply(true)
-  deliver_hello(peer, nil, false)
+  deliver_hello(peer, nil)
   assert(prepared == 1 and opened == 1, 'successful preparation must activate exactly once')
 
   nefor.bus.on_event = function(kind, handler)

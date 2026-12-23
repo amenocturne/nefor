@@ -206,7 +206,7 @@ do
     end,
   }
   nefor.log = { error = error }
-  nefor.bus = { subscribe = function(callback) fold = callback end, on_event = function() end }
+  nefor.bus = { on_entry = function(callback) fold = callback end, on_event = function() end }
   nefor.process = { connect_unix_lines = function(channel, receive)
     assert(channel == 'fixture-channel')
     ingress = receive

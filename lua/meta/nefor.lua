@@ -81,9 +81,8 @@
 ---@field error fun(message: string, fields?: table)
 
 ---@class nefor.bus
----@field subscribe fun(handler: fun(entry: table, position: integer), from_start: boolean): integer
----@field on_event fun(pattern: any, handler: fun(...: any))
----@field on_entry fun(handler: fun(...: any))
+---@field on_entry fun(handler: fun(entry: table, position: integer), start_position?: integer): integer
+---@field on_event fun(pattern: string, handler: fun(entry: table))
 
 ---@class nefor.process
 ---@field after fun(...: any): any

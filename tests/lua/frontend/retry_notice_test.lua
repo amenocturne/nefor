@@ -16,7 +16,7 @@ nefor = {
   engine = {
     now = function() return 'now' end, check_frame = function() return true end,
   },
-  bus = { subscribe = function(callback) fold = callback end, on_event = function() end },
+  bus = { on_entry = function(callback) fold = callback end, on_event = function() end },
   process = { connect_unix_lines = function(channel)
     assert(channel == 'channel')
     return function(line)

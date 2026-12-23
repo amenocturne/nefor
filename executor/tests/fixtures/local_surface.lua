@@ -13,7 +13,8 @@ assert(not pcall(nefor.engine.exit, 'soon'))
 
 local ts = '2026-04-23T00:00:00.000Z'
 local phase = 'init'
-nefor.bus.on_fold(function(row, _, index)
+nefor.bus.on_entry(function(row, index)
+    if index ~= 1 then return end
     assert(index == 1 and row.ts == ts and row.target == 'peer')
     assert(row.payload == 'start' and row.origin == 'step' and phase == 'init')
     phase = 'first'
@@ -22,8 +23,9 @@ nefor.bus.on_fold(function(row, _, index)
         nefor.engine.exit(17)
     end)
     error('handler failure must not prevent subscription or deferred work')
-end, true)
-nefor.bus.on_fold(function(row)
+end)
+nefor.bus.on_entry(function(row)
+    if row.payload ~= "start" then return end
     assert(row.payload == 'start' and phase == 'first')
     phase = 'fold'
 end)

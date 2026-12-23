@@ -1,24 +1,8 @@
 //! Subscribe Lua handlers to the canonical bus, with or without a kind pattern.
 //!
-//! The subscription registry handles both raw and kind-filtered readers. Its job is
-//! pure routing into Lua: keep a small, ordered list of (pattern, handler)
-//! pairs with independent log cursors. Match each entry's `body.kind` against
-//! each pattern and invoke matching handlers, from the first entry through
-//! the live tail, including entries published by the subscriber itself.
-//!
-//! The match is intentionally trivial:
-//! - pattern with no `*` → exact-string equality.
-//! - pattern ending in `*` → prefix match on everything before the `*`.
-//!
-//! No globbing, no regex, no double-`*`. Per D-17, the routing primitive
-//! stays as small as it can be — richer filtering belongs to the Lua
-//! handler itself, which can re-inspect `body.from`, sub-fields of `body`,
-//! or compose with other handlers.
-//!
-//! Handlers run in the executor's Lua VM (single-threaded), in the same
-//! call site as `step`. Errors raised inside a handler are reported
-//! (`callback_error`) and don't take down the executor loop or starve
-//! subsequent handlers.
+//! Raw readers can request an inclusive one-based starting position. Otherwise
+//! readers start after the last append, even when delivery is behind. Handlers
+//! run outside the log lock and may append or register more readers.
 
 use std::sync::{Arc, Mutex};
 
@@ -34,17 +18,12 @@ use super::super::{callback_error::raised_for_row, log::log_entry_to_lua_table_w
 #[derive(Debug, Clone)]
 pub struct Subscription {
     /// Match shape (exact or prefix).
-    pub indexed: bool,
-    pub historical: bool,
-    pub with_index: bool,
     pub pattern: Option<KindPattern>,
     /// Lua function to invoke. Borrowed back into a `Function` via the
     /// VM at dispatch time.
     pub handler: Arc<RegistryKey>,
     /// Zero-based index of the next entry to consider, matching or not.
     pub next_entry: usize,
-    /// Append frontier at registration, independent of how far delivery has drained.
-    pub attached_at: usize,
 }
 
 /// Only these pattern shapes can be compiled; dispatch does not parse patterns.
@@ -100,7 +79,7 @@ impl EventSubscriptions {
 
     /// Snapshot pending subscriptions in registration order. Advance them
     /// before calling Lua: errors do not retry, and new registrations are
-    /// picked up separately, starting at zero.
+    /// picked up separately.
     pub fn take_pending(&mut self, end: usize) -> Vec<Subscription> {
         self.subs
             .iter_mut()
@@ -131,49 +110,23 @@ pub(crate) fn install_bus_with_attachment(
 ) -> mlua::Result<()> {
     let bus = lua.create_table()?;
 
-    bus.set(
-        "set_resumed_predicate",
-        lua.create_function(|lua, function: Function| {
-            lua.set_app_data(ResumedPredicate(function));
-            Ok(())
-        })?,
-    )?;
-
-    let readers = Arc::clone(&subscriptions);
-    let tail = attachment.clone();
-    bus.set(
-        "subscribe",
-        lua.create_function(move |lua, (handler, from_start): (Function, bool)| {
-            let through = tail(lua)?;
-            let sub = Subscription {
-                indexed: true,
-                historical: false,
-                with_index: false,
-                pattern: None,
-                handler: Arc::new(lua.create_registry_value(handler)?),
-                next_entry: if from_start { 0 } else { through },
-                attached_at: through,
-            };
-            readers.lock().unwrap_or_else(|p| p.into_inner()).push(sub);
-            Ok(through)
-        })?,
-    )?;
-    let register = move |lua: &Lua, pattern, handler, historical, with_index| {
+    let register = move |lua: &Lua, pattern, handler: Function, start: Option<usize>| {
+        let end = attachment(lua)?;
+        let next_entry = match start {
+            None => end,
+            Some(0) => return Err(mlua::Error::runtime("bus positions start at 1")),
+            Some(position) => position - 1,
+        };
         let sub = Subscription {
-            indexed: false,
-            historical,
-            with_index,
             pattern,
             handler: Arc::new(lua.create_registry_value(handler)?),
-            next_entry: 0,
-            attached_at: attachment(lua)?,
+            next_entry,
         };
-        let mut guard = match subscriptions.lock() {
-            Ok(g) => g,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        guard.push(sub);
-        Ok(())
+        subscriptions
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push(sub);
+        Ok(end)
     };
     let register_event = register.clone();
     let on_event = lua.create_function(move |lua, (pattern, handler): (Value, Value)| {
@@ -195,46 +148,19 @@ pub(crate) fn install_bus_with_attachment(
                 )));
             }
         };
-        register_event(
-            lua,
-            Some(KindPattern::parse(&pattern)),
-            handler,
-            false,
-            false,
-        )
+        register_event(lua, Some(KindPattern::parse(&pattern)), handler, None)?;
+        Ok(())
     })?;
     bus.set("on_event", on_event)?;
-    let register_fold = register.clone();
-    bus.set(
-        "on_fold",
-        lua.create_function(move |lua, (handler, with_index): (Function, Value)| {
-            register_fold(
-                lua,
-                None,
-                handler,
-                true,
-                matches!(with_index, Value::Boolean(true)),
-            )
-        })?,
-    )?;
     bus.set(
         "on_entry",
-        lua.create_function(move |lua, handler: Function| {
-            register(lua, None, handler, false, false)
+        lua.create_function(move |lua, (handler, start): (Function, Option<usize>)| {
+            register(lua, None, handler, start)
         })?,
     )?;
 
     nefor_tbl.set("bus", bus)?;
     Ok(())
-}
-
-struct ResumedPredicate(Function);
-
-fn is_resumed(lua: &Lua, position: usize) -> mlua::Result<bool> {
-    let predicate = lua
-        .app_data_ref::<ResumedPredicate>()
-        .map(|predicate| predicate.0.clone());
-    predicate.map_or(Ok(false), |predicate| predicate.call(position))
 }
 
 /// Snapshot the subscriptions and load only the needed entries so Lua callbacks can run without
@@ -263,16 +189,8 @@ pub(crate) fn dispatch_subscriptions<'a>(
         } else {
             None
         };
-        let resumed = match is_resumed(lua, index + 1) {
-            Ok(value) => value,
-            Err(error) => {
-                raised_for_row(lua, "resumed predicate", &error, &entry.payload);
-                continue;
-            }
-        };
         for sub in &snap {
-            if (resumed && !sub.historical)
-                || index < sub.next_entry
+            if index < sub.next_entry
                 || sub
                     .pattern
                     .as_ref()
@@ -302,19 +220,10 @@ pub(crate) fn dispatch_subscriptions<'a>(
                     continue;
                 }
             };
-            if resumed {
-                if let Err(error) = env.set("historical", true) {
-                    tracing::error!(%error, "failed to mark resumed row");
-                    continue;
-                }
-            }
-            let before_attachment = index < sub.attached_at;
-            let result = if sub.indexed {
-                handler.call::<()>((env, index + 1))
-            } else if sub.with_index {
-                handler.call::<()>((env, before_attachment, index + 1))
+            let result = if sub.pattern.is_some() {
+                handler.call::<()>(env)
             } else {
-                handler.call::<()>((env, before_attachment))
+                handler.call::<()>((env, index + 1))
             };
             if let Err(error) = result {
                 raised_for_row(lua, "bus subscription", &error, &entry.payload);
@@ -449,7 +358,7 @@ mod tests {
     }
 
     #[test]
-    fn subscribe_cuts_at_append_even_when_delivery_is_behind() {
+    fn on_entry_cuts_at_append_even_when_delivery_is_behind() {
         let lua = Lua::new();
         let subs = Arc::new(Mutex::new(EventSubscriptions::new()));
         let nefor = lua.create_table().unwrap();
@@ -458,10 +367,10 @@ mod tests {
         lua.load(
             r#"
             seen = ""
-            cut = nefor.bus.subscribe(function(row, i)
+            cut = nefor.bus.on_entry(function(row, i)
                 seen = seen .. row.payload .. i
-            end, true)
-            nefor.bus.subscribe(function(row) seen = seen .. row.payload end, false)
+            end, 1)
+            nefor.bus.on_entry(function(row) seen = seen .. row.payload end)
         "#,
         )
         .exec()

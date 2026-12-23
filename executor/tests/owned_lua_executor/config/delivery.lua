@@ -10,7 +10,7 @@ end
 local child
 local function send(line) return child:write(line) end
 local active = false
-fixture_subscribe(function(row, _, i)
+fixture_subscribe(function(row, i)
     assert(not active)
     if row.payload == 'route' then
         assert(i == 1)

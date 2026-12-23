@@ -200,19 +200,16 @@ end
 
 local function test_mag_live_inputs()
   local spec = mag_owner()
-  local function row(body, historical)
-    return { origin = "step", historical = historical,
+  local function row(body)
+    return { origin = "step",
       payload = json.encode { from = "worker", type = "event", body = body } }
   end
   local done = { kind = "graph.node.done", node_id = "node", firing_id = "fire", run_id = "run",
     output = { wire = "example", value = 42 } }
-  -- Rows from before MAG is ready still reach it, in order; seeded rows never do.
-  for _, entry in ipairs({ row(done, true), row({ kind = "mag.execute" }, true), row { kind = "mag.host.input" } }) do
-    spec.receive_msg(entry, true)
-  end
+  spec.receive_msg(row { kind = "mag.host.input" })
   spec.on_stdout('{"ready":true}')
   for _, entry in ipairs({ row { kind = "graph.node.signal" }, row(done), row { kind = "mag.interrupt_run" },
-      row { kind = "mag.kill_run" }, row(done, true), row { kind = "mag.signal_node" } }) do
+      row { kind = "mag.kill_run" }, row { kind = "mag.signal_node" } }) do
     spec.receive_msg(entry)
   end
   local kinds = {}
@@ -230,10 +227,8 @@ local function test_mag_addressed_inputs()
     local event = { type = "event", from = from or "agentic-loop", body = { kind = kind } }
     return { origin = "step", target = target, payload = json.encode(event) }
   end
-  local historical = step("mag.execute", "mag")
-  historical.historical = true
   for _, entry in ipairs({ step("mag.load", "other"), step("mag.build", "mag"), step("mag.execute", "mag"),
-      step("mag.kill_run", "other"), step("graph.node.done"), step("mag.host.input", "mag"), historical,
+      step("mag.kill_run", "other"), step("graph.node.done"), step("mag.host.input", "mag"),
       step("mag.ping", nil, "mag"),
       { origin = "engine", payload = json.encode { type = "event", from = "engine", body = { kind = "mag.ping" } } } }) do
     spec.receive_msg(entry)

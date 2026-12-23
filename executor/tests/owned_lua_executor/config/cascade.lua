@@ -25,7 +25,10 @@ fixture_subscribe(function(row)
         local n = tonumber(entry.payload:match('"seq":(%d+)'))
         seen[#seen + 1] = n
         if n == 6 then
-            nefor.bus.on_event('test.start', function() publish(7) end)
+            local function catch_up(_, position)
+                if position == 2 then publish(7) end
+            end
+            nefor.bus.on_entry(catch_up, 2)
         elseif n < 20 then
             publish(n + 1)
         else

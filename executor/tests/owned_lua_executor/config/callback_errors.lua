@@ -1,7 +1,7 @@
 -- Every kind of callback the executor invokes raises once. One reader raises
 -- on each report too. The reports go to `reports.json` once no more arrive.
 local _, dir = table.unpack(nefor.runtime.argv)
-local expected = 8
+local expected = 7
 local reports, finishing = {}, false
 
 nefor.bus.on_event('actor.handler_failed', function(row)
@@ -19,17 +19,11 @@ nefor.bus.on_event('actor.handler_failed', function(row)
 end)
 nefor.bus.on_event('actor.handler_failed', function() error('report reader') end)
 
-nefor.bus.set_resumed_predicate(function(position)
-    if position == 2 then error('predicate', 0) end
-    return false
-end)
 nefor.bus.on_event('fixture.start', function() error('event\255', 0) end)
 nefor.bus.on_entry(function(row)
     if row.payload:find('fixture.start', 1, true) then error('entry', 0) end
 end)
-for _, kind in ipairs { 'fixture.start', 'fixture.unreadable' } do
-    nefor.engine.send(nefor.json.encode { type = 'event', from = 'fixture', body = { kind = kind } })
-end
+nefor.engine.send(nefor.json.encode { type = 'event', from = 'fixture', body = { kind = 'fixture.start' } })
 
 nefor.engine.defer(function() error('defer', 0) end)
 nefor.process.after(1, function() error('timer', 0) end)

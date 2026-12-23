@@ -67,7 +67,7 @@ mod unix {
             "ok: real final stdout published and dispatched before observed exit; no live fact row"
         );
         live_subscription().await;
-        println!("ok: saved prefix, late subscribers catch up from position 1, live attachment without an append");
+        println!("ok: late subscribers catch up from a chosen position, live attachment without an append");
         cascade().await;
         println!("ok: a handler cascade, including a late subscriber, runs to the end without more peer traffic");
         timer_flood().await;
@@ -304,7 +304,6 @@ mod unix {
             "entry",
             "event\u{fffd}",
             "exit",
-            "predicate",
             "stderr",
             "stdout",
             "timer",
@@ -381,9 +380,9 @@ mod unix {
         assert!(case.has("caught-up-without-append"));
         assert!(!case.has("unexpected-handler"));
         let rows = case.rows();
-        assert_eq!(rows.len(), 4, "attachment appends no row: {rows:?}");
+        assert_eq!(rows.len(), 5, "one callback failure report: {rows:?}");
         assert_eq!(rows[0].payload, rows[1].payload);
-        assert_eq!(rows[1].payload, rows[3].payload);
+        assert_eq!(rows[1].payload, rows[4].payload);
         assert_eq!(rows[2].payload, "fence");
     }
 

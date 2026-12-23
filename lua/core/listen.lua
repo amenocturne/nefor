@@ -2,7 +2,7 @@
 -- The append position includes messages still on their way to Lua.
 return function(receive, read_old, saved)
   if not read_old then
-    nefor.bus.subscribe(receive, false)
+    nefor.bus.on_entry(function(entry) receive(entry) end)
     return
   end
 
@@ -23,6 +23,6 @@ return function(receive, read_old, saved)
     rows[#rows + 1] = entry
     if position == through then finish() end
   end
-  through = nefor.bus.subscribe(next_row, true)
+  through = nefor.bus.on_entry(next_row, 1)
   if through == 0 then finish() end
 end

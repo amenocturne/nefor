@@ -32,7 +32,7 @@ end
 function fixture_finish_on(payload) finish_on = payload end
 
 -- Registered first, so it has folded a row before any fixture subscriber runs.
-nefor.bus.on_fold(function(row)
+nefor.bus.on_entry(function(row)
     rows[#rows + 1] = { payload = row.payload, origin = row.origin, target = row.target }
     if finish_on ~= nil and row.payload == finish_on then fixture_finish() end
 end)
@@ -47,7 +47,7 @@ end
 
 -- Subscriber failures normally only log; fixture assertions must fail the case.
 function _G.fixture_subscribe(handler)
-    nefor.bus.on_fold(guard('fixture subscriber', handler), true)
+    nefor.bus.on_entry(guard('fixture subscriber', handler), 1)
 end
 
 local spawn = nefor.spawn

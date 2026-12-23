@@ -40,12 +40,12 @@ end
 actor.spawn(peer)
 actor.spawn {
     name = 'turn-actor',
-    receive_msg = function(entry, before_attachment)
+    receive_msg = function(entry)
         local env = nefor.json.decode(entry.payload)
         local kind = env.body.kind
         if kind ~= 'fixture.admitted' and kind ~= 'fixture.finished' then return end
         enter('actor')
-        assert(not before_attachment and env.from == 'turn-actor')
+        assert(env.from == 'turn-actor')
         local token = env.body.token
         if kind == 'fixture.finished' then
             local ok, err = peer.child:write(token)

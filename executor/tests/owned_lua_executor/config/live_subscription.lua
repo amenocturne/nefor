@@ -5,9 +5,7 @@ end
 
 local repeated = '{"body":{"kind":"fixture.same"}}'
 assert(nefor.engine.publish({{ts = '2026-04-23T12:00:00.000Z', origin = 'saved', payload = repeated}}) == 1)
-nefor.bus.set_resumed_predicate(function(position) return position == 1 end)
-
-local first, second, nested, raised = {}, {}, {}, {}
+local first, second, raised = {}, {}, {}
 local in_lua = false
 local function on_stdout(line)
     assert(line == 'begin')
@@ -17,56 +15,60 @@ local function on_stdout(line)
     in_lua = false
 end
 
-fixture_subscribe(function(tail)
-    if tail.historical then
-        -- Registering while the snapshot is delivered attaches at its end and
-        -- catches up like any late subscriber (principle 21).
-        assert(select('#', nefor.bus.on_fold(function(row, before)
-            if row.historical then
-                assert(before == true and row.payload == repeated)
-                mark('snapshot-observed')
-            end
-        end)) == 0)
+local function check_last(row, position)
+    assert(not in_lua and row.payload == repeated and position == 5)
+    assert(table.concat(first) == repeated)
+    assert(table.concat(second, '|') == repeated .. '|fence|' .. repeated)
+    assert(#raised == 2)
+    mark('caught-up-without-append')
+    fixture_finish()
+end
+
+local function catch_up(row, position)
+    assert(not in_lua)
+    if position == 4 then
+        assert(nefor.json.decode(row.payload).body.kind == "actor.handler_failed")
+        return
+    end
+    second[#second + 1] = row.payload
+    if position == 5 then
+        in_lua = true
+        assert(nefor.bus.on_entry(check_last, position) == 5)
+        in_lua = false
+    end
+end
+
+local function observe(row, position)
+    if position == 1 then
+        assert(row.payload == repeated)
+        mark('snapshot-observed')
+    end
+end
+
+local function fail_once(row)
+    raised[#raised + 1] = row.payload
+    if #raised == 1 then error('registration survives a raising handler') end
+end
+
+local function register(tail, position)
+    if position == 1 then
+        assert(nefor.bus.on_entry(observe, 1) == 1)
+        nefor.bus.on_event('fixture.same', fail_once)
     elseif tail.payload == repeated then
-        -- A subscriber cannot change what late subscribers read.
         tail.payload = 'mutated'
     elseif tail.payload == 'fence' then
         in_lua = true
-        assert(select('#', nefor.bus.on_event('fixture.*', function(row, before)
-            assert(not in_lua and not row.historical and row.payload == repeated)
-            first[#first + 1] = tostring(before)
-        end)) == 0)
-        -- A raising handler stays registered, and later handlers still run.
-        assert(select('#', nefor.bus.on_event('fixture.same', function(row)
-            raised[#raised + 1] = row.payload
-            if #raised == 1 then error('registration survives a raising handler') end
-        end)) == 0)
-        assert(nefor.engine.try_send_indexed(repeated) == 4)
-        assert(select('#', nefor.bus.on_entry(function(row, before)
-            assert(not in_lua and not row.historical)
-            second[#second + 1] = row.payload .. ':' .. tostring(before)
-            if row.payload == repeated and #second == 3 then
-                in_lua = true
-                assert(select('#', nefor.bus.on_event('fixture.same', function(entry, prior)
-                    assert(not in_lua and not entry.historical and entry.payload == repeated)
-                    nested[#nested + 1] = tostring(prior)
-                    if #nested == 2 then
-                        assert(table.concat(first, ',') == 'true,false')
-                        assert(table.concat(second, '|') == repeated .. ':true|fence:true|' .. repeated .. ':true')
-                        assert(table.concat(nested, ',') == 'true,true')
-                        assert(#raised == 2, 'raising handler saw ' .. #raised .. ' rows')
-                        mark('caught-up-without-append')
-                        fixture_finish()
-                    end
-                end)) == 0)
-                assert(#nested == 0)
-                in_lua = false
-            end
-        end)) == 0)
+        nefor.bus.on_event('fixture.*', function(row)
+            assert(not in_lua)
+            first[#first + 1] = row.payload
+        end)
+        assert(nefor.engine.try_send_indexed(repeated) == 5)
+        assert(nefor.bus.on_entry(catch_up, 2) == 5)
         assert(#first == 0 and #second == 0)
         in_lua = false
     end
-end)
+end
+fixture_subscribe(register)
 
 assert(nefor.spawn {
     command = {fixture, 'owned-subscription-peer', dir},

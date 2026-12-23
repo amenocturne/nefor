@@ -2,8 +2,8 @@ local listen = require("core.listen")
 local bus = nefor.bus
 local cut = 0
 local deliver
-nefor.bus = { subscribe = function(handler, from_start)
-  local cursor = from_start and 0 or cut
+nefor.bus = { on_entry = function(handler, start)
+  local cursor = start and start - 1 or cut
   deliver = function(payload, position)
     if position > cursor then handler({ payload = payload }, position) end
   end

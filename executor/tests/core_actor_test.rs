@@ -60,3 +60,13 @@ fn core_actor_tests() {
         panic!("actor_test.lua failed:\n{e}");
     }
 }
+
+#[test]
+fn listen_collects_the_whole_prefix_before_live_delivery() {
+    let lua = Lua::new();
+    install_mocks(&lua).unwrap();
+    set_package_path(&lua).unwrap();
+    lua.load(include_str!("../../tests/lua/core/listen_test.lua"))
+        .exec()
+        .unwrap();
+}

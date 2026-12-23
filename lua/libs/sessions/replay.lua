@@ -1,5 +1,4 @@
--- Session controls as actors recognise them on the bus. A resume seeds the
--- saved rows as historical log entries; nothing re-sends them.
+-- Session controls as actors recognise them.
 local protocol = require("nefor.session_protocol")
 local M = {}
 
@@ -15,7 +14,6 @@ function M.event_control(envelope)
   if type(body) ~= "table" or not text(body.session_id) or not text(body.producer_id)
       or not M.optional_id(body.request_id) then return end
   local kind = body.kind
-  if body.from_resume and not text(body.resume_id) then return end
   if kind == protocol.session_start.kind then return kind end
 end
 
