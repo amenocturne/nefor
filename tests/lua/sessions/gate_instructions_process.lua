@@ -31,7 +31,7 @@ local gate = assert(require('libs.compositors.tools').gate_spec(gate_name, {
     printf '%s\n' '{"ready":true}' '{"kind":"fixture.gate_ready"}'
     while IFS= read -r line; do :; done
   ]=],
-}, { instruction_cwd = root }))
+}, { session_id = restored, instruction_cwd = root }))
 instructions_lib.new = new_instructions
 assert(owned_instructions)
 
@@ -108,5 +108,5 @@ if phase == 'cold' then
   saved.activate()
 else
   actor.install()
-  assert(sessions.init(nil, opening.request_id))
+  assert(sessions.init(opening.request_id))
 end

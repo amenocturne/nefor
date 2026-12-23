@@ -32,8 +32,8 @@ local GATE, FILES, ACTIONS = "tool-gate", "basic-tools", "actions"
 -- `root` is the config's folder. `packages` and `programs` are what is installed,
 -- `settings` and `providers` what is chosen, and `launch` is what was asked for. Returns
 -- the actors: `all` is the list, and the rest are the ones the start needs by name.
-return function(root, packages, programs, settings, providers, launch)
-  local agent = { all = {}, gate = GATE, files = FILES }
+return function(root, packages, programs, settings, providers, launch, sessions)
+  local agent = { all = {}, sessions = sessions, gate = GATE, files = FILES }
   local function add(...)
     for _, actor in ipairs({ ... }) do agent.all[#agent.all + 1] = actor end
   end
@@ -44,9 +44,6 @@ return function(root, packages, programs, settings, providers, launch)
 
   -- An engine has one session; for another one, a new engine starts. Only actors that keep
   -- state read a saved session, before they get their first new message.
-  local sessions = require("libs.sessions")
-  agent.sessions, err = sessions.new { root = settings.sessions_folder, allow_empty_handoff = launch.channel ~= nil }
-  if err then return nil, err end
   add(agent.sessions)
 
   -- === The lead ===
@@ -92,6 +89,7 @@ return function(root, packages, programs, settings, providers, launch)
 
   local tools
   tools, err = require("runtime.tools").new {
+    session_id = launch.session_id,
     names = { gate = GATE, files = FILES, actions = ACTIONS },
     settings = settings, binaries = programs, classifier = packages.classifier.roots.bin .. "/da",
     folder = folder, projects_have_skills = skills_of_project ~= nil,

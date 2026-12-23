@@ -271,15 +271,6 @@ local function new(options, test_hooks)
     })
   end
 
-  local function valid_opening_ids(operation, session_id, request_id)
-    local valid_request = replay.optional_id(request_id)
-    if valid_request then return true end
-    local field = "request_id"
-    transition_failed(operation, valid_request and request_id or nil, session_id,
-      field .. " must be absent or a non-empty string")
-    return false
-  end
-
   local function read_import(reader, target_session_id, verify_append)
     local total, err = reader:seek("end")
     if not total then return nil, "Failed to acquire session reader: " .. err end
@@ -396,11 +387,13 @@ local function new(options, test_hooks)
     return close_session_file()
   end
 
-  ---@param target_session_id string|nil
   ---@param request_id string|nil
-  local function do_init(target_session_id, request_id)
-    assert(not target_session_id and not state.current_session_id, "one session per engine")
-    if not valid_opening_ids("new", nil, request_id) then return nil end
+  local function do_init(request_id)
+    assert(not state.current_session_id, "one session per engine")
+    if not replay.optional_id(request_id) then
+      transition_failed("new", nil, nil, "request_id must be absent or a non-empty string")
+      return nil
+    end
 
     local id = uuid_v4()
     local acquired, error_message = acquire_session("create", id)
@@ -442,7 +435,6 @@ local function new(options, test_hooks)
   -- receive_msg — runtime-driven inbound handler.
   ---@param entry { ts: string?, origin: string?, target: string?, payload: string }
   local function receive_msg(entry)
-    -- Saved rows are already in the journal; there is nothing to decode.
     if state.shutting_down then return end
     local saved = event.decode(entry)
     local kind = saved and saved.kind
@@ -526,5 +518,4 @@ local function new(options, test_hooks)
   return actor
 end
 
--- A config can allocate the opening identity before initializing its actors.
 return { new = new }

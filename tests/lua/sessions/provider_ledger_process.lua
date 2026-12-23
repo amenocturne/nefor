@@ -93,5 +93,5 @@ if phase == 'cold' then
   saved.activate()
 else
   actor.install()
-  assert(sessions.init(nil, opening.request_id))
+  assert(sessions.init(opening.request_id))
 end

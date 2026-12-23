@@ -59,8 +59,7 @@ function M.gate_spec(gate_name, command, opts)
 
   local instruction_cwd, cwd_err = required_string(opts.instruction_cwd, "tools.gate_spec instruction_cwd")
   if cwd_err then return nil, cwd_err end
-  local session_id
-  local memory = {}
+  local session_id = opts.session_id
   local git = opts.instruction_actions and require("libs.instruction-files.git-root").new {
     caller = gate_name, actions = opts.instruction_actions,
   }
@@ -82,23 +81,18 @@ function M.gate_spec(gate_name, command, opts)
   end
 
   local function read_old(rows)
+    if not session_id then return end
     for _, entry in ipairs(rows) do
       if replay.broadcast_step(entry) and event.kind(entry) == tool_protocol.instruction_memory_recorded.kind then
         local row = event.decode(entry)
-        if row and row.decoded.type == "event" and row.decoded.from == gate_name then
-          memory[#memory + 1] = row.body
+        if row and row.decoded.type == "event" and row.decoded.from == gate_name
+            and row.body.session_id == session_id then
+          adopt_memory(row.body)
         end
       end
     end
   end
 
-  local function select_session(id)
-    session_id = id
-    for _, record in ipairs(memory) do
-      if record.session_id == id then adopt_memory(record) end
-    end
-    memory = {}
-  end
   local translator = gate_lib.translator(gate_name)
   local run_bindings = mag_run_bindings.new()
 
@@ -307,7 +301,7 @@ function M.gate_spec(gate_name, command, opts)
   local function receive(entry)
     local msg = event.decode(entry)
     if msg and replay.bus_control(entry, msg.decoded) == session_protocol.session_start.kind then
-      select_session(msg.body.session_id)
+      session_id = msg.body.session_id
     end
     if git then git.receive_msg(entry) end
     if entry.origin ~= "step"
@@ -328,7 +322,6 @@ function M.gate_spec(gate_name, command, opts)
     receive_msg = receive,
   }
   plugin.read_old = read_old
-  plugin.select_session = select_session
   plugin.observe_action_scope = observe_action_scope
   plugin.resolve_instruction_scope = instructions.resolve_scope_deferred
   -- A message for the gate alone, not published on the bus. It waits behind

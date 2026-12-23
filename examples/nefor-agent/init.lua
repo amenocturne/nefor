@@ -38,8 +38,7 @@
 --     prompts.lua, tools.lua, providers.lua               made for actors.lua
 --     model_snapshot.lua    which models a workflow can use
 --     write_folders.lua     where files may be written
---     session_opening.lua, process_loss.lua, shutdown.lua    the session's beginning, what
---                           happens when a program stops, and its end
+--     process_loss.lua, shutdown.lua    what happens when a program stops, and how to quit
 
 local ROOT = NEFOR_CONFIG_DIR
 local launch_arguments = dofile(ROOT .. "/runtime/launch_arguments.lua")
@@ -89,16 +88,32 @@ local programs, programs_err = packages.programs {
 }
 if programs_err then return stop(programs_err) end
 
+-- === The session ===
+
+-- Read the file before building the actors. They get its rows only after the recorder
+-- has checked that it can append to the same file.
+local sessions, recorder_err = require("libs.sessions").new {
+  root = settings.sessions_folder, allow_empty_handoff = launch.channel ~= nil,
+}
+if recorder_err then return stop(recorder_err) end
+local saved, problem
+if launch.session_id then
+  saved, problem = sessions.open_saved(launch.session_id, require("libs.conversation-manager.runtime").validate_import)
+end
+
 -- === Who does it ===
 
-local agent, agent_err = require("actors")(ROOT, packages, programs, settings, chosen_providers, launch)
-if agent_err then return stop(agent_err) end
+local agent, agent_err = require("actors")(ROOT, packages, programs, settings, chosen_providers, launch, sessions)
+if agent_err then
+  if saved then saved.discard() end
+  return stop(agent_err)
+end
 local tools, mag = agent.tools, agent.mag
 
 -- The lead and the workflows stop first, then the graphs, then every other program.
 local shutdown = require("runtime.shutdown").new(mag.name, function()
   require("core.envelope").emit_as("example-agent", nil, require("nefor.chat_protocol").interrupt_all {})
-end, agent.sessions.finish_after_flush)
+end, sessions.finish_after_flush)
 
 local function fail(message)
   io.stderr:write("nefor: " .. message:gsub("%c", " ") .. "\n")
@@ -142,10 +157,6 @@ end
 
 -- First everybody listens, and then something is said. So nobody misses the beginning,
 -- and it doesn't matter in which order they start.
-local saved, problem
-if launch.session_id then
-  saved, problem = agent.sessions.open_saved(launch.session_id, agent.validate_saved)
-end
 frontend.listen()
 if instructions then instructions.listen() end
 actor.install(saved and saved.rows)
@@ -158,7 +169,6 @@ for _, each in ipairs(agent.all) do
   if each.child then shutdown.started(each.name, each.child) end
 end
 if saved then
-  tools.gate.select_session(launch.session_id)
   frontend.prepare_import(saved.rows, launch.session_id)
 end
 
@@ -166,11 +176,11 @@ local function open()
   if shutdown.stopping() then return end
   local session_id
   if problem then
-    agent.sessions.refuse(launch.session_id, launch.request_id, problem)
+    sessions.refuse(launch.session_id, frontend.request_id, problem)
   elseif saved then
-    session_id = saved.activate(launch.request_id)
+    session_id = saved.activate(frontend.request_id)
   else
-    session_id = agent.sessions.init(nil, frontend.request_id)
+    session_id = sessions.init(frontend.request_id)
   end
   frontend.admit_first_input(session_id)
 end

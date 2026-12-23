@@ -124,6 +124,7 @@ function M.new(opts)
   local gate_err
   gate, gate_err = compositor.gate_spec(names.gate,
     { opts.binaries["tool-gate"], "--file-tool-source", names.files }, {
+      session_id = opts.session_id,
       instruction_cwd = folder,
       instruction_actions = names.actions,
       publish_action_scope = opts.projects_have_skills,

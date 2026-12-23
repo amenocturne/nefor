@@ -52,7 +52,7 @@ local saved = assert(sessions.open_saved('saved', validate))
 assert(saved.rows[1].ts == first.ts and saved.rows[1].target == nil)
 assert(saved.rows[2].ts == second.ts and saved.rows[2].target == second.target)
 assert(not sessions.current_id())
-assert(saved.activate() == 'saved')
+assert(saved.activate('saved-request') == 'saved')
 assert(sessions.current_id() == 'saved')
 assert(decode(log[1].payload).body.kind == protocol.session_start.kind)
 
@@ -61,3 +61,16 @@ local invalid = assert(Sessions.new { root = scratch })
 local refused, reason = invalid.open_saved('invalid', validate)
 assert(not refused and reason:find('missing row field', 1, true))
 assert(not invalid.current_id())
+assert(decode(log[1].payload).body.request_id == 'saved-request')
+invalid.refuse('invalid', 'failed-request', reason)
+local failure = decode(log[2].payload).body
+assert(failure.kind == protocol.transition_failed.kind and failure.request_id == 'failed-request')
+assert(failure.session_id == 'invalid' and failure.message == reason)
+
+nefor.fs.exists = function() return false end
+nefor.fs.mkdir_p = function() return true end
+local fresh = assert(Sessions.new { root = scratch })
+local id = assert(fresh.init('new-request'))
+local started = decode(log[3].payload).body
+assert(started.kind == protocol.session_start.kind and started.session_id == id)
+assert(started.request_id == 'new-request')
