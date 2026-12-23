@@ -7,7 +7,7 @@ local emit = require("core.envelope").emit_as
 local factory = require("libs.sessions")
 local sessions = assert(factory.new { root = nefor.fs.data_root() .. "/sessions" })
 local session_id = assert(os.getenv("FIXTURE_SESSION_ID"))
-local saved = assert(sessions.open_saved(session_id, function() end))
+local saved = assert(sessions.open_saved(session_id, require("libs.conversation-manager.runtime").validate_import))
 runtime.install(saved.rows)
 runtime.spawn(sessions)
 -- Keep the real broker running without a provider or tool process.
@@ -18,7 +18,7 @@ runtime.spawn(require("libs.tool-validator").build {
 })
 
 local loop = assert(require("libs.agentic-loop").new {
-  saved_session = true,
+  saved_session = session_id,
   current_session_id = sessions.current_id,
   sessions_root = nefor.fs.data_root() .. "/sessions",
   resolve_model_snapshot = function() return nil, "no lead runs here" end,
@@ -45,11 +45,12 @@ runtime.spawn {
     if kind == "conversation.context.request" then
       assert(body.scope == "active_lead", "resume must request active lead context")
       context_requests = context_requests + 1
-      assert(context_requests == completed, "lead requested context before matching completion or more than once")
+      assert(context_requests == completed, "lead requested context before opening or more than once")
     elseif kind == "mag.load" or kind == "mag.build" or kind == "mag.execute" then
       error("historical input caused a graph effect: " .. kind)
     elseif kind == protocol.session_start.kind then
       assert(not opening and body.session_id == session_id)
+      assert(body.request_id == "boot" and body.producer_id == sessions.producer_id())
       opening = body.producer_id
       completed = completed + 1
       assert(sessions.current_id() == session_id)
@@ -61,7 +62,7 @@ runtime.spawn {
       if body.id ~= "live-" .. completed or completed == 0 then
         error("reconstruction replayed a popup: " .. body.id)
       end
-      assert(context_requests == completed, "matching completion did not request lead context")
+      assert(context_requests == completed, "opening did not request lead context")
       local witness = assert(io.open(nefor.fs.data_root() .. "/openings", "a"))
       assert(witness:write("complete\n"))
       assert(witness:close())
@@ -71,4 +72,4 @@ runtime.spawn {
     end
   end,
 }
-saved.activate()
+saved.activate("boot")

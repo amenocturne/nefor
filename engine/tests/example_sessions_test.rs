@@ -179,13 +179,8 @@ fn jsonl_keeps_control_and_provider_traffic() {
         end
         -- User submit opens the lazy session file.
         sessions_test._persist_envelope(entry("nefor-tui", { kind = "chat.input.submit", text = "hello" }))
-        -- Session control event — must be DROPPED.
-        sessions_test._persist_envelope(entry("engine", { kind = "sessions.resume_request", session_id = "x" }))
         sessions_test._persist_envelope(entry("engine", { kind = "sessions.session_end", session_id = "x" }))
         sessions_test._persist_envelope(entry("engine", { kind = "sessions.session_start", session_id = "y" }))
-        sessions_test._persist_envelope(entry("engine", { kind = "sessions.resume_done", session_id = "y" }))
-        -- Runtime permission authority and its presentation acknowledgement are
-        -- session/process-local, never replay input.
         sessions_test._persist_envelope(entry("nefor-tui", { kind = "tool-gate.set_mode", mode = "yolo" }))
         sessions_test._persist_envelope(entry("tool-gate", { kind = "tool-gate.mode_changed", mode = "yolo" }))
         -- Another normal entry.
@@ -244,11 +239,12 @@ fn jsonl_keeps_control_and_provider_traffic() {
             payload["body"]["kind"].as_str().unwrap().to_owned()
         })
         .collect();
-    assert_eq!(kinds.len(), 18, "{kinds:?}");
+    assert_eq!(kinds.len(), 16, "{kinds:?}");
     assert_eq!(kinds[0], "chat.input.submit");
-    assert_eq!(kinds[1], "sessions.resume_request");
-    assert_eq!(kinds[5], "tool-gate.set_mode");
-    assert_eq!(kinds[6], "tool-gate.mode_changed");
+    assert_eq!(kinds[1], "sessions.session_end");
+    assert_eq!(kinds[2], "sessions.session_start");
+    assert_eq!(kinds[3], "tool-gate.set_mode");
+    assert_eq!(kinds[4], "tool-gate.mode_changed");
     assert!(kinds
         .iter()
         .any(|kind| kind.starts_with("conversation.provider.")));
@@ -363,66 +359,6 @@ fn inbound_outbound_cycle_lands_in_jsonl() {
 }
 
 #[test]
-fn resume_emits_lifecycle_markers_in_order() {
-    // Cold-opening an empty saved transcript still emits start and resume_done, with no session_end.
-    let tempdir = tempfile::tempdir().expect("tempdir");
-    let _data_dir = ScopedEnvVar::set(&ENV_LOCK, "NEFOR_DATA_DIR", tempdir.path());
-    let target_id = "11111111-2222-4333-8444-555555555555";
-    std::fs::create_dir_all(tempdir.path().join("sessions")).expect("sessions dir");
-    std::fs::write(
-        tempdir
-            .path()
-            .join("sessions")
-            .join(format!("{target_id}.jsonl")),
-        format!("{{\"_session\":true,\"session_id\":\"{target_id}\"}}\n"),
-    )
-    .expect("target session");
-
-    let lua = Lua::new();
-    install_stub_nefor(&lua).expect("install nefor stub");
-    set_package_path(&lua).expect("set package.path");
-
-    lua.load(
-        r#"
-        _trace = {}
-        local json = nefor.json
-        nefor.engine.send = function(payload, _target)
-            local decoded = json.decode(payload)
-            if type(decoded) == "table"
-               and type(decoded.body) == "table"
-               and type(decoded.body.kind) == "string" then
-                _trace[#_trace + 1] = "emit:" .. decoded.body.kind
-            end
-        end
-        "#,
-    )
-    .exec()
-    .expect("install send recorder");
-
-    lua.load(
-        r#"
-        sessions = assert(require("libs.sessions").new({ root = os.getenv("NEFOR_DATA_DIR") .. "/sessions" }, true))
-        sessions_test = require("sessions.test")(sessions)
-        assert(sessions.init_import("11111111-2222-4333-8444-555555555555", nil, nil, function() end))
-        "#,
-    )
-    .exec()
-    .expect("drive resume");
-
-    let trace: Table = lua.globals().get("_trace").expect("_trace");
-    let len = trace.len().expect("len") as usize;
-    let ordered: Vec<String> = (1..=len)
-        .map(|i| trace.get::<String>(i).expect("trace entry"))
-        .collect();
-    let expected = vec!["emit:sessions.session_start", "emit:sessions.resume_done"];
-    assert_eq!(
-        ordered.iter().map(String::as_str).collect::<Vec<_>>(),
-        expected,
-        "resume must emit lifecycle markers in this order; got {ordered:?}"
-    );
-}
-
-#[test]
 fn shutdown_prunes_truly_empty_session_preserves_session_with_any_envelope() {
     // Startup-only sessions must not leave empty files behind to clutter the session picker.
     let tempdir = tempfile::tempdir().expect("tempdir");
@@ -524,7 +460,16 @@ fn resume_to_existing_session_appends_in_order() {
     .exec()
     .expect("install recorder");
 
-    let boot = format!(r#"assert(sessions.init_import("{target_id}", nil, nil, function() end))"#);
+    let boot = format!(
+        r#"
+        local function validate(rows)
+            assert(#rows == 1 and nefor.json.decode(rows[1].payload).body.text == "first")
+        end
+        local saved = assert(sessions.open_saved("{target_id}", validate))
+        assert(sessions.current_id() == nil)
+        assert(saved.activate("open") == "{target_id}")
+        "#
+    );
     lua.load(&boot).exec().expect("cold resume");
 
     lua.load(
@@ -542,7 +487,8 @@ fn resume_to_existing_session_appends_in_order() {
 
     let body = std::fs::read_to_string(&target_path).expect("read target");
     let lines: Vec<&str> = body.lines().collect();
-    assert!(lines.len() >= 3, "expected ≥3 lines, got {body}");
+    assert!(body.starts_with(&preexisting));
+    assert_eq!(lines.len(), 3);
     let last = lines[lines.len() - 1];
     let prior = lines[lines.len() - 2];
     // Inner payload is JSON-escaped inside the row's "payload" string.
@@ -554,66 +500,6 @@ fn resume_to_existing_session_appends_in_order() {
         prior.contains(r#"\"text\":\"first\""#),
         "second-to-last line must be the preexisting first submit \
          (resume must not corrupt the prior content): {prior}"
-    );
-}
-
-#[test]
-fn init_with_resume_id_cold_starts_without_session_end() {
-    let tempdir = tempfile::tempdir().expect("tempdir");
-    let _data_dir = ScopedEnvVar::set(&ENV_LOCK, "NEFOR_DATA_DIR", tempdir.path());
-
-    let lua = Lua::new();
-    install_stub_nefor(&lua).expect("install nefor stub");
-    set_package_path(&lua).expect("set package.path");
-
-    let target_id = "66666666-2222-4333-8444-555555555555";
-    std::fs::create_dir_all(tempdir.path().join("sessions")).expect("sessions dir");
-    std::fs::write(
-        tempdir
-            .path()
-            .join("sessions")
-            .join(format!("{target_id}.jsonl")),
-        format!("{{\"_session\":true,\"session_id\":\"{target_id}\"}}\n"),
-    )
-    .expect("target session");
-    let script = format!(
-        r#"
-        _seen = {{}}
-        local original_send = nefor.engine.send
-        local json = nefor.json
-        nefor.engine.send = function(payload, target)
-            local decoded = json.decode(payload)
-            if decoded and decoded.body and decoded.body.kind then
-                table.insert(_seen, decoded.body.kind)
-            end
-            return original_send(payload, target)
-        end
-        sessions = assert(require("libs.sessions").new({{ root = os.getenv("NEFOR_DATA_DIR") .. "/sessions" }}, true))
-        sessions.init_import("{target_id}", nil, nil, function() end)
-        "#
-    );
-    lua.load(&script).exec().expect("init resume");
-
-    let new_id: String = lua
-        .load(r#"return sessions.current_id()"#)
-        .eval()
-        .expect("current_id");
-    assert_eq!(new_id, target_id, "init must swap to requested id");
-
-    let saw_end: bool = lua
-        .load(
-            r#"
-            for _, kind in ipairs(_seen) do
-              if kind == "sessions.session_end" then return true end
-            end
-            return false
-            "#,
-        )
-        .eval()
-        .expect("seen");
-    assert!(
-        !saw_end,
-        "cold-start --session must not emit session_end for a nil outgoing session"
     );
 }
 
@@ -666,12 +552,6 @@ fn install_stub_nefor(lua: &Lua) -> mlua::Result<()> {
     engine_tbl.set("defer", defer_fn)?;
     let check_log_entry = lua.create_function(|_, _: Value| Ok(true))?;
     engine_tbl.set("check_log_entry", check_log_entry)?;
-    let publish = lua.create_function(|lua, rows: Table| {
-        let count = rows.raw_len();
-        lua.globals().set("_resumed_batch", rows)?;
-        Ok(count)
-    })?;
-    engine_tbl.set("publish", publish)?;
     nefor.set("engine", engine_tbl)?;
 
     lua.globals().set("nefor", nefor)?;
@@ -760,30 +640,28 @@ fn headless_persistence_preserves_advertisements_and_reports_flush_failure() {
 
       sessions._internals.state.current_session_file:close()
       local resumed = assert(require("libs.sessions").new({ root = os.getenv("NEFOR_DATA_DIR") .. "/sessions" }, true))
-      local replayed = {}
-      nefor.engine.send = function(payload, target)
-        replayed[#replayed + 1] = { payload = payload, target = target, body = json.decode(payload).body }
+      local live = {}
+      local function record(payload, target)
+        live[#live + 1] = payload
         resumed.receive_msg { origin = "step", target = target, payload = payload }
       end
-      assert(resumed.init_import(id, "open-request", "opening-1", function() end) == id)
-      -- The saved rows are published in one unchanged batch before the live opening.
+      nefor.engine.send = record
+      local validate = require("libs.conversation-manager.runtime").validate_import
+      local saved = assert(resumed.open_saved(id, validate))
+      assert(#live == 0 and read_log() == stored)
       for i, entry in ipairs(entries) do
-        local seeded = _resumed_batch[i + 1]
-        assert(seeded.payload == entry.payload and seeded.target == entry.target)
+        local row = saved.rows[i + 1]
+        assert(row.payload == entry.payload and row.target == entry.target)
       end
-      assert(#replayed == 2)
-      assert(replayed[1].body.kind == "sessions.session_start" and replayed[1].body.from_import)
-      local done = replayed[2].body
-      assert(done.kind == "sessions.resume_done" and done.replayed == #_resumed_batch)
-      assert(done.session_id == id and done.request_id == "open-request" and done.resume_id == "opening-1")
+      assert(saved.activate("open-request") == id)
+      assert(#live == 1)
+      local start = json.decode(live[1]).body
+      assert(start.kind == "sessions.session_start" and start.session_id == id)
+      assert(start.request_id == "open-request" and start.producer_id == resumed.producer_id())
       local after = read_log()
-      assert(after:sub(1, #stored) == stored, "resume modified the prefix")
-      local pos = 1
-      for line in after:sub(#stored + 1):gmatch("([^\n]+)\n") do
-        assert(json.decode(line).payload == replayed[pos].payload, "resume wrote an imported row")
-        pos = pos + 1
-      end
-      assert(pos == #replayed + 1)
+      assert(after:sub(1, #stored) == stored)
+      local appended = assert(after:sub(#stored + 1):match("^([^\n]+)\n$"))
+      assert(json.decode(appended).payload == live[1])
       nefor.engine.send = function(payload) sent[#sent + 1] = json.decode(payload).body end
       sessions = resumed
       local state = sessions._internals.state
@@ -857,7 +735,7 @@ fn chat_leaves_its_session_stays_when_refused_and_opens_a_saved_one() {
 }
 
 #[tokio::test]
-async fn fresh_engines_end_only_their_own_openings() {
+async fn fresh_engines_open_saved_sessions_once_without_repeating_effects() {
     use std::{collections::HashSet, process::Stdio, time::Duration};
 
     let scratch = tempfile::tempdir().unwrap();
@@ -866,7 +744,7 @@ async fn fresh_engines_end_only_their_own_openings() {
     std::fs::create_dir_all(&sessions).unwrap();
     std::fs::write(
         scratch.path().join("init.lua"),
-        include_str!("../../tests/lua/sessions/resume_id_process.lua"),
+        include_str!("../../tests/lua/sessions/saved_session_process.lua"),
     )
     .unwrap();
     let mut ids = HashSet::new();
@@ -885,7 +763,7 @@ async fn fresh_engines_end_only_their_own_openings() {
         let (path, seed) = {
             let header = serde_json::json!({"_session": true, "session_id": id}).to_string() + "\n";
             let transcript = header + &[
-                serde_json::json!({"kind": "sessions.resume_done", "session_id": id, "resume_id": previous}),
+                serde_json::json!({"kind": "sessions.session_start", "session_id": id, "producer_id": previous}),
                 serde_json::json!({
                     "kind": "sessions.transition_failed", "operation": "resume", "session_id": id,
                     "request_id": "boot",
@@ -1258,33 +1136,15 @@ async fn gate_instruction_memory_reopens_without_old_instruction_files() {
     .unwrap();
     live_root.close().unwrap();
     assert!(!instruction_file.exists());
-    let mut differences = Vec::new();
-    for phase in ["cold"] {
-        let root = tempfile::tempdir().unwrap();
-        let actual =
-            observe_session_file_actor(root.path(), phase, Some((id, &bytes)), fixture, report)
-                .await;
-        assert_eq!(actual["session_id"], id);
-        assert_ne!(actual["producer_id"], live["producer_id"]);
-        assert_eq!(
-            actual["native_calls"], 0,
-            "{phase}: only explicit probes may reach the gate: {actual}"
-        );
-        assert_eq!(
-            actual["notices"], 0,
-            "{phase}: reconstruction must not emit a fresh reminder"
-        );
-        assert_eq!(actual["checkpoints"]["wrong_completion"], true);
-        for field in ["reads", "reminders"] {
-            if actual[field] != live[field] {
-                differences.push(format!(
-                    "{phase}: {field}: expected {}, observed {}",
-                    live[field], actual[field]
-                ));
-            }
-        }
-    }
-    assert!(differences.is_empty(), "{}", differences.join("\n"));
+    let root = tempfile::tempdir().unwrap();
+    let cold =
+        observe_session_file_actor(root.path(), "cold", Some((id, &bytes)), fixture, report).await;
+    assert_eq!(cold["session_id"], id);
+    assert_ne!(cold["producer_id"], live["producer_id"]);
+    assert_eq!(cold["native_calls"], 0, "saved calls ran again: {cold}");
+    assert_eq!(cold["notices"], 0, "a saved reminder appeared again");
+    assert_eq!(cold["reads"], live["reads"]);
+    assert_eq!(cold["reminders"], live["reminders"]);
 }
 
 // Boot the real example with openrouter enabled, capture the settings passed

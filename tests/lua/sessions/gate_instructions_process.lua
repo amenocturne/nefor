@@ -14,8 +14,10 @@ local data = nefor.fs.data_root()
 local root = nefor.engine.cwd()
 local sessions = assert(session_module.new { root = data .. '/sessions' })
 local ready, opened, asked = false, false, false
-local opening = { session_id = restored, producer_id = sessions.producer_id(), request_id = 'probe-open' }
-local checkpoints = {}
+local saved
+if restored then
+  saved = assert(sessions.open_saved(restored, manager.validate_import))
+end
 local gate_name = 'tool-gate'
 local tool_kind = gate_name .. '.tool.invoke'
 local instructions_lib = require('libs.instruction-files')
@@ -42,8 +44,7 @@ nefor.bus.on_event('fixture.inspect_instructions', function()
   local state = owned_instructions._state('lead:' .. sessions.current_id())
   local out = assert(io.open(data .. '/observed.json', 'w'))
   assert(out:write(nefor.json.encode({ session_id = sessions.current_id(), producer_id = sessions.producer_id(),
-    reminders = state.reminded_scopes, reads = state.read_files, native_calls = native_calls, notices = notices,
-    checkpoints = checkpoints })))
+    reminders = state.reminded_scopes, reads = state.read_files, native_calls = native_calls, notices = notices })))
   assert(out:close())
   asked = false
   nefor.engine.exit(0)
@@ -73,6 +74,7 @@ local function advance()
   end
 end
 
+actor.install(saved and saved.rows)
 actor.spawn(sessions)
 actor.spawn(gate)
 local child = gate.child
@@ -90,9 +92,7 @@ actor.spawn { name = 'instruction-witness', receive_msg = function(entry)
     ready = true
     advance()
   elseif control == session_protocol.session_start.kind and not opened then
-    -- The session is open, so another start or an end changes nothing.
-    emit('sessions', nil, session_protocol.session_start { session_id = 'another', producer_id = 'another' })
-    emit('sessions', nil, session_protocol.session_end { session_id = sessions.current_id(), producer_id = sessions.producer_id() })
+    assert(body.session_id == sessions.current_id() and body.request_id == 'probe-open')
     opened = true
     advance()
   elseif body.kind == 'chat.instruction.notice' then
@@ -102,11 +102,8 @@ actor.spawn { name = 'instruction-witness', receive_msg = function(entry)
     end
   end
 end }
-if phase == 'cold' then
-  local saved = assert(sessions.open_saved(restored, manager.validate_import))
-  actor.install(saved.rows)
-  saved.activate()
+if saved then
+  saved.activate('probe-open')
 else
-  actor.install()
-  assert(sessions.init(opening.request_id))
+  assert(sessions.init('probe-open'))
 end
