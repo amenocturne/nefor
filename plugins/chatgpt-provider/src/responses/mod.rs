@@ -18,6 +18,7 @@ pub use request::{
     MessageContent, Reasoning, ReasoningEffort, ReasoningSummary, ReasoningSummaryPart,
     ResponseItem, ResponsesApiRequest, TextControls, Verbosity, WebSearchAction,
 };
+pub(crate) use stream::snippet;
 pub use stream::{parse_sse_frame, ResponseEvent, ResponseStream};
 pub use usage::{UsageCredits, UsageRateLimit, UsageSnapshot, UsageWindow};
 

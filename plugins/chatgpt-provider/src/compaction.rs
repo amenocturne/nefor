@@ -7,13 +7,13 @@ use std::time::Instant;
 use serde_json::{json, Value};
 
 use crate::account;
-use crate::completion::{service_tier, snippet, StreamFailure};
+use crate::completion::{service_tier, StreamFailure};
 use crate::conversation::Conversation;
 use crate::dispatcher::{field, Provider, Sent};
 use crate::error::{ChatgptError, Stop};
 use crate::provider_tool_names::{request_tools, ProviderToolNames};
 use crate::responses::request::{ResponseItem, ResponsesApiRequest};
-use crate::responses::{budget_allows, is_transient, retry_delay, ResponsesTurnContext};
+use crate::responses::{budget_allows, is_transient, retry_delay, snippet, ResponsesTurnContext};
 
 pub(crate) async fn start(provider: &Arc<Provider>, body: &Value) -> Sent {
     let Some(id) = field(body, "request_id").map(str::to_owned) else {

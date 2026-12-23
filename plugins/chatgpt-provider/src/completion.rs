@@ -24,11 +24,11 @@ use crate::account;
 use crate::dispatcher::{field, Provider, Sent};
 use crate::error::{ChatgptError, Stop};
 use crate::request_usage::estimate_serialized_tokens;
-use crate::responses::{is_transient, ResponseStream, ResponsesTurnContext};
+use crate::responses::{is_transient, snippet, ResponseStream, ResponsesTurnContext};
 
 use attempt::{Answer, Attempt};
 use billing::Billing;
-pub(crate) use failure::{snippet, StreamFailure};
+pub(crate) use failure::StreamFailure;
 pub(crate) use request::service_tier;
 use request::Completion;
 

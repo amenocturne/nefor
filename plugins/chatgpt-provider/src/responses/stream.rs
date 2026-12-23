@@ -184,7 +184,7 @@ pub fn parse_sse_frame(payload: &str) -> Option<Result<ResponseEvent, ChatgptErr
             tracing::warn!(
                 target = "chatgpt_provider::responses",
                 error = %err,
-                snippet = %truncate_for_log(trimmed),
+                snippet = %snippet(trimmed),
                 "failed to parse SSE frame",
             );
             Some(Err(ChatgptError::ResponsesStreamParse(format!(
@@ -194,13 +194,11 @@ pub fn parse_sse_frame(payload: &str) -> Option<Result<ResponseEvent, ChatgptErr
     }
 }
 
-fn truncate_for_log(s: &str) -> String {
-    const MAX: usize = 200;
-    if s.len() <= MAX {
-        s.to_string()
-    } else {
-        format!("{}…", &s[..MAX])
-    }
+/// The start of what the service sent, for a message or the log.
+pub(crate) fn snippet(text: &str) -> String {
+    let end = text.floor_char_boundary(200);
+    let more = if end < text.len() { "…" } else { "" };
+    format!("{}{more}", &text[..end])
 }
 
 #[cfg(test)]
@@ -208,6 +206,19 @@ mod tests {
     use super::*;
     use bytes::Bytes;
     use nefor_provider_toolkit::sse::SseBuffer;
+
+    /// Cut inside a character, a string panics, and that ends the process.
+    #[test]
+    fn a_frame_that_cannot_be_read_is_an_error_wherever_it_is_cut() {
+        // It is cut only for a log that someone keeps.
+        let log = tracing_subscriber::fmt().with_writer(std::io::sink);
+        tracing::subscriber::with_default(log.finish(), || {
+            for start in 196..=200 {
+                let frame = format!("{}…and so on", "x".repeat(start));
+                assert!(matches!(parse_sse_frame(&frame), Some(Err(_))), "{start}");
+            }
+        });
+    }
 
     #[test]
     fn buffer_yields_two_complete_frames_keeps_partial() {

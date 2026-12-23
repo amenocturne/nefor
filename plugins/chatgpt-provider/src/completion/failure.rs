@@ -5,7 +5,7 @@ use std::time::Duration;
 use serde_json::Value;
 
 use crate::error::ChatgptError;
-use crate::responses::is_transient;
+use crate::responses::{is_transient, snippet};
 
 #[derive(Debug)]
 pub(crate) struct StreamFailure {
@@ -103,12 +103,6 @@ impl StreamFailure {
         self.status = self.status.or(status);
         self
     }
-}
-
-pub(crate) fn snippet(text: &str) -> String {
-    let end = text.floor_char_boundary(200);
-    let more = if end < text.len() { "…" } else { "" };
-    format!("{}{more}", &text[..end])
 }
 
 #[cfg(test)]
