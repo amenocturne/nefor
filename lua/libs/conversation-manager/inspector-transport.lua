@@ -10,12 +10,15 @@ local function text_id(value)
 end
 
 function M.new(opts)
+  opts = opts or {}
+  local to_json, now = opts.encode or nefor.json.encode, opts.now or nefor.engine.now
+  local try_send, mint = opts.try_send or nefor.engine.try_send, opts.mint or require("core.envelope").uuid_lite
   local opened = false
   local pending, count, pending_bytes = {}, 0, 0
   local max_pending_bytes = opts.max_pending_bytes or 4 * 1024 * 1024
 
   local function encode(from, body)
-    return opts.encode({ type = "event", from = from, ts = opts.now(), body = body })
+    return to_json({ type = "event", from = from, ts = now(), body = body })
   end
 
   local function disconnect()
@@ -27,13 +30,13 @@ function M.new(opts)
 
   local function stage(phase, from, marker, value)
     if not opened or count >= 64 then return false end
-    local token = opts.mint()
+    local token = mint()
     local wire = encode(from, marker { token = token })
-    local bytes = #wire + (type(value) == "string" and #value or #opts.encode(value))
+    local bytes = #wire + (type(value) == "string" and #value or #to_json(value))
     if pending_bytes + bytes > max_pending_bytes then return false end
     pending[token] = { phase = phase, value = value, marker = wire, bytes = bytes }
     count, pending_bytes = count + 1, pending_bytes + bytes
-    if not opts.try_send(wire) then
+    if not try_send(wire) then
       pending[token] = nil
       count, pending_bytes = count - 1, pending_bytes - bytes
       return false

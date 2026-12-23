@@ -24,16 +24,19 @@ end
 -- opts.item_limit: the largest tool result admitted; defaults to the context
 -- policy's.
 function M.new(opts)
+  opts = opts or {}
+  local to_json, now = opts.encode or nefor.json.encode, opts.now or nefor.engine.now
+  local try_send, mint = opts.try_send or nefor.engine.try_send, opts.mint or require("core.envelope").uuid_lite
   local item_limit = opts.item_limit or context.item_limit
   local pending, count, pending_bytes = {}, 0, 0
   local max_pending_bytes = opts.max_pending_bytes or 16 * 1024 * 1024
 
   local function encode(from, body)
-    return opts.encode({ type = "event", from = from, ts = opts.now(), body = body })
+    return to_json({ type = "event", from = from, ts = now(), body = body })
   end
 
   local function reject(fact, code)
-    local sent, err = opts.try_send(encode("conversation-manager", protocol.fact_rejected {
+    local sent, err = try_send(encode("conversation-manager", protocol.fact_rejected {
       event_id = fact.event_id, conversation_id = fact.conversation_id, code = code,
     }))
     if not sent then error(err and err.message or "could not report settlement admission failure", 0) end
@@ -51,13 +54,13 @@ function M.new(opts)
     if count >= 256 then reject(fact, "tool_settlement_ingress_full"); return true end
     -- Bound retained metadata as well as result text. This encoding stays
     -- private, is not staged, and includes the actual escaped byte size.
-    local encoded = opts.encode(fact)
+    local encoded = to_json(fact)
     if not encoded then reject(fact, "tool_settlement_preparation_failed"); return true end
     local bytes = #encoded
     if pending_bytes + bytes > max_pending_bytes then
       reject(fact, "tool_settlement_ingress_full"); return true
     end
-    local token = opts.mint()
+    local token = mint()
     local payload = encode("mag", protocol.tool_settlement_pending {
       token = token, event_id = fact.event_id, conversation_id = fact.conversation_id,
     })
@@ -67,7 +70,7 @@ function M.new(opts)
     end
     pending[token] = { payload = payload, fact = fact, bytes = bytes }
     count, pending_bytes = count + 1, pending_bytes + bytes
-    local sent = opts.try_send(payload)
+    local sent = try_send(payload)
     if not sent then
       pending[token] = nil
       count, pending_bytes = count - 1, pending_bytes - bytes

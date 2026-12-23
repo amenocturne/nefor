@@ -5,6 +5,8 @@ local tool = require("nefor.tool_protocol")
 local M = { marker = tool.pending_result_kind }
 
 function M.new(opts)
+  local to_json, now = opts.encode or nefor.json.encode, opts.now or nefor.engine.now
+  local try_send, mint = opts.try_send or nefor.engine.try_send, opts.mint or require("core.envelope").uuid_lite
   local count, bytes, live, wire_open = 0, 0, true, true
   local reserved, pending = {}, {}
   local retire_source
@@ -12,7 +14,7 @@ function M.new(opts)
   local source = assert(opts.source)
 
   local function admit(value)
-    return (opts.encode(value))
+    return (to_json(value))
   end
 
   -- A marker is a bus row; a reply is a line for MAG, from the file source.
@@ -34,7 +36,7 @@ function M.new(opts)
   local function reserve(id, name)
     if not live or count >= cap or type(id) ~= "string" or #id == 0 or #id > 512
         or name ~= "read_file" then return end
-    local token, ts = opts.mint(), opts.now()
+    local token, ts = mint(), now()
     if pending[token] then return end
     local fallback = line({ kind = "tool.result", id = id, name = name,
       error = "Capability response publication failed; prior effects are unknown", error_code = "output_rejected" })
@@ -61,7 +63,7 @@ function M.new(opts)
       wire = slot.fallback
     end
     slot.wire = wire
-    if opts.try_send(slot.marker) then return true end
+    if try_send(slot.marker) then return true end
     release(slot)
     return false
   end
