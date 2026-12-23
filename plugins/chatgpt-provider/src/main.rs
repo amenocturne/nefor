@@ -1,13 +1,9 @@
-//! chatgpt-provider CLI entry.
+//! The `chatgpt-provider` program.
 //!
-//! Two operating modes:
-//!
-//! - `chatgpt-provider login [--no-open-browser]` — interactive OAuth
-//!   bootstrap; persists tokens to disk so subsequent `serve` runs
-//!   start in Connected state.
-//! - `chatgpt-provider [serve] [--name …] [--model …] [--base-url …]` —
-//!   JSON lines over stdio. The default subcommand: engines spawn the
-//!   binary without args and the runtime takes over.
+//! - `chatgpt-provider [--name …] [--base-url …]` serves over JSON lines on
+//!   stdin and stdout, which is how a config starts it.
+//! - `chatgpt-provider login` signs in with a browser and saves the login for
+//!   the next start.
 
 use anyhow::Context;
 use clap::Parser;
@@ -50,11 +46,9 @@ async fn main() -> anyhow::Result<()> {
             Ok(())
         }
         None => {
-            // No subcommand → plugin mode. Engines spawn the binary
-            // with `--name`/`--base-url` and we take over stdio.
             let result = run_serve(&cli).await;
-            // Dispatcher-owned work has settled before serve returns. A DNS
-            // lookup can still block one of the runtime's threads; don't wait.
+            // All work has ended by now. A DNS lookup can still block one of
+            // the runtime's threads; don't wait for it.
             match result {
                 Ok(()) => std::process::exit(0),
                 Err(error) => {

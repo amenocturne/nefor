@@ -177,6 +177,33 @@ async fn requests_side_by_side_keep_their_own_tools_and_options() {
     assert_eq!(provider.last_event("a").await["text"], "done");
 }
 
+/// The service finds what it has cached of a conversation by these IDs.
+#[tokio::test]
+async fn the_requests_of_a_conversation_share_its_session_and_cache() {
+    let service = Service::start().await;
+    let provider = Harness::start(&service).await;
+    let mut seen = Vec::new();
+    for (id, conversation) in [("a", "one"), ("b", "one"), ("c", "two")] {
+        let extra = json!({ "conversation_id": conversation });
+        provider.ask(id, extra).await;
+        let request = service.request().await;
+        let thread = request.header("thread-id").unwrap().to_owned();
+        assert_eq!(request.body["prompt_cache_key"], *thread);
+        let session = request.header("session-id").unwrap().to_owned();
+        assert_ne!(session, thread);
+        seen.push((session, thread));
+    }
+    let mut body = compaction("d");
+    body["conversation_id"] = "one".into();
+    provider.send("compaction.request", body).await;
+    let request = service.request().await;
+    assert_eq!(request.header("session-id"), Some(&*seen[0].0));
+    assert_eq!(request.body["prompt_cache_key"], *seen[0].1);
+    assert_eq!(seen[0], seen[1]);
+    assert_ne!(seen[0].0, seen[2].0);
+    assert_ne!(seen[0].1, seen[2].1);
+}
+
 #[tokio::test]
 async fn a_request_that_cannot_be_read_fails_once_and_asks_nothing() {
     let service = Service::start().await;
@@ -311,6 +338,30 @@ async fn a_failure_that_will_not_pass_ends_the_request() {
     let request = service.request().await;
     request.answer("403 Forbidden", "text/plain", "no").await;
     assert_eq!(provider.last_event("b").await["message"], "HTTP 403: no");
+}
+
+/// A failed response can cost something too, and the service says how much.
+#[tokio::test]
+async fn failed_responses_are_billed_with_what_they_used() {
+    let service = Service::start().await;
+    let mut provider = Harness::start(&service).await;
+    provider.ask("a", json!({})).await;
+    for (tokens, message) in [(100, "try again later"), (7, "bad input")] {
+        let usage = json!({ "input_tokens": tokens, "output_tokens": 1 });
+        let response = json!({ "error": { "message": message }, "usage": usage });
+        let failed = json!({ "type": "response.failed", "response": response });
+        service.request().await.stream(&[failed]).await;
+    }
+    let events = provider.events("a").await;
+    assert_eq!(names(&events).last(), Some(&"error"));
+    let billed = events
+        .iter()
+        .find(|event| event.get("billing_components").is_some())
+        .unwrap();
+    assert_eq!(billed["billing_components"][0]["input_tokens"], 100);
+    assert_eq!(billed["billing_components"][1]["input_tokens"], 7);
+    assert_eq!(billed["input_tokens"], 107);
+    assert_eq!(billed["output_tokens"], 2);
 }
 
 #[tokio::test]
@@ -678,6 +729,47 @@ async fn a_login_that_cannot_be_refreshed_is_over() {
         failed["message"],
         "auth not connected; cannot complete turn"
     );
+}
+
+/// The service may be down for a while. The login is as good as before.
+#[tokio::test]
+async fn a_refresh_that_fails_for_now_is_no_logout() {
+    let service = Service::start().await;
+    let folder = tempfile::tempdir().unwrap();
+    let auth = login(folder.path(), &service, chrono::Duration::days(9)).await;
+    let mut provider = Harness::with_auth(&service, auth, StreamLimits::default());
+    provider.ask("a", json!({})).await;
+    let refresh = service.request().await;
+    refresh
+        .answer("400 Bad Request", "text/plain", "something odd")
+        .await;
+    let status = provider.next_of("auth.status").await;
+    assert_eq!(status["state"], "connected");
+    let failed = provider.last_event("a").await;
+    let message = failed["message"].as_str().unwrap();
+    assert!(message.contains("temporarily unavailable"), "{message}");
+
+    provider.ask("b", json!({})).await;
+    service.request().await.json(fresh()).await;
+    let request = service.request().await;
+    assert_eq!(request.header("authorization"), Some("Bearer fresh"));
+}
+
+#[tokio::test]
+async fn the_models_and_the_plan_are_asked_for_with_refreshed_credentials() {
+    for asked in ["models.list_requested", "usage.requested"] {
+        let service = Service::start().await;
+        let folder = tempfile::tempdir().unwrap();
+        let auth = login(folder.path(), &service, chrono::Duration::days(9)).await;
+        let provider = Harness::with_auth(&service, auth, StreamLimits::default());
+        provider.send(asked, json!({})).await;
+        let refresh = service.request().await;
+        assert!(refresh.head.starts_with("POST /token"), "{}", refresh.head);
+        refresh.json(fresh()).await;
+        let request = service.request().await;
+        assert!(request.head.starts_with("GET "), "{}", request.head);
+        assert_eq!(request.header("authorization"), Some("Bearer fresh"));
+    }
 }
 
 /// The refresh token is used up once the service has answered, so losing that
