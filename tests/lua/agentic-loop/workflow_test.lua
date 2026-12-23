@@ -2808,6 +2808,23 @@ do
   assert_eq(completed.status, "interrupted")
 end
 
+-- A config's own actor can send the manager something malformed. The manager's
+-- answer then names nothing, and is not the loop's to take.
+do
+  fresh_loop()
+  local first = begin_bound_turn("undisturbed", nil, "undisturbed")
+  local conversation_id = agentic_loop._internals.state.conversation_id
+  _test.calls_clear()
+  send_to_loop("conversation-manager", { kind = "conversation.fact.rejected", code = "invalid_event" })
+  send_to_loop("conversation-manager", { kind = "conversation.query.rejected", code = "invalid_context_request" })
+  assert_eq(#decode_calls(), 0)
+  assert_eq(agentic_loop._internals.state.conversation_id, conversation_id)
+  answer(first.body, "still here")
+  local completed = assert(find_kind(decode_calls(), "agentic_loop.request_completed")).body
+  assert_eq(completed.request_id, "undisturbed")
+  assert_eq(completed.status, "success")
+end
+
 -- A completed task that never reached canonical insertion survives execute
 -- rejection and pre-activation killed/failed terminals with ALL original IDs.
 for _, disposition in ipairs({ "rejected", "killed", "failed" }) do

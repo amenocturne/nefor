@@ -1551,6 +1551,8 @@ local function new(opts, test_hooks)
   end
 
   local function handle_conversation_rejection(body)
+    -- The manager answers a fact without an ID too; that answer is for no one.
+    if body.event_id == nil then return end
     if body.event_id == state.pending_conversation_create then
       state.pending_conversation_create = nil
       state.conversation_id = nil
@@ -1586,6 +1588,7 @@ local function new(opts, test_hooks)
   end
 
   local function handle_conversation_query_rejection(body)
+    if body.request_id == nil then return end
     local turn = state.current_turn
     if turn and body.request_id == turn.terminal_query then
       if body.conversation_id and body.conversation_id ~= state.conversation_id then return end
