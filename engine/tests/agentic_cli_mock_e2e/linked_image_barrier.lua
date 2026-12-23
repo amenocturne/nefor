@@ -110,10 +110,10 @@ end
 
 -- A quit flush has its own ID, independent of opening and turn requests.
 local log, quit = {}, nil
-nefor.bus.on_fold(function(row)
+nefor.bus.on_entry(function(row)
   if captured then return end
   log[#log + 1] = row
-  local ev = not row.historical and event.decode(row)
+  local ev = event.decode(row)
   if ev and ev.kind == 'sessions.flush_request' and ev.decoded.from == 'example-agent' then
     quit = assert(ev.body.request_id)
   elseif quit and ev and ev.kind == 'sessions.flush_done' and ev.decoded.from == 'sessions'

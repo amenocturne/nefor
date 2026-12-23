@@ -6,14 +6,9 @@ local event = require("core.event")
 local emit = require("core.envelope").emit_as
 local factory = require("libs.sessions")
 local sessions = assert(factory.new { root = nefor.fs.data_root() .. "/sessions" })
-local boot_id = factory.new_resume_id()
 local session_id = assert(os.getenv("FIXTURE_SESSION_ID"))
--- The saved rows start the log; nothing else may reach it first.
-local imported, count = sessions.init_import(session_id, "boot", boot_id, function() end)
-assert(imported)
-nefor.bus.set_resumed_predicate(function(position) return position <= count end)
-
-runtime.install()
+local saved = assert(sessions.open_saved(session_id, function() end))
+runtime.install(saved.rows)
 runtime.spawn(sessions)
 -- Keep the real broker running without a provider or tool process.
 runtime.spawn(require("libs.tool-validator").build {
@@ -23,7 +18,7 @@ runtime.spawn(require("libs.tool-validator").build {
 })
 
 local loop = assert(require("libs.agentic-loop").new {
-  resume_id = boot_id,
+  saved_session = true,
   current_session_id = sessions.current_id,
   sessions_root = nefor.fs.data_root() .. "/sessions",
   resolve_model_snapshot = function() return nil, "no lead runs here" end,
@@ -54,13 +49,8 @@ runtime.spawn {
     elseif kind == "mag.load" or kind == "mag.build" or kind == "mag.execute" then
       error("historical input caused a graph effect: " .. kind)
     elseif kind == protocol.session_start.kind then
-      assert(body.from_resume and body.from_import and type(body.resume_id) == "string")
-      assert(not opening and body.session_id == session_id and body.resume_id == boot_id)
-      assert(body.request_id == "boot")
-      opening = body.resume_id
-    elseif kind == protocol.resume_ended.kind then
-      assert(body.resume_id == opening, "a saved marker from an earlier opening reached the bus")
-      assert(body.replayed == 70)
+      assert(not opening and body.session_id == session_id)
+      opening = body.producer_id
       completed = completed + 1
       assert(sessions.current_id() == session_id)
       local witness = assert(io.open(nefor.fs.data_root() .. "/openings", "a"))
@@ -81,3 +71,4 @@ runtime.spawn {
     end
   end,
 }
+saved.activate()

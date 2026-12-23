@@ -5,12 +5,7 @@ local runtime = require("core.actor")
 local sessions = assert(require("libs.sessions").new { root = nefor.fs.data_root() .. "/sessions" })
 -- The saved session is published before anything else reaches the log; its
 -- opening becomes live once the backend is ready.
-local activate_opening
-local imported, count = sessions.init_import("saved", "boot", nil, function() end, nil, function(activate)
-  activate_opening = activate
-end)
-assert(imported)
-nefor.bus.set_resumed_predicate(function(position) return position <= count end)
+local saved = assert(sessions.open_saved("saved", function() end))
 local emit = require("core.envelope").emit_as
 local event = require("core.event")
 
@@ -52,7 +47,7 @@ end
 -- A late-ready backend must catch up on discovery, never on this old command.
 emit("gate", nil, { kind = "gate.hello" })
 routed("before-attach", "before-attach")
-runtime.install()
+runtime.install(saved.rows)
 runtime.spawn(actions)
 local function exited()
   actions.process_lost(adapter.name)
@@ -81,8 +76,8 @@ runtime.spawn {
       advertised = advertised + 1
     elseif kind == "basic-tools.hello" then
       check(advertised == 1, "late backend did not catch up on gate discovery")
-      activate_opening()
-    elseif kind == "sessions.resume_done" then
+      saved.activate()
+    elseif kind == "sessions.session_start" then
       -- The seeded saved commands never run again; live ones do.
       direct("live-direct", "live-direct")
       routed("live-routed", "live-routed")

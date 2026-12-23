@@ -13,8 +13,7 @@ local session_root = nefor.fs.data_root() .. '/sessions'
 local sessions = assert(session_module.new { root = session_root })
 local ready, opened, asked = false, false, false
 local request_id = 'probe-open'
-local opening = { session_id = restored, producer_id = sessions.producer_id(), request_id = request_id,
-  resume_id = restored and session_module.new_resume_id() }
+local opening = { session_id = restored, producer_id = sessions.producer_id(), request_id = request_id }
 local query_seen = false
 local meter, usage_id, recorded = 'meter', 'meter/session-total', 'meter.usage.cost_contribution.recorded'
 local manager = require('libs.conversation-manager.runtime')
@@ -67,15 +66,14 @@ actor.spawn(process)
 actor.spawn { name = 'ledger-witness', receive_msg = function(entry)
   local decoded = event.decode(entry)
   if not decoded then return end
-  if entry.historical or not replay.original_broadcast_step(entry) then return end
+  if not replay.original_broadcast_step(entry) then return end
   local body = decoded.body
   local control = replay.bus_control(entry, decoded.decoded)
   if body.kind == 'fixture.meter_ready' and decoded.decoded.from == meter then
     ready = true
     advance()
-  elseif (control == sessions_protocol.resume_ended.kind and replay.same_opening(opening, body))
-      or (phase == 'live' and control == sessions_protocol.session_start.kind
-        and body.producer_id == opening.producer_id and body.request_id == request_id) then
+  elseif control == sessions_protocol.session_start.kind
+      and body.producer_id == opening.producer_id then
     opened = true
     advance()
   elseif asked and decoded.decoded.from == 'ledger-witness' and body.kind == account_usage.query.kind then
@@ -89,11 +87,11 @@ actor.spawn { name = 'ledger-witness', receive_msg = function(entry)
     nefor.engine.exit(0)
   end
 end }
-actor.install()
 if phase == 'cold' then
-  local imported, count = sessions.init_import(restored, request_id, opening.resume_id, manager.validate_import)
-  assert(imported)
-  nefor.bus.set_resumed_predicate(function(position) return position <= count end)
+  local saved = assert(sessions.open_saved(restored, manager.validate_import))
+  actor.install(saved.rows)
+  saved.activate()
 else
-  assert(sessions.init(restored, request_id, opening.resume_id))
+  actor.install()
+  assert(sessions.init(nil, opening.request_id))
 end

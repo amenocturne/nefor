@@ -28,11 +28,11 @@ function M.observe(payload, send)
   return send(payload)
 end
 
-function M.start(reader, resumed_sessions, resume_id)
+function M.start(reader, resumed_sessions, opening)
   local example = ROOT .. "/examples/nefor-agent"
   local sessions = resumed_sessions or assert(require("libs.sessions").new { root = DIR .. "/sessions" })
   local loop = assert(require("libs.agentic-loop").new {
-    resume_id = resume_id,
+    saved_session = opening ~= nil,
     current_session_id = sessions.current_id, sessions_root = DIR .. "/sessions",
     login_message = "Sign in to the configured provider before retrying.",
     provider = "gpt", model = "gpt-test", system = "Synthetic lead",
@@ -109,6 +109,7 @@ function M.start(reader, resumed_sessions, resume_id)
         finish { answer = b.answer }
       end
     end }
+    opening.activate()
     return
   end
 
@@ -150,7 +151,7 @@ function M.start(reader, resumed_sessions, resume_id)
         continued = b.event.turn_id
       end
     elseif b.kind == "chat.compaction.commit" and message.from == "agentic-loop"
-        and entry.origin == "step" and entry.target == "nefor-tui" and not entry.historical then
+        and entry.origin == "step" and entry.target == "nefor-tui" then
       -- Actor handlers catch Lua errors. Fail the actual process, not only
       -- this callback, if the retired engine receipt becomes live again.
       io.stderr:write(tostring("duplicate loop compaction success receipt") .. "\n"); nefor.engine.exit(1)

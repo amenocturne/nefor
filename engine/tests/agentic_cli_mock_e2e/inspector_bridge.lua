@@ -39,7 +39,7 @@ return function(phase, value)
         end
       end,
       receive_msg = function(entry)
-        if entry.historical or entry.origin ~= "step"
+        if entry.origin ~= "step"
             or (entry.target ~= nil and entry.target ~= "nefor-tui") then return end
         local ev = event.decode(entry)
         if not ev or ev.decoded.type ~= "event" or ev.decoded.from == "nefor-tui" then return end
@@ -59,8 +59,7 @@ return function(phase, value)
     }
     value[#value + 1] = peer
     local sequence = 0
-    nefor.bus.on_event(protocol.inspector_request_pending.kind, function(row, attached)
-      if attached or row.historical then return end
+    nefor.bus.on_event(protocol.inspector_request_pending.kind, function()
       sequence = sequence + 1
       require("core.envelope").emit_as("fixture-inspector-fence", nil, {
         kind = "fixture.inspector_fence", occurrence = sequence,

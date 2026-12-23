@@ -81,16 +81,13 @@ local function image_admission(reader, sessions)
     if ready and provider_ready and not requested then
       local runtime = require("libs.conversation-manager.runtime")
       local late = runtime.build { emit = function() end }
-      nefor.bus.on_event("*", function(row, before_attachment)
-        late.receive_msg(row, before_attachment)
-        if not requested then
-          local context = late._internals.reader():context(conversation_id)
-          if context and context.messages[2] then
-            assert(context.messages[2].content.data == data, "late fold lost image bytes")
-            request()
-          end
-        end
-      end)
+      local function check_image(rows, count)
+        late.read_old(rows, count)
+        local context = late._internals.reader():context(conversation_id)
+        assert(context.messages[2].content.data == data, "late fold lost image bytes")
+        request()
+      end
+      require("core.listen")(late.receive_msg, check_image)
       ready = false
     end
   end }

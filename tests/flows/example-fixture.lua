@@ -79,13 +79,12 @@ return function(phase, value)
       -- The end of the previous turn can follow the next submission.
       local waiting = false
       nefor.bus.on_event("conversation.provider.event.reported", function(entry)
-        if entry.historical then return end
         local body = nefor.json.decode(entry.payload).body
         local text = body.event == "completed" and body.result and body.result.text
         if type(text) == "string" and text:match("^Still running: .+") then waiting = true end
       end)
-      nefor.bus.on_event("mag.host.outcome", function(entry)
-        if entry.historical or not waiting then return end
+      nefor.bus.on_event("mag.host.outcome", function()
+        if not waiting then return end
         waiting = false
         local workspace = assert(os.getenv("NEFOR_FLOW_WORKSPACE"))
         assert(io.open(workspace .. "/directory-probe/delayed-release", "w")):close()

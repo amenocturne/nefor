@@ -14,7 +14,7 @@ return function(phase, value)
     end
   end
   nefor.bus.on_event("agentic_loop.request_completed", function(entry)
-    if not entry.historical then trace(nefor.json.decode(entry.payload).body) end
+    trace(nefor.json.decode(entry.payload).body)
   end)
   return value
 end

@@ -2,20 +2,16 @@ package.path=table.concat({ROOT.."/lua/?.lua",ROOT.."/lua/?/init.lua",ROOT.."/pl
 local example = ROOT .. "/examples/nefor-agent"
 package.path = example .. "/?.lua;" .. example .. "/?/init.lua;" .. package.path
 local actor=require("core.actor")
-actor.install()
--- A resumed case seeds its saved session before anything else reaches the log.
 local resume_phase = CASE:match("^resume%-") and os.getenv("COMPACTION_TEST_PHASE") == "resume"
-local resume_id, resume_sessions
+local opening, resume_sessions
 if resume_phase then
   local f = assert(io.open(DIR .. "/result.json", "r"))
   local saved = nefor.json.decode(f:read("*a")); f:close()
-  resume_id = require("libs.sessions").new_resume_id()
   resume_sessions = assert(require("libs.sessions").new { root = DIR .. "/sessions" })
-  local opened, saved_count = resume_sessions.init_import(saved.session_id, nil, resume_id,
-    require("libs.conversation-manager.runtime").validate_import)
-  assert(opened)
-  nefor.bus.set_resumed_predicate(function(position) return position <= saved_count end)
+  opening = assert(resume_sessions.open_saved(saved.session_id,
+    require("libs.conversation-manager.runtime").validate_import))
 end
+actor.install(opening and opening.rows)
 local compile_pressure = CASE == "compile-pressure"
 local authored_cancel = CASE == "authored-cancel"
 local admission_case = CASE:match("^admission%-")
@@ -23,7 +19,7 @@ local seeded_session = CASE == "seeded-session" and dofile(ROOT .. "/engine/test
 local held_ack
 local service=require("libs.conversation-manager.service").new()
 local settlements = require("libs.conversation-manager.settlement-ingress").new()
-local manager = {service=service, read_imported=resume_phase or nil, settlement_ingress=settlements}
+local manager = {service=service, settlement_ingress=settlements}
 if seeded_session then
 manager.emit = function(payload) seeded_session.observe(payload, nefor.engine.send) end
 elseif CASE ~= "tool-batch" and not authored_cancel and not admission_case and not compile_pressure and not CASE:match("^resume%-") then
@@ -83,7 +79,7 @@ local function gate_actor(command)
     on_ready = function() envelope.emit_as("tool-gate", nil, { kind = "tool-gate.hello" }) end,
     on_line = function(body) envelope.emit_as("tool-gate", nil, body) end,
     receive_msg = function(entry)
-      if entry.origin ~= "step" or entry.historical
+      if entry.origin ~= "step"
           or (entry.target ~= nil and entry.target ~= "tool-gate") then return end
       local ev = event.decode(entry)
       if ev and ev.decoded.type == "event" and ev.decoded.from ~= "tool-gate" then
@@ -115,7 +111,7 @@ if admission_case then
 end
 if seeded_session then return seeded_session.start(service:reader()) end
 if CASE:match("^resume%-") then
-  return dofile(ROOT .. "/engine/tests/compaction_process/seeded_session.lua").start(service:reader(), resume_sessions, resume_id)
+  return dofile(ROOT .. "/engine/tests/compaction_process/seeded_session.lua").start(service:reader(), resume_sessions, opening)
 end
 local events={}
 local kill_sent=false

@@ -87,7 +87,7 @@ gate = require("libs.json-lines-plugin").new {{
   end,
   on_line = function(body) require("core.envelope").emit_as("tool-gate", nil, body) end,
   receive_msg = function(entry)
-    if entry.origin ~= "step" or entry.historical
+    if entry.origin ~= "step"
         or (entry.target ~= nil and entry.target ~= "tool-gate") then return end
     local ev = require("core.event").decode(entry)
     if ev and ev.decoded.type == "event" and ev.decoded.from ~= "tool-gate" then

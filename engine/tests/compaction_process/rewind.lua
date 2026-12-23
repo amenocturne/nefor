@@ -1,7 +1,6 @@
 -- Synthetic messages only: real engine, manager, session persistence and restart.
 package.path = ROOT .. "/lua/?.lua;" .. ROOT .. "/lua/?/init.lua;" .. package.path
 local actor = require("core.actor")
-actor.install()
 local emit_as = require("core.envelope").emit_as
 local json = nefor.json
 local service = require("libs.conversation-manager.service").new()
@@ -11,17 +10,14 @@ local sessions = assert(require("libs.sessions").new { root = DIR .. "/sessions"
 local resumed = os.getenv("COMPACTION_TEST_PHASE") == "resume"
 local runtime = require("libs.conversation-manager.runtime")
 -- Seed saved rows before live publication so this opening exercises cold replay.
-local witness, activate_opening
-local resume_id = resumed and require("libs.sessions").new_resume_id() or nil
+local witness, opening
 if resumed then
   local file = assert(io.open(DIR .. "/result.json", "r"))
   witness = json.decode(file:read("*a")); file:close()
-  local opened, saved_count = sessions.init_import(witness.session_id, nil, resume_id,
-    runtime.validate_import, nil, function(activate) activate_opening = activate end)
-  assert(opened)
-  nefor.bus.set_resumed_predicate(function(position) return position <= saved_count end)
+  opening = assert(sessions.open_saved(witness.session_id, runtime.validate_import))
 end
-actor.spawn(runtime.build { service = service, read_imported = resumed or nil })
+actor.install(opening and opening.rows)
+actor.spawn(runtime.build { service = service })
 actor.spawn(sessions)
 -- The mock only announces that the session may start; its lines are published as its own.
 actor.spawn(require("libs.json-lines-plugin").new {
@@ -67,7 +63,7 @@ local function observe(entry)
   assert(kind ~= "conversation-manager.diagnostic" and kind ~= "conversation.fact.rejected",
     tostring(body.code or kind))
   if kind == "rewind-fixture.ready" then
-    if resumed then activate_opening() else assert(sessions.init()) end
+    if resumed then opening.activate() else assert(sessions.init()) end
   elseif kind == "sessions.session_start" and not resumed then
     emit { kind = "chat.input.submit", text = "open synthetic session" }
     append("open", "created", { provenance = { session = body.session_id, purpose = "lead" } })
@@ -117,7 +113,7 @@ local function observe(entry)
     assert(table.concat(publication, ",") == "fact,delta,ack,duplicate fact")
     assert_rewound()
     finish(witness)
-  elseif kind == "sessions.resume_done" then
+  elseif kind == "sessions.session_start" then
     assert(resumed and body.session_id == witness.session_id)
     assert_rewound()
     prompt("edited", "edited prompt")

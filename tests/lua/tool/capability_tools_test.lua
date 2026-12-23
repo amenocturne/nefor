@@ -71,8 +71,8 @@ local function hello(spec)
   return json.decode(json.encode(last_sent("tool-gate.tools.advertise")))
 end
 
-local function routed(spec, body, before_attachment)
-  spec.receive_msg(raw("tool-gate", body), before_attachment)
+local function routed(spec, body)
+  spec.receive_msg(raw("tool-gate", body))
 end
 
 local function invoke(spec, id, name, args)
@@ -180,15 +180,6 @@ end
 connect(worktree)
 worktree.on_stdout('{"ready":true}')
 eq(last_sent("git-worktree.hello").kind, "git-worktree.hello", "ready worktree plugin is announced on the bus")
-
--- Seeded (historical) invocations and pre-attachment invocations are inert.
-local before = #sent
-local seeded = raw("tool-gate", { kind = "basic-tools.tool.invoke", id = "seeded", name = "read_file", args = { path = "x" } })
-seeded.historical = true
-basic.receive_msg(seeded)
-routed(basic, { kind = "basic-tools.tool.invoke", id = "pre-attach", name = "read_file", args = { path = "x" } }, true)
-eq(#sent, before, "seeded traffic emits nothing")
-eq(#delivered, 0, "seeded traffic delivers nothing")
 
 -- Invalid arguments are rejected in Lua before any capability request.
 invoke(basic, "bad-1", "read_file", { path = "x", max_bytes = 20000 })
@@ -303,12 +294,6 @@ do
   end
   local dup_before = #delivered
   local open = caller_request("first", "shared", "git_worktree_open", { repository = "/r", path = "/p", branch = "" })
-  local seeded_open = raw("first", action.request { executor = actions.name, id = "shared",
-    operation = "git_worktree_open", args = { repository = "/r", path = "/p", branch = "" } })
-  seeded_open.historical = true
-  actions.receive_msg(seeded_open)
-  actions.receive_msg(open, true)
-  eq(#delivered, dup_before, "historical worktree requests are inert")
   actions.receive_msg(open)
   local first = native_id()
   actions.receive_msg(open)

@@ -102,40 +102,33 @@ local conversation_runtime = require("libs.conversation-manager.runtime")
 local example_service = service_lib.new()
 local conversation_id = "fixture-conversation"
 
-local opening = require("libs.sessions").new_resume_id()
+local opening, problem
 
 local function observe_fold(label)
   local texts, count = {}, 0
   local conversation = service_lib.new()
   local emitted = {}
   local runtime = conversation_runtime.build {
-    service = conversation, resume_id = opening, read_imported = true,
+    service = conversation,
     emit = function(payload) emitted[#emitted + 1] = json.decode(payload).body.kind end,
   }
   actor.spawn(runtime)
   local fh = resume and assert(io.open("fold-" .. label .. ".jsonl", "w"))
-  nefor.bus.on_fold(function(entry, attached)
-    if entry.historical then
-      if corrupt then return fail("invalid batch exposed a historical prefix") end
-      assert(attached == (label == "late"), "incorrect attachment position")
-      assert(fh:write(json.encode({ ts = entry.ts, origin = entry.origin,
-        target = entry.target, payload = entry.payload }), "\n"))
-      count = count + 1
-    end
+  local function collect(entry)
     local event = decode(entry)
     if not event then return end
     if event.kind == chat.submitted.kind then
       texts[#texts + 1] = event.body.text
     elseif event.kind == protocol.transition_failed.kind and corrupt and resume then
-      assert(not entry.historical and count == 0)
+      assert(count == 0)
       assert(fh:close())
       record("rejected", { message = event.body.message })
-    elseif event.kind == protocol.resume_ended.kind and resume and not entry.historical then
+    elseif event.kind == protocol.session_start.kind and resume and event.body.producer_id == sessions.producer_id() then
       assert(fh:close())
       local reader = conversation:reader()
-      record(attached and "late" or "replayed", {
-        session_id = event.body.session_id, resume_id = event.body.resume_id,
-        texts = texts, count = count, replayed = event.body.replayed,
+      record(label == "late" and "late" or "replayed", {
+        session_id = event.body.session_id, producer_id = event.body.producer_id,
+        texts = texts, count = count, replayed = count,
         watermark = reader:watermark(conversation_id),
         active = runtime._internals.active_conversation_id(), emitted = emitted,
         projection = reader:conversation(conversation_id),
@@ -143,7 +136,15 @@ local function observe_fold(label)
         ordinary_missing = example_service:reader():watermark(conversation_id) == nil,
       })
     end
-  end)
+  end
+  local function read_old(rows, saved_count)
+    count = saved_count
+    for i, entry in ipairs(rows) do
+      if i <= count then assert(fh:write(json.encode(entry), "\n")) end
+      collect(entry)
+    end
+  end
+  actor.spawn { name = "observer-" .. label, read_old = read_old, receive_msg = collect }
 end
 if resume then observe_fold("early") end
 
@@ -155,10 +156,10 @@ local function stop_when_done()
     nefor.engine.exit(0)
   end
 end
-actor.install()
 actor.spawn(sessions)
 if resume then
-  actor.spawn(conversation_runtime.build { service = example_service, resume_id = opening })
+  local live = conversation_runtime.build { service = example_service }
+  actor.spawn { name = "live", receive_msg = live.receive_msg }
 end
 actor.spawn {
   name = "fixture",
@@ -189,16 +190,11 @@ actor.spawn {
         projection = reader:conversation(conversation_id), context = reader:context(conversation_id),
       }))
       assert(fh:close())
-      send(protocol.resume_ended { session_id = body.session_id, resume_id = "stale", replayed = 0 })
       request_next(body.session_id)
     elseif kind == protocol.session_start.kind then
-      assert(body.resume_id == opening and body.session_id == resume)
+      assert(body.session_id == resume)
       current_openings = current_openings + 1
-    elseif kind == protocol.resume_ended.kind then
-      if not resume then return end
-      if body.resume_id ~= opening or current_openings ~= 1 then
-        return fail("wrong resume boundary reached live handler")
-      end
+      assert(current_openings == 1)
       assert(sessions.current_id() == resume)
       observe_fold("late")
       finish("after-resume")
@@ -249,13 +245,14 @@ if resume then
     assert(fh:close())
   end
   snapshot(path, "before.jsonl")
-  local opened, saved_count = sessions.init_import(resume, nil, opening, conversation_runtime.validate_import)
-  if not opened then
-    nefor.engine.defer(function() fail("session startup import failed") end)
-  else
-    nefor.bus.set_resumed_predicate(function(position) return position <= saved_count end)
-    snapshot(sessions.current_path(), "after-import.jsonl")
-  end
+  opening, problem = sessions.open_saved(resume, conversation_runtime.validate_import)
+end
+actor.install(opening and opening.rows)
+if opening then
+  snapshot(data .. "/sessions/" .. resume .. ".jsonl", "after-import.jsonl")
+  opening.activate()
+elseif problem then
+  send(protocol.transition_failed { session_id = resume, message = problem })
 else
   assert(sessions.init(), "session startup failed")
 end

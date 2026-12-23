@@ -17,11 +17,7 @@ local watched = {
   ["chat.input.submit"] = true, ["conversation.provider.invoke.request"] = true,
   ["conversation.provider.invoke"] = true, ["tool.invoke"] = true, ["action.request"] = true,
 }
-nefor.bus.on_fold(function(entry)
-  if entry.historical then
-    trace_opening { kind = "historical row" }
-    return
-  end
+nefor.bus.on_entry(function(entry)
   local event = decode_event(entry)
   if not event or not watched[event.kind] then return end
   -- Executor instruction discovery asks Actions for Git roots; not an effect.

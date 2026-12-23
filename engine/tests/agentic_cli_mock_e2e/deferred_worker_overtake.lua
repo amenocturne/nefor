@@ -30,7 +30,7 @@ local function install(mag, gate, provider, overtake)
   if not overtake then
     local invoke = provider.receive_msg
     provider.receive_msg = function(entry, ...)
-      local env = ack and not entry.historical and decode(entry.payload)
+      local env = ack and decode(entry.payload)
       local body = env and env.body
       if body and body.kind == "conversation.provider.invoke"
           and body.conversation_id == worker_conversation then
@@ -45,7 +45,7 @@ local function install(mag, gate, provider, overtake)
   end
 
   mag.receive_msg = function(entry, ...)
-    local env = entry.origin == "step" and not entry.historical and decode(entry.payload)
+    local env = entry.origin == "step" and decode(entry.payload)
     local b = env and type(env.body) == "table" and env.body
     -- The child's shell step finishes when the config's action actor
     -- answers MAG with its done.

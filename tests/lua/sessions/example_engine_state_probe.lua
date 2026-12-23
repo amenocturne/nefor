@@ -201,7 +201,7 @@ end
 
 nefor.bus.on_event('*', function(row)
   local decoded = event.decode(row)
-  if not decoded or row.historical then return end
+  if not decoded then return end
   local b = decoded.body
   local control = frames.bus_control(row, decoded.decoded)
   if control == sessions.session_start.kind and b.from_resume and frames.same_opening(expected_opening, b) then

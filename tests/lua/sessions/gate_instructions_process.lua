@@ -14,9 +14,7 @@ local data = nefor.fs.data_root()
 local root = nefor.engine.cwd()
 local sessions = assert(session_module.new { root = data .. '/sessions' })
 local ready, opened, asked = false, false, false
-local opening = { session_id = restored, producer_id = sessions.producer_id(), request_id = 'probe-open',
-  resume_id = restored and session_module.new_resume_id() }
-local wrong_request = 'not-this-opening'
+local opening = { session_id = restored, producer_id = sessions.producer_id(), request_id = 'probe-open' }
 local checkpoints = {}
 local gate_name = 'tool-gate'
 local tool_kind = gate_name .. '.tool.invoke'
@@ -36,30 +34,6 @@ local gate = assert(require('libs.compositors.tools').gate_spec(gate_name, {
 }, { instruction_cwd = root }))
 instructions_lib.new = new_instructions
 assert(owned_instructions)
-
-local function assert_empty(label)
-  local state = owned_instructions._state('lead:' .. restored)
-  assert(next(state.read_files) == nil and next(state.reminded_scopes) == nil, label)
-  checkpoints[label] = true
-end
-
-local function wrong_control(make)
-  emit('sessions', nil, make { session_id = restored, producer_id = opening.producer_id,
-    request_id = wrong_request, resume_id = opening.resume_id, from_resume = true,
-    operation = 'resume', message = 'wrong opening', replayed = 0 })
-end
-
-if phase == 'cold' then
-  local publish = nefor.engine.publish
-  nefor.engine.publish = function(rows)
-    local last, err = publish(rows)
-    if not last then return nil, err end
-    -- This same-session, same-producer start is outside the saved prefix.
-    wrong_control(session_protocol.session_start)
-    wrong_control(session_protocol.resume_ended)
-    return last
-  end
-end
 
 local native_calls, notices = 0, 0
 
@@ -109,18 +83,13 @@ gate.child = { write = function(_, payload)
 end }
 actor.spawn { name = 'instruction-witness', receive_msg = function(entry)
   local decoded = event.decode(entry)
-  if not decoded or entry.historical then return end
+  if not decoded then return end
   local body = decoded.body
   local control = replay.bus_control(entry, decoded.decoded)
   if body.kind == 'fixture.gate_ready' and decoded.decoded.from == gate_name then
     ready = true
     advance()
-  elseif control == session_protocol.resume_ended.kind and body.request_id == wrong_request then
-    assert_empty('wrong_completion')
-  elseif control == session_protocol.transition_failed.kind and body.request_id == wrong_request then
-    assert_empty('wrong_failure')
-  elseif (control == session_protocol.resume_ended.kind and replay.same_opening(opening, body))
-      or (phase == 'live' and control == session_protocol.session_start.kind and not opened) then
+  elseif control == session_protocol.session_start.kind and not opened then
     -- The session is open, so another start or an end changes nothing.
     emit('sessions', nil, session_protocol.session_start { session_id = 'another', producer_id = 'another' })
     emit('sessions', nil, session_protocol.session_end { session_id = sessions.current_id(), producer_id = sessions.producer_id() })
@@ -133,11 +102,11 @@ actor.spawn { name = 'instruction-witness', receive_msg = function(entry)
     end
   end
 end }
-actor.install()
 if phase == 'cold' then
-  local imported, count = sessions.init_import(restored, opening.request_id, opening.resume_id, manager.validate_import)
-  assert(imported)
-  nefor.bus.set_resumed_predicate(function(position) return position <= count end)
+  local saved = assert(sessions.open_saved(restored, manager.validate_import))
+  actor.install(saved.rows)
+  saved.activate()
 else
-  assert(sessions.init(restored, opening.request_id, opening.resume_id))
+  actor.install()
+  assert(sessions.init(nil, opening.request_id))
 end

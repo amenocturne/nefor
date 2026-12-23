@@ -5,12 +5,7 @@ local runtime = require("core.actor")
 local sessions = assert(require("libs.sessions").new { root = nefor.fs.data_root() .. "/sessions" })
 -- The saved session is published before anything else reaches the log; its
 -- opening becomes live once the backend is ready.
-local activate_opening
-local imported, count = sessions.init_import("saved", "boot", nil, function() end, nil, function(activate)
-  activate_opening = activate
-end)
-assert(imported)
-nefor.bus.set_resumed_predicate(function(position) return position <= count end)
+local saved = assert(sessions.open_saved("saved", function() end))
 local emit = require("core.envelope").emit_as
 local event = require("core.event")
 
@@ -50,7 +45,7 @@ adapter.on_stdout = function(line)
   on_stdout(line)
   if line:find("detached-result-absent", 1, true) then emit("fixture", nil, { kind = "fixture.native_fence" }) end
 end
-runtime.install()
+runtime.install(saved.rows)
 runtime.spawn(actions)
 runtime.spawn(adapter)
 local child = adapter.child
@@ -67,8 +62,8 @@ runtime.spawn {
     if not ev then return end
     local kind, body = ev.kind, ev.body
     if kind == "basic-tools.hello" then
-      activate_opening()
-    elseif kind == "sessions.resume_done" then
+      saved.activate()
+    elseif kind == "sessions.session_start" then
       emit("fixture", nil, { kind = "action.request", executor = "actions", id = "direct", operation = "read_file",
         args = { path = "direct-input" } })
       for seq, spec in ipairs({{"private", true}, {"detached", false}}) do

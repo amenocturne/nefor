@@ -21,7 +21,7 @@ local function gate_actor(command)
     on_ready = function() envelope.emit_as("tool-gate", nil, { kind = "tool-gate.hello" }) end,
     on_line = function(body) envelope.emit_as("tool-gate", nil, body) end,
     receive_msg = function(entry)
-      if entry.origin ~= "step" or entry.historical
+      if entry.origin ~= "step"
           or (entry.target ~= nil and entry.target ~= "tool-gate") then return end
       local ev = event.decode(entry)
       if ev and ev.decoded.type == "event" and ev.decoded.from ~= "tool-gate" then
