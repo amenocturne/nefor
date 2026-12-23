@@ -4389,14 +4389,16 @@ return function(phase, value)
     local frontend = require("frontend.startup")
     local prepare = frontend.prepare
     frontend.prepare = function(opts)
-      opts.startup.mode = "safe"
+      opts.launch.mode = "safe"
       local opening = prepare(opts)
-      local exit = opening.cli_process_exit
+      local exit = opening.process_exit
       local expected = {case:?} == "verdict-first" and "tool-gate" or "basic-tools"
-      opening.cli_process_exit = function(peer) if peer ~= expected then exit(peer) end end
+      opening.process_exit = function(peer) if peer ~= expected then exit(peer) end end
       return opening
     end
     FIXTURE_ROUTING = {{}}
+  end
+  if phase == "session-opening" then
     local consume = on_process_observation
     on_process_observation = function(observation)
       if FIXTURE_ROUTING.observe then FIXTURE_ROUTING.observe(observation, consume)

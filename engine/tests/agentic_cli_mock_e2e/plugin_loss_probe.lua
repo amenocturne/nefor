@@ -1,5 +1,5 @@
 return function(phase, value)
-  if phase ~= "actor-start" then return value end
+  if phase ~= "session-opening" then return value end
   local function trace(event)
     local f = assert(io.open("plugin-loss-trace.jsonl", "a"))
     assert(f:write(nefor.json.encode(event), "\n"))

@@ -7,8 +7,7 @@ require("libs.generic-provider").declare()
 require("libs.generic-tool").declare()
 
 local service = require("libs.conversation-manager.service").new()
-local private = require("runtime.private-results").new()
-local settlements = private.settlement { item_limit = require("libs.model-context-policy").item_limit }
+local settlements = require("libs.conversation-manager.settlement-ingress").new()
 actor.spawn(require("libs.conversation-manager.runtime").build { service = service, settlement_ingress = settlements })
 local provider = require("libs.compositors.provider")
 actor.spawn(provider.json_lines(provider.spawn_spec("gpt",
@@ -56,7 +55,7 @@ end
 local mag = require("nodes.mag_process")({
   BIN .. "/mag-plugin", "--nodes", ROOT .. "/examples/nefor-agent/nodes/declarations.json",
   "--lua-root", ROOT .. "/lua", "--tool-gate", "tool-gate", "--file-tool-source", "basic-tools",
-}, settlements, private.file_reply { source = "basic-tools" })
+}, settlements, require("libs.compositors.private-tool-replies").new { source = "basic-tools" })
 local delayed_approvals = {}
 local canceled, detached = false, false
 actor.spawn(mag)

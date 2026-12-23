@@ -1,6 +1,6 @@
--- What the example teaches agents that can author MAG workflows, in prompt order.
--- The composition supplies the installed package and example paths; this file
--- selects references without reading them or constructing any actors.
+-- What agents that can write workflows learn about MAG, in the order they read it. It is
+-- most of their prompt; runtime/prompts.lua adds it to the role. `roots` are the folders
+-- of MAG, of nefor's MAG library and of this config.
 return function(roots)
   local core_book = roots.mag .. "/book/01. core"
   local nefor_book = roots.nefor .. "/book/02. nefor"
@@ -8,14 +8,16 @@ return function(roots)
   local example_lib = roots.example .. "/mag/lib"
 
   return {
+    -- In the prompt as they are.
     guides = {
       { title = "MAG in Five Minutes", path = core_book .. "/00. MAG in Five Minutes.md" },
       { title = "Nefor MAG in Five Minutes", path = nefor_book .. "/00. Nefor MAG in Five Minutes.md" },
     },
+    -- Only named, to look something up.
     book_path = core_book .. "/README.md",
     nefor_book_path = nefor_book .. "/README.md",
-    -- Embed the modules every workflow is written against. List the other
-    -- public modules by path only so authors can read them when needed.
+    -- What a workflow can import. Those every workflow needs are in the prompt too; with
+    -- `embed = false` only the path is. A module that isn't here isn't mentioned.
     public_modules = {
       example_lib .. "/agents.mag",
       nefor_lib .. "/nefor/contracts.mag",
@@ -29,12 +31,14 @@ return function(roots)
       { path = nefor_lib .. "/nefor/retry.mag", embed = false },
       { path = nefor_lib .. "/nefor/actors.mag", embed = false },
     },
+    -- What agents may be given. Each set has its tools and its approval policy in the
+    -- file, and the start checks that the tools exist. The last one is the lead's own and
+    -- isn't offered to workflows.
     toolsets = {
       manifest = example_lib .. "/nefor/toolsets.json",
       names = {
         { key = "read_only", name = "nefor.read_only_tools" },
         { key = "general", name = "nefor.general_tools" },
-        -- Check the lead's tools at startup without advertising this toolset.
         { key = "lead", name = "lead", ambient = false },
       },
     },

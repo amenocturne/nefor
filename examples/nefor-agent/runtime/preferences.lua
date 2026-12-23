@@ -1,62 +1,64 @@
--- Resolve the example's machine-local preferences once per startup. The
--- caller selects the stock defaults; this module owns no stock settings.
-
+-- The settings of this start: config/settings.lua, changed by the environment, and that
+-- by config/local.lua, which only this machine has.
 local M = {}
 
-local function read_local_options()
+local ENVIRONMENT = {
+  provider = "NEFOR_DEFAULT_PROVIDER",
+  model = "NEFOR_DEFAULT_MODEL",
+  sessions_folder = "NEFOR_SESSIONS_DIR",
+  startup_timeout_ms = "NEFOR_STARTUP_TIMEOUT_MS",
+}
+
+local function invalid(message) return nil, { code = "invalid_local_config", message = message } end
+
+local function read_local()
   local path = package.searchpath("config.local", package.path)
   if not path then return {} end
-  local chunk, err = loadfile(path)
-  if not chunk then return nil, { code = "invalid_local_config", message = err } end
-  local ok, options = pcall(chunk)
+  local chunk, syntax = loadfile(path)
+  if not chunk then return invalid(syntax) end
+  local ok, own = pcall(chunk)
   if not ok then
-    local detail = type(options) == "string" and options or ("threw a " .. type(options) .. " error")
-    -- Keep startup diagnostics on one stderr line.
-    detail = detail:gsub("\r", "\\r"):gsub("\n", "\\n")
-    return nil, { code = "invalid_local_config", message = path .. ": " .. detail }
+    local problem = type(own) == "string" and own or ("threw a %s error"):format(type(own))
+    -- What goes wrong before the chat starts is said in one line.
+    return invalid(path .. ": " .. problem:gsub("\r", "\\r"):gsub("\n", "\\n"))
   end
-  if type(options) ~= "table" then
-    return nil, { code = "invalid_local_config", message = path .. ": must return a table" }
+  if type(own) ~= "table" then return invalid(path .. ": must return a table") end
+  return own
+end
+
+local function are_providers(list)
+  if type(list) ~= "table" then return false end
+  local count = 0
+  for i, provider in pairs(list) do
+    count = count + 1
+    if not list[count] or type(i) ~= "number" or type(provider) ~= "table"
+        or type(provider.name) ~= "string" or provider.name == ""
+        or type(provider.kind) ~= "string" or provider.kind == "" then return false end
   end
-  return options
+  return true
 end
 
 function M.resolve(defaults)
-  local local_options, err = read_local_options()
+  local own, err = read_local()
   if err then return nil, err end
-  local extra_providers = local_options.extra_providers
-  if extra_providers ~= nil then
-    local valid = type(extra_providers) == "table"
-    if valid then
-      local count = 0
-      for i, provider in pairs(extra_providers) do
-        count = count + 1
-        if math.type(i) ~= "integer" or i < 1 or i > #extra_providers
-          or type(provider) ~= "table" or type(provider.kind) ~= "string" or provider.kind == ""
-          or type(provider.name) ~= "string" or provider.name == "" then
-          valid = false
-          break
-        end
-      end
-      valid = valid and count == #extra_providers
-    end
-    if not valid then
-      return nil, { code = "invalid_local_config", message = "extra_providers must be a list of named provider specifications" }
-    end
+  local settings, chosen = {}, {}
+  for name, variable in pairs(ENVIRONMENT) do
+    local value = os.getenv(variable)
+    if value ~= "" then chosen[name] = value end
   end
+  chosen.startup_timeout_ms = tonumber(chosen.startup_timeout_ms)
+  for name, value in pairs(own) do chosen[name] = value end
+  for name, value in pairs(defaults) do settings[name] = value end
+  for name, value in pairs(chosen) do settings[name] = value end
 
-  local provider = local_options.provider or os.getenv("NEFOR_DEFAULT_PROVIDER") or defaults.provider
-  if type(provider) ~= "string" or provider == "" then
-    return nil, { code = "invalid_local_config", message = "Choose a non-empty default provider name" }
+  if type(settings.provider) ~= "string" or settings.provider == "" then
+    return invalid("Choose a non-empty default provider name")
   end
-  return {
-    default_provider = provider,
-    default_model = local_options.model or os.getenv("NEFOR_DEFAULT_MODEL")
-      or defaults.provider_models[provider] or defaults.model,
-    default_reasoning_effort = local_options.reasoning_effort or defaults.reasoning_effort,
-    extra_providers = extra_providers,
-    local_options = local_options,
-  }
+  if settings.extra_providers ~= nil and not are_providers(settings.extra_providers) then
+    return invalid("extra_providers must be a list of named provider specifications")
+  end
+  settings.model = chosen.model or settings.provider_models[settings.provider] or settings.model
+  return settings
 end
 
 return M

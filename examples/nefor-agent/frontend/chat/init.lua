@@ -21,11 +21,13 @@
 --   opening           opening.lua, opening_messages.lua
 --   shared            common.lua, chat_format.lua
 
-local defaults = require("config.defaults")
 local account_usage = require("nefor.account_usage_protocol")
 local history = require("frontend.chat.history")
 local quota_policy = require("frontend.chat.quota_policy")
-local usage_ids = defaults.usage_ids
+
+-- What the providers say about an account: in the status line, and for /usage.
+local usage_ids = {}
+for _, provider in ipairs(require("config.providers")) do usage_ids[#usage_ids + 1] = provider.usage_id end
 
 local presentation = {
   -- One centered line per entry. Use {} to hide the welcome banner.
@@ -46,15 +48,15 @@ local presentation = {
   },
   inspector_result_timeout_ms = 5000,
   usage = {
-    command_ids = { usage_ids.chatgpt, usage_ids.openrouter },
-    statusline_ids = { usage_ids.chatgpt, usage_ids.openrouter },
+    command_ids = usage_ids,
+    statusline_ids = usage_ids,
   },
 }
 
 local M = {}
 
 -- `opening` says which session is about to open, if the person already chose one.
-function M.new(cfg, opening, saved_sessions)
+function M.new(settings, opening, saved_sessions)
   local usage = presentation.usage
   local statusline = require("frontend.chat.statusline").build(usage, presentation.welcome_banner_lines)
   local slash = require("frontend.chat.slash").bind(usage, presentation.path_completion)
@@ -66,13 +68,13 @@ function M.new(cfg, opening, saved_sessions)
 
   local initial = require("frontend.chat.state").new {
     opening = opening,
-    popup = cfg.initial_popup,
-    provider = cfg.default_provider,
-    model = cfg.default_model,
-    reasoning_effort = cfg.default_reasoning_effort,
+    popup = settings.initial_popup,
+    provider = settings.provider,
+    model = settings.model,
+    reasoning_effort = settings.reasoning_effort,
     prompt_history = history.load(),
     command_completions = slash.completions(),
-    inspector_result_timeout_ms = cfg.local_options.inspector_result_timeout_ms
+    inspector_result_timeout_ms = settings.inspector_result_timeout_ms
       or presentation.inspector_result_timeout_ms,
   }
 

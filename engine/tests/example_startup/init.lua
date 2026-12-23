@@ -35,17 +35,17 @@ if fixture == "provider-retry" then
   end
   package.path = root .. "/lua/?.lua;" .. root .. "/lua/?/init.lua;" .. package.path
   local commands = {}
-  package.preload["runtime.provider-command"] = function()
-    local command = dofile(NEFOR_CONFIG_DIR .. "/runtime/provider-command.lua")
+  package.preload["runtime.providers"] = function()
+    local providers = dofile(NEFOR_CONFIG_DIR .. "/runtime/providers.lua")
     for _, kind in ipairs({ "openai", "chatgpt" }) do
-      local build = command[kind]
-      command[kind] = function(binary, p)
+      local build = providers.command[kind]
+      providers.command[kind] = function(binary, p)
         local argv = build(binary, p)
         commands[#commands + 1] = { kind = kind, provider = p, argv = argv }
         return argv
       end
     end
-    return command
+    return providers
   end
   local frontend = {}
   package.loaded["frontend.startup"] = frontend
@@ -88,10 +88,10 @@ if fixture == "own-sessions-root" then
     return "lists " .. table.concat(ids, ", ")
   end
   frontend.prepare = function(opts)
-    local startup = opts.startup
+    local startup = opts.launch
     local chosen = startup.popup and "startup picker " .. listed(startup.popup)
       or "resumes " .. tostring(startup.session_id)
-    local chat = require("frontend.terminal_chat").new(opts.preferences, nil, opts.saved_sessions)
+    local chat = require("frontend.terminal_chat").new(opts.settings, nil, opts.saved_sessions)
     local started = require("nefor.session_protocol").session_start { session_id = "open", producer_id = "journal" }
     started._event_source = "sessions"
     local state = chat.update(chat.initial_state, started)

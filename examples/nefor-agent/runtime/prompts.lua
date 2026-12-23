@@ -1,43 +1,82 @@
--- The authored prompts in prompt-sources/, read the same way in checkouts and
--- installs. Each role prompt is its own fragment followed by the shared one,
--- with the context-size instruction inserted before its tools section.
-local policy = require("libs.model-context-policy")
+-- What the agents are told: the prompts of prompt-sources/ and, for those that write
+-- workflows, how to write them in MAG.
+--
+--   lead.md or worker.md   the role
+--   shared.md              what goes for both
+--   (limits)               how much of a tool result a model gets to see
+--   MAG                    config/mag-authoring.lua, introduced by reasoners.md
+--   skills, folder         what there is to load, and where nefor was started
+local limits = require("libs.model-context-policy")
+
 local M = {}
 
-local function read_fragment(root, name)
+-- A fragment as written. Raises when it is missing or empty.
+local function read(root, name)
   local path = root .. "/prompt-sources/" .. name .. ".md"
-  local file, open_error = io.open(path, "rb")
-  if not file then
-    error("runtime.prompts: cannot open " .. path .. ": " .. tostring(open_error), 0)
-  end
-  local content, read_error = file:read("*a")
-  local closed, close_error = file:close()
-  if not content or not closed then
-    error("runtime.prompts: cannot read " .. path .. ": " .. tostring(read_error or close_error), 0)
-  end
-  content = content:match("^%s*(.-)%s*$")
-  if content == "" then
-    error("runtime.prompts: empty fragment at " .. path, 0)
-  end
-  return content
+  local file = assert(io.open(path, "rb"))
+  local text = file:read("a"):match("^%s*(.-)%s*$")
+  file:close()
+  assert(text ~= "", path .. " is empty")
+  return text
 end
 
--- One fragment as written, such as the MAG authoring intro.
-M.fragment = read_fragment
-
--- limits: { item_limit, continuation_limit }, stated in the prompts' context
--- instruction.
-function M.load(root, limits)
-  local fragments = {}
-  for _, name in ipairs({ "lead", "worker", "shared" }) do
-    fragments[name] = read_fragment(root, name)
-  end
-  local prompts = {}
+-- The role prompts, without what is only known when an agent starts.
+function M.load(root)
+  local shared, prompts = read(root, "shared"), {}
   for _, role in ipairs({ "lead", "worker" }) do
-    local authored = fragments[role] .. "\n\n---\n\n" .. fragments.shared .. "\n"
-    prompts[role] = policy.inject_before_tools(authored, limits)
+    prompts[role] = limits.inject_before_tools(read(root, role) .. "\n\n---\n\n" .. shared .. "\n")
   end
   return prompts
+end
+
+local function build(root, packages, skills)
+  local authoring = require("config.mag-authoring") { mag = packages.mag.path, nefor = packages.runtime.roots.mag, example = root }
+  -- Where an `import` in a workflow looks, in this order. The compiler and the prompt use
+  -- the same folders.
+  local module_roots = {
+    { name = "mag", path = packages.mag.path .. "/lib" },
+    { name = "nefor-mag", path = packages.runtime.roots.mag .. "/lib" },
+    { name = "config", path = root .. "/mag/lib" },
+  }
+  local docs, err = require("libs.mag-context").new {
+    reasoner_intro = read(root, "reasoners"),
+    guides = authoring.guides,
+    book_path = authoring.book_path,
+    module_roots = module_roots,
+    public_modules = authoring.public_modules,
+    toolsets = authoring.toolsets,
+    trailing_sections = {
+      "Nefor MAG Book: `" .. authoring.nefor_book_path .. "`",
+      "\n\n# Runtime Context\n\n## Working directory\n\n`" .. nefor.engine.cwd() .. "`",
+    },
+  }
+  if err then return nil, err end
+
+  local prompts = M.load(root)
+  prompts.toolsets = docs.selected_toolsets
+  prompts.module_roots = {}
+  for i, module_root in ipairs(module_roots) do prompts.module_roots[i] = module_root.path end
+
+  -- The whole prompt of an agent, made when it starts: a role prompt with the MAG part,
+  -- the skills there are now, and `sections` from whoever starts it.
+  function prompts.compose(base, opts)
+    local given = opts or {}
+    local whole = {}
+    for name, value in pairs(given) do whole[name] = value end
+    whole.trailing_sections = { table.unpack(given.trailing_sections or {}) }
+    local available = skills.context()
+    if available ~= "" then table.insert(whole.trailing_sections, available) end
+    return docs:compose(base, whole)
+  end
+  return prompts
+end
+
+-- `packages` say where MAG and nefor's MAG library are, and `skills.context()` lists the
+-- skills an agent can load. A file that is missing or malformed is an error.
+function M.new(root, packages, skills)
+  local ok, prompts, err = pcall(build, root, packages, skills)
+  if not ok then return nil, { code = "invalid_prompts", message = tostring(prompts) } end
+  return prompts, err
 end
 
 return M

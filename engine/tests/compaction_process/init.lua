@@ -24,8 +24,7 @@ local admission_case = CASE:match("^admission%-")
 local seeded_session = CASE == "seeded-session" and dofile(ROOT .. "/engine/tests/compaction_process/seeded_session.lua")
 local held_ack
 local service=require("libs.conversation-manager.service").new()
-local private = require("runtime.private-results").new()
-local settlements = private.settlement { item_limit = require("libs.model-context-policy").item_limit }
+local settlements = require("libs.conversation-manager.settlement-ingress").new()
 local manager = {service=service, read_imported=resume_phase or nil, settlement_ingress=settlements}
 if seeded_session then
 manager.emit = function(payload) seeded_session.observe(payload, nefor.engine.send) end
@@ -100,7 +99,7 @@ actor.spawn(gate_actor({ BIN .. "/tool-gate" }))
 local mag = require("nodes.mag_process")({
   BIN .. "/mag-plugin", "--nodes", example .. "/nodes/declarations.json",
   "--lua-root", ROOT .. "/lua", "--tool-gate", "tool-gate",
-}, settlements, private.file_reply { source = source.name })
+}, settlements, require("libs.compositors.private-tool-replies").new { source = source.name })
 actor.spawn(mag)
 actor.spawn(mag.node(require("nodes.nudges")))
 actor.spawn(mag.node(require("nodes.model_turn"), require("nodes.model.tools").registered({ source })))

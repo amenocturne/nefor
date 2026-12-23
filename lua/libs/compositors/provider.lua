@@ -516,10 +516,7 @@ local owner_only = {
 -- (`libs.json-lines-plugin`): it reads `{ from, body }` lines and writes one
 -- message body per line. Its ready line needs no announcement, because the
 -- process says hello on the bus itself.
---
--- `passes(env)`, when given, says whether a live row may reach this process at
--- all; the config uses it for rows of an exchange between other actors.
-function M.json_lines(spec, passes)
+function M.json_lines(spec)
   local name = spec.name
   local plugin = json_lines_plugin.new {
     name = name, command = spec.command,
@@ -532,7 +529,7 @@ function M.json_lines(spec, passes)
       local ev = event.decode(entry)
       if not ev or ev.decoded.type ~= "event" then return end
       local env = { type = "event", from = ev.decoded.from or "engine", body = ev.body }
-      if owner_only[ev.kind] or (passes and not passes(env)) then return end
+      if owner_only[ev.kind] then return end
       spec.to_plugin { env }
     end,
   }

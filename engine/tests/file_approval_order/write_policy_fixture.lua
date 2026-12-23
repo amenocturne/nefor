@@ -21,7 +21,7 @@ return function(case)
         options.prepared_writes = nil
         options.decide_write = { 'denied', 'read-only image fixture' }
       elseif case == "alias" then
-        options.prepared_writes = require("runtime.write-folders").new(nefor.engine.cwd(), { '~/allowed-root-alias/..' })
+        options.prepared_writes = require("runtime.write_folders").new(nefor.engine.cwd(), { '~/allowed-root-alias/..' })
       else
         error('unknown write policy fixture: ' .. tostring(case))
       end

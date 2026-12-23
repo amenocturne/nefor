@@ -28,58 +28,51 @@ local function submit_initial_prompt(text, loop, resuming)
   end
 end
 
+-- `opts`, besides what the frontends themselves need: `launch`, what was asked for
+-- (runtime/launch_arguments.lua), and `fail(message)`, which says why nefor can't go on.
 function M.prepare(opts)
-  local startup, sessions, loop = opts.startup, opts.sessions, opts.loop
-  local exec = startup.frontend == "exec" and require("frontend.exec").new(opts)
-  local function fail_startup(message)
-    io.stderr:write("nefor: " .. message:gsub("%c", " ") .. "\n")
-    io.stderr:flush()
-    opts.shutdown.stop(1)
-  end
+  local launch, loop = opts.launch, opts.loop
+  local resuming = launch.session_id ~= nil
+  local exec = launch.frontend == "exec" and require("frontend.exec").new(opts)
 
-  local request_id = opts.replacement_request_id
-  if startup.session_id then
+  -- Names this opening in what the recorder and the chat say about it.
+  local request_id = launch.request_id
+  if resuming then
     request_id = request_id or ("startup-resume-" .. require("core.envelope").uuid_lite())
   end
   -- What the screen shows while the session opens: a new session or the
   -- one being resumed, when the nefor program asked for one.
-  local opening = (startup.session_id or opts.replacement_request_id) and {
-    operation = startup.session_id and "resume" or "new", session_id = startup.session_id,
-    request_id = request_id, startup = opts.replacement_request_id == nil,
+  local opening = request_id and {
+    operation = resuming and "resume" or "new", session_id = launch.session_id,
+    request_id = request_id, startup = launch.request_id == nil,
   } or nil
   local frontend = require("frontend.session").new {
-    exec = exec, chat = require("frontend.terminal_chat").new(opts.preferences, opening, opts.saved_sessions),
+    exec = exec, chat = require("frontend.terminal_chat").new(opts.settings, opening, opts.saved_sessions),
     open_link = require("frontend.open_link"),
-    channel = opts.channel, sessions = sessions,
+    channel = launch.channel, sessions = opts.sessions,
     provider_peers = opts.provider_peers, tool_gate = opts.tool_gate, inspector = opts.inspector,
     validate_import = opts.validate_import,
     when_terminal_projection_ready = opts.when_terminal_projection_ready,
-    resuming = startup.session_id ~= nil,
+    resuming = resuming,
     shutdown = opts.shutdown.stop,
   }
+
   local function admit_first_input(session_id)
-    local resuming = startup.session_id ~= nil
-    if not session_id and not resuming and opts.replacement_request_id == nil then
-      local message = "Could not open a new session"
-      if opts.instructions then
-        io.stderr:write("nefor: " .. message .. "\n")
-        return opts.shutdown.stop(1)
-      end
-      return opts.stop_startup({ code = "private_session_open_failed", message = message }, 1)
-    end
+    -- Why a session that was asked for couldn't be opened is said in the chat.
+    if not session_id and not request_id then return opts.fail("Could not open a new session") end
     if session_id then
       require("core.envelope").emit_as("nefor-tui", nil, require("nefor.chat_protocol").surface_ready {})
     end
-    local first_prompt = session_id and startup.prompt
-    require("core.envelope").emit(opts.tool_gate, require("nefor.tool_protocol").set_mode { mode = startup.mode })
-    if first_prompt then submit_initial_prompt(first_prompt, loop, resuming) end
+    require("core.envelope").emit(opts.tool_gate, require("nefor.tool_protocol").set_mode { mode = launch.mode })
+    if session_id and launch.prompt then submit_initial_prompt(launch.prompt, loop, resuming) end
   end
+
   return {
-    request_id = request_id, fail_startup = fail_startup,
-    cli_process_exit = exec and function(peer) exec.process_exit(peer, fail_startup) end,
+    request_id = request_id,
+    process_exit = exec and function(name) exec.process_exit(name, opts.fail) end or nil,
     listen = function()
       frontend.start()
-      if exec then exec.listen(fail_startup) end
+      if exec then exec.listen(opts.fail) end
     end,
     prepare_import = frontend.prepare_import,
     admit_first_input = admit_first_input,

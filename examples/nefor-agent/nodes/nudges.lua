@@ -1,13 +1,11 @@
 -- The `nudges` node, an agent's inbox: it decides what the agent's model is asked
 -- next, and when the agent is done.
 --
---   a prompt ───────┐           ┌─> Start, Projected   a prompt
---   a nudge ────────┤           │
---   tool results ───┼─> inbox ──┼─> Resume             tool results, with the nudges
---   a workflow's ───┤           │                      that came in the meantime
---   result          │           └─> Followup           nudges alone
---   the model's  ───┘
---   answer                      ──> Answer             the agent's answer
+--   a prompt ────────────┐          ┌─> Start, Projected   a prompt
+--   a nudge ─────────────┤          ├─> Resume             tool results, with the nudges
+--   tool results ────────┼─> inbox ─┤                      that came in the meantime
+--   a workflow's result ─┤          ├─> Followup           nudges alone
+--   the model's answer ──┘          └─> Answer             what the agent answers
 --
 -- The model works on one prompt at a time; other prompts wait. A nudge is
 -- something said while the model works, by the person or by a workflow that

@@ -42,7 +42,7 @@ read_by_mag(provider.context_included.kind, provider.event.kind, conversation.fa
   conversation.context_compact_cancelled.kind, conversation.compaction_prepared.kind)
 
 -- `settlements` takes the results of tools on their way into a conversation, and
--- `file_replies` holds the files that were read (runtime/private-results.lua).
+-- `file_replies` holds the files that were read until this actor takes them.
 return function(command, settlements, file_replies)
   local bodies = private_firings.new()
   local nodes = {} -- what the node modules do with a message

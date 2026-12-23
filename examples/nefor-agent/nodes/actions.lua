@@ -1,6 +1,6 @@
 -- The nodes that run a program, a shell script or a Git worktree step. The
--- workflow was approved as a whole before it started (init.lua), so the step only
--- has to be done: the actions actor (lua/libs/actions) is asked for it.
+-- workflow was approved as a whole before it started (`judge` in runtime/tools.lua), so
+-- the step only has to be done: the actions actor (lua/libs/actions) is asked for it.
 --
 -- A node does one step at a time; other nodes and runs don't wait for it.
 local action = require("nefor.action_protocol")

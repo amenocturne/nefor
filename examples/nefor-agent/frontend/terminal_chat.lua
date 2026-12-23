@@ -50,8 +50,8 @@ local function input_correction(before, after, message)
   } }
 end
 
-function M.new(cfg, opening, saved_sessions)
-  local chat = with_tui(require("frontend.chat.init").new, cfg, opening, saved_sessions)
+function M.new(settings, opening, saved_sessions)
+  local chat = with_tui(require("frontend.chat.init").new, settings, opening, saved_sessions)
   return {
     initial_state = chat.initial_state,
     on_open = chat.on_open,

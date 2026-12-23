@@ -94,8 +94,11 @@ async fn run_example(fixture: &str, args: &[&str]) -> std::process::Output {
         std::fs::write(local_path, options).unwrap();
     }
     if fixture == "shared-model-default" {
-        std::fs::write(example.join("config/defaults.lua"),
-            "return { provider='mock-plugin', model='fixture-stock-model', reasoning_effort='xhigh', provider_models={}, usage_ids={} }").unwrap();
+        let settings = example.join("config/settings.lua");
+        let source = std::fs::read_to_string(&settings).unwrap();
+        let edited = source.replacen("\"mock-model\"", "\"fixture-stock-model\"", 1);
+        assert_ne!(edited, source);
+        std::fs::write(&settings, edited).unwrap();
     }
     let data = scratch.path().join("data");
     std::fs::create_dir_all(data.join("sessions")).expect("session fixture directory");
@@ -116,14 +119,14 @@ async fn run_example(fixture: &str, args: &[&str]) -> std::process::Output {
             .unwrap();
         }
         // The edit a person makes to keep sessions in a folder of their own.
-        let init = example.join("stock-init.lua");
-        let source = std::fs::read_to_string(&init).unwrap();
+        let settings = example.join("config/settings.lua");
+        let source = std::fs::read_to_string(&settings).unwrap();
         let chosen = source
             .lines()
-            .find(|line| line.starts_with("settings.sessions_root ="))
-            .expect("the example chooses its sessions root");
-        let edited = format!("settings.sessions_root = {:?}", own.display().to_string());
-        std::fs::write(&init, source.replacen(chosen, &edited, 1)).unwrap();
+            .find(|line| line.starts_with("  sessions_folder ="))
+            .expect("the example chooses its sessions folder");
+        let edited = format!("  sessions_folder = {:?},", own.display().to_string());
+        std::fs::write(&settings, source.replacen(chosen, &edited, 1)).unwrap();
     }
     let target = scratch.path().join("fixture-target");
     std::fs::create_dir_all(target.join("bin")).expect("classifier layout");
@@ -314,7 +317,7 @@ async fn unknown_provider_stops_startup_with_exit_2() {
         assert!(output.stdout.is_empty(), "{output:?}");
         assert!(
             String::from_utf8_lossy(&output.stderr)
-                .contains("unknown_provider_kind: examples/nefor-agent/init.lua: unknown provider kind: fixture-unknown"),
+                .contains("unknown_provider_kind: extra_providers: witness has the unknown kind \"fixture-unknown\""),
             "{output:?}"
         );
     }

@@ -1320,7 +1320,7 @@ return function(phase, value)
   if phase == "package-checkouts" then value.da = {da:?} end
   if phase == "composition-start" then
     for _, descriptor in ipairs(value) do
-      if descriptor.options.name == "openrouter" then
+      if descriptor.name == "openrouter" then
         local f = assert(io.open({settings:?}, "w"))
         assert(f:write(nefor.json.encode(descriptor))); assert(f:close())
       end
@@ -1374,17 +1374,15 @@ async fn configured_openrouter_session_total_reopens_from_the_session_file_alone
         fs::create_dir_all(&config).unwrap();
         fs::write(config.join("provider_settings.lua"), settings).unwrap();
         fs::copy(
-            example_dir().join("config/defaults.lua"),
-            config.join("defaults.lua"),
+            example_dir().join("config/settings.lua"),
+            config.join("settings.lua"),
         )
         .unwrap();
         let runtime = root.join("example/runtime");
         fs::create_dir_all(&runtime).unwrap();
-        fs::copy(
-            example_dir().join("runtime/preferences.lua"),
-            runtime.join("preferences.lua"),
-        )
-        .unwrap();
+        for name in ["preferences.lua", "providers.lua"] {
+            fs::copy(example_dir().join("runtime").join(name), runtime.join(name)).unwrap();
+        }
         fs::write(
             config.join("local.lua"),
             "return { provider = 'openrouter' }\n",

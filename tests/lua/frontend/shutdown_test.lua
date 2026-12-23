@@ -5,18 +5,16 @@ local shutdown_module = require('runtime.shutdown')
 -- Builds a shutdown with fake effects; `refuse` names peers whose close fails.
 local function setup(refuse)
   local log = { closed = {}, exited = nil, finished = 0 }
-  local s = shutdown_module.new {
-    graph_host = 'mag',
-    stop_actors = function(done) done() end,
+  nefor = { engine = {
+    defer = function(run) run() end,
     close_input = function(peer)
       if refuse[peer] then return nil, { code = 'unavailable', message = peer } end
       log.closed[#log.closed + 1] = peer
       return true
     end,
-    finish_journal = function(done) log.finished = log.finished + 1; done(true) end,
-    report = function() end,
     exit = function(code) log.exited = code end,
-  }
+  } }
+  local s = shutdown_module.new('mag', function() end, function(done) log.finished = log.finished + 1; done(true) end)
   for _, peer in ipairs({ 'mag', 'basic-tools', 'tool-gate' }) do s.started(peer) end
   return s, log
 end

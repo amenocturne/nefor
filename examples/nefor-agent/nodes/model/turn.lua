@@ -67,7 +67,7 @@ end
 function M.open(node, firing, selection, opening)
   node.turns = node.turns + 1
   local turn = {
-    turn_id = opening.turn_id or "turn:" .. node.turns,
+    turn_id = opening.turn_id or ("turn:" .. node.turns),
     occurrence = opening.occurrence,  -- which of the lead's turns it is, for its report
     policy = opening.policy,          -- the approval policy of its tool calls
     offer = opening.offer,            -- the tools it may call (tools.lua)
@@ -84,6 +84,8 @@ function M.open(node, firing, selection, opening)
     measurement = nil,  -- how full the context was, as the provider counted
     result = nil,       -- how the turn ended
     firing_error = nil, -- set when that fails the run, not just the turn
+    -- Whoever needs more keeps it here too: stream.lua what was streamed, compaction.lua
+    -- the notice of the request, model_turn.lua what was said and stopped meanwhile.
   }
   node.turn = turn
   local provenance = { run_id = firing.run_id, actor_id = firing.node_id,
@@ -92,7 +94,7 @@ function M.open(node, firing, selection, opening)
   turn.recorder = facts.new {
     conversation_id = node.id, turn_id = turn.turn_id, provenance = provenance,
     emit = function(fact)
-      turn.pending[fact.event_id] = fact.kind
+      turn.pending[fact.event_id] = true
       if fact.kind == "message_completed" or fact.kind == "generation_pair_selected" then
         turn.last_input = fact.event_id
       end

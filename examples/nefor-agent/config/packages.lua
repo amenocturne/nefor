@@ -47,7 +47,7 @@ end
 
 -- The local directory when one is given, otherwise the pinned remote.
 local function package(pinned, checkout)
-  if checkout then return { name = pinned.name, path = checkout } end
+  if checkout and checkout ~= "" then return { name = pinned.name, path = checkout } end
   return pinned
 end
 

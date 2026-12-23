@@ -168,7 +168,7 @@ fn launch_flags_with_values_are_the_ones_the_example_parses() {
     let lua = mlua::Lua::new();
     let path = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../examples/nefor-agent/runtime/launch-arguments.lua"
+        "/../examples/nefor-agent/runtime/launch_arguments.lua"
     );
     let launch: mlua::Table = lua
         .load(std::fs::read_to_string(path).unwrap())

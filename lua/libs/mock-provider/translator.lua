@@ -10,6 +10,13 @@ local function copy(body)
   return result
 end
 
+-- How MAG, the gate and the file tools settle one file call between themselves. No
+-- script has a use for it.
+local function about_a_file_call(body)
+  return body.file_approval_id or body.file_approval or body.kind == "tool.file_allowed"
+    or body.kind:match("%.file%.%a+$")
+end
+
 local function translator(name)
   local wire = openai.translator(name)
   local kinds = wire.kinds
@@ -19,6 +26,7 @@ local function translator(name)
     if type(env) ~= "table" or env.type ~= "event" or type(env.body) ~= "table"
         or env.from == name then return nil end
     local kind = env.body.kind
+    if about_a_file_call(env.body) then return nil end
     if kind == kinds.completion_request or kind == kinds.completion_cancel
         or kind == chat.submitted.kind or kind == chat.interrupt_all.kind
         or kind == chat.compaction_requested.kind then return nil end

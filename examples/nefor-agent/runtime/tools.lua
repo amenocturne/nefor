@@ -1,0 +1,125 @@
+-- The tools of the agents, and what stands between an agent and a tool.
+--
+-- An agent never runs a tool itself. Its call goes to the gate, which asks the tool what
+-- it thinks of this call (safe, unsure or denied, with a reason) and applies the
+-- permission mode: run it, ask the person, or refuse. Only what is allowed reaches the
+-- actor that does it:
+--
+--   call ──> gate ──> basic-tools       files ───────────────> actions ──> a program
+--                 ──> read-only-tools   skills, instructions      ^
+--                 ──> lead-workflow     workflows ──> their steps ┘
+--
+-- The actions actor does things without knowing who asked. A step of a workflow, such as
+-- a shell script, goes there directly: the workflow was approved as a whole, with
+-- `judge` below.
+--
+-- To add a tool: define it with libs.tool beside the skill tool in skills.lua, and name
+-- it in mag/lib/nefor/toolsets.json for the agents that may use it.
+local compositor = require("libs.compositors.tools")
+local policy = require("libs.model-context-policy")
+
+local M = {}
+
+-- What running a command means. `da`, a classifier that knows shell commands, answers
+-- with the flags of config/classifier.lua.
+local function command_judge(settings, classifier)
+  local ok, judge = pcall(require("libs.tool-validator").build, {
+    classifier = classifier,
+    classifier_args = require("config.classifier"),
+    command_fastpaths = settings.command_fastpaths,
+    submit = require("libs.tool-validator.local-process").submit(nefor.process, settings.classifier_timeout_ms),
+  })
+  if not ok then return nil, { code = "invalid_classifier_settings", message = tostring(judge) } end
+  return judge
+end
+
+-- What a step of a workflow means, by its action. Other nodes of a workflow do nothing
+-- that needs a question; what an agent does is judged call by call.
+local function step_judge(settings, commands)
+  local judges = require("libs.git-worktree").review {
+    decide_create = settings.create_worktree, decide_open = settings.open_worktree,
+  }
+  judges["shell.script"] = function(approval_policy, args) return commands.classify_command(approval_policy, args.script) end
+  judges["process.exec"] = function(approval_policy, args) return commands.classify_argv(approval_policy, args.argv) end
+  return function(action, approval_policy, args) return judges[action](approval_policy, args) end
+end
+
+-- `opts`:
+--
+--   names, settings       the names of the actors, and config/settings.lua
+--   binaries, classifier  the paths of the programs
+--   folder                where nefor was started
+--   skills                { folders, of_project } (skills.lua)
+--   lost(peer, message)   a program stopped, and nobody knows what became of its work
+--   reply_lost()          a file was read, and MAG will never get it
+--   capability_lost       the loop's: the same as `lost`, for the lead's own calls
+function M.new(opts)
+  local names, settings, folder = opts.names, opts.settings, opts.folder
+  local actors, gate = {}, nil
+
+  local commands, commands_err = command_judge(settings, opts.classifier)
+  if not commands then return nil, commands_err end
+  actors[#actors + 1] = commands
+
+  -- Before something is done in a folder, its agent gets the instruction files and the
+  -- skills there. The gate knows them.
+  local function announce_folder(message, go_on) gate.observe_action_scope(message, go_on) end
+
+  local actions = require("libs.actions.actor").new {
+    name = names.actions,
+    before_dispatch = announce_folder,
+    on_loss = opts.lost,
+    -- When file access is lost, every call that waits for it gets an error. That is
+    -- enough: the actor below tells the rest.
+    settle_loss = function(peer) return peer == names.files end,
+  }
+  actors[#actors + 1] = actions
+
+  local git, git_err = compositor.git_worktree_actor_spec { binary = opts.binaries["git-worktree"], actions = actions }
+  if git_err then return nil, git_err end
+  actors[#actors + 1] = git
+
+  -- A file goes to the model that asked, through MAG, and not over the bus. The bus gets
+  -- a marker, and the session keeps what the model could see of it.
+  local file_replies = require("libs.compositors.private-tool-replies").new { source = names.files }
+  local files, files_err = compositor.basic_actor_spec {
+    binary = opts.binaries["basic-tools"],
+    actions = actions,
+    gate = names.gate,
+    max_read_bytes = policy.item_limit,
+    prepared_writes = require("runtime.write_folders").new(folder, settings.write_folders),
+    observe_file_dispatch = announce_folder,
+    private_file_result_transport = file_replies,
+    on_private_file_reply_lost = opts.reply_lost,
+    on_capability_lost = opts.capability_lost,
+  }
+  if files_err then return nil, files_err end
+  actors[#actors + 1] = files
+
+  -- Agents can read skills and instruction files without being able to write anything.
+  local skills, skills_err = require("skills").build(opts.skills.folders, names.gate, folder, policy.item_limit)
+  if skills_err then return nil, skills_err end
+  actors[#actors + 1] = skills
+
+  local in_cwd = { folders = { { from = "cwd", arg = "cwd" } } }
+  local gate_err
+  gate, gate_err = compositor.gate_spec(names.gate,
+    { opts.binaries["tool-gate"], "--file-tool-source", names.files }, {
+      instruction_cwd = folder,
+      instruction_actions = names.actions,
+      publish_action_scope = opts.skills.of_project ~= nil,
+      -- The folder a command works in is the one it names.
+      action_contexts = { { name = "shell.script", context = in_cwd }, { name = "process.exec", context = in_cwd } },
+    })
+  if gate_err then return nil, gate_err end
+  actors[#actors + 1] = gate
+
+  return {
+    actors = actors, actions = actions, files = files, git = git, gate = gate,
+    file_replies = file_replies,
+    sources = { files.source, skills.source }, -- of tools; the workflow tools and some providers have more
+    judge = step_judge(settings, commands),
+  }
+end
+
+return M

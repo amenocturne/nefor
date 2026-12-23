@@ -11,7 +11,7 @@ local conversation = require('nefor.conversation_protocol')
 local messages = require('frontend.chat.opening_messages')
 
 for _, in_order in ipairs { false, true } do
-  local spec = require('frontend.chat.init').new({ local_options = {} },
+  local spec = require('frontend.chat.init').new({},
     { operation = 'resume', session_id = 'saved', request_id = 'request' })
   local state = spec.initial_state
   local function step(message)

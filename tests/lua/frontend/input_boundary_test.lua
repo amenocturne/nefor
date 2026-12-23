@@ -12,7 +12,7 @@ local chat = require('nefor.chat_protocol')
 local messages = require('frontend.chat.opening_messages')
 
 local function fixture(opening)
-  local spec = init.new({ local_options = {} }, opening)
+  local spec = init.new({}, opening)
   local state = spec.initial_state
   persisted = 0
   local function step(message)
@@ -125,7 +125,7 @@ end
 if not arg[2] or arg[2] == 'view' then
   nefor.engine.now = function() return '2026-12-09T12:00:00.100Z' end
   nefor.json.mark_array = function(value) return value end
-  local chat_shown = require('frontend.terminal_chat').new { local_options = {} }
+  local chat_shown = require('frontend.terminal_chat').new {}
   local original_tui = tui
   local state = chat_shown.initial_state
   state = chat_shown.update(state, { kind = 'resize', width = 100, height = 30 }, true)
@@ -169,7 +169,7 @@ do
     assert(path == './notes/')
     return { {name = 'other.txt'}, {name = 'alpha.txt'}, {name = 'alpine.txt'} }
   end }
-  local spec = require('frontend.terminal_chat').new { local_options = {} }
+  local spec = require('frontend.terminal_chat').new {}
   local opened = session.session_start { session_id = 'active', producer_id = 'p1' }
   opened._event_source = 'sessions'
   local state = spec.update(spec.initial_state, opened)
@@ -219,7 +219,7 @@ do
 end
 
 if not arg[2] or arg[2] == 'clock' then
-  local spec = require('frontend.terminal_chat').new { local_options = {} }
+  local spec = require('frontend.terminal_chat').new {}
   local state = {}
   for key, value in pairs(spec.initial_state) do state[key] = value end
   nefor.engine.now = function() return '2026-01-01T00:00:10.000Z' end
@@ -242,7 +242,7 @@ if not arg[2] or arg[2] == 'resume-end' then
   local opening = { operation = 'resume', session_id = 'saved', request_id = 'req', startup = true }
   local sent, batch = {}, nil
   require('frontend.actor').install {
-    chat = require('frontend.terminal_chat').new({ local_options = {} }, opening),
+    chat = require('frontend.terminal_chat').new({}, opening),
     connect = function()
       return { send = function(frame) sent[#sent + 1] = frame return true end }
     end,
@@ -297,7 +297,7 @@ if not arg[2] or arg[2] == 'resume-progress' then
   end
   for _, startup in ipairs { true, false } do
     local opening = { operation = 'resume', session_id = 'saved', request_id = 'req', startup = startup }
-    local spec = terminal_chat.new({ local_options = {} }, opening)
+    local spec = terminal_chat.new({}, opening)
     check(spec, spec.initial_state)
     local started = session.session_start { session_id = 'saved', request_id = 'req', producer_id = 'recorder',
       resume_id = 'import', from_resume = true }
@@ -306,7 +306,7 @@ if not arg[2] or arg[2] == 'resume-progress' then
     second = 0
     assert(spec.view(restoring).content == '[loading session…]')
   end
-  local spec = terminal_chat.new { local_options = {} }
+  local spec = terminal_chat.new {}
   local started = session.session_start { session_id = 'active' }
   started._event_source = 'sessions'
   local state = spec.update(spec.initial_state, started)

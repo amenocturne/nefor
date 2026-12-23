@@ -6,7 +6,7 @@ packages. It is bootstrapped the way lazy.nvim is: the config clones nefor at a
 pinned commit into its data directory if that checkout is missing (or uses a
 local nefor checkout it names), then loads `lua/nefor-pm/init.lua` from it with
 `loadfile`, because nothing is requirable yet. The example agent's
-`runtime/bootstrap.lua` and `runtime/package-host.lua` do exactly that.
+`runtime/packages.lua` does exactly that. `host.lua` here is what it passes as `host`.
 nefor-pm has no engine version policy, no lock file and no native Lua
 dependencies: the pins in the config are the whole record of what is installed.
 

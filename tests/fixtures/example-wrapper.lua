@@ -62,36 +62,34 @@ end
 local function before(anchor, code) replace_once(anchor, code .. anchor) end
 local function after(anchor, code) replace_once(anchor, anchor .. "\n" .. code:sub(1, -2)) end
 
-local bootstrap = [[local packages, package_err = dofile(EXAMPLE_ROOT .. "/runtime/bootstrap.lua")(EXAMPLE_ROOT,
-  settings.package_checkouts, prepare_packages)]]
-replace_once(bootstrap, [[
-local fixture_checkouts, fixture_checkouts_err = run_fixture("package-checkouts", settings.package_checkouts)
-if fixture_checkouts_err then return stop_startup(fixture_checkouts_err) end
-local packages, package_err = dofile(EXAMPLE_ROOT .. "/runtime/bootstrap.lua")(EXAMPLE_ROOT,
-  fixture_checkouts, prepare_packages)]])
-after([[local actor          = require("core.actor")]], [[
-local composition_result, composition_err = run_fixture("composition-start", providers)
-if composition_err then return stop_startup(composition_err) end
+before([[local packages, packages_err = dofile]], [[
+local fixture_checkouts_err
+checkouts, fixture_checkouts_err = run_fixture("package-checkouts", checkouts)
+if fixture_checkouts_err then return stop(fixture_checkouts_err) end
+]])
+after([[if programs_err then return stop(programs_err) end]], [[
+local composition_result, composition_err = run_fixture("composition-start", chosen_providers)
+if composition_err then return stop(composition_err) end
 if composition_result == "stop-before-actors" then return nefor.engine.exit(0) end
 ]])
-before([[if prepare_project_skills then]], [[
-local _, actor_err = run_fixture("actor-start", actors)
-if actor_err then return stop_startup(actor_err) end
+before([[local instructions = agent.find_project]], [[
+local _, actor_err = run_fixture("actor-start", agent.all)
+if actor_err then return stop(actor_err) end
 ]])
-after([[if opening.listen then opening.listen() end]], [[
+after([[frontend.listen()]], [[
 local _, opening_fixture_err = run_fixture("session-opening", {
-  session_id = saved_id, producer_id = sessions.producer_id(),
-  request_id = opening.request_id, resume_id = resume_id,
-  sessions_root = settings.sessions_root, current_session_id = sessions.current_id,
-  agentic_loop = agentic_loop, basic_tools = FILE_SOURCE,
+  session_id = launch.session_id, producer_id = agent.sessions.producer_id(),
+  request_id = frontend.request_id, resume_id = agent.resume_id,
+  sessions_root = settings.sessions_folder, current_session_id = agent.sessions.current_id,
+  agentic_loop = loop, basic_tools = agent.files,
 })
-if opening_fixture_err then return stop_startup(opening_fixture_err) end
+if opening_fixture_err then return stop(opening_fixture_err) end
 ]])
-after([[  opening.admit_first_input(session_id)]], [[
+after([[  frontend.admit_first_input(session_id)]], [[
   if session_id then
     local _, err = run_fixture("session-open", {
-      session_id = session_id, module_roots = MAG_MODULE_ROOTS, gate = TOOL_GATE,
-      basic_tools = FILE_SOURCE, agentic_loop = agentic_loop,
+      session_id = session_id, module_roots = agent.module_roots, gate = agent.gate,
+      basic_tools = agent.files, agentic_loop = loop,
     })
     if err then
       io.stderr:write("nefor: example fixture failed: " .. tostring(err.message):gsub("%c", " ") .. "\n")

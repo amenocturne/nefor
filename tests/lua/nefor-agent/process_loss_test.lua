@@ -9,14 +9,11 @@ nefor.engine = {
 local function noop() end
 local function hook(stopping)
   local stops = {}
-  local on_observation = dofile(root .. "/examples/nefor-agent/runtime/process-loss.lua") {
-    basic_tools = { dependency_lost = noop },
-    actions = { on_process_observation = noop },
-    lead_workflow = { on_process_observation = noop },
+  local on_observation = dofile(root .. "/examples/nefor-agent/runtime/process_loss.lua") {
+    tools = { files = { name = "file-source", dependency_lost = noop }, gate = { name = "tool-gate" },
+      actions = { on_process_observation = noop } },
+    workflows = { on_process_observation = noop },
     providers = {},
-    instructions = function() return nil end,
-    cli_process_exit = function() return nil end,
-    file_source = "file-source", tool_gate = "tool-gate",
     shutdown = {
       stopping = function() return stopping end,
       exited = noop,

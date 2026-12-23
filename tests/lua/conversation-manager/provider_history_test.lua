@@ -91,7 +91,7 @@ local process = compositor.json_lines(assert(compositor.spawn_spec('p', {'unused
   selected_provider = function() return 'p' end,
   translator = function() return lines_translator end,
   conversations = require('libs.provider-history').new(),
-})), function(env) return env.body.request_id ~= 'withheld' end)
+})))
 assert(process.name == 'p' and process.read_imported and process.from_plugin_lines and not process.to_plugin)
 delivered, sent = {}, {}
 local function invocation(id, historical, target)
@@ -105,9 +105,8 @@ process.receive_msg(fresh)
 process.receive_msg(create)
 process.receive_msg(invocation('saved', true))
 process.receive_msg(invocation('elsewhere', false, 'other-provider'))
-process.receive_msg(invocation('withheld'))
 process.receive_msg(row({ kind = 'tool.result.pending', id = 'marker' }, 'basic-tools'))
-assert(#delivered == 0, 'saved, withheld, owner-only and other-addressed rows stay off the process')
+assert(#delivered == 0, 'saved, owner-only and other-addressed rows stay off the process')
 -- A second start and an end are nobody's to send once the session is open.
 process.receive_msg(control('session_start', { session_id = 'other' }))
 process.receive_msg(control('session_start', opening))

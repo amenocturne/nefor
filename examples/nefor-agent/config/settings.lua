@@ -1,0 +1,61 @@
+-- What the agent runs with. Everything in this file is yours to change: no other file
+-- relies on a value being what it is now. The next session picks it up.
+--
+-- For one machine only, put the same names in config/local.lua (Git ignores it). It
+-- returns a table like this one, and what it says wins:
+--
+--   return { provider = "chatgpt", reasoning_effort = "medium" }
+--
+-- For one start, use the command line: `nefor --model chatgpt/gpt-5.6-sol --effort low`.
+--
+-- What else there is to change, each in a file of its own:
+--
+--   config/providers.lua         where the models are, and how long to wait for them
+--   config/classifier.lua        which commands count as safe
+--   prompt-sources/              what the lead and the workers are told
+--   mag/lib/nefor/toolsets.json  which tools which agent may use
+--   config/mag-authoring.lua     what agents learn about writing workflows
+--   frontend/chat/init.lua       the welcome text, @path completion, the status line
+--   frontend/chat/controller.lua what a key does
+--   frontend/chat/common.lua     the colors
+return {
+  -- === The model ===
+
+  -- One of config/providers.lua. The mock answers from a script and needs no account.
+  provider = "mock-plugin",
+  model = "mock-model",
+  -- The model to use with a provider, instead of the one above.
+  provider_models = { chatgpt = "gpt-5.6-sol" },
+  reasoning_effort = "xhigh", -- low, medium, high or xhigh
+  -- When a long conversation is shortened by itself. { kind = "Disabled" } leaves it to
+  -- /compact. With { soft_percent = 60, step_percent = 10, hard_percent = 90 } the model
+  -- is told when 60% of its context is used, then at 70% and 80%, and may do it itself;
+  -- at 90% it happens. Only ChatGPT can do it.
+  compaction_policy = { kind = "Disabled" },
+
+  -- === Skills and sessions ===
+
+  -- A relative folder is looked up in every project the agent works in.
+  skills_folders = { ".claude/skills", ".codex/skills", ".nefor/skills" },
+  sessions_folder = nefor.fs.data_root() .. "/sessions",
+
+  -- === What needs a question first ===
+  --
+  -- Each choice says what the config thinks: "safe", or "unsure" or "denied" with a
+  -- reason. What follows from it depends on the permission mode: /safe asks about
+  -- "unsure", /auto refuses it, /yolo runs everything.
+
+  -- Files may be written in the folder nefor was started in, and in these. A path is
+  -- absolute or starts with ~/, and symbolic links are followed first.
+  write_folders = {},
+  create_worktree = { "unsure", "it creates a Git worktree and a branch" },
+  open_worktree = { "unsure", "it opens a Git worktree outside the session" },
+  -- Commands that are safe without asking the classifier. Each is a function, like
+  -- function(command) return command == "git status" end.
+  command_fastpaths = {},
+
+  -- === Waiting ===
+
+  startup_timeout_ms = 10000,   -- for the programs nefor needs
+  classifier_timeout_ms = 5000, -- for one command; the classifier may load a model first
+}

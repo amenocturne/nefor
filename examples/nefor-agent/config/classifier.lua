@@ -1,29 +1,23 @@
--- Stock command classification policy, selected by the example composition.
+-- Which commands count as safe.
 --
--- This configuration's explicit classifier flags (`da` 0.3) for each
--- approval policy.
+-- When a workflow runs a command, `da` is asked about it, a program that knows shell
+-- commands (`da --help`). It gets these flags, and each of them allows more. A command
+-- none of them allows is "unsure", and the permission mode decides what follows. Don't
+-- add --interactive or --autonomous: they make that decision in da.
 --
--- ReadOnly is the strict read-only rule stack and never consults the model:
--- a command no rule recognises is deferred, which a ReadOnly agent's call
--- does not survive.
--- Default is the wide stack: it mirrors da's README example, minus
--- --mkdir-cwd (which is `--path`-bound; the agent's cwd is the engine's cwd,
--- not per-call, so the path scope is ambiguous and we'd false-defer on
--- legitimate mkdirs), plus `--ml`, the classifier's embedded model, for
--- commands no rule recognises: it approves what it is confident is safe and
--- denies what it classifies as dangerous.
---
--- Neither stack passes a mode flag (--interactive / --autonomous), so the
--- classifier answers approve / defer / deny and the gate's table decides what
--- each means in the current permission mode.
-
+-- To allow one more command, add "--allow", "just test" to `Default`.
 return {
+  -- For the workflows of an agent that may only read. "Unsure" is refused here in every
+  -- mode, and no model is asked, so nothing gets through because it looked harmless.
   ReadOnly = {
     "--read-only",
     "--macos-only",
     "--help-bypass",
     "--git", "read",
   },
+  -- For everybody else. --ml asks a small model about commands no other flag knows: it
+  -- allows what it is confident is safe, and calls some dangerous. --mkdir-cwd isn't here:
+  -- it allows new folders under the folder da runs in, and a command can run elsewhere.
   Default = {
     "--read-only",
     "--macos-only",

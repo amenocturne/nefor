@@ -4,7 +4,7 @@ local config_root = './example'
 package.path = config_root .. '/?.lua;' .. config_root .. '/?/init.lua;'
   .. lua_root .. '/?.lua;' .. lua_root .. '/?/init.lua;'
   .. lua_root .. '/../plugins/openai-provider/lua/?/init.lua'
-local config = assert(require('runtime.preferences').resolve(require('config.defaults')))
+local config = assert(require('runtime.preferences').resolve(require('config.settings')))
 local phase = assert(os.getenv('FIXTURE_PHASE'))
 local restored = os.getenv('FIXTURE_SESSION_ID')
 local actor = require('core.actor')
@@ -26,12 +26,10 @@ local source, usage_id = 'ledger-witness', 'openrouter/session-total'
 local conversation_id = 'openrouter-ledger'
 local p
 for _, candidate in ipairs(require("config.provider_settings")) do
-  if candidate.options.name == 'openrouter' then
-    assert(candidate.wire.kind == 'openai' and candidate.wire.translator == 'openai-provider')
-    p = candidate.options
-  end
+  if candidate.name == 'openrouter' then p = candidate end
 end
-assert(p)
+assert(p and p.kind == 'openai')
+local usage, request_additions = require('runtime.providers').usage[p.kind](p.usage_id)
 local manager = require('libs.conversation-manager.runtime')
 local compositor = require('libs.compositors.provider')
 local provider = assert(compositor.spawn_spec(p.name, {
@@ -51,11 +49,11 @@ local provider = assert(compositor.spawn_spec(p.name, {
   ]=], 'offline-openrouter', data .. '/completion-requests.jsonl',
 }, {
   translator = require('openai-provider').translator,
-  selected_provider = function() return config.default_provider end,
+  selected_provider = function() return config.provider end,
   static_token = p.static_token,
   conversations = require('libs.provider-history').new(),
-  request_additions = p.request_additions,
-  usage = p.usage,
+  request_additions = request_additions,
+  usage = usage,
 }))
 provider = compositor.json_lines(provider)
 

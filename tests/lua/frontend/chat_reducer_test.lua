@@ -15,7 +15,7 @@ local approval = require('nefor.approval_protocol')
 local warning = require('frontend.chat.quit').WARNING_TEXT
 
 local function surface(opening)
-  local spec = terminal_chat.new({ local_options = {} }, opening)
+  local spec = terminal_chat.new({}, opening)
   local state = spec.initial_state
   local function event(message, source)
     local effects
@@ -78,7 +78,7 @@ end
 -- A mistake in how an entry is drawn costs that entry, not the screen. It is
 -- reported once, and without anyone to report to it is raised.
 local function an_entry_that_cannot_be_drawn_says_so_in_its_place()
-  local spec = terminal_chat.new { local_options = {} }
+  local spec = terminal_chat.new {}
   local state = spec.update(spec.initial_state, sessions.session_start { session_id = 'active', producer_id = 'recorder' })
   state = spec.update(state, chat.error_appended { title = 'before', message = 'fine' })
   state.entries[2] = { role = 'system', kind = 'error', title = {}, message = 'broken' }
