@@ -2387,6 +2387,26 @@ do
   assert_true(relayed_lead_prompt():find("worker.llm (1.5s active)", 1, true) ~= nil)
 end
 
+-- The tree of a workflow that failed goes down to what was at work then.
+for _, end_ in ipairs({ { reason = "run_failed", status = "failed" }, { reason = "killed", status = "killed" } }) do
+  fresh()
+  local run = register_run { nodes = {
+    { path = { "build" }, members = {} }, { path = { "build", "compile" }, members = { "compile" } },
+    { path = { "build", "test" }, members = { "test" } }, { path = { "report" }, members = { "report" } },
+  }, actors = { { id = "compile", factory = "x" }, { id = "test", factory = "x" }, { id = "report", factory = "x" } } }
+  local function node(kind, id, reason)
+    feed("mag", { kind = "mag.actor_" .. kind, run_id = run.run_id, id = id, at_ms = 1000, reason = reason })
+  end
+  node("busy", "compile")
+  node("idle", "compile")
+  node("busy", "test")
+  for _, id in ipairs({ "compile", "test", "report" }) do node("killed", id, end_.reason) end
+  feed("mag", { kind = "mag.run_result", run_id = run.run_id, status = end_.status, error = "stopped" })
+  local prompt = relayed_lead_prompt()
+  assert_true(prompt:find("⊗ build (0.0s active)\n  ⊗ test (0.0s active)\n⊗ report", 1, true) ~= nil,
+    end_.status .. " tree: " .. prompt:sub(-200))
+end
+
 -- What a call that still waits is told of a workflow that failed or was killed.
 for _, case in ipairs({
   { name = "failed", code = "run_failed", error = "worker failed", duration_ms = 3210 },

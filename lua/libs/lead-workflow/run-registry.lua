@@ -97,8 +97,13 @@ function node_changes.idle(_, node, _, now)
   if unsettled(node) then settle(node, "done", now) end
 end
 
--- MAG also ends the nodes of a workflow that has completed. Those are done.
-function node_changes.killed(_, node, body, now)
+-- MAG ends all nodes of a workflow before it says how the workflow ended. Those
+-- of one that completed are done. Of one that failed or was killed we note first
+-- which parts were at work: that is where it went wrong.
+function node_changes.killed(run, node, body, now)
+  if body.reason == "run_failed" or body.reason == "killed" then
+    run.active_at_terminal = run.active_at_terminal or projection.active_groups(run, run.nodes)
+  end
   if body.reason ~= "run_complete" then
     node.status = "killed"
     node.completed_at = node.completed_at or now
@@ -138,7 +143,6 @@ end
 -- long it took, and what still ran when it failed.
 function M:final_tree(run, node_status)
   local now = run.mag_time
-  run.active_at_terminal = projection.active_groups(run, run.nodes)
   for _, node in pairs(run.nodes) do
     if unsettled(node) then
       settle(node, node_status, now)
