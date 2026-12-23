@@ -1,6 +1,6 @@
 -- Prepare the live ToolHandle without writing any facts. The turn recorder
 -- settles the whole validated batch once, before the next provider request.
-local model = require("runtime.mag-model-turn")
+local model = require("nodes.model.turn")
 local context = require("libs.model-context")
 local facts = require("libs.conversation-facts")
 local causes = require("nefor.conversation_protocol").input_cause

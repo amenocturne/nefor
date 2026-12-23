@@ -986,7 +986,7 @@ artifacts.compile_graph_value(graph.graph([graph.edge(graph.source("task", "begi
             .arg("--lua-root")
             .arg(root.join("lua"))
             .arg("--nodes")
-            .arg(root.join("examples/nefor-agent/runtime/mag-nodes.json"))
+            .arg(root.join("examples/nefor-agent/nodes/declarations.json"))
             .arg(format!("--data-root={}", dir.path().display()))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

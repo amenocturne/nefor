@@ -1833,7 +1833,7 @@ compile_graph(script("pending", ShellScriptParams {script: "true", cwd: ".", tim
 
     fn stock_nodes() -> Vec<Value> {
         serde_json::from_str(include_str!(
-            "../../../examples/nefor-agent/runtime/mag-nodes.json"
+            "../../../examples/nefor-agent/nodes/declarations.json"
         ))
         .unwrap()
     }

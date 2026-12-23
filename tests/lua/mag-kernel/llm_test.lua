@@ -1289,7 +1289,7 @@ end
 
 -- Selection changes at the next provider round, not at conversation creation.
 package.path = _repo_root .. "/examples/nefor-agent/?.lua;" .. package.path
-local stock = require("runtime.mag-stock-turn")
+local stock = require("nodes.model_turn")
 local function generation_selection_with_compaction(tokens, same_turn)
   local json = nefor.json
   local cid = "generation:conversation"

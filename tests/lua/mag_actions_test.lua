@@ -1,5 +1,5 @@
 package.path = 'lua/?.lua;examples/nefor-agent/?.lua;' .. package.path
-local process = require('runtime.mag-actions')
+local process = require('nodes.actions')
 local contracts = require('libs.actions.contracts')
 
 local function actor()

@@ -126,7 +126,7 @@ batch, so the person sees it.
 
 Real actors to read:
 
-- [`examples/nefor-agent/runtime/mag-transport.lua`](../examples/nefor-agent/runtime/mag-transport.lua):
+- [`examples/nefor-agent/nodes/mag_process.lua`](../examples/nefor-agent/nodes/mag_process.lua):
   MAG, which reads bus messages as `{from, body}`;
 - `git_worktree_actor_spec` in
   [`lua/libs/compositors/tools.lua`](../lua/libs/compositors/tools.lua):

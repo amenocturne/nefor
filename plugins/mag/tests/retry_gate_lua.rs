@@ -4,7 +4,7 @@ fn harness() -> Lua {
     let lua = Lua::new();
     let retry: Table = lua
         .load(include_str!(
-            "../../../examples/nefor-agent/runtime/mag-retry.lua"
+            "../../../examples/nefor-agent/nodes/retry_gate.lua"
         ))
         .eval()
         .unwrap();

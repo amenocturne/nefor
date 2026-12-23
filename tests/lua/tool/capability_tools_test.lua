@@ -265,7 +265,7 @@ end
 -- A MAG shell step asks the same executor for its action.
 do
   local output = {}
-  local steps = require("runtime.mag-actions")
+  local steps = require("nodes.actions")
   local receive = steps.new(function(body) output[#output + 1] = body end, actions.name)
   receive { kind = "graph.node.shell_script", run_id = "run", node_id = "shell-node", firing_id = "1",
     params = { script = "printf fixture", cwd = "/explicit", timeout = { present = false, milliseconds = 0 } },

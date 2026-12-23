@@ -149,7 +149,7 @@ end
 package.path = _repo_root .. "/plugins/mag/lua/mag-kernel/?.lua;" .. package.path
 local FACTORY_APPROVALS = {}
 for _, path in ipairs({ "/plugins/mag/src/graph/structural-nodes.json",
-    "/examples/nefor-agent/runtime/mag-nodes.json", "/plugins/mag/tests/fixtures/test-nodes.json" }) do
+    "/examples/nefor-agent/nodes/declarations.json", "/plugins/mag/tests/fixtures/test-nodes.json" }) do
   local file = assert(io.open(_repo_root .. path))
   local declarations = json.decode(file:read("*a"))
   file:close()
@@ -2640,7 +2640,7 @@ for _, status in ipairs({ "completed", "failed", "killed" }) do
   assert_eq(replies[1].body.id, "child-invocation")
 
   local decided
-  local receive = require("runtime.mag-nudges").new(function(done) decided = done.output.value end)
+  local receive = require("nodes.nudges").new(function(done) decided = done.output.value end)
   local function inbox(tag, value)
     receive { kind = "graph.node.nudges", run_id = "run", node_id = "worker", firing_id = "firing",
       params = { one_shot = true }, input = { constructor = tag, value = value } }

@@ -64,7 +64,7 @@ pub(crate) fn attach_with_routing(
                 r#"
                 local answers
                 local receivers = {}
-                for i, name in ipairs({ "runtime.mag-options" }) do
+                for i, name in ipairs({ "nodes.options" }) do
                   local node = require(name)
                   receivers[i] = node.new(function(body)
                     answers[#answers + 1] = { from = node.name, body = body }

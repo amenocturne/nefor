@@ -29,7 +29,7 @@ async fn spawn_mag() -> Child {
     cmd.arg("--nodes")
         .arg(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../../examples/nefor-agent/runtime/mag-nodes.json"
+            "/../../examples/nefor-agent/nodes/declarations.json"
         ))
         .arg("--kernel")
         .arg(kernel_path())
@@ -143,7 +143,7 @@ async fn named_host_ports_rearm_on_the_real_process_wire() {
         .arg("--nodes")
         .arg(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../../examples/nefor-agent/runtime/mag-nodes.json"
+            "/../../examples/nefor-agent/nodes/declarations.json"
         ))
         .arg("--kernel")
         .arg(kernel_path())

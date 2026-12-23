@@ -53,8 +53,8 @@ local function kill()
   end
 end
 
-local mag = require("runtime.mag-transport")({
-  BIN .. "/mag-plugin", "--nodes", ROOT .. "/examples/nefor-agent/runtime/mag-nodes.json",
+local mag = require("nodes.mag_process")({
+  BIN .. "/mag-plugin", "--nodes", ROOT .. "/examples/nefor-agent/nodes/declarations.json",
   "--lua-root", ROOT .. "/lua", "--tool-gate", "tool-gate", "--file-tool-source", "basic-tools",
 }, {
   settlement_ingress = settlements, private_tool_transport = private.file_reply { source = "basic-tools" },
@@ -131,10 +131,10 @@ if CASE == "alternate-owner" then
   actor.spawn(tool.actor { source = advertised, gate = "tool-gate" })
 end
 actor.spawn(basic)
-local nudges = require("runtime.mag-nudges")
+local nudges = require("nodes.nudges")
 actor.spawn(mag.stock_node_actor(nudges, nil, nudges.accepts))
-actor.spawn(require("runtime.mag-stock-turn")(mag.stock_node_actor, {
-  catalog = require("runtime.mag-catalog")({ advertised }), settlement_ingress = settlements, listen_private = mag.listen_private,
+actor.spawn(require("nodes.model_turn")(mag.stock_node_actor, {
+  catalog = require("nodes.model.tool_catalog")({ advertised }), settlement_ingress = settlements, listen_private = mag.listen_private,
 }))
 
 local popup, ready, registered, started, killed, drained = nil, false, false, false, false, false

@@ -44,7 +44,7 @@ impl Registry {
     #[cfg(test)]
     pub(crate) fn example() -> Result<Self, RegistryError> {
         Self::from_json(include_str!(
-            "../../../../examples/nefor-agent/runtime/mag-nodes.json"
+            "../../../../examples/nefor-agent/nodes/declarations.json"
         ))
     }
 

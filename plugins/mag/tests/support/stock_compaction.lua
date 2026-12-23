@@ -1,7 +1,7 @@
 -- Run with the stock turn harness's Lua paths and nefor.json installed.
 local conversation = require("nefor.conversation_protocol")
 local provider = require("nefor.provider_protocol")
-local stock = require("runtime.mag-stock-compaction")
+local stock = require("nodes.model.compaction")
 local measured = { kind = "completed_response", total_tokens = 20 }
 
 local function start()

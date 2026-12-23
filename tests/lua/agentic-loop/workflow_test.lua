@@ -2034,7 +2034,7 @@ end
 -- transports; assertions inspect canonical context at each provider invocation.
 do
   nefor.opaque_id = require("core.envelope").uuid_lite
-  local stock = require("runtime.mag-stock-turn")
+  local stock = require("nodes.model_turn")
   local manager = require("libs.conversation-manager")
   local projection = require("libs.conversation-manager.projection")
 

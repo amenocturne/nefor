@@ -87,7 +87,7 @@ async fn spawn_mag(data_dir: &std::path::Path) -> Child {
     cmd.arg("--nodes")
         .arg(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../../examples/nefor-agent/runtime/mag-nodes.json"
+            "/../../examples/nefor-agent/nodes/declarations.json"
         ))
         .arg("--kernel")
         .arg(kernel_path())
@@ -2100,7 +2100,7 @@ fn prompt_actor() -> impl Fn(&Map<String, Value>) -> Vec<Map<String, Value>> {
             r#"
         local manager = require("libs.conversation-manager").new()
         local rows = {}
-        local receive = require("runtime.mag-model").new(function(body)
+        local receive = require("nodes.model_prompt").new(function(body)
             rows[#rows + 1] = body
         end)
         return function(body)

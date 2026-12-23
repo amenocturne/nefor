@@ -39,7 +39,7 @@ fn gate_specs(lua: &mlua::Lua) -> Vec<Value> {
         }
         assert(workflow, err and err.message)
         local sources = { {name = 'basic-tools', tools = files}, discovery.source, workflow.source }
-        local catalog = require('runtime.mag-catalog')(sources)
+        local catalog = require('nodes.model.tool_catalog')(sources)
         local specs = nefor.json.mark_array({})
         for _, source in ipairs(sources) do
           for _, definition in ipairs(source.tools) do
@@ -218,7 +218,7 @@ async fn spawn_mag(data_dir: &std::path::Path) -> Child {
     cmd.arg("--nodes")
         .arg(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../../examples/nefor-agent/runtime/mag-nodes.json"
+            "/../../examples/nefor-agent/nodes/declarations.json"
         ))
         .arg("--kernel")
         .arg(kernel_path())

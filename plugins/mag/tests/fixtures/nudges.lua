@@ -7,7 +7,7 @@ end
 local emitted = {}
 local unused
 local reply, index = nil, 0
-local receive = require("runtime.mag-nudges").new(function(done)
+local receive = require("nodes.nudges").new(function(done)
   if done.kind == "mag.diagnostic" then unused = done.diagnostic; return end
   assert(not reply and done.kind == "graph.node.done")
   reply = done
@@ -110,7 +110,7 @@ assert(accepted.constructor == "Answer" and idle.constructor == "Held")
 
 -- A live inbox can release feedback after the model has closed its turn.
 local diagnostic
-local stock = require("runtime.mag-stock-turn")(function(actor, deps)
+local stock = require("nodes.model_turn")(function(actor, deps)
   return actor.new(function(body)
     if body.kind == "mag.diagnostic" then
       assert(not diagnostic and body.from == batch.executor)

@@ -66,9 +66,9 @@ fn work_host_factory_declarations_match_nodes_json() {
         .expect("the shipped registry's declarations");
 
     let mut nodes: Vec<Value> = serde_json::from_str(include_str!(
-        "../../../examples/nefor-agent/runtime/mag-nodes.json"
+        "../../../examples/nefor-agent/nodes/declarations.json"
     ))
-    .expect("mag-nodes.json parses");
+    .expect("declarations.json parses");
     let test_nodes: Vec<Value> = serde_json::from_str(include_str!("fixtures/test-nodes.json"))
         .expect("test-nodes.json parses");
     nodes.extend(test_nodes);
@@ -85,13 +85,13 @@ fn work_host_factory_declarations_match_nodes_json() {
         }
         assert!(
             !declaration.is_nil(),
-            "{name} is in mag-nodes.json but the work host does not register it"
+            "{name} is in declarations.json but the work host does not register it"
         );
         let declaration: Value = lua.from_value(declaration).expect("plain declaration");
         assert_eq!(
             normalized(declaration),
             normalized(node),
-            "{name}: the Lua declaration differs from mag-nodes.json"
+            "{name}: the Lua declaration differs from declarations.json"
         );
         embedded += 1;
     }
@@ -116,6 +116,6 @@ fn work_host_factory_declarations_match_nodes_json() {
     let registered_count = registered.pairs::<String, mlua::Value>().count();
     assert_eq!(
         registered_count, embedded,
-        "the work host registers factories mag-nodes.json does not declare"
+        "the work host registers factories declarations.json does not declare"
     );
 }

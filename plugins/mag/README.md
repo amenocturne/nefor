@@ -139,7 +139,7 @@ remain unchanged; deleting cache/source after loading does not dispose an artifa
 
 ## Lines
 
-MAG speaks JSON lines with its owning actor (`examples/nefor-agent/runtime/mag-transport.lua`
+MAG speaks JSON lines with its owning actor (`examples/nefor-agent/nodes/mag_process.lua`
 in the example config). It first writes `{"ready":true}`, loads the kernel, and
 writes `mag.hello` with the kernel's registry. Each line it reads is one bus
 message and its sender, `{"from": "<sender>", "body": {"kind": ..., ...}}`; each

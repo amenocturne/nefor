@@ -38,7 +38,7 @@ local replies = {
 
 return function(command, opts)
   local name = "mag"
-  local relay = require("runtime.mag-relay")(name, opts.settlement_ingress)
+  local relay = require("nodes.private_firings")(name, opts.settlement_ingress)
   local plugin
 
   local function wanted(env)

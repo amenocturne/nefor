@@ -2,7 +2,7 @@
 -- receipt is the only evidence that the next request can see a write.
 --
 --   input receipts -> preflight -> request -> assistant receipts -> tools or turn end
-local events = require("runtime.mag-model-events")
+local events = require("nodes.model.stream")
 local facts = require("libs.conversation-facts")
 local conversation = require("nefor.conversation_protocol")
 local provider = require("nefor.provider_protocol")
@@ -299,7 +299,7 @@ local function response(node, body, actor)
 end
 
 function M.receiver(publish, actor)
-  local index = require("runtime.mag-result-index").new()
+  local index = require("nodes.model.tool_replies").new()
   local runs, conversations, sequence = {}, {}, 0
 
   if actor.listen_private then actor.listen_private(function(reply) index.observe(reply, runs) end) end

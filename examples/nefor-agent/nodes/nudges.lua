@@ -110,7 +110,7 @@ function M.new(publish)
     local release, outcome, err = receive(body)
     if err then
       if body.input.constructor == "Results" then
-        require("runtime.mag-result-index").unused({ run_id = run, publish = publish }, body.input.value,
+        require("nodes.model.tool_replies").unused({ run_id = run, publish = publish }, body.input.value,
           "feedback_without_waiting_turn")
       end
       done.error = err

@@ -10,7 +10,7 @@ pub(crate) fn install(lua: &Lua) {
     let receive: mlua::Function = lua
         .load(
             r#"
-            local actor = require("runtime.mag-nudges")
+            local actor = require("nodes.nudges")
             local reply
             local receive = actor.new(function(body)
               assert(not reply, "multiple replies to one firing")

@@ -5,7 +5,7 @@
 local conversation = require("nefor.conversation_protocol")
 local approval = require("nefor.tool_approval")
 local model_context = require("libs.model-context")
-local model = require("runtime.mag-model-turn")
+local model = require("nodes.model.turn")
 local optional = model.optional
 local M = { name = "mag-model" }
 

@@ -1,9 +1,9 @@
 -- The provider compositor resolves registered names and adds policy text.
 -- Only request-local tools need schemas here and exclusion from run-tool.
-local model = require("runtime.mag-model-turn")
+local model = require("nodes.model.turn")
 local json = require("nefor.json_copy")
 local uuid = require("core.envelope").uuid_lite
-local M = { prepare = require("runtime.mag-stock-feedback") }
+local M = { prepare = require("nodes.model.tool_results") }
 
 function M.surface(settings, fire, deps)
   local params = fire.params

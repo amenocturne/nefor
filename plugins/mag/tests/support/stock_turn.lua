@@ -9,15 +9,15 @@ return function(settlements, specs, translator, canonical_test_handle)
   end
   -- Observe private bodies at admission without replaying them into the fold.
   local private = {}
-  local relay = require("runtime.mag-relay")("mag", {
+  local relay = require("nodes.private_firings")("mag", {
     publish = function(env)
       local sent = settlements.publish(env)
       if sent then private[env.body.fact.event_id] = env.body end
       return sent
     end,
   })
-  local actor = require("runtime.mag-stock-turn")(relay.stock_node_actor, {
-    catalog = require("runtime.mag-catalog")(sources), settlement_ingress = settlements,
+  local actor = require("nodes.model_turn")(relay.stock_node_actor, {
+    catalog = require("nodes.model.tool_catalog")(sources), settlement_ingress = settlements,
   })
   local queue
   local function enqueue(payload, target)

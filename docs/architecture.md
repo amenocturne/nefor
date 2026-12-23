@@ -154,7 +154,7 @@ policy, never the mechanism that classifies commands.
 
 A public worker is an ordinary MAG subgraph. The typed task projection enters
 an inbox, the model's calls go to stock tools, and ordered tool feedback goes
-back to the model through that same inbox. The example config's `mag-nudges`
+back to the model through that same inbox. The example config's `nodes/nudges.lua`
 actor keeps each inbox's queues by run and node. It returns one decision per
 firing. The graph projects the answer and next model input separately, so a
 queued prompt and the previous answer can leave together. Projected prompts
@@ -247,7 +247,7 @@ result goes through the table like any other tool's. This holds for every
 
 Once a reviewed workflow runs, MAG sends each shell, process and worktree
 step to the config actor its node declaration names (`run.send` in
-`mag-nodes.json`). That actor, `runtime/mag-actions.lua` in the example,
+`nodes/declarations.json`). That actor, `nodes/actions.lua` in the example,
 sends `action.request` to the actions actor with the run's invocation and
 answers MAG with one typed result. The steps have no second approval and no
 tool registration. Model tool calls still state the agent's policy and use
@@ -328,7 +328,7 @@ repository; the example bootstraps it the way lazy.nvim is bootstrapped.
 Lua owns behavior that is composition-specific or bus-aware:
 
 - Handing each process's stdout lines to the actor that spawned it (`lua/core/actor.lua`).
-- Talking to plugins that speak their own protocol. Such a plugin is a plain program that knows nothing about nefor; inside this repository the convention is one JSON object per line, with `{"ready":true}` once it can take work. Its owning actor translates between the bus and the plugin and decides when to announce it on the bus (`lua/libs/json-lines-plugin`; git-worktree and basic-tools are such plugins, through `libs.compositors.tools.git_worktree_actor_spec` and `capability_tools_spec`, and so are MAG, through the example's `runtime/mag-transport.lua`, and tool-gate, through `libs.compositors.tools.gate_spec`; each of these two is handed every bus message with its sender, and its actor publishes each body it writes; openai-provider and mock-plugin take the same `{from, body}` lines through `libs.compositors.provider.json_lines`, which folds every broadcast row into the provider's state before passing live rows through the provider compositor). A line whose handling raises is logged and skipped without failing the rest of its batch; when it carries an `id`, the owner answers that call with an error, and otherwise the error is raised again after the batch.
+- Talking to plugins that speak their own protocol. Such a plugin is a plain program that knows nothing about nefor; inside this repository the convention is one JSON object per line, with `{"ready":true}` once it can take work. Its owning actor translates between the bus and the plugin and decides when to announce it on the bus (`lua/libs/json-lines-plugin`; git-worktree and basic-tools are such plugins, through `libs.compositors.tools.git_worktree_actor_spec` and `capability_tools_spec`, and so are MAG, through the example's `nodes/mag_process.lua`, and tool-gate, through `libs.compositors.tools.gate_spec`; each of these two is handed every bus message with its sender, and its actor publishes each body it writes; openai-provider and mock-plugin take the same `{from, body}` lines through `libs.compositors.provider.json_lines`, which folds every broadcast row into the provider's state before passing live rows through the provider compositor). A line whose handling raises is logged and skipped without failing the rest of its batch; when it carries an `id`, the owner answers that call with an error, and otherwise the error is raised again after the batch.
 - Actor spawning and dispatch wiring (`examples/nefor-agent/init.lua`, `lua/core/actor.lua`).
 - Session root selection, persistence, replacement, resume, and replay (`examples/nefor-agent/init.lua`, `lua/libs/sessions`). Rust remains session-blind; the example agent defaults the root to `$NEFOR_DATA_DIR/sessions` and permits `NEFOR_SESSIONS_DIR` to replace it.
 - Command classification and whole-workflow assessment (`lua/libs/tool-validator`, `lua/libs/lead-workflow`); see [Tool approval](#tool-approval) for who decides what.

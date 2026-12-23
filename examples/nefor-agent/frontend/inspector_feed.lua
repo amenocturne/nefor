@@ -2,7 +2,7 @@
 -- its tools, the answer as it streams, and what the tools print and return.
 --
 -- The graph host (`mag`) asks for tools, and the config's own model node
--- (runtime/mag-stock-turn.lua) asks the model. What comes back names only the
+-- (nodes/model_turn.lua) asks the model. What comes back names only the
 -- request, so this file remembers which node of which workflow made it. A node
 -- that was stopped can still have output on its way; that is left out.
 local graph = require("nefor.graph_protocol")

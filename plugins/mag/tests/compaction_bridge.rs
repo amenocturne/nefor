@@ -160,8 +160,8 @@ artifacts.compile((|g| => graph.add_edges(g, edges)) : fn(graph.Graph) -> graph.
             .unwrap();
         let check: mlua::Function = lua.load(r#"
             package.path = example .. '/?.lua;' .. example .. '/?/init.lua;' .. package.path
-            local input = require('runtime.mag-stock-input')
-            local stock = require('runtime.mag-stock-turn')
+            local input = require('nodes.model.firing')
+            local stock = require('nodes.model_turn')
             return function(encoded, root)
               local fire = nefor.json.decode(encoded)
               local settings = assert(input.resolve(fire))
@@ -198,7 +198,7 @@ artifacts.compile((|g| => graph.add_edges(g, edges)) : fn(graph.Graph) -> graph.
             .load(
                 r#"
             local reply
-            local receive = require('runtime.mag-nudges').new(function(done)
+            local receive = require('nodes.nudges').new(function(done)
               assert(not reply and done.kind == 'graph.node.done')
               reply = done
             end)

@@ -211,7 +211,7 @@ local function a_turn_waiting_to_retry()
       end
     end
   end
-  local node = require('runtime.mag-model').new(function(body) queue[#queue + 1] = body end)
+  local node = require('nodes.model_prompt').new(function(body) queue[#queue + 1] = body end)
   receive = node
   local function send(body) receive(body); settle() end
   send { kind = 'graph.node.model_prompt', run_id = 'r', node_id = 'n', firing_id = 'f',

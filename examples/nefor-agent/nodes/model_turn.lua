@@ -1,10 +1,10 @@
 -- A prompt opens a turn. ToolCalls answers its firing, but the turn stays
 -- open until Right brings back the ordered results. Later prompts wait in
 -- arrival order; controls and feedback never wait behind a later prompt.
-local model = require("runtime.mag-model-turn")
-local input = require("runtime.mag-stock-input")
-local tools = require("runtime.mag-stock-tools")
-local compaction = require("runtime.mag-stock-compaction")
+local model = require("nodes.model.turn")
+local input = require("nodes.model.firing")
+local tools = require("nodes.model.tools")
+local compaction = require("nodes.model.compaction")
 local M = { name = "mag-stock-turn" }
 
 local function steer(turn, messages)
@@ -156,7 +156,7 @@ function M.new(publish, deps)
   local function feedback(node, fire)
     local round = fire.input.value
     local handle = round.feedback
-    local unused = require("runtime.mag-result-index").unused
+    local unused = require("nodes.model.tool_replies").unused
     local turn = node.turn
     if not turn or turn.phase ~= "feedback" then
       node.results.take(handle, node.id)

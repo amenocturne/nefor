@@ -3,7 +3,7 @@
 -- not synchronously in the sender's callback (which would overtake controls).
 local envelope = require("core.envelope")
 local conversation = require("nefor.conversation_protocol")
-local node_actor = require("runtime.mag-node")
+local node_actor = require("nodes.node")
 
 local fire = "mag.model_turn.pending"
 local done = "graph.node.done.pending"

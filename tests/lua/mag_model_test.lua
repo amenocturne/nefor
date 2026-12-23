@@ -1,4 +1,4 @@
-local model = require('runtime.mag-model')
+local model = require('nodes.model_prompt')
 local sent, cursor = {}, 0
 local receive = model.new(function(body) sent[#sent + 1] = body end)
 local function fire(id)

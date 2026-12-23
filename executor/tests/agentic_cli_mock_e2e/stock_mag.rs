@@ -202,7 +202,7 @@ fn replay_after_retirement(fire: &Value, result: &Value) {
     lua.load(r#"
         package.path = root .. '/lua/?.lua;' .. root .. '/examples/nefor-agent/?.lua'
         local sent = {}
-        local receive = require('runtime.mag-actions').new(function(b) sent[#sent+1] = b end, 'actions')
+        local receive = require('nodes.actions').new(function(b) sent[#sent+1] = b end, 'actions')
         receive(fire)
         assert(sent[1].kind == 'action.request' and sent[1].id == held.id)
         receive {kind='graph.node.cancel', reason='retired', run_id=fire.run_id, node_id=fire.node_id}

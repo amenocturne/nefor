@@ -608,7 +608,7 @@ end
 -- The model side keeps a tool's reply until its handle arrives, and no longer
 -- than the turn that asked: the lead's run lasts the whole session.
 do
-  local index = require("runtime.mag-result-index").new()
+  local index = require("nodes.model.tool_replies").new()
   local models = { run = true }
   local function call(id)
     index.observe({ kind = "gate.tool.invoke", id = id,

@@ -419,14 +419,14 @@ end
 -- tool policy applies whether a call comes from the lead or another graph.
 local settlement_ingress = private_results.settlement { item_limit = model_context.item_limit }
 local inspector_transport = startup.frontend == "tui" and private_results.inspector()
--- runtime/mag-nodes.json lists the node types this config gives MAG. The
+-- nodes/declarations.json lists the node types this config gives MAG. The
 -- runtime adds the structural nodes it runs itself (sources, host ports,
 -- workflow results), exports the whole registry to the compiler and
 -- announces its contracts and approval rules to lead-workflow in mag.hello.
 local config_root = EXAMPLE_ROOT:sub(1, 1) == "/" and EXAMPLE_ROOT or nefor.engine.cwd() .. "/" .. EXAMPLE_ROOT
-local mag = require("runtime.mag-transport")({
+local mag = require("nodes.mag_process")({
   executables["mag-plugin"],
-  "--nodes", config_root .. "/runtime/mag-nodes.json",
+  "--nodes", config_root .. "/nodes/declarations.json",
   "--tool-gate", TOOL_GATE,
   "--file-tool-source", basic_tools.name,
   "--lua-root", LUA_ROOT,
@@ -439,13 +439,13 @@ include(mag)
 -- The graph schedules these steps, but the config counts retries, passes
 -- generation choices on, and asks actions to run commands and Git worktree
 -- steps after the gate has approved the workflow.
-local node_actor = require("runtime.mag-node")
-include(node_actor(require("runtime.mag-retry")))
-local nudges = require("runtime.mag-nudges")
+local node_actor = require("nodes.node")
+include(node_actor(require("nodes.retry_gate")))
+local nudges = require("nodes.nudges")
 include(mag.stock_node_actor(nudges, nil, nudges.accepts))
-include(node_actor(require("runtime.mag-options")))
-include(node_actor(require("runtime.mag-actions"), actions.name))
-include(node_actor(require("runtime.mag-model")))
+include(node_actor(require("nodes.options")))
+include(node_actor(require("nodes.actions"), actions.name))
+include(node_actor(require("nodes.model_prompt")))
 
 -- Check the toolsets against the tools the sources actually define before
 -- anything starts. A provider whose translator declares tools adds its own.
@@ -458,8 +458,8 @@ if membership_err then return stop_startup(membership_err) end
 
 -- Each round offers only the tools named by its graph, with the schemas
 -- their sources advertise. The graph still sends calls through the gate.
-local round_catalog = require("runtime.mag-catalog")(sources)
-include(require("runtime.mag-stock-turn")(mag.stock_node_actor, {
+local round_catalog = require("nodes.model.tool_catalog")(sources)
+include(require("nodes.model_turn")(mag.stock_node_actor, {
   catalog = round_catalog, settlement_ingress = settlement_ingress, listen_private = mag.listen_private,
 }))
 

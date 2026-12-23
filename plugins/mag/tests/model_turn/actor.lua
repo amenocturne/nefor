@@ -4,7 +4,7 @@ local catalog = { echo = { owner = "fixture", name = "echo", description = "Echo
   parameters = { type = "object" } } }
 local published = {}
 local function new_actor()
-  return require("runtime.mag-stock-turn")(function(node, deps)
+  return require("nodes.model_turn")(function(node, deps)
     return node.new(function(body) published[#published + 1] = body end, deps)
   end, { catalog = catalog })
 end
@@ -307,7 +307,7 @@ end
 function cases.cancel_mixed_batch()
   receive = new_actor()
   local dispatch
-  local inbox = require("runtime.mag-nudges").new(function(done)
+  local inbox = require("nodes.nudges").new(function(done)
     dispatch = done.output.value[2].value
   end)
   local function put(tag, value)
