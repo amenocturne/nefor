@@ -48,6 +48,16 @@ mod unix {
         let status = timeout(TEST_LIMIT, local.status()).await.unwrap().unwrap();
         assert_eq!(status.code(), Some(17));
         println!("ok: subscriptions and deferred work survive a handler error");
+        let spawned = Case::new();
+        let mut spawn = spawned.command("spawn.lua", false, &[]);
+        let result = timeout(TEST_LIMIT, spawn.output()).await.unwrap().unwrap();
+        assert_eq!(
+            result.status.code(),
+            Some(23),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert!(String::from_utf8_lossy(&result.stderr).contains("raw stderr\n\nend!"));
         callback_errors().await;
         println!("ok: every kind of raised callback publishes one report");
         output().await;

@@ -19,7 +19,7 @@
 ---@field stdin? string
 
 ---@class nefor.DeliveryError
----@field code 'invalid_framing'|'unavailable'|'writer_closed'
+---@field code 'invalid_framing'|'unavailable'|'writer_closed'|'failed'
 ---@field message string
 
 ---@class nefor.LogEntryError
@@ -119,7 +119,19 @@
 --- Fields the Rust executor installs are declared above. Lua libraries under
 --- `lua/nefor/` add more at runtime (`nefor.actors`, `nefor.agent`, ...), so
 --- the table also accepts any other key.
+---@class nefor.Child
+---@field write fun(self: nefor.Child, line: string): true?, nefor.DeliveryError?
+---@field close fun(self: nefor.Child): true?, nefor.DeliveryError?
+---@field kill fun(self: nefor.Child): true?, nefor.DeliveryError?
+
+---@class nefor.SpawnOptions
+---@field command string[]
+---@field on_stdout? fun(line: string)
+---@field on_stderr? fun(line: string)
+---@field on_exit? fun(code: integer)
+
 ---@class nefor
+---@field spawn fun(options: nefor.SpawnOptions): nefor.Child?, string?
 ---@field version string
 ---@field engine nefor.engine
 ---@field fs nefor.fs

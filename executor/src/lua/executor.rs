@@ -1,5 +1,7 @@
 //! Lua owns composition. The pipe driver keeps running even when Lua blocks.
 
+mod spawn;
+
 use mlua::{Function, Lua, LuaSerdeExt, Table};
 use nefor::bus::{
     control::{BusCommand, BusFrame, ProcessError, ProcessName, ProcessObservation},
@@ -124,6 +126,7 @@ fn run_owner(
     process::install_process(&lua, &nefor, callback_tx, Arc::clone(processes))?;
     install_sync_process_refusal(&lua, &engine)?;
 
+    let children = spawn::install(&lua, &nefor, client.clone())?;
     let spawn = client.clone();
     install_remote_plugins(&lua, &nefor, move |peer, command, terminal| {
         process_result(spawn.request(|request_id| BusCommand::Spawn {
@@ -219,6 +222,7 @@ fn run_owner(
     }
     let globals = lua.globals();
     let ingress = PluginHooks {
+        children,
         batch: globals.get::<Function>("invoke_from_plugin_batch").ok(),
         single: globals.get::<Function>("invoke_from_plugin").ok(),
         observation: globals.get::<Function>("on_process_observation").ok(),
@@ -330,6 +334,7 @@ enum OwnerInput {
 
 #[derive(Clone)]
 struct PluginHooks {
+    children: Table,
     batch: Option<Function>,
     single: Option<Function>,
     observation: Option<Function>,
@@ -342,18 +347,6 @@ impl PluginHooks {
         tasks: &CooperativeTasks,
         observation: ProcessObservation,
     ) -> mlua::Result<()> {
-        if let ProcessObservation::Stderr { line, .. } = observation {
-            use std::io::Write as _;
-            let _ = std::io::stderr().write_all(line.as_bytes());
-            return Ok(());
-        }
-        let installed = match observation {
-            ProcessObservation::Stdout { .. } => self.batch.is_some() || self.single.is_some(),
-            _ => self.observation.is_some(),
-        };
-        if !installed {
-            return Ok(());
-        }
         // A terminal frame can already be in the pipe when stdout publishes.
         // The next owner turn waits for those rows to be dispatched, while
         // the same reader keeps taking them from the pipe.
@@ -371,6 +364,14 @@ impl PluginHooks {
     }
 
     fn invoke(&self, lua: &Lua, observation: ProcessObservation) -> mlua::Result<()> {
+        if spawn::dispatch(lua, &self.children, &observation)? {
+            return Ok(());
+        }
+        if let ProcessObservation::Stderr { line, .. } = observation {
+            use std::io::Write as _;
+            let _ = std::io::stderr().write_all(line.as_bytes());
+            return Ok(());
+        }
         if let ProcessObservation::Stdout { peer, lines } = observation {
             let source = peer.as_str();
             if let Some(batch) = &self.batch {
