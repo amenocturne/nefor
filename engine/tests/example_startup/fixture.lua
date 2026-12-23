@@ -3,6 +3,13 @@
 -- phase, so state shared between phases lives in globals.
 local fixture = assert(os.getenv("NEFOR_STARTUP_FIXTURE"))
 local json = nefor.json
+local protocol
+
+local function workflow(loop, event, ids)
+  loop.receive_msg { origin = "step", payload = json.encode {
+    type = "event", from = "lead-workflow", ts = 0, body = event { request_ids = ids, run_id = ids[1] },
+  } }
+end
 
 local function finish(line)
   io.stdout:write(line, "\n")
@@ -12,7 +19,7 @@ end
 -- Wrap the native send: record the request completions the fixture expects,
 -- and fail the responses it names, as an unavailable bus would.
 local function observe_sends(reject)
-  local completions, rejected = {}, {}
+  local completions, rejected, losses = {}, {}, {}
   local send = nefor.engine.send
   nefor.engine.send = function(payload, ...)
     local body = json.decode(payload).body
@@ -20,19 +27,25 @@ local function observe_sends(reject)
       rejected[body.id] = (rejected[body.id] or 0) + 1
       error("fixture: response unavailable")
     end
+    if body.kind == protocol.capability_lost.kind or body.kind == protocol.mag_lost.kind then
+      losses[#losses + 1] = { origin = "step", payload = payload }
+      return true
+    end
     if body.kind == "agentic_loop.request_completed" and reject[body.request_id] then
       assert(completions[body.request_id] == nil, "duplicate request completion")
       completions[body.request_id] = body
     end
     return send(payload, ...)
   end
-  return completions, rejected
+  return completions, rejected, function(loop)
+    loop.receive_msg(assert(table.remove(losses, 1), "expected a loss message"))
+  end
 end
 
-local function capability_loss(session_id, loop)
+local function capability_loss(loop)
   local specs = FIXTURE_SPECS
   local ids = { ["request-git-worktree"] = true, ["request-lead-workflow"] = true }
-  local completions, rejected = observe_sends(ids)
+  local completions, rejected, deliver_loss = observe_sends(ids)
   -- Keep the worktree open away from the real process; the fixture answers it.
   local delivery
   local deliver = nefor.engine.deliver
@@ -48,10 +61,11 @@ local function capability_loss(session_id, loop)
 
   local function check_loss(peer, trigger)
     local request = { "request-" .. peer }
-    loop.acquire_request_obligation(request, "in-flight", session_id)
+    workflow(loop, protocol.workflow_started, request)
     trigger(specs[peer], request[1])
     assert(rejected[request[1]] == 2, peer .. ": expected the result and its fallback to be rejected")
-    loop.settle_request_obligation(request, "in-flight")
+    deliver_loss(loop)
+    workflow(loop, protocol.workflow_ended, request)
     local result = completions[request[1]]
     assert(result and result.status == "error" and result.error.code == "capability_lost"
       and result.error.authority == peer and result.error.outcome == "unknown",
@@ -81,14 +95,20 @@ local function capability_loss(session_id, loop)
   finish("fixture: both capability losses reported")
 end
 
-local function mag_clean_exit(session_id, loop)
+local function mag_clean_exit(loop)
   local request = { "request-mag-clean-exit" }
-  local completions = observe_sends({ [request[1]] = true })
-  loop.acquire_request_obligation(request, "in-flight", session_id)
+  local completions, _, deliver_loss = observe_sends({ [request[1]] = true })
+  workflow(loop, protocol.workflow_started, request)
   assert(completions[request[1]] == nil)
-  FIXTURE_SPECS["lead-workflow"].on_process_observation {
+  -- Exercise the config's exit handler without shutting down the live fixture.
+  local observe = require("runtime.process_loss") {
+    tools = { files = { dependency_lost = function() end }, gate = {}, actions = FIXTURE_SPECS.actions },
+    providers = {}, shutdown = { stopping = function() return true end, exited = function() end },
+  }
+  observe {
     kind = "exit", peer = "mag", outcome = { kind = "clean_exit" },
   }
+  deliver_loss(loop)
   local result = assert(completions[request[1]], "clean exit without a transport fault must settle the request")
   assert(result.status == "error" and result.error.code == "mag_authority_lost"
     and result.error.outcome == "unknown", json.encode(result))
@@ -104,7 +124,8 @@ return function(phase, value)
     FIXTURE_SPECS = {}
     for _, spec in ipairs(value) do FIXTURE_SPECS[spec.name] = spec end
   elseif phase == "session-open" then
-    driver(value.session_id, value.agentic_loop)
+    protocol = require("nefor.agentic_loop_protocol")
+    driver(value.agentic_loop)
   end
   return value
 end

@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # Use the real native supervisor, connector and TUI. A disposable config
-# instruments the real frontend; example-fixture.lua redelivers the engine’s own
+# instruments the real frontend; example-fixture.lua redelivers the loop’s own
 # restore event on reopen.
 fixture=$NEFOR_CONFIG_DIR
 workspace=$NEFOR_FLOW_WORKSPACE
@@ -55,11 +55,11 @@ jq -e --slurpfile before "$local_tmp/before.json" '
 ' "$workspace/reopened/frontend-state.json"
 jq -es '
   map([.source, .origin, .ack_model]) == [
-    ["engine", "session_history", "file-origin-model"],
+    ["agentic-loop", "session_history", "file-origin-model"],
     ["mock-plugin", null, "explicit-user-model"],
     ["mock-plugin", "session_history", "provider-history-lookalike"],
     ["mock-plugin", "provider_boot", "boot-default-model"],
-    ["engine", "session_history", "file-origin-model"]
+    ["agentic-loop", "session_history", "file-origin-model"]
   ] and all(.[]; .settled) and
   .[0].before_model == "boot-default-model" and
   (.[0].session | type == "string" and length > 0) and
@@ -73,7 +73,7 @@ jq -es '
   (.[1] as $chosen | all(.[2:][]; [.provider, .model, .effort] == [$chosen.provider, $chosen.model, $chosen.effort]))
 ' "$workspace/reopened/selection-deliveries.jsonl"
 
-# Confirm the canonical UI request and provider reply, then the engine's
+# Confirm the canonical UI request and provider reply, then the loop's
 # acceptance via the manager's recorded provenance for this conversation.
 jq -es --slurpfile before "$local_tmp/before.json" '
   $before[0] as $prior |

@@ -341,7 +341,7 @@ function observeLeadBuilds(env: FlowEnv, openings: readonly number[], say: Say, 
         active = undefined;
         completed++;
       } else if (row.target === "mag" && (body?.kind === "mag.build" || body?.kind === "mag.load")) {
-        if (!active || active.buildId || from !== "engine" || body.kind !== "mag.build" ||
+        if (!active || active.buildId || from !== "agentic-loop" || body.kind !== "mag.build" ||
             typeof body.id !== "string" || !body.id.startsWith(leadPrefix) || builds.has(body.id) ||
             body.cache_dir !== cache || body.no_cache !== false || body.project_root !== env.NEFOR_CONFIG_DIR ||
             body.entry !== "mag/lead.mag" || JSON.stringify(body.module_roots) !== roots) {

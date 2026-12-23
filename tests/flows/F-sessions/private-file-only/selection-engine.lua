@@ -1,6 +1,6 @@
 -- Observe the real restore publication and redeliver it with distinct old
 -- values on the same opening, through the normal private frontend route.
-local emit = require('core.envelope').emit
+local emit = require('core.envelope').emit_as
 local restored, split_reasoning, redelivered = nil, nil, false
 return function(entry)
   if entry.origin == 'step' and not entry.target then
@@ -16,12 +16,12 @@ return function(entry)
           and body.model == 'boot-default-model' and restored and not redelivered then
         redelivered = true
         restored.provider, restored.reasoning_effort = 'stale-provider', 'high'
-        emit(nil, restored)
+        emit('agentic-loop', nil, restored)
         if split_reasoning then
           split_reasoning.provider, split_reasoning.effort = restored.provider, restored.reasoning_effort
-          emit(nil, split_reasoning)
+          emit('agentic-loop', nil, split_reasoning)
         end
-        emit(nil, { kind = 'chat.toast', id = 'selection-deliveries', level = 'info',
+        emit('agentic-loop', nil, { kind = 'chat.toast', id = 'selection-deliveries', level = 'info',
           text = 'Selection deliveries complete', ttl_ms = 10000 })
       end
     end
