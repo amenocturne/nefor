@@ -50,6 +50,21 @@ local function contains(widget, text)
   return false
 end
 
+-- An actor of the config writes these by hand. The screen must go on.
+local function what_an_actor_of_the_config_says_is_shown()
+  local event, _, view = surface()
+  event(sessions.session_start { session_id = 'active', producer_id = 'recorder' }, 'sessions')
+  local failure = { code = 'no_space', message = 'disk full' }
+  event(chat.error_appended { title = 'Backup', message = failure }, 'engine')
+  assert(contains(view(), 'no_space: disk full'))
+  event(chat.toast { text = failure }, 'engine')
+  assert(contains(view(), 'no_space: disk full'))
+  event(chat.popup { level = 'warn', message = failure }, 'engine')
+  assert(contains(view(), 'warning'))
+  event(chat.popup { level = 'loud', message = 'odd' }, 'engine')
+  assert(contains(view(), 'info'))
+end
+
 local function slash_compact_settles_pending_entry_when_the_loop_refuses_it()
   local event, current = surface()
   event(sessions.session_start { session_id = 'active', producer_id = 'recorder' }, 'sessions')
@@ -221,6 +236,7 @@ local function help_lists_key_bindings_and_slash_commands()
 end
 
 fresh_instances_do_not_share_mutable_state()
+what_an_actor_of_the_config_says_is_shown()
 slash_compact_settles_pending_entry_when_the_loop_refuses_it()
 reopened_pending_compaction_without_terminal_is_not_in_progress()
 retry_notice_ends_with_its_compaction()

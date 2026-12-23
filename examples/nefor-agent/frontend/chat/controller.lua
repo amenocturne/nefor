@@ -48,6 +48,7 @@ local shallow_merge = common.shallow_merge
 local NIL_SENTINEL  = common.NIL_SENTINEL -- clears a field in a merge
 local publish       = common.publish
 local format_args   = chat_format.format_args
+local message_text  = chat_format.message_text
 
 local M = {}
 
@@ -241,7 +242,8 @@ end
 
 -- An error ends the turn it stopped, unless it says otherwise.
 local function handle_error_append(msg, state)
-  local entry = Entry.error(msg.title or "Something went wrong", msg.message or "The operation failed.", msg.retryable)
+  local entry = Entry.error(message_text(msg.title) or "Something went wrong",
+    message_text(msg.message) or "The operation failed.", msg.retryable)
   if msg.non_terminal then return transcript.push_entry(state, entry), {} end
   state = shallow_merge(state, { pending = false, turn_started_at = NIL_SENTINEL })
   return transcript.flush_graph_results(transcript.push_entry(state, entry)), {}
@@ -256,16 +258,20 @@ local function handle_request_completed(msg, state)
     Entry.error("Lead unavailable", "Lead host has ended; open a new session", false)), {}
 end
 
+-- A toast's level is called "warn".
+local POPUP_LEVEL = { info = "info", warning = "warning", warn = "warning", error = "error" }
+
 local function handle_popup(msg, state)
-  local level = msg.level or "info"
+  local level = POPUP_LEVEL[msg.level] or "info"
   return shallow_merge(state, { popup = {
-    variant = level, title = msg.title or level, body = msg.message or msg.text or "", source = msg.source,
+    variant = level, title = message_text(msg.title) or level,
+    body = message_text(msg.message or msg.text) or "", source = msg.source,
   } }), {}
 end
 
 local function handle_toast(msg, state)
   return add_toast(state, {
-    id = msg.id, text = msg.text or "", level = msg.level or "info", ttl_ms = msg.ttl_ms or 2000,
+    id = msg.id, text = message_text(msg.text) or "", level = msg.level or "info", ttl_ms = msg.ttl_ms or 2000,
     turn_id = msg.turn_id,
   }), {}
 end

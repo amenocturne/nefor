@@ -1,4 +1,6 @@
 -- Values as text: tables, times, token counts.
+local error_value = require("nefor.error")
+
 local M = {}
 
 -- A value the way JSON writes it, two spaces per level, keys in order.
@@ -89,6 +91,13 @@ function M.format_wall_clock_duration_ms(ms)
     return string.format("%02dh %02dm %02ds", hours, minutes, seconds)
   end
   return string.format("%02dm %02ds", minutes, seconds)
+end
+
+-- What someone says to the person. An actor of the config may pass on the error
+-- it got, which is a table: { code, message, detail }.
+function M.message_text(value)
+  if type(value) == "table" then return error_value.display(value) end
+  return value and tostring(value)
 end
 
 function M.humanize_tokens(n)
