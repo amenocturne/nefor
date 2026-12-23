@@ -6,7 +6,7 @@ local function finite(n)
 end
 local function null(value)
   return value == nil or (type(nefor) == "table" and type(nefor.json) == "table"
-    and type(nefor.json.is_null) == "function" and nefor.json.is_null(value))
+    and value == nefor.json.decode("null"))
 end
 function M.validate(raw)
   if null(raw) then return nil, "compaction_policy must be explicit; use { kind = \"Disabled\" }" end
