@@ -2,13 +2,13 @@
 -- Open it with `just run-example room`.
 
 local json, here = nefor.json, NEFOR_CONFIG_DIR
-local diary = here .. "/diary.jsonl"
+local diary = "/tmp/room-diary.jsonl"
 
 -- Who is in the room. Each is an ordinary program: it reads lines and writes lines.
 local programs = {
   door   = { "uv", "run", "--no-project", "python", here .. "/door.py" },  -- whoever connects can talk
   parrot = { "bun", here .. "/parrot.ts" },                                -- answers
-  diary  = { "sh", "-c", "exec cat >> \"$0\"", diary },                    -- remembers
+  diary  = { "sh", "-c", "cat >> " .. diary },                             -- remembers
 }
 
 -- What is already in the diary happened: put it back on the bus, but don't act on it again.
@@ -41,10 +41,11 @@ if #past > 0 then nefor.engine.publish(past) end
 for name, command in pairs(programs) do nefor.plugins.spawn { name = name, command = command } end
 
 print [[
-The room is open. A parrot lives here, and a diary writes everything down.
+The room is open, and a parrot lives in it.
 Come in from another terminal and say something:
 
   nc -U /tmp/room.sock
 
+Everything said here is written down in /tmp/room-diary.jsonl.
 Ctrl+C closes the room. Open it again, and it remembers.
 ]]
