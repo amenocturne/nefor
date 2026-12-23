@@ -38,7 +38,8 @@ async fn spawn_provider_with_policy(
     base_url: &str,
     policy: &str,
 ) -> (Child, ChildStdin, BufReader<ChildStdout>) {
-    let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_openai-provider"))
+    let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_openai-provider"));
+    command
         .args([
             "--retry-policy",
             policy,
@@ -55,9 +56,14 @@ async fn spawn_provider_with_policy(
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .expect("spawn provider");
+        .kill_on_drop(true);
+    let mut child = {
+        // macOS makes a pipe and only then marks it close-on-exec, so a provider
+        // another test starts in between would keep this one's stdout open.
+        static SPAWNING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _one = SPAWNING.lock().unwrap_or_else(|error| error.into_inner());
+        command.spawn().expect("spawn provider")
+    };
     let stdin = child.stdin.take().expect("stdin");
     let mut stdout = BufReader::new(child.stdout.take().expect("stdout"));
     assert_eq!(

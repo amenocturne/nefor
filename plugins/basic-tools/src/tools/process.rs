@@ -165,7 +165,15 @@ pub(crate) async fn execute(
     #[cfg(unix)]
     command.process_group(0);
 
-    let mut child = command.spawn().map_err(|source| ToolError::ProcessSpawn {
+    let spawned = {
+        // macOS makes a pipe and only then marks it close-on-exec, so a child
+        // started in between inherits it, and its reader waits for that child
+        // too. Start one child at a time.
+        static SPAWNING: Mutex<()> = Mutex::new(());
+        let _one = SPAWNING.lock().unwrap_or_else(PoisonError::into_inner);
+        command.spawn()
+    };
+    let mut child = spawned.map_err(|source| ToolError::ProcessSpawn {
         executable: executable.clone(),
         message: source.to_string(),
     })?;

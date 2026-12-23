@@ -6,6 +6,8 @@
 //! the executor dies without sending Exit, the engine exits with its status.
 
 use std::{
+    net::Shutdown,
+    os::{fd::OwnedFd, unix::net::UnixStream},
     path::Path,
     process::{Command, Stdio},
     time::{Duration, Instant},
@@ -184,8 +186,11 @@ fn plugins_exit_when_their_output_is_gone_though_stdin_stays_open() {
         start(plugin, Stdio::null(), output).wait().unwrap();
     }
     let mut running = plugins.map(|plugin| {
-        let (reader, writer) = std::io::pipe().unwrap();
-        drop(reader);
+        // Shut down, not only closed: a process another test starts right now
+        // can inherit a copy of the reader.
+        let (reader, writer) = UnixStream::pair().unwrap();
+        reader.shutdown(Shutdown::Both).unwrap();
+        let writer = OwnedFd::from(writer);
         let output = [writer.try_clone().unwrap().into(), writer.into()];
         (plugin.0, start(plugin, Stdio::piped(), output))
     });

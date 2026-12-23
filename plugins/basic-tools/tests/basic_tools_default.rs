@@ -1363,3 +1363,48 @@ async fn plugin_stdin_eof_reaps_shell_and_kills_its_child_without_sweeping_reape
     .await
     .expect("EOF must exit the plugin and terminate the active group");
 }
+
+// A command that holds a pipe of another one keeps that command's call waiting.
+#[cfg(unix)]
+#[tokio::test]
+async fn commands_started_at_once_do_not_inherit_each_others_pipes() {
+    use serde_json::{json, Value};
+    use std::{process::Stdio, time::Duration};
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    let mut plugin = tokio::process::Command::new(env!("CARGO_BIN_EXE_basic-tools"))
+        .args(["--read-file-max-bytes", "4096"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let mut input = plugin.stdin.take().unwrap();
+    let mut output = BufReader::new(plugin.stdout.take().unwrap()).lines();
+    let mut open_files = Vec::new();
+    for commands in [1, 30, 30, 30, 30, 30] {
+        let requests: String = (0..commands)
+            .map(|id| {
+                let request = json!({"id": id.to_string(), "operation": "shell.script",
+                    "args": {"script": "echo /dev/fd/*", "cwd": "/",
+                        "timeout": {"present": false, "milliseconds": 0}}});
+                format!("{request}\n")
+            })
+            .collect();
+        input.write_all(requests.as_bytes()).await.unwrap();
+        let mut answers = 0;
+        while answers < commands {
+            let line = tokio::time::timeout(Duration::from_secs(10), output.next_line());
+            let line = line.await.unwrap().unwrap().unwrap();
+            let answer: Value = serde_json::from_str(&line).unwrap();
+            assert!(answer.get("error").is_none(), "{answer}");
+            if let Some(stdout) = answer["output"]["stdout"].as_str() {
+                open_files.push(stdout.to_owned());
+                answers += 1;
+            }
+        }
+    }
+    let alone = open_files.remove(0);
+    let inherited: Vec<_> = open_files.iter().filter(|files| **files != alone).collect();
+    assert!(inherited.is_empty(), "alone: {alone}at once: {inherited:?}");
+}
