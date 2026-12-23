@@ -34,6 +34,7 @@ use super::super::{callback_error::raised_for_row, log::log_entry_to_lua_table_w
 #[derive(Debug, Clone)]
 pub struct Subscription {
     /// Match shape (exact or prefix).
+    pub indexed: bool,
     pub historical: bool,
     pub with_index: bool,
     pub pattern: Option<KindPattern>,
@@ -138,8 +139,28 @@ pub(crate) fn install_bus_with_attachment(
         })?,
     )?;
 
+    let readers = Arc::clone(&subscriptions);
+    let tail = attachment.clone();
+    bus.set(
+        "subscribe",
+        lua.create_function(move |lua, (handler, from_start): (Function, bool)| {
+            let through = tail(lua)?;
+            let sub = Subscription {
+                indexed: true,
+                historical: false,
+                with_index: false,
+                pattern: None,
+                handler: Arc::new(lua.create_registry_value(handler)?),
+                next_entry: if from_start { 0 } else { through },
+                attached_at: through,
+            };
+            readers.lock().unwrap_or_else(|p| p.into_inner()).push(sub);
+            Ok(through)
+        })?,
+    )?;
     let register = move |lua: &Lua, pattern, handler, historical, with_index| {
         let sub = Subscription {
+            indexed: false,
             historical,
             with_index,
             pattern,
@@ -288,7 +309,9 @@ pub(crate) fn dispatch_subscriptions<'a>(
                 }
             }
             let before_attachment = index < sub.attached_at;
-            let result = if sub.with_index {
+            let result = if sub.indexed {
+                handler.call::<()>((env, index + 1))
+            } else if sub.with_index {
                 handler.call::<()>((env, before_attachment, index + 1))
             } else {
                 handler.call::<()>((env, before_attachment))
@@ -423,5 +446,31 @@ mod tests {
             .exec()
             .expect_err("must reject");
         assert!(err.to_string().contains("handler must be a function"));
+    }
+
+    #[test]
+    fn subscribe_cuts_at_append_even_when_delivery_is_behind() {
+        let lua = Lua::new();
+        let subs = Arc::new(Mutex::new(EventSubscriptions::new()));
+        let nefor = lua.create_table().unwrap();
+        install_bus_with_attachment(&lua, &nefor, Arc::clone(&subs), |_| Ok(2)).unwrap();
+        lua.globals().set("nefor", nefor).unwrap();
+        lua.load(
+            r#"
+            seen = ""
+            cut = nefor.bus.subscribe(function(row, i)
+                seen = seen .. row.payload .. i
+            end, true)
+            nefor.bus.subscribe(function(row) seen = seen .. row.payload end, false)
+        "#,
+        )
+        .exec()
+        .unwrap();
+        let rows = ["a", "b", "c"].map(|s| LogEntry::step(None, s.into()));
+        for end in [1, 3, 3] {
+            dispatch_subscriptions(&lua, &subs, end, |range| (&rows[range]).into());
+        }
+        assert_eq!(lua.globals().get::<usize>("cut").unwrap(), 2);
+        assert_eq!(lua.globals().get::<String>("seen").unwrap(), "a1b2c3c");
     }
 }
