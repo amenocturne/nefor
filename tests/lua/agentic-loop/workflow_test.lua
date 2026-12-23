@@ -2775,6 +2775,22 @@ for _, kind in ipairs({ "human", "completion" }) do
   assert_eq(#agentic_loop._internals.state.deferred_queue, 0, "forced result cannot be redelivered")
 end
 
+-- One result can belong to several requests, some of them already stopped.
+do
+  fresh_loop()
+  answer(begin_bound_turn("seed").body, "seed")
+  local ids = { "stopped", "wanted" }
+  agentic_loop.acquire_request_obligation(ids, "run:shared")
+  agentic_loop.interrupt_request("stopped")
+  _test.calls_clear()
+  agentic_loop.relay_run_completion({ run_id = "shared", status = "success", output = "output", request_ids = ids })
+  agentic_loop.settle_request_obligation(ids, "run:shared")
+  local completed = assert(find_kind(decode_calls(), "agentic_loop.request_completed"),
+    "a stopped request does not wait for a result it shares with another").body
+  assert_eq(completed.request_id, "stopped")
+  assert_eq(completed.status, "interrupted")
+end
+
 -- A completed task that never reached canonical insertion survives execute
 -- rejection and pre-activation killed/failed terminals with ALL original IDs.
 for _, disposition in ipairs({ "rejected", "killed", "failed" }) do

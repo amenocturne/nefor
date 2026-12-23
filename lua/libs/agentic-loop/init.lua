@@ -1677,25 +1677,22 @@ local function new(opts, test_hooks)
   -- `completion` shape: { run_id, status = "success"|"failed", output|error }.
   function M.relay_run_completion(completion)
     if state.lead_program.failed or type(completion) ~= "table" then return false end
-    local request_ids = RequestLifecycle.copy_ids(completion.request_ids)
+    local request_ids = {}
+    for _, request_id in ipairs(RequestLifecycle.copy_ids(completion.request_ids)) do
+      if not request_lifecycle:is_forced(request_id) then request_ids[#request_ids + 1] = request_id end
+    end
     local obligation_id = "delivery:" .. tostring(completion.run_id or envelope.uuid_lite())
     local run_id = completion.run_id
     if type(run_id) == "string" then
       if state.delivered_runs[run_id] then return true end
       state.delivered_runs[run_id] = true
     end
+    -- Nobody waits for the result of work whose every request has ended.
+    if #request_ids == 0 and #(completion.request_ids or {}) > 0 then return true end
     request_lifecycle:acquire_all(request_ids, obligation_id)
-    local deliverable = {}
-    for _, request_id in ipairs(request_ids) do
-      if not request_lifecycle:is_forced(request_id) then deliverable[#deliverable + 1] = request_id end
-    end
-    if #request_ids > 0 and #deliverable == 0 then
-      request_lifecycle:release_all(request_ids, obligation_id)
-      return true
-    end
     enqueue(state.deferred_queue, {
       text = format_deferred(completion),
-      request_ids = deliverable,
+      request_ids = request_ids,
       obligation_id = obligation_id,
     })
     ensure_conversation_id()
