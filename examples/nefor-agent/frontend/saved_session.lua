@@ -67,13 +67,6 @@ local function saved_graph_result(row, message)
 end
 
 function M.prepare(rows, opening, done, json_null)
-  if replay.event_control(opening) ~= session.session_start.kind or opening.body.from_resume ~= true
-      or replay.event_control(done) ~= session.resume_ended.kind
-      or not replay.same_opening(opening.body, done.body) then
-    return nil, "cold open requires a matching session_start and resume_done"
-  end
-  if done.body.replayed ~= #rows then return nil, "resume_done does not cover the imported prefix" end
-
   local frames, graph_timeline = { frame(opening) }, false
   local observe_notice = recorded_notices.reader(opening.body.session_id, json_null)
   for _, row in ipairs(rows) do

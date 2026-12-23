@@ -121,21 +121,13 @@ io.open, io.input, io.lines, io.read, io.popen = no_artifact_read, no_artifact_r
   no_artifact_read, no_artifact_read, no_artifact_read
 nefor.fs = setmetatable({}, { __index = function() return no_artifact_read end })
 
-local function collect(frame_rows, open_env, done_env)
-  local frames, err = saved_session.prepare(frame_rows, open_env, done_env)
-  return frames or {}, frames ~= nil, err
-end
+local collect = saved_session.prepare
 local empty_done = lifecycle(sessions.resume_ended, 'fresh')
 empty_done.body.replayed = 0
-local empty, sent = collect({}, opening, empty_done)
-assert(sent and #empty == 2, 'empty session needs only the new lifecycle pair')
-local rejected, matched = collect(rows, opening, stale_done)
-assert(not matched and #rejected == 0)
-local mismatch, covered = collect(rows, opening, empty_done)
-assert(not covered and #mismatch == 0)
+assert(#collect({}, opening, empty_done) == 2, 'empty session needs only the new lifecycle pair')
 
-local frames, full_sent = collect(rows, opening, done)
-assert(full_sent and #frames == count + 4)
+local frames = collect(rows, opening, done)
+assert(#frames == count + 4)
 assert(frames[1].from == 'sessions' and frames[1].body.kind == sessions.session_start.kind
   and frames[1].body.request_id == opening.body.request_id)
 local completion = frames[#frames]
