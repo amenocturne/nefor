@@ -7,48 +7,38 @@ end
 local function queued(ok, err)
     assert(ok == true and err == nil)
 end
-local send, batch = nefor.engine.deliver, nefor.engine.deliver_batch
-local function rejected(message, call, ...)
-    local ok, err = pcall(call, ...)
-    assert(not ok and tostring(err):find(message, 1, true), tostring(err))
-end
-rejected('peer required', send)
-rejected('payload required', send, 'p')
-rejected('peer must be a string', send, 42, 'x')
-rejected('payload must be a string', send, 'p', {})
-rejected('nefor.engine.deliver', send, 'engine', 'x')
-rejected('index 2', batch, 'p', {'first', 2})
--- Delivery names a running process; before the spawn there is none.
-refused(send, 'unavailable', 'delivery-peer', 'boot')
-nefor.plugins.spawn({name = 'delivery-peer', command = {fixture, 'owned-delivery-peer', dir}})
+local child
+local function send(line) return child:write(line) end
 local active = false
 fixture_subscribe(function(row, _, i)
     assert(not active)
     if row.payload == 'route' then
         assert(i == 1)
         active = true
-        refused(send, 'unavailable', 'missing', 'undelivered')
-        refused(batch, 'unavailable', 'missing', {'undelivered'})
-        refused(send, 'invalid_framing', 'delivery-peer', 'bad\nline')
-        refused(batch, 'invalid_framing', 'delivery-peer', {'not even the first', 'bad\nline'})
-        queued(send('delivery-peer', ' Ж\0raw \n'))
-        queued(batch('delivery-peer', {'first', 'second\n'}))
+        refused(send, 'invalid_framing', 'bad\nline')
+        queued(send(' Ж\0raw \n'))
+        queued(send('first'))
+        queued(send('second\n'))
         -- EOF follows the queued lines, so the peer reads exactly them.
-        nefor.engine.close_input('delivery-peer')
-        refused(send, 'unavailable', 'delivery-peer', 'after close')
+        queued(child:close())
+        refused(send, 'unavailable', 'after close')
         assert(nefor.engine.try_send_indexed('delivery-done') == 2)
         active = false
     end
 end)
 
-function invoke_from_plugin(source, line)
-    assert(source == 'delivery-peer')
+local function on_stdout(line)
     assert(line == 'route')
     nefor.engine.send(line)
 end
 
-function on_process_observation(observation)
-    assert(observation.kind == 'exit' and observation.peer == 'delivery-peer')
-    assert(observation.outcome.kind == 'clean_exit', 'delivery peer saw other bytes')
+local function on_exit(code)
+    assert(code == 0, 'delivery peer saw other bytes')
     fixture_finish()
 end
+
+child = assert(nefor.spawn {
+    command = {fixture, 'owned-delivery-peer', dir},
+    on_stdout = on_stdout,
+    on_exit = on_exit,
+})

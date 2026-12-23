@@ -2,7 +2,6 @@ local _, dir, fixture, config_dir = table.unpack(nefor.runtime.argv)
 local lua_root = config_dir .. '/../../../../lua/'
 package.path = lua_root .. '?.lua;' .. lua_root .. '?/init.lua;' .. package.path
 local actor = require('core.actor')
-invoke_from_plugin_batch = actor.invoke_from_plugin_batch
 
 local active
 local function enter(phase)
@@ -19,19 +18,26 @@ fixture_subscribe(function()
     active = nil
 end)
 
-actor.spawn {
+local peer = {
     name = 'turn-peer',
     command = {fixture, 'owned-turn-peer'},
     receive_msg = function() end,
-    from_plugin_lines = function(lines)
+    on_stdout = function(line)
         enter('ingress')
-        assert(#lines == 1)
-        local body = nefor.json.decode(lines[1])
+        local body = nefor.json.decode(line)
         assert(body.kind == 'fixture.start')
         emit('fixture.admitted', body.token, 1)
         active = nil
     end,
 }
+function peer.on_exit(code)
+    enter('peer-exit')
+    assert(code == 19)
+    assert(assert(io.open(dir .. '/peer-exited', 'w')):close())
+    active = nil
+    fixture_finish()
+end
+actor.spawn(peer)
 actor.spawn {
     name = 'turn-actor',
     receive_msg = function(entry, before_attachment)
@@ -42,27 +48,26 @@ actor.spawn {
         assert(not before_attachment and env.from == 'turn-actor')
         local token = env.body.token
         if kind == 'fixture.finished' then
-            local ok, err = nefor.engine.deliver('turn-peer', token)
+            local ok, err = peer.child:write(token)
             assert(ok, err and err.message)
         else
             nefor.engine.defer(function()
                 enter('defer')
                 emit('fixture.deferred', token, 2)
                 local child
-                child = nefor.process.spawn {
-                    cmd = '/bin/sh', cwd = dir, stdin_piped = true,
-                    args = {'-c', [[
+                child = assert(nefor.spawn {
+                    command = {'/bin/sh', '-c', [[
                         printf '%s\n' "$1"
-                        : > wrote-stdout
+                        : > "$2/wrote-stdout"
                         read -r reply || exit 1
                         printf '%s\n' "$reply" >&2
                         exit 7
-                    ]], 'native-turn', token},
+                    ]], 'native-turn', token, dir},
                     on_stdout = function(line, ...)
                         enter('stdout')
                         assert(line == token and select('#', ...) == 0)
                         emit('fixture.stdout', token, 3)
-                        assert(child:write_stdin(token .. '-stderr\n'))
+                        assert(child:write(token .. '-stderr'))
                         active = nil
                     end,
                     on_stderr = function(line, ...)
@@ -74,11 +79,11 @@ actor.spawn {
                     on_exit = function(code, ...)
                         enter('exit')
                         assert(code == 7 and select('#', ...) == 0)
-                        assert(not child:write_stdin('after exit'))
+                        assert(not child:write('after exit'))
                         emit('fixture.finished', token, 5)
                         active = nil
                     end,
-                }
+                })
                 -- Hold the callback through real child stdout, with a bounded wait.
                 local waited = assert(nefor.engine.exec {'/bin/sh', '-c', [[
                     cd "$1" || exit 1
@@ -96,12 +101,3 @@ actor.spawn {
     end,
 }
 actor.install()
-
-function on_process_observation(observation)
-    enter('peer-exit')
-    assert(observation.kind == 'exit' and observation.peer == 'turn-peer')
-    assert(observation.outcome.kind == 'exit_code' and observation.outcome.code == 19)
-    assert(assert(io.open(dir .. '/peer-exited', 'w')):close())
-    active = nil
-    fixture_finish()
-end

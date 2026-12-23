@@ -25,18 +25,16 @@ and post-compilation function application are not part of version 4.
 
 The engine exits on an explicit exit command or when its initial command
 terminates. An ordinary process exiting does not end the engine. A client
-can close a process’s stdin with `nefor.engine.close_input`. The engine never
+can close a process’s stdin with `child:close()`. The engine never
 kills a process for being slow, quiet or loud. Each command leads a separate
-process group. Terminal Ctrl-C normally reaches the wrapper; a client can
-request foreground authority for a process until it exits.
+process group. Terminal Ctrl-C normally reaches the wrapper.
 
 The wrapper stops its engine on SIGINT, SIGTERM and SIGHUP. If the wrapper is
 killed with SIGKILL, the engine isn't told: the config sees the private channel
 close and decides what to do. The example config exits; a config that doesn't
 use the channel keeps running.
 
-Every process that starts jobs (the executor's `nefor.process.spawn`, Basic
-Tools' process and shell capabilities, git-worktree's Git commands) keeps the
+Basic Tools and git-worktree each keep the
 process groups of its unreaped jobs. Cancelling a job kills that job's group.
 When the process quits, including at EOF on its stdin, it kills the groups it
 still holds before reaping their leaders, then exits; a group is forgotten once
@@ -50,8 +48,8 @@ session: inside the executor nefor-pm only finds installed
 packages, and a missing one stops startup
 ([installation](../examples/nefor-agent/docs/installation.md#compatibility)).
 The engine knows nothing about which classifier the config uses. Each judgment
-runs the classifier the config names as an executor-local job
-(`lua/libs/tool-validator/local-process.lua`) with the command bytes on stdin;
+runs the classifier the config names through `nefor.spawn`
+(`lua/libs/tool-validator/local-process.lua`) with the command lines on stdin;
 its exit status is the verdict (0 approves, 1 defers, 2 denies), the caller's
 timeout kills it, and cancelling one judgment kills only that job.
 Classification is not replayed or journaled.
@@ -345,7 +343,7 @@ Lua owns behavior that is composition-specific or bus-aware:
   - Raw action subscribers fold replay delimiters at their own log positions and skip commands from before attachment. The basic-tools actor advertises its tools to the gate once both the gate and the plugin are ready. Engine-reported transport failure, delivery loss, or process exit closes a backend to further actions and fails its waiters without claiming rollback.
 
 - Repository instruction discovery and ordinary skill loading (`lua/libs/instruction-files`, `lua/libs/read-only-tools`). Discovery reports AGENTS.md/CLAUDE.md paths; `read_file` loads their contents. Configurations select skill loaders and custom read tools explicitly. Directory/search commands and Python analysis use the configured process capabilities; internal filesystem primitives remain independent of the callable tool catalog.
-- Process lifecycle and shutdown policy. A process's final stdout reaches Lua before its exit, which arrives at `on_process_observation`; composition decides what an exit means. The example config stops on an unexpected exit or a stop request (`runtime/shutdown.lua`): it cancels turns and runs, closes the graph host's stdin and then its dependencies', waits for their exits, seals the journal with `sessions.finish_after_flush`, and calls `nefor.engine.exit(code)`. Any timeout is the config's. The CLI exits 130 after the wrapper's interrupt; the TUI quits on a second Ctrl-C.
+- Process lifecycle and shutdown policy. A process's final stdout reaches Lua before its exit, which arrives at `on_exit(code)`; composition decides what an exit means. The example config stops on an unexpected exit or a stop request (`runtime/shutdown.lua`): it cancels turns and runs, closes the graph host's stdin and then its dependencies', waits for their exits, seals the journal with `sessions.finish_after_flush`, and calls `nefor.engine.exit(code)`. Any timeout is the config's. The CLI exits 130 after the wrapper's interrupt; the TUI quits on a second Ctrl-C.
 
 Pure reusable mechanisms live under `lua/core` or `lua/libs`; example opinions and concrete wiring live under `examples/nefor-agent`.
 
@@ -763,11 +761,7 @@ The lead loop publishes without a check: the config and the engine share one
 log, so publishing fails only when the engine itself is gone. The
 detached-run registry retains `rejected` admission outcomes separately from
 executor terminals, with no fabricated `mag.run_result` or canonical body.
-Known MAG delivery rejection settles only the matching invocation. A typed `writer_closed`
-observation for MAG is diagnostic: already received terminals are still
-dispatched before the transport fault reaches `on_process_observation`. That fact
-settles only work still outstanding. A normal MAG exit without a transport
-failure is handled by the composition's process-exit path.
+The config handles outstanding MAG operations on exit, after folding any final results. A refused write is not an exit.
 
 Lua read-only tools and lead-workflow translate rejected output into one small
 correlated tool error. Config-provided read-only tools settle at most once,

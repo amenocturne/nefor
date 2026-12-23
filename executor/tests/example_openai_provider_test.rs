@@ -580,13 +580,13 @@ fn provider_usage_compositor_preserves_generic_ledger_invariants() {
 
         -- A stopped provider still answers: the account cannot be read.
         query("meter/native")
-        spec.on_process_observation { kind = "exit", peer = "meter", outcome = { kind = "clean_exit" } }
+        spec.process_lost(spec.name)
         assert(_test.sent()[1].body.values[1].usage.reason == "provider_transport_lost")
-        local deliver = nefor.engine.deliver
-        nefor.engine.deliver = function() return nil, { code = "writer_closed", message = "stopped" } end
+        local deliver = nefor.engine.record_write
+        nefor.engine.record_write = function() return nil, { code = "writer_closed", message = "stopped" } end
         answers = query("meter/native")
         assert(#answers == 1 and answers[1].body.values[1].usage.reason == "stopped")
-        nefor.engine.deliver = deliver
+        nefor.engine.record_write = deliver
 
         -- A resumed session counts its saved charges without publishing each one,
         -- and its next response adds to them.
@@ -861,19 +861,10 @@ fn install_stub_nefor(lua: &Lua) -> mlua::Result<()> {
         log.set(n + 1, row)?;
         Ok(true)
     })?;
-    engine_tbl.set("deliver", deliver_fn)?;
-    let plugins_fn = lua.create_function(|lua, _: ()| {
-        let arr: Table = lua.create_table()?;
-        Ok(arr)
-    })?;
-    engine_tbl.set("plugins", plugins_fn)?;
+    engine_tbl.set("record_write", deliver_fn)?;
     nefor.set("engine", engine_tbl)?;
 
     // plugins.spawn — no-op; tests drive to_plugin directly.
-    let plugins_tbl = lua.create_table()?;
-    let spawn_fn = lua.create_function(|_, _: mlua::Variadic<Value>| Ok(()))?;
-    plugins_tbl.set("spawn", spawn_fn)?;
-    nefor.set("plugins", plugins_tbl)?;
 
     lua.globals().set("nefor", nefor)?;
 
@@ -908,7 +899,6 @@ fn install_stub_nefor(lua: &Lua) -> mlua::Result<()> {
     })?;
     test_tbl.set("sent", sent_fn)?;
     lua.globals().set("_test", test_tbl)?;
-
     Ok(())
 }
 
@@ -945,6 +935,15 @@ fn set_package_path(lua: &Lua) -> mlua::Result<()> {
         -- package.path above so that resolves to
         -- plugins/openai-provider/lua/openai-provider/init.lua.
         NEFOR_CONFIG_DIR = "{example}"
+
+        local provider = require("libs.compositors.provider")
+        local build = provider.spawn_spec
+        provider.spawn_spec = function(...)
+            local spec = build(...)
+            spec.send = function(value) return nefor.engine.record_write(spec.name, nefor.json.encode(value)) end
+            return spec
+        end
+
         "#,
         example = example_str,
         lua_root = lua_root_str,
@@ -990,6 +989,7 @@ fn provider_output_errors_and_capability_loss_release_exact_requests_once() {
       invoke("unknown")
       _test.delivered()
       local process = require("libs.compositors.provider").json_lines(spec)
+      process.child = { write = function(_, line) return nefor.engine.record_write(spec.name, line) end }
       local fault = {type="event", from="engine", body={
         kind="engine.plugin_transport_failed", plugin="owner", phase="write", reason={kind="write_io"},
       }}
@@ -997,7 +997,7 @@ fn provider_output_errors_and_capability_loss_release_exact_requests_once() {
       process.receive_msg({origin="step", payload=nefor.json.encode(fault), historical=true})
       assert(#_test.sent() == 0, "bus rows cannot act as a process observation")
       _test.delivered()
-      spec.on_process_observation {kind="transport_error",peer="owner",phase="write",reason={kind="write_io"}}
+      spec.process_lost(spec.name)
       assert(#_test.delivered() == 0, "transport fact must not use failed peer's pipe")
       sent = _test.sent()
       assert(#sent == 1 and sent[1].body.request_id == "unknown")
@@ -1031,6 +1031,7 @@ fn routed_provider_refusal_is_local_until_process_loss() {
         },
       })
       local process = require("libs.compositors.provider").json_lines(spec)
+      process.child = { write = function(_, line) return nefor.engine.record_write(spec.name, line) end }
       local function drain()
         while cursor < #log do
           local stop = #log
@@ -1045,15 +1046,15 @@ fn routed_provider_refusal_is_local_until_process_loss() {
       publish {kind = "conversation.provider.invoke", approval_policy = "Default", provider="owner", request_id="completion",
         conversation_id="lead", watermark=1}
       publish(pending("owner", "model", "compact"), "conversation-manager")
-      local deliver = nefor.engine.deliver
-      nefor.engine.deliver = function(peer,payload)
+      local deliver = nefor.engine.record_write
+      nefor.engine.record_write = function(peer,payload)
         if nefor.json.decode(payload).body.kind == "owner.model.set" then
           return nil, {code="writer_closed", message="model write refused"}
         end
         return deliver(peer,payload)
       end
       publish {kind="chat.model.set", provider="owner", model="model"}
-      nefor.engine.deliver = deliver
+      nefor.engine.record_write = deliver
       assert(spec._internals.open_requests.completion)
       local model_failures = 0
       for _,entry in ipairs(log) do
@@ -1065,7 +1066,7 @@ fn routed_provider_refusal_is_local_until_process_loss() {
         end
       end
       assert(model_failures==1)
-      spec.on_process_observation {kind="transport_error",peer="owner",phase="write",reason={kind="write_io"}}
+      spec.process_lost(spec.name)
       local counts = {}
       for _,entry in ipairs(log) do
         local body=nefor.json.decode(entry.payload).body
@@ -1086,7 +1087,7 @@ fn routed_provider_refusal_is_local_until_process_loss() {
       spec.from_plugin({{type="event",from="owner",body={kind="owner.compaction.result",
         request_id="compact",model="model",model_context_artifact={items={{type="compaction",encrypted_content="late"}}}}}})
       assert(#log==before,"late acknowledgments are inert")
-      spec.on_process_observation {kind="transport_error",peer="owner",phase="write",reason={kind="write_io"}}
+      spec.process_lost(spec.name)
       local function count(kind)
         local n=0
         for _,entry in ipairs(log) do if nefor.json.decode(entry.payload).body.kind==kind then n=n+1 end end
@@ -1095,7 +1096,7 @@ fn routed_provider_refusal_is_local_until_process_loss() {
       assert(count("chat.model.set_failed")==1 and count("conversation.context.compact.failed")==1,
         "duplicate scoped loss is inert")
       publish(pending("owner", "model", "scoped"), "conversation-manager")
-      spec.on_process_observation {kind="transport_error",peer="owner",phase="write",reason={kind="write_io"}}
+      spec.process_lost(spec.name)
       assert(count("conversation.context.compact.failed")==2,"surviving queue loss settles compaction")
       publish {kind = "conversation.provider.invoke", approval_policy = "Default",provider="owner",request_id="later",conversation_id="lead",watermark=1}
       assert(spec._internals.open_requests.later~=nil,"surviving provider accepts later work")
@@ -1112,8 +1113,8 @@ fn replaceable_compaction_uses_frozen_prefix_and_settles_once() {
       local accepted_compaction, pending = compaction_fixture()
       local prefix_seen
       package.preload["alternate-compactor"] = function()
-        return {translator=function(name)
-          local t = require("openai-provider").translator(name)
+        return {translator=function(name, opts)
+          local t = require("openai-provider").translator(name, opts)
           t.compaction_capability = function() return {kind="supported"} end
           t.compact_context = function(input)
             prefix_seen = input.context.messages[1].content

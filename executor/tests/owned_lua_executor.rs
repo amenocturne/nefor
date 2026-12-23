@@ -79,23 +79,21 @@ mod unix {
         actor_turn().await;
         println!("ok: one peer input drives the actor, defer and native callbacks in the executor");
         ingress().await;
-        println!("ok: peer stdout batches and a lone line reach Lua in order");
+        println!("ok: peer stdout lines and a lone line reach Lua in order");
         membership().await;
-        println!("ok: live membership follows spawn and OS exit");
+        println!("ok: same binary starts twice with independent handles");
         raw_send().await;
         println!("ok: executor Lua send contract and ordered rows");
         blocked().await;
         println!("ok: peer output written while Lua was blocked arrives afterwards, in order");
         native_job_on_eof().await;
-        println!(
-            "ok: engine SIGKILL closes the executor's pipe; it kills its owned job group and exits"
-        );
+        println!("ok: engine SIGKILL closes the executor's pipe; the job also receives EOF");
         eof_while_blocked().await;
         println!("ok: EOF while Lua is blocked in a native call still ends the executor");
         config_crash().await;
         println!("ok: a crashed config ends the engine with its status and starts nothing again");
         delivery().await;
-        println!("ok: directed single/batch delivery, typed refusals, exact peer bytes, EOF on request and no delivery rows");
+        println!("ok: handle writes, typed refusals, exact peer bytes, EOF on request and no delivery rows");
     }
 
     /// The bus process: the same entry `nefor-engine` has, minus its launch checks.
@@ -306,8 +304,6 @@ mod unix {
             "entry",
             "event\u{fffd}",
             "exit",
-            "observation",
-            "plugin output",
             "predicate",
             "stderr",
             "stdout",

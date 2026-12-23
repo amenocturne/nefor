@@ -56,7 +56,7 @@ local question = "question"
 local function check(context, adapter, compatible)
   local before = json.encode(context)
   local expected = compatible and context.tail_messages or context.messages
-  local opts = { send = function(value) return nefor.engine.deliver(adapter, nefor.json.encode(value)) end }
+  local opts = { send = function(value) return nefor.engine.record_write(adapter, nefor.json.encode(value)) end }
   local t = adapter == "chatgpt" and require("chatgpt-provider").translator(adapter, opts)
     or provider.translator(adapter, opts)
   local body = t.complete({ request_id = "request", provider = adapter, model = "model",

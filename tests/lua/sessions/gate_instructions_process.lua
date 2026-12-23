@@ -62,12 +62,6 @@ if phase == 'cold' then
 end
 
 local native_calls, notices = 0, 0
-local native_deliver = nefor.engine.deliver
-nefor.engine.deliver = function(peer, payload)
-  local decoded = nefor.json.decode(payload)
-  if peer == gate_name and decoded.body.kind == tool_kind then native_calls = native_calls + 1 end
-  return native_deliver(peer, payload)
-end
 
 nefor.bus.on_event('fixture.inspect_instructions', function()
   if not asked then return end
@@ -105,10 +99,14 @@ local function advance()
   end
 end
 
-invoke_from_plugin_batch = actor.invoke_from_plugin_batch
 actor.spawn(sessions)
 actor.spawn(gate)
-nefor.plugins.spawn { name = 'fixture-target', command = { '/bin/cat' } }
+local child = gate.child
+gate.child = { write = function(_, payload)
+  local decoded = nefor.json.decode(payload)
+  if decoded.body.kind == tool_kind then native_calls = native_calls + 1 end
+  return child:write(payload)
+end }
 actor.spawn { name = 'instruction-witness', receive_msg = function(entry)
   local decoded = event.decode(entry)
   if not decoded or entry.historical then return end

@@ -3,7 +3,6 @@ package.path = root .. "/lua/?.lua;" .. root .. "/lua/?/init.lua;" .. package.pa
 local runtime = require("core.actor")
 local emit = require("core.envelope").emit_as
 local event = require("core.event")
-invoke_from_plugin_batch = require("core.actor").invoke_from_plugin_batch
 
 local actions_name, requester, survivor = "actions", "fixture-requester", "fixture-survivor"
 local finished, failed
@@ -13,8 +12,9 @@ local function check(ok, message)
   if not failed then nefor.engine.exit(1) end
   failed = true
 end
+local requester_spec, native
 local function deliver(peer, payload)
-  local ok, err = nefor.engine.deliver(peer, payload)
+  local ok, err = (peer == requester and requester_spec or native).child:write(payload)
   check(ok, err and err.message)
 end
 local actions = require("libs.actions.actor").new {
@@ -46,7 +46,7 @@ end
 -- The native mock echoes every line back: its requests to the fixture, and
 -- the fixture's replies to the backend.
 local backend
-local native = require("libs.json-lines-plugin").new {
+native = require("libs.json-lines-plugin").new {
   name = "basic-tools",
   command = { "/bin/sh", "-c", [=[
     printf '%s\n' '{"ready":true}'
@@ -84,10 +84,10 @@ runtime.install()
 runtime.spawn(actions)
 runtime.spawn(native)
 
-runtime.spawn {
+requester_spec = {
   name = requester, receive_msg = function() end,
-  from_plugin_lines = function(lines)
-    for _, line in ipairs(lines) do emit(requester, nil, nefor.json.decode(line)) end
+  on_stdout = function(line)
+      emit(requester, nil, nefor.json.decode(line))
   end,
   command = { "/bin/sh", "-c", [=[
     printf '%s\n' '{"kind":"fixture.requester_ready"}'
@@ -126,13 +126,13 @@ runtime.spawn {
   end,
 }
 
-function on_process_observation(observation)
-  actions.on_process_observation(observation)
-  if observation.kind ~= "exit" or observation.peer ~= requester then return end
-  check(observation.outcome.kind == "signal" and observation.outcome.signal == 9,
+function requester_spec.on_exit(code)
+  actions.process_lost(requester)
+  check(code == 137,
     "requester did not terminate abruptly through the broker")
   native_reply { id = ids.lost, stream = "stdout", text = "late" }
   native_reply { id = ids.lost, error = "cancelled" }
   native_reply { id = ids["lost-file"], output = "late file" }
   native_reply { id = ids.live, output = "survivor finished" }
 end
+runtime.spawn(requester_spec)

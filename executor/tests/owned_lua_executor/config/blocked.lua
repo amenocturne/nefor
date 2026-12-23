@@ -1,7 +1,7 @@
 -- While Lua is blocked in a synchronous native call, a peer writes lines
 -- larger than a pipe buffer. They arrive afterwards, in order.
 local _, dir, fixture = table.unpack(nefor.runtime.argv)
-nefor.plugins.spawn({name = 'blocked-peer', command = {fixture, 'owned-blocked-peer', dir}})
+
 local blocked, lines = false, {}
 assert(nefor.engine.publish({{ts = nefor.engine.now(), origin = 'step', payload = 'start'}}) == 1)
 
@@ -22,11 +22,14 @@ fixture_subscribe(function(row)
     assert(assert(io.open(dir .. '/released', 'w')):close())
 end)
 
-function invoke_from_plugin_batch(source, batch)
-    assert(source == 'blocked-peer' and not blocked)
-    for _, line in ipairs(batch) do
-        assert(line == string.rep(tostring(#lines), 256 * 1024), 'peer line ' .. #lines .. ' changed or reordered')
-        lines[#lines + 1] = line
-    end
+local function on_stdout(line)
+    assert(not blocked)
+    assert(line == string.rep(tostring(#lines), 256 * 1024), 'peer line ' .. #lines .. ' changed or reordered')
+    lines[#lines + 1] = line
     if #lines == 3 then fixture_finish() end
 end
+
+assert(nefor.spawn {
+    command = {fixture, 'owned-blocked-peer', dir},
+    on_stdout = on_stdout,
+})

@@ -2,7 +2,7 @@
 -- worker and hold the next model request. Release only after MAG has received
 -- the real deferred reply, so neither order depends on model or shell speed.
 local function install(mag, gate, provider, overtake)
-  local receive, from_mag = mag.receive_msg, mag.from_plugin_lines
+  local receive, from_mag = mag.receive_msg, mag.on_stdout
   local step, step_done, worker_id, ack, released
   local worker_conversation, resume
   local prefix = "test-overtake:"
@@ -77,8 +77,7 @@ local function install(mag, gate, provider, overtake)
     end
   end
 
-  mag.from_plugin_lines = function(lines)
-    for _, line in ipairs(lines) do
+  mag.on_stdout = function(line)
       local b = decode(line) or {}
       if b.kind == "graph.node.shell_script" then
         assert(not step)
@@ -95,8 +94,7 @@ local function install(mag, gate, provider, overtake)
         trace("release", held)
         resume()
       end
-    end
-    from_mag(lines)
+    return from_mag(line)
   end
 end
 

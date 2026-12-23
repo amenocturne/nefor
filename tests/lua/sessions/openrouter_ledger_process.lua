@@ -78,7 +78,6 @@ local function advance()
   end
 end
 
-invoke_from_plugin_batch = actor.invoke_from_plugin_batch
 actor.spawn(sessions)
 actor.spawn(manager.build { read_imported = phase == 'cold' })
 actor.spawn(provider)

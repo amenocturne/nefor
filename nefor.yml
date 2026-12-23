@@ -14,13 +14,6 @@ globals:
     property: full-write
   tui:
     property: full-write
-  # Entry points the executor calls by name after loading a config.
-  invoke_from_plugin:
-    property: full-write
-  invoke_from_plugin_batch:
-    property: full-write
-  on_process_observation:
-    property: full-write
   # Test-harness globals read by name from another file or from Rust.
   # Flow provider.lua files set these for engine/tests/compaction_process/provider.lua.
   CASE:

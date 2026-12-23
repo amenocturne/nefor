@@ -11,9 +11,7 @@ local opened_id
 -- the second line, unchanged, through the same admission used by wrappers.
 local received = 0
 local submitted, publisher_checked = false, false
-function invoke_from_plugin_batch(source, lines)
-  if source ~= "fixture-wire" then return runtime.invoke_from_plugin_batch(source, lines) end
-  for _, line in ipairs(lines) do
+local function receive(line)
     received = received + 1
     if received == 1 then
       assert(line == "private ingress")
@@ -28,7 +26,6 @@ function invoke_from_plugin_batch(source, lines)
       emit("fixture", nil, { kind = "sessions.resume_request", session_id = opened_id })
       emit("fixture", nil, { kind = "chat.input.submit", submission_id = "first-input", text = "test" })
     end
-  end
 end
 
 local before_actor = [[ { "type": "event", "from": "fixture", "body": { "kind": "fixture.earliest", "id": "pre-attach" } } ]]
@@ -82,11 +79,10 @@ runtime.spawn {
   end,
 }
 opened_id = assert(sessions.init())
-nefor.plugins.spawn {
-  name = "fixture-wire",
+assert(nefor.spawn {
+  on_stdout = receive,
   command = { "/bin/sh", "-c", [=[printf '%s\n' 'private ingress' ' {  "body": { "id": "wire-1" }, "type": "event" } '; exec /bin/cat]=] },
-}
-nefor.plugins.spawn { name = "idle", command = { "/bin/cat" } }
+})
 nefor.engine.send([[ { "body" : { "kind": "chat.error.append", "non_terminal": true, "request_id": "detached" }, "type": "event", "from": "fixture" } ]], "nefor-tui")
 emit("fixture-provider", nil, { kind = "conversation.provider.request", request_id = "provider-1" })
 emit("fixture", "tool-gate", { kind = "tool-gate.set_mode", mode = "yolo", id = "mode-1" })
@@ -94,8 +90,8 @@ nefor.engine.send("opaque before submit")
 -- A native publisher may submit the shape; the journal keeps its actual source.
 runtime.spawn {
   name = "publisher", receive_msg = function() end,
-  from_plugin_lines = function(lines)
-    for _, line in ipairs(lines) do emit("publisher", nil, nefor.json.decode(line)) end
+  on_stdout = function(line)
+      emit("publisher", nil, nefor.json.decode(line))
   end,
   command = { "/bin/sh", "-c", [=[
 printf '%s\n' '{"kind":"sessions.resume_done","session_id":"s","producer_id":"p","id":"wire-nonframe"}'

@@ -1,7 +1,7 @@
 -- Every kind of callback the executor invokes raises once. One reader raises
 -- on each report too. The reports go to `reports.json` once no more arrive.
 local _, dir = table.unpack(nefor.runtime.argv)
-local expected = 10
+local expected = 8
 local reports, finishing = {}, false
 
 nefor.bus.on_event('actor.handler_failed', function(row)
@@ -33,14 +33,9 @@ end
 
 nefor.engine.defer(function() error('defer', 0) end)
 nefor.process.after(1, function() error('timer', 0) end)
-nefor.process.spawn {
-    cmd = '/bin/sh', args = { '-c', 'echo out; echo err >&2' },
+assert(nefor.spawn {
+    command = { '/bin/sh', '-c', 'echo out; echo err >&2' },
     on_stdout = function() error('stdout', 0) end,
     on_stderr = function() error('stderr', 0) end,
     on_exit = function() error('exit', 0) end,
-}
-nefor.plugins.spawn { name = 'peer', command = { '/bin/sh', '-c', 'echo line' } }
-function invoke_from_plugin_batch() error('plugin output', 0) end
-function on_process_observation(observation)
-    if observation.kind == 'exit' then error('observation', 0) end
-end
+})

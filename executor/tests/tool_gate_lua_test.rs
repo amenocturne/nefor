@@ -75,12 +75,7 @@ fn install_stub_nefor(lua: &Lua) -> mlua::Result<()> {
         nefor_lua_executor::paths::DataDir::new(data_dir),
     )?;
     let (callback_tx, _callback_rx) = tokio::sync::mpsc::unbounded_channel();
-    nefor_lua_executor::lua::bindings::install_process(
-        lua,
-        &nefor,
-        callback_tx,
-        Default::default(),
-    )?;
+    nefor_lua_executor::lua::bindings::install_process(lua, &nefor, callback_tx)?;
 
     let log_tbl = lua.create_table()?;
     let no_op: Function = lua.create_function(|_, _: mlua::Variadic<Value>| Ok(()))?;
@@ -95,14 +90,9 @@ fn install_stub_nefor(lua: &Lua) -> mlua::Result<()> {
     let send_fn = lua.create_function(|_, _: mlua::Variadic<Value>| Ok(()))?;
     engine_tbl.set("send", send_fn)?;
     let deliver_fn = lua.create_function(|_, _: mlua::Variadic<Value>| Ok(true))?;
-    engine_tbl.set("deliver", deliver_fn)?;
+    engine_tbl.set("record_write", deliver_fn)?;
     let now_fn = lua.create_function(|_, _: ()| Ok("2026-05-12T00:00:00.000Z".to_owned()))?;
     engine_tbl.set("now", now_fn)?;
-    let plugins_fn = lua.create_function(|lua, _: ()| {
-        let arr: Table = lua.create_table()?;
-        Ok(arr)
-    })?;
-    engine_tbl.set("plugins", plugins_fn)?;
     nefor.set("engine", engine_tbl)?;
 
     lua.globals().set("nefor", nefor)?;

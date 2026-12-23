@@ -461,8 +461,7 @@ fn assert_plugin_loss(dir: &Path, output: &Output, plugin: &str) {
         }
         match event["kind"].as_str() {
             Some("exit") => {
-                assert_eq!(event["outcome"]["kind"], "signal");
-                assert_eq!(event["outcome"]["signal"], 15);
+                assert_eq!(event["code"], 143);
                 process_terminated = true;
                 capability_unavailable = true;
             }
@@ -1929,8 +1928,7 @@ fn real_worktree_shell_and_file_tool_share_actions_without_replay() {
       if entry.target or not turns[result.id] then return end
       observe_read("end", result.id, turns[result.id], result.output, result.failed)
     end)
-    local deliver = nefor.engine.deliver
-    nefor.engine.deliver = function(target, payload, ...)
+    local function record(target, payload)
       local decoded = nefor.json.decode(payload)
       -- basic-tools takes its own request lines; the trace names a native read
       -- `basic-tools.capability.invoke`.
@@ -1939,7 +1937,7 @@ fn real_worktree_shell_and_file_tool_share_actions_without_replay() {
         f:write(nefor.json.encode({target=target, kind="basic-tools.capability.invoke", id=decoded.id}), "\n"); f:close()
       end
       if type(decoded) ~= "table" or type(decoded.body) ~= "table" then
-        return deliver(target, payload, ...)
+        return
       end
       local body = decoded.body
       local kind = body.kind
@@ -1949,7 +1947,14 @@ fn real_worktree_shell_and_file_tool_share_actions_without_replay() {
         local f = assert(io.open("read-wire.jsonl", "a"))
         f:write(nefor.json.encode({target=target, source=decoded.from, kind=kind, id=body.id, output=body.output}), "\n"); f:close()
       end
-      return deliver(target, payload, ...)
+    end
+    for _, spec in ipairs(value.actors) do
+      if spec.command then
+        spec.watch_write = function(line, child)
+          record(spec.name, line)
+          return child:write(line)
+        end
+      end
     end
   end
   return value
@@ -3196,7 +3201,7 @@ local trace = assert(loadfile({trace:?}))()
 return function(phase, value)
   value = policy(phase, value)
   if phase == "session-open" then
-    driver(value.session_id, value.module_roots, value.gate, value.basic_tools, trace)
+    driver(value.session_id, value.module_roots, value.gate, value.basic_tools, function(name, witness) trace(value.actors, name, witness) end)
   end
   return value
 end
@@ -3247,7 +3252,7 @@ fn check_uncertain_call(probe: &str, prepare_kind: &str, tool: &str, reason: &st
                 r#"
 return function(phase, value)
   if phase ~= "session-opening" then return value end
-  assert(loadfile(NEFOR_CONFIG_DIR .. '/trace-native-writes.lua'))()(value.basic_tools, function(row)
+  assert(loadfile(NEFOR_CONFIG_DIR .. '/trace-native-writes.lua'))()(value.actors, value.basic_tools, function(row)
     local f = assert(io.open('native-write-trace.jsonl', 'a'))
     assert(f:write(nefor.json.encode(row), '\n')); assert(f:close())
   end)
@@ -4396,7 +4401,7 @@ local driver = assert(loadfile({driver:?}))()
 return function(phase, value)
   value = policy(phase, value)
   if phase == "session-open" then
-    FIXTURE_ROUTING.observe = driver({case:?}, value.session_id, value.module_roots, value.gate, value.basic_tools)
+    FIXTURE_ROUTING.observe = driver({case:?}, value.session_id, value.module_roots, value.gate, value.basic_tools, value.actors)
   end
   if phase == "actor-start" then
     -- The driver supplies manual decisions. Keep exec for stop/flush only;
@@ -4413,15 +4418,14 @@ return function(phase, value)
     end
     FIXTURE_ROUTING = {{}}
   end
-  if phase == "session-opening" then
-    local consume = on_process_observation
-    on_process_observation = function(observation)
-      if FIXTURE_ROUTING.observe then FIXTURE_ROUTING.observe(observation, consume)
-      else consume(observation) end
-    end
-  end
   if phase ~= "actor-start" then return value end
   for _, spec in ipairs(value) do
+      if spec.command then
+        spec.watch_exit = function(code, exit)
+          if FIXTURE_ROUTING.observe then FIXTURE_ROUTING.observe(spec.name, code, exit)
+          else exit(code) end
+        end
+      end
       if spec.name == "mag" then
         -- The driver's hold reaches MAG's actor here, where it reads the log.
         local receive = spec.receive_msg
@@ -4437,17 +4441,13 @@ return function(phase, value)
         -- the trace names the answers to prepare and execute
         -- `basic-tools.write.prepared` and `basic-tools.write.result`.
         local operations = {{}}
-        local deliver = nefor.engine.deliver
-        nefor.engine.deliver = function(peer, payload, ...)
-          if peer == "basic-tools" then
-            local line = nefor.json.decode(payload)
-            operations[line.id] = line.operation
-          end
-          return deliver(peer, payload, ...)
+        spec.watch_write = function(payload, child)
+          local line = nefor.json.decode(payload)
+          operations[line.id] = line.operation
+          return child:write(payload)
         end
-        local native_ingress = spec.from_plugin_lines
-        spec.from_plugin_lines = function(lines)
-          for _, raw_line in ipairs(lines) do
+        local native_ingress = spec.on_stdout
+        spec.on_stdout = function(raw_line)
             local b = nefor.json.decode(raw_line)
             local operation = (b.output ~= nil or b.error ~= nil) and operations[b.id] or nil
             local kind = operation == 'write.prepare' and 'basic-tools.write.prepared'
@@ -4463,9 +4463,8 @@ return function(phase, value)
               -- Do not translate, publish, or synthesize the missing result.
               assert(io.open("probe-stop", "w")):close()
             else
-              native_ingress {{ raw_line }}
+              native_ingress(raw_line)
             end
-          end
         end
       end
   end
@@ -4583,7 +4582,7 @@ end
             "basic-tools"
         };
         assert_eq!(rows[exit]["peer"], expected_peer);
-        assert_eq!(rows[exit]["outcome"]["kind"], "clean_exit", "{trace}");
+        assert_eq!(rows[exit]["code"], 0, "{trace}");
         let allowed = one("tool.file_allowed");
         let canonical = one("conversation.fact.recorded");
         let feedback = std::fs::read_to_string(dir.join("file-loss-feedback.json")).unwrap();

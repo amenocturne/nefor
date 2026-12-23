@@ -5,7 +5,6 @@ pub mod engine;
 mod exec;
 pub mod fs;
 pub mod json;
-pub mod plugins;
 pub mod process;
 mod unix_lines;
 

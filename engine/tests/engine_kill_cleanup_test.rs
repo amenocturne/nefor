@@ -1,6 +1,5 @@
 //! Killing the engine closes every pipe it holds. Each direct child sees EOF
-//! and cleans up after itself: the executor kills the process groups of its
-//! unreaped jobs, and a plugin that reads its stdin to the end exits.
+//! and cleans up its own children.
 //!
 //! From the other side, the engine lives as long as its initial command: when
 //! the executor dies without sending Exit, the engine exits with its status.
@@ -44,16 +43,18 @@ fn engine_sigkill_makes_children_clean_up_their_own_jobs_on_eof() {
         root.join("init.lua"),
         r#"
 local root = nefor.runtime.argv[1]
--- An executor-local job in its own group, with a background grandchild.
-nefor.process.spawn { cmd = "/bin/sh", args = { "-c", [[
+assert(nefor.engine.exec { "/bin/sh", "-c", [[echo $PPID > "$1/executor.tmp" && mv "$1/executor.tmp" "$1/executor"]], "pid", root })
+assert(nefor.spawn { command = { "/bin/sh", "-c", [[
   sleep 300 & echo $! > "$1/grandchild.tmp" && mv "$1/grandchild.tmp" "$1/grandchild"
-  echo $PPID > "$1/executor.tmp" && mv "$1/executor.tmp" "$1/executor"
   echo $$ > "$1/job.tmp" && mv "$1/job.tmp" "$1/job"
+  child=$!
+  cat >/dev/null
+  kill "$child"
   wait
-]], "job", root } }
+]], "job", root } })
 -- A plugin the engine runs, which ends at EOF on its stdin.
-nefor.plugins.spawn { name = "peer", command = { "/bin/sh", "-c",
-  [[echo $$ > "$1/peer.tmp" && mv "$1/peer.tmp" "$1/peer"; exec cat >/dev/null]], "peer", root } }
+assert(nefor.spawn { command = { "/bin/sh", "-c",
+  [[echo $$ > "$1/peer.tmp" && mv "$1/peer.tmp" "$1/peer"; exec cat >/dev/null]], "peer", root } })
 "#,
     )
     .unwrap();
@@ -114,13 +115,13 @@ fn engine_exits_with_its_executor_when_the_executor_dies_without_exit() {
         root.join("init.lua"),
         r#"
 local root = nefor.runtime.argv[1]
-nefor.plugins.spawn { name = "peer", command = { "/bin/sh", "-c",
-  [[echo $$ > "$1/peer.tmp" && mv "$1/peer.tmp" "$1/peer"; exec cat >/dev/null]], "peer", root } }
+assert(nefor.spawn { command = { "/bin/sh", "-c",
+  [[echo $$ > "$1/peer.tmp" && mv "$1/peer.tmp" "$1/peer"; exec cat >/dev/null]], "peer", root } })
 -- Die once the peer runs, without nefor.engine.exit: no Exit can follow.
-nefor.process.spawn { cmd = "/bin/sh", args = { "-c", [[
+nefor.engine.exec { "/bin/sh", "-c", [[
   while [ ! -e "$1/peer" ]; do sleep 0.01; done
   kill -9 "$PPID"
-]], "die", root } }
+]], "die", root }
 "#,
     )
     .unwrap();

@@ -8,9 +8,7 @@ return function(basic)
     local event = nefor.json.decode(entry.payload).body.event
     if not old_turn and event.kind == 'turn_started' and event.actor_id == 'lead-model' then old_turn = event.turn_id end
   end)
-  local deliver = nefor.engine.deliver
-  nefor.engine.deliver = function(peer, payload)
-    if peer == basic.name then
+  basic.watch_write = function(payload, child)
       local line = nefor.json.decode(payload)
       if line.operation == 'read_file' then
         local path = line.args.path
@@ -19,12 +17,10 @@ return function(basic)
           note('dispatched:' .. path)
         end
       end
-    end
-    return deliver(peer, payload)
+    return child:write(payload)
   end
-  local from_plugin_lines = basic.from_plugin_lines
-  basic.from_plugin_lines = function(lines)
-    for _, line in ipairs(lines) do
+  local on_stdout = basic.on_stdout
+  basic.on_stdout = function(line)
       local b = nefor.json.decode(line)
       if b.output ~= nil and calls[b.id] == 'old-read.txt' then
         assert(not old_reply and nefor.json.encode(b.output):find('OLD_NATIVE_RESULT', 1, true))
@@ -34,11 +30,11 @@ return function(basic)
       elseif b.output ~= nil and calls[b.id] == 'new-read.txt' then
         assert(old_reply and nefor.json.encode(b.output):find('NEW_NATIVE_RESULT', 1, true))
         note('released:old-before-new')
-        from_plugin_lines({ old_reply, line })
+        on_stdout(old_reply)
+        on_stdout(line)
         old_reply = nil
       else
-        from_plugin_lines({ line })
+        on_stdout(line)
       end
-    end
   end
 end

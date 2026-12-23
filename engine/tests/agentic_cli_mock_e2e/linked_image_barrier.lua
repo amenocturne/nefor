@@ -8,7 +8,6 @@ local event = require('core.event')
 local read_mag = require('libs.mag-run-result').read
 local read_action = require('libs.action-image').read
 local json = nefor.json
-local deliver = nefor.engine.deliver
 local captured = false
 
 local function write(path, bytes, mode)
@@ -42,10 +41,14 @@ local function tap(peer, payload)
     write('linked-ingress.jsonl', json.encode { phase = phase, peer = peer, payload = payload } .. '\n', 'ab')
   end
 end
-function nefor.engine.deliver(peer, payload)
-  local sent, err = deliver(peer, payload)
-  if sent then tap(peer, payload) end
-  return sent, err
+for _, spec in ipairs(value.actors) do
+  if spec.command then
+    spec.watch_write = function(payload, child)
+      local sent, err = child:write(payload)
+      if sent then tap(spec.name, payload) end
+      return sent, err
+    end
+  end
 end
 
 local function assert_duplicate_request(rows, terminal, reference)

@@ -50,11 +50,16 @@ function _G.fixture_subscribe(handler)
     nefor.bus.on_fold(guard('fixture subscriber', handler), true)
 end
 
+local spawn = nefor.spawn
+nefor.spawn = function(options)
+    for _, key in ipairs { 'on_stdout', 'on_stderr', 'on_exit' } do
+        options[key] = guard(key, options[key])
+    end
+    return spawn(options)
+end
+
 local ok, err = pcall(dofile, fixture_path)
 if not ok then
     fixture_fail('init: ' .. tostring(err))
     return
-end
-for _, hook in ipairs({ 'invoke_from_plugin', 'invoke_from_plugin_batch', 'on_process_observation' }) do
-    _G[hook] = guard(hook, _G[hook])
 end

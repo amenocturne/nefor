@@ -6,11 +6,11 @@ end
 local repeated = '{"body":{"kind":"fixture.same"}}'
 assert(nefor.engine.publish({{ts = '2026-04-23T12:00:00.000Z', origin = 'saved', payload = repeated}}) == 1)
 nefor.bus.set_resumed_predicate(function(position) return position == 1 end)
-nefor.plugins.spawn({name = 'subscription-peer', command = {fixture, 'owned-subscription-peer', dir}})
+
 local first, second, nested, raised = {}, {}, {}, {}
 local in_lua = false
-function invoke_from_plugin_batch(source, lines)
-    assert(source == 'subscription-peer' and #lines == 1 and lines[1] == 'begin')
+local function on_stdout(line)
+    assert(line == 'begin')
     in_lua = true
     assert(nefor.engine.try_send_indexed(repeated) == 2)
     assert(nefor.engine.try_send_indexed('fence') == 3)
@@ -67,3 +67,8 @@ fixture_subscribe(function(tail)
         in_lua = false
     end
 end)
+
+assert(nefor.spawn {
+    command = {fixture, 'owned-subscription-peer', dir},
+    on_stdout = on_stdout,
+})

@@ -18,7 +18,7 @@
 
 use std::path::PathBuf;
 
-use mlua::{Function, Lua, Table, Value};
+use mlua::{Function, Lua, Value};
 
 fn example_dir() -> PathBuf {
     repo_root().join("examples/nefor-agent")
@@ -83,11 +83,6 @@ fn install_stub_nefor(lua: &Lua) -> mlua::Result<()> {
     engine_tbl.set("send", send)?;
     let now = lua.create_function(|_, _: ()| Ok("2026-05-01T00:00:00.000Z".to_owned()))?;
     engine_tbl.set("now", now)?;
-    let plugins_fn = lua.create_function(|lua, _: ()| {
-        let arr: Table = lua.create_table()?;
-        Ok(arr)
-    })?;
-    engine_tbl.set("plugins", plugins_fn)?;
     let exit_fn = lua.create_function(|_, _: mlua::Variadic<Value>| Ok(()))?;
     engine_tbl.set("exit", exit_fn)?;
     nefor.set("engine", engine_tbl)?;

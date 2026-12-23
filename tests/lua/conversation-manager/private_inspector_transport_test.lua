@@ -10,8 +10,7 @@ local function deliver(peer, payload)
   socket[#socket + 1] = json.decode(payload)
   return true
 end
-nefor.engine = { now = function() return "at" end, send = queue, deliver = deliver,
-  deliver_batch = function(peer, batch) for _, p in ipairs(batch) do deliver(peer, p) end return true end }
+nefor.engine = { now = function() return "at" end, send = queue }
 local transport = factory.new {
   now = nefor.engine.now, encode = json.encode, try_send = queue,
   mint = function() serial = serial + 1; return "token" .. serial end,
@@ -31,10 +30,10 @@ local bridge = {
       local kind = type(e.body) == "table" and e.body.kind
       if kind == protocol.inspector_reply_pending.kind then
         local wire = transport.take_reply(e)
-        if wire then nefor.engine.deliver("nefor-tui", wire) end
+        if wire then deliver("nefor-tui", wire) end
       elseif kind ~= protocol.inspector_request_pending.kind and e.from ~= "nefor-tui" then
         if e.body.kind == sessions.session_start.kind then transport.open() end
-        nefor.engine.deliver("nefor-tui", json.encode { type = e.type, from = e.from, ts = e.ts, body = e.body })
+        deliver("nefor-tui", json.encode { type = e.type, from = e.from, ts = e.ts, body = e.body })
       end
     end
   end,
@@ -90,8 +89,7 @@ for _, payload in ipairs(bus) do
 end
 nefor.engine = previous_engine
 
-nefor.engine = { now = function() return "at" end, send = queue, deliver = deliver,
-  deliver_batch = function(peer, batch) for _, p in ipairs(batch) do deliver(peer, p) end return true end }
+nefor.engine = { now = function() return "at" end, send = queue }
 incoming = request("before-tui-loss")
 pending = reply(incoming, "held reply")
 assert(transport.pending_count() == 1)

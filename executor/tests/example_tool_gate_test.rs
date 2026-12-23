@@ -768,7 +768,7 @@ fn tool_gate_wrapper_emits_instruction_reminder_on_outbound_folder_touching_invo
         .map(|i| send_trace.get::<String>(i).expect("entry"))
         .collect();
 
-    // engine.deliver recorded the verbatim forwards of the tool.invoke
+    // engine.record_write recorded the verbatim forwards of the tool.invoke
     // envelopes to the binary — both should land regardless of
     // path-touching status (the wrapper still forwards every envelope
     // it sees).
@@ -846,7 +846,7 @@ fn gate_wrappers_isolate_instruction_context_and_history_in_one_vm() {
         nefor.engine.send = function(payload)
           trace[#trace + 1] = nefor.json.decode(payload).body
         end
-        nefor.engine.deliver = function(peer, payload)
+        nefor.engine.record_write = function(peer, payload)
           trace[#trace + 1] = { peer = peer, body = nefor.json.decode(payload).body }
           return true
         end
@@ -984,12 +984,7 @@ fn install_stub_nefor(lua: &Lua) -> mlua::Result<()> {
         nefor_lua_executor::paths::DataDir::new(data_dir),
     )?;
     let (callback_tx, _callback_rx) = tokio::sync::mpsc::unbounded_channel();
-    nefor_lua_executor::lua::bindings::install_process(
-        lua,
-        &nefor,
-        callback_tx,
-        Default::default(),
-    )?;
+    nefor_lua_executor::lua::bindings::install_process(lua, &nefor, callback_tx)?;
 
     let log_tbl = lua.create_table()?;
     let no_op: Function = lua.create_function(|_, _: mlua::Variadic<Value>| Ok(()))?;
@@ -1015,11 +1010,6 @@ fn install_stub_nefor(lua: &Lua) -> mlua::Result<()> {
     engine_tbl.set("send", send_fn)?;
     let now_fn = lua.create_function(|_, _: ()| Ok("2026-05-04T00:00:00.000Z".to_owned()))?;
     engine_tbl.set("now", now_fn)?;
-    let plugins_fn = lua.create_function(|lua, _: ()| {
-        let arr: Table = lua.create_table()?;
-        Ok(arr)
-    })?;
-    engine_tbl.set("plugins", plugins_fn)?;
     engine_tbl.set(
         "cwd",
         lua.create_function(|_, _: ()| {
@@ -1038,6 +1028,7 @@ fn install_stub_nefor(lua: &Lua) -> mlua::Result<()> {
     lua.load(
         r#"
         function to_gate(spec, envs)
+          spec.child = { write = function(_, payload) return nefor.engine.record_write(spec.name, payload) end }
           for _, env in ipairs(envs) do
             spec.receive_msg({ origin = "step", payload = nefor.json.encode({
               type = "event", from = env.from, ts = "2026-05-04T00:00:00.000Z", body = env.body,
@@ -1047,7 +1038,7 @@ fn install_stub_nefor(lua: &Lua) -> mlua::Result<()> {
         function gate_writes(spec, envs)
           local lines = {}
           for i, env in ipairs(envs) do lines[i] = nefor.json.encode(env.body) end
-          spec.from_plugin_lines(lines)
+          for _, line in ipairs(lines) do spec.on_stdout(line) end
         end
         "#,
     )
@@ -1073,16 +1064,16 @@ fn install_stub_nefor_with_send_recorder(lua: &Lua) -> mlua::Result<()> {
 }
 
 /// Same as `install_stub_nefor_with_send_recorder` but ALSO stubs
-/// `nefor.engine.deliver` (recorded into `_deliver_trace`). The
+/// `nefor.engine.record_write` (recorded into `_deliver_trace`). The
 /// AGENTS.md hook lives on the path to the gate process, which calls
-/// `engine.deliver` to forward each message to it; we need a
+/// `engine.record_write` to forward each message to it; we need a
 /// stub for that surface or the wrapper errors trying to call nil.
 fn install_stub_nefor_with_send_and_deliver_recorders(lua: &Lua) -> mlua::Result<()> {
     install_stub_nefor_with_send_recorder(lua)?;
     lua.load(
         r#"
         _deliver_trace = {}
-        nefor.engine.deliver = function(_target, payload)
+        nefor.engine.record_write = function(_target, payload)
             _deliver_trace[#_deliver_trace + 1] = payload
           return true
         end

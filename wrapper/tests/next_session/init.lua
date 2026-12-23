@@ -234,7 +234,6 @@ actor.spawn(assert(require("libs.compositors.tools").gate_spec("fixture-idle", {
     esac
   done
 ]], "fixture-idle", phase }, { instruction_cwd = nefor.engine.cwd() })))
-invoke_from_plugin_batch = actor.invoke_from_plugin_batch
 local function snapshot(source, destination)
   local copy = assert(nefor.engine.exec { "/bin/cp", source, destination })
   assert(copy.code == 0, copy.stderr)

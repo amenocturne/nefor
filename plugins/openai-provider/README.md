@@ -20,7 +20,7 @@ Each process uses its `--name` as the prefix for its own messages. For example,
 `--name ollama` consumes `ollama.completion.request` and `ollama.completion.cancel`
 and emits `ollama.completion.event`. A second process with `--name groq` uses `groq.*`.
 
-Configuration is via CLI flags (not env vars) because the engine's `nefor.plugins.spawn` API does not propagate per-instance env to children -- args ride the command line straight through. `--api-key` is the one exception: it falls back to the `OPENAI_PROVIDER_API_KEY` env var so secrets can stay out of `init.lua`.
+Configuration is via CLI flags (not env vars) because the engine's `nefor.spawn` API does not propagate per-instance env to children -- args ride the command line straight through. `--api-key` is the one exception: it falls back to the `OPENAI_PROVIDER_API_KEY` env var so secrets can stay out of `init.lua`.
 
 ## What it does
 
@@ -63,7 +63,7 @@ Each native instance requires `--retry-policy <JSON>`; the other flags select it
 | `--model <MODEL>`       | --                       | Default model when the completion request omits `model`.                                                                                                                                                                                                                                                                                                                                                      |
 | `--api-key <KEY>`       | --                       | Initial bearer token. Falls back to the `OPENAI_PROVIDER_API_KEY` env var (so secrets can stay out of `init.lua`). When set, plugin starts in `auth_state = connected`; when unset, `login_required` (chat will prompt the user to `/login`). For local providers like Ollama that don't actually need credentials, leave it unset and ignore the `login_required` status -- request still goes through fine. |
 
-Why CLI flags and not env vars: the engine's `nefor.plugins.spawn` API does not propagate per-instance env to children. CLI args ride the command line straight through. `--api-key` keeps an env-var fallback because real users want to set secrets through the shell, not by editing `init.lua`.
+Why CLI flags and not env vars: the engine's `nefor.spawn` API does not propagate per-instance env to children. CLI args ride the command line straight through. `--api-key` keeps an env-var fallback because real users want to set secrets through the shell, not by editing `init.lua`.
 
 ## Transport retry policy
 

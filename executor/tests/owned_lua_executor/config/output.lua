@@ -7,8 +7,13 @@ assert(io.stderr:write('lua diagnostic\r\n'))
 assert(io.stderr:flush())
 assert(os.execute([[printf 'native-tail'; printf 'native diagnostic\000' >&2]]))
 nefor.log.error("executor-trace-marker")
-nefor.plugins.spawn { name = 'output-peer', command = { '/bin/sh', '-c', [[printf 'begin\n'; cat >/dev/null]] } }
-function invoke_from_plugin_batch(source, lines)
-  assert(source == 'output-peer' and #lines == 1 and lines[1] == 'begin')
+
+local function on_stdout(line)
+  assert(line == 'begin')
   nefor.engine.exit(17)
 end
+
+assert(nefor.spawn {
+    command = { '/bin/sh', '-c', [[printf 'begin\n'; cat >/dev/null]] },
+    on_stdout = on_stdout,
+})

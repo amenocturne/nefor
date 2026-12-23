@@ -13,7 +13,6 @@ assert(imported)
 nefor.bus.set_resumed_predicate(function(position) return position <= count end)
 local emit = require("core.envelope").emit_as
 local event = require("core.event")
-invoke_from_plugin_batch = require("core.actor").invoke_from_plugin_batch
 
 local losses, advertised = 0, 0
 local actions = require("libs.actions.actor").new {
@@ -55,9 +54,23 @@ emit("gate", nil, { kind = "gate.hello" })
 routed("before-attach", "before-attach")
 runtime.install()
 runtime.spawn(actions)
+local function exited()
+  actions.process_lost(adapter.name)
+  -- Allow both Lua action settlements (including the routed mapping) to drain.
+  local function finish()
+    if terminals["live-direct"] and terminals["live-routed"] then
+      check(losses == 1, "termination settled the same outage twice")
+      check(terminals["live-direct"]:find("backend lost", 1, true), "wrong loss fact settled the action")
+      direct("after-loss", "after-loss")
+    else
+      nefor.engine.defer(finish)
+    end
+  end
+  nefor.engine.defer(finish)
+end
+adapter.on_exit = exited
 runtime.spawn(adapter)
 runtime.spawn(sessions)
-nefor.plugins.spawn { name = "idle", command = { "/bin/cat" } }
 runtime.spawn {
   name = "fixture",
   receive_msg = function(entry)
@@ -92,19 +105,3 @@ runtime.spawn {
     end
   end,
 }
-
-function on_process_observation(observation)
-  actions.on_process_observation(observation)
-  if observation.kind ~= "exit" or observation.peer ~= "basic-tools" then return end
-  -- Allow both Lua action settlements (including the routed mapping) to drain.
-  local function finish()
-    if terminals["live-direct"] and terminals["live-routed"] then
-      check(losses == 1, "termination settled the same outage twice")
-      check(terminals["live-direct"]:find("backend lost", 1, true), "wrong loss fact settled the action")
-      direct("after-loss", "after-loss")
-    else
-      nefor.engine.defer(finish)
-    end
-  end
-  nefor.engine.defer(finish)
-end

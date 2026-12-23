@@ -60,7 +60,6 @@ package.path = table.concat({{
 }}, ";")
 
 local actor = require("core.actor")
-invoke_from_plugin_batch = actor.invoke_from_plugin_batch
 
 actor.install()
 local provider = require("libs.compositors.provider")

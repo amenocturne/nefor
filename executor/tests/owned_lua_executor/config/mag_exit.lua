@@ -13,11 +13,6 @@ local finished, missing = 'mag-run-finished', 'mag-run-unsettled'
 -- A MAG peer sends one run terminal and exits cleanly. Lead-workflow must fold
 -- the terminal first (the run completes, no authority loss), then the exit
 -- (the unsettled run becomes unknown, one loss).
-invoke_from_plugin_batch = actor.invoke_from_plugin_batch
-actor.spawn({name = 'mag', command = {fixture, 'owned-mag-exit-peer'}, receive_msg = function() end,
-    from_plugin_lines = function(lines)
-        for _, line in ipairs(lines) do require('core.envelope').emit_as('mag', nil, nefor.json.decode(line)) end
-    end})
 
 local noop = function() end
 local relayed = {}
@@ -38,7 +33,7 @@ local function verify()
     assert(#seen == 3, 'must observe exactly the peer terminal and the genuine exit and its loss report: ' .. #seen)
     local a, b = seen[1], seen[2]
     assert(a.kind == 'mag.run_result' and a.from == 'mag')
-    assert(b.kind == 'exit' and b.peer == 'mag' and b.exit == 'clean_exit')
+    assert(b.kind == 'exit' and b.code == 0)
     assert(a.finished == 'completed' and b.finished == 'completed')
     assert(#relayed == 1 and relayed[1].run_id == finished and relayed[1].output == 'usable result')
     assert(a.missing ~= 'unknown' and seen[3].missing == 'unknown')
@@ -67,12 +62,15 @@ nefor.bus.on_entry(function(row)
     if env.body.kind == 'mag.run_result' then snapshot { kind = env.body.kind, from = env.from } end
 end)
 
-function on_process_observation(observation)
-    if observation.peer ~= 'mag' then return end
-    assert(observation.kind == 'exit', 'expected a genuine clean exit')
-    for _, peer in ipairs(nefor.engine.plugins()) do
-        assert(peer ~= 'mag', 'MAG still listed when its exit is observed')
-    end
-    snapshot { kind = observation.kind, peer = observation.peer, exit = observation.outcome.kind }
-    require('core.envelope').emit_as('example-agent', nil, protocol.mag_lost { message = 'MAG exited' })
-end
+actor.spawn {
+    name = 'mag',
+    command = {fixture, 'owned-mag-exit-peer'},
+    receive_msg = noop,
+    on_stdout = function(line)
+        require('core.envelope').emit_as('mag', nil, nefor.json.decode(line))
+    end,
+    on_exit = function(code)
+        snapshot { kind = 'exit', code = code }
+        require('core.envelope').emit_as('example-agent', nil, protocol.mag_lost { message = 'MAG exited' })
+    end,
+}

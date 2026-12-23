@@ -49,6 +49,4 @@ actor.spawn{name="test-driver",receive_msg=function(entry)
   end
 end}
 
-function on_process_observation(observation)
-  if observation.peer == "mag" then finish(observation, 1) end
-end
+return function(code) finish({ kind = "exit", code = code }, 1) end

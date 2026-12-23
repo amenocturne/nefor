@@ -6,7 +6,6 @@ package.path = table.concat({
 }, ";")
 
 local actor = require("core.actor")
-invoke_from_plugin_batch = actor.invoke_from_plugin_batch
 actor.install()
 
 local parity = dofile(ROOT .. "/tests/lua/conversation-manager/compaction_parity_fixture.lua")

@@ -11,7 +11,6 @@ local recorder = assert(require("libs.sessions").new {
   root = data .. "/sessions", allow_empty_handoff = mode:match("^private%-") ~= nil,
 })
 
-invoke_from_plugin_batch = actor.invoke_from_plugin_batch
 actor.spawn(recorder)
 actor.install()
 local id = assert(recorder.init())
@@ -40,14 +39,13 @@ nefor.bus.on_event(protocol.flush_done.kind, function(entry)
   nefor.engine.exit(0)
 end)
 if targeted then
-  nefor.plugins.spawn { name = "idle", command = { "/bin/cat" } }
   assert(envelope.checked_emit_as("example-agent", "sessions", request))
 else
   -- A process's actor publishes what it writes, as that process, to everyone.
   actor.spawn {
     name = "publisher", receive_msg = function() end,
-    from_plugin_lines = function(lines)
-      for _, line in ipairs(lines) do envelope.emit_as("publisher", nil, nefor.json.decode(line)) end
+    on_stdout = function(line)
+      envelope.emit_as("publisher", nil, nefor.json.decode(line))
     end,
     command = { "/bin/sh", "-c", [=[
       printf '%s\n' "$1"

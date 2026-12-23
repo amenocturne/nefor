@@ -131,8 +131,7 @@ async fn read(
         let id = match &frame {
             BusFrame::Published { request_id, .. }
             | BusFrame::Reading { request_id, .. }
-            | BusFrame::ProcessResult { request_id, .. }
-            | BusFrame::Peers { request_id, .. } => *request_id,
+            | BusFrame::ProcessResult { request_id, .. } => *request_id,
             BusFrame::Entry { .. } | BusFrame::Observation { .. } => {
                 if frames.send(frame).is_err() {
                     break;

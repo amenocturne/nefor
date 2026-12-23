@@ -1,7 +1,6 @@
 package.path = table.concat({ ROOT .. "/examples/nefor-agent/?.lua", ROOT .. "/lua/?.lua", ROOT .. "/lua/?/init.lua",
   ROOT .. "/plugins/openai-provider/lua/?/init.lua", ROOT .. "/plugins/tool-gate/lua/?.lua", ROOT .. "/plugins/tool-gate/lua/?/init.lua", package.path }, ";")
 local actor = require("core.actor")
-invoke_from_plugin_batch = actor.invoke_from_plugin_batch
 actor.install()
 
 local service = require("libs.conversation-manager.service").new()
@@ -68,8 +67,7 @@ local basic = assert(require("libs.compositors.tools").basic_actor_spec {
 -- basic-tools speaks JSON lines. The trace keeps one row per native write
 -- request and per native result, named as below.
 local operations = {}
-local deliver = nefor.engine.deliver
-nefor.engine.deliver = function(peer, payload)
+local function write(child, peer, payload)
   -- Hold the real verdict after MAG's log cursor advances, so both late
   -- deliveries reach the process without replaying a log position.
   if peer == 'mag' and (CASE == 'approval-first' or CASE == 'interrupt-first') and not canceled
@@ -85,15 +83,19 @@ nefor.engine.deliver = function(peer, payload)
     end
     assert(not (prepared and line.operation == 'write_file'))
   end
-  return deliver(peer, payload)
+  return child:write(payload)
 end
-local basic_lines, held_results = basic.from_plugin_lines, {}
+local function watch(spec)
+  local child = spec.child
+  spec.child = { write = function(_, line) return write(child, spec.name, line) end }
+end
+watch(mag)
+local basic_lines, held_results = basic.on_stdout, {}
 local function release_results()
-  basic_lines(held_results)
+  for _, line in ipairs(held_results) do basic_lines(line) end
   held_results = {}
 end
-basic.from_plugin_lines = function(lines)
-  for _, raw_line in ipairs(lines) do
+basic.on_stdout = function(raw_line)
     local line = nefor.json.decode(raw_line)
     local operation = operations[line.id]
     if operation and operation ~= 'write.prepare' and (line.output ~= nil or line.error ~= nil) then
@@ -105,9 +107,8 @@ basic.from_plugin_lines = function(lines)
       if CASE == "after-dispatch" then kill() end
       if CASE == "settles" or CASE == "mixed" or CASE == "read-only" or detached then release_results() end
     else
-      basic_lines { raw_line }
+      basic_lines(raw_line)
     end
-  end
 end
 local advertised = basic.source
 if CASE == "alternate-owner" then
@@ -126,6 +127,7 @@ if CASE == "alternate-owner" then
   actor.spawn(tool.actor { source = advertised, gate = "tool-gate" })
 end
 actor.spawn(basic)
+watch(basic)
 actor.spawn(mag.node(require("nodes.nudges")))
 actor.spawn(mag.node(require("nodes.model_turn"), require("nodes.turn.tools").registered({ advertised })))
 
@@ -240,7 +242,7 @@ actor.spawn { name = "test-driver", receive_msg = function(entry)
         canceled = true
         for _, verdict in ipairs(delayed_approvals) do
           for _ = 1, 2 do
-            local ok, err = nefor.engine.deliver("mag", verdict)
+            local ok, err = mag.child:write(verdict)
             assert(ok, err and err.message)
           end
         end

@@ -29,17 +29,15 @@ return function(phase, actors)
 
   -- Observe native replies before the compositor discards cancelled IDs.
   local provider = actor("mock-plugin")
-  local inbound = provider.from_plugin_lines
-  provider.from_plugin_lines = function(lines)
-    for _, line in ipairs(lines) do
+  local inbound = provider.on_stdout
+  provider.on_stdout = function(line)
       local b = nefor.json.decode(line)
       if type(b) == "table" and (b.kind == "mock-plugin.probe"
           or (b.kind == "mock-plugin.completion.event" and b.result and b.result.text == "late")) then
         publish { kind = "test.native", request_id = b.request_id, operation = b.operation or b.event,
           request = b.request, result = b.result }
       end
-    end
-    return inbound(lines)
+    return inbound(line)
   end
 
   local fire, request

@@ -1,7 +1,7 @@
 -- Private native writes bypass the bus. Record attempts before forwarding them,
 -- whether delivered plainly or with a drain registration. Rows keep the names
 -- `<backend>.write.<operation>` and `<backend>.capability.invoke`.
-return function(backend, witness)
+return function(actors, backend, witness)
   local function trace(peer, payload)
     if peer == backend then
       local line = nefor.json.decode(payload)
@@ -13,15 +13,20 @@ return function(backend, witness)
       end
     end
   end
-  local deliver, deliver_action = nefor.engine.deliver, nefor.engine.deliver_action
-  nefor.engine.deliver = function(peer, payload)
-    trace(peer, payload)
-    return deliver(peer, payload)
-  end
-  if deliver_action then
-    nefor.engine.deliver_action = function(peer, scope, payload)
-      trace(peer, payload)
-      return deliver_action(peer, scope, payload)
+  for _, spec in ipairs(actors) do
+    if spec.name == backend then
+      local function write(payload, child)
+        trace(backend, payload)
+        return child:write(payload)
+      end
+      if spec.child then
+        local child = spec.child
+        spec.child = { write = function(_, line) return write(line, child) end }
+      else
+        spec.watch_write = write
+      end
+      return
     end
   end
+  error("missing backend " .. backend)
 end

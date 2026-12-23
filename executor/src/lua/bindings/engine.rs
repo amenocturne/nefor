@@ -1,7 +1,3 @@
-//! `send` publishes one log entry. Its optional target is routing information
-//! for Lua. `deliver` and `deliver_batch` queue lines for a peer without
-//! publishing, so fan-out does not duplicate the original entry on replay.
-
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
@@ -104,23 +100,6 @@ pub(crate) fn install_local_engine(
     Ok(())
 }
 
-pub(crate) fn install_plugin_list(
-    lua: &Lua,
-    engine: &Table,
-    names: impl Fn(&Lua) -> mlua::Result<Vec<PluginName>> + Send + 'static,
-) -> mlua::Result<()> {
-    let plugins_fn = lua.create_function(move |lua, _: ()| {
-        let names = names(lua)?;
-        let arr = lua.create_table()?;
-        for (i, name) in names.into_iter().enumerate() {
-            // Lua arrays are 1-indexed; the Lua caller iterates with ipairs.
-            arr.set(i + 1, lua.create_string(name.as_str())?)?;
-        }
-        Ok(arr)
-    })?;
-    engine.set("plugins", plugins_fn)
-}
-
 pub(crate) fn install_defer(
     lua: &Lua,
     engine: &Table,
@@ -143,119 +122,6 @@ pub(crate) fn install_defer(
     engine.set("defer", defer_fn)
 }
 
-pub(crate) fn install_delivery(
-    lua: &Lua,
-    engine: &Table,
-    enqueue: impl Fn(PluginName, Vec<String>) -> mlua::Result<Result<(), AdmissionError>>
-        + Clone
-        + mlua::MaybeSend
-        + 'static,
-) -> mlua::Result<()> {
-    let batch = move |lua: &Lua, peer: PluginName, payloads: Vec<String>| {
-        let lines = payloads
-            .into_iter()
-            .map(normalize_line)
-            .collect::<Result<_, _>>();
-        let result = match lines {
-            Ok(lines) => enqueue(peer, lines)?,
-            Err(error) => Err(error),
-        };
-        admission_result(lua, result.map(|_| true))
-    };
-    let single = batch.clone();
-    let deliver_fn = lua.create_function(move |lua, args: mlua::Variadic<Value>| {
-        let peer = match args.first() {
-            Some(Value::String(s)) => {
-                let raw = s.to_str()?.to_owned();
-                PluginName::new(raw)
-                    .map_err(|e| mlua::Error::runtime(format!("nefor.engine.deliver: {e}")))?
-            }
-            Some(other) => {
-                return Err(mlua::Error::runtime(format!(
-                    "nefor.engine.deliver: peer must be a string (got {})",
-                    other.type_name(),
-                )));
-            }
-            None => {
-                return Err(mlua::Error::runtime(
-                    "nefor.engine.deliver: peer required (first argument must be a string)",
-                ));
-            }
-        };
-        let payload = match args.get(1) {
-            Some(Value::String(s)) => s.to_str()?.to_owned(),
-            Some(other) => {
-                return Err(mlua::Error::runtime(format!(
-                    "nefor.engine.deliver: payload must be a string (got {})",
-                    other.type_name(),
-                )));
-            }
-            None => {
-                return Err(mlua::Error::runtime(
-                    "nefor.engine.deliver: payload required (second argument must be a string)",
-                ));
-            }
-        };
-        single(lua, peer, vec![payload])
-    })?;
-    engine.set("deliver", deliver_fn)?;
-
-    // nefor.engine.deliver_batch(peer, payloads) — ordered delivery of a
-    // whole batch, with no other delivery interleaved.
-    let deliver_batch_fn = lua.create_function(move |lua, args: mlua::Variadic<Value>| {
-        let peer = match args.first() {
-            Some(Value::String(s)) => {
-                let raw = s.to_str()?.to_owned();
-                PluginName::new(raw)
-                    .map_err(|e| mlua::Error::runtime(format!("nefor.engine.deliver_batch: {e}")))?
-            }
-            Some(other) => {
-                return Err(mlua::Error::runtime(format!(
-                    "nefor.engine.deliver_batch: peer must be a string (got {})",
-                    other.type_name(),
-                )));
-            }
-            None => {
-                return Err(mlua::Error::runtime(
-                    "nefor.engine.deliver_batch: peer required (first argument must be a string)",
-                ));
-            }
-        };
-        let payload_table = match args.get(1) {
-            Some(Value::Table(table)) => table,
-            Some(other) => {
-                return Err(mlua::Error::runtime(format!(
-                    "nefor.engine.deliver_batch: payloads must be a table (got {})",
-                    other.type_name(),
-                )));
-            }
-            None => {
-                return Err(mlua::Error::runtime(
-                    "nefor.engine.deliver_batch: payloads required (second argument must be a table)",
-                ));
-            }
-        };
-        let mut payloads = Vec::with_capacity(payload_table.raw_len());
-        for index in 1..=payload_table.raw_len() {
-            match payload_table.raw_get::<Value>(index)? {
-                Value::String(s) => payloads.push(s.to_str()?.to_owned()),
-                other => {
-                    return Err(mlua::Error::runtime(format!(
-                        "nefor.engine.deliver_batch: payload at index {index} must be a string (got {})",
-                        other.type_name(),
-                    )));
-                }
-            }
-        }
-        batch(lua, peer, payloads)
-    })?;
-    engine.set("deliver_batch", deliver_batch_fn)?;
-
-    Ok(())
-}
-
-// Keep delivery errors distinct from native admission: a missing receipt does
-// not prove that native admission rejected the send.
 pub(crate) fn install_send(
     lua: &Lua,
     engine: &Table,
@@ -431,24 +297,5 @@ mod tests {
             cwd.call::<String>(()).unwrap(),
             std::env::current_dir().unwrap().to_string_lossy()
         );
-    }
-
-    #[test]
-    fn delivery_reports_a_closed_writer() {
-        let lua = Lua::new();
-        let engine = lua.create_table().unwrap();
-        install_delivery(&lua, &engine, |peer, _| {
-            Ok(Err(AdmissionError::WriterClosed(peer.as_str().to_owned())))
-        })
-        .unwrap();
-        lua.globals().set("engine", engine).unwrap();
-        lua.load(
-            r#"
-            local ok, err = engine.deliver_batch("peer", {"first", "second"})
-            assert(ok == nil and err.code == "writer_closed" and err.message:find("peer"))
-        "#,
-        )
-        .exec()
-        .unwrap();
     }
 }

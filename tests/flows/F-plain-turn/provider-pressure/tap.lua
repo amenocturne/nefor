@@ -2,17 +2,15 @@
 -- anything. The wrapper's TUI is reached over a private channel, not as a
 -- process, so what the other actors can see is taken from the bus.
 local trace = assert(io.open("provider-pressure.jsonl", "w"))
-local deliver = nefor.engine.deliver
-nefor.engine.deliver = function(peer, payload)
-  if peer == "mag" then
+return function(mag)
+  mag.watch_write = function(payload, child)
     local env = nefor.json.decode(payload)
     if env.body.kind:match("^conversation%.provider%.")
         or env.body.kind == "mag.run_started" or env.body.kind == "mag.run_result" then
-      trace:write(nefor.json.encode({ peer = peer, body = env.body }), "\n")
+      trace:write(nefor.json.encode({ peer = mag.name, body = env.body }), "\n")
       trace:flush()
     end
-  end
-  return deliver(peer, payload)
+    return child:write(payload)
 end
 
 local send = nefor.engine.send
@@ -36,4 +34,5 @@ nefor.engine.send = function(payload, ...)
     if queued == 4 then assert(io.open("release-provider", "w")):close() end
   end
   return table.unpack(result, 1, result.n)
+end
 end

@@ -33,19 +33,7 @@ local finish_observation
 local context_request_id, manager_reply, rewind_sequence
 local submitted = 0
 local constructed_histories = {}
-local spawn_actor, spawn_physical = actor.spawn, nefor.plugins.spawn
-actor.spawn = function(spec)
-  spawn_actor(spec)
-  assert(not actors[spec.name], 'unexpected duplicate actor ' .. spec.name)
-  actors[spec.name] = spec
-end
-nefor.plugins.spawn = function(spec)
-  spawn_physical(spec)
-  assert(not physical[spec.name])
-  physical[spec.name] = true
-end
-local deliver = nefor.engine.deliver
-nefor.engine.deliver = function(peer, payload)
+local function observe(peer, payload)
   local env = nefor.json.decode(payload)
   local kind = type(env.body) == 'table' and env.body.kind
   -- git-worktree and basic-tools take their own request lines. Instruction
@@ -66,7 +54,23 @@ nefor.engine.deliver = function(peer, payload)
     assert(f:write(payload, '\n'))
     assert(f:close())
   end
-  return deliver(peer, payload)
+end
+local spawn_actor = actor.spawn
+actor.spawn = function(spec)
+  spawn_actor(spec)
+  assert(not actors[spec.name], 'unexpected duplicate actor ' .. spec.name)
+  actors[spec.name] = spec
+  if spec.child then
+    physical[spec.name] = true
+    local child = spec.child
+    spec.child = {
+      write = function(_, line)
+        observe(spec.name, line)
+        return child:write(line)
+      end,
+      close = function() return child:close() end,
+    }
+  end
 end
 
 local function query_context(label)

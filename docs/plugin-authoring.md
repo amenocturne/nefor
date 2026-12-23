@@ -47,12 +47,31 @@ not collide with other plugins' kinds.
 
 ### Command and environment
 
-The config chooses the plugin's name and command. The engine starts
+The config starts a program with its command and any callbacks it needs:
+
+```lua
+local child = assert(nefor.spawn {
+  command = { "cat" },
+  on_stdout = function(line) print(line) end,
+  on_exit = function(code) print("cat exited", code) end,
+})
+assert(child:write("hello"))
+assert(child:close())
+```
+
+A malformed command raises. Failure to start returns `nil, err`. Each call gets
+its own handle even for the same binary. A write queues one line or returns
+`nil, { code, message }`. Close queues EOF after earlier lines. To stop the
+whole process group explicitly, call `child:kill()` before the child is reaped.
+The optional `on_stderr(line)` replaces forwarding to the executor's stderr.
+Each line callback runs separately; an error doesn't skip later lines.
+
+The engine starts
 `command[1]` directly with the remaining entries as arguments: no shell, no
 per-plugin working directory or environment. Children inherit the engine's
 working directory and environment, including the resolved `NEFOR_CONFIG_DIR`
 and `NEFOR_DATA_DIR`. The plugin owns its command-line flags; nefor does not
-interpret them. Names are lowercase letters, digits and hyphens.
+interpret them.
 
 When a plugin needs a shell, its own environment or a daemon, start it through
 an explicit wrapper:
@@ -72,8 +91,8 @@ fails exits too: while it runs, the actors that asked it something keep waiting.
 In a tokio program, read stdin on a thread of its own. The runtime can't end
 while `tokio::io::stdin()` is blocked, so a panic would not end the process.
 There is no shutdown message. The config closes a plugin's stdin with
-`nefor.engine.close_input(name)`. The engine reports the exit to the config at
-`on_process_observation`, after the plugin's last stdout lines; it does not
+`child:close()`. After both output streams drain, the executor calls
+`on_exit(code)` (128 plus the signal number for a signal); it does not
 restart the plugin or stop anything else.
 
 ## The owning actor
@@ -134,7 +153,7 @@ Real actors to read:
 
 Underneath, `actor.spawn` in [`lua/core/actor.lua`](../lua/core/actor.lua)
 starts the command and hands the process's stdout lines, as written, to the
-spec's `from_plugin_lines`. A config that does not want JSON lines can write
+spec’s `on_stdout(line)`. The handle is `spec.child`. A config that does not want JSON lines can write
 that function itself.
 
 For the tools and providers of the example agent, continue with

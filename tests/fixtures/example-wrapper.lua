@@ -76,9 +76,21 @@ before([[local instructions = agent.find_project]], [[
 local _, actor_err = run_fixture("actor-start", agent.all)
 if actor_err then return stop(actor_err) end
 ]])
+before([[  actor.spawn(each)]], [[
+  if each.watch_exit then
+    local exit = each.on_exit
+    each.on_exit = function(code) each.watch_exit(code, exit) end
+  end
+]])
+after([[  if each.child then shutdown.started(each.name, each.child) end]], [[
+  if each.watch_write then
+    local child = assert(each.child)
+    each.child = { write = function(_, line) return each.watch_write(line, child) end }
+  end
+]])
 after([[frontend.listen()]], [[
 local _, opening_fixture_err = run_fixture("session-opening", {
-  session_id = launch.session_id, producer_id = agent.sessions.producer_id(),
+  actors = agent.all, session_id = launch.session_id, producer_id = agent.sessions.producer_id(),
   request_id = frontend.request_id, resume_id = agent.resume_id,
   sessions_root = settings.sessions_folder, current_session_id = agent.sessions.current_id,
   agentic_loop = agent.loop, basic_tools = agent.files,
@@ -88,7 +100,7 @@ if opening_fixture_err then return stop(opening_fixture_err) end
 after([[  frontend.admit_first_input(session_id)]], [[
   if session_id then
     local _, err = run_fixture("session-open", {
-      session_id = session_id, module_roots = agent.module_roots, gate = agent.gate,
+      actors = agent.all, session_id = session_id, module_roots = agent.module_roots, gate = agent.gate,
       basic_tools = agent.files, agentic_loop = agent.loop,
     })
     if err then

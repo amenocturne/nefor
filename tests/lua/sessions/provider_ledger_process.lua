@@ -59,10 +59,8 @@ local function advance()
   emit('ledger-witness', nil, account_usage.query { usage_ids = { usage_id } })
 end
 
-invoke_from_plugin_batch = actor.invoke_from_plugin_batch
 actor.spawn(sessions)
 actor.spawn(require('libs.compositors.provider').json_lines(provider))
-nefor.plugins.spawn { name = 'fixture-target', command = { '/bin/cat' } }
 actor.spawn { name = 'ledger-witness', receive_msg = function(entry)
   local decoded = event.decode(entry)
   if not decoded then return end

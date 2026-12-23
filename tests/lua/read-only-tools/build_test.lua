@@ -232,7 +232,7 @@ do
   local actions = require("libs.actions.actor").new { name = "actions", on_loss = function() end }
   local tools = require("libs.compositors.tools")
   local git = assert(tools.git_worktree_actor_spec { binary = "git-worktree", actions = actions })
-  git.child = { write = function(_, line) return nefor.engine.deliver(git.name, line) end }
+  git.child = { write = function(_, line) return nefor.engine.record_write(git.name, line) end }
   local function event(from, body)
     return { origin = "step", payload = nefor.json.encode({ type = "event", from = from, body = body }) }
   end
@@ -242,7 +242,7 @@ do
     if env.body.kind == "action.result" then result = { origin = "step", payload = payload } end
     send(payload)
   end
-  nefor.engine.deliver = function(peer, payload)
+  nefor.engine.record_write = function(peer, payload)
     assert(peer == "git-worktree")
     if refuse_delivery then return nil, { code = "invalid_framing", message = "invalid git-worktree request line" } end
     native = nefor.json.decode(payload)
@@ -296,11 +296,11 @@ do
   local gate = assert(tools.gate_spec("tool-gate", { "tool-gate" }, {
     instruction_cwd = root, instruction_actions = actions.name,
   }))
-  gate.child = { write = function(_, line) return nefor.engine.deliver(gate.name, line) end }
+  gate.child = { write = function(_, line) return nefor.engine.record_write(gate.name, line) end }
   local started, forwarded = false, {}
   nefor.engine.cwd = function() return root end
-  local deliver = nefor.engine.deliver
-  nefor.engine.deliver = function(peer, payload)
+  local deliver = nefor.engine.record_write
+  nefor.engine.record_write = function(peer, payload)
     if peer ~= gate.name then return deliver(peer, payload) end
     forwarded[#forwarded + 1] = nefor.json.decode(payload).body.kind
     return true
@@ -349,7 +349,7 @@ do
   reply(native.id, { ok = true, root = root })
   gate.receive_msg(result, false)
   assert(seen_notice and forwarded[2] == gate_translator.kinds.outbound_tool_invoke and forwarded[3] == "tool-gate.set_mode")
-  nefor.engine.send, nefor.engine.deliver = capture, deliver
+  nefor.engine.send, nefor.engine.record_write = capture, deliver
 
   start("lost-peer", "nested")
   actions.process_lost("git-worktree")
@@ -359,5 +359,5 @@ do
   assert(invoke(example, "discover_instruction_files", { path = "nested", scope = "subfolders" }).output)
   assert(not request, "subfolder discovery must not request Git even when the peer is lost")
   io.popen = popen
-  nefor.engine.send, nefor.engine.deliver = send, nil
+  nefor.engine.send, nefor.engine.record_write = send, nil
 end

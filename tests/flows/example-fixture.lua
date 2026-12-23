@@ -71,6 +71,10 @@ return function(phase, value)
     if id == "F-busy-and-cancel/approval" then dofile(dir .. "/cancel-hook.lua") end
     if id == "F-status-and-errors" and os.getenv("NEFOR_FLOW_BUGS") == "1" then buggy_actor() end
   elseif phase == "actor-start" then
+    if id == "F-plain-turn/provider-pressure" then
+      local _, mag = find_actor(value, "mag")
+      dofile(dir .. "/tap.lua")(mag)
+    end
     if id == "F-workflows" then
       -- The end of the previous turn can follow the next submission.
       local waiting = false

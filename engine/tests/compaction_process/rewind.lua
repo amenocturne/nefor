@@ -1,7 +1,6 @@
 -- Synthetic messages only: real engine, manager, session persistence and restart.
 package.path = ROOT .. "/lua/?.lua;" .. ROOT .. "/lua/?/init.lua;" .. package.path
 local actor = require("core.actor")
-invoke_from_plugin_batch = actor.invoke_from_plugin_batch
 actor.install()
 local emit_as = require("core.envelope").emit_as
 local json = nefor.json

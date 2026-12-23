@@ -244,7 +244,7 @@ local native, published = {}, {}
 local old_engine = nefor.engine
 nefor.engine = {
   now = function() return "t" end,
-  deliver = function(peer, payload)
+  record_write = function(peer, payload)
     eq(peer, provider)
     native[#native + 1] = payload
     return true
@@ -252,7 +252,7 @@ nefor.engine = {
   send = function(payload) published[#published + 1] = json.decode(payload).body end,
 }
 
-local function write(value) return nefor.engine.deliver(provider, json.encode(value)) end
+local function write(value) return nefor.engine.record_write(provider, json.encode(value)) end
 
 local function native_frames(baseline_input)
   local t = adapter.translator(provider, { send = write })

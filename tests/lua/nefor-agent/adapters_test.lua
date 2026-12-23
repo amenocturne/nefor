@@ -56,7 +56,7 @@ local function build_provider_chain(name, opts)
     watermark = function() return 0 end,
   }
   local spec = openai_provider.spawn_spec(name, { "/bin/true" }, opts)
-  spec.send = function(value) return nefor.engine.deliver(name, json.encode(value)) end
+  spec.send = function(value) return nefor.engine.record_write(name, json.encode(value)) end
   return { from_plugin = spec.from_plugin, to_plugin = spec.to_plugin }
 end
 
@@ -186,7 +186,7 @@ local function mag_owner()
   reset()
   local mag = require("nodes.mag_process")({ "mag-plugin" }, { publish = function() return false end },
     { wire_open = function() return true end, close_wire = function() end })
-  mag.child = { write = function(_, line) return nefor.engine.deliver(mag.name, line) end }
+  mag.child = { write = function(_, line) return nefor.engine.record_write(mag.name, line) end }
   return mag
 end
 

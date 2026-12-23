@@ -9,9 +9,9 @@ end
 -- composition does under a flood of its own events. The timer must get its
 -- turn during the flood, not only after it ends.
 local LIMIT = 3000
-nefor.plugins.spawn({name = 'flood-peer', command = {fixture, 'owned-subscription-peer', dir}})
-function invoke_from_plugin_batch(source, lines)
-    assert(source == 'flood-peer' and #lines == 1 and lines[1] == 'begin')
+
+local function on_stdout(line)
+    assert(line == 'begin')
     assert(nefor.engine.try_send_indexed('flood-go'))
 end
 
@@ -36,3 +36,8 @@ fixture_subscribe(function(row)
     end)
     assert(nefor.engine.try_send_indexed('{"body":{"kind":"test.flood"}}'))
 end)
+
+assert(nefor.spawn {
+    command = {fixture, 'owned-subscription-peer', dir},
+    on_stdout = on_stdout,
+})

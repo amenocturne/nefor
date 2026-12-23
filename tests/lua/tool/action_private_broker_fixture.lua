@@ -13,7 +13,6 @@ assert(imported)
 nefor.bus.set_resumed_predicate(function(position) return position <= count end)
 local emit = require("core.envelope").emit_as
 local event = require("core.event")
-invoke_from_plugin_batch = require("core.actor").invoke_from_plugin_batch
 
 local function check(ok, message)
   if ok then return end
@@ -46,23 +45,19 @@ adapter.command = { "/bin/sh", "-c", [=[
     esac
   done
 ]=], "fixture", nefor.fs.data_root() .. "/native.jsonl" }
-local deliver = nefor.engine.deliver
-nefor.engine.deliver = function(peer, payload)
-  check(peer ~= "basic-tools" or not payload:find("action.result.pending", 1, true),
-    "private marker leaked to native egress")
-  return deliver(peer, payload)
-end
--- Mark on the bus that the detached result line has been handled.
-local from_plugin_lines = adapter.from_plugin_lines
-adapter.from_plugin_lines = function(lines)
-  from_plugin_lines(lines)
-  for _, line in ipairs(lines) do
-    if line:find("detached-result-absent", 1, true) then emit("fixture", nil, { kind = "fixture.native_fence" }) end
-  end
+local on_stdout = adapter.on_stdout
+adapter.on_stdout = function(line)
+  on_stdout(line)
+  if line:find("detached-result-absent", 1, true) then emit("fixture", nil, { kind = "fixture.native_fence" }) end
 end
 runtime.install()
 runtime.spawn(actions)
 runtime.spawn(adapter)
+local child = adapter.child
+adapter.child = { write = function(_, payload)
+  check(not payload:find("action.result.pending", 1, true), "private marker leaked to native egress")
+  return child:write(payload)
+end }
 runtime.spawn(sessions)
 local terminals, markers, fence = 0, 0, false
 runtime.spawn {

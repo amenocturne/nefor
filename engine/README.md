@@ -12,15 +12,15 @@ no line-size or queue cap. It reports slow readers without dropping messages.
 
 Only `Publish` appends to the ordered in-memory log. Each row is an opaque
 string. `ReadFrom` opens a stream at a one-based position for replay and
-later appends. Stdout, pipe faults and exits queue for the spawning client
+later appends. Stdout, stderr, pipe faults and exits queue for the spawning client
 until it opens a read. These observations are live only; neither they nor
 direct writes to process stdin enter the log.
 
 A failed spawn returns an error to the caller. For a running process,
-the engine drains stdout before reporting exit. An ordinary process exit
+the engine drains stdout and stderr before reporting exit. An ordinary process exit
 does not stop the engine. An explicit `Exit` or termination of the initial
 command does.
 
-The engine writes diagnostics to stderr. Processes share that destination
-without labels, filtering or reformatting. The wrapper normally appends
+The engine writes diagnostics to stderr. The executor forwards child stderr
+unless the config provides a handler. The wrapper normally appends
 engine stderr to a file for the TUI and leaves it on stderr for headless runs.

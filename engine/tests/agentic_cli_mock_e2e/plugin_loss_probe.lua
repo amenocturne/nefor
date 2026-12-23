@@ -5,10 +5,13 @@ return function(phase, value)
     assert(f:write(nefor.json.encode(event), "\n"))
     assert(f:close())
   end
-  local consume = on_process_observation
-  on_process_observation = function(observation)
-    trace(observation)
-    consume(observation)
+  for _, spec in ipairs(value.actors) do
+    if spec.command then
+      spec.watch_exit = function(code, exit)
+        trace { kind = "exit", peer = spec.name, code = code }
+        exit(code)
+      end
+    end
   end
   nefor.bus.on_event("agentic_loop.request_completed", function(entry)
     if not entry.historical then trace(nefor.json.decode(entry.payload).body) end

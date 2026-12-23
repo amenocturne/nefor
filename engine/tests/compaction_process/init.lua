@@ -2,7 +2,6 @@ package.path=table.concat({ROOT.."/lua/?.lua",ROOT.."/lua/?/init.lua",ROOT.."/pl
 local example = ROOT .. "/examples/nefor-agent"
 package.path = example .. "/?.lua;" .. example .. "/?/init.lua;" .. package.path
 local actor=require("core.actor")
-invoke_from_plugin_batch=actor.invoke_from_plugin_batch
 actor.install()
 -- A resumed case seeds its saved session before anything else reaches the log.
 local resume_phase = CASE:match("^resume%-") and os.getenv("COMPACTION_TEST_PHASE") == "resume"
@@ -99,12 +98,17 @@ local mag = require("nodes.mag_process")({
   BIN .. "/mag-plugin", "--nodes", example .. "/nodes/declarations.json",
   "--lua-root", ROOT .. "/lua", "--tool-gate", "tool-gate",
 }, settlements, require("libs.compositors.private-tool-replies").new { source = source.name })
+local pressure_exit
+if compile_pressure then mag.on_exit = function(code) pressure_exit(code) end end
 actor.spawn(mag)
 actor.spawn(mag.node(require("nodes.nudges")))
 actor.spawn(mag.node(require("nodes.model_turn"), require("nodes.turn.tools").registered({ source })))
 actor.spawn(mag.node(require("nodes.options")))
 if authored_cancel then return dofile(ROOT .. "/engine/tests/compaction_process/authored-cancel.lua") end
-if compile_pressure then return dofile(ROOT .. "/engine/tests/compaction_process/compile-pressure.lua") end
+if compile_pressure then
+  pressure_exit = dofile(ROOT .. "/engine/tests/compaction_process/compile-pressure.lua")
+  return
+end
 if admission_case then
   local start = dofile(ROOT .. "/engine/tests/compaction_process/admission.lua")
   return start(service)

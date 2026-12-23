@@ -65,7 +65,6 @@ fn install_mock_engine_and_test_helpers(lua: &Lua) -> mlua::Result<()> {
         // executor would decode. Each `send` adds an entry; `deliver` does
         // not.
         bus_log: Mutex<Vec<BusEntry>>,
-        plugins: Mutex<Vec<String>>,
     }
     #[derive(Clone)]
     struct BusEntry {
@@ -76,7 +75,6 @@ fn install_mock_engine_and_test_helpers(lua: &Lua) -> mlua::Result<()> {
     let shared = std::sync::Arc::new(Shared {
         calls: Mutex::new(Vec::new()),
         bus_log: Mutex::new(Vec::new()),
-        plugins: Mutex::new(Vec::new()),
     });
 
     // nefor.engine.send(payload, target?) — record the call. Matches the
@@ -117,7 +115,7 @@ fn install_mock_engine_and_test_helpers(lua: &Lua) -> mlua::Result<()> {
     })?;
     engine_tbl.set("send", send_fn)?;
 
-    // nefor.engine.deliver(peer, payload) — mock surface for the
+    // nefor.engine.record_write(peer, payload) — mock surface for the
     // per-peer fan-out path. From the Lua test's point of view a
     // delivery looks identical to a targeted send (same recorded
     // shape in `_test.calls()`); the broker-side distinction (no
@@ -130,18 +128,7 @@ fn install_mock_engine_and_test_helpers(lua: &Lua) -> mlua::Result<()> {
         s_deliver.calls.lock().unwrap().push((Some(peer), payload));
         Ok(true)
     })?;
-    engine_tbl.set("deliver", deliver_fn)?;
-
-    let s2 = std::sync::Arc::clone(&shared);
-    let plugins_fn = lua.create_function(move |lua, _: ()| {
-        let names = s2.plugins.lock().unwrap().clone();
-        let arr = lua.create_table()?;
-        for (i, n) in names.into_iter().enumerate() {
-            arr.set(i + 1, lua.create_string(&n)?)?;
-        }
-        Ok(arr)
-    })?;
-    engine_tbl.set("plugins", plugins_fn)?;
+    engine_tbl.set("record_write", deliver_fn)?;
 
     // nefor.engine.now() — return a fixed ISO-8601 string. Tests don't
     // inspect timestamp values; a stable dummy is enough.
@@ -222,20 +209,6 @@ fn install_mock_engine_and_test_helpers(lua: &Lua) -> mlua::Result<()> {
         Ok(())
     })?;
     test_tbl.set("bus_log_clear", bus_log_clear_fn)?;
-
-    // _test.set_plugins({ "a", "b" }) — override the plugin list that
-    // nefor.engine.plugins() returns.
-    let s5 = std::sync::Arc::clone(&shared);
-    let set_plugins_fn = lua.create_function(move |_, tbl: mlua::Table| {
-        let mut out = Vec::new();
-        for pair in tbl.pairs::<i64, String>() {
-            let (_i, v) = pair?;
-            out.push(v);
-        }
-        *s5.plugins.lock().unwrap() = out;
-        Ok(())
-    })?;
-    test_tbl.set("set_plugins", set_plugins_fn)?;
 
     lua.globals().set("_test", test_tbl)?;
     Ok(())

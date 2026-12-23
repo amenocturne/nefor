@@ -7,7 +7,7 @@ assert(run.code == 7 and run.stdout == "sample" and run.stderr == "failure" and 
 assert(nefor.json.decode(nefor.json.encode({ value = run.stdout })).value == "sample")
 assert(nefor.fs.is_dir(NEFOR_CONFIG_DIR))
 assert(type(nefor.fs.mkdir_p) == 'function' and type(nefor.fs.read) == 'function')
-assert(type(nefor.process.spawn) == 'function' and type(nefor.plugins.spawn) == 'function')
+assert(type(nefor.spawn) == 'function')
 assert(type(nefor.log.info) == 'function')
 assert(not pcall(nefor.engine.exit, 'soon'))
 

@@ -47,7 +47,7 @@ return function(phase, value)
           local reply = inspector.take_reply { from = ev.decoded.from, body = ev.body,
             original_broadcast_step = replay.original_broadcast_step(entry) }
           if reply then
-            local ok, err = nefor.engine.deliver("nefor-tui", reply)
+            local ok, err = peer.child:write(reply)
             assert(ok, err and err.message)
           end
         elseif ev.kind ~= protocol.inspector_request_pending.kind then

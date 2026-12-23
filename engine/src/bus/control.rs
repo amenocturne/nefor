@@ -81,11 +81,6 @@ pub enum BusCommand {
         request_id: NonZeroU64,
         peer: ProcessName,
     },
-    /// List current process names.
-    Peers {
-        /// Correlation ID echoed by the broker.
-        request_id: NonZeroU64,
-    },
     /// Append the entire batch at consecutive positions.
     Publish {
         /// Correlation ID echoed by the broker.
@@ -113,13 +108,6 @@ pub enum BusFrame {
         request_id: NonZeroU64,
         /// Error when the operation could not be completed.
         error: Option<ProcessError>,
-    },
-    /// Names of currently connected processes.
-    Peers {
-        /// Correlation ID for this operation.
-        request_id: NonZeroU64,
-        /// Names of processes with open input.
-        peers: Vec<ProcessName>,
     },
     /// An owner-only notification interleaved with entries of the same read.
     Observation {

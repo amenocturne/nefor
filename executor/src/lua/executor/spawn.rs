@@ -145,7 +145,7 @@ pub(super) fn dispatch(
     lua: &Lua,
     children: &Table,
     observation: &ProcessObservation,
-) -> mlua::Result<bool> {
+) -> mlua::Result<()> {
     use ProcessObservation::*;
     let peer = match observation {
         Stdout { peer, .. }
@@ -154,7 +154,7 @@ pub(super) fn dispatch(
         | TransportError { peer, .. } => peer.as_str(),
     };
     let Some(callbacks) = children.get::<Option<Table>>(peer)? else {
-        return Ok(false);
+        return Ok(());
     };
     match observation {
         Stdout { lines, .. } => {
@@ -186,5 +186,5 @@ pub(super) fn dispatch(
         }
         TransportError { .. } => {}
     }
-    Ok(true)
+    Ok(())
 }

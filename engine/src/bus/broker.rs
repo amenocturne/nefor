@@ -494,16 +494,6 @@ impl Bus {
                     error: result.err(),
                 }
             }
-            BusCommand::Peers { request_id } => {
-                let mut peers: Vec<_> = self
-                    .peers
-                    .iter()
-                    .filter(|(id, p)| **id != self.initial && !p.input_closed)
-                    .map(|(_, p)| p.name.clone())
-                    .collect();
-                peers.sort_by(|l, r| l.as_str().cmp(r.as_str()));
-                BusFrame::Peers { request_id, peers }
-            }
             BusCommand::Exit { .. } => unreachable!("exit needs no receipt"),
         }
     }

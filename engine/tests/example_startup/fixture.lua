@@ -48,16 +48,18 @@ local function capability_loss(loop)
   local completions, rejected, deliver_loss = observe_sends(ids)
   -- Keep the worktree open away from the real process; the fixture answers it.
   local delivery
-  local deliver = nefor.engine.deliver
-  nefor.engine.deliver = function(peer, payload)
-    local request = peer == "git-worktree" and json.decode(payload)
+  local git_name = "git-worktree"
+  local git = specs[git_name]
+  local child = git.child
+  git.child = { write = function(_, payload)
+    local request = git_name == "git-worktree" and json.decode(payload)
     if request and request.operation == "git_worktree_open" then
       assert(delivery == nil, "unexpected second worktree invocation")
-      delivery = { peer = peer, request = request }
+      delivery = { peer = git_name, request = request }
       return true
     end
-    return deliver(peer, payload)
-  end
+    return child:write(payload)
+  end }
 
   local function check_loss(peer, trigger)
     local request = { "request-" .. peer }
@@ -80,9 +82,9 @@ local function capability_loss(loop)
       },
     }) })
     assert(delivery, "worktree open was not dispatched")
-    spec.from_plugin_lines({ json.encode({ id = delivery.request.id, output = {
+    spec.on_stdout(json.encode({ id = delivery.request.id, output = {
       ok = false, error = { operation = "open", kind = "missing", message = "fixture: worktree not found" },
-    } }) })
+    } }))
   end)
   check_loss("lead-workflow", function(spec, id)
     -- Validation produces a tool response without consulting workflow state.

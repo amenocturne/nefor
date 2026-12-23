@@ -39,15 +39,12 @@ else
   exercise('compat-boot')
 end
 
-nefor.plugins.spawn {
-  name = 'ready-peer',
-  command = { '/bin/sh', '-c', 'printf "{}\\n"; cat >/dev/null' },
-}
-local started = false
-function invoke_from_plugin_batch()
-  if started then return end
-  started = true
+local function ready()
   exercise('live')
   rejected(refuse, 'must opt in during config boot')
   nefor.engine.exit(0)
 end
+assert(nefor.spawn {
+  command = { '/bin/sh', '-c', 'printf "{}\\n"; cat >/dev/null' },
+  on_stdout = ready,
+})

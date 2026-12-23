@@ -217,14 +217,6 @@ fn install_stub_nefor(lua: &Lua) -> mlua::Result<()> {
     engine_tbl.set("send", send_fn)?;
     let now_fn = lua.create_function(|_, _: ()| Ok("2026-05-08T00:00:00.000Z".to_owned()))?;
     engine_tbl.set("now", now_fn)?;
-    let plugins_fn = lua.create_function(|lua, _: ()| {
-        let arr: Table = match lua.globals().get::<Value>("_engine_plugins")? {
-            Value::Table(t) => t,
-            _ => lua.create_table()?,
-        };
-        Ok(arr)
-    })?;
-    engine_tbl.set("plugins", plugins_fn)?;
     let exit_fn = lua.create_function(|_, _: mlua::Variadic<Value>| Ok(()))?;
     engine_tbl.set("exit", exit_fn)?;
     nefor.set("engine", engine_tbl)?;

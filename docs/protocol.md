@@ -12,12 +12,12 @@ to the config, through `lua/libs/sessions`.
 
 A plugin is a process the config starts. It never touches the bus. Each
 plugin's stdout lines go, as written, to the Lua actor that spawned it
-(`actor.invoke_from_plugin_batch` in `lua/core/actor.lua`); that actor decides
+(`spec.on_stdout` in `lua/core/actor.lua`); that actor decides
 what to publish and what to write to the plugin's stdin.
 
 ## Plugin lines
 
-Stdin and stdout carry lines; stderr is logging and never reaches the bus.
+Stdin and stdout carry lines; stderr goes to the caller or the executor’s stderr.
 Inside the repository every plugin speaks JSON lines, built on
 `lua/libs/json-lines-plugin`:
 
@@ -29,7 +29,7 @@ Inside the repository every plugin speaks JSON lines, built on
   (`git-worktree` reads `{id, operation, args}`);
 - each line is handled on its own: a line that fails to decode or to handle is
   logged and skipped, and a failed line with a string `id` is answered through
-  the actor's `on_failed`, or raised again after the batch;
+  the actor's `on_failed`, or raised again for that line;
 - there are no size limits.
 
 The runner starts `command[1]` directly; it does not invoke a shell, set a
@@ -46,12 +46,11 @@ The Lua executor exposes these `nefor.engine` bindings:
 - `nefor.engine.try_send(payload, target?)` uses the same publication path and returns `true, nil` on success or `nil, { code, message }` on admission rejection. `code` is `invalid_framing`; `message` is the executor's diagnostic string. Invalid Lua arguments still raise.
 - `nefor.engine.try_send_indexed(payload, target?)` opts into an append receipt. It returns `index, nil` on success or the same `nil, { code, message }` on rejection. `index` is the one-based position the engine assigned when appending, including any published saved prefix and intervening rows. It identifies an occurrence only within this in-memory log, not a delivery, a saved journal position, or an application sequence.
 - `nefor.engine.check_frame(payload)` checks the same framing without publishing, delivering, or writing to the bus log. It returns the same success or error values as `try_send`; it does not reserve delivery capacity.
-- `nefor.engine.deliver(peer, payload)` queues one line for a peer’s stdin without appending a bus-log entry.
-- `nefor.engine.deliver_batch(peer, payloads)` queues a finite ordered batch for one peer without appending bus-log entries. Earlier deliveries are written first; later deliveries and connection close cannot overtake the batch.
+- `child:write(payload)` queues one line on the child’s stdin without logging it on the bus.
 
-All six bindings normalize one optional final LF and reject remaining literal LF. JSON-escaped `\\n` remains ordinary content; this check does not parse JSON, and no size limit applies. Rejected sends publish nothing. `deliver_batch` validates every member before any enqueue: a later invalid member admits none.
+All five bindings normalize one optional final LF and reject remaining literal LF. JSON-escaped `\\n` remains ordinary content; this check does not parse JSON, and no size limit applies. Rejected sends publish nothing.
 
-Both delivery calls return `true, nil` on enqueue or `nil, { code, message }` on refusal. The code is `invalid_framing`, `unavailable` (no open input), or `writer_closed` (the writer disconnected during enqueue). Enqueue does not confirm writing, consumption or execution. Do not retry a batch: a writer failure can leave a prefix queued. A refusal settles only the matching request; only observed process loss settles all outstanding requests for that peer.
+`child:write` returns `true, nil` on enqueue or `nil, { code, message }` on refusal. The code is `invalid_framing`, `unavailable` (no open input), or `writer_closed` (the writer disconnected during enqueue). Enqueue does not confirm writing, consumption or execution. A refusal settles only the matching request; only observed process loss settles all outstanding requests for that peer.
 
 Invalid arguments still raise. `send` raises on admission failure; `nefor.engine.error_kind(err)` identifies `invalid_framing` on the caught error. All three send bindings are publication, not delivery acknowledgements: the optional target is routing metadata consumed by Lua, and may identify an in-VM actor.
 
@@ -119,16 +118,13 @@ A line a plugin's actor cannot decode or handle is logged and skipped; it fails
 only itself. Actors report failures for the requests they handle.
 
 When a Lua callback raises, the executor logs the error and publishes
-`{"kind":"actor.handler_failed","message":"…"}` from `engine`, for every kind of
+`{"kind":"actor.handler_failed","message":"…"}` from `lua-executor`, for every kind of
 callback. The message is valid UTF-8 of about 2 KB at most. An error raised
 while handling this event is only logged. It reports a bug and is not the
 outcome of any request.
 
 Writer queues have no cap: a peer that reads slowly is never dropped or cut off; the engine logs how far behind it is (lines, bytes, the oldest line's age) and whether it is still reading. Frame admission does not bound serialization or value-construction allocations.
 
-Process observations queue for the spawning client until it opens a read with `ReadFrom`. They are never replayed. The executor passes stdout to `invoke_from_plugin_batch` and reports faults and exits to `on_process_observation(observation)` on the Lua owner thread:
+Process observations queue for the spawning client until it opens a read with `ReadFrom`. They are never replayed. The executor runs each child's callbacks on the Lua owner thread. A broken pipe is logged, not a process exit. Invalid UTF-8 or a read failure on stdout closes the child's input. Already accepted writes may still be lost; a live child that stops reading and never exits can leave requests unanswered.
 
-- `transport_error { peer, phase, reason }`: a framing, read or write fault on that process's pipes. `phase` is `read`, `write`, or `flush`; `reason.kind` is `invalid_utf8`, `read_io`, `write_io`, or `flush_io`. A pipe fault does not invent an exit.
-- `exit { peer, outcome }`: the OS wait outcome, `clean_exit`, `exit_code` (with `code`), `signal` (with `signal`), `crash`, or `unknown`. Every stdout line the process wrote before exiting has already reached Lua.
-
-A failed spawn returns a `ProcessResult` error, not an exit observation. Ordinary process exits do not stop the engine. The engine exits on `nefor.engine.exit(code)` or when the initial command terminates. There is no shutdown message: the config can close stdin with `nefor.engine.close_input(peer)` and the plugin stops on EOF. See `examples/nefor-agent/runtime/shutdown.lua` for the example’s stop policy.
+A failed spawn returns a `ProcessResult` error, not an exit observation. Ordinary process exits do not stop the engine. The engine exits on `nefor.engine.exit(code)` or when the initial command terminates. There is no shutdown message: the config can close stdin with `child:close()` and the plugin stops on EOF. See `examples/nefor-agent/runtime/shutdown.lua` for the example’s stop policy.

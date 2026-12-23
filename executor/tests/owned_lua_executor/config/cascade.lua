@@ -9,9 +9,9 @@ end
 -- One peer line starts a cascade in which every handler appends the next row.
 -- It must run to the end with no further peer traffic, including a subscriber
 -- registered mid-cascade that catches up before appending.
-nefor.plugins.spawn({name = 'cascade-peer', command = {fixture, 'owned-subscription-peer', dir}})
-function invoke_from_plugin_batch(source, lines)
-    assert(source == 'cascade-peer' and #lines == 1 and lines[1] == 'begin')
+
+local function on_stdout(line)
+    assert(line == 'begin')
     assert(nefor.engine.try_send_indexed('cascade-go'))
 end
 
@@ -37,3 +37,8 @@ fixture_subscribe(function(row)
     end)
     assert(nefor.engine.try_send_indexed('{"body":{"kind":"test.start"}}'))
 end)
+
+assert(nefor.spawn {
+    command = {fixture, 'owned-subscription-peer', dir},
+    on_stdout = on_stdout,
+})

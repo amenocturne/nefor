@@ -32,14 +32,10 @@
 ---@field executable fun(): string?, string?
 ---@field now fun(): string
 ---@field cwd fun(): string?, string?
----@field plugins fun(): string[]
 ---@field defer fun(callback: fun())
----@field deliver fun(peer: string, payload: string): true?, nefor.DeliveryError?
----@field deliver_batch fun(peer: string, payloads: string[]): true?, nefor.DeliveryError?
 ---@field send fun(...: any)
 ---@field try_send fun(...: any): any
 ---@field try_send_indexed fun(...: any): any
----@field close_input fun(peer: string): true?, nefor.DeliveryError?
 ---@field error_kind fun(value: any): string?
 ---@field check_log_entry fun(value: any): true?, nefor.LogEntryError?
 ---@field check_frame fun(value: any): any
@@ -90,28 +86,9 @@
 ---@field on_fold fun(handler: fun(...: any), with_index?: any)
 ---@field on_entry fun(handler: fun(...: any))
 
----@class nefor.process.Handle
----@field kill fun(self: nefor.process.Handle)
----@field write_stdin fun(self: nefor.process.Handle, bytes: string)
-
----@class nefor.process.SpawnOptions
----@field cmd string
----@field args? string[]
----@field cwd? string
----@field env? table<string, string>
----@field stdin? string
----@field stdin_piped? boolean
----@field on_stdout? fun(line: string)
----@field on_stderr? fun(line: string)
----@field on_exit? fun(code: integer)
-
 ---@class nefor.process
----@field spawn fun(opts: nefor.process.SpawnOptions): nefor.process.Handle?, string?
 ---@field after fun(...: any): any
 ---@field connect_unix_lines fun(...: any): any
-
----@class nefor.plugins
----@field spawn fun(opts: table): any
 
 ---@class nefor.runtime
 ---@field argv string[]
@@ -139,7 +116,6 @@
 ---@field log nefor.log
 ---@field bus nefor.bus
 ---@field process nefor.process
----@field plugins nefor.plugins
 ---@field runtime nefor.runtime
 ---@field [string] any
 nefor = {}
@@ -152,11 +128,3 @@ NEFOR_CONFIG_DIR = nil
 ---@class tui
 ---@field [string] any
 tui = {}
-
---- Entry points the executor looks up by name after the config has loaded.
----@type fun(...: any): any
-invoke_from_plugin = nil
----@type fun(...: any): any
-invoke_from_plugin_batch = nil
----@type fun(...: any): any
-on_process_observation = nil

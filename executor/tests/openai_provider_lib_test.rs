@@ -88,7 +88,7 @@ fn install_stub_nefor(lua: &Lua) -> mlua::Result<()> {
         log.set(n + 1, row)?;
         Ok((Some(true), None))
     })?;
-    engine_tbl.set("deliver", deliver_fn)?;
+    engine_tbl.set("record_write", deliver_fn)?;
 
     let send_fn = lua.create_function(|lua, args: mlua::Variadic<Value>| {
         let payload = match args.first() {
@@ -115,11 +115,6 @@ fn install_stub_nefor(lua: &Lua) -> mlua::Result<()> {
     let now_fn = lua.create_function(|_, _: ()| Ok("2026-05-12T00:00:00.000Z".to_owned()))?;
     engine_tbl.set("now", now_fn)?;
 
-    let plugins_fn = lua.create_function(|lua, _: ()| {
-        let arr: Table = lua.create_table()?;
-        Ok(arr)
-    })?;
-    engine_tbl.set("plugins", plugins_fn)?;
     nefor.set("engine", engine_tbl)?;
 
     lua.globals().set("nefor", nefor)?;

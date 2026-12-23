@@ -7,7 +7,6 @@ local sessions = require('nefor.session_protocol')
 local protocol = require('nefor.provider_protocol')
 local agent = require('libs.compositors.provider')
 local adapter = require('chatgpt-provider')
-invoke_from_plugin_batch = actor.invoke_from_plugin_batch
 actor.install()
 
 local shared = not OWNED and require('libs.conversation-manager.service').new()

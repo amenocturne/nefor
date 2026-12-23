@@ -10,7 +10,7 @@
 //! distinct `--name` so the emitted/consumed event kinds
 //! (`<name>.completion.request`, `<name>.completion.event`, …) don't collide on the bus.
 //!
-//! Why CLI flags and not env vars: the engine's `nefor.plugins.spawn`
+//! Why CLI flags and not env vars: the engine's `nefor.spawn`
 //! intentionally does not propagate per-instance env to child processes,
 //! so per-instance config has to ride on the command line. `--api-key`
 //! still falls back to `OPENAI_PROVIDER_API_KEY` so users can keep

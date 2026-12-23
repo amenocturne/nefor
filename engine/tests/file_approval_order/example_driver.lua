@@ -1,9 +1,9 @@
-return function(case, session, roots, gate, backend)
+return function(case, session, roots, gate, backend, actors)
   local emit = require("core.envelope").emit_as
   local lost = case == "verdict-first" and gate or backend
   local run = "example-file-loss"
   local popup, holding, released = nil, false, false
-  local delivery = nefor.engine.deliver
+  local child
   local function observe(peer, payload)
     if peer == backend then
       local line = nefor.json.decode(payload)
@@ -14,16 +14,14 @@ return function(case, session, roots, gate, backend)
       assert(line.operation ~= 'write_file')
     end
   end
-  nefor.engine.deliver = function(peer, payload)
-    observe(peer, payload)
-    return delivery(peer, payload)
-  end
-  -- A drained write execute is delivered with a reply registration.
-  local deliver_action = nefor.engine.deliver_action
-  if deliver_action then
-    nefor.engine.deliver_action = function(peer, scope, payload)
-      observe(peer, payload)
-      return deliver_action(peer, scope, payload)
+  for _, spec in ipairs(actors) do
+    if spec.name == lost then child = spec.child end
+    if spec.child then
+      local handle = spec.child
+      spec.child = { write = function(_, payload)
+        observe(spec.name, payload)
+        return handle:write(payload)
+      end }
     end
   end
   local function event(entry)
@@ -37,7 +35,7 @@ return function(case, session, roots, gate, backend)
   end
   local function stop()
     -- The lost peer ends at EOF on its stdin.
-    nefor.engine.close_input(lost)
+    assert(child:close())
   end
   local function witness(body)
     local f = assert(io.open("file-loss-trace.jsonl", "a"))
@@ -108,13 +106,13 @@ return function(case, session, roots, gate, backend)
       emit("file-loss-fixture", nil, { kind = "fixture.loss_drained" })
     end
   end)
-  return function(observation, consume)
-    if observation.kind ~= "exit" or observation.peer ~= lost or released then return consume(observation) end
+  return function(peer, code, consume)
+    if peer ~= lost or released then return consume(code) end
     released, holding = true, false
-    witness { kind = "fixture.process_exit", peer = observation.peer, outcome = observation.outcome }
+    witness { kind = "fixture.process_exit", peer = peer, code = code }
     for _, entry in ipairs(mag_held) do FIXTURE_ROUTING.mag_receive(entry) end
     mag_held = {}
-    consume(observation)
+    consume(code)
     if case == "loss-first" then
       emit(gate, nil, { kind = "tool.file_allowed", id = popup.id,
         args = { path = "edited.txt", new_string = "stale verdict" } })

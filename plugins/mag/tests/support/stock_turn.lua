@@ -20,10 +20,10 @@ return function(settlements, specs, translator, canonical_test_handle)
     return true
   end
   local engine = nefor.engine
-  local send, try_send, deliver = engine.send, engine.try_send, engine.deliver
+  local send, try_send = engine.send, engine.try_send
   -- What the config sends the process. Only the node's answers matter here.
-  local function to_process(target, line)
-    assert(target == "mag")
+  mag.child = {}
+  function mag.child:write(line)
     local message = nefor.json.decode(line)
     if message.body.kind == "graph.node.done" then answered = message end
     return true
@@ -45,7 +45,7 @@ return function(settlements, specs, translator, canonical_test_handle)
     queue = {}
     engine.try_send = enqueue
     engine.send = enqueue
-    if source == "mag" then mag.from_plugin_lines { nefor.json.encode(body) }
+    if source == "mag" then mag.on_stdout(nefor.json.encode(body))
     else enqueue(nefor.json.encode { type = "event", from = source, ts = "test", body = body }) end
     local i = 1
     while i <= #queue do
@@ -59,9 +59,7 @@ return function(settlements, specs, translator, canonical_test_handle)
       actor.receive_msg { origin = "step", payload = payload }
       engine.send = send
       if env.body.kind == "graph.node.done.pending" then
-        engine.deliver = to_process
         mag.receive_msg { origin = "step", payload = payload }
-        engine.deliver = deliver
         row.done, answered = assert(answered), nil
         row.request_fire = fire
       elseif env.from ~= "conversation-manager" then

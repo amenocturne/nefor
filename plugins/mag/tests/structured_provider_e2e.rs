@@ -6,7 +6,7 @@
 //! runtime owns canonical draft validation and typed completion, while its public provider request
 //! stays thin. The harness runs the shipped canonical manager and provider compositor in Lua,
 //! services append acknowledgments and preparation/context reads, and delivers the compositor's
-//! native request to the provider process at the in-process `engine.deliver` seam. The providers still own their HTTP
+//! native request to the provider process through the translator’s send function. The providers still own their HTTP
 //! request controls. The local servers only inspect the resulting wire request and return a
 //! deterministic draft-edit and standalone-submission tool calls.
 

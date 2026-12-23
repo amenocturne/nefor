@@ -6,13 +6,12 @@ fixture_subscribe(function(row)
     folded = row.payload
 end)
 nefor.bus.on_entry(function(row) subscribed = row.payload end)
-function invoke_from_plugin(peer, line)
-    assert(peer == 'witness' and line == 'last result')
+local function on_stdout(line)
+    assert(line == 'last result')
     nefor.engine.send(line)
 end
-function on_process_observation(observation)
-    assert(observation.kind == 'exit' and observation.peer == 'witness')
-    assert(observation.outcome.kind == 'exit_code' and observation.outcome.code == 19)
+local function on_exit(code)
+    assert(code == 19)
     assert(folded == 'last result', 'fold did not see the result before exit')
     assert(subscribed == 'last result', 'subscriber did not fold the result before exit')
     assert(rows == 1, 'a live process fact entered the bus')
@@ -20,4 +19,9 @@ function on_process_observation(observation)
     assert(assert(io.open(dir .. '/observation-done', 'w')):close())
     fixture_finish()
 end
-nefor.plugins.spawn({name = 'witness', command = {'/bin/sh', '-c', [[echo 'last result'; exit 19]]}})
+
+assert(nefor.spawn {
+    command = {'/bin/sh', '-c', [[echo 'last result'; exit 19]]},
+    on_stdout = on_stdout,
+    on_exit = on_exit,
+})

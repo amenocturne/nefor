@@ -16,7 +16,6 @@ nefor.bus.set_resumed_predicate(function(position) return position <= count end)
 runtime.install()
 runtime.spawn(sessions)
 -- Keep the real broker running without a provider or tool process.
-nefor.plugins.spawn { name = "idle", command = { "/bin/sh", "-c", "/bin/cat >/dev/null" } }
 runtime.spawn(require("libs.tool-validator").build {
   classifier = "/unused-classifier",
   classifier_args = { ReadOnly = {}, Default = {} },

@@ -41,14 +41,14 @@ local sent, delivered = {}, {}
 nefor.engine = {
   now = function() return 0 end,
   send = function(payload) sent[#sent + 1] = json.decode(payload) end,
-  deliver = function(target, payload)
+  record_write = function(target, payload)
     delivered[#delivered + 1] = { target = target, envelope = json.decode(payload) }
     return true
   end,
 }
 
 local function connect(spec)
-  spec.child = { write = function(_, line) return nefor.engine.deliver(spec.name, line) end }
+  spec.child = { write = function(_, line) return nefor.engine.record_write(spec.name, line) end }
 end
 
 local tools = require("libs.compositors.tools")
@@ -87,10 +87,10 @@ end
 local function lines_backend(actor, peer)
   local backend = actor.attach_peer(peer, {
     invoke = function(id, operation, args)
-      return nefor.engine.deliver(peer, json.encode { id = id, operation = operation, args = args })
+      return nefor.engine.record_write(peer, json.encode { id = id, operation = operation, args = args })
     end,
     cancel = function(id)
-      return nefor.engine.deliver(peer, json.encode { id = id, operation = "capability.cancel" })
+      return nefor.engine.record_write(peer, json.encode { id = id, operation = "capability.cancel" })
     end,
   })
   backend.ready()
@@ -239,14 +239,14 @@ end
 -- settle the gate call, even if a stale native response arrives afterwards.
 do
   local start = #sent
-  local deliver = nefor.engine.deliver
+  local deliver = nefor.engine.record_write
   local rejected
-  nefor.engine.deliver = function(_, payload)
+  nefor.engine.record_write = function(_, payload)
     rejected = json.decode(payload)
     return nil, { code = "invalid_framing", message = "bad request line" }
   end
   invoke(basic, "public-admission", "read_file", { path = "README.md" })
-  nefor.engine.deliver = deliver
+  nefor.engine.record_write = deliver
   eq(rejected.operation, "read_file", "checked native admission attempted")
   assert(rejected.id ~= "public-admission")
   basic_reply { id = rejected.id, output = "late" }
@@ -661,18 +661,18 @@ basic_reply { id = native_id(), output = "late" }
 eq(#sent, settled_count, "no duplicate terminal")
 nefor.engine.send = send
 
-local deliver = nefor.engine.deliver
+local deliver = nefor.engine.record_write
 do
   local before_losses = #losses
   invoke(basic, "accepted-invoke", "read_file", { path = "x" })
   local accepted = native_id()
   local rejected
-  nefor.engine.deliver = function(_, payload)
+  nefor.engine.record_write = function(_, payload)
     rejected = json.decode(payload).id
     return nil, { code = "unavailable", message = "write refused" }
   end
   invoke(basic, "rejected-invoke", "read_file", { path = "y" })
-  nefor.engine.deliver = deliver
+  nefor.engine.record_write = deliver
   assert(last_sent("tool.result", "rejected-invoke").error:find("write refused", 1, true))
   eq(#losses, before_losses, "one refused invocation is not backend loss")
   settled_count = #sent
@@ -694,7 +694,7 @@ for _, stream_failure in ipairs({ false, true }) do
   local id = stream_failure and "rejected-stream-cancel" or "rejected-cancel"
   direct(action.request { id = id, operation = "shell.script", args = { script = "sleep 9", cwd = ".",
     timeout = { present = false, milliseconds = 0 } } })
-  nefor.engine.deliver = function(_, payload)
+  nefor.engine.record_write = function(_, payload)
     if json.decode(payload).operation == "capability.cancel" then
       return nil, { code = "invalid_framing", message = "bad cancel line" }
     end
@@ -718,7 +718,7 @@ for _, stream_failure in ipairs({ false, true }) do
   local before_late = #sent
   basic_reply { id = native_id(), output = "late" }
   eq(#sent, before_late, "late result cannot duplicate settlement after cancel rejection")
-  nefor.engine.deliver, nefor.engine.send = deliver, send
+  nefor.engine.record_write, nefor.engine.send = deliver, send
 end
 
 -- Even when stream, terminal (including fallback), and cancel all fail,
@@ -733,10 +733,10 @@ nefor.engine.send = function(payload)
   if kind == action.stream.kind or kind == action.result.kind then error("invalid_framing") end
   return send(payload)
 end
-nefor.engine.deliver = function() return nil, { code = "invalid_framing", message = "bad cancel line" } end
+nefor.engine.record_write = function() return nil, { code = "invalid_framing", message = "bad cancel line" } end
 basic_reply { id = rejected_native_id, stream = "stdout", text = "rejected" }
 eq(#losses, before_losses + 1, "combined stream, terminal, and cancel failure signals loss once")
-nefor.engine.deliver, nefor.engine.send = deliver, send
+nefor.engine.record_write, nefor.engine.send = deliver, send
 basic_reply { id = rejected_native_id, output = "late" }
 eq(result_count("multiple-rejections"), 0, "late reply is inert even after combined rejection")
 
@@ -886,9 +886,9 @@ end
 do
   local module = require("libs.compositors.private-tool-replies")
   local frames, invokes = {}, {}
-  local saved_send, saved_deliver = nefor.engine.try_send, nefor.engine.deliver
+  local saved_send, saved_deliver = nefor.engine.try_send, nefor.engine.record_write
   nefor.engine.try_send = function(payload) frames[#frames + 1] = { origin = "step", payload = payload }; return true end
-  nefor.engine.deliver = function(target, payload)
+  nefor.engine.record_write = function(target, payload)
     eq(target, "basic-tools")
     invokes[#invokes + 1] = json.decode(payload)
     return true
@@ -933,7 +933,7 @@ do
   eq(invokes[3].id, "write-assess", "discard addresses the pending write")
   eq(#frames, frames_before, "no post-loss result or marker")
   eq(loss_count, 0, "already known MAG loss does not manufacture another loss")
-  nefor.engine.try_send, nefor.engine.deliver = saved_send, saved_deliver
+  nefor.engine.try_send, nefor.engine.record_write = saved_send, saved_deliver
 end
 
 -- A private read reply that cannot reach MAG detaches MAG and hands the
@@ -989,7 +989,7 @@ do
     eq(fields.error, "bad frame")
     warned = warned + 1
   end
-  nefor.engine.deliver = function(peer, payload)
+  nefor.engine.record_write = function(peer, payload)
     if json.decode(payload).body.id == "refused" then return nil, { code = "invalid_framing", message = "bad frame" } end
     return deliver(peer, payload)
   end
@@ -1010,7 +1010,7 @@ do
     eq(delivered[start + i].envelope.from, "basic-tools", "the gate learns each message's sender")
     eq(delivered[start + i].envelope.body.id, id, "queue order is preserved")
   end
-  nefor.engine.deliver, nefor.log.warn = deliver, warn
+  nefor.engine.record_write, nefor.log.warn = deliver, warn
 end
 
 do
@@ -1019,12 +1019,12 @@ do
   local function gate_request(id)
     gate.receive_msg(raw("mag", { kind = "tool-gate.tool.invoke", id = id, name = "read_file", args = { path = "x" } }))
   end
-  nefor.engine.deliver = function(peer)
+  nefor.engine.record_write = function(peer)
     eq(peer, "tool-gate")
     return nil, { code = "unavailable", message = "gate write refused" }
   end
   gate_request("gate-refused")
-  nefor.engine.deliver = deliver
+  nefor.engine.record_write = deliver
   assert(last_sent("tool.result", "gate-refused").error:find("gate write refused", 1, true))
   gate_request("gate-next")
   eq(delivered[#delivered].envelope.body.id, "gate-next", "gate continues after refusal")

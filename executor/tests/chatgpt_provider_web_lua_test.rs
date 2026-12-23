@@ -73,7 +73,7 @@ fn advertises_six_routed_read_tools_with_closed_schemas_and_content_results() {
     let lua = lua_with_adapter();
     lua.load(
         r#"
-        local t = require("chatgpt-provider").translator("chatgpt", { tool_gate = "tool-gate" })
+        local t = require("chatgpt-provider").translator("chatgpt", { tool_gate = "tool-gate", send = send })
         local tools = t.tool_source.advertisement("tool-gate").tools
         local display = require("nefor.tool_display")
         assert(#tools == 6)
@@ -131,7 +131,7 @@ fn maps_each_tool_to_exactly_one_private_command_family() {
     let lua = lua_with_adapter();
     lua.load(
         r#"
-        local t = require("chatgpt-provider").translator("chatgpt", { tool_gate = "tool-gate" })
+        local t = require("chatgpt-provider").translator("chatgpt", { tool_gate = "tool-gate", send = send })
         local cases = {
           { "web_search", { query = "lua", recency_days = 7, domains = nefor.json.decode('["lua.org"]') },
             "search_query", { q = "lua", recency = 7 } },
@@ -181,7 +181,7 @@ fn malformed_arguments_settle_uniformly_without_reaching_the_provider_process() 
     let lua = lua_with_adapter();
     lua.load(
         r#"
-        local t = require("chatgpt-provider").translator("chatgpt", { tool_gate = "tool-gate" })
+        local t = require("chatgpt-provider").translator("chatgpt", { tool_gate = "tool-gate", send = send })
         local invalid = {
           { "web_search", {}, "web_search: missing required argument `query`" },
           { "web_search", { query = "ok", extra = true },
@@ -231,7 +231,7 @@ fn cancel_and_result_translation_preserve_correlation_content_and_opaque_state()
     let lua = lua_with_adapter();
     lua.load(
         r#"
-        local t = require("chatgpt-provider").translator("chatgpt", { tool_gate = "tool-gate" })
+        local t = require("chatgpt-provider").translator("chatgpt", { tool_gate = "tool-gate", send = send })
         local invocation = {
           provider = "chatgpt", model = "gpt-test", session_id = "session-1",
           run_id = "run-1", run_scope = "r1", actor_id = "worker.run-tool",
@@ -310,13 +310,8 @@ fn large_web_result_uses_generic_gate_persistence_with_retrievable_full_payload(
     )
     .expect("install fs");
     let (callback_tx, _callback_rx) = tokio::sync::mpsc::unbounded_channel();
-    nefor_lua_executor::lua::bindings::install_process(
-        &lua,
-        &nefor,
-        callback_tx,
-        Default::default(),
-    )
-    .expect("install process");
+    nefor_lua_executor::lua::bindings::install_process(&lua, &nefor, callback_tx)
+        .expect("install process");
     let engine: Table = nefor.get("engine").expect("engine table");
     nefor_lua_executor::lua::bindings::install_exec(&lua, &engine).expect("install exec");
 
@@ -359,7 +354,7 @@ fn raw_private_web_kinds_from_the_bus_never_reach_the_provider_process() {
     let lua = lua_with_adapter();
     lua.load(
         r#"
-        local t = require("chatgpt-provider").translator("chatgpt", { tool_gate = "tool-gate" })
+        local t = require("chatgpt-provider").translator("chatgpt", { tool_gate = "tool-gate", send = send })
         for _, from in ipairs({ "tool-gate", "worker" }) do
           assert(t.inbound({ type = "event", from = from, body = {
             kind = "chatgpt.web.request", id = "raw-1", name = "web_search",
@@ -379,7 +374,7 @@ fn private_request_does_not_invent_a_missing_model() {
     let request: Table = lua
         .load(
             r#"
-            local t = require("chatgpt-provider").translator("chatgpt", { tool_gate = "tool-gate" })
+            local t = require("chatgpt-provider").translator("chatgpt", { tool_gate = "tool-gate", send = send })
             return assert(t.inbound({ type = "event", from = "tool-gate", body = {
               kind = "chatgpt.tool.invoke", id = "gate-1", name = "web_search",
               args = { query = "test" }, invocation = { actor_id = "worker" } } }))
@@ -397,12 +392,11 @@ fn deliveries_to_the_chatgpt_process_are_json_lines_from_the_provider() {
         .load(
             r#"
             local lines = {}
-            nefor.engine.deliver = function(peer, line)
-              assert(peer == "chatgpt")
-              lines[#lines + 1] = line
+            local function send(value)
+              lines[#lines + 1] = nefor.json.encode(value)
               return true
             end
-            local t = require("chatgpt-provider").translator("chatgpt", { tool_gate = "tool-gate" })
+            local t = require("chatgpt-provider").translator("chatgpt", { tool_gate = "tool-gate", send = send })
             t.deliver({ kind = "chatgpt.models.list_requested" })
             return lines
             "#,
