@@ -2135,6 +2135,17 @@ do
   assert_eq(reply.body.output.active[1].run_id, direct_id,
     "unscoped filtering excludes sibling and grandchild runs")
 
+  -- A worker of the same name in another workflow made from the same program is
+  -- another worker: it neither sees nor stops this one's, and may ask when it did.
+  _test.calls_clear()
+  local namesake = metadata_for(direct_actor, "parent-run-again")
+  invoke_tool_with_metadata("namesake-list", "mag-status", {}, namesake)
+  assert_eq(#tool_result("namesake-list").body.output.active, 0)
+  local other_id = register_run { by = { run_id = "parent-run", actor_id = direct_actor } }.run_id
+  invoke_tool_with_metadata("namesake-kill", "mag-terminate", { run_id = other_id }, namesake)
+  assert_eq(tool_result("namesake-kill").body.output.status, "run_control_unauthorized")
+  assert_eq(registry():get(other_id).stopped_for, nil)
+
   -- Model-supplied caller_id cannot forge the kernel-stamped actor identity.
   _test.calls_clear()
   feed("tool-gate", { kind = "lead-workflow.tool.invoke", id = "forged", name = "mag-status",

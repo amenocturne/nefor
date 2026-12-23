@@ -158,7 +158,7 @@ local function new(opts)
   local registry = Registry.new(KEPT_RUNS)
   local saved = SavedRuns.new(KEPT_RUNS)
   local compiling = {} -- `{ call, caller, finish, stop_judging }` by the id of the request to MAG
-  local asked_at = {}  -- when mag-status last answered, by workflow
+  local asked_at = {}  -- when mag-status last answered, by who asked about what
   local mag_is_gone = false
 
   local source -- the tools, defined below
@@ -696,7 +696,8 @@ local function new(opts)
 
   -- === Saying how they are doing ===
 
-  local function asked_too_soon(about)
+  local function asked_too_soon(caller, about)
+    about = table.concat({ caller.run_id or "", caller.actor_id or "", about }, "/")
     local now = os.time()
     for other, at in pairs(asked_at) do
       if now - at >= STATUS_PAUSE_S then asked_at[other] = nil end
@@ -716,7 +717,7 @@ local function new(opts)
       return call.ok { active = false, run_id = run_id, status = no.code, error_code = no.code, notice = no.message }
     end
     local about = run_id and "run_id " .. run_id or "all runs"
-    if asked_too_soon(about) then
+    if asked_too_soon(caller, about) then
       return call.err("mag-status blocked for " .. about .. ": you called it less than " .. STATUS_PAUSE_S .. "s ago. "
         .. "Graph results arrive automatically — do not poll. "
         .. "Stop calling mag-status and wait for the result to arrive, or address the user.")

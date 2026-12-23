@@ -161,9 +161,12 @@ local function denial(code, text)
 end
 
 -- An agent of a workflow is a worker. It reaches the workflows it started. The
--- lead and the config reach all of them.
+-- lead and the config reach all of them. Two workflows made from one program have
+-- workers of the same name, so the name alone doesn't say who it is.
 local function is_worker(caller) return caller.principal == "subagent" end
-local function started_by(run, caller) return run.caller.actor_id == caller.actor_id end
+local function started_by(run, caller)
+  return run.caller.run_id == caller.run_id and run.caller.actor_id == caller.actor_id
+end
 
 -- The workflow `caller` names, or nil and why not.
 function M:find(run_id, caller)
