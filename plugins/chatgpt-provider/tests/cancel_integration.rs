@@ -46,7 +46,8 @@ async fn an_answer_streams_and_ends_with_everything_it_said() {
     let usage = json!({ "input_tokens": 5, "output_tokens": 2, "total_tokens": 7 });
     request
         .stream(&[
-            json!({ "type": "response.reasoning_summary_text.delta", "delta": "**Look**" }),
+            json!({ "type": "response.reasoning_summary_text.delta", "delta": "**Look" }),
+            json!({ "type": "response.reasoning_text.delta", "delta": "closer" }),
             said("I'll "),
             said("look."),
             made(1, call),
@@ -63,6 +64,7 @@ async fn an_answer_streams_and_ends_with_everything_it_said() {
         [
             "usage",
             "reasoning_delta",
+            "reasoning_delta",
             "text_delta",
             "text_delta",
             "usage",
@@ -73,14 +75,14 @@ async fn an_answer_streams_and_ends_with_everything_it_said() {
         ]
     );
     assert_eq!(events[0]["context_input_accuracy"], "estimated");
-    assert_eq!(events[4]["latest_response_usage"]["total_tokens"], 7);
-    assert_eq!(events[6]["input_tokens"], 5);
-    assert_eq!(events[7]["id"], "call");
-    assert_eq!(events[7]["name"], "read.file");
-    assert_eq!(events[7]["arguments"], json!({ "path": "x" }));
-    let last = &events[8];
+    assert_eq!(events[5]["latest_response_usage"]["total_tokens"], 7);
+    assert_eq!(events[7]["input_tokens"], 5);
+    assert_eq!(events[8]["id"], "call");
+    assert_eq!(events[8]["name"], "read.file");
+    assert_eq!(events[8]["arguments"], json!({ "path": "x" }));
+    let last = &events[9];
     assert_eq!(last["text"], "I'll look.");
-    assert_eq!(last["reasoning"], "1. Look\n");
+    assert_eq!(last["reasoning"], "1. Look\ncloser");
     assert_eq!(last["finish_reason"], "tool_calls");
     let items = &last["provider_context"]["artifact"]["items"];
     assert_eq!(
@@ -246,6 +248,10 @@ async fn a_broken_response_is_taken_back_and_asked_again() {
         assert_eq!(decision["failure_kind"], kind, "{case}");
         assert_eq!(decision["attempt"], 1, "{case}");
         assert_eq!(named("completed").unwrap()["text"], "again", "{case}");
+        let billed = events
+            .iter()
+            .find_map(|event| event.get("billing_components"));
+        assert_eq!(billed.unwrap().as_array().unwrap().len(), 2, "{case}");
     }
 }
 
@@ -348,7 +354,16 @@ async fn a_model_that_refuses_reasoning_is_asked_without_it() {
     assert!(request.body.get("reasoning").is_none());
     assert_eq!(request.body["include"], json!([]));
     request.stream(&answer("done")).await;
-    assert_eq!(provider.last_event("a").await["text"], "done");
+    let events = provider.events("a").await;
+    let billed = events
+        .iter()
+        .find_map(|event| event.get("billing_components"));
+    let billed = billed.unwrap().as_array().unwrap();
+    assert_eq!(
+        billed.len(),
+        2,
+        "the refused request may have cost something"
+    );
 
     provider.ask("b", json!({})).await;
     let request = service.request().await;
@@ -406,8 +421,12 @@ async fn a_cancelled_request_dropped_and_its_id_is_free_again() {
     while provider.next().await["event"] != "retry_decision" {}
     provider.send("completion.cancel", cancel("a")).await;
     provider.ask("a", json!({})).await;
-    service.request().await.stream(&answer("new")).await;
-    assert_eq!(provider.last_event("a").await["text"], "new");
+    // So does one that has its answer.
+    for text in ["new", "newer"] {
+        service.request().await.stream(&answer(text)).await;
+        assert_eq!(provider.last_event("a").await["text"], text);
+        provider.ask("a", json!({})).await;
+    }
 }
 
 fn compaction(id: &str) -> Value {
@@ -431,6 +450,8 @@ async fn a_compaction_sends_the_earlier_checkpoint_and_the_rest_and_returns_a_ne
     assert_eq!(retry["message"], "no response headers after 200ms");
     let request = service.request().await;
     assert_eq!(request.body["service_tier"], "priority");
+    assert_eq!(request.body["reasoning"], json!({ "summary": "concise" }));
+    assert_eq!(request.body["include"], json!([]));
     assert_eq!(
         request.body["input"],
         json!([
@@ -446,6 +467,24 @@ async fn a_compaction_sends_the_earlier_checkpoint_and_the_rest_and_returns_a_ne
     assert_eq!(result["request_id"], "c");
     assert_eq!(result["model"], "gpt-5.5");
     assert_eq!(result["model_context_artifact"]["items"], json!([sealed]));
+
+    // The same ID again, now in a conversation with a tool the service knows
+    // by another name.
+    let tools = json!([{ "name": "read.file" }]);
+    provider
+        .send("tool.register", json!({ "tools": tools }))
+        .await;
+    let mut body = compaction("c");
+    let function = json!({ "name": "read.file", "arguments": "{}" });
+    body["messages"] = json!([
+        { "role": "assistant", "tool_calls": [{ "id": "call", "function": function }] },
+        { "role": "tool", "tool_call_id": "call", "content": "text" },
+    ]);
+    provider.send("compaction.request", body).await;
+    let request = service.request().await;
+    let name = &request.body["tools"][0]["name"];
+    assert_ne!(name, "read.file");
+    assert_eq!(&request.body["input"][0]["name"], name);
 }
 
 /// A cancel needs no answer. After a logout the owner still waits for one.
@@ -540,6 +579,76 @@ async fn refused_credentials_are_refreshed_once_before_the_person_has_to_log_in(
     }
 }
 
+/// Another process may have logged in again: its credentials come first. After
+/// the service has taken the credentials once, everything can be tried again.
+#[tokio::test]
+async fn each_way_to_recover_credentials_is_tried_once() {
+    let service = Service::start().await;
+    let folder = tempfile::tempdir().unwrap();
+    let auth = login(folder.path(), &service, chrono::Duration::zero()).await;
+    let mut provider = Harness::with_auth(&service, auth, StreamLimits::default());
+    let path = folder.path().join("auth.json");
+    let mut other = load(&path).unwrap().unwrap();
+    other.tokens.access_token = AccessToken("other".into());
+    save(&path, &other).unwrap();
+
+    provider.ask("a", json!({})).await;
+    for token in ["Bearer stale", "Bearer other", "Bearer fresh"] {
+        if token == "Bearer fresh" {
+            service.request().await.json(fresh()).await;
+        }
+        let request = service.request().await;
+        assert_eq!(request.header("authorization"), Some(token));
+        if token == "Bearer fresh" {
+            let broken = sse(&[]);
+            request
+                .answer_part("200 OK", "text/event-stream", &broken, 64)
+                .await;
+        } else {
+            request
+                .answer("401 Unauthorized", "text/plain", "old")
+                .await;
+        }
+    }
+    let request = service.request().await;
+    request
+        .answer("401 Unauthorized", "text/plain", "old")
+        .await;
+    let mut newest = fresh();
+    newest["access_token"] = "newest".into();
+    service.request().await.json(newest).await;
+    let request = service.request().await;
+    assert_eq!(request.header("authorization"), Some("Bearer newest"));
+    request.stream(&answer("done")).await;
+    assert_eq!(provider.last_event("a").await["text"], "done");
+}
+
+#[tokio::test]
+async fn a_login_that_cannot_be_refreshed_is_over() {
+    let service = Service::start().await;
+    let folder = tempfile::tempdir().unwrap();
+    let auth = login(folder.path(), &service, chrono::Duration::days(9)).await;
+    let mut provider = Harness::with_auth(&service, auth, StreamLimits::default());
+    provider.ask("a", json!({})).await;
+    let refresh = service.request().await;
+    refresh
+        .answer("400 Bad Request", "text/plain", "invalid_grant")
+        .await;
+    let status = provider.next_of("auth.status").await;
+    assert_eq!(status["state"], "error");
+    let message = status["message"].as_str().unwrap();
+    assert!(message.starts_with("refresh: "), "{message}");
+    let failed = provider.last_event("a").await;
+    let message = failed["message"].as_str().unwrap();
+    assert!(message.starts_with("token refresh failed: "), "{message}");
+    provider.ask("b", json!({})).await;
+    let failed = provider.last_event("b").await;
+    assert_eq!(
+        failed["message"],
+        "auth not connected; cannot complete turn"
+    );
+}
+
 /// The refresh token is used up once the service has answered, so losing that
 /// answer would end the login.
 #[tokio::test]
@@ -593,6 +702,10 @@ async fn someone_who_asks_for_the_models_or_the_plan_hears_of_a_failure() {
         provider.send("model.set", json!({ "model": model })).await;
         assert_eq!(provider.next().await["kind"], format!("chatgpt.{kind}"));
     }
+
+    provider.ask("a", json!({ "model": Value::Null })).await;
+    let request = service.request().await;
+    assert_eq!(request.body["model"], "new-model");
 }
 
 #[tokio::test]

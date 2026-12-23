@@ -143,40 +143,24 @@ async fn refresh_failed(provider: &Provider, error: ChatgptError) -> Stop {
     }
 }
 
-/// What was tried since the service last accepted the credentials.
-#[derive(Default)]
-pub(crate) enum Recovery {
-    #[default]
-    Nothing,
-    Reloaded,
-    Refreshed,
-}
-
-/// The service refused `refused` with a 401. First another login's credentials
-/// from the disk may do, then a refresh; after that the person has to log in.
-/// Returns whether the request can be sent again.
+/// The service refused `refused` with a 401. Credentials another login left on
+/// the disk may do, or else a refresh; when a refresh did not help either, the
+/// person has to log in. Returns whether the request can be sent again.
 pub(crate) async fn recover(
     provider: &Provider,
     refused: &AuthSnapshot,
-    tried: &mut Recovery,
+    refreshed: &mut bool,
 ) -> Result<bool, Stop> {
-    if matches!(tried, Recovery::Nothing) {
+    if let (false, Some(tokens)) = (*refreshed, &refused.tokens) {
         match provider.auth.adopt_disk_credentials().await {
-            Ok(true) => {
-                *tried = Recovery::Reloaded;
-                return Ok(true);
-            }
+            Ok(true) => return Ok(true),
             Ok(false) => {}
             Err(error) => tracing::warn!(%error, "could not reload auth file after 401"),
         }
-    }
-    if let (Recovery::Nothing | Recovery::Reloaded, Some(tokens)) = (&tried, &refused.tokens) {
+        *refreshed = true;
         let (auth, token) = (provider.auth.clone(), tokens.access_token.clone());
         return match finish(async move { auth.force_refresh_after(&token).await }).await {
-            Ok(()) => {
-                *tried = Recovery::Refreshed;
-                Ok(true)
-            }
+            Ok(()) => Ok(true),
             Err(error) => Err(refresh_failed(provider, error).await),
         };
     }

@@ -20,7 +20,7 @@ use rand::Rng;
 use serde_json::{json, Value};
 use tokio_util::sync::CancellationToken;
 
-use crate::account::{self, Recovery};
+use crate::account;
 use crate::dispatcher::{field, Provider, Sent};
 use crate::error::{ChatgptError, Stop};
 use crate::request_usage::estimate_serialized_tokens;
@@ -134,7 +134,8 @@ async fn answer(
         .map_input_to_provider(&mut request.input)
         .map_err(|error| error.to_string())?;
     let mut turn = ResponsesTurnContext::for_conversation(&conversation);
-    let mut tried = Recovery::default();
+    // Since the service last took the credentials.
+    let mut refreshed = false;
     let mut attempts: u32 = 0;
     loop {
         // An estimate, so that the context meter moves before the answer.
@@ -150,7 +151,7 @@ async fn answer(
         let auth = account::credentials_for(provider, "complete turn").await?;
         let mut stream = match provider.client.stream(&request, &auth, &mut turn).await {
             Ok(stream) => {
-                tried = Recovery::default();
+                refreshed = false;
                 stream
             }
             // No connection, or a busy service: the same as a stream that broke.
@@ -158,7 +159,7 @@ async fn answer(
             Err(error) => {
                 let send_again = match &error {
                     ChatgptError::ResponsesEndpoint { status: 401, .. } => {
-                        account::recover(provider, &auth, &mut tried).await?
+                        account::recover(provider, &auth, &mut refreshed).await?
                     }
                     ChatgptError::ResponsesEndpoint {
                         status: 400, body, ..
