@@ -19,19 +19,23 @@ actor.spawn({name = 'mag', command = {fixture, 'owned-mag-exit-peer'}, receive_m
     end})
 
 local noop = function() end
+local relayed = {}
 local lead = assert(require('libs.lead-workflow').new({
     tool_gate = 'gate', sessions_root = '/var/empty', current_session_id = function() return 'test-session' end,
     resolve_model_snapshot = noop, decide_capability = noop,
     agentic_loop = {
         capability_lost = noop, acquire_request_obligation = noop, settle_request_obligation = noop,
-        record_request_outcome = noop, relay_run_completion = noop, fail_request = noop, interrupt_request = noop,
-        lead_scoped_id = noop, current_request_ids = function() return {} end,
+        record_request_outcome = noop, interrupt_request = noop, current_request_ids = function() return {} end,
+        relay_run_completion = function(completion) relayed[#relayed + 1] = completion end,
         mag_authority_lost = function() losses = losses + 1 end,
     },
-}, true))
-local registry = lead._internals.run_registry
-assert(lead._internals.register_active_run(finished, {}, nil, nil, 'finished', 'test-session'))
-assert(lead._internals.register_active_run(missing, {}, nil, nil, 'missing', 'test-session'))
+}))
+local registry = lead._internals.registry
+for _, run_id in ipairs { finished, missing } do
+    registry:add({ run_id = run_id, run_name = run_id, caller = { principal = 'lead' }, request_ids = {},
+        logical_nodes = {}, stop_calls = {},
+        call = { settled = function() return true end, ok = noop, err = noop } }, {})
+end
 actor.install()
 actor.spawn(lead)
 
@@ -41,8 +45,8 @@ local function verify()
     assert(a.kind == 'mag.run_result' and a.from == 'mag')
     assert(b.kind == 'exit' and b.peer == 'mag' and b.exit == 'clean_exit')
     assert(a.finished == 'completed' and b.finished == 'completed')
-    assert(a.finished_body.result.text == 'usable result' and b.finished_body == a.finished_body)
-    assert(a.missing ~= 'unknown' and b.missing == 'unknown' and b.missing_body == nil)
+    assert(#relayed == 1 and relayed[1].run_id == finished and relayed[1].output == 'usable result')
+    assert(a.missing ~= 'unknown' and b.missing == 'unknown')
     assert(a.losses == 0 and b.losses == 1 and losses == 1)
     mark('mag-exit-folded')
     fixture_finish()
@@ -51,7 +55,6 @@ end
 local function snapshot(fields)
     local a, b = registry:get(finished), registry:get(missing)
     fields.finished, fields.missing, fields.losses = a.status, b.status, losses
-    fields.finished_body, fields.missing_body = a.canonical_body, b.canonical_body
     seen[#seen + 1] = fields
 end
 

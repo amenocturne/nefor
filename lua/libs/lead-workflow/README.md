@@ -1,9 +1,9 @@
 # lead-workflow
 
-The tools through which agents run MAG workflows in a Nefor session, and the
-lead's plan-review tool. MAG itself only compiles programs to artifacts; this
-library writes session source, compiles it through the MAG plugin, dispatches
-the result to the kernel, and tracks the runs it starts.
+The tools through which agents run MAG workflows in a Nefor session. MAG itself
+only compiles programs to artifacts; this library writes session source,
+compiles it through the MAG plugin, dispatches the result to the kernel, and
+tracks the runs it starts.
 
 ## Running MAG code
 
@@ -66,18 +66,18 @@ declarations as `factory_approvals`.
 - a worktree node means what its tool says;
 - a param bound to a run-time value means what the node's factory says: for a
   command's text, unsure;
-- an agent node whose approval policy is wider than the caller's is a denial;
-  the agent is not silently narrowed;
 - routing, typing, model and waiting nodes are declared safe
   by their factories.
 
-A kind of node the runtime did not describe, a capability no tool defines, a
-classifier that fails, or an agent node without a policy cannot be assessed.
-That is an error for the call, naming every such node, never a result:
+A node that needs a wider permission than the caller has, a kind of node the
+runtime did not describe, or an agent node without a policy ends the call before
+anything is assessed. A capability the composition does not define or a
+classifier that fails cannot be assessed. Each is an error for the call, naming
+every such node, never a result:
 
 ```text
 mag-apply: the workflow could not be assessed:
-- node `x`: the MAG runtime does not say what a `nefor.factory.teleport` node means for approval
+- node `list`: no tool `shell.script` defines what this capability means
 ```
 
 Denied dominates unsure, which dominates safe. The gate's decision table turns
@@ -88,18 +88,22 @@ listed:
 ```text
 tool `mag-apply` was not run: your approval policy is ReadOnly and the workflow declares 2 nodes not shown to be allowed under the ReadOnly approval policy:
 - node `build` (shell script) `make all`: not shown to be read-only
-- node `writer` (agent) with approval policy Default: its approval policy is wider than that of the agent applying the workflow (ReadOnly)
+- node `clean` (shell script) `rm -rf build`: forbidden by the command classifier
 ```
 
+A workflow is always started by an agent: the call carries the `invocation` that
+MAG stamps on it, and the workflow may do no more than that agent may. A call
+without one, such as one an actor of the config makes itself, is refused with an
+error.
+
 Once a workflow runs, its own nodes are not asked about again. The
-composition supplies the capability meanings with
-`configure_approval { decide_capability = require("libs.tool").decision { sources } }`;
-without it a workflow with a capability node cannot be assessed.
+composition supplies the capability meanings as `decide_capability(capability,
+policy, args)`, an option of `new`.
 
 ## Runs
 
 A run that finishes within the completion grace period
-(`SYNC_COMPLETION_GRACE_MS`, currently 3 seconds) returns its output, or its
+(`QUICK_S`, currently 3 seconds) returns its output, or its
 failure with the workflow tree, directly from `mag-apply`. A longer run returns
 a `run_id`, the authored node tree, and how its result will reach the caller:
 
@@ -109,10 +113,9 @@ a `run_id`, the authored node tree, and how its result will reach the caller:
   that answer isn't its result. The run's result starts its next turn, and the
   answer it gives once all of them have ended is its result.
 
-Run handles are session-scoped. The root lead can address any run in its
-session; a delegated agent can inspect or control only runs it started itself.
-Recent terminal outcomes are retained for a bounded window, so an old handle
-can expire.
+The root lead can address any run; a delegated agent can inspect or control only
+runs it started itself. The newest ended runs are kept, so an old handle can
+expire.
 
 After a JSONL-only reopen, `mag-status` exposes recorded terminal runs with
 `logical_nodes` (ordered authored paths, fixed statuses and bounded display counts), not live actor
@@ -125,8 +128,8 @@ The projection retains at most 64 runs, 64 paths and 256 actor IDs per run,
 segment and 8 KiB of total path text per run. It does not restore timings,
 previews, active runs, or conversation facts. The private frontend requests this
 projection only after writing the accepted conversation completion frame.
-The owner supplies it after adopting the same opening, including when its fold
-catches up later. An empty projection sends no sidebar receipt.
+It gets it once this library has read the saved rows too. An empty projection
+sends no sidebar receipt.
 
 - `mag-status {run_id?}` returns the current state of active and recently
   completed runs, or of one run, without waiting.
@@ -136,12 +139,11 @@ Script and process nodes run without a wall-clock bound when their timeout is
 `Timeout.Seconds(n)`, or `Timeout.Minutes(n)` when an operation needs one.
 
 A `run_id` that cannot be used reports why: malformed (not a run handle),
-unknown (no retained run), wrong session, expired (its retained outcome aged
-out), or unauthorized (a delegated agent addressing a run it did not start).
+unknown (no such run), expired (it ended too long ago), or unauthorized (a delegated agent addressing a run it did not start).
 
 - `mag-terminate {run_id}` stops one active run and returns once the run
-  confirms it has stopped (`TERMINATION_CONFIRM_TIMEOUT_MS`, currently 30
-  seconds, bounds that wait). The lead gets no separate notification of a run
+  confirms it has stopped (`STOP_S`, currently 30 seconds, bounds that
+  wait). The lead gets no separate notification of a run
   it stopped. A delegated agent that started the run gets its result as usual,
   whoever stopped it.
 
@@ -165,8 +167,7 @@ The caller is identified by the invocation provenance the kernel stamps on the
 tool call (`session_id`, `run_id`, `actor_id`), never by anything the model
 supplies:
 
-- The top-level key of the path comes from one function of the invocation,
-  `workspace_key` in `init.lua`. Today it is the invocation's `run_id`.
+- The top-level key of the path is the invocation's `run_id`.
 - The node path comes from `nefor.mag_run_projection`, which the sidebar also
   uses, applied to the logical nodes the run declared (the compiled program's,
   then each materialized template's through `mag.nodes_declared`). The
@@ -182,12 +183,9 @@ under the new run id, and the applying node stays under its own. A node
 expanded from a template gets its folder from its materialized path, for
 example `runs/<run id>/fan-out/items%3A0/worker/`.
 
-The lead is the one exception, and the only caller-specific branch
-(`caller_workspace` in `init.lua`, marked `TODO`). The agentic loop starts the
-lead's turn as a new short-lived run per user message, so the general rule
-would lose its files between turns; it keeps `lead/` for the session. The
-intended redesign makes the lead an ordinary long-lived workflow with a stable
-run identity, which removes the exception and the hardcoded folder name.
+The lead is the one exception (`folder_of` in `init.lua`). Its program runs for
+as long as the session is open and gets a new run id when the session is opened
+again, while its files must still be there; so it keeps `lead/`.
 
 The run id and each node name become separate directory names. Lowercase
 letters, digits, `_`, `-`, and a non-leading `.` are kept; every other byte,
@@ -225,7 +223,10 @@ does not occur with them.
 
 ## Files
 
-- `init.lua` — tool definitions and their functions, workflow approval, MAG load/apply coordination,
-  run control and result delivery.
-- `run-registry.lua` — ownership registry for detached runs.
+- `init.lua` — the actor: what each tool does, starting and stopping a workflow,
+  and telling everyone who waits for it how it ended.
+- `tools.lua` — the tools as a model reads them: names, descriptions, parameters.
+- `review.lua` — whether a compiled workflow may start.
+- `run-registry.lua` — the workflows started since the session was opened.
+- `terminal-history.lua` — those that ended before that.
 - `role.lua` — loads the config-owned lead and worker system prompts.

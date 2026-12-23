@@ -263,10 +263,9 @@ function M.encode_segment(name)
   return encoded
 end
 
--- The lead is the one exception to the run-and-node layout: its run id changes
--- every turn, so a workspace keyed by its run would hide the files it wrote in
--- earlier turns. It keeps one folder for the session (see the TODO at
--- `caller_workspace` in libs.lead-workflow).
+-- The lead is the one exception to the run-and-node layout: its run id is new
+-- each time the session is opened, so a workspace keyed by its run would hide
+-- the files it wrote before. It keeps one folder for the session.
 local function lead_workspace(root, session_id)
   local dir = session_dir(root, session_id)
   return dir and dir .. "/" .. LEAD_DIR or nil

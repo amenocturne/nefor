@@ -1,334 +1,217 @@
--- Pure ownership registry for detached lead MAG runs.
--- Bus emission, rendering, and kernel control remain in lead-workflow/init.lua.
+-- The workflows started in this session: who started each, what its nodes are
+-- doing, and how it ended. It answers what mag-status and mag-terminate ask,
+-- and publishes nothing.
+--
+--   queued ──► running ──► completed, failed
+--     │  └──► terminating ──► completed, failed     someone asked it to stop
+--     └──► rejected                                 MAG refused to start it
+--   any of the open ones ──► unknown                MAG is gone
+--
+-- A workflow that was stopped ends as `failed` too. Ended workflows are kept
+-- up to `limit`. Of older ones only the id stays, so that a question about
+-- one says that it is too old and not that there never was one.
+local projection = require("nefor.mag_run_projection")
+local valid_handle = require("nefor.terminal_mag").valid_handle
 
 local M = {}
 M.__index = M
 
-local copy = require("nefor.json_copy").copy
-
-local function remove_value(list, value)
-  for index = #list, 1, -1 do
-    if list[index] == value then
-      table.remove(list, index)
-      return
-    end
-  end
-end
-
-local terminal_mag = require("nefor.terminal_mag")
-local valid_handle = terminal_mag.valid_handle
-
-local function typed_error(code, message, run_id, status)
-  return {
-    error_code = code,
-    error = "MAG run[" .. code .. "]: " .. message,
-    run_id = run_id,
-    status = status,
-  }
-end
-
-local function authority_error(code, message, run_id)
-  return {
-    error_code = code,
-    error = "run-control[" .. code .. "]: " .. message,
-    run_id = run_id,
-    status = "denied",
-  }
-end
-
-local function canonical_outcome(body, run)
-  local status = body.status
-  if status == "completed" then
-    local output = copy(body)
-    output.kind = nil
-    output.in_reply_to = nil
-    output.run_id = run.run_id
-    output.run_name = output.run_name or run.run_name
-    output.invocation_label = output.invocation_label or run.invocation_label
-    output.status = "completed"
-    return { output = output }
-  end
-  local code = status == "killed" and "run_killed" or "run_failed"
-  local fallback = status == "killed" and "run was killed" or "run failed"
-  local outcome = typed_error(code, tostring(body.error or fallback), run.run_id, status)
-  outcome.run_name = run.run_name
-  outcome.invocation_label = run.invocation_label
-  outcome.terminal = copy(body)
-  return outcome
-end
-
-function M.new(opts)
-  opts = opts or {}
+function M.new(limit)
   return setmetatable({
-    terminal_limit = opts.terminal_limit or terminal_mag.limit,
-    tombstone_limit = opts.tombstone_limit or 256,
-    mint_id = assert(opts.mint_id, "run-registry: mint_id is required"),
-    now = opts.now or function() return nil end,
-    runs = {},
-    active_runs = {},
-    completed_runs = {},
-    terminal_order = {},
-    tombstones = {},
-    tombstone_order = {},
-    dispatcher_runs = {},
-    run_dispatchers = {},
+    limit = limit,
+    runs = {},    -- every one that is kept, by id
+    open = {},    -- those that haven't ended, by id
+    ended = {},   -- those that have, in that order
+    expired = {}, -- the ids of those no longer kept
+    started = 0,
   }, M)
 end
 
-function M:mint_run_id()
-  local run_id = self.mint_id()
-  assert(valid_handle(run_id), "run-registry: mint_id returned an invalid handle")
-  assert(self.runs[run_id] == nil and self.tombstones[run_id] == nil,
-    "run-registry: mint_id returned a duplicate handle")
-  return run_id
+-- nefor.now_ms is the clock of the nodes' working times.
+local function now_ms() return nefor.now_ms and nefor.now_ms() or 0 end
+
+local function add_node(run, id, factory)
+  run.nodes[id] = { id = id, factory = factory, status = "pending" }
+  run.node_order[#run.node_order + 1] = id
 end
 
-function M:add_tombstone(run_id, session_id)
-  if self.tombstones[run_id] == nil then
-    self.tombstone_order[#self.tombstone_order + 1] = run_id
-  end
-  self.tombstones[run_id] = { run_id = run_id, session_id = session_id, phase = "expired" }
-  while #self.tombstone_order > self.tombstone_limit do
-    local displaced = table.remove(self.tombstone_order, 1)
-    self.tombstones[displaced] = nil
-  end
-end
-
-function M:expire(run)
-  self.runs[run.run_id] = nil
-  self.active_runs[run.run_id] = nil
-  local dispatcher = self.run_dispatchers[run.run_id]
-  if dispatcher then
-    local owned = self.dispatcher_runs[dispatcher]
-    if owned then
-      owned[run.run_id] = nil
-      if next(owned) == nil then self.dispatcher_runs[dispatcher] = nil end
-    end
-    self.run_dispatchers[run.run_id] = nil
-  end
-  remove_value(self.terminal_order, run.run_id)
-  remove_value(self.completed_runs, run)
-  self:add_tombstone(run.run_id, run.session_id)
-end
-
-function M:enforce_terminal_limit(session_id)
-  local owned = {}
-  for _, run_id in ipairs(self.terminal_order) do
-    local run = self.runs[run_id]
-    if run and run.phase == "terminal" and run.session_id == session_id then
-      owned[#owned + 1] = run
-    end
-  end
-  while #owned > self.terminal_limit do
-    local displaced = table.remove(owned, 1)
-    self:expire(displaced)
-  end
-end
-
-function M:register(spec)
-  assert(type(spec) == "table", "run-registry: register spec is required")
-  assert(type(spec.session_id) == "string" and spec.session_id ~= "",
-    "run-registry: session_id is required")
-  local run_id = spec.run_id or self:mint_run_id()
-  assert(valid_handle(run_id), "run-registry: invalid run_id")
-  assert(self.runs[run_id] == nil and self.tombstones[run_id] == nil,
-    "run-registry: duplicate run_id")
-  local run = {
-    run_id = run_id,
-    run_name = spec.run_name,
-    session_id = spec.session_id,
-    phase = "queued",
-    status = "queued",
-    dispatched_at = self.now(),
-    updated_at = self.now(),
-    terminal = spec.terminal,
-    dispatch_firing_id = spec.dispatch_firing_id,
-    dispatcher_id = spec.dispatcher_id,
-    owner_resume = spec.owner_resume and copy(spec.owner_resume) or nil,
-    request_ids = spec.request_ids and copy(spec.request_ids) or {},
-    owner_delivery_from = {},
-    nodes_order = spec.nodes_order or {},
-    nodes = spec.nodes or {},
-    canonical = nil,
-    relay_delivered = false,
-  }
-  self.runs[run_id] = run
-  self.active_runs[run_id] = run
-  if spec.dispatcher_id ~= nil then
-    assert(type(spec.dispatcher_id) == "string" and spec.dispatcher_id ~= "",
-      "run-registry: dispatcher_id must be a non-empty string")
-    local owned = self.dispatcher_runs[spec.dispatcher_id]
-    if not owned then
-      owned = {}
-      self.dispatcher_runs[spec.dispatcher_id] = owned
-    end
-    owned[run_id] = true
-    self.run_dispatchers[run_id] = spec.dispatcher_id
-  end
+-- `run` comes with its `run_id`, `run_name`, `caller` and `logical_nodes`, the
+-- tree the program declares. Its actors are known by name before MAG starts
+-- them; those a template makes appear while it runs.
+function M:add(run, actors)
+  self.started = self.started + 1
+  run.number = self.started
+  run.status = "queued"
+  run.dispatched_at = nefor.engine.now()
+  run.updated_at = run.dispatched_at
+  run.nodes, run.node_order = {}, {}
+  for _, actor in ipairs(actors) do add_node(run, actor.id, actor.factory) end
+  self.runs[run.run_id], self.open[run.run_id] = run, run
   return run
 end
 
-function M:authorize(run_id, session_id, dispatcher_id)
-  local run, err = self:lookup(run_id, session_id)
-  if not run then return nil, err end
-  if dispatcher_id ~= nil and self.run_dispatchers[run_id] ~= dispatcher_id then
-    return nil, authority_error("run_control_unauthorized",
-      "non-root agents may control only detached runs they directly dispatched", run_id)
-  end
-  return run, nil
+function M:get(run_id) return self.runs[run_id] end
+
+local function in_order(runs)
+  local list = {}
+  for _, run in pairs(runs) do list[#list + 1] = run end
+  table.sort(list, function(a, b) return a.number < b.number end)
+  return list
 end
 
-function M:direct_runs(dispatcher_id)
-  local out = {}
-  for run_id in pairs(self.dispatcher_runs[dispatcher_id] or {}) do
-    local run = self.runs[run_id]
-    if run then out[#out + 1] = run end
-  end
-  return out
-end
+function M:open_runs() return in_order(self.open) end
 
-function M:get(run_id)
-  return self.runs[run_id]
-end
+-- === What MAG reports while a workflow runs ===
 
-function M:mark_running(run_id)
-  local run = self.active_runs[run_id]
-  if not run or run.phase ~= "queued" then return false end
-  run.phase = "running"
+function M:mark_running(run)
+  if run.status ~= "queued" then return end
   run.status = "running"
-  run.updated_at = self.now()
-  return true
+  run.updated_at = nefor.engine.now()
 end
 
-function M:mark_terminating(run_id, reason)
-  local run = self.active_runs[run_id]
-  if not run then return nil end
-  if run.phase ~= "terminating" then
-    run.phase = "terminating"
-    run.status = "terminating"
-    run.terminate_reason = reason
-    run.updated_at = self.now()
+function M:add_declared(run, nodes)
+  run.logical_nodes = projection.merge_declared(run.logical_nodes, nodes)
+end
+
+local function unsettled(node) return node.status == "pending" or node.status == "running" end
+
+local function settle(node, status, now)
+  node.status = status
+  node.completed_at = node.completed_at or now
+  node.settled_at_ms = now
+  node.activation_started_at_ms = nil
+end
+
+local node_changes = {}
+
+function node_changes.spawned(run, _, body)
+  if not run.nodes[body.id] then add_node(run, body.id, body.factory) end
+end
+
+function node_changes.busy(_, node, _, now)
+  node.status = "running"
+  node.started_at = node.started_at or now
+  node.activation_started_at_ms = node.activation_started_at_ms or now
+end
+
+-- It has done what it was asked, and may be asked again.
+function node_changes.idle(_, node, _, now)
+  if unsettled(node) then settle(node, "done", now) end
+end
+
+-- MAG also ends the nodes of a workflow that has completed. Those are done.
+function node_changes.killed(_, node, body, now)
+  if body.reason ~= "run_complete" then
+    node.status = "killed"
+    node.completed_at = node.completed_at or now
+  elseif unsettled(node) then settle(node, "done", now) end
+end
+
+function M:node_changed(run, change, body)
+  local node, now = run.nodes[body.id], now_ms()
+  if not node and change ~= "spawned" then return end
+  node_changes[change](run, node, body, now)
+  run.updated_at = now
+  run.group_activity = projection.advance_group_activity(run, run.nodes, now)
+end
+
+-- === How a workflow ends ===
+
+-- Someone asked it to stop. Only the first reason counts.
+function M:stopping(run, reason)
+  if run.stopped_for then return end
+  run.stopped_for = reason
+  run.status = "terminating"
+  run.updated_at = nefor.engine.now()
+end
+
+function M:close(run, status, problem)
+  run.status, run.error = status, problem
+  run.updated_at = nefor.engine.now()
+  self.open[run.run_id] = nil
+  self.ended[#self.ended + 1] = run
+  if #self.ended > self.limit then
+    local oldest = table.remove(self.ended, 1)
+    self.runs[oldest.run_id], self.expired[oldest.run_id] = nil, true
+  end
+end
+
+-- What the nodes did, once the workflow has closed: each one's work with how
+-- long it took, and what still ran when it failed.
+function M:final_tree(run, node_status)
+  local now = now_ms()
+  run.active_at_terminal = projection.active_groups(run, run.nodes)
+  for _, node in pairs(run.nodes) do
+    if unsettled(node) then
+      settle(node, node_status, now)
+      node.error = run.error
+    end
+  end
+  run.group_activity = projection.advance_group_activity(run, run.nodes, now)
+  return projection.format_tree(run, now, true)
+end
+
+-- === What an agent may know and stop ===
+
+local function refusal(code, text) return { code = code, message = "MAG run[" .. code .. "]: " .. text } end
+local function denial(code, text)
+  return { code = code, message = "run-control[" .. code .. "]: " .. text, denied = true }
+end
+
+-- An agent of a workflow is a worker. It reaches the workflows it started. The
+-- lead and the config reach all of them.
+local function is_worker(caller) return caller.principal == "subagent" end
+local function started_by(run, caller) return run.caller.actor_id == caller.actor_id end
+
+-- The workflow `caller` names, or nil and why not.
+function M:find(run_id, caller)
+  if is_worker(caller) and caller.run_id == run_id then
+    return nil, denial("run_control_self", "an agent cannot control its owning run")
+  end
+  if not valid_handle(run_id) then
+    return nil, refusal("run_malformed", "run_id must be a non-empty opaque MAG run handle")
+  end
+  local run = self.runs[run_id]
+  if not run and self.expired[run_id] then
+    return nil, refusal("run_expired", "the retained terminal outcome has expired; dispatch a new run")
+  elseif not run then
+    return nil, refusal("run_unknown", "no lead-dispatched run is known for this handle")
+  elseif is_worker(caller) and not started_by(run, caller) then
+    return nil, denial("run_control_unauthorized",
+      "non-root agents may control only detached runs they directly dispatched")
   end
   return run
 end
 
-function M:lookup(run_id, session_id)
-  if not valid_handle(run_id) then
-    return nil, typed_error("run_malformed",
-      "run_id must be a non-empty opaque MAG run handle", run_id)
-  end
-  local run = self.runs[run_id]
-  if run then
-    if run.session_id ~= session_id then
-      return nil, typed_error("run_wrong_session",
-        "the run belongs to a different session", run_id)
+-- Those `caller` reaches, in the order they started: the open and the ended.
+function M:reachable(caller)
+  local open, ended = {}, {}
+  for _, run in ipairs(in_order(self.runs)) do
+    if not is_worker(caller) or started_by(run, caller) then
+      local list = self.open[run.run_id] and open or ended
+      list[#list + 1] = M.summary(run)
     end
-    return run, nil
   end
-  local tombstone = self.tombstones[run_id]
-  if tombstone then
-    if tombstone.session_id ~= session_id then
-      return nil, typed_error("run_wrong_session",
-        "the run belongs to a different session", run_id)
-    end
-    return nil, typed_error("run_expired",
-      "the retained terminal outcome has expired; dispatch a new run", run_id, "expired")
+  return open, ended
+end
+
+function M.node_summaries(run)
+  local list = {}
+  for i, id in ipairs(run.node_order) do
+    local node = run.nodes[id]
+    list[i] = { id = id, role = node.factory, reasoner = node.factory, status = node.status,
+      started_at = node.started_at, completed_at = node.completed_at, error = node.error }
   end
-  return nil, typed_error("run_unknown",
-    "no lead-dispatched run is known for this handle", run_id)
+  return list
 end
 
--- A queued execute rejection is a registry-owned admission outcome, not an
--- executor terminal. Retain it for status without fabricating a result.
-function M:reject(run_id, message)
-  local run = self.active_runs[run_id]
-  if not run or run.phase ~= "queued" then return nil, false end
-  run.phase = "terminal"
-  run.status = "rejected"
-  run.terminal_status = "rejected"
-  run.updated_at = self.now()
-  run.canonical = typed_error("run_rejected", message, run_id, "rejected")
-  run.canonical.run_name = run.run_name
-  run.canonical.invocation_label = run.invocation_label
-  run.error = message
-  self.active_runs[run_id] = nil
-  self.completed_runs[#self.completed_runs + 1] = run
-  self.terminal_order[#self.terminal_order + 1] = run_id
-  self:enforce_terminal_limit(run.session_id)
-  return { run = run, outcome = run.canonical }, true
+function M.summary(run)
+  return {
+    run_id = run.run_id, run_name = run.run_name, invocation_label = run.invocation_label,
+    status = run.status, error = run.error, terminal = "result",
+    dispatched_at = run.dispatched_at, updated_at = run.updated_at,
+    nodes = M.node_summaries(run),
+  }
 end
-
-function M:settle(run_id, body)
-  local run = self.active_runs[run_id]
-  if not run then return nil, false end
-  if body.status ~= "completed" and body.status ~= "failed" and body.status ~= "killed" then
-    return nil, false
-  end
-  run.phase = "terminal"
-  run.terminal_status = body.status
-  run.status = body.status == "completed" and "completed" or "failed"
-  run.updated_at = self.now()
-  run.canonical_body = copy(body)
-  run.canonical = canonical_outcome(body, run)
-  run.result = nil
-  run.error = nil
-  run.duration_ms = body.duration_ms
-  self.active_runs[run_id] = nil
-  self.completed_runs[#self.completed_runs + 1] = run
-  self.terminal_order[#self.terminal_order + 1] = run_id
-  self:enforce_terminal_limit(run.session_id)
-  return { run = run, outcome = run.canonical }, true
-end
-
-function M:claim_delivery(run_id)
-  local run = self.runs[run_id]
-  if not run or run.phase ~= "terminal" or run.relay_delivered then return false end
-  run.relay_delivered = true
-  return true
-end
-
--- Reconcile runs whose sole execution authority disappeared. The retained
--- outcome belongs to this registry, not MAG: canonical_body stays absent and
--- no mag.run_result is constructed or emitted.
-function M:lose_authority(reason)
-  local run_ids = {}
-  for run_id in pairs(self.active_runs) do run_ids[#run_ids + 1] = run_id end
-  table.sort(run_ids)
-  local lost = {}
-  for _, run_id in ipairs(run_ids) do
-    local run = self.active_runs[run_id]
-    local outcome = typed_error("run_authority_lost",
-      tostring(reason or "MAG execution authority was lost"), run_id, "unknown")
-    outcome.run_name = run.run_name
-    outcome.invocation_label = run.invocation_label
-    run.phase = "terminal"
-    run.status = "unknown"
-    run.terminal_status = "authority_lost"
-    run.updated_at = self.now()
-    run.canonical = outcome
-    run.canonical_body = nil
-    run.error = tostring(reason or "MAG execution authority was lost")
-    self.active_runs[run_id] = nil
-    self.completed_runs[#self.completed_runs + 1] = run
-    self.terminal_order[#self.terminal_order + 1] = run_id
-    lost[#lost + 1] = run
-    self:enforce_terminal_limit(run.session_id)
-  end
-  return { runs = lost }
-end
-
-function M:reset()
-  self.runs = {}
-  self.active_runs = {}
-  self.completed_runs = {}
-  self.terminal_order = {}
-  self.tombstones = {}
-  self.tombstone_order = {}
-  self.dispatcher_runs = {}
-  self.run_dispatchers = {}
-end
-
-M.valid_handle = valid_handle
-M.authority_error = authority_error
 
 return M

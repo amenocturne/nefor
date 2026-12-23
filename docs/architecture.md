@@ -683,7 +683,7 @@ the store. Runtime provider/model snapshots remain execute-only overlays.
 
 Composition passes the same policy table to
 `agentic_loop.configure { lead_program = { project_build = policy, ... } }` and
-`lead_workflow.configure { project_build = policy, ... }`. The latter forwards it
+`require("libs.lead-workflow").new { project_build = policy, ... }`. The latter forwards it
 to every MAG source compilation. Policy is `{ cache_dir = "/absolute/writable/path", no_cache = false }`;
 `no_cache` is optional. Omitting `project_build` or supplying `false` selects cold
 `mag.load`. Settings are copied at configuration time. The shared

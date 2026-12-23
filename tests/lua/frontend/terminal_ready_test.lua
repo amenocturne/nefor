@@ -43,9 +43,14 @@ end
 
 local function setup(empty)
   outputs, shutdowns, reject_write = {}, 0, nil
-  local owner = history.new(64, function() return {} end)
+  local owner = history.new(64)
   local function adopt(entry)
-    owner.observe(entry, decode(entry.payload))
+    local row = decode(entry.payload)
+    if entry.historical then
+      if owner.reads(row.body.kind) then owner.read(row.from, row.body) end
+    elseif row.body.kind == session.resume_ended.kind then
+      owner.rows_ended()
+    end
   end
   local requests, notices, cancels = 0, 0, 0
   local screen = frontend.new {

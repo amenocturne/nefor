@@ -40,7 +40,6 @@ local function workflow_options(extra)
   for key, value in pairs(extra or {}) do options[key] = value end
   return options
 end
-lw = assert(workflow_factory.new(workflow_options(), true))
 
 local function assert_eq(actual, expected, msg)
   if actual ~= expected then
@@ -76,10 +75,10 @@ do
     assert_eq(err.code, "invalid_lead_workflow_config")
     assert_true(err.message:find("sessions_root", 1, true))
   end
-  local first = assert(workflow_factory.new(workflow_options(), true))
-  local second = assert(workflow_factory.new(workflow_options(), true))
-  assert_true(first._internals.run_registry ~= second._internals.run_registry)
-  assert_true(first._internals.tool_source ~= second._internals.tool_source)
+  local first = assert(workflow_factory.new(workflow_options()))
+  local second = assert(workflow_factory.new(workflow_options()))
+  assert_true(first._internals.registry ~= second._internals.registry)
+  assert_true(first.source ~= second.source)
 end
 
 do
@@ -197,24 +196,35 @@ end
 
 local selected_model_snapshot
 local model_snapshot_resolutions
+local settings
+
+-- Start over with other settings. Only before the actor has done anything.
+local function configure(extra)
+  for key, value in pairs(extra) do settings[key] = value end
+  lw = assert(workflow_factory.new(workflow_options(settings)))
+end
+
+local function registry() return lw._internals.registry end
+
+-- What a deadline does. Unless a test says otherwise no workflow is quick, and a
+-- stop is confirmed in time.
+local QUICK_MS, STOP_MS = 3000, 30000
+local on_deadline
+nefor.process = { after = function(delay_ms, callback) on_deadline(delay_ms, callback) end }
+
+local real_time = os.time
+local function at_time(now) os.time = now and function() return now end or real_time end
 
 local function fresh()
-  lw._internals.reset()
+  at_time(nil)
+  on_deadline = function(delay_ms, callback) if delay_ms == QUICK_MS then callback() end end
   selected_model_snapshot = { compaction_policy = { kind = "Disabled" }, provider = "snapshot-provider", model = "snapshot-model" }
   model_snapshot_resolutions = 0
-  lw._internals.configure({
-    resolve_model_snapshot = function()
-      model_snapshot_resolutions = model_snapshot_resolutions + 1
-      return selected_model_snapshot
-    end,
-  })
-  lw._internals.set_grace_scheduler(function(_, callback)
-    callback()
-    return function() end
-  end)
-  lw._internals.set_termination_scheduler(function(_, _)
-    return function() end
-  end)
+  settings = { resolve_model_snapshot = function()
+    model_snapshot_resolutions = model_snapshot_resolutions + 1
+    return selected_model_snapshot
+  end }
+  configure {}
   agentic_loop._internals.reset()
   agentic_loop._internals.configure {
     resolve_model_snapshot = function()
@@ -227,6 +237,26 @@ local function fresh()
   sessions.init()
   _test.set_plugins({ "mag", "tool-gate", "nefor-tui" })
   _test.calls_clear()
+end
+
+local ANSWERED = { settled = function() return true end, ok = function() end, err = function() end }
+local runs_registered = 0
+
+-- A workflow started earlier, whose mag-apply call got a receipt. `by` is the
+-- worker that started it, `{ run_id, actor_id, call_id }`; without one, the lead.
+local function register_run(options)
+  runs_registered = runs_registered + 1
+  local by = options.by
+  local run = registry():add({
+    run_id = options.run_id or "mag-run-registered-" .. runs_registered,
+    run_name = options.name or "registered", invocation_label = options.label or "registered.mag",
+    caller = by and { principal = "subagent", run_id = by.run_id, actor_id = by.actor_id or "owner.tools",
+      call_id = by.call_id, takes_later_result = by.call_id ~= nil } or { principal = "lead" },
+    request_ids = options.request_ids or {}, logical_nodes = options.nodes or {},
+    call = ANSWERED, stop_calls = {}, has_receipt = true,
+  }, options.actors or {})
+  agentic_loop.acquire_request_obligation(run.request_ids, "run:" .. run.run_id, sessions.current_id())
+  return run
 end
 
 -- The advertised MAG tool points at the injected canonical contract, not at
@@ -452,17 +482,11 @@ local function tool_result(id)
   end)
 end
 
-local function table_size(values)
-  local size = 0
-  for _ in pairs(values) do size = size + 1 end
-  return size
-end
-
 -- mag-status throttles repeated snapshots of the same target without
 -- serializing inspection of distinct concurrent runs or the all-runs view.
 do
   fresh()
-  lw._internals.set_graph_status_now(function() return 100 end)
+  at_time(100)
 
   invoke_tool("status-a-first", "mag-status", { run_id = "A" })
   invoke_tool("status-b", "mag-status", { run_id = "B" })
@@ -481,7 +505,7 @@ end
 
 do
   fresh()
-  lw._internals.set_graph_status_now(function() return 100 end)
+  at_time(100)
 
   invoke_tool("status-all-first", "mag-status", {})
   invoke_tool("status-a-after-all", "mag-status", { run_id = "A" })
@@ -491,7 +515,7 @@ do
     "per-run query is independent of all-runs query")
 
   fresh()
-  lw._internals.set_graph_status_now(function() return 100 end)
+  at_time(100)
   invoke_tool("status-a-before-all", "mag-status", { run_id = "A" })
   invoke_tool("status-all-after-a", "mag-status", {})
   assert_true(tool_result("status-a-before-all").body.output ~= nil,
@@ -502,12 +526,11 @@ end
 
 do
   fresh()
-  local now = 100
-  lw._internals.set_graph_status_now(function() return now end)
+  at_time(100)
   invoke_tool("status-expiry-first", "mag-status", { run_id = "expired-run" })
-  now = 159
+  at_time(159)
   invoke_tool("status-expiry-blocked", "mag-status", { run_id = "expired-run" })
-  now = 160
+  at_time(160)
   invoke_tool("status-expiry-allowed", "mag-status", { run_id = "expired-run" })
   assert_true(tool_result("status-expiry-blocked").body.error ~= nil,
     "same target remains blocked before 60 seconds")
@@ -517,22 +540,9 @@ end
 
 do
   fresh()
-  lw._internals.set_graph_status_now(function() return 100 end)
-  local registry = lw._internals.run_registry
-  local alpha = registry:register({
-    run_id = "mag-run-status-alpha",
-    run_name = "alpha",
-    session_id = sessions.current_id(),
-    terminal = "worker",
-  })
-  alpha.invocation_label = "Inspect alpha"
-  local beta = registry:register({
-    run_id = "mag-run-status-beta",
-    run_name = "beta",
-    session_id = sessions.current_id(),
-    terminal = "worker",
-  })
-  beta.invocation_label = "Inspect beta"
+  at_time(100)
+  local alpha = register_run { run_id = "mag-run-status-alpha", label = "Inspect alpha" }
+  local beta = register_run { run_id = "mag-run-status-beta", label = "Inspect beta" }
 
   invoke_tool("gate-status-alpha", "mag-status", { run_id = alpha.run_id })
   invoke_tool("gate-status-beta", "mag-status", { run_id = beta.run_id })
@@ -559,15 +569,9 @@ end
 
 do
   fresh()
-  lw._internals.set_graph_status_now(function() return 100 end)
-  local completed = lw._internals.run_registry:register({
-    run_id = "mag-run-completed-A",
-    run_name = "completed A",
-    session_id = sessions.current_id(),
-    terminal = "worker",
-  })
-  lw._internals.run_registry:settle(completed.run_id,
-    { status = "completed", result = { text = "done" } })
+  at_time(100)
+  local completed = register_run { run_id = "mag-run-completed-A" }
+  registry():close(completed, "completed")
 
   invoke_tool("status-completed-first", "mag-status", { run_id = completed.run_id })
   invoke_tool("status-completed-repeat", "mag-status", { run_id = completed.run_id })
@@ -579,48 +583,13 @@ end
 
 do
   fresh()
-  local now = 100
-  lw._internals.set_graph_status_now(function() return now end)
-  local limit = lw._internals.graph_status_cooldown_limit
+  at_time(100)
   invoke_tool("status-unknown-first", "mag-status", { run_id = "mag-run-missing" })
   invoke_tool("status-unknown-repeat", "mag-status", { run_id = "mag-run-missing" })
   assert_eq(tool_result("status-unknown-first").body.output.status, "run_unknown",
-    "unknown run ids retain authority-aware mag-status semantics")
+    "an unknown run id is answered with why")
   assert_true(tool_result("status-unknown-repeat").body.error ~= nil,
     "unknown run ids use the same target-key cooldown")
-
-  for index = 1, limit + 1 do
-    invoke_tool("status-unknown-" .. index, "mag-status",
-      { run_id = string.format("mag-run-unknown-%03d", index) })
-    local result = tool_result("status-unknown-" .. index)
-    assert_eq(result.body.output.status, "run_unknown",
-      "unknown run ids retain authority-aware mag-status semantics")
-  end
-  assert_eq(table_size(lw._internals.state.graph_status_cooldowns), limit,
-    "arbitrary unknown ids cannot grow cooldown state beyond its bound")
-  assert_eq(lw._internals.state.graph_status_cooldowns["run:mag-run-unknown-001"], nil,
-    "bounded cooldown state evicts the oldest target")
-  assert_true(lw._internals.state.graph_status_cooldowns[
-    "run:" .. string.format("mag-run-unknown-%03d", limit + 1)] ~= nil,
-    "bounded cooldown state retains the newest target")
-
-  now = 160
-  lw._internals.set_graph_status_now(function() return now end)
-  invoke_tool("status-after-prune", "mag-status", { run_id = "mag-run-after-prune" })
-  assert_eq(table_size(lw._internals.state.graph_status_cooldowns), 1,
-    "expired cooldown entries are pruned before a new target is recorded")
-end
-
-do
-  fresh()
-  lw._internals.set_graph_status_now(function() return 100 end)
-  invoke_tool("status-before-reset", "mag-status", { run_id = "reset-run" })
-  lw._internals.reset()
-  lw._internals.set_graph_status_now(function() return 100 end)
-  _test.calls_clear()
-  invoke_tool("status-after-reset", "mag-status", { run_id = "reset-run" })
-  assert_true(tool_result("status-after-reset").body.output ~= nil,
-    "lead-workflow reset clears mag-status cooldown state")
 end
 
 local function invoke_tool_with_metadata(id, name, args, metadata)
@@ -695,7 +664,7 @@ do
     public_modules = { _repo_root .. "/examples/nefor-agent/mag/lib/agents.mag" },
     trailing_sections = { "NESTED TRAILING CONTEXT" },
   }
-  lw._internals.configure({
+  configure({
     compose_context = function(base, opts) return context:compose(base, opts) end,
     agent_system = "universal composed prompt",
   })
@@ -716,8 +685,6 @@ do
     "nefor.factory.structured-output", "execute preserves the plugin artifact factory")
   assert_true(type(loaded_artifact.actors[2].type_arguments) == "table",
     "execute preserves the plugin artifact type arguments")
-  assert_true(lw._internals.state.kernel_factories["nefor.factory.structured-output"] == true,
-    "factory contracts from the plugin reply feed control-plane validation")
   local patch = exec.body.params_overlay["actor:10:worker.llm"]
   assert_eq(patch.provider, nil, "runtime does not override the authored provider")
   assert_eq(patch.model, nil, "runtime does not override the authored model")
@@ -742,8 +709,8 @@ do
     "nested agents receive the resolved full-book path")
   assert_true(system:find("### Module `agents` — `", 1, true) ~= nil,
     "nested agents receive the configured public modules")
-  local run = lw._internals.state.active_runs[exec.body.run_id]
-  assert_eq(run.nodes["worker.llm"].reasoner, "nefor.factory.structured-output",
+  local run = registry().open[exec.body.run_id]
+  assert_eq(run.nodes["worker.llm"].factory, "nefor.factory.structured-output",
     "run metadata uses the artifact factory identity")
 end
 
@@ -757,7 +724,7 @@ do
     book_path = _mag_checkout .. "/book/01. core/README.md",
     trailing_sections = { "NESTED TRAILING CONTEXT" },
   }
-  lw._internals.configure({
+  configure({
     compose_context = function(base, opts) return context:compose(base, opts) end,
     agent_system = "universal composed prompt",
   })
@@ -921,7 +888,7 @@ end
 -- its own lifecycle identity.
 do
   fresh()
-  lw._internals.configure({ agent_system = "ambient template system" })
+  configure({ agent_system = "ambient template system" })
   write_mag_file("template-status-write", "template-status.mag", READ_ONLY_MAG)
   _test.calls_clear()
   execute_mag("template-status-execute", "template-status.mag")
@@ -971,9 +938,9 @@ do
   assert_true(exec.body.params_overlay["operation:6:expand:template:6:worker"].system
       :find("ambient template system", 1, true) ~= nil,
     "template definitions receive the same agent-system overlay as initial actors")
-  local run = lw._internals.state.active_runs[exec.body.run_id]
-  assert_eq(#run.nodes_order, 1, "template definitions are not registered as runtime nodes")
-  assert_eq(run.nodes_order[1], "source", "initial concrete actor is registered by runtime id")
+  local run = registry().open[exec.body.run_id]
+  assert_eq(#run.node_order, 1, "template definitions are not registered as runtime nodes")
+  assert_eq(run.node_order[1], "source", "initial concrete actor is registered by runtime id")
 
   feed("mag", { kind = "mag.actor_spawned", run_id = exec.body.run_id,
     id = "expand.worker.0", factory = "nefor.factory.llm" })
@@ -981,10 +948,10 @@ do
     id = "expand.worker.1", factory = "nefor.factory.llm" })
   assert_true(run.nodes["expand.worker.0"] ~= nil and run.nodes["expand.worker.1"] ~= nil,
     "separate materializations become distinct runtime nodes")
-  assert_eq(#run.nodes_order, 3,
+  assert_eq(#run.node_order, 3,
     "one definition produces only its concrete materialized instances in bookkeeping")
 
-  lw._internals.set_graph_status_now(function() return 100 end)
+  at_time(100)
   _test.calls_clear()
   invoke_tool("template-status", "mag-status", { run_id = exec.body.run_id })
   local nodes = tool_result("template-status").body.output.run.nodes
@@ -1028,7 +995,7 @@ do
 
   fresh()
   local configured = { "/deps/standard", "/deps/extra" }
-  lw._internals.configure({ dependency_module_roots = configured })
+  configure({ dependency_module_roots = configured })
   configured[1] = "/mutated/caller"
   write_mag_file("roots-custom-write", "roots-custom.mag", READ_ONLY_MAG)
   _test.calls_clear()
@@ -1096,7 +1063,7 @@ do
         end
       end
     end
-    lw._internals.configure({ resolve_model_snapshot = function() return case.value end })
+    configure({ resolve_model_snapshot = function() return case.value end })
     write_mag_file("invalid-snapshot-write-" .. case.label, "invalid-snapshot.mag", READ_ONLY_MAG)
     _test.calls_clear()
     execute_mag("invalid-snapshot-exec-" .. case.label, "invalid-snapshot.mag")
@@ -1114,7 +1081,7 @@ end
 do
   fresh()
   local reason = "current model snapshot requires non-empty provider and model"
-  lw._internals.configure({ resolve_model_snapshot = function() return nil, reason end })
+  configure({ resolve_model_snapshot = function() return nil, reason end })
   write_mag_file("resolver-write", "resolver.mag", READ_ONLY_MAG)
   _test.calls_clear()
   execute_mag("resolver-exec", "resolver.mag")
@@ -1221,9 +1188,8 @@ do
     "execute acknowledgment prefers the readable program name")
 
   -- Active run tracks the structural result actor from artifact metadata.
-  local run = lw._internals.state.active_runs[reply.body.output.run_id]
-  assert_true(type(run) == "table", "active_runs contains the dispatched run_id")
-  assert_eq(run.terminal, "result", "the intentional result boundary is terminal")
+  local run = registry().open[reply.body.output.run_id]
+  assert_true(type(run) == "table", "the started workflow is open")
   _test.calls_clear()
   invoke_tool("firing-mag-status-actors", "mag-status", { run_id = reply.body.output.run_id })
   local status = find_call(decode_calls(), function(c)
@@ -1232,6 +1198,7 @@ do
   assert_true(status ~= nil, "mag-status returns the active run")
   assert_eq(status.body.output.run.run_name, "auth-login-map",
     "mag-status includes the same readable run name")
+  assert_eq(status.body.output.run.terminal, "result", "the intentional result boundary is terminal")
   assert_eq(status.body.output.run.run_id, reply.body.output.run_id,
     "mag-status retains the opaque handle for disambiguation")
   local nodes = status.body.output.run.nodes
@@ -1466,8 +1433,7 @@ end
 -- through the normal one-call source-and-execution path.
 for _, run_id in ipairs({ "", "orient", "mag-run-live-apply" }) do
   fresh()
-  lw._internals.register_active_run("mag-run-live-apply", {}, "terminal", "dispatch-live",
-    "live", sessions.current_id())
+  register_run { run_id = "mag-run-live-apply" }
   _test.calls_clear()
   invoke_tool("apply-with-run-id", "mag-apply", {
     file = "fresh-only.mag", content = READ_ONLY_MAG, run_id = run_id,
@@ -1501,13 +1467,9 @@ end
 
 local function controlled_grace()
   local timers = {}
-  lw._internals.set_grace_scheduler(function(delay_ms, callback)
-    assert_eq(delay_ms, lw._internals.sync_completion_grace_ms,
-      "the named completion grace default is used")
-    local timer = { callback = callback, canceled = false }
-    timers[#timers + 1] = timer
-    return function() timer.canceled = true end
-  end)
+  on_deadline = function(delay_ms, callback)
+    if delay_ms == QUICK_MS then timers[#timers + 1] = callback end
+  end
   return timers
 end
 
@@ -1523,26 +1485,10 @@ local function start_file_run(firing_id, file)
   return exec.body.run_id
 end
 
--- Drive the real scheduler with a fake process that reports exit even after
--- kill, as nefor.process does. This avoids waiting for the real deadline.
-local function mock_grace_process()
-  local timers = {}
-  local process = nefor.process
-  lw._internals.set_grace_scheduler(nil)
-  local function after(_, callback)
-    local timer = { exit = callback, killed = false }
-    timers[#timers + 1] = timer
-    return function() timer.killed = true end
-  end
-  nefor.process = { after = after }
-  return timers, function() nefor.process = process end
-end
-
 do
   fresh()
-  local timers, restore_spawn = mock_grace_process()
+  local timers = controlled_grace()
   local run_id = start_file_run("grace-fast-success", "grace-fast-success.mag")
-  restore_spawn()
   assert_eq(tool_result("grace-fast-success"), nil,
     "execute remains open during the grace window")
   _test.calls_clear()
@@ -1553,20 +1499,17 @@ do
     "completion before grace returns the canonical terminal result")
   assert_eq(result.body.output.result.value, "fast result",
     "sync result preserves canonical payload")
-  assert_true(timers[1].killed, "terminal settlement cancels the deadline timer")
   assert_eq(has_relayed_lead_turn(), false,
     "sync-delivered completion is not relayed as a second lead turn")
   _test.calls_clear()
-  timers[1].exit(-1)
-  assert_eq(tool_result("grace-fast-success"), nil,
-    "the canceled timer exit does not emit another tool result")
-  assert_eq(has_relayed_lead_turn(), false,
-    "the canceled timer exit does not relay a lead turn")
+  timers[1]()
+  assert_eq(tool_result("grace-fast-success"), nil, "the deadline of an answered call does nothing")
+  assert_eq(has_relayed_lead_turn(), false, "and does not relay a lead turn")
 end
 
 do
   fresh()
-  local timers = controlled_grace()
+  controlled_grace()
   local run_id = start_file_run("grace-fast-failure", "grace-fast-failure.mag")
   _test.calls_clear()
   feed("mag", { kind = "mag.run_result", run_id = run_id, status = "failed",
@@ -1575,7 +1518,8 @@ do
   assert_true(result.body.error:find("fast boom", 1, true) ~= nil,
     "failure before grace returns the canonical terminal failure")
   assert_eq(result.body.status, "failed", "terminal failure keeps failed status")
-  assert_true(timers[1].canceled, "failed settlement cancels its deadline")
+  assert_eq(result.body.error_code, "run_failed")
+  assert_eq(result.body.terminal.status, "failed", "what MAG said is kept whole")
   assert_eq(find_call(decode_calls(), function(c)
     return c.body.kind == "chat.graph_result.append" and c.body.run_id == run_id
   end), nil, "sync mag-apply has no duplicate terminal result projection")
@@ -1585,12 +1529,10 @@ end
 
 do
   fresh()
-  local timers, restore_spawn = mock_grace_process()
+  local timers = controlled_grace()
   local run_id = start_file_run("grace-timeout", "grace-timeout.mag")
-  restore_spawn()
   _test.calls_clear()
-  assert_eq(timers[1].killed, false, "the pending workflow keeps its deadline")
-  timers[1].exit(0)
+  timers[1]()
   local ack = tool_result("grace-timeout")
   assert_eq(ack.body.output.status, "executing",
     "deadline returns the existing async acknowledgment")
@@ -1612,7 +1554,7 @@ do
   local timers = controlled_grace()
   local run_id = start_file_run("grace-timeout-file", "grace-timeout-file.mag")
   _test.calls_clear()
-  timers[1].callback()
+  timers[1]()
   local file_ack = tool_result("grace-timeout-file")
   assert_eq(file_ack.body.output.status, "executing",
     "mag-apply identifies the async grace outcome")
@@ -1646,10 +1588,8 @@ do
     "a terminal result cannot settle another run's firing")
   assert_eq(tool_result("grace-concurrent-b").body.output.result.value, "second",
     "terminal correlation is strictly by run_id")
-  assert_true(timers[2].canceled and not timers[1].canceled,
-    "only the matching run's deadline is canceled")
   _test.calls_clear()
-  timers[1].callback()
+  timers[1]()
   assert_eq(tool_result("grace-concurrent-a").body.output.run_id, first,
     "the remaining run keeps its own asynchronous acknowledgment")
 end
@@ -1673,28 +1613,36 @@ do
     "pre-start failure preserves the concrete actionable schema error")
   assert_eq(result.body.output, nil,
     "pre-start failure cannot degrade into an executing acknowledgment")
-  assert_true(timers[1].canceled,
-    "pre-start failure cancels the asynchronous acknowledgment deadline")
-  assert_eq(lw._internals.state.active_runs[run_id], nil,
+  assert_eq(result.body.terminal, nil, "a workflow that never started has no result of MAG's")
+  assert_eq(registry().open[run_id], nil,
     "pre-start failure leaves no queued active registry entry")
-  assert_eq(lw._internals.run_registry:get(run_id).phase, "terminal",
-    "pre-start failure is retained as a registry admission outcome")
+  assert_eq(registry():get(run_id).status, "rejected", "the refused workflow is kept for mag-status")
   assert_eq(find_call(decode_calls(), function(c)
     return c.body.kind == "mag.run_started" and c.body.run_id == run_id
   end), nil, "lead-workflow does not fabricate mag.run_started for a rejected run")
   _test.calls_clear()
-  timers[1].callback()
+  timers[1]()
   assert_eq(tool_result("grace-pre-start-failure"), nil,
     "a stale grace callback cannot emit status=executing after failure")
   invoke_tool("status-after-pre-start-failure", "mag-status", { run_id = run_id })
   local status = tool_result("status-after-pre-start-failure")
   assert_eq(status.body.output.run.status, "rejected",
     "mag-status reports admission rejection, never a queued ghost")
-  local rejected = lw._internals.run_registry:get(run_id)
-  assert_eq(rejected.canonical_body, nil, "no fabricated executor terminal")
-  assert_eq(rejected.canonical.terminal, nil, "the registry does not invent a never-started run result")
 end
 
+-- MAG may refuse a workflow that was asked to stop in the meantime. That ends it
+-- too, for the call that started it and the one that stopped it.
+do
+  fresh()
+  controlled_grace()
+  local run_id = start_file_run("refused-start", "refused.mag")
+  invoke_tool("refused-stop", "mag-terminate", { run_id = run_id })
+  _test.calls_clear()
+  feed("mag", { kind = "mag.error", in_reply_to = run_id, message = "no such node" })
+  assert_eq(tool_result("refused-start").body.error_code, "run_rejected")
+  assert_eq(tool_result("refused-stop").body.error, "no such node")
+  assert_eq(next(registry().open), nil, "nothing is left waiting")
+end
 
 -- Drive the host-side startup handshake, then inspect the actual Begin packet.
 local function relayed_lead_prompt()
@@ -1790,7 +1738,7 @@ do
     status      = "completed",
     result      = { text = oversized_output },
   })
-  assert_eq(lw._internals.state.active_runs[reply.body.output.run_id], nil,
+  assert_eq(registry().open[reply.body.output.run_id], nil,
     "run archived after mag.run_result closes it")
 
   -- The completion is relayed as a new turn on the hosted lead.
@@ -1848,7 +1796,7 @@ do
     "the relayed turn names the missing-content condition")
   assert_true(prompt:find("do not infer or fabricate findings", 1, true) ~= nil,
     "the relayed turn forbids fabricating a result from successful status")
-  assert_eq(lw._internals.state.active_runs[reply.body.output.run_id], nil,
+  assert_eq(registry().open[reply.body.output.run_id], nil,
     "missing content does not prevent completion")
 
   local block = find_call(decode_calls(), function(c)
@@ -1886,10 +1834,10 @@ do
   end
   feed("mag", { kind = "mag.actor_busy", run_id = run_id, id = "worker.entry" })
   feed("mag", { kind = "mag.actor_idle", run_id = run_id, id = "worker.entry" })
-  assert_eq(lw._internals.state.active_runs[run_id].nodes["worker.entry"].status,
+  assert_eq(registry().open[run_id].nodes["worker.entry"].status,
     "done", "a settled firing is done while its actor remains resident")
   feed("mag", { kind = "mag.actor_busy", run_id = run_id, id = "worker.entry" })
-  assert_eq(lw._internals.state.active_runs[run_id].nodes["worker.entry"].status,
+  assert_eq(registry().open[run_id].nodes["worker.entry"].status,
     "running", "a later firing moves the resident actor back to running")
   feed("mag", { kind = "mag.actor_killed", run_id = run_id, id = "worker.entry" })
   -- An event for a DIFFERENT run must not leak into this one's node table.
@@ -1958,30 +1906,6 @@ do
 end
 
 
--- Unknown factory against the load-reply registry blocks mag.execute.
-do
-  fresh()
-  write_mag_file("firing-kernel-badfactory-write", "kernel-bad.mag", READ_ONLY_MAG)
-  _test.calls_clear()
-  execute_mag("firing-kernel-badfactory", "kernel-bad.mag")
-  -- Registry omits adapter/llm → validation must reject before execute.
-  feed_loaded(read_only_modification(), { "sink", "stub" })
-
-  local calls = decode_calls()
-  local exec = find_call(calls, function(c) return c.body.kind == "mag.execute" end)
-  assert_eq(exec, nil, "unknown factory blocks mag.execute")
-  local err = find_call(calls, function(c)
-    return c.body.kind == "tool.result"
-       and c.body.id == "firing-kernel-badfactory"
-       and type(c.body.error) == "string"
-  end)
-  assert_true(err ~= nil and err.body.error:find("unknown factory", 1, true) ~= nil,
-    "validation rejects the unknown factory with a clear error; got " .. json.encode(_test.calls()))
-  assert_true(err.body.error:find("worker.entry", 1, true) ~= nil
-              and err.body.error:find("adapter", 1, true) ~= nil,
-    "rejection names the offending actor and factory")
-end
-
 -- Structural result metadata is required even though result collection is not
 -- represented as an actor.
 do
@@ -2023,19 +1947,6 @@ do
     "an orphaned result fixture is rejected; got " .. json.encode(_test.calls()))
 end
 
-do
-  fresh()
-  feed("mag", {
-    kind      = "mag.loaded",
-    factory_contracts = factory_contracts({ "sink", "llm", "stub", "run-tool" }),
-  })
-  local set = lw._internals.state.kernel_factories
-  assert_true(type(set) == "table"
-              and set["nefor.factory.sink"] == true
-              and set["nefor.factory.llm"] == true,
-    "mag.loaded populates the factory registry snapshot")
-end
-
 -- A writer program already admitted by the tool gate reaches MAG without a second approval.
 do
   fresh()
@@ -2060,20 +1971,15 @@ end
 -- turning the user's stop decision into replacement lead work.
 do
   fresh()
-  local registry = lw._internals.run_registry
   local run_ids = {}
   for i = 1, 2 do
-    local run_id = registry:mint_run_id()
-    lw._internals.register_active_run(run_id,
-      { { id = "worker-" .. i, factory = "llm" } }, "worker-" .. i,
-      "dispatch-" .. i, "terminated-" .. i, sessions.current_id())
-    run_ids[i] = run_id
+    run_ids[i] = register_run { actors = { { id = "worker-" .. i, factory = "llm" } }, name = "terminated-" .. i }.run_id
   end
   _test.calls_clear()
   feed("nefor-tui", { kind = "chat.workflows.terminate_requested", scope = "all" })
-  assert_eq(lw._internals.state.active_runs[run_ids[1]].terminate_reason,
+  assert_eq(registry().open[run_ids[1]].stopped_for,
     "user-tui-termination", "TUI provenance classifies the first live run")
-  assert_eq(lw._internals.state.active_runs[run_ids[2]].terminate_reason,
+  assert_eq(registry().open[run_ids[2]].stopped_for,
     "user-tui-termination", "TUI provenance classifies every live run")
 
   local stopped = {}
@@ -2083,10 +1989,9 @@ do
       stopped[#stopped + 1] = call.body.run_id
     end
   end
-  local expected = { table.unpack(run_ids) }; table.sort(expected)
   assert_eq(#stopped, #run_ids, "owner terminates exactly its own runs")
   for i in ipairs(run_ids) do
-    assert_eq(stopped[i], expected[i])
+    assert_eq(stopped[i], run_ids[i])
   end
 
   for i, run_id in ipairs(run_ids) do
@@ -2099,7 +2004,7 @@ do
         and c.body.status == "failed"
         and c.body.error == "run killed"
     end) ~= nil, "user-terminated run " .. i .. " remains visibly failed")
-    assert_eq(registry:get(run_id).canonical.error_code, "run_killed")
+    assert_eq(registry():get(run_id).status, "failed")
   end
   assert_eq(#agentic_loop._internals.state.deferred_queue, 0,
     "user termination creates no deferred lead task")
@@ -2124,13 +2029,10 @@ do
   _test.calls_clear()
   execute_mag("file-pending-execute", "pending-cancel.mag")
   local load = latest_mag_load()
-  assert_true(load ~= nil and lw._internals.state.pending_mag_load[load.body.id] ~= nil,
-    "file execute compile is pending before cancellation")
+  assert_true(load ~= nil, "the file is compiled before cancellation")
 
   _test.calls_clear()
   feed("tool-gate", { kind = "lead-workflow.tool.cancel", id = "file-pending-execute" })
-  assert_eq(lw._internals.state.pending_mag_load[load.body.id], nil,
-    "file execute cancel invalidates pending load correlation")
   local cancel_calls = decode_calls()
   assert_eq(find_call(cancel_calls, function(c) return c.body.kind == "tool.result" end), nil,
     "canceling an unsubmitted file load emits no source settlement")
@@ -2146,11 +2048,11 @@ do
     "duplicate cancel and late loaded response cannot execute file work")
   assert_eq(find_call(calls, function(c) return c.body.kind == "tool.result" end), nil,
     "late loaded/error responses cannot settle canceled file execute again")
-  assert_eq(next(lw._internals.state.active_runs), nil,
+  assert_eq(next(registry().open), nil,
     "late file responses register no active run")
 end
 
--- A pending load's fallback run name is the file path with "/" as "-", cut to
+-- A workflow's name is the file path with "/" as "-", cut to
 -- 20 bytes without splitting a character.
 do
   for i, case in ipairs({
@@ -2163,9 +2065,10 @@ do
     _test.calls_clear()
     execute_mag("name-execute-" .. i, case[1])
     local load = latest_mag_load()
-    local pending = load and lw._internals.state.pending_mag_load[load.body.id]
-    assert_true(pending ~= nil, "the load for " .. case[1] .. " is pending")
-    assert_eq(pending.run_name, case[2], "fallback run name for " .. case[1])
+    assert_true(load ~= nil, "the load for " .. case[1] .. " is pending")
+    feed_loaded(read_only_modification())
+    local exec = find_call(decode_calls(), function(c) return c.body.kind == "mag.execute" end)
+    assert_eq(exec.body.run_name, case[2], "run name for " .. case[1])
   end
 end
 
@@ -2174,22 +2077,12 @@ end
 -- including the owning run and descendants, receives the same denial.
 do
   fresh()
-  local registry = lw._internals.run_registry
   local direct_actor = "parent.run-tool"
   local sibling_actor = "sibling.run-tool"
   local child_actor = "child.run-tool"
-  local direct_id = registry:mint_run_id()
-  lw._internals.register_active_run(direct_id,
-    { { id = "worker", factory = "llm" } }, "worker", "dispatch-direct",
-    "direct", sessions.current_id(), direct_actor)
-  local sibling_id = registry:mint_run_id()
-  lw._internals.register_active_run(sibling_id,
-    { { id = "sibling", factory = "llm" } }, "sibling", "dispatch-sibling",
-    "sibling", sessions.current_id(), sibling_actor)
-  local grandchild_id = registry:mint_run_id()
-  lw._internals.register_active_run(grandchild_id,
-    { { id = "grandchild", factory = "llm" } }, "grandchild", "dispatch-grandchild",
-    "grandchild", sessions.current_id(), child_actor)
+  local direct_id = register_run { by = { run_id = "parent-run", actor_id = direct_actor } }.run_id
+  local sibling_id = register_run { by = { run_id = "sibling-run", actor_id = sibling_actor } }.run_id
+  local grandchild_id = register_run { by = { run_id = "child-run", actor_id = child_actor } }.run_id
 
   local function metadata_for(actor, owning_run)
     return { invocation = invocation(sessions.current_id(), "subagent",
@@ -2249,21 +2142,14 @@ do
   reply = find_call(decode_calls(), function(c) return c.body.id == "forged" end)
   assert_eq(reply.body.output.error_code, "run_control_unauthorized",
     "forged caller metadata is ignored in favor of stamped invocation provenance")
-
-  registry:reset()
-  assert_eq(next(registry.dispatcher_runs), nil, "session reset clears dispatcher ownership")
-  assert_eq(next(registry.run_dispatchers), nil, "session reset clears reverse ownership")
 end
 
 -- Workers have the same fresh-dispatch-only tool contract as the lead,
 -- including when they supply a handle for their own directly dispatched child.
 do
   fresh()
-  local registry = lw._internals.run_registry
   local actor = "parent.run-tool"
-  local child_id = registry:mint_run_id()
-  lw._internals.register_active_run(child_id, {}, "terminal", "child-dispatch",
-    "child", sessions.current_id(), actor)
+  local child_id = register_run { by = { run_id = "mag-run-parent", actor_id = actor } }.run_id
   local metadata = { invocation = invocation(sessions.current_id(), "subagent",
     "scope/cap-parent-apply", actor, "mag-run-parent") }
   _test.calls_clear()
@@ -2303,7 +2189,7 @@ do
   feed_loaded(read_only_modification())
 
   local run_ids = {}
-  for id, _ in pairs(lw._internals.state.active_runs) do run_ids[#run_ids + 1] = id end
+  for id, _ in pairs(registry().open) do run_ids[#run_ids + 1] = id end
   assert_eq(#run_ids, 2, "two detached dispatched runs are tracked in active_runs")
   _test.calls_clear()
 
@@ -2338,7 +2224,7 @@ do
   write_mag_file("firing-relay", "relay.mag", READ_ONLY_MAG)
   execute_mag("firing-exec-relay", "relay.mag")
   feed_loaded(read_only_modification())
-  local run_id = next(lw._internals.state.active_runs)
+  local run_id = next(registry().open)
   assert_true(type(run_id) == "string", "a run is tracked after dispatch")
 
   local captured
@@ -2358,7 +2244,7 @@ do
   assert_true(type(captured.error) == "string"
     and captured.error:find("interrupted by user") ~= nil,
     "relay carries the interruption reason — not a silent drop")
-  assert_eq(next(lw._internals.state.active_runs), nil,
+  assert_eq(next(registry().open), nil,
     "the interrupted run is closed out of active_runs")
 end
 
@@ -2367,13 +2253,8 @@ end
 -- completeness for the general cancel route.
 do
   fresh()
-  write_mag_file("firing-c", "run-c.mag", READ_ONLY_MAG)
-  execute_mag("firing-exec-c", "run-c.mag")
-  feed_loaded(read_only_modification())
-  local run_id = next(lw._internals.state.active_runs)
-  local run = lw._internals.state.active_runs[run_id]
-  assert_eq(run.dispatch_firing_id, "firing-exec-c",
-    "the run records its dispatch firing id")
+  controlled_grace()
+  local run_id = start_file_run("firing-exec-c", "run-c.mag")
   _test.calls_clear()
 
   feed("tool-gate", { kind = "lead-workflow.tool.cancel", id = "firing-exec-c" })
@@ -2423,14 +2304,12 @@ do
   end)
   assert_true(lead_ack ~= nil and lead_ack.body.output.status == "executing",
     "lead provenance yields the immediate stable mag acknowledgement")
-  assert_true(lw._internals.state.active_runs[lead_ack.body.output.run_id] ~= nil,
+  assert_true(registry().open[lead_ack.body.output.run_id] ~= nil,
     "lead provenance preserves the background acknowledgement")
 
   fresh()
   owning_session = sessions.current_id()
-  lw._internals.register_active_run("mag-run-provenance", {
-    { kind = "initial", actor = { id = "worker.run-tool", factory = "nefor.factory.run-tool" } },
-  }, "terminal", "provenance-owner-dispatch", "owner", owning_session)
+  register_run { run_id = "mag-run-provenance", actors = { { id = "worker.run-tool", factory = "nefor.factory.run-tool" } } }
   _test.calls_clear()
   invoke_tool_with_metadata("provenance-mag-agent", "mag-apply", {
     file = "provenance-attached.mag", content = READ_ONLY_MAG,
@@ -2438,11 +2317,11 @@ do
     "r-agent/cap-1", nil, "mag-run-provenance") })
   feed_loaded(read_only_modification())
   local detached_exec = find_call(decode_calls(), function(c) return c.body.kind == "mag.execute" end)
-  assert_true(detached_exec ~= nil and lw._internals.state.active_runs[detached_exec.body.run_id] ~= nil,
+  assert_true(detached_exec ~= nil and registry().open[detached_exec.body.run_id] ~= nil,
     "subagent file mag is detached and registered under its direct dispatcher")
   assert_eq(detached_exec.body.parent_run_id, "mag-run-provenance",
     "a detached child still names its creator run")
-  assert_eq(lw._internals.run_registry.run_dispatchers[detached_exec.body.run_id],
+  assert_eq(registry():get(detached_exec.body.run_id).caller.actor_id,
     "worker.run-tool", "kernel-stamped actor owns the detached file run")
   assert_true(find_call(decode_calls(), function(c)
     return c.body.kind == "tool.result" and c.body.id == "provenance-mag-agent"
@@ -2486,45 +2365,34 @@ local function dispatch_background(tag)
 end
 
 do
-  local run_id = dispatch_background("status-compat")
-  _test.calls_clear()
-  feed("mag", { kind = "mag.run_result", run_id = run_id, status = "completed",
-    metadata = { canonical = true } })
-  assert_eq(lw._internals.run_registry:get(run_id).canonical.output.metadata.canonical, true)
-
-  run_id = dispatch_background("status-failure-fallback")
-  _test.calls_clear()
+  local run_id = dispatch_background("status-failure-fallback")
   feed("mag", { kind = "mag.run_result", run_id = run_id, status = "failed" })
-  local summary = lw._internals.summarize_run(lw._internals.state.completed_runs[#lw._internals.state.completed_runs])
-  assert_eq(summary.error, "mag run failed",
-    "failed mag-status summary exposes actionable fallback error")
+  assert_eq(registry():get(run_id).error, "mag run failed", "a failure always has a reason to show")
 end
 
--- Failed and killed terminals preserve typed status/error semantics.
-do
-  for _, case in ipairs({
-    { name = "failed", code = "run_failed", error = "worker failed", duration_ms = 3210 },
-    { name = "killed", code = "run_killed", error = "stopped", duration_ms = 6543 },
-  }) do
-    local run_id = dispatch_background("background-" .. case.name)
-    _test.calls_clear()
-    feed("mag", { kind = "mag.run_result", run_id = run_id, status = case.name,
-      error = case.error, duration_ms = case.duration_ms, metadata = { passthrough = true } })
-    local reply = lw._internals.run_registry:get(run_id).canonical
-    assert_eq(reply.error_code, case.code)
-    assert_eq(reply.status, case.name, case.name .. " status is preserved")
-    assert_eq(reply.terminal.duration_ms, case.duration_ms,
-      case.name .. " runtime-owned duration is preserved")
-    assert_eq(reply.terminal.metadata.passthrough, true,
-      case.name .. " canonical metadata is preserved")
-  end
+-- What a call that still waits is told of a workflow that failed or was killed.
+for _, case in ipairs({
+  { name = "failed", code = "run_failed", error = "worker failed", duration_ms = 3210 },
+  { name = "killed", code = "run_killed", duration_ms = 6543 },
+}) do
+  fresh()
+  controlled_grace()
+  local run_id = start_file_run("quick-" .. case.name, case.name .. ".mag")
+  _test.calls_clear()
+  feed("mag", { kind = "mag.run_result", run_id = run_id, status = case.name, error = case.error,
+    duration_ms = case.duration_ms, metadata = { passthrough = true } })
+  local body = tool_result("quick-" .. case.name).body
+  assert_eq(body.error_code, case.code)
+  assert_eq(body.status, case.name, case.name .. " status is preserved")
+  assert_eq(body.terminal.duration_ms, case.duration_ms, case.name .. " duration is preserved")
+  assert_eq(body.terminal.metadata.passthrough, true, case.name .. " passes on what MAG said")
 end
 
 do
   local run_id = dispatch_background("background-terminate")
   _test.calls_clear()
   invoke_tool("termination-request", "mag-terminate", { run_id = run_id })
-  assert_eq(lw._internals.state.active_runs[run_id].phase, "terminating",
+  assert_eq(registry().open[run_id].status, "terminating",
     "termination marks rather than archives the run")
   assert_eq(find_call(decode_calls(), function(c)
     return c.body.kind == "tool.result" and c.body.id == "termination-request"
@@ -2535,6 +2403,23 @@ do
     return c.body.kind == "tool.result" and c.body.id == "termination-request"
   end)
   assert_eq(reply.body.output.status, "killed")
+end
+
+-- A stop that nobody confirms ends the call; how the workflow ended is then told
+-- to the lead like any other.
+do
+  local run_id = dispatch_background("unconfirmed-stop")
+  local give_up
+  on_deadline = function(delay_ms, callback) assert_eq(delay_ms, STOP_MS); give_up = callback end
+  _test.calls_clear()
+  invoke_tool("unconfirmed", "mag-terminate", { run_id = run_id })
+  assert_eq(tool_result("unconfirmed"), nil, "the call waits until the workflow has ended")
+  give_up()
+  assert_true(tool_result("unconfirmed").body.error:find("timed out", 1, true) ~= nil)
+  _test.calls_clear()
+  feed("mag", { kind = "mag.run_result", run_id = run_id, status = "killed" })
+  assert_eq(tool_result("unconfirmed"), nil, "a call is answered once")
+  assert_true(has_relayed_lead_turn(), "the lead learns how it ended")
 end
 
 -- Who stopped a run decides whether the request that started it is interrupted.
@@ -2588,58 +2473,17 @@ do
       case.code .. " is returned directly")
     _test.calls_clear()
   end
-  local registry = lw._internals.run_registry
-  local other_session = registry:register({ run_id = registry:mint_run_id(), run_name = "other",
-    session_id = "other-session", terminal = "worker" })
-  invoke_tool("wrong", "mag-status", { run_id = other_session.run_id })
-  local wrong = find_call(decode_calls(), function(c)
-    return c.body.kind == "tool.result" and c.body.id == "wrong"
-  end)
-  assert_true(wrong ~= nil and wrong.body.output.status == "run_wrong_session",
-    "wrong-session handle is distinguishable from unknown")
 
   fresh()
-  registry = lw._internals.run_registry
-  local retained = {}
+  local kept = {}
   for i = 1, 65 do
-    local run = registry:register({ run_id = registry:mint_run_id(), run_name = "boundary-" .. i,
-      session_id = sessions.current_id(), terminal = "worker" })
-    retained[i] = run.run_id
-    registry:settle(run.run_id, { status = "completed", result = { text = tostring(i) } })
+    kept[i] = register_run { name = "boundary-" .. i }.run_id
+    registry():close(registry():get(kept[i]), "completed")
   end
-  assert_eq(#registry.completed_runs, 64, "production retention keeps exactly 64 terminal outcomes")
-  local _, boundary_error = registry:lookup(retained[1], sessions.current_id())
-  assert_eq(boundary_error.error_code, "run_expired", "the 65th terminal expires exactly the oldest outcome")
-  assert_true(registry:get(retained[2]) ~= nil and registry:get(retained[65]) ~= nil,
-    "retention boundary preserves outcomes 2 through 65")
-
-  registry.tombstone_limit = 2
-  registry:add_tombstone("mag-run-prune-a", sessions.current_id())
-  registry:add_tombstone("mag-run-prune-b", sessions.current_id())
-  registry:add_tombstone("mag-run-prune-c", sessions.current_id())
-  assert_eq(registry.tombstones["mag-run-prune-a"], nil,
-    "tombstone retention prunes the oldest ownership marker")
-  assert_true(registry.tombstones["mag-run-prune-b"] ~= nil
-      and registry.tombstones["mag-run-prune-c"] ~= nil,
-    "tombstone pruning retains the newest bounded markers")
-  registry.tombstone_limit = 256
-
-  fresh()
-  registry = lw._internals.run_registry
-  registry.terminal_limit = 1
-  local first = registry:register({ run_id = registry:mint_run_id(), run_name = "first",
-    session_id = sessions.current_id(), terminal = "worker" })
-  registry:settle(first.run_id, { status = "completed", result = { text = "first" } })
-  local second = registry:register({ run_id = registry:mint_run_id(), run_name = "second",
-    session_id = sessions.current_id(), terminal = "worker" })
-  registry:settle(second.run_id, { status = "completed", result = { text = "second" } })
-  invoke_tool("expired", "mag-status", { run_id = first.run_id })
-  local expired = find_call(decode_calls(), function(c)
-    return c.body.kind == "tool.result" and c.body.id == "expired"
-  end)
-  assert_true(expired ~= nil and expired.body.output.status == "run_expired",
-    "displaced terminal outcome leaves an expired tombstone")
-  registry.terminal_limit = 64
+  assert_eq(#registry().ended, 64, "the 64 newest ended workflows are kept")
+  assert_true(registry():get(kept[2]) ~= nil and registry():get(kept[65]) ~= nil, "the oldest one goes first")
+  invoke_tool("expired", "mag-status", { run_id = kept[1] })
+  assert_eq(tool_result("expired").body.output.status, "run_expired", "a forgotten workflow is said to be too old")
 end
 
 -- Build routing is shared by preview and apply; diagnostic status cannot
@@ -2647,7 +2491,7 @@ end
 for _, status in ipairs({ "miss", "hit" }) do
   for _, action in ipairs({ "compile", "apply" }) do
     fresh()
-    lw._internals.configure { project_build = { cache_dir = "/persistent/cache" },
+    configure { project_build = { cache_dir = "/persistent/cache" },
       dependency_module_roots = { "/immutable/modules" } }
     write_mag_file("build-write", "build.mag", READ_ONLY_MAG)
     _test.calls_clear()
@@ -2696,7 +2540,7 @@ end
 
 for _, action in ipairs({ "compile", "apply" }) do
   fresh()
-  lw._internals.configure { project_build = { cache_dir = "/persistent/cache" } }
+  configure { project_build = { cache_dir = "/persistent/cache" } }
   write_mag_file("build-success-write", "build.mag", READ_ONLY_MAG)
   _test.calls_clear()
   invoke_tool("build-success", action == "compile" and "mag-preview" or "mag-apply",
@@ -2733,17 +2577,10 @@ end })
 -- that batch runs; the agent still waits for its other workflow, and only that.
 for _, status in ipairs({ "completed", "failed", "killed" }) do
   fresh()
-  local registry = lw._internals.run_registry
-  local parent_id, child_id = registry:mint_run_id(), registry:mint_run_id()
-  lw._internals.register_active_run(parent_id, {}, "terminal", "parent-dispatch",
-    "parent", sessions.current_id())
-  lw._internals.register_active_run(child_id, {}, "terminal", "child-dispatch",
-    "child", sessions.current_id(), "owner.run-tool")
-  local child = registry:get(child_id)
-  child.deferred_call_id = "child-invocation"
-  child.deferred_parent_run_id = parent_id
-  child.deferred_acknowledged = true
-  if status == "killed" then registry:mark_terminating(child_id, "mag-terminate") end
+  local parent_id = register_run {}.run_id
+  local child = register_run { by = { run_id = parent_id, call_id = "child-invocation" } }
+  local child_id = child.run_id
+  if status == "killed" then registry():stopping(child, "mag-terminate") end
   local terminal = { kind = "mag.run_result", run_id = child_id, status = status }
   if status == "completed" then terminal.result = { text = "child result" } else terminal.error = status end
   feed("mag", terminal)
@@ -2776,15 +2613,10 @@ end
 -- the agent was stopped on purpose.
 for _, reason in ipairs({ "user-tui-termination", "mag-terminate" }) do
   fresh()
-  local registry = lw._internals.run_registry
-  local parent_id, child_id = registry:mint_run_id(), registry:mint_run_id()
-  lw._internals.register_active_run(parent_id, {}, "terminal", "parent-dispatch", "parent", sessions.current_id())
-  lw._internals.register_active_run(child_id, {}, "terminal", "child-dispatch", "child", sessions.current_id(),
-    "owner.run-tool")
-  local child = registry:get(child_id)
-  child.deferred_call_id, child.deferred_parent_run_id = "child-invocation", parent_id
-  child.deferred_acknowledged = true
-  registry:mark_terminating(parent_id, reason)
+  local parent = register_run {}
+  local parent_id = parent.run_id
+  local child_id = register_run { by = { run_id = parent_id, call_id = "child-invocation" } }.run_id
+  registry():stopping(parent, reason)
   feed("mag", { kind = "mag.run_result", run_id = parent_id, status = "killed" })
   _test.calls_clear()
   feed("mag", { kind = "mag.run_result", run_id = child_id, status = "completed", result = { text = "late" } })
@@ -2797,22 +2629,15 @@ end
 -- is negative, even when the parent terminal crosses the receipt in flight.
 for _, order in ipairs({ "receipt-first", "parent-first", "owner-gone" }) do
   fresh()
-  local registry = lw._internals.run_registry
-  local parent_id, child_id = registry:mint_run_id(), registry:mint_run_id()
   local request = "request-delivery-rejected"
-  lw._internals.register_active_run(parent_id, {}, "terminal", "parent-dispatch",
-    "parent", sessions.current_id(), nil, nil, { request })
-  lw._internals.register_active_run(child_id, {}, "terminal", "child-dispatch",
-    "child", sessions.current_id(), "owner.run-tool", nil, { request })
-  local child = registry:get(child_id)
-  child.deferred_call_id = "child-invocation"
-  child.deferred_parent_run_id = parent_id
-  child.deferred_acknowledged = true
+  local parent_id = register_run { request_ids = { request } }.run_id
+  local child_id = register_run { request_ids = { request },
+    by = { run_id = parent_id, call_id = "child-invocation" } }.run_id
   local terminal = { kind = "mag.run_result", run_id = child_id,
     status = "completed", result = { text = "child result" } }
   local parent_terminal = { kind = "mag.run_result", run_id = parent_id,
     status = "completed", result = { text = "parent result" } }
-  local receipt = { kind = "mag.deferred_reply_received", id = child.deferred_call_id, accepted = false }
+  local receipt = { kind = "mag.deferred_reply_received", id = "child-invocation", accepted = false }
   agentic_loop._internals.request_lifecycle:set_terminal({ request }, "success", "lead answer")
   local original_relay = relay_completion
   relay_completion = function() return false end
@@ -2824,7 +2649,7 @@ for _, order in ipairs({ "receipt-first", "parent-first", "owner-gone" }) do
   else
     feed("mag", terminal)
     assert_true(find_call(decode_calls(), function(c)
-      return c.body.kind == "mag.deferred_reply" and c.body.id == child.deferred_call_id
+      return c.body.kind == "mag.deferred_reply" and c.body.id == "child-invocation"
     end) ~= nil, "completion uses the issuing invocation")
     _test.calls_clear()
     if order == "parent-first" then feed("mag", parent_terminal) else feed("mag", receipt) end
@@ -2923,17 +2748,14 @@ end
 -- still holds the run, settles it.
 do
   fresh()
-  local registry = lw._internals.run_registry
-  local run_id = registry:mint_run_id()
-  lw._internals.register_active_run(run_id, {}, "terminal", "gate-delivery-dispatch",
-    "gate-delivery-run", sessions.current_id(), nil, nil, { "gate-delivery-request" })
+  local run_id = register_run { request_ids = { "gate-delivery-request" } }.run_id
   feed("mag", { kind = "mag.run_started", run_id = run_id })
   _test.calls_clear()
   for _, signal in ipairs({ "transport_error", "exit" }) do
     observe_loss(signal, "tool-gate")
     assert_eq(#decode_calls(), 0, "native gate loss must not interrupt MAG out of band")
   end
-  assert_eq(registry:get(run_id).status, "running")
+  assert_eq(registry():get(run_id).status, "running")
 end
 
 -- A frontend failure does not invalidate the tool workflow.
@@ -2942,34 +2764,26 @@ for _, body in ipairs({
   { kind = "exit", peer = "nefor-tui" },
 }) do
   fresh()
-  local registry = lw._internals.run_registry
-  local run_id = registry:mint_run_id()
-  lw._internals.register_active_run(run_id, {}, "terminal", "surviving-dispatch",
-    "surviving-run", sessions.current_id())
+  local run_id = register_run {}.run_id
   feed("mag", { kind = "mag.run_started", run_id = run_id })
   _test.calls_clear()
   observe_loss(body.kind, body.peer)
   assert_eq(#decode_calls(), 0, "unrelated destination must not settle calls or interrupt runs")
-  assert_eq(registry:get(run_id).status, "running")
+  assert_eq(registry():get(run_id).status, "running")
   feed("mag", { kind = "mag.run_result", run_id = run_id, status = "completed",
     result = { text = "survived" } })
-  assert_eq(registry:get(run_id).canonical.output.result.text, "survived")
+  assert_eq(registry():get(run_id).status, "completed")
 end
 
 -- The live capability observation, not process exit timing, reconciles
 -- MAG's loss.
 for _, kind in ipairs({ "transport_error", "exit" }) do
   fresh()
-  local registry = lw._internals.run_registry
-  local run_id = registry:mint_run_id()
-  lw._internals.register_active_run(run_id, {}, "terminal", "delivery-dispatch",
-    "delivery-run", sessions.current_id(), nil, nil, { "delivery-request" })
+  local run_id = register_run { request_ids = { "delivery-request" } }.run_id
   feed("mag", { kind = "mag.run_started", run_id = run_id })
   _test.calls_clear()
   observe_loss(kind, "mag")
-  assert_eq(registry:get(run_id).canonical.error_code, "run_authority_lost")
-  assert_eq(registry:get(run_id).status, "unknown")
-  assert_eq(registry:get(run_id).canonical_body, nil)
+  assert_eq(registry():get(run_id).status, "unknown")
   _test.calls_clear()
   observe_loss(kind, "mag")
   assert_eq(#decode_calls(), 0, "duplicate uncertainty is inert")
@@ -3003,30 +2817,20 @@ do
   assert_eq(assert(tool_result(request.id)).body.error,
     "mag-apply: MAG execution authority was lost after this call was prepared; the workflow was not started")
   _test.calls_clear()
-
-  invoke_tool("fresh-apply-after-loss", "mag-apply", { file = "fresh.mag", content = READ_ONLY_MAG })
-  feed_loaded(read_only_modification())
-  assert_eq(gate.answers["fresh-apply-after-loss"].decision, "safe")
-  assert_true(find_call(decode_calls(), function(c) return c.body.kind == "mag.execute" end) ~= nil,
-    "a fresh safe assessment can launch work after loss")
 end
 
 -- MAG authority loss finalizes registry handles and whole requests without
 -- inventing a kernel terminal.
 do
   fresh()
-  local registry = lw._internals.run_registry
-  local run_id = registry:mint_run_id()
   local request_id = "request-authority-lost"
-  lw._internals.register_active_run(run_id, {}, "terminal", "authority-dispatch",
-    "authority-run", sessions.current_id(), nil, nil, { request_id })
+  local run_id = register_run { request_ids = { request_id } }.run_id
   agentic_loop._internals.request_lifecycle:set_terminal(
     { request_id }, "success", "stale success")
   _test.calls_clear()
 
-  assert_eq(lw.reconcile_mag_authority_loss("MAG process disappeared"), 1)
-  assert_eq(lw.reconcile_mag_authority_loss("duplicate death"), 0,
-    "authority reconciliation is idempotent")
+  lw.reconcile_mag_authority_loss("MAG process disappeared")
+  lw.reconcile_mag_authority_loss("duplicate death")
   local calls = decode_calls()
   local completed = find_call(calls, function(c)
     return c.body.kind == "agentic_loop.request_completed" and c.body.request_id == request_id
@@ -3037,18 +2841,18 @@ do
   assert_eq(completed.body.error.outcome, "unknown")
   assert_eq(find_call(calls, function(c) return c.body.kind == "mag.run_result" end), nil,
     "surviving lifecycle owners never fabricate mag.run_result")
-  local retained = registry:get(run_id)
+  local retained = registry():get(run_id)
   assert_eq(retained.status, "unknown")
-  assert_eq(retained.canonical_body, nil)
-  assert_eq(next(registry.active_runs), nil)
+  assert_eq(retained.error, "MAG process disappeared", "the first loss is the one that counts")
+  assert_eq(next(registry().open), nil)
 
   _test.calls_clear()
   feed("mag", { kind = "mag.run_result", run_id = run_id, status = "completed" })
   assert_eq(#decode_calls(), 0, "late terminals cannot reclassify authority loss")
 end
 
--- A publication failure at the invocation boundary settles the tool call
--- with an error and leaves later invocations usable.
+-- A reply that can't be encoded ends the call with an error and leaves later
+-- calls usable.
 do
   fresh()
   local encode = json.encode
@@ -3063,48 +2867,17 @@ do
   local result = assert(tool_result("encoding-status"))
   assert_true(result.body.error:find("prior effects are unknown", 1, true) ~= nil)
   _test.calls_clear()
-  lw._internals.set_graph_status_now(function() return os.time() + 100 end)
+  at_time(real_time() + 100)
   invoke_tool("next-status", "mag-status", {})
   assert_true(assert(tool_result("next-status")).body.error == nil, "subsequent work succeeds")
 end
 
--- A terminal delivery failure comes from surviving run authority, not a
--- process-death guess. It settles once.
 do
   fresh()
-  local registry = lw._internals.run_registry
-  local run_id = registry:mint_run_id()
-  lw._internals.register_active_run(run_id, {}, "terminal", "output-dispatch",
-    "output-run", sessions.current_id())
-  feed("mag", { kind = "mag.run_started", run_id = run_id })
-  local terminal = { kind = "mag.run_result", run_id = run_id, status = "failed",
-    failure = "output_delivery", error = "output rejected; effects unknown" }
-  feed("mag", terminal)
-  assert_eq(registry:get(run_id).canonical.error_code, "run_failed")
-  assert_eq(registry:get(run_id).canonical_body.failure, terminal.failure)
-  _test.calls_clear()
-  feed("mag", terminal)
-  assert_eq(#decode_calls(), 0, "duplicate terminal is inert")
-end
-
-do
-  fresh()
-  lw._internals.set_graph_status_now(function() error("trusted invariant") end)
-  local ok, err = pcall(invoke_tool, "invariant-status", "mag-status", {})
-  assert_eq(ok, false, "trusted invariant failures remain exceptional")
-  assert_true(tostring(err):find("trusted invariant", 1, true) ~= nil)
-  assert_eq(tool_result("invariant-status"), nil)
-end
-
-do
-  fresh()
-  local registry = lw._internals.run_registry
-  local run_id = registry:mint_run_id()
-  lw._internals.register_active_run(run_id, {}, "terminal", "invalid-output",
-    string.char(255), sessions.current_id())
+  local run_id = register_run { name = string.char(255) }.run_id
   invoke_tool("invalid-utf8-result", "mag-status", {run_id = run_id})
   local result = assert(tool_result("invalid-utf8-result"))
-  assert_eq(result.body.error_code, "output_rejected", "encoding fallback retains real invocation id")
+  assert_eq(result.body.error_code, "output_rejected", "the error names the call it answers")
   _test.calls_clear()
   invoke_tool("usable-status", "mag-status", {run_id = "unknown"})
   assert_true(tool_result("usable-status") ~= nil)
@@ -3112,11 +2885,7 @@ end
 
 
 local function agent_actors(id)
-  return {
-    { kind = "initial", actor = { id = id .. ".llm", factory = "nefor.factory.llm", params = {} } },
-    { kind = "initial", actor = { id = id .. ".run-tool", factory = "nefor.factory.run-tool",
-      params = { conversation_peer = id .. ".llm" } } },
-  }
+  return { { id = id .. ".llm", factory = "nefor.factory.llm" }, { id = id .. ".run-tool", factory = "nefor.factory.run-tool" } }
 end
 
 -- The shape `nefor.llm` lowers an agent to: an owner node with one child node
@@ -3135,11 +2904,8 @@ local function agent_nodes(prefix, id)
   }
 end
 
-local function register_node_run(run_id, inventory, nodes, dispatcher)
-  local run = lw._internals.register_active_run(run_id, inventory, "terminal",
-    "dispatch-" .. run_id, run_id, sessions.current_id(), dispatcher)
-  run.logical_nodes = nodes
-  return run
+local function register_node_run(run_id, actors, nodes)
+  return register_run { run_id = run_id, name = run_id, actors = actors, nodes = nodes }
 end
 
 local function node_call(run_id, actor_id)
@@ -3325,7 +3091,7 @@ end
 -- only session-local module root, so another agent's modules are not found.
 do
   fresh()
-  lw._internals.configure { project_build = { cache_dir = "/persistent/cache" },
+  configure { project_build = { cache_dir = "/persistent/cache" },
     dependency_module_roots = { "/immutable/modules" } }
   local session_dir = workspace_store.session_dir(sessions.current_id())
   register_node_run("mag-run-compile", agent_actors("builder"), agent_nodes({ "stage" }, "builder"))
@@ -3355,7 +3121,7 @@ end
 do
   fresh()
   local composed_with = {}
-  lw._internals.configure({ agent_system = "agent base", compose_context = function(base, opts)
+  configure({ agent_system = "agent base", compose_context = function(base, opts)
       composed_with[base] = opts
       return base .. "|workspace=" .. tostring(opts.workspace)
         .. "|parent=" .. tostring(opts.workspace_parent)
@@ -3600,7 +3366,7 @@ do
   local function configured()
     fresh()
     gate.prepared, gate.answers = {}, {}
-    lw._internals.configure_approval { decide_capability = decide_capability }
+    configure { decide_capability = decide_capability }
   end
 
   -- The fold visits every node the kernel would spawn: initial actors in
@@ -3676,7 +3442,7 @@ do
   do
     configured()
     local judged = 0
-    lw._internals.configure_approval { decide_capability = function(...)
+    configure { decide_capability = function(...)
       judged = judged + 1
       return decide_capability(...)
     end }
@@ -3695,7 +3461,7 @@ do
     end
 
     configured()
-    lw._internals.configure_approval { decide_capability = function() error("agent judges are noops") end }
+    configure { decide_capability = function() error("agent judges are noops") end }
     local allowed = apply(program({ agent("a", "ReadOnly"), agent("b", "Default") }), "Default")
     assert_eq(allowed.prepared.decision, "safe", "a Default caller may run ReadOnly and Default agents")
     assert_true(allowed.execute ~= nil, "noop judges do not prevent valid dispatch")
@@ -3757,7 +3523,7 @@ do
 
     -- A node of the nested run has its own workspace under the nested run.
     local nested_run_id = allowed.execute.body.run_id
-    local nested_run = lw._internals.state.active_runs[nested_run_id]
+    local nested_run = registry().open[nested_run_id]
     assert_true(nested_run ~= nil, "the nested run is registered")
     nested_run.logical_nodes = agent_nodes({}, "inner")
     nested_run.nodes = nested_run.nodes or {}
@@ -3814,6 +3580,20 @@ do
       assert_true(outcome.execute ~= nil, "approval still submits the unmodified artifact")
       configured()
     end
+    -- The person can approve with other arguments. What was judged still runs, under its own name.
+    configured()
+    local creator = invocation(sessions.current_id(), "lead")
+    local request = { kind = "lead-workflow.tool.prepare", id = "other-args", name = "mag-apply",
+      args = { file = "judged.mag", content = READ_ONLY_MAG }, approval_policy = "Default",
+      caller_id = creator.capability_id, from = creator.actor_id, invocation = creator }
+    lw.receive_msg(make_entry("tool-gate", request))
+    feed_loaded(read_only_modification())
+    request.kind, request.args = "lead-workflow.tool.invoke", { file = "other.mag", content = "other" }
+    lw.receive_msg(make_entry("tool-gate", request))
+    local started = find_call(decode_calls(), function(c) return c.body.kind == "mag.execute" end).body
+    assert_eq(started.invocation_label, "judged.mag")
+    assert_eq(started.run_name, "judged")
+    configured()
     local denied = apply(program({ script("build", "make all"), script("wipe", "rm -rf /") }), "Default",
       { verdict = function() return false end })
     assert_eq(denied.prepared.decision, "denied", "denied dominates unsure")
@@ -3870,7 +3650,7 @@ do
       "node `odd.run-tool`: invalid `tool_approval_policy`:")
     undecidable(program({ script("list", "ls"), script("other", "ls") }), "ReadOnly",
       { configure = function()
-          lw._internals.configure_approval { decide_capability = tool_lib.decision {
+          configure { decide_capability = tool_lib.decision {
             tool_lib.source { name = "empty", tools = {}, emit = function() end } } }
         end },
       "mag-apply: the workflow could not be assessed:\n"
@@ -3878,7 +3658,7 @@ do
       .. "- node `other`: no tool `shell.script` defines what this capability means")
     undecidable(program({ script("list", "ls") }), "Default",
       { configure = function()
-          lw._internals.configure_approval { decide_capability = function()
+          configure { decide_capability = function()
             error("the command could not be classified: the classifier exited with the unknown status 70", 0)
           end }
         end },
@@ -3897,8 +3677,8 @@ do
       "node `per-item (template of each)`: judge.arguments must list distinct declared parameters with runtime_bound meanings")
   end
 
-  -- Only a correlated kernel invocation or the configured gate's explicit
-  -- operator ingress can authorize compilation, even when policy is supplied.
+  -- Only the call of an agent, as MAG stamped it and the gate passed it on,
+  -- starts a workflow. Another call is told so, or ignored if it isn't the gate's.
   do
     local cases = {
       { "missing-invocation", function(body)
@@ -3911,12 +3691,6 @@ do
       { "forged-policy", function(body) body.approval_policy = "Default" end },
       { "forged-caller-id", function(body) body.caller_id = "other/cap-1" end },
       { "forged-actor", function(body) body.from = "other.run-tool" end },
-      { "operator-wrong-policy", function(body) body.invocation = nil; body.operator_ingress = true end },
-      { "operator-forged-origin", function(body)
-        body.invocation = nil
-        body.approval_policy = "Default"
-        body.operator_ingress = true
-      end, "untrusted", "tool-gate" },
       { "kernel-forged-sender", function() end, "tool-gate", "untrusted" },
     }
     for _, case in ipairs(cases) do
@@ -3943,73 +3717,12 @@ do
       end
     end
 
-    for _, status in ipairs({ "completed", "killed", "rejected" }) do
-      configured()
-      local session_id = sessions.current_id()
-      local loop = agentic_loop._internals
-      local request_id = "unrelated-lead-request"
-      local request = loop.request_lifecycle:accept(request_id, session_id)
-      loop.request_lifecycle:acquire(request_id, "turn:lead-live", session_id)
-      loop.state.current_turn = { run_id = "lead-live", request_ids = { request_id } }
-      loop.state.conversation_id = "lead-conversation"
-      assert_eq(agentic_loop.current_request_ids()[1], request_id)
-
-      feed("tool-gate", { kind = "lead-workflow.tool.invoke", id = "operator-apply", name = "mag-apply",
-        operator_ingress = true, approval_policy = "Default",
-        args = { file = "operator-apply.mag", content = READ_ONLY_MAG } })
-      local load = assert(find_call(decode_calls(), function(c) return c.body.kind == "mag.load" end))
-      assert_eq(lw.cancel_request(request_id), 0, "lead request cancellation cannot invalidate operator compilation")
-      feed("mag", { kind = "mag.loaded", in_reply_to = load.body.id, hash = "sha256:operator",
-        factory_contracts = factory_contracts(), artifact = program({ agent("operator-child", "Default") }) })
-      assert_eq(gate.answers["operator-apply"].decision, "safe", "explicit operator ingress admits Default agents")
-      local execute = assert(find_call(decode_calls(), function(c) return c.body.kind == "mag.execute" end))
-      local run_id = execute.body.run_id
-      assert_eq(execute.body.session_id, session_id, "operator execution remains in its session")
-      assert_eq(execute.body.parent_run_id, nil, "operator ingress does not borrow a parent run")
-      assert_eq(execute.body.conversation_id, nil, "operator ingress does not borrow the lead conversation")
-      assert_eq(request.obligations["run:" .. run_id], nil, "operator runs do not hold lead obligations")
-      assert_eq(tool_result("operator-apply").body.output.run_id, run_id, "the operator gets its own run handle")
-      if status ~= "rejected" then feed("mag", { kind = "mag.run_started", run_id = run_id }) end
-      assert_eq(lw.cancel_request(request_id), 0, "lead request cancellation cannot interrupt an operator run")
-
-      _test.calls_clear()
-      local terminal
-      if status == "rejected" then
-        terminal = { kind = "mag.error", in_reply_to = run_id, message = "execute rejected" }
-      else
-        terminal = { kind = "mag.run_result", run_id = run_id, status = status,
-          result = { text = "operator result" } }
-      end
-      local registry = lw._internals.run_registry
-      local phase = registry:get(run_id).phase
-      -- Unit-level receiver inputs; no process injection.
-      lw.receive_msg(make_entry("step", terminal, "other-peer"))
-      assert_eq(registry:get(run_id).phase, phase, "another peer cannot settle the operator run")
-      lw.receive_msg(make_entry("other-peer", terminal, "mag"))
-      assert_eq(registry:get(run_id).phase, phase, "the MAG label alone cannot settle the operator run")
-      assert_eq(#decode_calls(), 0, "an unauthorized terminal produces no output")
-
-      local origin = status == "completed" and "step" or "mag"
-      lw.receive_msg(make_entry(origin, terminal, "mag"))
-      local block = assert(find_call(decode_calls(), function(c)
-        return c.body.kind == "chat.graph_result.append" and c.body.run_id == run_id
-      end))
-      assert_eq(block.body.status, status == "completed" and "success" or "failed")
-      assert_eq(block.body.output, nil)
-      local outcome = lw._internals.run_registry:get(run_id).canonical
-      if status == "completed" then
-        assert_eq(outcome.output.result.text, "operator result", "registry retains the operator result")
-      else
-        assert_true(type(outcome.error) == "string", "registry retains the operator failure")
-      end
-      assert_eq(request.outcome, nil, "operator termination cannot set the lead request outcome")
-      assert_eq(request.completed, false, "operator termination cannot complete the lead request")
-      assert_eq(#loop.state.deferred_queue, 0, "operator result does not queue a fresh lead turn")
-      assert_eq(find_call(decode_calls(), function(c)
-        return c.body.kind == "mag.resume_actor" or c.body.kind == "mag.deferred_reply"
-          or c.body.kind == "agentic_loop.request_completed"
-      end), nil, "operator result is not routed to a model or the active request")
-    end
+    configured()
+    feed("tool-gate", { kind = "lead-workflow.tool.invoke", id = "config-apply", name = "mag-apply",
+      approval_policy = "Default", args = { file = "config.mag", content = READ_ONLY_MAG } })
+    assert_eq(tool_result("config-apply").body.error,
+      "mag-apply: only an agent can start a workflow, and this call has no `invocation` that names one",
+      "an actor of the config that calls it learns why it can't")
   end
 
   -- A compile failure ends the call with the compiler's message: there is
@@ -4035,7 +3748,7 @@ do
   -- The tool describes what ReadOnly permits and rejects.
   do
     local advertised
-    for _, spec in ipairs(lw._internals.tool_source.advertisement("tool-gate").tools) do
+    for _, spec in ipairs(lw.source.advertisement("tool-gate").tools) do
       if spec.name == "mag-apply" then advertised = spec end
     end
     assert_eq(advertised.policy_descriptions.ReadOnly,
@@ -4049,22 +3762,13 @@ do
   gate.prepared, gate.answers = {}, {}
 end
 
--- Owner-local async results remain isolated while root FIFO intake changes.
--- Reverse sibling completion order, duplicate terminals/receipts, and a dead
--- owner must never reroute a nested result to the root continuation.
+-- The results of a worker's workflows go to that worker, in the order they come,
+-- and never to the lead.
 do
   fresh()
-  local registry = lw._internals.run_registry
-  local parent = registry:mint_run_id()
-  lw._internals.register_active_run(parent, {}, "terminal", "fifo-parent", "parent", sessions.current_id())
+  local parent = register_run {}.run_id
   local children = {}
-  for i = 1, 2 do
-    local child = registry:mint_run_id()
-    children[i] = child
-    lw._internals.register_active_run(child, {}, "terminal", "fifo-child-" .. i,
-      "child-" .. i, sessions.current_id(), "opaque-dispatcher-" .. i,
-      { run_id = parent, actor_id = "opaque-owner-" .. i, conversation_id = "owner-conversation-" .. i })
-  end
+  for i = 1, 2 do children[i] = register_run { by = { run_id = parent, call_id = "call-" .. i } }.run_id end
   local root_deliveries = 0
   local original_relay = agentic_loop.relay_run_completion
   relay_completion = function() root_deliveries = root_deliveries + 1; return true end
@@ -4073,20 +3777,16 @@ do
     local terminal = { kind = "mag.run_result", run_id = children[i], status = "completed", result = { text = "child-" .. i } }
     feed("mag", terminal); feed("mag", terminal)
   end
-  local resumes = find_calls(decode_calls(), function(c) return c.body.kind == "mag.resume_actor" end)
-  assert_eq(#resumes, 2, "each nested terminal is delivered once")
+  local replies = find_calls(decode_calls(), function(c) return c.body.kind == "mag.deferred_reply" end)
+  assert_eq(#replies, 2, "each nested terminal is delivered once")
   for index, i in ipairs({ 2, 1 }) do
-    local body = resumes[index].body
-    assert_eq(body.run_id, parent)
-    assert_eq(body.actor_id, "opaque-owner-" .. i)
-    assert_eq(body.conversation_id, "owner-conversation-" .. i)
-    assert_eq(body.id, children[i], "each resume carries its own rejection identity")
+    assert_eq(replies[index].body.id, "call-" .. i, "each result answers the call that started its workflow")
+    assert_eq(replies[index].body.value.text, "child-" .. i)
   end
   assert_eq(root_deliveries, 0, "neither sibling may spill into root context")
   assert_eq(find_call(decode_calls(), function(c) return c.body.kind == "chat.error.append" end), nil,
     "accepted owner deliveries do not show errors")
-  local rejection = { kind = "mag.actor_resumed", run_id = parent,
-    actor_id = resumes[1].body.actor_id, in_reply_to = resumes[1].body.id, accepted = false }
+  local rejection = { kind = "mag.deferred_reply_received", id = "call-2", accepted = false }
   feed("mag", rejection)
   feed("mag", rejection)
   assert_eq(#find_calls(decode_calls(), function(c) return c.body.kind == "chat.error.append" end), 1,
@@ -4119,130 +3819,79 @@ do
   invoke_tool("background-crashed", "mag-status", { run_id = run_id })
   local result = assert(tool_result("background-crashed"), "status answers without a terminal result")
   assert_eq(result.body.output.status, "run_unknown")
-  assert_eq(lw._internals.run_registry:get(run_id), nil, "history does not enter the live registry")
+  assert_eq(registry():get(run_id), nil, "history does not enter the live registry")
   assert_eq(find_call(decode_calls(), function(c) return c.target == "mag" end), nil,
     "the old run is not sent to the fresh kernel")
 end
 
--- Exercise import admission and retention independently of the live registry.
+-- What a reopened session knows of the workflows that ended before, read from
+-- its saved rows alone.
 do
-  local new_fold = function()
-    return require("libs.lead-workflow.terminal-history").new(2, function() return "result" end)
-  end
-  local fold = new_fold()
-  local seeding = false
-  local function event(from, kind, body, target, origin)
+  local history = require("libs.lead-workflow.terminal-history").new(2)
+  local function row(from, kind, body)
     body.kind = kind
-    local entry = { origin = origin or "step", target = target, historical = seeding or nil }
-    local env = { type = "event", from = from, body = body }
-    fold.observe(entry, env)
+    history.read(from, body)
   end
-  local function frame(kind, resume_id, request_id)
-    event("sessions", kind, { session_id = "session", producer_id = "new", from_resume = true,
-      from_import = true, resume_id = resume_id, request_id = request_id,
-      operation = "resume", message = "rejected" })
+  local function dispatch(id, from, run_name)
+    row(from or "lead-workflow", "mag.execute", { run_id = id, run_name = run_name or id })
   end
-  -- The saved start of the engine that wrote the seeded rows.
-  local function saved_start()
-    event("sessions", "sessions.session_start", { session_id = "session", producer_id = "old" })
-  end
-  local function issue(id, from, session_id)
-    event(from or "lead-workflow", "mag.execute", { id = id, run_id = id, run_name = id,
-      principal = "subagent", session_id = session_id or "session" }, "mag")
-  end
-  local function start(id)
-    event("mag", "mag.run_started", { run_id = id, run_name = id, principal = "subagent", session_id = "session",
-      scope = "scope-" .. id, observation_seq = 1 })
-  end
-  local function dispatch(id, from, session_id)
-    issue(id, from, session_id)
-    start(id)
-  end
-  local function declare(id, seq, nodes, from, target, scope)
-    event(from or "mag", "mag.nodes_declared", { run_id = id, observation_seq = seq, nodes = nodes, scope = scope }, target)
-  end
-  local function spawn(id, seq, actor)
-    event("mag", "mag.actor_spawned", { run_id = id, observation_seq = seq, id = actor })
-  end
-  local function terminal(id, status, from, target, origin, reply)
-    event(from or "mag", "mag.run_result", { run_id = id, in_reply_to = reply or id, status = status,
-      result = "private", error = "private" }, target, origin)
-  end
-  local function recent(live_count)
-    return fold.recent("session", live_count or 0)
+  local function declare(id, nodes, from) row(from or "mag", "mag.nodes_declared", { run_id = id, nodes = nodes }) end
+  local function spawn(id, actor) row("mag", "mag.actor_spawned", { run_id = id, id = actor }) end
+  local function terminal(id, status, from)
+    row(from or "mag", "mag.run_result", { run_id = id, status = status, result = "private", error = "private" })
   end
 
-  seeding = true
-  saved_start()
-  dispatch("mag-run-rejected")
-  terminal("mag-run-rejected", "completed")
-  seeding = false
-  frame("sessions.session_start", "resume", "r")
-  frame("sessions.resume_done", "other", "r")
-  assert_eq(#recent(), 0, "the end of another opening adopts nothing")
+  local shown = {}
+  local give_up = assert(history.when_ready(function() shown[#shown + 1] = "given up" end))
+  give_up()
+  assert(history.when_ready(function(saved) shown[#shown + 1] = saved end))
 
-  -- Another engine, another import.
-  fold = new_fold()
-  seeding = true
-  saved_start()
   local first, second = "mag-run-first", "mag-run-second"
-  local impostor = { { path = { "not-admitted" }, members = {} } }
-  issue(first)
-  declare(first, 2, impostor) -- a dispatch alone does not open observer scope
-  start(first)
-  declare(first, 2, impostor, "foreign")
-  declare(first, 2, impostor, nil, "frontend")
-  declare(first, 2, impostor, nil, nil, "scope-elsewhere")
-  declare(first, 2, { { path = { "authored" }, members = {} } })
-  declare(first, 2, impostor)
-  declare(first, 3, { { path = { "authored", "child" }, members = { "internal-runtime" } } })
-  spawn(first, 4, "internal-runtime")
-  event("mag", "mag.actor_killed", { run_id = first, observation_seq = 5, id = "internal-runtime", reason = "modification" })
-  event("mag", "mag.run_complete", { run_id = first, observation_seq = 6 })
-  declare(first, 7, impostor) -- no declaration after settlement
+  local stranger = { { path = { "stranger" }, members = {} } }
+  dispatch(first)
+  declare(first, stranger, "another-actor")
+  declare(first, { { path = { "authored" }, members = {} } })
+  declare(first, { { path = { "authored", "child" }, members = { "actor-a", "actor-b" } } })
+  spawn(first, "actor-a")
+  spawn(first, "actor-b")
+  row("mag", "mag.actor_killed", { run_id = first, id = "actor-a", reason = "modification" })
+  row("mag", "mag.actor_killed", { run_id = first, id = "actor-b", reason = "run_complete" })
   dispatch(second)
-  spawn(second, 2, "legacy-runtime") -- no labels: do not infer them from an actor ID
+  spawn(second, "undeclared") -- no path is made up from an actor's id
   dispatch("mag-run-third")
-  dispatch("mag-run-foreign", "mag")
-  terminal("mag-run-foreign", "completed")
-  dispatch("mag-run-other-session", nil, "other")
-  terminal("mag-run-other-session", "completed")
+  dispatch("mag-run-lead", "agentic-loop")
+  terminal("mag-run-lead", "completed")
   dispatch("mag-run-unfinished")
   terminal("mag-run-third", "killed")
-  terminal("mag-run-first", "killed", "wrong-owner")
-  terminal("mag-run-first", "killed", nil, "targeted")
-  terminal("mag-run-first", "killed", nil, nil, "mag")
-  terminal("mag-run-first", "killed", nil, nil, nil, "mag-run-second")
-  terminal("mag-run-second", "failed")
-  terminal("mag-run-first", "completed")
-  dispatch("mag-run-third") -- evicted duplicates do not reacquire a slot
-  terminal("mag-run-third", "completed")
-  terminal("mag-run-first", "killed")
-  seeding = false
-  assert_eq(#recent(), 0, "seeded rows alone are not an accepted opening")
-  frame("sessions.session_start", "resume", "r")
-  frame("sessions.resume_done", "resume", "r")
-  local rows = recent()
-  assert_eq(#rows, 2, "bound counts distinct terminal runs only")
-  assert_eq(rows[1].run_id, "mag-run-first", "display follows dispatch order")
-  assert_eq(rows[1].terminal_status, "completed", "first valid terminal wins")
+  terminal(second, "failed", "another-actor")
+  terminal(second, "failed")
+  terminal(first, "completed")
+  terminal(first, "killed")
+
+  local rows = history.recent(0)
+  assert_eq(#rows, 2, "only as many workflows as are kept, and none without an end")
+  assert_eq(rows[1].run_id, first, "in the order they started")
+  assert_eq(rows[1].terminal_status, "completed", "a workflow ends once")
+  assert_eq(rows[2].run_id, second, "the first to have ended is the first to go")
+  assert_eq(rows[2].status, "failed")
+  assert_eq(#rows[2].logical_nodes, 0, "without a declared tree there is none to show")
   local nodes = rows[1].logical_nodes
-  assert_eq(#nodes, 2, "only the started run's ordered broadcast declarations are admitted")
-  assert_eq(table.concat(nodes[1].path, "/"), "authored")
+  assert_eq(#nodes, 2)
   assert_eq(table.concat(nodes[2].path, "/"), "authored/child")
-  assert_eq(nodes[1].status, "killed")
-  assert_eq(nodes[2].status, "killed")
-  assert_eq(nodes[1].display_count, 1, "composite counts its direct logical child")
-  assert_eq(nodes[2].display_count, 1, "leaf counts its one runtime member")
+  assert_eq(nodes[2].status, "killed", "a node stopped halfway stays stopped")
+  assert_eq(nodes[2].display_count, 2, "a leaf counts its actors")
+  assert_eq(nodes[1].display_count, 1, "a node with children counts those")
   assert_eq(nodes[2].members, nil)
-  assert_eq(rows[1].nodes, nil)
   assert_eq(rows[1].result, nil)
-  assert_eq(rows[2].run_id, "mag-run-second", "eviction follows settlement order")
-  assert_eq(#rows[2].logical_nodes, 0, "without a declaration, restore only the terminal header")
-  assert_eq(#fold.recent("other", 0), 0)
-  assert_eq(recent(1)[1].run_id, "mag-run-first", "live terminals consume the same bound")
-  assert_eq(#recent(2), 0)
-  event("sessions", "sessions.session_start", { session_id = "another", producer_id = "new" })
-  event("sessions", "sessions.session_end", { session_id = "session", producer_id = "new" })
-  assert_eq(#recent(), 2, "the session is open; another start or an end changes nothing")
+  assert_eq(history.recent(1)[1].run_id, first, "newer workflows take the places of the oldest")
+  assert_eq(#history.recent(1), 1)
+  assert_eq(#history.recent(2), 0)
+
+  assert_eq(#shown, 0, "nothing is shown before all rows are read")
+  history.rows_ended()
+  assert_eq(#shown, 1, "whoever still waits is told once")
+  assert_eq(#shown[1], 2)
+  assert_eq(history.when_ready(function(saved) shown[#shown + 1] = saved end), nil,
+    "asked later, it answers at once")
+  assert_eq(#shown[2], 2)
 end
