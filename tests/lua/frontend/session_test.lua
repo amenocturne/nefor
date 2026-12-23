@@ -95,13 +95,18 @@ do
   local startup = require('frontend.instruction_startup')
   local peer = 'git-worktree'
   local hello = { kind = peer .. '.hello' }
-  local on_event = nefor.bus.on_event
-  local pattern, receive
-  nefor.bus.on_event = function(kind, handler) pattern, receive = kind, handler end
+  local on_entry = nefor.bus.on_entry
+  local receive
+  local through = 0
+  local position = 0
+  nefor.bus.on_entry = function(handler, start)
+    assert(start == 1)
+    receive = handler
+    return through
+  end
   local function deliver_hello(from, flags)
-    if pattern == '*' or pattern == hello.kind then
-      receive(row(hello, from, flags))
-    end
+    position = position + 1
+    receive(row(hello, from, flags), position)
   end
 
   local prepared, opened, resolve_reply = 0, 0, nil
@@ -117,7 +122,6 @@ do
     failed = error,
   }
   readiness.listen()
-  nefor.bus.on_event = on_event
   readiness.then_activate(function() opened = opened + 1 end, function() error('unexpected startup discard') end)
 
   deliver_hello(peer, { origin = peer })
@@ -134,17 +138,20 @@ do
   deliver_hello(peer, nil)
   assert(prepared == 1 and opened == 1, 'successful preparation must activate exactly once')
 
-  nefor.bus.on_event = function(kind, handler)
-    assert(kind == hello.kind)
-    handler(row(hello, peer), true)
-  end
+  through = 2
+  position = 0
   local early = startup.new {
     peer = peer,
-    prepare = function(_, reply) reply(true) end,
+    prepare = function(_, reply)
+      assert(position == through, 'wait for the entire current-launch prefix')
+      reply(true)
+    end,
     failed = error,
   }
   early.listen()
-  nefor.bus.on_event = on_event
+  nefor.bus.on_entry = on_entry
+  deliver_hello(peer, nil)
+  deliver_hello('other-peer', nil)
   assert(not early.timeout(), 'synchronous preparation already completed')
   local function activate() opened = opened + 1 end
   early.then_activate(activate)

@@ -40,20 +40,36 @@ function M.new(opts)
       if state then cancel = nefor.process.after(math.max(1, math.floor(opts.timeout_ms)), timeout) end
     end)
   end
-  -- A hello announces readiness for this launch even if it preceded attachment.
-  -- Imported rows cannot establish readiness for the current process.
-  local function receive(entry)
-    if not state or state == reply or not replay.original_broadcast_step(entry) then return end
-    local msg = event.decode(entry)
-    if msg and msg.kind == hello and msg.decoded.from == opts.peer and msg.decoded.type == "event" then
-      state = reply
-      opts.prepare(opts.resolve, function(ok, err)
-        if ok then finish() else finish(err.message) end
-      end)
+  local function prepared(ok, err)
+    if ok then
+      finish()
+    else
+      finish(err.message)
     end
   end
+
+  -- Only this launch's bus can establish readiness. Remember an early hello
+  -- but wait until the entire prefix has arrived before asking for the root.
+  local through
+  local ready = false
+  local function receive(entry, position)
+    if not state or state == reply then return end
+    if not ready and replay.original_broadcast_step(entry) then
+      local msg = event.decode(entry)
+      ready = msg ~= nil and msg.kind == hello and msg.decoded.from == opts.peer and msg.decoded.type == "event"
+    end
+    if ready and position >= through then
+      state = reply
+      opts.prepare(opts.resolve, prepared)
+    end
+  end
+
+  local function listen()
+    through = nefor.bus.on_entry(receive, 1)
+  end
+
   return {
-    listen = function() nefor.bus.on_event(hello, receive) end,
+    listen = listen,
     timeout = timeout,
     then_activate = function(open, abort)
       if state then
