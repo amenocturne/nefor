@@ -7,7 +7,6 @@
 --
 -- A saved session goes the same way, from its rows (opening.lua).
 
-local conversation_protocol = require("nefor.conversation_protocol")
 local chat_protocol = require("nefor.chat_protocol")
 local context_usage = require("nefor.context_usage")
 local common = require("frontend.chat.common")
@@ -15,7 +14,6 @@ local conversation_projection = require("frontend.chat.conversation_projection")
 local Entry = require("frontend.chat.entry")
 local transcript = require("frontend.chat.transcript")
 local queued_input = require("frontend.chat.queued_input")
-local inspector_state = require("frontend.chat.inspector_state")
 local prompt = require("frontend.chat.prompt")
 local toasts = require("frontend.chat.toasts")
 local raw_selector = require("frontend.chat.raw_selector")
@@ -349,9 +347,6 @@ end
 
 -- A message of conversation-manager.
 function M.handle_event(msg, state)
-  if msg.kind == conversation_protocol.fact_recorded.kind then
-    state = inspector_state.record_call(state, msg.event)
-  end
   local projection_state, actions = conversation_projection.reduce(
     state.conversation_projection, msg)
   return carry_out(state, projection_state, actions), {}

@@ -72,26 +72,7 @@ function M.spawned(msg)
   return node
 end
 
--- A provider round records its calls before releasing ToolCalls. Bind the
--- conversation to that arrival, not to a reusable provider call id.
-function M.record_call(state, event)
-  if event.kind ~= "tool_call_completed" then return state end
-  return update_node(state, event.run_id, event.actor_id, function(node)
-    return { call_conversation = M.factory_kind(node) == "provider-round" and event.conversation_id or nil }
-  end)
-end
-
 function M.arrival(state, msg, now_ms)
-  if msg.wire == "round.Output" then
-    local source, output = M.node(state, msg.run_id, msg.from), msg.value.value
-    if source and source.call_conversation and output.constructor == "ToolCalls" then
-      local refs = {}
-      for i, call in ipairs(output.value.calls) do
-        refs[i] = { index = i, conversation_id = source.call_conversation, tool_call_id = call.id }
-      end
-      msg = shallow_merge(msg, { control_metadata = { tool_result_refs = refs } })
-    end
-  end
   local arrival = shallow_merge(msg, { at_ms = now_ms })
   state = M.update_run(state, msg.run_id, function(run)
     return { arrivals = shallow_merge(run.arrivals, { [msg.arrival_id] = arrival }) }

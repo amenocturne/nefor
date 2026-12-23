@@ -32,18 +32,6 @@ return function(send, replies, run_id, conversation_id, calls_event, external, h
     local function firing(actor, firing_id, input)
       dispatch("mag.firing", { run_id = id, id = actor, firing_id = firing_id, arrivals = { { arrival_id = input } } })
     end
-    local preview = require("frontend.chat.inspector_state")
-    local round = require("frontend.chat.run_panel").actor_spawned(state(),
-      { run_id = id, id = "round", factory = "nefor.factory.provider-round" }, 0)
-    local call = { id = external[1].id, name = external[1].name }
-    round = preview.record_call(round, { kind = "tool_call_completed", run_id = id,
-      actor_id = "round", conversation_id = conv, call = { tool_call_id = call.id, name = call.name } })
-    round = preview.arrival(round, { run_id = id, from = "round", arrival_id = "round-out", wire = "round.Output",
-      value = { value = { constructor = "ToolCalls", value = { calls = { call } } } } }, 1)
-    round = preview.firing(round, { run_id = id, id = "worker.run-tool", firing_id = "round-tools",
-      arrivals = { { arrival_id = "round-out" } } }, 2)
-    local ref = preview.tool_result_ref(round, id, "round-tools", 1, "worker.run-tool")
-    assert(ref.conversation_id == conv and ref.tool_call_id == call.id)
     arrival("worker.llm", "calls", "generic-tool.ToolCalls", calls_event, { tool_result_refs = refs })
     firing("worker.run-tool", "firing:1", "calls")
     for i, result in ipairs(handle.results) do

@@ -197,10 +197,6 @@ local mag_module_roots = {
   { name = "nefor-mag", path = NEFOR_MAG_ROOT .. "/lib" },
   { name = "config", path = EXAMPLE_ROOT .. "/mag/lib" },
 }
--- The lead is built separately. Only authored workflows import round.
-local lead_roots = {}
-for i, root in ipairs(mag_module_roots) do lead_roots[i] = root.path end
-mag_module_roots[#mag_module_roots + 1] = { name = "round", path = EXAMPLE_ROOT .. "/runtime/mag-round" }
 local MAG_MODULE_ROOTS = {}
 for i, root in ipairs(mag_module_roots) do MAG_MODULE_ROOTS[i] = root.path end
 
@@ -270,7 +266,7 @@ local agentic_loop, loop_err = require("libs.agentic-loop").new {
     project_build = MAG_PROJECT_BUILD,
     source_dir = EXAMPLE_ROOT,
     entry      = settings.lead_entry,
-    module_roots = lead_roots,
+    module_roots = MAG_MODULE_ROOTS,
   },
 }
 if loop_err then return stop_startup(loop_err) end
@@ -463,7 +459,6 @@ if membership_err then return stop_startup(membership_err) end
 -- Each round offers only the tools named by its graph, with the schemas
 -- their sources advertise. The graph still sends calls through the gate.
 local round_catalog = require("runtime.mag-catalog")(sources)
-include(require("runtime.mag-provider-round")(node_actor, round_catalog, mag.listen_private))
 include(require("runtime.mag-stock-turn")(mag.stock_node_actor, {
   catalog = round_catalog, settlement_ingress = settlement_ingress, listen_private = mag.listen_private,
 }))

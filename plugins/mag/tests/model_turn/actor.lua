@@ -1,21 +1,15 @@
 local conversation = require("nefor.conversation_protocol")
 local provider = require("nefor.provider_protocol")
-local round = require("runtime.mag-provider-round")
 local catalog = { echo = { owner = "fixture", name = "echo", description = "Echo",
   parameters = { type = "object" } } }
 local published = {}
-local receive = round(function(node, specs)
-  return node.new(function(body) published[#published + 1] = body end, specs)
-end, catalog)
-local cases = {}
-
-local function fire(id, constructor, value)
-  receive { kind = "mag.provider_round", run_id = "run", node_id = "model", firing_id = id,
-    params = { system = "", tools = { "echo" }, tool_approval_policy = { constructor = "Default" },
-      selection = { provider = "mock", model = "test", provider_options = {},
-        reasoning_effort = { present = false, value = "" } } },
-    input = { constructor = constructor, value = value } }
+local function new_actor()
+  return require("runtime.mag-stock-turn")(function(node, deps)
+    return node.new(function(body) published[#published + 1] = body end, deps)
+  end, { catalog = catalog })
 end
+local receive = new_actor()
+local cases = {}
 
 local function only(kind)
   local found
@@ -56,149 +50,6 @@ local function receipts(reject)
   assert(not reject, "no fact to reject")
 end
 
-local function start()
-  fire("first", "Prompt", "hello")
-  receipts()
-  return only(provider.invoke_requested.kind)
-end
-
-local function complete(request, result)
-  receive(provider.event { conversation_id = request.conversation_id, provider = request.provider,
-    request_id = request.request_id, event = "completed", result = result or { text = "answer" } })
-end
-
-local function output(id, constructor)
-  local done = only("graph.node.done")
-  assert(done.run_id == "run" and done.node_id == "model" and done.firing_id == id)
-  assert(done.output.wire == "round.Output" and done.output.value.constructor == constructor)
-  return done.output.value.value
-end
-
-local function failed(id)
-  local result = output(id, "Finished")
-  assert(result.constructor == "Error" and result.value.reason.constructor == "ProviderError")
-end
-
-function cases.reject_input()
-  fire("first", "Prompt", "hello")
-  receipts("message_completed")
-  failed("first")
-  for _, body in ipairs(published) do assert(body.kind ~= provider.invoke_requested.kind) end
-end
-
-function cases.reject_invoke()
-  local request = start()
-  receive(provider.invoke_rejected { conversation_id = request.conversation_id,
-    provider = request.provider, request_id = request.request_id, code = "stale_watermark" })
-  receipts()
-  failed("first")
-  local count = #published
-  complete(request)
-  assert(#published == count)
-end
-
-function cases.bad_feedback()
-  local request = start()
-  complete(request, { finish_reason = "tool_calls", tool_calls = {
-    { id = "call", name = "echo", arguments = {} },
-  } })
-  receipts()
-  output("first", "ToolCalls")
-  published, cursor = {}, 0
-  fire("second", "Feedback", { content = false })
-  receipts()
-  failed("second")
-  for _, body in ipairs(published) do
-    assert(body.kind ~= provider.invoke_requested.kind)
-    if body.fact then assert(body.fact.kind ~= "tool_result_recorded") end
-  end
-end
-
-function cases.duplicate()
-  local request = start()
-  local count = #published
-  fire("first", "Prompt", "hello")
-  assert(#published == count)
-  complete(request)
-  count = #published
-  complete(request)
-  assert(#published == count)
-  receipts()
-  assert(output("first", "Finished").constructor == "Ok")
-  count = #published
-  fire("first", "Prompt", "hello")
-  complete(request)
-  assert(#published == count)
-end
-
-local function cancel(request, reason)
-  receive { kind = "graph.node.cancel", run_id = "run", node_id = "model", reason = reason }
-  local sent = only(provider.cancel_requested.kind)
-  assert(sent.request_id == request.request_id and sent.conversation_id == request.conversation_id)
-end
-
-function cases.interrupt()
-  local request = start()
-  cancel(request, "interrupt")
-  local count = #published
-  complete(request)
-  assert(#published == count)
-  receipts()
-  failed("first")
-end
-
-function cases.retire()
-  local old = start()
-  cancel(old, "retired")
-  receipts()
-  for _, body in ipairs(published) do assert(body.kind ~= "graph.node.done") end
-  published, cursor = {}, 0
-  local fresh = start()
-  assert(fresh.request_id ~= old.request_id)
-  local count = #published
-  complete(old)
-  assert(#published == count)
-  complete(fresh)
-  receipts()
-  assert(output("first", "Finished").constructor == "Ok")
-end
-
-local function steer()
-  receive { kind = "graph.node.signal", run_id = "run", node_id = "model",
-    name = "steer", message = { text = "only for the current turn" } }
-end
-
-function cases.final_steer()
-  for _, ending in ipairs({ "answer", "error" }) do
-    local request = start()
-    steer()
-    complete(request, ending == "error" and { finish_reason = "error", error = "failed" } or nil)
-    steer()
-    receipts()
-    assert(output("first", "Finished").constructor == (ending == "error" and "Error" or "Ok"))
-    published, cursor = {}, 0
-    steer()
-    fire("next", "Prompt", "new prompt")
-    receipts()
-    local next_request = only(provider.invoke_requested.kind)
-    assert(next_request.conversation_id == request.conversation_id)
-    local messages = 0
-    for _, body in ipairs(published) do
-      if body.fact and body.fact.kind == "message_completed" then messages = messages + 1 end
-    end
-    assert(messages == 1, "steer escaped into the next prompt")
-    receive { kind = "graph.node.cancel", run_id = "run", node_id = "model", reason = "retired" }
-    receipts()
-    published, cursor = {}, 0
-  end
-end
-
-local function stock()
-  receive = require("runtime.mag-stock-turn")(function(node, deps)
-    return node.new(function(body) published[#published + 1] = body end, deps)
-  end, { catalog = catalog })
-end
-
 local absent = { present = false, value = "" }
 local function prompt(id, occurrence, control, thresholds)
   local input = control or { constructor = "Left", value = id }
@@ -233,10 +84,123 @@ local function observe(request, event)
   receive(provider.event(event))
 end
 
-function cases.stock_bad_feedback()
+local function start()
+  prompt("first")
+  receipts()
+  return only(provider.invoke_requested.kind)
+end
+
+local function complete(request, result)
+  receive(provider.event { conversation_id = request.conversation_id, provider = request.provider,
+    request_id = request.request_id, event = "completed", result = result or { text = "answer" } })
+end
+
+local function failed(id)
+  local result = terminal(id, nil, "Finished")
+  assert(result.constructor == "Error" and result.value.reason.constructor == "ProviderError")
+end
+
+function cases.reject_input()
+  prompt("first")
+  receipts("message_completed")
+  failed("first")
+  for _, body in ipairs(published) do assert(body.kind ~= provider.invoke_requested.kind) end
+end
+
+function cases.reject_invoke()
+  local request = start()
+  receive(provider.invoke_rejected { conversation_id = request.conversation_id,
+    provider = request.provider, request_id = request.request_id, code = "stale_watermark" })
+  receipts()
+  failed("first")
+  local count = #published
+  complete(request)
+  assert(#published == count)
+end
+
+function cases.duplicate()
+  local request = start()
+  local count = #published
+  prompt("first")
+  assert(#published == count)
+  complete(request)
+  count = #published
+  complete(request)
+  assert(#published == count)
+  receipts()
+  assert(terminal("first", nil, "Finished").constructor == "Ok")
+  count = #published
+  prompt("first")
+  complete(request)
+  assert(#published == count)
+end
+
+local function cancel(request, reason)
+  receive { kind = "graph.node.cancel", run_id = "run", node_id = "model", reason = reason }
+  local sent = only(provider.cancel_requested.kind)
+  assert(sent.request_id == request.request_id and sent.conversation_id == request.conversation_id)
+end
+
+function cases.interrupt()
+  local request = start()
+  cancel(request, "interrupt")
+  local count = #published
+  complete(request)
+  assert(#published == count)
+  receipts()
+  assert(terminal("first", nil, "Cancelled").reason == "interrupt")
+end
+
+function cases.retire()
+  local old = start()
+  cancel(old, "retired")
+  receipts()
+  for _, body in ipairs(published) do assert(body.kind ~= "graph.node.done") end
+  published, cursor = {}, 0
+  local fresh = start()
+  assert(fresh.request_id ~= old.request_id)
+  local count = #published
+  complete(old)
+  assert(#published == count)
+  complete(fresh)
+  receipts()
+  assert(terminal("first", nil, "Finished").constructor == "Ok")
+end
+
+local function steer()
+  receive { kind = "graph.node.signal", run_id = "run", node_id = "model",
+    name = "steer", message = { text = "only for the current turn" } }
+end
+
+function cases.final_steer()
+  for _, ending in ipairs({ "answer", "error" }) do
+    local request = start()
+    steer()
+    complete(request, ending == "error" and { finish_reason = "error", error = "failed" } or nil)
+    steer()
+    receipts()
+    assert(terminal("first", nil, "Finished").constructor == (ending == "error" and "Error" or "Ok"))
+    published, cursor = {}, 0
+    steer()
+    prompt("next")
+    receipts()
+    local next_request = only(provider.invoke_requested.kind)
+    assert(next_request.conversation_id == request.conversation_id)
+    local messages = 0
+    for _, body in ipairs(published) do
+      if body.fact and body.fact.kind == "message_completed" then messages = messages + 1 end
+    end
+    assert(messages == 1, "steer escaped into the next prompt")
+    receive { kind = "graph.node.cancel", run_id = "run", node_id = "model", reason = "retired" }
+    receipts()
+    published, cursor = {}, 0
+  end
+end
+
+function cases.bad_feedback()
   local thresholds = { constructor = "Thresholds", value = { soft_percent = 60, step_percent = 10, hard_percent = 90 } }
   for _, mixed in ipairs({ false, true }) do
-    stock()
+    receive = new_actor()
     published, cursor = {}, 0
     prompt("A", 41, nil, thresholds)
     receipts()
@@ -271,9 +235,9 @@ function cases.stock_bad_feedback()
   end
 end
 
-function cases.stock_failure()
+function cases.failure()
   for _, nested in ipairs({ false, true }) do
-    stock()
+    receive = new_actor()
     prompt("A")
     receipts()
     local request = only(provider.invoke_requested.kind)
@@ -299,9 +263,9 @@ function cases.stock_failure()
   end
 end
 
-function cases.stock_interruption()
+function cases.interruption()
   for _, live in ipairs({ false, true }) do
-    stock()
+    receive = new_actor()
     local a, b
     if live then a, b = 41, 42 end
     local ending = live and "Settled" or "Finished"
@@ -331,8 +295,8 @@ function cases.stock_interruption()
   end
 end
 
-function cases.stock_cancel()
-  stock()
+function cases.cancel()
+  receive = new_actor()
   prompt("A", 17)
   receipts()
   cancel(only(provider.invoke_requested.kind), "interrupt")
@@ -340,8 +304,8 @@ function cases.stock_cancel()
   assert(terminal("A", 17, "Cancelled").reason == "interrupt")
 end
 
-function cases.stock_cancel_mixed_batch()
-  stock()
+function cases.cancel_mixed_batch()
+  receive = new_actor()
   local dispatch
   local inbox = require("runtime.mag-nudges").new(function(done)
     dispatch = done.output.value[2].value
@@ -396,7 +360,7 @@ function cases.stock_cancel_mixed_batch()
 end
 
 function cases.stop_queued()
-  stock()
+  receive = new_actor()
   prompt("A", 21)
   receipts()
   local first = only(provider.invoke_requested.kind)
@@ -424,7 +388,7 @@ function cases.stop_queued()
 end
 
 function cases.queued_begin_options()
-  stock()
+  receive = new_actor()
   prompt("A", 31)
   receipts()
   local first = only(provider.invoke_requested.kind)
@@ -440,8 +404,8 @@ function cases.queued_begin_options()
   assert(second.model == "next", "queued Begin kept the model from before Options")
 end
 
-function cases.stock_options()
-  stock()
+function cases.options()
+  receive = new_actor()
   prompt("invalid", nil, { constructor = "Options", value = {
     provider = "mock", model = "", reasoning_effort = absent, provider_options = {} } })
   local failure = terminal("invalid", nil, "Finished")
@@ -449,8 +413,8 @@ function cases.stock_options()
   assert(#published == 1)
 end
 
-function cases.stock_stream()
-  stock()
+function cases.stream()
+  receive = new_actor()
   local ids = {}
   for i, text in ipairs({ "answer", "preview continued", "preview" }) do
     published, cursor = {}, 0
@@ -478,16 +442,8 @@ function cases.stock_stream()
   end
 end
 
-function cases.round_stream_mismatch()
-  local request = start()
-  observe(request, { event = "text_delta", text = "preview" })
-  complete(request)
-  receipts()
-  assert(output("first", "Finished").constructor == "Error")
-end
-
-function cases.stock_retry()
-  stock()
+function cases.retry()
+  receive = new_actor()
   prompt("A")
   receipts()
   local request = only(provider.invoke_requested.kind)

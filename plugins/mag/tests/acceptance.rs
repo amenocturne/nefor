@@ -133,7 +133,7 @@ async fn send_from(
     from: &str,
     body: Map<String, Value>,
 ) {
-    write_line(stdin, &support::wire::line(from, body)).await;
+    write_line(stdin, &wire::line(from, body)).await;
 }
 
 /// MAG's first line is `{"ready":true}`; nothing is sent back.
@@ -2732,7 +2732,6 @@ async fn check_typed_prompt(stdin: &mut ChildStdin, reader: &mut ProcessReader) 
 
 #[path = "../../../tests/mag_checkout.rs"]
 mod mag_checkout;
-
-#[path = "support/provider_round.rs"]
-mod provider_round;
-mod support;
+#[path = "support/wire.rs"]
+#[allow(dead_code)]
+mod wire;

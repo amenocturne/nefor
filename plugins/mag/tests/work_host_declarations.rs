@@ -110,7 +110,6 @@ fn work_host_factory_declarations_match_nodes_json() {
             ("shell-script".to_owned(), "graph.node.shell_script"),
             ("worktree-create".to_owned(), "graph.node.worktree_create"),
             ("worktree-open".to_owned(), "graph.node.worktree_open"),
-            ("provider-round".to_owned(), "mag.provider_round"),
             ("model-turn".to_owned(), "mag.model_turn"),
         ])
     );
