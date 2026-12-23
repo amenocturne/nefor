@@ -90,7 +90,7 @@ local function setup(empty)
   local function started()
     receive_entry(frame(session.session_start(expected)))
   end
-  return owner.rows_ended, started, function() return requests, notices, cancels end
+  return owner.session_opened, started, function() return requests, notices, cancels end
 end
 
 for _, owner_first in ipairs { false, true } do

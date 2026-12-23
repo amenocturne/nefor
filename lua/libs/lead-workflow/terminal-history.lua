@@ -93,7 +93,7 @@ function M.new(limit)
     if waiting then return function() waiting = nil end end
   end
 
-  function history.rows_ended()
+  function history.session_opened()
     rows_read = true
     answer()
   end

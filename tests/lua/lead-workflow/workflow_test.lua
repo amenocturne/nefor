@@ -4064,7 +4064,7 @@ do
   assert_eq(#history.recent(2), 0)
 
   assert_eq(#shown, 0, "nothing is shown before all rows are read")
-  history.rows_ended()
+  history.session_opened()
   assert_eq(#shown, 1, "whoever still waits is told once")
   assert_eq(#shown[1], 2)
   assert_eq(history.when_ready(function(saved) shown[#shown + 1] = saved end), nil,
