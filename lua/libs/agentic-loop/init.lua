@@ -610,15 +610,14 @@ function M.new(opts)
   end
 
   local function interrupt(id)
-    if not requests.is_stopped(id) then
-      requests.stop(id, "interrupted", { code = "interrupted", message = "request interrupted" })
-    end
+    requests.stop(id, "interrupted", { code = "interrupted", message = "request interrupted" })
   end
 
   local function stop_requests(body)
     for _, id in ipairs(body.request_ids) do
-      if not body.error then interrupt(id)
-      elseif not requests.is_stopped(id) then fail_request(id, body.error) end
+      if not requests.is_stopped(id) then
+        if body.error then fail_request(id, body.error) else interrupt(id) end
+      end
     end
     if not body.error then cancel() end
   end
@@ -650,6 +649,8 @@ function M.new(opts)
     [protocol.capability_lost.kind] = function(body)
       fail_all { code = "capability_lost", authority = body.authority, outcome = "unknown",
         message = body.message or "Capability lost; accepted effects are unknown" }
+      -- Request failures must reach the workflows before the blanket stop.
+      if body.interrupt_workflows then announce(protocol.interrupt_workflows {}) end
     end,
     [protocol.workflow_started.kind] = function(body) requests.hold(body.request_ids, "run:" .. body.run_id) end,
     [protocol.workflow_ended.kind] = workflow_ended,

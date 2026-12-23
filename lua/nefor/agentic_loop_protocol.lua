@@ -17,6 +17,7 @@ return {
   -- Controls: request_ids to interrupt, or to fail with error.
   stop_requests = message("agentic_loop.stop_requests"),
   capability_lost = message("agentic_loop.capability_lost"), -- authority, message, interrupt_workflows
+  interrupt_workflows = message("agentic_loop.interrupt_workflows"),
   mag_lost = message("agentic_loop.mag_lost"), -- message
 
   -- A person's request is over: { request_id, session_id, status, answer, error }.

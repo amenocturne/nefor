@@ -804,7 +804,7 @@ local function new(opts)
     [protocol.turn_requests.kind] = function(body) turn_requests = body.request_ids end,
     [protocol.model_in_use.kind] = function(body) selection = body end,
     [protocol.request_failed.kind] = function(body) cancel_request(body.request_id) end,
-    [protocol.capability_lost.kind] = function(body) if body.interrupt_workflows then interrupt_all() end end,
+    [protocol.interrupt_workflows.kind] = interrupt_all,
     [protocol.mag_lost.kind] = function(body) mag_lost(body.message) end,
     [chat_protocol.interrupt_all.kind] = interrupt_all,
   }

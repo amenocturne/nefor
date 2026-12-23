@@ -2991,6 +2991,21 @@ do
   _test.calls_clear()
 end
 
+-- A stop the person already asked for still counts when a plugin disappears
+-- before MAG confirms it.
+do
+  fresh()
+  local turn = lead_turn("stop-first")
+  local run = register_run { request_ids = { "stop-first" } }
+  turn.answer("done")
+  feed("nefor-tui", { kind = "chat.workflows.terminate_requested", scope = "one", run_id = run.run_id })
+  feed("example-agent", protocol.capability_lost { authority = "actions", message = "gone", interrupt_workflows = true })
+  feed("mag", { kind = "mag.run_result", run_id = run.run_id, status = "killed" })
+  local ends = find_calls(decode_calls(), function(c) return c.body.kind == protocol.request_completed.kind end)
+  assert_eq(#ends, 1)
+  assert_eq(ends[1].body.status, "interrupted")
+end
+
 -- MAG authority loss finalizes registry handles and whole requests without
 -- inventing a kernel terminal.
 do
