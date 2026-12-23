@@ -27,7 +27,7 @@ nefor.engine = {
 local runtime = require("core.actor")
 local actor = require("nefor.actor")
 local session = require("nefor.session_protocol")
-local emit = require("core.envelope").emit
+local emit = require("core.envelope").emit_as
 local message_type = require("nefor.message_type")
 local input = message_type.new("fixture.input")
 local own = message_type.new("fixture.own")
@@ -56,7 +56,7 @@ local definition, define_err = actor.define {
       state.count = state.count + 1
       record(state.label .. state.count)
       -- The effect guard remains explicit; seeded history still updates actor state.
-      if not entry.historical and state.label == "a" then emit(nil, own {}) end
+      if not entry.historical and state.label == "a" then emit("fixture", nil, own {}) end
     end,
     [own] = function(state) record(state.label .. ":self") end,
   },
@@ -90,11 +90,11 @@ local function expect(...)
 end
 
 publish("not JSON")
-emit(nil, message_type.new("fixture.unmatched") {})
+emit("driver", nil, message_type.new("fixture.unmatched") {})
 expect("a:fixture.unmatched", "b:fixture.unmatched")
-emit(nil, input {})
+emit("driver", nil, input {})
 expect("a1", "a:fixture.input", "b1", "b:fixture.input",
   "a:self", "a:fixture.own", "b:self", "b:fixture.own")
-emit(nil, input {})
+emit("driver", nil, input {})
 expect("a2", "a:fixture.input", "b2", "b:fixture.input",
   "a:self", "a:fixture.own", "b:self", "b:fixture.own")

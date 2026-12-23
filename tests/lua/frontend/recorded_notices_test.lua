@@ -32,7 +32,7 @@ end
 
 local function notice(id, binding, text, options)
   options = options or {}
-  return save(options.from or 'engine', chat.instruction_notice {
+  return save(options.from or 'tool-gate', chat.instruction_notice {
     notice_id = id, text = text, path = '/repo/AGENTS.md', dir = options.dir,
     invocation = {
       session_id = binding.session_id, run_id = binding.run_id, run_scope = binding.scope,
@@ -71,7 +71,7 @@ local second = notice('second', lead_b, 'second admitted text')
 local function project(recorded_rows)
   local event = require('core.event')
   local replay = require('libs.sessions.replay')
-  local read = recorded_notices.reader('saved')
+  local read = recorded_notices.reader('saved', nil, 'tool-gate')
   local occurrences = {}
   for index, row in ipairs(recorded_rows) do
     if row.historical and replay.broadcast_step(row) then

@@ -4396,7 +4396,7 @@ local driver = assert(loadfile({driver:?}))()
 return function(phase, value)
   value = policy(phase, value)
   if phase == "session-open" then
-    FIXTURE_ROUTING.observe = driver({case:?}, value.session_id, value.module_roots, value.gate, value.basic_tools, value.agentic_loop)
+    FIXTURE_ROUTING.observe = driver({case:?}, value.session_id, value.module_roots, value.gate, value.basic_tools)
   end
   if phase == "actor-start" then
     -- The driver supplies manual decisions. Keep exec for stop/flush only;

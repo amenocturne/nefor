@@ -1,5 +1,5 @@
 return function(basic)
-  local emit = require('core.envelope').emit
+  local emit = require('core.envelope').emit_as
   local calls, old_reply, old_turn = {}, nil, nil
   local function note(label)
     local f = assert(io.open('tool-native-order.txt', 'a')); assert(f:write(label, '\n')); assert(f:close())
@@ -30,7 +30,7 @@ return function(basic)
         assert(not old_reply and nefor.json.encode(b.output):find('OLD_NATIVE_RESULT', 1, true))
         old_reply = line
         note('withheld:old-read.txt')
-        emit(nil, { kind = 'chat.interrupt', turn_id = assert(old_turn), drop_queued = true })
+        emit('nefor-tui', nil, { kind = 'chat.interrupt', turn_id = assert(old_turn), drop_queued = true })
       elseif b.output ~= nil and calls[b.id] == 'new-read.txt' then
         assert(old_reply and nefor.json.encode(b.output):find('NEW_NATIVE_RESULT', 1, true))
         note('released:old-before-new')

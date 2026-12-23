@@ -1,4 +1,4 @@
-return function(case, session, roots, gate, backend, agentic_loop)
+return function(case, session, roots, gate, backend)
   local emit = require("core.envelope").emit_as
   local lost = case == "verdict-first" and gate or backend
   local run = "example-file-loss"
@@ -43,11 +43,7 @@ return function(case, session, roots, gate, backend, agentic_loop)
     local f = assert(io.open("file-loss-trace.jsonl", "a"))
     assert(f:write(nefor.json.encode(body), "\n")); assert(f:close())
   end
-  local capability_lost = agentic_loop.capability_lost
-  agentic_loop.capability_lost = function(peer, message)
-    if peer == gate then witness { kind = "fixture.gate_fallback" } end
-    return capability_lost(peer, message)
-  end
+  local protocol = require("nefor.agentic_loop_protocol")
   -- From the trigger on, hold MAG's rows until the lost process's exit is
   -- observed, so MAG sees the loss before what followed it. The other
   -- processes' actors read the log unheld, as in production.
@@ -69,7 +65,9 @@ return function(case, session, roots, gate, backend, agentic_loop)
     local env = event(entry)
     if not env then return end
     local b = env.body
-    if b.kind == "actor.handler_failed" or b.kind == "chat.interrupt_all" then
+    if b.kind == protocol.capability_lost.kind and b.authority == gate then
+      witness { kind = "fixture.gate_fallback" }
+    elseif b.kind == "actor.handler_failed" or b.kind == "chat.interrupt_all" then
       witness(b)
     elseif b.kind == "tool.register" and not started then
       for _, tool in ipairs(b.tools) do
