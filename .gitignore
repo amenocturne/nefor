@@ -15,7 +15,5 @@ Cargo.lock.bak
 # Runtime logs
 *.log
 
-# nix build result
-result
 .worktrees/
 __pycache__/

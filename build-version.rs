@@ -26,7 +26,7 @@ pub(crate) fn stamp() {
 
     println!("cargo:rustc-env=NEFOR_VERSION={version}");
 
-    // A clean flake supplies its revision because the build source has no .git.
+    // Installers and packages supply the revision, since their build source may have no .git.
     let commit = std::env::var("NEFOR_BUILD_REVISION")
         .ok()
         .filter(|rev| matches!(rev.len(), 40 | 64) && rev.bytes().all(|b| b.is_ascii_hexdigit()))

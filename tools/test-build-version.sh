@@ -125,7 +125,7 @@ git -C "$linked" commit --allow-empty -qm move-linked-head
 build "$linked" >/dev/null
 assert_full_version "$(version) commit-g$(git -C "$linked" rev-parse HEAD)"
 
-# Model the flake source: no Git metadata, with the label and revision supplied separately.
+# A source without Git metadata, with the label and revision supplied separately.
 snapshot="$tmp/snapshot"
 mkdir -p "$snapshot"
 cp -R "$repo/engine" "$snapshot/engine"

@@ -31,15 +31,6 @@ with git's or the build step's output if that fails. `nefor
 installation. Installed packages are used as they are, without checking that
 their files have not changed.
 
-The repository includes a Nix flake and Home Manager module, but this route is
-**experimental**: it is not part of the release artifact matrix or the primary
-installation checks. Build `.#nefor` and `.#nefor-agent` from the same clean
-Git flake revision. A dirty or revision-less flake cannot build the installed
-example agent; use a clean Git checkout or use `just run-example` for development.
-Home Manager pairs the bundled example agent with its default engine. To use a
-different engine, disable `programs.nefor.example.enable` and supply a matching
-config yourself.
-
 ## Source checkout
 
 This is the simplest complete install and the credential-free quick start:

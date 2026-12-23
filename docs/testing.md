@@ -157,11 +157,6 @@ permission-policy scenarios continue exercising its actual behavior. Without
 this explicit test-only option, normal package resolution is unchanged. Neither
 fixture edits the production example agent or its archive pin.
 
-## Example agent coverage inventory
-
-See [Example agent test disposition](example-test-disposition.md) for which checks
-remain below the offline flow pack and which example agent assertions were retired.
-
 ## Native terminal coverage
 
 `just test tui-chat` exercises the native receiver, engine, and layout, along

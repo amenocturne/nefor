@@ -18,25 +18,3 @@ The offline runner supplies its own data and session roots, so it does not
 exercise the stock `just run-example` launcher (`01`–`03`). First-launch
 network download (`04`) is tested separately. `14`–`15` and `17` are source-only
 in the spec; `16` needs live login.
-
-For the opt-in native acceptance trial, the owner can run
-`bash tools/trial-example-packages.sh FULL_REVISION` on a supported native host
-with the [packaging prerequisites](../../../docs/source-install.md#pinned-native-runtime-packaging)
-and GNU `timeout`. Pass the full commit ID for the clean checkout's HEAD. The
-commit must be reachable from a local branch for the trial's Git clone.
-
-`just build package` may use Cargo and native build dependencies. After packaging,
-startup runs with disposable HOME and XDG roots and with Cargo, rustc and
-rustup replaced by failing tripwires.
-
-The trial makes two disposable copies of the packaged example agent and changes only
-the declared engine version in the mismatch copy. Expect that copy to exit 2
-with the required and running versions before Git runs. The matching copy must clone the
-pinned loader and Lua sources, install the pinned `da`, and complete a mock CLI
-turn with the shipped processes and no Rust toolchain calls. Artifacts and logs
-remain under `tmp/`.
-
-Both Nefor Git clones (loader and package) use a process-local URL rewrite to
-the local checkout. There is no public Nefor fetch, so this does not validate
-public availability of the pins. Other dependencies (including `da`) can still
-use the network. The trial does not push or publish.

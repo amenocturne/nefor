@@ -20,8 +20,8 @@ Config-local modules precede shared runtime modules on `package.path`. The examp
 The example agent needs Rust only to build from a checkout, not to start. `just run-example` uses the checkout's debug binaries. `just install all source`
 builds release binaries before installing them. That route and the latest/nightly
 tarball copy installer put plugins in `~/.local/share/nefor/bin`, independently
-of the data directory. An unpacked release bundle, a Homebrew keg, and a Nix
-output each use `share/nefor/plugins` relative to their own engine's prefix;
+of the data directory. An unpacked release bundle and a Homebrew keg
+each use `share/nefor/plugins` relative to their own engine's prefix;
 symlinks to the engine resolve to the original distribution. The example agent does
 not search PATH or rebuild missing binaries.
 
@@ -57,7 +57,7 @@ share/nefor/CHANGELOG.md       # when present
 
 `tools/bundle-release.sh` constructs it and `tools/test-release-bundle.sh` is the executable packaging contract. Published archives currently target Apple Silicon macOS and x86_64/AArch64 GNU Linux. Stable tags and the rolling nightly channel are built by the release workflow.
 
-Nix exposes `nefor`, `nefor-engine`, `nefor-agent`, and a Home Manager module across its declared systems. Homebrew is another install channel, not a different runtime architecture.
+Homebrew is another install channel, not a different runtime architecture.
 
 ## Compatibility
 

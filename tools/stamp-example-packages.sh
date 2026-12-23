@@ -20,7 +20,7 @@ if [[ ${1:-} == --check ]]; then
 fi
 
 # The source and tarball installers copy plugins into the per-user bin
-# directory, unlike a standalone tarball, Brew keg or Nix store output.
+# directory, unlike a standalone tarball or Brew keg.
 if [[ ${1:-} == --user-install ]]; then
   [[ $# == 2 ]] || usage
   layout='local nefor_layout = "distribution" -- installed executable layout'

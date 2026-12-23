@@ -11,10 +11,6 @@ headless:
 release:
     cargo build --workspace --release
 
-# Measure cold and warm builds of a Git ref.
-bench ref="HEAD" component="workspace" profile="dev" output="tmp/build-bench/results.jsonl":
-    tools/bench-build.sh "{{ref}}" "{{component}}" "{{profile}}" "{{output}}"
-
 # Remove the entire target/ directory. Next build is a full cold compile.
 clean:
     cargo clean

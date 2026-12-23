@@ -147,7 +147,7 @@ arrays registered by Lua. The wrapper exports resolved `NEFOR_CONFIG_DIR` and
 ## Version output
 
 `nefor --version` reports the build version without starting the composition.
-With a full revision from Git or clean Nix flake metadata,
+With a full revision from Git or from the installer,
 ` commit-g<full commit>` is appended to the version label unless the label
 already ends in `-g<full commit>` or is the exact full hash. Builds without a
 full revision use the existing version label.
