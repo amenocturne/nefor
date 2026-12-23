@@ -148,7 +148,7 @@ end
 if resume then observe_fold("early") end
 
 local effect_count, current_openings = 0, 0
-local flushed, peer_saw_live = false, not (resume and not corrupt)
+local flushed, peer_saw_live = false, resume and corrupt
 local function stop_when_done()
   if flushed and peer_saw_live then
     record(phase .. ".shutdown", { pid = pid })
@@ -211,7 +211,7 @@ actor.spawn {
       flushed = true
       stop_when_done()
     elseif kind == "fixture.peer_seen" then
-      assert(event.decoded.from == "fixture-idle" and resume)
+      assert(event.decoded.from == "fixture-idle")
       peer_saw_live = true
       stop_when_done()
     elseif kind == protocol.transition_failed.kind or kind == protocol.persistence_failed.kind then
@@ -230,7 +230,7 @@ actor.spawn(assert(require("libs.compositors.tools").gate_spec("fixture-idle", {
   while IFS= read -r line; do
     printf '%s\n' "$line" >> "peer-$1.jsonl"
     case "$line" in
-      *'"second"'*) printf '%s\n' '{"kind":"fixture.peer_seen"}' ;;
+      *"\"$1\""*) printf '%s\n' '{"kind":"fixture.peer_seen"}' ;;
     esac
   done
 ]], "fixture-idle", phase }, { instruction_cwd = nefor.engine.cwd() })))
