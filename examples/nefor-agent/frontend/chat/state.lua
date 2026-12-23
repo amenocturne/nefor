@@ -17,7 +17,6 @@ function M.new(fields)
     -- Set until the session can be used, and again by /new and /resume:
     -- { operation = "new" or "resume", session_id, request_id, startup }.
     opening = nil,
-    completed_resume_id = nil,   -- the opening of the saved session on screen
 
     -- === The transcript (entry.lua, transcript.lua) ===
     entries = {},

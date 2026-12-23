@@ -193,8 +193,8 @@ function M.acknowledge(state, msg)
   local effort = nonempty(msg.reasoning_effort) and msg.reasoning_effort or nil
 
   if msg.selection_origin == "session_history" then
-    local for_this_session = msg._event_source == "agentic-loop" and nonempty(state.completed_resume_id)
-      and msg.session_id == state.session_id and msg.resume_id == state.completed_resume_id
+    local for_this_session = msg._event_source == "agentic-loop"
+      and msg.session_id == state.session_id
     if not for_this_session or not provider or not model or asked or state.model_selected_by_user then return state end
     -- A session saved without an effort had none, so no default is put in.
     return shallow_merge(adopt(state, provider, model, effort), { model_from_history = true })

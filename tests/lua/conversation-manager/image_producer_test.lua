@@ -15,11 +15,11 @@ local function control(kind, producer, resume_id)
     from_resume = kind == "session_start" and resume_id ~= nil or nil }
 end
 
-local function engine(prefix, resume_id, lead)
+local function engine(prefix, _, lead)
   local rows, emitted = {}, {}
   local service = require("libs.conversation-manager.service").new()
   local actor = runtime.build {
-    service = service, read_imported = resume_id ~= nil, now = function() return "t" end,
+    service = service, now = function() return "t" end,
     emit = function(payload)
       emitted[#emitted + 1] = json.decode(payload).body
       rows[#rows + 1] = { origin = "step", payload = payload }
@@ -34,11 +34,7 @@ local function engine(prefix, resume_id, lead)
       first = first + 1
     end
   end
-  for _, row in ipairs(prefix or {}) do
-    local saved = { origin = row.origin, payload = row.payload, target = row.target, historical = true }
-    actor.receive_msg(saved)
-    if lead then lead.receive_msg(saved) end
-  end
+  actor.read_old(prefix or {}, #(prefix or {}))
   assert(#rows == 0, "saved rows must not publish or act as live controls")
   assert(actor._internals.session_id() == nil, "saved start established a live session")
   local function send(body, from)
@@ -302,6 +298,7 @@ elseif scenario == "seeded" then
   -- manager's store or treating the original start as live control.
   local history = require("libs.provider-history").new()
   nefor.log = { error = function(message, err) error(message .. ": " .. err.code) end }
+  for _, row in ipairs(saved) do history.observe(row, true) end
   local same = engine(saved, "same-engine", { receive_msg = history.observe })
   same.send(control("session_start", "producer-B", "same-engine"), "sessions")
   local images = {}

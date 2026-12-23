@@ -142,8 +142,13 @@ end
 
 -- First everybody listens, and then something is said. So nobody misses the beginning,
 -- and it doesn't matter in which order they start.
+local saved, problem
+if launch.session_id then
+  saved, problem = agent.sessions.open_saved(launch.session_id, agent.validate_saved)
+end
 frontend.listen()
-actor.install()
+if instructions then instructions.listen() end
+actor.install(saved and saved.rows)
 for _, each in ipairs(agent.all) do
   if each.command then
     each.on_stderr = function(line) io.stderr:write(each.name, ": ", line, "\n") end
@@ -152,16 +157,26 @@ for _, each in ipairs(agent.all) do
   actor.spawn(each)
   if each.child then shutdown.started(each.name, each.child) end
 end
-if instructions then instructions.listen() end
+if saved then
+  tools.gate.select_session(launch.session_id)
+  frontend.prepare_import(saved.rows, launch.session_id)
+end
 
--- The rows of a saved session go first. Then the session opens, and takes the first prompt.
-local open_session, discard_session = require("runtime.session_opening")(agent.sessions, {
-  saved_id = launch.session_id, request_id = frontend.request_id, resume_id = agent.resume_id,
-  validate = agent.validate_saved, prepare_screen = frontend.prepare_import,
-})
 local function open()
   if shutdown.stopping() then return end
-  local session_id = open_session()
+  local session_id
+  if problem then
+    agent.loop.reject_opening()
+    frontend.reject(problem)
+  elseif saved then
+    session_id = saved.activate()
+    agent.manager.reconcile()
+    agent.workflows.present()
+    frontend.present(session_id)
+    agent.loop.restore()
+  else
+    session_id = agent.sessions.init(nil, frontend.request_id)
+  end
   frontend.admit_first_input(session_id)
 end
-if instructions then instructions.then_activate(open, discard_session) else open() end
+if instructions then instructions.then_activate(open, saved and saved.discard) else open() end

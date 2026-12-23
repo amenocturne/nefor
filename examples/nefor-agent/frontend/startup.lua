@@ -43,7 +43,7 @@ function M.prepare(opts)
   local exec = launch.frontend == "exec" and require("frontend.exec").new {
     loop = agent.loop, shutdown = opts.shutdown, instructions = opts.instructions,
     required_plugins = { agent.mag.name, agent.gate, agent.tools.git.name, agent.files },
-    selected_provider = require("runtime.providers").follow_selection(not agent.resume_id and settings.provider or nil),
+    selected_provider = require("runtime.providers").follow_selection(not resuming and settings.provider or nil),
     tool_readiness = agent.tool_readiness,
     tool_gate = agent.gate, timeout_ms = settings.startup_timeout_ms,
   }
@@ -93,6 +93,8 @@ function M.prepare(opts)
       if exec then exec.listen(opts.fail) end
     end,
     prepare_import = frontend.prepare_import,
+    present = frontend.present,
+    reject = frontend.reject,
     admit_first_input = admit_first_input,
   }
 end

@@ -43,21 +43,21 @@ end
 
 do
   local previous_bus = nefor.bus
-  local fold
-  nefor.bus = { on_fold = function(handler, with_index)
-    assert_true(with_index, "indexed fold requests the native index")
-    fold = handler
+  local deliver
+  nefor.bus = { subscribe = function(handler, all)
+    assert_true(all)
+    deliver = handler
+    return 1
   end }
-  local received, before, index
-  actor.spawn { name = "history", read_fold_index = true, receive_msg = function(entry, prior, position)
-    received, before, index = entry, prior, position
-  end }
-  actor.install()
-  local row = { payload = "saved" }
-  fold(row, true, 7)
-  assert_eq(received, row)
-  assert_eq(before, true)
-  assert_eq(index, 7)
+  local seen = {}
+  actor.install({ { payload = "saved" } })
+  actor.spawn { name = "history", read_old = function(rows, count)
+    assert_eq(count, 1)
+    seen[#seen + 1] = rows[1].payload .. rows[2].payload
+  end, receive_msg = function(entry) seen[#seen + 1] = entry.payload end }
+  deliver({ payload = "prefix" }, 1)
+  deliver({ payload = "new" }, 2)
+  assert_eq(table.concat(seen, ","), "savedprefix,new")
   actor._reset()
   nefor.bus = previous_bus
 end
@@ -72,7 +72,7 @@ do
     children[#children + 1] = child
     return child
   end
-  nefor.bus = { on_event = function() subscriptions = subscriptions + 1 end }
+  nefor.bus = { subscribe = function() subscriptions = subscriptions + 1 end }
   actor.install()
   local function start(name)
     local spec = { name = name, command = { "/bin/cat" }, receive_msg = function() end }

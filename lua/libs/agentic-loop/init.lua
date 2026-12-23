@@ -65,7 +65,7 @@ local OPTIONS = {
   resolve_model_snapshot = "function", resolve_provider_readiness = "function?",
   system = "string?", compose_context = "function?", lead_program = "table",
   sessions_root = "string", current_session_id = "function",
-  resume_id = "string?", resume_overrides = "table?",
+  saved_session = "string?", resume_overrides = "table?",
 }
 
 local function option_problem(opts)
@@ -101,7 +101,7 @@ end
 --   lead_program              the program, as lead_program.lua describes it.
 --   sessions_root, current_session_id
 --                             the folder of all sessions, and () -> the open one.
---   resume_id                 names this opening when it resumes a session.
+--   saved_session                 names this opening when it resumes a session.
 --   resume_overrides          { provider, model, reasoning_effort } to use instead
 --                             of what the resumed session used.
 function M.new(opts)
@@ -114,7 +114,7 @@ function M.new(opts)
   -- A saved session is "reading" until its rows are, then "asking" which of its
   -- conversations goes on, or has "failed". Prompts wait and nothing begins until
   -- this is nil: the session is open.
-  local opening = opts.resume_id and "reading" or nil ---@type string?
+  local opening = opts.saved_session and "reading" or nil ---@type string?
   local function restoring() return opening ~= nil and opening ~= "failed" end
   local conversation_id
   local questions = {} -- to the conversation manager: what to do with the answer, by ID
@@ -548,8 +548,8 @@ function M.new(opts)
     if follow then follow(body.change) end
   end
 
-  local function saved_session_read(body)
-    if opening ~= "reading" or body.resume_id ~= opts.resume_id then return end
+  local function saved_session_read()
+    if opening ~= "reading" then return end
     opening = "asking"
     ask_about_conversation("conversation-context", { scope = "active_lead", view = "model" }, function(answer)
       opening = nil
@@ -562,8 +562,8 @@ function M.new(opts)
     end)
   end
 
-  local function session_not_opened(body)
-    if opening ~= "reading" or body.resume_id ~= opts.resume_id then return end
+  local function session_not_opened()
+    if opening ~= "reading" then return end
     opening = "failed"
     drop_prompts("interrupted", "Session reconstruction did not complete")
     requests.settle()
@@ -667,8 +667,6 @@ function M.new(opts)
     [session_protocol.model_selection_ack.kind] = model.accepted,
     [session_protocol.model_selection_failed.kind] = model.refused,
     [session_protocol.reasoning_selected.kind] = model.set_effort,
-    [session_protocol.resume_ended.kind] = saved_session_read,
-    [session_protocol.transition_failed.kind] = session_not_opened,
     [conversation_protocol.projection_delta.kind] = conversation_changed,
     [conversation_protocol.context_snapshot.kind] = manager_answered,
     [conversation_protocol.fact_rejected.kind] = fact_rejected,
@@ -684,7 +682,7 @@ function M.new(opts)
 
   function actor.receive_msg(entry)
     -- A message addressed to one peer is that peer's.
-    if entry.target or entry.historical then return end
+    if entry.target then return end
     local message = json_decode.shared(entry.payload)
     local handle = type(message) == "table" and type(message.body) == "table" and handlers[message.body.kind]
     if handle then handle(json_decode.owned(entry.payload).body) end
@@ -694,6 +692,8 @@ function M.new(opts)
     submit { text = text, submission_id = options and options.submission_id }
   end
 
+  actor.restore = saved_session_read
+  actor.reject_opening = session_not_opened
   actor.model_snapshot = model.current
 
   -- Whether the lead takes prompts.

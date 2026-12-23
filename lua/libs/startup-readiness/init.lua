@@ -153,12 +153,11 @@ function M.wait(opts)
     if type(payload) ~= "string" then return end
     local env = json_decode.owned(payload)
     if type(env) ~= "table" or type(env.body) ~= "table" then return end
-    local replayed = entry.historical
     if opts.tool_gate ~= nil and env.body.kind == tool_protocol.registered.kind
         and (env.from ~= opts.tool_gate or env.type ~= "event" or not replay.original_broadcast_step(entry)) then
       return
     end
-    barrier.observe(env.body, replayed)
+    barrier.observe(env.body)
   end)
 
   local timeout_ms = tonumber(opts.timeout_ms) or 10000

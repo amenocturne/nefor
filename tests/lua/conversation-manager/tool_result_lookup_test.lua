@@ -222,6 +222,6 @@ assert(emitted[count + 1].image_acceptance.source.tool_call_id == "read-first")
 assert(service:writer():owned(conversation_id).exchange_by_id["x:read-first"].result.data == "YQ==")
 image_fact("message_completed", { message_id = "first-result" })
 local late = runtime.build { emit = function() error("late catch-up must not publish") end }
-for _, row in ipairs(tape) do late.receive_msg(row, true) end
+late.read_old(tape, 0)
 local late_context = assert(late._internals.reader():context(conversation_id))
 assert(late_context.messages[2].content.data == "YQ==", "late catch-up lost routed image bytes")

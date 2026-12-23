@@ -20,13 +20,12 @@ function M.new()
     if err and not fault then fault = err end
   end
 
-  local function observe(entry)
+  local function observe(entry, saved)
     local env
-    if entry.historical then env = evidence.saved(entry.payload or '') else env = decode(entry.payload or '') end
+    if saved then env = evidence.saved(entry.payload or '') else env = decode(entry.payload or '') end
     if type(env) ~= 'table' or type(env.body) ~= 'table' then return end
     local body = env.body
-    local historical = entry.historical
-    local lane = classify(entry, env)
+    local lane = classify(entry, env, saved)
     if not replay.broadcast_step(entry) or env.type ~= 'event' then return end
 
     local _, observation_error = media:observe(lane, body, env.from)
@@ -37,7 +36,7 @@ function M.new()
     elseif body.kind == conversation.fact_recorded.kind then
       -- Older admitted logs have receipt-free facts without a manager sender.
       -- Neither live facts nor image receipts inherit that compatibility rule.
-      if env.from ~= 'conversation-manager' and (not historical or images.has_acceptance(body)) then return end
+      if env.from ~= 'conversation-manager' and (not saved or images.has_acceptance(body)) then return end
       local event, resolution_error, commit = media:resolve(lane, body)
       if not event then rejected(resolution_error or observation_error or { code = 'unresolved_recorded_fact' }); return end
       local value, apply_error = store:apply_recorded(event)

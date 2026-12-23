@@ -188,10 +188,10 @@ local function build(opts)
     })
   end
 
-  local function receive_msg(entry, before_attachment)
+  local function receive_msg(entry)
     if entry.origin == "step" and entry.target ~= nil then return end
     local evt = event.decode(entry)
-    if evt == nil or entry.historical or before_attachment then return end
+    if evt == nil then return end
     local body = evt.body
     if evt.kind ~= approval_protocol.gate_permission_requested.kind then return end
     handle_permission_request(body)

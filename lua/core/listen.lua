@@ -12,7 +12,7 @@ return function(receive, read_old, saved)
   end
   local through
   local function finish()
-    read_old(rows)
+    read_old(rows, saved and #saved or 0)
     rows = nil
   end
   local function next_row(entry, position)

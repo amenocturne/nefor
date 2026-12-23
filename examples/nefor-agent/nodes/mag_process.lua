@@ -77,7 +77,7 @@ return function(command, settlements, file_replies)
 
   -- What another actor says, also before the process is ready: it reads from the start.
   local function to_process(entry)
-    if entry.origin ~= "step" or entry.historical or (entry.target ~= nil and entry.target ~= NAME) then return end
+    if entry.origin ~= "step" or (entry.target ~= nil and entry.target ~= NAME) then return end
     local message = event.decode(entry)
     if not message or message.decoded.type ~= "event" or message.decoded.from == NAME then return end
     local body = message.body
@@ -113,7 +113,7 @@ return function(command, settlements, file_replies)
     local receive = module.new(publish, deps)
     nodes[#nodes + 1] = receive
     return { name = module.name, receive_msg = function(entry)
-      if entry.historical or (entry.target and entry.target ~= module.name) then return end
+      if (entry.target and entry.target ~= module.name) then return end
       local message = event.decode(entry)
       if not message or message.decoded.type ~= "event" then return end
       local body = message.body

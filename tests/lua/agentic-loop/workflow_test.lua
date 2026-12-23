@@ -354,8 +354,8 @@ end
 
 -- An empty resumed session binds a canonical lead before announcing readiness.
 do
-  fresh_loop { resume_id = "empty-opening" }
-  _test.fire_bus("sessions.resume_done", { session_id = session_id, producer_id = "fixture-producer", resume_id = "empty-opening" })
+  fresh_loop { saved_session = "empty-opening" }
+  agentic_loop.restore()
   local query = assert(find_kind(decode_calls(), "conversation.context.request"))
   assert_eq(agentic_loop.is_ready(), false, "resume waits for canonical context")
   send_to_loop("conversation-manager", {
@@ -476,7 +476,7 @@ end
 
 -- Prompts sent while a saved session is read wait for it, in order.
 do
-  fresh_loop { resume_id = "fifo-opening" }
+  fresh_loop { saved_session = "fifo-opening" }
   local function marker(id)
     raw_send_to_loop("sessions", { kind = "sessions.resume_done", session_id = session_id, resume_id = id })
   end
@@ -495,10 +495,10 @@ do
   raw_send_to_loop("sessions", { kind = "sessions.transition_failed", operation = "resume",
     session_id = session_id, message = "a config's own words" })
   assert_eq(#decode_calls(), 0, "nothing is asked, recorded or begun before the session is read")
-  marker("fifo-opening")
-  marker("fifo-opening")
+  agentic_loop.restore()
+  agentic_loop.restore()
   local calls = decode_calls()
-  assert_eq(#calls, 1, "its own marker asks for the conversation, once")
+  assert_eq(#calls, 1, "activation asks for the conversation, once")
   local query = assert(find_kind(calls, "conversation.context.request"))
   _test.calls_clear()
   live("during-restore")
@@ -517,7 +517,7 @@ do
   raw_send_to_loop("mag", loaded)
   raw_send_to_loop("mag", loaded)
   raw_send_to_loop("conversation-manager", snapshot)
-  marker("fifo-opening")
+  agentic_loop.restore()
   local executes = {}
   for _, call in ipairs(decode_calls()) do
     if call.body.kind == "mag.execute" then executes[#executes + 1] = call.body end
@@ -538,7 +538,7 @@ end
 -- When the session can't be read, the prompts sent for it end. One that was
 -- interrupted before that ends then too: nobody could have shown it earlier.
 do
-  fresh_loop { resume_id = "opening" }
+  fresh_loop { saved_session = "opening" }
   local function failure(id)
     _test.fire_bus("sessions.transition_failed", { operation = "resume", session_id = session_id, resume_id = id,
       before_activation = true, message = "read failed" })
@@ -560,9 +560,9 @@ do
   workflow_started({ "queued" }, "fixture-owner")
   failure("stale")
   assert_eq(#decode_calls(), 0, "only this opening's failure ends anything")
-  failure("opening")
-  failure("opening")
-  _test.fire_bus("sessions.resume_done", { session_id = session_id, resume_id = "opening" })
+  agentic_loop.reject_opening()
+  agentic_loop.reject_opening()
+  agentic_loop.restore()
   assert_eq(completed("explicit"), 1)
   assert_eq(completed("queued"), 0, "somebody else still works on it")
   ended({ "queued" }, "fixture-owner")
@@ -1806,12 +1806,12 @@ do
   assert(messages[1].content:find("independent-relay", 1, true) and messages[2].content == "edited")
 
   -- Reopened from what was saved, the lead goes on with the model of its last turn.
-  fresh_loop { resume_id = "rewind-opening" }
+  fresh_loop { saved_session = "rewind-opening" }
   actor = new_manager()
   for _, body in ipairs(recorded) do send(body) end
   emitted = {}
   assert_eq(#decode_calls(), 0, "saved facts ask and begin nothing")
-  _test.fire_bus("sessions.resume_done", { session_id = session_id, resume_id = "rewind-opening" })
+  agentic_loop.restore()
   local query = assert(find_kind(decode_calls(), "conversation.context.request"))
   assert_eq(query.body.scope, "active_lead")
   assert_eq(query.body.view, "model", "resume asks for metadata, not messages")

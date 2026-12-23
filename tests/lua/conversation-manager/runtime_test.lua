@@ -598,8 +598,8 @@ do
     kind = "message_started", event_id = "start", conversation_id = "repeated", message_id = "m", role = "user",
   } }
   local rows, repeated
-  local function manager(opening)
-    local built = runtime.build { now = function() return "t" end, read_imported = opening ~= nil,
+  local function manager()
+    local built = runtime.build { now = function() return "t" end,
       emit = function(payload)
         local body = json.decode(payload).body
         if body.kind == "conversation.fact.recorded" then
@@ -622,10 +622,7 @@ do
   local saved = rows
   rows = {}
   local resend, reopened = manager("opening")
-  for _, row in ipairs(saved) do
-    row.historical = true
-    reopened.receive_msg(row)
-  end
+  reopened.read_old(saved, #saved)
   resend(proposal)
   eq(repeated.duplicate, true)
 end
@@ -714,15 +711,11 @@ for _, opening in ipairs({ 'cold' }) do
   for _, actionable in ipairs({ false, true }) do
     local reply
     local restored = runtime.build {
-      read_imported = true,
+      session_id = "generation",
       now = function() return "at" end, check_frame = function() return true end,
       emit = function(payload) reply = json.decode(payload).body end,
     }
-    local function activate()
-      restored.receive_msg(envelope({ kind = 'sessions.session_start', session_id = 'generation',
-        producer_id = 'fixture-producer', resume_id = opening, from_resume = true,
-        from_import = true }, 'sessions'))
-    end
+    local rows = {}
     for sequence, fact in ipairs({
       { kind = 'created', provenance = {
         surface = 'lead', provider = 'prior', model = 'prior-model', reasoning_effort = 'low',
@@ -734,10 +727,10 @@ for _, opening in ipairs({ 'cold' }) do
       fact.sequence, fact.event_id, fact.conversation_id = sequence, 'evt-' .. sequence, 'lead'
       local row = envelope({ kind = 'conversation.fact.recorded', session_id = 'generation', event = fact },
         'conversation-manager')
-      row.origin, row.historical = 'step', true
-      restored.receive_msg(row)
+      row.origin = "step"
+      rows[sequence] = row
     end
-    activate()
+    restored.read_old(rows, #rows)
     restored.receive_msg(envelope({ kind = 'conversation.context.request', request_id = 'generation',
       scope = 'active_lead', view = 'model', provider = 'boot', model = 'boot-model' }))
     eq(reply.kind, 'conversation.context.snapshot', opening)

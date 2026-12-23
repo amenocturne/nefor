@@ -49,17 +49,13 @@ local seed = {
   row(fact('message_started', 2, { role = 'user', message_id = 'legacy' }), nil, true),
 }
 local opening = { from_resume = true, resume_id = 'resume', request_id = 'open' }
-local started = control('session_start', opening)
-local ended = control('resume_ended', opening)
 assert(runtime.validate_import(seed))
-local manager = runtime.build({ read_imported = true, emit = function() end })
+local manager = runtime.build({ emit = function() end })
 local owned = spec({ conversations = require('libs.provider-history').new() })
 local shared = spec({ conversations = manager._internals.reader() })
-for _, entry in ipairs({ seed[1], seed[2], started, ended }) do
-  manager.receive_msg(entry)
-  owned.fold_before_egress(entry)
-end
-owned.fold_before_egress(row(fact('message_started', 3, { role = 'user', message_id = 'not-accepted' })))
+manager.read_old(seed, #seed)
+owned.read_old(seed, #seed)
+owned.observe(row(fact('message_started', 3, { role = 'user', message_id = 'not-accepted' })))
 invoke(shared, 'legacy', 2)
 invoke(owned, 'legacy', 2)
 assert(#delivered == 2 and delivered[1].watermark == 2 and delivered[2].watermark == 2,
@@ -69,11 +65,11 @@ assert(require('libs.conversation-manager.domain').equal(delivered[1], delivered
 local fresh = control('session_start')
 local create = row(fact('created', 1, { provenance = { session = 's', purpose = 'lead' } }), 'conversation-manager')
 local pending = spec({ conversations = require('libs.provider-history').new() })
-pending.fold_before_egress(fresh)
-pending.fold_before_egress(create)
+pending.observe(fresh)
+pending.observe(create)
 local bad = fact('message_started', 2, { role = 'user', message_id = 'corrupt' })
 bad.image_acceptance = { occurrence = 'missing' }
-pending.fold_before_egress(row(bad, 'conversation-manager'))
+pending.observe(row(bad, 'conversation-manager'))
 invoke(pending, 'unresolved-receipt', 1)
 assert(#delivered == 2 and sent[#sent].error.code == 'provider_history_unavailable')
 assert(sent[#sent].error.message:find('missing_image_occurrence', 1, true))
@@ -98,7 +94,7 @@ local function process_write(_, line)
   return send(json.decode(line))
 end
 process.child = { write = process_write }
-assert(process.name == 'p' and process.read_imported and process.on_stdout and not process.to_plugin)
+assert(process.name == 'p' and process.read_old and process.on_stdout and not process.to_plugin)
 delivered, sent = {}, {}
 local function invocation(id, historical, target)
   local entry = row({ kind = provider.generate.kind, provider = 'p', model = 'm', request_id = id,
@@ -109,7 +105,7 @@ local function invocation(id, historical, target)
 end
 process.receive_msg(fresh)
 process.receive_msg(create)
-process.receive_msg(invocation('saved', true))
+process.read_old({ invocation('saved') }, 1)
 process.receive_msg(invocation('elsewhere', false, 'other-provider'))
 process.receive_msg(row({ kind = 'tool.result.pending', id = 'marker' }, 'basic-tools'))
 assert(#delivered == 0, 'saved, owner-only and other-addressed rows stay off the process')

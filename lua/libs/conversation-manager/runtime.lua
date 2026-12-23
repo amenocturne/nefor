@@ -50,10 +50,10 @@ local function encode_event(json, ts, body)
   return json.encode { type = "event", from = "conversation-manager", ts = ts, body = body }
 end
 
-local function decode_event(entry)
+local function decode_event(entry, saved)
   if type(entry.payload) ~= "string" or entry.payload == "" then return end
   local decoded
-  if entry.historical then decoded = evidence.saved(entry.payload) else decoded = json_decode.owned(entry.payload) end
+  if saved then decoded = evidence.saved(entry.payload) else decoded = json_decode.owned(entry.payload) end
   if type(decoded) == "table" and type(decoded.body) == "table" then return decoded end
 end
 
@@ -111,8 +111,8 @@ function M.build(options)
   local store = service:writer()
   local media = images.new(function(id) return store:owned(id) end)
   local reader = service:reader()
-  local session_id = nil
-  local resuming -- the opening whose saved rows are not all read yet
+  local session_id = options.session_id
+  local abandoned = {}
   local active_conversation_id = nil
   local active_invocations = {}
 
@@ -346,7 +346,7 @@ function M.build(options)
   local function fail_abandoned_compactions()
     for _, conversation in ipairs(store:list_owned()) do
       local op = domain.pending_compaction(conversation)
-      if op then
+      if op and abandoned[conversation.id] == op.request_id then
         fail_compaction(conversation.id, op, { code = "compaction_interrupted",
           message = "Nefor stopped before this compaction finished. The full conversation is kept." })
       end
@@ -639,32 +639,37 @@ function M.build(options)
     [conversation_protocol.context_compact_failed] = function(body) handle_compaction_terminal(body, "context_compaction_failed") end,
   }
 
-  local function receive_msg(entry, before_attachment)
+  local function read_old(rows, file_count)
+    for i, entry in ipairs(rows) do
+      local saved = i <= file_count
+      local decoded = decode_event(entry, saved)
+      if decoded and not entry.target and (not saved or entry.origin == "step") then
+        local lane = classify(entry, decoded, saved)
+        local body = decoded.body
+        media:observe(lane, body, decoded.from)
+        if decoded.from == "conversation-manager" or (saved and not images.has_acceptance(body)) then
+          if imported_fact(entry, body) then handle_recorded(body, lane, true) end
+          if body.kind == conversation_protocol.fact_rejected.kind then media:reject(lane, body) end
+        end
+      end
+      if i == file_count then
+        for _, conversation in ipairs(store:list_owned()) do
+          local op = domain.pending_compaction(conversation)
+          if op then abandoned[conversation.id] = op.request_id end
+        end
+      end
+    end
+  end
+
+  local function receive_msg(entry)
     local decoded = decode_event(entry)
     if not decoded then return end
     local body = decoded.body
 
     local lane, control = classify(entry, decoded)
     local attempt, observation_error = media:observe(lane, body, decoded.from)
-    if entry.historical then
-      -- Imported controls and requests never enter any live handler. The
-      -- original bus already contains the facts.
-      if entry.target == nil and (decoded.from == "conversation-manager" or not images.has_acceptance(body)) then
-        if imported_fact(entry, body) then handle_recorded(body, lane, true) end
-        if body.kind == conversation_protocol.fact_rejected.kind then media:reject(lane, body) end
-      end
-      return
-    end
     if control == session_protocol.session_start.kind then
-      if session_id and not resuming then return end -- The session is open.
-      session_id, resuming = body.session_id, body.resume_id
-      return
-    end
-    if control == session_protocol.resume_ended.kind then
-      if resuming and body.resume_id == resuming then
-        resuming = nil
-        fail_abandoned_compactions()
-      end
+      session_id = session_id or body.session_id
       return
     end
     local fold = catch_up_handler(body.kind)
@@ -672,26 +677,17 @@ function M.build(options)
     if body.kind == conversation_protocol.tool_settlement_pending.kind then
       if options.settlement_ingress then
         local fact = options.settlement_ingress.take(entry, decoded.from, body)
-        if fact then
-          if before_attachment then
-            -- This can only acknowledge an exactly matching original live
-            -- ingress slot; an imported or copied row cannot own it.
-            reject(fact, { code = "tool_settlement_opening_unavailable" })
-          else
-            append_fact(fact)
-          end
-        end
+        if fact then append_fact(fact) end
       end
       return
     end
     if body.kind == conversation_protocol.inspector_request_pending.kind then
-      if options.inspector_transport and not before_attachment then
+      if options.inspector_transport then
         local request = options.inspector_transport.take_request(entry, decoded)
         if request then handle_tool_result(request) end
       end
       return
     end
-    if before_attachment then return end
     local handle_conversation = conversation_handler(body.kind)
     if body.kind == conversation_protocol.fact_append.kind then handle_append(body, attempt, observation_error); return end
     if handle_conversation then
@@ -704,7 +700,8 @@ function M.build(options)
 
   return {
     name = "conversation-manager",
-    read_imported = options.read_imported == true,
+    read_old = read_old,
+    reconcile = fail_abandoned_compactions,
     receive_msg = receive_msg,
     send_msg = function(_) end,
     _internals = {

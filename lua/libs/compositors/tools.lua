@@ -60,8 +60,7 @@ function M.gate_spec(gate_name, command, opts)
   local instruction_cwd, cwd_err = required_string(opts.instruction_cwd, "tools.gate_spec instruction_cwd")
   if cwd_err then return nil, cwd_err end
   local session_id
-  local seeded_memory = {}
-  local resuming -- the opening whose saved rows are not all read yet
+  local memory = {}
   local git = opts.instruction_actions and require("libs.instruction-files.git-root").new {
     caller = gate_name, actions = opts.instruction_actions,
   }
@@ -82,28 +81,23 @@ function M.gate_spec(gate_name, command, opts)
     instructions.restore_memory("lead:" .. body.session_id, body.observation, body.path, body.scope)
   end
 
-  local function receive_memory(entry)
-    if entry.historical and event.kind(entry) ~= tool_protocol.instruction_memory_recorded.kind then return end
-    local decoded = event.decode(entry)
-    if not decoded then return end
-    local env, body = decoded.decoded, decoded.body
-    local historical = entry.historical
-    local control = replay.bus_control(entry, env)
-    if not historical and control == session_protocol.session_start.kind then
-      if session_id and not resuming then return end -- The session is open.
-      -- The recorder has always read a saved session before it says so.
-      if body.from_resume and not body.from_import then return end
-      session_id, resuming = body.session_id, body.resume_id
-    elseif not historical and resuming and control == session_protocol.resume_ended.kind
-        and body.resume_id == resuming then
-      for _, record in ipairs(seeded_memory) do
-        if record.session_id == body.session_id then adopt_memory(record) end
+  local function read_old(rows)
+    for _, entry in ipairs(rows) do
+      if replay.broadcast_step(entry) and event.kind(entry) == tool_protocol.instruction_memory_recorded.kind then
+        local row = event.decode(entry)
+        if row and row.decoded.type == "event" and row.decoded.from == gate_name then
+          memory[#memory + 1] = row.body
+        end
       end
-      resuming = nil
-    elseif historical and replay.broadcast_step(entry) and env.type == "event" and env.from == gate_name
-        and body.kind == tool_protocol.instruction_memory_recorded.kind and type(body.session_id) == "string" then
-      seeded_memory[#seeded_memory + 1] = body
     end
+  end
+
+  local function select_session(id)
+    session_id = id
+    for _, record in ipairs(memory) do
+      if record.session_id == id then adopt_memory(record) end
+    end
+    memory = {}
   end
   local translator = gate_lib.translator(gate_name)
   local run_bindings = mag_run_bindings.new()
@@ -310,10 +304,13 @@ function M.gate_spec(gate_name, command, opts)
 
   -- Every live row another actor publishes, including those before the gate
   -- is ready: the process reads them in order once it starts reading.
-  local function receive(entry, before_attachment)
-    receive_memory(entry)
-    if git then git.receive_msg(entry, before_attachment) end
-    if entry.origin ~= "step" or entry.historical
+  local function receive(entry)
+    local msg = event.decode(entry)
+    if msg and replay.bus_control(entry, msg.decoded) == session_protocol.session_start.kind then
+      select_session(msg.body.session_id)
+    end
+    if git then git.receive_msg(entry) end
+    if entry.origin ~= "step"
         or (entry.target ~= nil and entry.target ~= gate_name) then return end
     local ev = event.decode(entry)
     if not ev or ev.decoded.type ~= "event" or ev.decoded.from == gate_name
@@ -330,7 +327,8 @@ function M.gate_spec(gate_name, command, opts)
     end,
     receive_msg = receive,
   }
-  plugin.read_imported = true
+  plugin.read_old = read_old
+  plugin.select_session = select_session
   plugin.observe_action_scope = observe_action_scope
   plugin.resolve_instruction_scope = instructions.resolve_scope_deferred
   -- A message for the gate alone, not published on the bus. It waits behind
@@ -513,16 +511,15 @@ function M.capability_tools_spec(opts)
 
   local gate_ready, plugin_ready = false, false
   local cancel_kind = tool_protocol.addressed(name, tool_protocol.cancel).kind
-  local function receive(entry, before_attachment)
+  local function receive(entry)
     if entry.origin ~= "step" or (entry.target ~= nil and entry.target ~= name) then return end
     local ev = event.decode(entry)
     if not ev or ev.decoded.type ~= "event" then return end
     local body, from = ev.body, ev.decoded.from
-    if from == gate and body.kind == gate .. ".hello" and not entry.historical then
+    if from == gate and body.kind == gate .. ".hello" then
       gate_ready = true
       if plugin_ready then source.advertise(gate) end
     end
-    if before_attachment or entry.historical then return end
     if writes and from == gate then
       if body.kind == 'tool.file_allowed' then writes.allowed(body.id) end
       if body.kind == tool_protocol.result.kind then writes.terminal(body.id) end

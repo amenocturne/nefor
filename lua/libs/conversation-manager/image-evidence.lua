@@ -41,8 +41,8 @@ end
 function M.reader()
   local saved = M.saved_reader()
   local live = lane()
-  return function(entry, envelope)
-    if entry.historical then return saved(entry, envelope) end
+  return function(entry, envelope, from_file)
+    if from_file then return saved(entry, envelope) end
     return entry.target == nil and envelope.type == "event" and live or nil, replay.bus_control(entry, envelope)
   end
 end

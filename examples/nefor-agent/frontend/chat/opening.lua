@@ -6,7 +6,6 @@
 -- over everything the session said as one batch, collected here and shown at
 -- once:
 --
---   session_start ──> saved rows … ──> resume_done ──> the whole conversation
 --
 -- A session that can't open says so in a popup, and /new and /resume still
 -- work. Before that and without a session, the person can only type and quit.
@@ -14,7 +13,6 @@
 -- `wrap` puts this around the reducer in controller.lua, which handles
 -- everything else.
 
-local session = require("nefor.session_protocol")
 local chat = require("nefor.chat_protocol")
 local common = require("frontend.chat.common")
 local new_state = require("frontend.chat.state").new
@@ -53,15 +51,9 @@ end
 function M.started(msg, state)
   if state.opening then
     state = shallow_merge(state, { completion = NIL_SENTINEL })
-    -- A saved session is usable once its rows are read, at resume_done.
-    if not msg.from_resume then state = shallow_merge(state, { opening = NIL_SENTINEL }) end
+    state = shallow_merge(state, { opening = NIL_SENTINEL })
   end
   return shallow_merge(state, { session_id = msg.session_id }), {}
-end
-
--- All rows of the saved session were read.
-function M.read_back(msg, state)
-  return shallow_merge(state, { opening = NIL_SENTINEL, completed_resume_id = msg.resume_id }), {}
 end
 
 local RETRY = { new = true, clear = true, resume = true }
@@ -96,7 +88,6 @@ local function present(saved, state)
 end
 
 function M.wrap(update, slash)
-  local saved     -- what was collected of the session being read back
   local broken    -- the saved session could not be shown
   local rejected  -- the session could not be opened
 
@@ -150,22 +141,18 @@ function M.wrap(update, slash)
 
     elseif broken and kind ~= chat.exit_timeout.kind then
       return state, {}
-    elseif saved and kind ~= session.resume_ended.kind then
-      local ok, err = pcall(collect, saved, message, state)
-      if ok then return state, {} end
-      saved, broken = nil, true
-      return failed(state, "Cannot restore conversation: " .. tostring(err))
+    elseif kind == "saved_conversation" then
+      local function restore()
+        local saved = { projection = projection.new(), notices = {} }
+        for _, frame in ipairs(message.frames) do collect(saved, frame.body, state) end
+        return present(saved, M.started(message, state))
+      end
+      local ok, shown = pcall(restore)
+      if ok then return shown, {} end
+      broken = true
+      return failed(state, "Cannot restore conversation: " .. tostring(shown))
     end
-
     local next_state, effects = update(message, state)
-    if kind == session.session_start.kind and message.from_resume then
-      saved = { projection = projection.new(), notices = {} }
-    elseif kind == session.resume_ended.kind then
-      local ok, shown = pcall(present, saved, next_state)
-      saved, broken = nil, not ok
-      if not ok then return failed(state, "Cannot present conversation: " .. tostring(shown)) end
-      next_state = shown
-    end
     return next_state, effects
   end
 end

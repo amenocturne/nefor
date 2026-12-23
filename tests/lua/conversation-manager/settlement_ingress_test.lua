@@ -70,7 +70,7 @@ local mark, body = stage(text)
 local prior = watermark()
 local count = #emitted
 -- Before-attachment/historical/targeted/impostor copies cannot redeem the slot.
-receive(mark, { historical = true })
+actor.read_old({ { origin = "step", payload = mark } }, 1)
 receive(mark, { target = "conversation-manager" })
 receive(envelope(body, "other"))
 assert(ingress.pending_count() == 1 and #emitted == count and watermark() == prior)
@@ -115,10 +115,10 @@ local long = fact("tool_result_recorded", { exchange_id = "long", allocation = "
 long.event_id = string.rep("wide-id-", 90)
 local long_marker = stage(long)
 prior = watermark()
-actor.receive_msg({ origin = "step", payload = long_marker }, true)
-assert(ingress.pending_count() == 0 and watermark() == prior)
-assert(emitted[#emitted].code == "tool_settlement_opening_unavailable" and emitted[#emitted].event_id == long.event_id)
-receive((stage(long)))
+actor.read_old({ { origin = "step", payload = long_marker } }, 0)
+assert(ingress.pending_count() == 1 and watermark() == prior)
+receive(long_marker)
+assert(ingress.pending_count() == 0)
 assert(watermark() == prior + 1 and emitted[#emitted - 1].event.result == long.result)
 
 local bounded = ingress_factory.new {

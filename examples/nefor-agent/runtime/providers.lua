@@ -183,7 +183,7 @@ end
 function M.follow_selection(initial)
   local provider = initial
   nefor.bus.on_event(require("nefor.agentic_loop_protocol").model_in_use.kind, function(entry)
-    if not entry.historical then provider = require("core.event").decode(entry).body.provider end
+    provider = require("core.event").decode(entry).body.provider
   end)
   return function() return provider end
 end

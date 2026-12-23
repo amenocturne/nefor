@@ -42,13 +42,12 @@ return function(root, packages, programs, settings, providers, launch)
 
   -- === The session ===
 
-  -- An engine has one session; for another one, a new engine starts. A saved one is put on
-  -- the bus again, and those that remember something read it there.
+  -- An engine has one session; for another one, a new engine starts. Only actors that keep
+  -- state read a saved session, before they get their first new message.
   local sessions = require("libs.sessions")
   agent.sessions, err = sessions.new { root = settings.sessions_folder, allow_empty_handoff = launch.channel ~= nil }
   if err then return nil, err end
   add(agent.sessions)
-  agent.resume_id = launch.session_id and sessions.new_resume_id()
 
   -- === The lead ===
 
@@ -84,7 +83,7 @@ return function(root, packages, programs, settings, providers, launch)
       project_build = compiler_cache },
     sessions_root = settings.sessions_folder,
     current_session_id = agent.sessions.current_id,
-    resume_id = agent.resume_id,
+    saved_session = launch.session_id,
   }
   if err then return nil, err end
   add(agent.loop)
@@ -153,9 +152,10 @@ return function(root, packages, programs, settings, providers, launch)
   agent.inspector = launch.frontend == "tui" and require("libs.conversation-manager.inspector-transport").new() or nil
   local conversations = require("libs.conversation-manager.runtime")
   agent.validate_saved = conversations.validate_import
-  add(conversations.build {
-    read_imported = launch.channel ~= nil or launch.session_id ~= nil,
+  agent.manager = conversations.build {
+    session_id = launch.session_id,
     settlement_ingress = settlements, inspector_transport = agent.inspector,
-  })
+  }
+  add(agent.manager)
   return agent
 end

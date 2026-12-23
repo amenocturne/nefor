@@ -2,7 +2,6 @@
 -- rows; this picks those the chat needs and returns them as one list, which
 -- chat/opening.lua turns into the transcript:
 --
---   session_start, facts · instruction files · workflow results, resume_done
 --
 -- Tool output, provider traffic and everything else in the file stay out of it.
 
@@ -66,9 +65,10 @@ local function saved_graph_result(row, message)
   return body
 end
 
-function M.prepare(rows, opening, done, json_null, gate)
-  local frames, graph_timeline = { frame(opening) }, false
-  local observe_notice = recorded_notices.reader(opening.body.session_id, json_null, gate)
+function M.prepare(rows, id, gate)
+  local frames, graph_timeline = {}, false
+  local json_null = nefor.json.decode("null")
+  local observe_notice = recorded_notices.reader(id, json_null, gate)
   for _, row in ipairs(rows) do
     if shown[event.kind(row)] and (replay.broadcast_step(row, json_null)
         or (row.origin == "step" and row.target == screen)) then
@@ -93,10 +93,9 @@ function M.prepare(rows, opening, done, json_null, gate)
   end
   -- A workflow result has its place between the messages.
   if graph_timeline then
-    table.insert(frames, 2, frame({ from = "frontend" }, { kind = messages.saved_in_order }))
+    table.insert(frames, 1, frame({ from = "frontend" }, { kind = messages.saved_in_order }))
   end
-  frames[#frames + 1] = frame(done)
-  return frames
+  return { { from = "frontend", body = { kind = "saved_conversation", session_id = id, frames = frames } } }
 end
 
 return M

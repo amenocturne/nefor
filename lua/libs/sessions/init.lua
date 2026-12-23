@@ -2,8 +2,7 @@
 --
 -- Owns session knowledge: id, on-disk jsonl path, persistence of bus
 -- traffic, and cold startup resume. A resume reads the journal once and
--- publishes it to the bus (`init_import`); actors fold those rows
--- themselves, and nothing is sent again or written again.
+-- gives its rows to the config separately from the live bus.
 --
 -- The explicit test-only escape-hatch module (`require("sessions.test")`)
 -- lives under `tests/lua/sessions/test.lua` and is on package.path only
@@ -13,10 +12,9 @@
 --
 -- Control events. Live controls are recorded, not re-executed.
 --
---   sessions.session_start { session_id, producer_id, from_resume?, request_id?, resume_id? }
+--   sessions.session_start { session_id, producer_id, request_id? }
 --   sessions.session_end   { session_id }
---   sessions.transition_failed { operation, request_id?, session_id?, message, resume_id? }
---   sessions.resume_done    { session_id, request_id?, replayed, resume_id }
+--   sessions.transition_failed { operation, request_id?, session_id?, message }
 --     ↑ emitted
 --
 --     ↓ consumes the targeted writer flush request
@@ -264,20 +262,19 @@ local function new(options, test_hooks)
     return { ok = true, path = path }
   end
 
-  transition_failed = function(operation, request_id, session_id, message, resume_id)
+  transition_failed = function(operation, request_id, session_id, message)
     send_control(session_protocol.transition_failed {
       operation = operation,
       request_id = request_id,
       session_id = session_id,
       message = message or "Failed to acquire the requested session.",
-      resume_id = resume_id,
     })
   end
 
-  local function valid_opening_ids(operation, session_id, request_id, resume_id)
+  local function valid_opening_ids(operation, session_id, request_id)
     local valid_request = replay.optional_id(request_id)
-    if valid_request and replay.optional_id(resume_id) then return true end
-    local field = valid_request and "resume_id" or "request_id"
+    if valid_request then return true end
+    local field = "request_id"
     transition_failed(operation, valid_request and request_id or nil, session_id,
       field .. " must be absent or a non-empty string")
     return false
@@ -347,31 +344,13 @@ local function new(options, test_hooks)
 
   ---@param target_session_id string
   ---@param request_id string|nil
-  ---@param resume_id string|nil Opening identity supplied by the startup composition, if already allocated.
-  local function open_saved(target_session_id, request_id, resume_id, validate_import, prepare_import, defer_activation)
-    if not valid_opening_ids("resume", target_session_id, request_id, resume_id) then return nil end
+  local function open_saved(target_session_id, validate_import)
     local function reject(message)
-      local function publish()
-        transition_failed("resume", request_id, target_session_id, message, resume_id)
-      end
-      -- Recovery through the private frontend also needs the startup barrier.
-      if defer_activation then defer_activation(publish) else publish() end
+      return nil, message
     end
 
     local snapshot, import_error = load_import(target_session_id, validate_import, true)
     if not snapshot then return reject(import_error) end
-    resume_id = resume_id or uuid_v4()
-    local opening = control_envelope(session_protocol.session_start {
-      session_id = target_session_id, from_resume = true, request_id = request_id, resume_id = resume_id,
-      from_import = true,
-    })
-    local done = control_envelope(session_protocol.resume_ended {
-      session_id = target_session_id, request_id = request_id, replayed = #snapshot.rows, resume_id = resume_id,
-    })
-    if prepare_import then
-      local _, failure = prepare_import(snapshot.rows, opening, done, snapshot.json_null)
-      if failure then return reject(import_failure(failure)) end
-    end
     local path = snapshot.path
     local fh, err = nefor.fs.open_verified_append(path, snapshot.journal)
     snapshot.journal = nil
@@ -379,18 +358,9 @@ local function new(options, test_hooks)
       if nefor.log then nefor.log.error("sessions.resume: failed to open session file", {
         path = path, error = err,
       }) end
-      reject(tostring(err))
-      return nil
+      return reject(tostring(err))
     end
-    local saved_count, before_saved = #snapshot.rows, 0
-    if saved_count > 0 then
-      local position, failure = nefor.engine.publish(snapshot.rows)
-      if not position then
-        local _, message = close_file(fh, import_failure(failure))
-        return reject(message)
-      end
-      before_saved = position - saved_count
-    end
+    local opening = control_envelope(session_protocol.session_start { session_id = target_session_id })
     local function activate()
       state.current_session_id = target_session_id
       state.current_session_path = path
@@ -403,21 +373,14 @@ local function new(options, test_hooks)
         local written, write_error = write_rows(fh, prefix)
         if not written then persistence_failed(write_error) end
       end
-      nefor.engine.send(json.encode(opening))
-      nefor.engine.send(json.encode(done))
+      local written, failure = write_rows(fh, { { ts = opening.ts, origin = "step", payload = json.encode(opening) } })
+      if not written then persistence_failed(failure) end
+      return target_session_id
     end
-    if defer_activation then
-      -- Keep the writer and opening facts inactive until the composition
-      -- has installed its readers and settled its startup prerequisites.
-      defer_activation(activate, function()
-        local closed, failure = close_file(fh)
-        if not closed then transition_failed("resume", request_id, target_session_id, failure, resume_id) end
-        return closed, failure
-      end)
-    else
-      activate()
+    local function discard()
+      return close_file(fh)
     end
-    return target_session_id, saved_count, before_saved
+    return { rows = snapshot.rows, activate = activate, discard = discard }
   end
 
   local function do_shutdown()
@@ -439,22 +402,14 @@ local function new(options, test_hooks)
 
   ---@param target_session_id string|nil
   ---@param request_id string|nil
-  ---@param resume_id string|nil
-  local function do_init(target_session_id, request_id, resume_id, validate_import, prepare_import, defer_activation)
-    assert(not state.current_session_id, "sessions.init: an engine opens one session")
-    local resuming = target_session_id and target_session_id ~= ""
-    assert(not resuming or type(validate_import) == "function",
-      "a resume reads the journal as an import: use init_import")
-    if not resuming and not valid_opening_ids("new", nil, request_id, resume_id) then return nil end
-
-    if resuming then
-      return open_saved(target_session_id, request_id, resume_id, validate_import, prepare_import, defer_activation)
-    end
+  local function do_init(target_session_id, request_id)
+    assert(not target_session_id and not state.current_session_id, "one session per engine")
+    if not valid_opening_ids("new", nil, request_id) then return nil end
 
     local id = uuid_v4()
     local acquired, error_message = acquire_session("create", id)
     if not acquired then
-      if prepare_import and request_id ~= nil then
+      if request_id ~= nil then
         transition_failed("new", request_id, nil, error_message)
       end
       return nil
@@ -490,15 +445,15 @@ local function new(options, test_hooks)
 
   -- receive_msg — runtime-driven inbound handler.
   ---@param entry { ts: string?, origin: string?, target: string?, payload: string }
-  local function receive_msg(entry, before_attachment)
+  local function receive_msg(entry)
     -- Saved rows are already in the journal; there is nothing to decode.
-    if entry.historical or state.shutting_down then return end
+    if state.shutting_down then return end
     local saved = event.decode(entry)
     local kind = saved and saved.kind
     local decoded = saved and saved.decoded
 
     if final_flush and kind == session_protocol.flush_requested.kind
-      and decoded.body.request_id == final_flush.id and not before_attachment and entry.origin == "step"
+      and decoded.body.request_id == final_flush.id and entry.origin == "step"
         and entry.target == "sessions" and decoded.from == "sessions" then
       local done = final_flush.done
       final_flush = nil
@@ -508,12 +463,11 @@ local function new(options, test_hooks)
     end
     persist_envelope(entry, kind)
     if kind == session_protocol.flush_requested.kind then
-      if before_attachment then return end
       -- A plugin's actor publishes broadcasts. Only the composition can target
       -- the recorder on the ordered bus.
       local body = decoded.body
       local empty_handoff = allow_empty_handoff and body.allow_empty_handoff == true
-        and entry.origin == "step" and entry.target == "sessions" and not entry.historical
+        and entry.origin == "step" and entry.target == "sessions"
         and decoded.type == "event" and decoded.from == "example-agent"
         and body.request_id ~= nil and replay.optional_id(body.request_id)
         and body.session_id == state.current_session_id and body.producer_id == producer_id
@@ -538,16 +492,11 @@ local function new(options, test_hooks)
     -- actor contract
     name        = "sessions",
     receive_msg = receive_msg,
-    read_all_entries = true,
 
     -- public Lua API
     init             = do_init,
     check_import     = check_import,
-    -- Returns the session ID, saved row count, and position before the saved rows.
-    init_import      = function(id, request_id, resume_id, validate_import, prepare_import, defer_activation)
-      assert(type(validate_import) == "function", "init_import requires a session import validator")
-      return do_init(id, request_id, resume_id, validate_import, prepare_import, defer_activation)
-    end,
+    open_saved = open_saved,
     producer_id      = function() return producer_id end,
     current_id       = function() return state.current_session_id end,
     current_path     = function() return state.current_session_path end,
@@ -581,4 +530,4 @@ local function new(options, test_hooks)
 end
 
 -- A config can allocate the opening identity before initializing its actors.
-return { new = new, new_resume_id = uuid_v4 }
+return { new = new }

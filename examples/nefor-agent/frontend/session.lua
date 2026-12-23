@@ -4,7 +4,6 @@
 -- An engine runs one session, and the chat follows it:
 --
 --   waiting ── session_start ─────────────────────────────> active   a new session
---   waiting ── session_start ──> reading ── resume_done ──> active   a saved one
 --   waiting ── transition_failed ──> over                            it can't open
 --
 -- What others report before the session is active is kept, and shown then. The
@@ -175,17 +174,15 @@ function M.new(options)
   on[session.session_start.kind] = function(entry, msg)
     if phase ~= "waiting" then return end
     current = msg.body
-    if current.from_resume then
-      phase = "reading"
-    else
-      phase = "active"
-      show(entry)
-      activate()
-    end
+    phase = "active"
+    show(entry)
+    activate()
   end
 
-  on[session.resume_ended.kind] = function()
-    if phase ~= "reading" then return end
+  local function present(id)
+    if phase ~= "waiting" then return end
+    current = { session_id = id }
+    phase = "active"
     local shown, err = show_all(prepared)
     if not shown then return close(1, err) end
     prepared = nil
@@ -228,7 +225,7 @@ function M.new(options)
   end
 
   local function receive(entry)
-    if closed or leaving or flush or entry.historical then return end
+    if closed or leaving or flush then return end
     if entry.origin ~= "step" or (entry.target ~= nil and entry.target ~= SCREEN) then return end
     local msg = event.decode(entry)
     if not msg or msg.decoded.type ~= "event" then return end
@@ -288,15 +285,19 @@ function M.new(options)
       end,
       fold = function(show_entry, show_message, show_batch)
         show, show_own, show_all = show_entry, show_message, show_batch
-        nefor.bus.on_fold(receive)
+        require("core.listen")(receive)
       end,
     }
   end
 
   return {
     -- Build what a saved session will show, from its rows.
-    prepare_import = function(rows, opening, done, json_null)
-      prepared = saved_session.prepare(rows, opening, done, json_null, gate)
+    prepare_import = function(rows, id)
+      prepared = saved_session.prepare(rows, id, gate)
+    end,
+    present = present,
+    reject = function(reason)
+      on[session.transition_failed.kind](nil, { body = { message = reason } })
     end,
     start = start,
   }

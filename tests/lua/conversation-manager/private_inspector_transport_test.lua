@@ -56,7 +56,8 @@ local function request(id)
   local decoded = env(marker)
   local entry = { origin = "step", payload = marker }
   assert(decoded.body.kind == protocol.inspector_request_pending.kind and decoded.body.request_id == nil)
-  assert(not transport.take_request({ origin = "step", payload = marker, historical = true }, decoded))
+  local reader = require("libs.conversation-manager.runtime").build { inspector_transport = transport }
+  reader.read_old({ entry }, 1)
   local value = transport.take_request(entry, decoded)
   assert(not transport.take_request(entry, decoded))
   return value

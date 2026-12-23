@@ -605,7 +605,6 @@ local message_handlers = {
   [chat_protocol.escape_timeout.kind] = escape.timeout,
 
   [session_protocol.session_start.kind] = opening.started,
-  [session_protocol.resume_ended.kind] = opening.read_back,
 
   [chat_protocol.submitted.kind] = handle_chat_submit,
   [chat_protocol.instruction_notice.kind] = handle_instruction_notice,

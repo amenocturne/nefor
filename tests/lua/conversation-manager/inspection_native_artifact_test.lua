@@ -55,7 +55,9 @@ lookup("present")
 assert(os.remove(path)); assert(not nefor.fs.exists(path))
 lookup("deleted", true)
 assert(manager._internals.reader():context("c", { view = "history" }).messages[2].content == preview)
-local cold = runtime.build { read_imported = true, now = function() return "at" end,
+local cold = runtime.build { now = function() return "at" end,
   emit = function() error("historical input must not emit activity") end }
-for _, payload in ipairs(retained) do cold.receive_msg { historical = true, origin = "step", payload = payload } end
+local history = {}
+for _, payload in ipairs(retained) do history[#history + 1] = { origin = "step", payload = payload } end
+cold.read_old(history, #history)
 assert(cold._internals.reader():context("c", { view = "history" }).messages[2].content == preview)

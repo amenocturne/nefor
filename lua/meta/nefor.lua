@@ -82,9 +82,7 @@
 
 ---@class nefor.bus
 ---@field subscribe fun(handler: fun(entry: table, position: integer), from_start: boolean): integer
----@field set_resumed_predicate fun(predicate: fun(...: any): any)
 ---@field on_event fun(pattern: any, handler: fun(...: any))
----@field on_fold fun(handler: fun(...: any), with_index?: any)
 ---@field on_entry fun(handler: fun(...: any))
 
 ---@class nefor.process

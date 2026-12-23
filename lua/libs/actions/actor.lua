@@ -94,12 +94,10 @@ function M.new(opts)
     if backend then lose(peer, backend, "Capability backend lost; accepted outcomes are unknown") end
   end
 
-  local function receive(raw, before_attachment)
+  local function receive(raw)
     local ev = event.decode(raw)
     if not ev or ev.decoded.type ~= "event" or (raw.target ~= nil and raw.target ~= name) then return end
     local env, body = ev.decoded, ev.body
-    if raw.origin == "step" and raw.historical then return end
-    if before_attachment then return end
     if raw.origin ~= "step" or body.executor ~= name then return end
     local id, caller = body.id, env.from
     if type(id) ~= "string" or id == "" or type(caller) ~= "string" or caller == "" then return end

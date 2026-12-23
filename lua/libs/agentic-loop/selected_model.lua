@@ -80,7 +80,7 @@ function M.new(opts, changed)
     selected = { provider = provider, model = chosen.model or saved.model, reasoning_effort = effort }
     envelope.emit_as("agentic-loop", nil, session_protocol.model_selection_ack { provider = selected.provider, model = selected.model,
       reasoning_effort = selected.reasoning_effort, selection_origin = "session_history",
-      session_id = opts.current_session_id(), resume_id = opts.resume_id })
+      session_id = opts.current_session_id() })
   end
 
   return model

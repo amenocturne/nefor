@@ -489,14 +489,18 @@ function M.spawn_spec(name, command, opts)
     compaction_capability = translator.compaction_capability,
     from_plugin = from_plugin,
     to_plugin = to_plugin,
-    -- Reads every row before `to_plugin` acts on it, so a request finds its
-    -- conversation complete. Saved rows only come this way.
-    fold_before_egress = function(entry)
-      if opts.conversations.observe then opts.conversations.observe(entry) end
-      if entry.historical and opts.usage then
-        local saved = json_decode.shared(entry.payload)
-        if type(saved) == "table" and saved.from == name and type(saved.body) == "table" then
-          accounts.restore(saved.body)
+    observe = opts.conversations.observe,
+    read_old = function(rows, file_count)
+      for i, entry in ipairs(rows) do
+        if replay.broadcast_step(entry) then
+          if opts.conversations.observe then opts.conversations.observe(entry, i <= file_count) end
+          local env = json_decode.shared(entry.payload)
+          if type(env) == "table" and type(env.body) == "table" then
+            if opts.usage and env.from == name then accounts.restore(env.body) end
+            if i > file_count and env.type == "event" and env.body.kind == tool_protocol.registered.kind then
+              requests.remember_tools(env.body.tools)
+            end
+          end
         end
       end
     end,
@@ -531,8 +535,8 @@ function M.json_lines(spec)
     on_ready = function() end,
     on_line = function(body) spec.from_plugin { { type = "event", from = name, body = body } } end,
     receive_msg = function(entry)
-      if replay.broadcast_step(entry) then spec.fold_before_egress(entry) end
-      if entry.historical or entry.origin ~= "step"
+      if spec.observe and replay.broadcast_step(entry) then spec.observe(entry) end
+      if entry.origin ~= "step"
           or (entry.target ~= nil and entry.target ~= name) then return end
       local ev = event.decode(entry)
       if not ev or ev.decoded.type ~= "event" then return end
@@ -541,7 +545,7 @@ function M.json_lines(spec)
       spec.to_plugin { env }
     end,
   }
-  plugin.read_imported = true
+  plugin.read_old = spec.read_old
   plugin.source = spec.source
   spec.send = plugin.send
   plugin.process_lost = spec.process_lost

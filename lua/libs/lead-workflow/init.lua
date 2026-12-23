@@ -31,7 +31,6 @@
 local protocol = require("nefor.agentic_loop_protocol")
 local chat_protocol = require("nefor.chat_protocol")
 local graph = require("nefor.graph_protocol")
-local session_protocol = require("nefor.session_protocol")
 local tool_protocol = require("nefor.tool_protocol")
 local chat_emitter = require("libs.chat-emitter")
 local envelope = require("core.envelope")
@@ -813,25 +812,23 @@ local function new(opts)
     mag = from_mag,
     [tool_gate] = from_gate,
     ["nefor-tui"] = { [chat_protocol.workflows_terminate_requested.kind] = stopped_by_person },
-    sessions = { [session_protocol.resume_ended.kind] = saved.rows_ended },
   }
 
-  -- `before_attachment`: the row is older than this actor. A call in it was made
-  -- when nobody was there to answer it, but the gate may have said hello already.
-  local function receive_msg(entry, before_attachment)
-    if entry.historical then
+  local function read_old(rows)
+    for _, entry in ipairs(rows) do
       if saved.reads(event.kind(entry)) then
         local row = event.decode(entry)
         if row then saved.read(row.decoded.from, row.body) end
       end
-      return
     end
+  end
+
+  local function receive_msg(entry)
     if entry.target ~= nil then return end
     local message = event.decode(entry)
     if not message then return end
     local sender, kind = message.decoded.from, message.kind
     if controls[kind] then return controls[kind](message.body) end
-    if before_attachment and sender == tool_gate and kind ~= gate_hello then return end
     local handle = from[sender] and from[sender][kind]
     if handle then handle(message.body) end
   end
@@ -840,7 +837,8 @@ local function new(opts)
     name = SOURCE,
     source = source,
     receive_msg = receive_msg,
-    read_imported = true,
+    read_old = read_old,
+    present = saved.rows_ended,
     when_terminal_projection_ready = saved.when_ready,
     _internals = { registry = registry },
   }

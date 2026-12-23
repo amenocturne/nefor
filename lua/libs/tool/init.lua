@@ -714,19 +714,18 @@ function M.actor(opts)
   if type(gate) ~= "string" or gate == "" then
     error("tool.actor: gate must be a non-empty string", 2)
   end
-  local function receive_msg(entry, before_attachment)
+  local function receive_msg(entry)
     if entry.origin == "step" and entry.target ~= nil then return end
     local payload = entry.payload
     if type(payload) ~= "string" or payload == "" then return end
     local decoded = json_decode.owned(payload)
     if type(decoded) ~= "table" or type(decoded.body) ~= "table" then return end
-    if entry.historical then return end
     local body = decoded.body
     if body.kind == gate .. ".hello" then
       source.advertise(gate)
       return
     end
-    if not before_attachment then source.receive(body) end
+    source.receive(body)
   end
   return {
     name = source.name,

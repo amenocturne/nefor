@@ -15,7 +15,8 @@ local M = {
 --
 --   * Process owner — the actor reads stdout one line at a time and writes
 --     through its own `child` handle. It decides what reaches the bus.
-local subscribe
+local saved
+local listen = require("core.listen")
 
 function M.spawn(spec)
   if type(spec) ~= "table" then
@@ -27,10 +28,6 @@ function M.spawn(spec)
   if type(spec.receive_msg) ~= "function" then
     error("actor.spawn: spec.receive_msg must be a function", 2)
   end
-  if spec.read_imported ~= nil and type(spec.read_imported) ~= "boolean" then
-    error("actor.spawn: spec.read_imported must be a boolean or nil", 2)
-  end
-
   if spec.command then
     if type(spec.on_stdout) ~= "function" then
       error("actor.spawn: spec.command needs spec.on_stdout to read the process's output", 2)
@@ -45,31 +42,20 @@ function M.spawn(spec)
 
   -- Only attach after native registration has accepted a command actor.
   M.actors[#M.actors + 1] = spec
-  if M.installed then subscribe(spec) end
+  if M.installed then listen(spec.receive_msg, spec.read_old, saved) end
 end
 
-subscribe = function(spec)
-  if spec.read_fold_index then
-    nefor.bus.on_fold(spec.receive_msg, true)
-  elseif spec.read_imported then
-    nefor.bus.on_fold(spec.receive_msg)
-  elseif spec.read_all_entries then
-    nefor.bus.on_entry(spec.receive_msg)
-  elseif nefor.bus and nefor.bus.on_event then
-    nefor.bus.on_event("*", spec.receive_msg)
-  end
-end
-
-function M.install()
+function M.install(rows)
   if M.installed then return end
-  for _, spec in ipairs(M.actors) do subscribe(spec) end
-
+  saved = rows
+  for _, spec in ipairs(M.actors) do listen(spec.receive_msg, spec.read_old, saved) end
   M.installed = true
 end
 
 -- Test-only: clear all registered actors and reset draining state.
 -- Production code should not call this.
 function M._reset()
+  saved = nil
   M.actors = {}
   M.installed = false
 end

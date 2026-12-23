@@ -149,7 +149,7 @@ function M.install(options)
   end
 
   options.fold(function(entry, projection)
-    if closing or quitting or entry.historical then return end
+    if closing or quitting then return end
     local message = event.decode(entry)
     if not message then return end
     local project = options.display[message.kind]

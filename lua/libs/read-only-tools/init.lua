@@ -205,9 +205,9 @@ local function build(opts)
   local spec = tool.actor { source = source, gate = gate }
   if git then
     local receive_tool = spec.receive_msg
-    spec.receive_msg = function(entry, before_attachment)
-      git.receive_msg(entry, before_attachment)
-      receive_tool(entry, before_attachment)
+    spec.receive_msg = function(entry)
+      git.receive_msg(entry)
+      receive_tool(entry)
     end
   end
   return spec
