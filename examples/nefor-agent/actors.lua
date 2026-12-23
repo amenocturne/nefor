@@ -88,6 +88,7 @@ return function(root, packages, programs, settings, providers, launch)
   }
   if err then return nil, err end
   add(agent.loop)
+
   -- === Tools ===
 
   local tools
