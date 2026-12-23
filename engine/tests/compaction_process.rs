@@ -633,12 +633,7 @@ fn manual_compaction_sends_the_whole_history_once() {
             row["label"].as_str().unwrap().to_owned()
         })
         .collect();
-    for label in [
-        "history_before_compaction",
-        "pending",
-        "completed",
-        "history_after_commit",
-    ] {
+    for label in ["history_before_compaction", "pending", "completed"] {
         assert!(labels.contains(label), "{label}");
     }
     let effects: Vec<_> = native

@@ -1276,7 +1276,6 @@ do
     kind = "chat.model.set_ack", provider = "other-provider", model = "other-model",
   })
   local model_fact = find_kind(decode_calls(), "conversation.fact.append")
-  assert_eq(find_kind(decode_calls(), "conversation.context.request").body.view, "model", "selection refresh needs metadata only")
   assert(model_fact ~= nil, "model selection appends a canonical fact")
   assert_eq(model_fact.body.fact.kind, "provenance_updated",
     "model selection uses conversation provenance")
@@ -1486,24 +1485,7 @@ do
   calls = decode_calls()
   assert_eq(agentic_loop._internals.state.pending_compaction, nil, "manual compaction settles from its manager delta")
   assert_eq(find_kind(calls, "chat.compaction.commit"), nil, "canonical completion needs no TUI receipt")
-  local query = find_kind(calls, "conversation.context.request")
-  assert(query ~= nil, "completed compaction refreshes universal context")
-  send_to_loop("conversation-manager", {
-    kind = "conversation.context.snapshot",
-    request_id = query.body.request_id,
-    conversation_id = manager_conversation_id,
-    found = true,
-    context = {
-      messages = agentic_loop.history(),
-      tail_messages = {},
-      history_length = 2,
-      compaction = {
-        status = "completed", history_cutoff = 2,
-        compatibility = { opaque = "provider-owned" },
-        checkpoint = { sealed = "history" },
-      },
-    },
-  })
+  assert_eq(find_kind(calls, "conversation.context.request"), nil, "the loop has nothing to ask after a compaction")
 
   local second = begin_bound_turn("after compaction")
   local second_overlay = second.body.packet.value.value
@@ -1511,6 +1493,23 @@ do
     "opaque provider checkpoints never enter MAG overlays")
   assert_eq(second_overlay.history, nil,
     "canonical history never enters MAG overlays")
+end
+
+-- The provider can accept a model while /compact waits to hear how much of the
+-- conversation it may compact.
+do
+  fresh_loop()
+  answer(begin_bound_turn("before a model change").body, "remember this")
+  send_to_loop("nefor-tui", { kind = "chat.model.set", provider = "mock", model = "slow-model" })
+  _test.calls_clear()
+  send_to_loop("nefor-tui", { kind = "chat.compaction.request", trigger = "manual" })
+  send_to_loop("mock", { kind = "chat.model.set_ack", provider = "mock", model = "slow-model" })
+  answer_manual_compaction_context()
+  local compact = assert(find_kind(decode_calls(), "conversation.context.compact.request"),
+    "the answer about the conversation still starts the compaction")
+  manager_delta({ kind = "context_compaction_completed", compaction = { request_id = compact.body.request_id } })
+  assert_eq(begin_bound_turn("after a model change").body.packet.value.constructor, "Begin",
+    "the lead takes prompts again")
 end
 
 -- A manager/provider failure settles the manual lifecycle from its canonical

@@ -10,7 +10,7 @@ function M.observe(payload, send)
   local label
   if b.kind == "conversation.context.snapshot" and b.request_id:match("^conversation%-context%-") then
     assert(b.context.messages == nil and b.context.tail_messages == nil)
-    label = b.context.compaction and "history_after_commit" or "history_before_compaction"
+    label = "history_before_compaction"
   elseif b.kind == "conversation.projection.delta" then
     local c = b.change
     if c.kind == "context_compaction_pending" then
@@ -110,7 +110,6 @@ function M.start(reader, resumed_sessions, resume_id)
     return
   end
 
-  local refresh_id
   actor.spawn { name = "seeded-session-driver", receive_msg = function(entry)
     local message = nefor.json.decode(entry.payload)
     local b = message.body
@@ -136,14 +135,8 @@ function M.start(reader, resumed_sessions, resume_id)
       elseif c.kind == "context_compaction_completed" then
         assert(not committed and b.conversation_id == conversation_id and c.request_id == pending and not c.context)
         committed = c.request_id
+        if restart_case then seed("tail", 5, message_bytes) else submit("continued") end
       end
-    elseif b.kind == "conversation.context.request" and committed and not refresh_id
-        and b.request_id:match("^conversation%-context%-") then
-      assert(b.view == "model" and b.conversation_id == conversation_id)
-      refresh_id = b.request_id
-    elseif b.kind == "conversation.context.snapshot" and refresh_id and b.request_id == refresh_id then
-      assert(b.found and b.conversation_id == conversation_id and b.context.compaction.request_id == committed)
-      if restart_case then seed("tail", 5, message_bytes) else submit("continued") end
     elseif b.kind == "conversation.fact.recorded" and b.event.conversation_id == conversation_id then
       session_id = session_id or assert(b.session_id)
       assert(b.session_id == session_id)

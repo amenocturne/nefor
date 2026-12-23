@@ -44,9 +44,6 @@ event("next-provider", { kind = "chat.model.set_ack", provider = "next-provider"
 event("nefor-tui", { kind = "chat.reasoning.set", provider = "next-provider", effort = "low" })
 event("nefor-tui", { kind = "chat.reasoning.set", provider = "first-provider", effort = "stale" })
 assert(loop.model_snapshot().provider == "next-provider" and loop.model_snapshot().reasoning_effort == "low")
-local refresh = assert(sent("conversation.context.request"))
-event("conversation-manager", { kind = "conversation.context.snapshot", request_id = refresh.request_id,
-  found = true, conversation_id = root })
 assert(not sent("mag.host.input") and not sent("mag.execute")
   and not sent("conversation.provider.invoke.request"), "selection alone cannot generate or restart the graph")
 assert(loop._internals.state.current_turn.turn_id == first.value.turn_id, "selection leaves the active turn alone")

@@ -1001,7 +1001,7 @@ local function new(opts, test_hooks)
     end
     state.pending_model_selection = nil
     record_configuration()
-    request_context("model-changed")
+    flush_pending_user_inputs()
   end
 
   local function handle_chat_model_set_failed(body)
@@ -1460,10 +1460,10 @@ local function new(opts, test_hooks)
         or (type(change.compaction) == "table" and change.compaction.request_id)
     if type(pending) == "table" and change_request_id == pending.request_id then
       if change.kind == "context_compaction_completed" then
-        state.pending_compaction = nil
         -- Both frontends display the manager's canonical completion.
-        -- The loop only needs to refresh its context before taking more work.
-        request_context("compaction-completed")
+        state.pending_compaction = nil
+        flush_pending_user_inputs()
+        request_lifecycle:recheck_all()
       elseif change.kind == "context_compaction_failed" then
         -- Both frontends display the manager's canonical failure as well.
         state.pending_compaction = nil
