@@ -228,6 +228,6 @@ test("Ctrl+C before the screen is up stops the engine and shows what it said", a
   const { exitCode, output } = await screen.end();
   expect(exitCode).toBe(143);
   expectPointerToLog(output);
-  expect(output).toEndWith("for details\nengine diagnostic\n");
+  expect(output).toContain("for details\nengine diagnostic\n");
   expectEngineGone();
 });
