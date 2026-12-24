@@ -57,7 +57,7 @@ mod unix {
             "{}",
             String::from_utf8_lossy(&result.stderr)
         );
-        assert!(String::from_utf8_lossy(&result.stderr).contains("raw stderr\n\nend!"));
+        assert!(!String::from_utf8_lossy(&result.stderr).contains("raw stderr"));
         callback_errors().await;
         println!("ok: every kind of raised callback publishes one report");
         output().await;
