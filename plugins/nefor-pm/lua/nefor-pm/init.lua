@@ -11,6 +11,7 @@ local function checkout(repo, commit)
   local name = repo:match("([^/]+)$"):gsub("%.git$", "")
   local root = fs.data_root() .. "/plugins/" .. name .. "-" .. commit
   if not fs.is_dir(root) then
+    print("Cloning " .. repo)
     run { "git", "clone", "--no-checkout", "--", repo, root }
   end
   run({ "git", "checkout", "--quiet", "--detach", commit, "--" }, root)
@@ -27,6 +28,7 @@ local function prepare(plugin)
   -- Plugins share a checkout, but one successful build says nothing about the others.
   local built = folder .. "/.nefor-built"
   if not plugin.dev and plugin.build and not fs.exists(built) then
+    print("Building " .. (plugin.folder or plugin[1]))
     run(plugin.build, root)
     local marker = assert(io.open(built, "w"))
     assert(marker:close())

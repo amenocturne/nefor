@@ -17,6 +17,7 @@ end
 local function download()
   local folder = nefor.fs.data_root() .. "/plugins/nefor-" .. commit
   if not nefor.fs.is_dir(folder) then
+    print("Cloning " .. github)
     git("clone", github, folder)
   end
   git("-C", folder, "checkout", "--quiet", commit)
