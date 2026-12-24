@@ -130,7 +130,7 @@ do -- what can't be judged doesn't run, and the agent is told why
     .. "- node `list`: no tool `shell.script` defines what this capability means\n"
     .. "- node `other`: no tool `shell.script` defines what this capability means")
   has(judge("Default", list, nil, { decide_capability = function() error("the classifier crashed", 0) end }).error,
-    "- node `list`: the classifier crashed")
+    "the workflow could not be assessed: the classifier crashed")
 
   local approvals = {}
   for name, approval in pairs(T.approvals) do approvals[name] = approval end

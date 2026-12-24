@@ -345,9 +345,8 @@ local function active_policy(contract, args, result)
   return variant.cases[tostring(name)] or contract
 end
 
+-- What the chat shows of a call. The contract is one that `validate` accepted.
 function M.project(contract, args, result, is_error)
-  local ok, err = M.validate(contract)
-  if not ok then return nil, err end
   if args == nil then args = {} end
   local policy = active_policy(contract, args, result)
   local compact, expanded = policy.compact, policy.expanded

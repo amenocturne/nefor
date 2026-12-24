@@ -15,9 +15,8 @@ local function delivery_of(entry)
 end
 
 function M.projection(entry)
-  local projected, err = display.project(entry.display or display.generic(entry.name),
+  local projected = display.project(entry.display or display.generic(entry.name),
     entry.arguments, entry.output, entry.error)
-  if not projected then error("tool display: " .. tostring(err)) end
   local delivery = delivery_of(entry)
   if delivery then projected.label = projected.label .. " [" .. delivery .. "]" end
   return projected

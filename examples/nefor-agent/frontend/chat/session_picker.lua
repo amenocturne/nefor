@@ -8,9 +8,9 @@ local M = {}
 -- last row of a session that was cut short may be incomplete.
 local function prompt_in(line)
   if not line:find(chat_protocol.submitted.kind, 1, true) then return nil end
-  local decode = nefor.json.decode
-  local ok, body = pcall(function() return decode(decode(line).payload).body end)
-  return ok and body.kind == chat_protocol.submitted.kind and body.text or nil
+  local row = nefor.json.decode(line)
+  local message = row and nefor.json.decode(row.payload)
+  if message and message.body.kind == chat_protocol.submitted.kind then return message.body.text end
 end
 
 -- The sessions saved in `root`, the last used first: { id, path, started_at,

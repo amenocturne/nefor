@@ -62,8 +62,9 @@ local function tool_value(value, result, state, options)
     return label .. " · completed · " .. size_text(value_size(output)) .. " hidden"
   end
   if expanded then return "▼ " .. name .. id .. "\n" .. encode(value.arguments) end
-  local projection = tool_display.project(state.tool_displays[value.name], value.arguments, nil, false)
-  if not projection then return "▸ " .. name end
+  local contract = state.tool_displays[value.name]
+  if not contract then return "▸ " .. name end
+  local projection = tool_display.project(contract, value.arguments, nil, false)
   local parts = { "▸ " .. tostring(projection.label or name) }
   if projection.primary and projection.primary ~= "" then parts[2] = projection.primary end
   for _, field in ipairs(projection.arguments or {}) do parts[#parts + 1] = field.label .. ": " .. field.value end

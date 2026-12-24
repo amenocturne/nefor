@@ -34,32 +34,32 @@ local function shown(value)
   return "`" .. text .. (clipped and "…" or "") .. "`"
 end
 
--- A parameter filled in while the workflow runs can't be read now. The node's
--- factory says what that means; for a command's text, that it is unsure.
-local function judge_bound_parameters(actor, meanings)
+-- What a node means under a policy, why, and what it would run. Nil and a problem when
+-- that can't be said.
+local function judge_node(node, policy, rule, decide_capability)
+  if rule.kind == "noop" then return approval.safe end
+  local params = node.actor.params
+  local detail = shown(params[rule.shown])
+
+  -- A parameter filled in while the workflow runs can't be read now. The node's
+  -- factory says what that means; for a command's text, that it is unsure.
   local result, reason
-  for _, binding in ipairs(actor.parameter_bindings or {}) do
-    local meaning = meanings[binding.path[1]]
+  for _, binding in ipairs(node.actor.parameter_bindings or {}) do
+    local name = binding.path[1]
+    local meaning = rule.runtime_bound[name]
     if meaning == nil then
-      error("its factory does not say what binding `" .. binding.path[1] .. "` at run time means", 0)
+      return nil, "its factory does not say what binding `" .. name .. "` at run time means"
     end
     if meaning ~= "ignored" and (result == nil or approval.combine(result, meaning[1]) ~= result) then
       result, reason = meaning[1], meaning[2]
     end
   end
-  return result, reason
-end
+  if result then return result, reason, detail end
 
-local function judge_node(node, policy, rule, decide_capability)
-  if rule.kind == "noop" then return approval.safe end
-  local params = node.actor.params
-  local result, reason = judge_bound_parameters(node.actor, rule.runtime_bound)
-  if result == nil then
-    local args = {}
-    for _, name in ipairs(rule.arguments) do args[name] = params[name] end
-    result, reason = decide_capability(rule.tool, policy, args)
-  end
-  return result, reason, shown(params[rule.shown])
+  local args = {}
+  for _, name in ipairs(rule.arguments) do args[name] = params[name] end
+  result, reason = decide_capability(rule.tool, policy, args)
+  return result, reason, detail
 end
 
 -- Returns `safe`, `unsure` or `denied` with every node that isn't safe and why,
@@ -72,10 +72,9 @@ local function judge_workflow(policy, decoded, approvals, decide_capability)
   for _, node in ipairs(mag.actor_inventory(decoded)) do
     local declared = approvals[node.actor.factory]
     local name = "- node `" .. node_name(node) .. "`"
-    local ok, result, reason, detail = pcall(judge_node, node, policy, declared.judge, decide_capability)
+    local result, reason, detail = judge_node(node, policy, declared.judge, decide_capability)
     local problem
-    if not ok then problem = tostring(result)
-    elseif result == nil and type(reason) == "string" and reason ~= "" then problem = reason
+    if result == nil and type(reason) == "string" and reason ~= "" then problem = reason
     else
       problem = approval.check_decision(result, reason)
       if problem then problem = "its decision is invalid: " .. problem end
@@ -110,11 +109,10 @@ function M.judge(policy, decoded, approvals, decide_capability, done)
     if stopped then return end
     stop = nil
     local ok, result, reason = coroutine.resume(judging, ...)
-    if not ok then return done(nil, tostring(result)) end
+    -- A mistake in a rule still has to end the question: an agent waits for the answer.
+    if not ok then return done(nil, "the workflow could not be assessed: " .. tostring(result)) end
     if coroutine.status(judging) == "dead" then return done(result, reason) end
-    local started, running = pcall(result, go_on)
-    if not started then return go_on("unavailable", tostring(running)) end
-    stop = running or stop
+    stop = result(go_on) or stop
   end
   go_on()
   return function()

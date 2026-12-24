@@ -148,6 +148,8 @@ function M.wrap(update, slash)
         for _, frame in ipairs(message.frames) do collect(saved, frame.body, state) end
         return present(saved, M.started(message, state))
       end
+      -- The rows were checked when the session was opened, so this doesn't fail unless
+      -- the chat has a bug. Then the person can still quit or open another session.
       local ok, shown = pcall(restore)
       if ok then return shown, {} end
       broken = true
