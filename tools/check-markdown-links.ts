@@ -1,18 +1,20 @@
 #!/usr/bin/env bun
 
-import { existsSync, lstatSync, readFileSync, readdirSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync } from "node:fs";
 import { dirname, extname, join, normalize, relative, resolve } from "node:path";
 
 const root = resolve(import.meta.dir, "..");
-const excluded = new Set([".git", "target", "tmp"]);
 
-function markdownFiles(directory: string): string[] {
-  return readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
-    if (excluded.has(entry.name)) return [];
-    const path = join(directory, entry.name);
-    if (entry.isDirectory()) return markdownFiles(path);
-    return extname(entry.name) === ".md" ? [path] : [];
-  });
+// Only what belongs to this checkout: .worktrees/ holds other people's unfinished work.
+function markdownFiles(): string[] {
+  const git = Bun.spawnSync(
+    ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "*.md"],
+    { cwd: root, stderr: "inherit" },
+  );
+  if (!git.success) process.exit(git.exitCode || 1);
+  return git.stdout.toString().split("\0").filter(Boolean)
+    .map((name) => join(root, name))
+    .filter((file) => existsSync(file)); // Git also lists a file that was just deleted.
 }
 
 function slugify(heading: string): string {
@@ -40,7 +42,7 @@ function anchors(markdown: string): Set<string> {
 }
 
 const errors: string[] = [];
-for (const file of markdownFiles(root)) {
+for (const file of markdownFiles()) {
   const markdown = readFileSync(file, "utf8");
   const withoutFences = markdown.replace(/^```[\s\S]*?^```\s*$/gm, "");
   const links = withoutFences.matchAll(/(?<!!)\[[^\]]*\]\(([^)\s]+)(?:\s+["'][^"']*["'])?\)/g);
