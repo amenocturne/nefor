@@ -42,6 +42,7 @@ A config made from the `starter` of 0.4.0 does not start with this version: prog
 - **`libs.mag-workspace` has `session_dir`, `run_dir`, `node_workspace`, `lead_workspace` and `ensure_project`** instead of `workspace_dir` and `init_workspace`, because each agent has a folder of its own. Files in the old folder are not moved.
 - **nefor-pm is a function `(root, specs, host)`** instead of `pm.install`. Each package has a full commit or a tag; `lua/nefor-pm/host.lua` is the `host` for a config.
 - `libs.mock-provider` takes the place of `mock-plugin`: a model that answers from a function, `mock.start { respond }`, in nefor's own Lua. It waits with `mock.sleep` instead of `nefor.sleep`.
+- **`nefor.fs` has no `read_link`, `remove`, `symlink`, `sha256_file` and `sync_file` any more**, because nothing of ours used them. Take `os.remove`, and `nefor.engine.exec` with `readlink`, `ln -s` or `shasum -a 256`. A file from `nefor.fs.open_append` has `:sync(path)`.
 - `libs.generic-provider`, `libs.generic-tool`, `libs.cli`, `libs.output-persistence` and `libs.state-tracking` are gone, and of `tool-gate` the functions `tool_result_payload` and `record_tool_contexts_from_advertise` and the translator's `is_hello`, `is_tool_result` and `emit_as`.
 
 ### What breaks: MAG

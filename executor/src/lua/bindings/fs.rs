@@ -25,19 +25,15 @@
 //! itself. It returns nil and an error when the directory cannot be opened.
 //! `is_file` follows links, unlike `is_regular_file`. Both accept raw path
 //! bytes, as does `is_dir`.
-//!
-//! `sha256_file` streams a regular file in process (no subprocess); symlinks
-//! and special files are rejected. `is_regular_file` uses the same file kind.
 
 use std::ffi::{CString, OsStr};
 use std::fs;
 use std::io::{self, Read, Write};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{self as unix_fs, MetadataExt};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use mlua::{Lua, Table, UserData, UserDataMethods};
-use sha2::{Digest, Sha256};
 
 use crate::paths::DataDir;
 
@@ -159,27 +155,6 @@ fn open_verified_append(
 pub fn install_fs(lua: &Lua, nefor_tbl: &Table, data_dir: DataDir) -> mlua::Result<()> {
     let fs_tbl = lua.create_table()?;
     fs_tbl.set(
-        "sync_file",
-        lua.create_function(|_, path: String| {
-            let path = std::path::Path::new(&path);
-            let result = std::fs::File::open(path)
-                .and_then(|file| file.sync_all())
-                .and_then(|()| {
-                    std::fs::File::open(
-                        path.parent()
-                            .filter(|p| !p.as_os_str().is_empty())
-                            .unwrap_or_else(|| std::path::Path::new(".")),
-                    )
-                })
-                .and_then(|directory| directory.sync_all());
-            Ok(match result {
-                Ok(()) => (true, None),
-                Err(error) => (false, Some(error.to_string())),
-            })
-        })?,
-    )?;
-
-    fs_tbl.set(
         "open_append",
         lua.create_function(|_, path: String| {
             Ok(
@@ -284,30 +259,6 @@ pub fn install_fs(lua: &Lua, nefor_tbl: &Table, data_dir: DataDir) -> mlua::Resu
     )?;
 
     fs_tbl.set(
-        "read_link",
-        lua.create_function(|_, path: String| match fs::read_link(&path) {
-            Ok(target) => Ok(Some(target.to_string_lossy().into_owned())),
-            Err(_) => Ok(None),
-        })?,
-    )?;
-
-    fs_tbl.set(
-        "symlink",
-        lua.create_function(|lua, (target, link_path): (String, String)| {
-            ok_or_err(lua, unix_fs::symlink(&target, &link_path))
-        })?,
-    )?;
-
-    fs_tbl.set(
-        "remove",
-        lua.create_function(|lua, path: String| {
-            // remove_file handles symlinks too. For real directories use
-            // a separate caller (none of pm's call-sites need it).
-            ok_or_err(lua, fs::remove_file(&path))
-        })?,
-    )?;
-
-    fs_tbl.set(
         "remove_dir_all",
         lua.create_function(|lua, path: String| ok_or_err(lua, fs::remove_dir_all(&path)))?,
     )?;
@@ -353,25 +304,6 @@ pub fn install_fs(lua: &Lua, nefor_tbl: &Table, data_dir: DataDir) -> mlua::Resu
                 Ok(())
             })();
             ok_or_err(lua, result)
-        })?,
-    )?;
-
-    fs_tbl.set(
-        "sha256_file",
-        lua.create_function(|_, path: String| {
-            let result = (|| {
-                // Reject special files rather than blocking on a FIFO.
-                if !fs::symlink_metadata(&path)?.is_file() {
-                    return Err(io::Error::other("expected a regular file"));
-                }
-                let mut digest = Sha256::new();
-                io::copy(&mut fs::File::open(&path)?, &mut digest)?;
-                Ok(format!("{:x}", digest.finalize()))
-            })();
-            Ok(match result {
-                Ok(digest) => (Some(digest), None),
-                Err(err) => (None, Some(format!("nefor.fs.sha256_file({path:?}): {err}"))),
-            })
         })?,
     )?;
 

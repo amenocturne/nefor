@@ -196,57 +196,16 @@ fn exists_and_is_dir() {
 }
 
 #[test]
-fn symlink_round_trip() {
+fn is_symlink_sees_the_link_itself_even_when_its_target_is_gone() {
     let tmp = tempfile::tempdir().unwrap();
-    let target = tmp.path().join("target");
-    std::fs::create_dir(&target).unwrap();
-    let link = tmp.path().join("link");
+    unix_fs::symlink("nowhere", tmp.path().join("link")).unwrap();
     let lua = setup();
-    let ok: bool = lua
-        .load(format!(
-            r#"return nefor.fs.symlink("{}", "{}").ok"#,
-            target.display(),
-            link.display()
-        ))
-        .eval()
+    lua.globals()
+        .set("dir", tmp.path().to_str().unwrap())
         .unwrap();
-    assert!(ok);
-    let is_link: bool = lua
-        .load(format!(
-            r#"return nefor.fs.is_symlink("{}")"#,
-            link.display()
-        ))
-        .eval()
+    lua.load("assert(nefor.fs.is_symlink(dir .. '/link') and not nefor.fs.is_symlink(dir))")
+        .exec()
         .unwrap();
-    assert!(is_link);
-    let read: Option<String> = lua
-        .load(format!(
-            r#"return nefor.fs.read_link("{}")"#,
-            link.display()
-        ))
-        .eval()
-        .unwrap();
-    assert_eq!(read.as_deref(), Some(target.to_string_lossy().as_ref()));
-}
-
-#[test]
-fn remove_deletes_symlink() {
-    let tmp = tempfile::tempdir().unwrap();
-    let target = tmp.path().join("real");
-    std::fs::create_dir(&target).unwrap();
-    let link = tmp.path().join("link");
-    std::os::unix::fs::symlink(&target, &link).unwrap();
-    let lua = setup();
-    let ok: bool = lua
-        .load(format!(
-            r#"return nefor.fs.remove("{}").ok"#,
-            link.display()
-        ))
-        .eval()
-        .unwrap();
-    assert!(ok);
-    assert!(!link.exists() && !link.is_symlink());
-    assert!(target.exists(), "remove must not touch symlink target");
 }
 
 #[test]

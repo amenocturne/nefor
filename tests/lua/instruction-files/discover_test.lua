@@ -54,8 +54,8 @@ end
 
 do -- links aren't followed, and a folder that can't be read doesn't hide the others
   files("odd/closed/AGENTS.md", "odd/open/AGENTS.md")
-  assert(fs.symlink("../sub", ROOT .. "/odd/linked").ok)
-  assert(fs.symlink("open/AGENTS.md", ROOT .. "/odd/CLAUDE.md").ok)
+  assert(os.execute("ln -s ../sub " .. quote(ROOT .. "/odd/linked")))
+  assert(os.execute("ln -s open/AGENTS.md " .. quote(ROOT .. "/odd/CLAUDE.md")))
   assert(os.execute("chmod 000 " .. quote(ROOT .. "/odd/closed")))
   local result = discover("odd", { scope = "subfolders" })
   assert(os.execute("chmod 700 " .. quote(ROOT .. "/odd/closed")))

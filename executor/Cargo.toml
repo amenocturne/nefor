@@ -29,7 +29,6 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 time = { workspace = true }
 libc = "0.2"
-sha2 = "0.10"
 tempfile = "3"
 
 [dev-dependencies]
