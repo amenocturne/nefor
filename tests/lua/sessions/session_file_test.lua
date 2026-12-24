@@ -95,7 +95,7 @@ do -- each session has a file of its own
   assert(bus.init() ~= one)
   eq(bus.current_path(), ROOT .. "/" .. bus.current_id() .. ".jsonl")
   local none, err = Sessions.new { root = "" }
-  eq({ none, err.message }, { nil, "sessions.new: root must be a non-empty string" })
+  eq({ none, err.message }, { nil, "sessions.new: root must not be empty" })
 end
 
 -- === Opening again ===
@@ -128,7 +128,7 @@ do -- a file that is damaged, or no session of this name, stays as it is, and th
   local row = json.encode { ts = "at", origin = "step", payload = "x" } .. "\n"
   start()
   for text, problem in pairs {
-    [""] = "cannot read session JSONL line 1",
+    [""] = "invalid session header at line 1",
     [row] = "invalid session header at line 1",
     ['{"_session":true,"session_id":"another"}\n'] = "invalid session header at line 1",
     [header .. "{\n"] = "invalid JSON at session line 2",
@@ -193,15 +193,12 @@ end
 do -- with no prompt there is nothing to save. Only a config that hands its session over may ask then
   local NOTHING = "No session transcript was opened for the request"
   for _, case in ipairs {
-    { true, "sessions", nil }, { false, "sessions", NOTHING }, { true, nil, NOTHING },
-    { true, "sessions", NOTHING, { session_id = "another" } }, { true, "sessions", NOTHING, { producer_id = "another" } },
-    { true, "sessions", NOTHING, { allow_empty_handoff = false } },
+    { config = true, request = true, problem = nil }, { config = nil, request = true, problem = NOTHING },
+    { config = true, request = nil, problem = NOTHING },
   } do
-    start { allow_empty_handoff = case[1] }
+    start { allow_empty_handoff = case.config }
     assert(bus.init())
-    local fields = { allow_empty_handoff = true, session_id = bus.current_id(), producer_id = bus.producer_id() }
-    for key, value in pairs(case[4] or {}) do fields[key] = value end
-    eq(flush(fields, case[2]), case[3])
+    eq(flush({ allow_empty_handoff = case.request }, "sessions"), case.problem)
     eq(nefor.fs.exists(bus.current_path()), false)
   end
 end

@@ -146,13 +146,13 @@ fn a_call_asks_the_client_with_the_model_and_the_conversation_of_its_agent() {
           { "web_screenshot", { url = "turn0pdf0", page = 0 } },
         }
         for index, case in ipairs(cases) do
-          assert(source.receive {
+          source.receive {
             kind = "chatgpt-web.tool.invoke", id = "gate-" .. index, name = case[1], args = case[2],
             model = "gpt-test", invocation = {
               provider = "chatgpt", model = "gpt-test", session_id = "session-1",
               conversation_id = "actor-conversation", root_conversation_id = "lead",
             },
-          })
+          }
           local call = asked[index]
           assert(call.name == case[1])
           assert(call.request.model == "gpt-test" and call.request.conversation == "actor-conversation")

@@ -142,7 +142,7 @@ do -- each agent hears once of a folder, the first time that it uses it, and wha
   learn_read_file(reopened)
   for i, row in ipairs(saved) do
     if row[1] == "lead" then reopened.restore_memory(table.unpack(row, 1, 4)) end
-    saved[i] = table.concat(row, " ", 1, 3):gsub(ROOT, "")
+    saved[i] = table.concat(row, " ", 1, 3):gsub((ROOT:gsub("%p", "%%%0")), "")
   end
   eq(saved, { "lead reminder /sub", "lead reminder ", "worker reminder /sub", "lead reminder /later", "lead read /sub/CLAUDE.md" })
   reopened.remind("lead", { tool = "read_file", args = { path = "sub/x" } }, ROOT, error, function() end)

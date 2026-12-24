@@ -1,491 +1,266 @@
--- lua/libs/sessions/init.lua — session-management actor.
+-- Saves the session: what is on the bus goes to `<root>/<session id>.jsonl`, a row for each
+-- entry. An engine runs one session, a new one or a saved one that goes on.
 --
--- Owns session knowledge: id, on-disk jsonl path, persistence of bus
--- traffic, and cold startup resume. A resume reads the journal once and
--- gives its rows to the config separately from the live bus.
+-- The file appears with the first prompt, and gets everything from before it too. So nothing
+-- is left of a session in which nothing was asked.
 --
--- ## Public bus protocol
---
--- Control events. Live controls are recorded, not re-executed.
---
---   sessions.session_start { session_id, producer_id, request_id? }
---   sessions.session_end   { session_id }
---   sessions.transition_failed { operation, request_id?, session_id?, message }
---     ↑ emitted
---
---     ↓ consumes the targeted writer flush request
---
---
--- ## On-disk path
---
--- The composition supplies the selected root to `new` before
--- activating the returned actor. Path: `<sessions-root>/<id>.jsonl`.
+-- What it says on the bus is in lua/nefor/session_protocol.lua: that a session was opened or
+-- couldn't be, that the file can't be written, that all of it is written (when somebody
+-- asked), and in the file, that the session ended.
 
 local chat_protocol = require("nefor.chat_protocol")
 local session_protocol = require("nefor.session_protocol")
-local json = nefor.json
+local envelope = require("core.envelope")
 local event = require("core.event")
-local replay = require("libs.sessions.replay")
+local settings = require("core.settings")
+local json = nefor.json
 
--- Lua 5.4 seeds math.random randomly for each state; reseeding from the
--- clock would only make ids minted in the same second collide.
+local NAME = "sessions"
 
--- Pure-Lua UUID v4. RFC 4122 version + variant nibbles in the right slots.
----@return string
 local function uuid_v4()
-  local function hex(n) return string.format("%x", math.random(0, n)) end
-  local function hex_n(n)
-    local out = {}
-    for _ = 1, n do out[#out + 1] = hex(15) end
-    return table.concat(out)
-  end
-  return string.format(
-    "%s-%s-4%s-%s%s-%s",
-    hex_n(8), hex_n(4), hex_n(3),
-    ({ "8", "9", "a", "b" })[math.random(1, 4)],
-    hex_n(3), hex_n(12)
-  )
+  local id = ("xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx"):gsub("[xy]", function(place)
+    local digit = place == "x" and math.random(0, 15) or math.random(8, 11)
+    return ("%x"):format(digit)
+  end)
+  return id
 end
 
--- Stable across opens in this Lua VM, where the action and run producers live.
-local producer_id = uuid_v4()
+-- An ID names a file and a folder in the folder of the sessions.
+local function is_session_id(id)
+  return type(id) == "string" and id ~= "" and id ~= "." and id ~= ".." and not id:find("[/\\]")
+end
 
-local function new(options)
-  local sessions_dir = type(options) == "table" and options.root
-  if type(sessions_dir) ~= "string" or sessions_dir == "" then
-    return nil, { code = "invalid_sessions_config", message = "sessions.new: root must be a non-empty string" }
-  end
+local function encode_row(entry)
+  return json.encode { ts = entry.ts, origin = entry.origin, target = entry.target, payload = entry.payload } .. "\n"
+end
 
-  local allow_empty_handoff = options.allow_empty_handoff == true
-
-  local state = {
-    ---@type string|nil
-    current_session_id   = nil,
-    ---@type string|nil
-    current_session_path = nil,
-    ---@type file*|nil
-    current_session_file = nil,
-
-    -- Buffer the raw prefix until a first submit commits this session.
-    -- Discard the prefix if the startup-only session never gets a submit.
-    pending = {},
-    should_prune_session = true,
-
-    -- The live bus starts before the first opening: under the owned executor
-    -- the session opens after boot, while peers already advertise. The
-    -- generation's first opening keeps that prefix, in log order.
-    boot_pending = {},
-
-    shutting_down = false,
-  }
-
-  local persistence_failed
-  local transition_failed
-  local persistence_error
-
-  ---@param id string
-  ---@return string
-  local function session_path_for(id)
-    return sessions_dir .. "/" .. id .. ".jsonl"
-  end
-
-  local function close_file(fh, failure)
-    local closed, err = fh:close()
-    if not closed then
-      local message = "Failed to close session file: " .. tostring(err or "already closed")
-      return nil, failure and (failure .. "; " .. message) or message
-    end
-    if failure then return nil, failure end
-    return true
-  end
-
-  local function open_session_file(path, session_id)
-    local dir = nefor.fs.mkdir_p(sessions_dir)
-    if not dir.ok then return nil, dir.error end
-    local probe, probe_error, errno = io.open(path, "r")
-    if not probe and errno ~= 2 then return nil, probe_error end -- ENOENT on first submit
-    local has_content = false
-    if probe then
-      local line, read_error = probe:read("*l")
-      local closed, err = close_file(probe, read_error)
-      if not closed then return nil, err end
-      has_content = (line or "") ~= ""
-    end
-    local fh, err = nefor.fs.open_append(path)
-    if not fh then return nil, err end
-    if not has_content then
-      local header_line = json.encode {
-        _session   = true,
-        session_id = session_id,
-        started_at = nefor.engine.now(),
-      }
-      local ok, failure = fh:write(header_line .. "\n")
-      if ok then ok, failure = fh:flush() end
-      if not ok then return close_file(fh, failure) end
-    end
-    return fh
-  end
-
-  local function close_session_file(failure)
-    local fh = state.current_session_file
-    state.current_session_file = nil
-    if fh then return close_file(fh, failure) end
-    if failure then return nil, failure end
-    return true
-  end
-
-  -- The live prefix for the generation's first opening, once.
-  local function take_boot_prefix()
-    local prefix = state.boot_pending or {}
-    state.boot_pending = nil
-    return prefix
-  end
-
-  local function close_and_prune_if_empty()
-    local closed, err = close_session_file()
-    if not closed then return nil, err end
-    state.pending = {}
-    if not state.current_session_path then return true end
-    -- An opening without a submit normally has no journal or output directory.
-    local removed, remove_error, errno = os.remove(state.current_session_path)
-    if not removed and errno ~= 2 then return nil, remove_error end
-    local dir = sessions_dir .. "/" .. state.current_session_id
-    if nefor.fs.exists(dir) then
-      local result = nefor.fs.remove_dir_all(dir)
-      if not result.ok then return nil, result.error end
-    end
-    return true
-  end
-
-  local function ensure_current_session_file()
-    if state.current_session_file then return state.current_session_file end
-    if not state.current_session_path then return nil end
-    local fh, err =
-        open_session_file(state.current_session_path, state.current_session_id)
-    if not fh then
-      if nefor.log then
-        nefor.log.error("sessions: failed to open session file", {
-          path = state.current_session_path, error = err,
-        })
+-- The rows of a session's file, and its lines as they are, or nil and what is wrong with it.
+local function read_rows(file, session_id)
+  local rows, lines = {}, {}
+  while true do
+    local number = #lines + 1
+    local line, problem = file:read("L")
+    if problem then return nil, "cannot read session JSONL line " .. number .. ": " .. problem end
+    if not line and number > 1 then return rows, lines end
+    if not line then return nil, "invalid session header at line 1" end
+    if line:sub(-1) ~= "\n" then return nil, "unterminated session JSONL line " .. number end
+    lines[number] = line
+    local row = json.decode(line)
+    if row == nil then return nil, "invalid JSON at session line " .. number end
+    if number == 1 then
+      if type(row) ~= "table" or row._session ~= true or row.session_id ~= session_id then
+        return nil, "invalid session header at line 1"
       end
-      persistence_failed(err)
-      return nil
-    end
-    state.current_session_file = fh
-    -- The first submit committed this session, even if a later append fails.
-    state.should_prune_session = false
-    return fh
-  end
-
-  local function control_envelope(body)
-    body.producer_id = producer_id
-    return { type = "event", from = "sessions", ts = nefor.engine.now(), body = body }
-  end
-
-  local function send_control(body)
-    nefor.engine.send(json.encode(control_envelope(body)))
-  end
-
-  persistence_failed = function(message)
-    if persistence_error then return end
-    persistence_error = { code = "persistence_failed", message = tostring(message) }
-    send_control(session_protocol.persistence_failed {
-      session_id = state.current_session_id, message = tostring(message),
-    })
-  end
-
-  local function append_row(fh, entry)
-    local line = json.encode {
-      ts      = entry.ts,
-      origin  = entry.origin,
-      target  = entry.target,
-      payload = entry.payload,
-    }
-    return fh:write(line .. "\n")
-  end
-
-  local function write_rows(fh, rows)
-    for _, row in ipairs(rows) do
-      local written, err = append_row(fh, row)
-      if not written then return nil, err end
-    end
-    return fh:flush()
-  end
-
-  local function persist_envelope(entry, kind)
-    if not state.current_session_path and state.boot_pending then
-      state.boot_pending[#state.boot_pending + 1] = entry
-      return
-    end
-    if not state.current_session_path or persistence_error then return end
-    local fh = state.current_session_file
-    local pending = state.pending
-    if not fh then
-      pending[#pending + 1] = entry
-      if kind ~= chat_protocol.submitted.kind then return end
-      fh = ensure_current_session_file()
-      if not fh then return end
-      state.pending = {}
     else
-      pending = { entry }
+      local ok, invalid = nefor.engine.check_log_entry(row)
+      if not ok then return nil, ("invalid session row at line %d: %s"):format(number, invalid.message) end
+      local target = type(row.target) == "string" and row.target or nil
+      rows[number - 1] = { ts = row.ts, origin = row.origin, target = target, payload = row.payload }
     end
+  end
+end
 
-    local flushed, flush_error = write_rows(fh, pending)
-    if not flushed then
-      persistence_failed(flush_error)
-      return
-    end
-    state.should_prune_session = false
+-- `options`:
+--
+--   root                  the folder of the sessions
+--   allow_empty_handoff   when somebody asks whether all is written and nothing was asked yet,
+--                         that is an error. With this it isn't, for a request that has
+--                         `allow_empty_handoff` too: the terminal goes on to another session.
+local function new(options)
+  local wrong = settings.problem(options, { root = "string", allow_empty_handoff = "boolean?" })
+  if wrong then return nil, { code = "invalid_sessions_config", message = "sessions.new: " .. wrong } end
+  local root = options.root
+
+  -- Tells this run of nefor from others with the same session.
+  local producer_id = uuid_v4()
+  local session_id, path -- once it is open
+  local file             -- since the first prompt
+  local unsaved = {}     -- what was on the bus before that
+  local failure          -- { code, message }: the file couldn't be written. Nothing more is.
+  local final_flush      -- { id, done }: our own request, after which nothing is saved
+  local over = false
+
+  local function say(body)
+    body.producer_id = producer_id
+    envelope.emit_as(NAME, nil, body)
   end
 
-  local function valid_session_id(id)
-    return type(id) == "string" and id ~= "" and id ~= "." and id ~= ".."
-      and not id:find("/", 1, true) and not id:find("\\", 1, true)
+  local function fail(problem)
+    if failure then return end
+    failure = { code = "persistence_failed", message = tostring(problem) }
+    say(session_protocol.persistence_failed { session_id = session_id, message = failure.message })
   end
 
-  local function acquire_session(action, session_id)
-    if not valid_session_id(session_id) then
-      return nil, string.format("invalid session id %q", tostring(session_id))
+  -- === Writing ===
+
+  local function write(rows)
+    for _, entry in ipairs(rows) do
+      local written, problem = file:write(encode_row(entry))
+      if not written then return fail(problem) end
     end
-    local path = session_path_for(session_id)
-    if action == "create" then
-      if nefor.fs.exists(path) or nefor.fs.exists(sessions_dir .. "/" .. session_id) then
-        return nil, string.format("session '%s' already exists", session_id)
-      end
-      -- Startup may be transient; only the first submit requires a writable journal.
-      nefor.fs.mkdir_p(sessions_dir)
-    end
-    return { ok = true, path = path }
+    local flushed, problem = file:flush()
+    if not flushed then fail(problem) end
   end
 
-  transition_failed = function(operation, request_id, session_id, message)
-    send_control(session_protocol.transition_failed {
-      operation = operation,
-      request_id = request_id,
-      session_id = session_id,
-      message = message or "Failed to acquire the requested session.",
+  local function create_file()
+    local made = nefor.fs.mkdir_p(root)
+    if not made.ok then return fail(made.error) end
+    local created, problem = nefor.fs.open_append(path)
+    if not created then return fail(problem) end
+    file = created
+    local header = json.encode { _session = true, session_id = session_id, started_at = nefor.engine.now() }
+    local written
+    written, problem = file:write(header .. "\n")
+    if not written then fail(problem) end
+  end
+
+  local function save(entry, is_prompt)
+    if failure then return end
+    if file then return write { entry } end
+    unsaved[#unsaved + 1] = entry
+    if not session_id or not is_prompt then return end
+    create_file()
+    if not failure then write(unsaved) end
+    unsaved = {}
+  end
+
+  -- Returns true, or nil and why the session isn't saved: `problem`, if there was one before.
+  local function close_file(problem)
+    if file and not file:close() then
+      problem = (problem and problem .. "; " or "") .. "Failed to close session file"
+    end
+    if problem then return nil, problem end
+    return true
+  end
+
+  local function end_session()
+    over = true
+    if failure then return close_file(failure.message) end
+    if not file then
+      -- Tools may have written into the session's folder.
+      local removed = nefor.fs.remove_dir_all(root .. "/" .. session_id)
+      if not removed.ok and nefor.fs.exists(root .. "/" .. session_id) then return nil, removed.error end
+      return true
+    end
+    local ending = session_protocol.session_end { session_id = session_id, producer_id = producer_id }
+    local now = nefor.engine.now()
+    local row = { ts = now, origin = "step", payload = json.encode { type = "event", from = NAME, ts = now, body = ending } }
+    local ok, problem = file:check_path(path)
+    if ok then ok, problem = file:write(encode_row(row)) end
+    if ok then ok, problem = file:sync(path) end
+    return close_file(not ok and tostring(problem) or nil)
+  end
+
+  -- === Opening ===
+
+  local function announce(request_id)
+    say(session_protocol.session_start { session_id = session_id, request_id = request_id })
+  end
+
+  -- Opens a new session and returns its ID. `request_id` comes back with the announcement.
+  local function init(request_id)
+    session_id = uuid_v4()
+    path = root .. "/" .. session_id .. ".jsonl"
+    announce(request_id)
+    return session_id
+  end
+
+  local function load(id, validate)
+    if not is_session_id(id) then return nil, ("invalid session id %q"):format(tostring(id)) end
+    local saved, problem, errno = io.open(root .. "/" .. id .. ".jsonl", "r")
+    if not saved and errno == 2 then return nil, ("session '%s' does not exist"):format(id) end
+    if not saved then return nil, "Failed to acquire session reader: " .. problem end
+    local rows, lines = read_rows(saved, id)
+    saved:close()
+    if not rows then return nil, "Session import failed: " .. lines end
+    local _, invalid = validate(rows)
+    if invalid then
+      return nil, "Session import failed: " .. (type(invalid) == "table" and invalid.message or invalid)
+    end
+    return rows, lines
+  end
+
+  -- Why this session can't be opened, or nil. `validate(rows)` returns nil and a problem
+  -- when the config can't go on from these rows.
+  local function check_import(id, validate)
+    local rows, problem = load(id, validate)
+    if not rows then return problem end
+  end
+
+  -- Reads a saved session, and nothing changes yet. Returns its `rows`, for whoever goes on
+  -- from them, `activate(request_id)`, which opens it, and `discard()`, which doesn't.
+  local function open_saved(id, validate)
+    local rows, lines = load(id, validate)
+    if not rows then return nil, lines end
+    local saved_path = root .. "/" .. id .. ".jsonl"
+    -- Somebody may have written to it since.
+    local saved, problem = nefor.fs.open_verified_append(saved_path, lines)
+    if not saved then return nil, tostring(problem) end
+    local function activate(request_id)
+      session_id, path, file = id, saved_path, saved
+      write(unsaved)
+      unsaved = {}
+      announce(request_id)
+      return id
+    end
+    return { rows = rows, activate = activate, discard = function() saved:close() end }
+  end
+
+  -- Says that a saved session can't be opened, for a config that opens none then.
+  local function refuse(id, request_id, reason)
+    say(session_protocol.transition_failed {
+      operation = "resume", request_id = request_id, session_id = id, message = reason,
     })
   end
 
-  local function read_import(reader, target_session_id, verify_append)
-    local total, err = reader:seek("end")
-    if not total then return nil, "Failed to acquire session reader: " .. err end
-    local start, rewind_error = reader:seek("set", 0)
-    if not start then return nil, "Failed to acquire session reader: " .. rewind_error end
-    local journal = verify_append and {}
-    local rows, offset, index = {}, 0, 0
-    local json_null = json.decode("null")
-    repeat
-      index = index + 1
-      local line, read_error = reader:read("*L")
-      if not line then
-        return nil, "cannot read session JSONL line " .. index .. (read_error and ": " .. read_error or "")
-      end
-      if line:sub(-1) ~= "\n" then return nil, "unterminated session JSONL line " .. index end
-      if journal then journal[index] = line end
-      offset = offset + #line
-      local row = json.decode(line)
-      if row == nil then return nil, "invalid JSON at session line " .. index end
-      if index == 1 then
-        if type(row) ~= "table" or row._session ~= true or row.session_id ~= target_session_id then
-          return nil, "invalid session header at line 1"
-        end
-      else
-        local valid, failure = nefor.engine.check_log_entry(row)
-        if not valid then return nil, ("invalid session row at line %d: %s"):format(index, failure.message) end
-        local target = row.target
-        if target == json_null then target = nil end
-        rows[index - 1] = { ts = row.ts, origin = row.origin, target = target, payload = row.payload }
-      end
-    until offset >= total
-    if offset ~= total then return nil, "session file changed during import" end
-    return { rows = rows, journal = journal }
-  end
+  -- === The bus ===
 
-  local function import_failure(err)
-    return "Session import failed: " .. (type(err) == "table" and err.message or err)
-  end
-
-  local function load_import(target_session_id, validate_import, verify_append)
-    local acquired, err = acquire_session("resume", target_session_id)
-    if not acquired then return nil, err end
-    local reader, read_error, errno = io.open(acquired.path, "r")
-    if not reader then
-      if errno == 2 then return nil, string.format("session '%s' does not exist", target_session_id) end
-      return nil, "Failed to acquire session reader: " .. read_error
+  local function answer_flush(request)
+    local may_be_empty = options.allow_empty_handoff and request.allow_empty_handoff
+    if file and not failure then
+      local flushed, problem = file:flush()
+      if not flushed then fail(problem) end
+    elseif not file and not may_be_empty then
+      fail("No session transcript was opened for the request")
     end
-    local snapshot, failure = read_import(reader, target_session_id, verify_append)
-    local closed, close_error = close_file(reader, failure)
-    if not closed then return nil, import_failure(close_error) end
-    local _, validation_error = validate_import(snapshot.rows)
-    if validation_error then return nil, import_failure(validation_error) end
-    snapshot.path = acquired.path
-    return snapshot
+    say(session_protocol.flush_done { request_id = request.request_id, session_id = session_id, error = failure })
   end
 
-  -- Check a selection without changing the open writer or publishing anything.
-  local function check_import(target_session_id, validate_import)
-    local _, err = load_import(target_session_id, validate_import)
-    return err
+  local function receive_msg(entry)
+    if over then return end
+    local message = event.decode(entry)
+    local kind = message and message.kind
+    local flush = kind == session_protocol.flush_requested.kind and message.body or nil
+    if flush and final_flush and flush.request_id == final_flush.id then
+      return final_flush.done(end_session())
+    end
+    save(entry, kind == chat_protocol.submitted.kind)
+    if flush then answer_flush(flush) end
   end
 
-  local function refuse(id, request_id, reason)
-    transition_failed("resume", request_id, id, reason)
-  end
-
-  local function open_saved(target_session_id, validate_import)
-    local snapshot, import_error = load_import(target_session_id, validate_import, true)
-    if not snapshot then return nil, import_error end
-    local path = snapshot.path
-    local fh, err = nefor.fs.open_verified_append(path, snapshot.journal)
-    snapshot.journal = nil
-    if not fh then
-      if nefor.log then nefor.log.error("sessions.resume: failed to open session file", {
-        path = path, error = err,
-      }) end
-      return nil, tostring(err)
-    end
-    local function activate(request_id)
-      state.current_session_id = target_session_id
-      state.current_session_path = path
-      state.current_session_file = fh
-      state.should_prune_session = false
-      -- Live rows that preceded activation belong to this opening, in log
-      -- order, before its opening facts.
-      local prefix = take_boot_prefix()
-      if #prefix > 0 and not persistence_error then
-        local written, write_error = write_rows(fh, prefix)
-        if not written then persistence_failed(write_error) end
-      end
-      send_control(session_protocol.session_start { session_id = target_session_id, request_id = request_id })
-      return target_session_id
-    end
-    local function discard()
-      return close_file(fh)
-    end
-    return { rows = snapshot.rows, activate = activate, discard = discard }
-  end
-
-  local function do_shutdown()
-    state.shutting_down = true
-    if persistence_error then return close_session_file(persistence_error.message) end
-    if state.should_prune_session then return close_and_prune_if_empty() end
-    local fh, path = state.current_session_file, state.current_session_path
-    if not fh then return nil, "Missing session journal" end
-    local ending = control_envelope(session_protocol.session_end { session_id = state.current_session_id })
-    local ok, err = fh:check_path(path)
-    if ok then
-      ok, err = append_row(fh, { ts = ending.ts, origin = "step", payload = json.encode(ending) })
-    end
-    if not ok then return close_session_file(err) end
-    local synced, sync_error = fh:sync(path)
-    if not synced then return close_session_file(sync_error) end
-    return close_session_file()
-  end
-
-  ---@param request_id string|nil
-  local function do_init(request_id)
-    assert(not state.current_session_id, "one session per engine")
-    if not replay.optional_id(request_id) then
-      transition_failed("new", nil, nil, "request_id must be absent or a non-empty string")
-      return nil
-    end
-
-    local id = uuid_v4()
-    local acquired, error_message = acquire_session("create", id)
-    if not acquired then
-      if request_id ~= nil then
-        transition_failed("new", request_id, nil, error_message)
-      end
-      return nil
-    end
-    state.current_session_id = id
-    state.current_session_path = acquired.path
-    state.current_session_file = nil
-    state.should_prune_session = true
-    -- Written with the first submit, like every row before it.
-    state.pending = take_boot_prefix()
-    send_control(session_protocol.session_start { session_id = id, request_id = request_id })
-    if nefor.log then nefor.log.info("sessions.init: session opened", { session_id = id, path = acquired.path }) end
-    return id
-  end
-
-  local final_flush
+  -- Saves what is on the bus by now, ends the session and calls `done(true)`, or
+  -- `done(nil, problem)`.
   local function finish_after_flush(done)
-    -- No session was opened (for example a resume that failed): there is
-    -- nothing to save, so there is nothing to wait for on the bus.
-    if state.current_session_id == nil then
-      state.shutting_down = true
+    if not session_id then
+      over = true
       return done(true)
     end
-    local id = uuid_v4()
-    final_flush = { id = id, done = done }
-    local sent, err = require("core.envelope").checked_emit_as("sessions", "sessions",
-      session_protocol.flush_requested { request_id = id })
-    if not sent then
-      final_flush = nil
-      done(nil, err)
-    end
-  end
-
-  -- receive_msg — runtime-driven inbound handler.
-  ---@param entry { ts: string?, origin: string?, target: string?, payload: string }
-  local function receive_msg(entry)
-    if state.shutting_down then return end
-    local saved = event.decode(entry)
-    local kind = saved and saved.kind
-    local decoded = saved and saved.decoded
-
-    if final_flush and kind == session_protocol.flush_requested.kind
-      and decoded.body.request_id == final_flush.id and entry.origin == "step"
-        and entry.target == "sessions" and decoded.from == "sessions" then
-      local done = final_flush.done
-      final_flush = nil
-      local ok, err = do_shutdown()
-      done(ok, err)
-      return
-    end
-    persist_envelope(entry, kind)
-    if kind == session_protocol.flush_requested.kind then
-      -- A plugin's actor publishes broadcasts. Only the composition can target
-      -- the recorder on the ordered bus.
-      local body = decoded.body
-      local empty_handoff = allow_empty_handoff and body.allow_empty_handoff == true
-        and entry.origin == "step" and entry.target == "sessions"
-        and decoded.type == "event" and decoded.from == "example-agent"
-        and body.request_id ~= nil and replay.optional_id(body.request_id)
-        and body.session_id == state.current_session_id and body.producer_id == producer_id
-        and not state.shutting_down and state.current_session_id ~= nil
-        and state.current_session_path ~= nil and state.should_prune_session
-      if state.current_session_file then
-        local ok, err = state.current_session_file:flush()
-        if not ok then persistence_failed(err) end
-      elseif not persistence_error and not empty_handoff then
-        persistence_failed("No session transcript was opened for the request")
-      end
-      send_control(session_protocol.flush_done {
-        request_id = decoded.body.request_id, session_id = state.current_session_id,
-        error = persistence_error,
-      })
-      return
-    end
-
+    -- The bus keeps the order: when this comes back, all that was said before has come.
+    final_flush = { id = uuid_v4(), done = done }
+    envelope.emit_as(NAME, NAME, session_protocol.flush_requested { request_id = final_flush.id })
   end
 
   return {
-    -- actor contract
-    name        = "sessions",
+    name = NAME,
     receive_msg = receive_msg,
-
-    -- public Lua API
-    init             = do_init,
-    check_import     = check_import,
+    init = init,
+    check_import = check_import,
     open_saved = open_saved,
     refuse = refuse,
-    producer_id      = function() return producer_id end,
-    current_id       = function() return state.current_session_id end,
-    current_path     = function() return state.current_session_path end,
     finish_after_flush = finish_after_flush,
+    producer_id = function() return producer_id end,
+    current_id = function() return session_id end,
+    current_path = function() return path end,
   }
 end
 

@@ -48,7 +48,7 @@ do -- a config gets the tools that it names, and its own
   eq(tools.call("echo", { value = "x" }).output, "x")
   for problem, options in pairs {
     ["there is no tool 'gone' to include"] = { gate = "gate", include = { "gone" } },
-    ["tool `skill` defined twice"] = { gate = "gate", include = { "skill" }, skills_dir = "/skills", extra_tools = { custom("skill") } },
+    ["tool `skill` is defined twice"] = { gate = "gate", include = { "skill" }, skills_dir = "/skills", extra_tools = { custom("skill") } },
     ["skill needs skills_dir"] = { gate = "gate", include = { "skill" } },
     ["discover_instruction_files needs instruction_cwd"] = { gate = "gate", include = { "discover_instruction_files" } },
     ["discover_instruction_files needs instruction_actions"] = { gate = "gate", include = { "discover_instruction_files" }, instruction_cwd = "/" },

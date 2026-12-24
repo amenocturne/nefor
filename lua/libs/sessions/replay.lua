@@ -1,42 +1,25 @@
--- Session controls as actors recognise them.
-local protocol = require("nefor.session_protocol")
+-- What the rows of a session say about the runs of nefor that wrote them.
+local session_start = require("nefor.session_protocol").session_start
+
 local M = {}
 
-local function text(value) return type(value) == "string" and value ~= "" end
-
-function M.optional_id(value) return value == nil or text(value) end
-
--- Only `sessions` itself can write these controls; the same kinds from any
--- other sender are ordinary rows.
-function M.event_control(envelope)
-  if not envelope or envelope.type ~= "event" or envelope.from ~= "sessions" then return end
-  local body = envelope.body
-  if type(body) ~= "table" or not text(body.session_id) or not text(body.producer_id)
-      or not M.optional_id(body.request_id) then return end
-  local kind = body.kind
-  if kind == protocol.session_start.kind then return kind end
-end
-
+-- Whether an entry was said to everyone.
 function M.broadcast_step(entry)
   return entry.origin == "step" and entry.target == nil
 end
+M.original_broadcast_step = M.broadcast_step
 
-function M.original_broadcast_step(entry)
-  return M.broadcast_step(entry)
+-- The kind of a message that opens the session, or nil. `message` is the payload of `entry`.
+-- Others can say something of the same kind, and that opens nothing.
+function M.bus_control(entry, message)
+  if not M.broadcast_step(entry) or message.type ~= "event" or message.from ~= "sessions" then return nil end
+  local body = message.body
+  return type(body) == "table" and body.kind == session_start.kind and body.kind or nil
 end
 
-function M.bus_control(entry, envelope)
-  if M.original_broadcast_step(entry) then
-    return M.event_control(envelope)
-  end
-end
-
--- Saved starts identify producers without conferring live control authority.
-function M.original_producer(entry, envelope)
-  if M.broadcast_step(entry)
-      and M.event_control(envelope) == protocol.session_start.kind then
-    return envelope.body.producer_id
-  end
+-- The run of nefor that opened the session with this entry, or nil.
+function M.original_producer(entry, message)
+  if M.bus_control(entry, message) then return message.body.producer_id end
 end
 
 return M
