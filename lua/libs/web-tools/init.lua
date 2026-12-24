@@ -7,174 +7,134 @@ local tool_display = require("nefor.tool_display")
 
 local M = {}
 
+local CITATIONS = " When citing web sources in a user-facing answer, use regular Markdown links with URLs returned by these tools. Raw OpenAI citation markers are not rendered in this interface, so do not use them as citations. Keep opaque source IDs for tool navigation."
+
+-- Looking at a page changes nothing.
+local SAFE = { decide = "safe", describe = tool.nothing }
+
+-- === How a call is shown ===
+
 local function field(label, source, path, kind)
   return tool_display.field(label, source, path, kind, { omit = "missing" })
 end
 
-local function composed_primary(parts)
-  return { parts = parts }
+local function argument(label, name, kind)
+  return field(label, "args", name, kind or "scalar")
 end
 
-local function literal(text)
-  return { text = text }
-end
-
-local function content_display(label, primary, fields)
+local function display(label, primary, fields)
   return {
-    compact = {
-      label = label,
-      primary = type(primary) == "string"
-        and field(primary, "args", primary, "scalar") or primary,
-    },
+    compact = { label = label, primary = primary },
     expanded = { label = label, fields = fields },
-    result = {
-      kind = "content",
-      fields = {
-        {
-          label = "text",
-          select = { source = "result", path = "text" },
-          kind = "text",
-          omit = "missing",
-          max_lines = 40,
-          max_bytes = 12000,
-        },
-        field("results", "result", "results", "structured"),
-      },
-    },
+    result = { kind = "content", fields = {
+      tool_display.field("text", "result", "text", "text", { omit = "missing", max_lines = 40, max_bytes = 12000 }),
+      field("results", "result", "results", "structured"),
+    } },
     lifecycle = "delayed",
   }
 end
 
-local function query_schema()
+-- === What the tools take ===
+
+local function arguments(required, properties)
+  return { type = "object", properties = properties, required = required, additionalProperties = false }
+end
+
+local function text(description)
+  return { type = "string", minLength = 1, description = description }
+end
+
+local function number_from_zero(description)
+  return { type = "integer", minimum = 0, description = description }
+end
+
+local PAGE = text("URL or web result reference.")
+
+local function search(name, label, description)
   return {
-    type = "object",
-    properties = {
-      query = { type = "string", minLength = 1, description = "Search query." },
-      recency_days = {
-        type = "integer", minimum = 0,
-        description = "Only include results from this many recent days.",
-      },
-      domains = {
-        type = "array",
-        items = { type = "string", minLength = 1 },
-        description = "Optional domain allowlist.",
-      },
+    name = name, description = description,
+    parameters = arguments({ "query" }, {
+      query = text("Search query."),
+      recency_days = number_from_zero("Only include results from this many recent days."),
+      domains = { type = "array", items = { type = "string", minLength = 1 },
+        description = "Optional domain allowlist." },
+    }),
+    display = display(label, argument("query", "query"), {
+      argument("query", "query"),
+      argument("recency days", "recency_days"),
+      argument("domains", "domains", "list"),
+    }),
+  }
+end
+
+local function descriptions()
+  return {
+    search("web_search", "web search", "Search the public web. Use separate calls for separate queries."),
+    {
+      name = "web_open",
+      description = "Open a URL or web result reference, optionally near a zero-indexed line number.",
+      parameters = arguments({ "url" }, { url = PAGE, line = number_from_zero("Optional zero-indexed line number.") }),
+      display = display("web open page", argument("page", "url", "path"), {
+        argument("page", "url", "path"),
+        argument("line (zero-indexed)", "line"),
+      }),
     },
-    required = { "query" },
-    additionalProperties = false,
+    {
+      name = "web_click",
+      description = "Open a numbered link from a URL or provider-issued web result reference.",
+      parameters = arguments({ "url", "link" }, {
+        url = PAGE,
+        link = number_from_zero("Numbered link from the opened page."),
+      }),
+      display = display("web click", { parts = {
+        argument("target", "url", "path"), { text = " link " }, argument("link", "link"),
+      } }, {
+        argument("page", "url", "path"),
+        argument("link", "link"),
+      }),
+    },
+    {
+      name = "web_find",
+      description = "Find text within a URL or provider-issued web result reference.",
+      parameters = arguments({ "url", "pattern" }, { url = PAGE, pattern = text("Text to find.") }),
+      display = display("web find", { parts = {
+        { text = "“" }, argument("pattern", "pattern"), { text = "” in " }, argument("target", "url", "path"),
+      } }, {
+        argument("pattern", "pattern"),
+        argument("page", "url", "path"),
+      }),
+    },
+    search("web_image_search", "web image search",
+      "Search the public web for images. This remains an image query on the provider wire."),
+    {
+      name = "web_screenshot",
+      description = "Request a zero-indexed PDF page screenshot. Open the PDF with web_open first, then pass the provider-issued PDF reference returned in its output; direct PDF URLs may not resolve. The endpoint currently returns plaintext and opaque references, not proven image media.",
+      parameters = arguments({ "url", "page" }, {
+        url = text("Provider-issued PDF reference returned by web_open."),
+        page = number_from_zero("Zero-indexed PDF page number."),
+      }),
+      display = display("web screenshot", { parts = {
+        argument("target", "url", "path"), { text = " page " }, argument("page", "page"),
+      } }, {
+        argument("page reference", "url", "path"),
+        argument("page (zero-indexed)", "page"),
+      }),
+    },
   }
 end
-
-local function object_schema(properties, required)
-  return {
-    type = "object",
-    properties = properties,
-    required = required,
-    additionalProperties = false,
-  }
-end
-
-local citation_guidance = " When citing web sources in a user-facing answer, use regular Markdown links with URLs returned by these tools. Raw OpenAI citation markers are not rendered in this interface, so do not use them as citations. Keep opaque source IDs for tool navigation."
 
 local function definitions(run, cancel)
-  local function define(spec)
-    spec.execution = { kind = "routed" }
-    local name = spec.name
-    -- Web reads change nothing: safe for every caller.
-    spec.permission = "ReadOnly"
-    spec.approval = {
-      ReadOnly = { decide = "safe", describe = tool.nothing },
-      Default = { decide = "safe", describe = tool.nothing },
+  local defined = {}
+  for i, spec in ipairs(descriptions()) do
+    defined[i] = tool.define {
+      name = spec.name, description = spec.description .. CITATIONS,
+      parameters = spec.parameters, display = spec.display, execution = { kind = "routed" },
+      permission = "ReadOnly", approval = { ReadOnly = SAFE, Default = SAFE }, prepare = tool.nothing,
+      execute = function(args, call) run(spec.name, args, call) end,
+      cancel = cancel,
     }
-    spec.prepare = tool.nothing
-    spec.execute = function(args, call) run(name, args, call) end
-    spec.cancel = cancel
-    return tool.define(spec)
   end
-  return {
-    define {
-      name = "web_search",
-      description = "Search the public web. Use separate calls for separate queries." .. citation_guidance,
-      parameters = query_schema(),
-      display = content_display("web search", "query", {
-        field("query", "args", "query", "scalar"),
-        field("recency days", "args", "recency_days", "scalar"),
-        field("domains", "args", "domains", "list"),
-      }),
-    },
-    define {
-      name = "web_open",
-      description = "Open a URL or web result reference, optionally near a zero-indexed line number." .. citation_guidance,
-      parameters = object_schema({
-        url = { type = "string", minLength = 1, description = "URL or web result reference." },
-        line = { type = "integer", minimum = 0, description = "Optional zero-indexed line number." },
-      }, { "url" }),
-      display = content_display("web open page",
-        field("page", "args", "url", "path"), {
-        field("page", "args", "url", "path"),
-        field("line (zero-indexed)", "args", "line", "scalar"),
-      }),
-    },
-    define {
-      name = "web_click",
-      description = "Open a numbered link from a URL or provider-issued web result reference." .. citation_guidance,
-      parameters = object_schema({
-        url = { type = "string", minLength = 1, description = "URL or web result reference." },
-        link = { type = "integer", minimum = 0, description = "Numbered link from the opened page." },
-      }, { "url", "link" }),
-      display = content_display("web click", composed_primary({
-        field("target", "args", "url", "path"),
-        literal(" link "),
-        field("link", "args", "link", "scalar"),
-      }), {
-        field("page", "args", "url", "path"),
-        field("link", "args", "link", "scalar"),
-      }),
-    },
-    define {
-      name = "web_find",
-      description = "Find text within a URL or provider-issued web result reference." .. citation_guidance,
-      parameters = object_schema({
-        url = { type = "string", minLength = 1, description = "URL or web result reference." },
-        pattern = { type = "string", minLength = 1, description = "Text to find." },
-      }, { "url", "pattern" }),
-      display = content_display("web find", composed_primary({
-        literal("“"),
-        field("pattern", "args", "pattern", "scalar"),
-        literal("” in "),
-        field("target", "args", "url", "path"),
-      }), {
-        field("pattern", "args", "pattern", "scalar"),
-        field("page", "args", "url", "path"),
-      }),
-    },
-    define {
-      name = "web_image_search",
-      description = "Search the public web for images. This remains an image query on the provider wire." .. citation_guidance,
-      parameters = query_schema(),
-      display = content_display("web image search", "query", {
-        field("query", "args", "query", "scalar"),
-        field("recency days", "args", "recency_days", "scalar"),
-        field("domains", "args", "domains", "list"),
-      }),
-    },
-    define {
-      name = "web_screenshot",
-      description = "Request a zero-indexed PDF page screenshot. Open the PDF with web_open first, then pass the provider-issued PDF reference returned in its output; direct PDF URLs may not resolve. The endpoint currently returns plaintext and opaque references, not proven image media." .. citation_guidance,
-      parameters = object_schema({
-        url = { type = "string", minLength = 1, description = "Provider-issued PDF reference returned by web_open." },
-        page = { type = "integer", minimum = 0, description = "Zero-indexed PDF page number." },
-      }, { "url", "page" }),
-      display = content_display("web screenshot", composed_primary({
-        field("target", "args", "url", "path"),
-        literal(" page "),
-        field("page", "args", "page", "scalar"),
-      }), {
-        field("page reference", "args", "url", "path"),
-        field("page (zero-indexed)", "args", "page", "scalar"),
-      }),
-    },
-  }
+  return defined
 end
 
 -- The source of the tools. `client` has a function for each, called like the tool, and works
