@@ -98,11 +98,7 @@ pub(crate) fn paint_text_input(
         out.write(row, rect.cols(), styled(&shown, looks));
     }
 
-    let (row, col) = match placeholder {
-        Some(_) if lines.max > 1 => return,
-        Some(_) => (0, 0),
-        None => place_of(text, &rows, state.draft.cursor),
-    };
+    let (row, col) = place_of(text, &rows, state.draft.cursor);
     let row = row.checked_sub(state.scroll_y.into());
     let col = col.checked_sub(state.scroll_x.into());
     let (Some(row), Some(col)) = (row, col) else {

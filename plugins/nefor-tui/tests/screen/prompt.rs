@@ -270,6 +270,10 @@ fn a_placeholder_shows_until_something_is_typed() {
     assert_eq!(screen.shown(), "x");
     screen.press("backspace");
     assert_eq!(screen.shown(), "Ask");
+    for max_lines in [1, 3] {
+        let empty = with(prompt("", max_lines), json!({"placeholder": "Ask"}));
+        assert_eq!(with_cursor(10, empty, ""), "[A]sk");
+    }
 }
 
 #[test]
