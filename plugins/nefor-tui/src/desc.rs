@@ -140,7 +140,7 @@ pub enum WidgetDescription {
         /// Auto-pin behavior. `None` = no stickiness; `Some(End)` =
         /// chat-transcript style auto-pin to bottom; `Some(Start)` = anchor
         /// to top through content growth.
-        stick_to: Option<crate::scrollable::StickTo>,
+        stick_to: Option<crate::desc::StickTo>,
         /// Stable msg-kind dispatched to Lua's `update` whenever the
         /// scroll position changes (wheel, programmatic, stick-to pin).
         /// `None` to silence the callback entirely.
@@ -150,7 +150,7 @@ pub enum WidgetDescription {
         /// suppress (the gutter column is still reserved if `content >
         /// viewport`, so painted geometry is consistent — see paint
         /// implementation).
-        scrollbar: crate::scrollable::ScrollbarMode,
+        scrollbar: crate::desc::ScrollbarMode,
         /// Per-element style overrides. `None` = neutral terminal output.
         style: Option<ScrollableStyle>,
         /// Opt-in for drag-to-select. When `true`, this scrollable defines
@@ -416,4 +416,21 @@ pub enum AnimationDirection {
     Forward,
     Reverse,
     Alternate,
+}
+
+/// Scrollbar visibility policy from the description.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScrollbarMode {
+    Auto,
+    Always,
+    Never,
+}
+
+/// Stick-to behavior from the description.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StickTo {
+    Start,
+    End,
 }

@@ -1,3 +1,4 @@
+use super::table::char_display_width;
 use super::*;
 use crate::desc::Color;
 

@@ -4,11 +4,11 @@
 //! instance state inside `InstanceState` is moved verbatim across the
 //! rebuild.
 
-use crate::animation::AnimationState;
 use crate::desc::WidgetDescription;
 use crate::layout::{Constraints, Rect, Size};
-use crate::scrollable::ScrollableState;
-use crate::text_input::TextInputState;
+use crate::widgets::animation::AnimationState;
+use crate::widgets::scrollable::ScrollableState;
+use crate::widgets::text_input::TextInputState;
 
 /// Composite reconciler key. Two stages compose it:
 /// - `type_tag` — static string, never reused across primitive types

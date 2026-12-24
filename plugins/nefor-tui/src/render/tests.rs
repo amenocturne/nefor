@@ -1,6 +1,5 @@
 use super::*;
 use crate::desc::{WidgetDescription, WrapMode};
-use crate::frame::Cell;
 use crate::reconciler::Reconciler;
 
 fn text_root(content: &str) -> WidgetDescription {
@@ -74,45 +73,6 @@ fn resize_forces_full_redraw() {
     assert!(out.contains(CLEAR_SCREEN), "post-resize must full-redraw");
 }
 
-fn make_buf(rows: &[&str], width: u16) -> FrameBuffer {
-    let mut buf = FrameBuffer::new(width, rows.len() as u16);
-    for (i, row) in rows.iter().enumerate() {
-        for (j, ch) in row.chars().enumerate() {
-            if j as u16 >= width {
-                break;
-            }
-            buf.lines[i].cells[j].text = ch.to_string();
-        }
-    }
-    buf
-}
-
-#[test]
-fn extract_selection_text_single_row() {
-    let buf = make_buf(&["hello world"], 11);
-    // Cells 6..=10 → "world"
-    let text = extract_selection_text(&buf, SelectionRange::normalised((6, 0), (10, 0)));
-    assert_eq!(text, "world");
-}
-
-#[test]
-fn extract_selection_text_multi_row_line_flow() {
-    // Three rows of width 8.
-    let buf = make_buf(&["abcdefgh", "ijklmnop", "qrstuvwx"], 8);
-    // Drag from (5, 0) to (3, 2): row 0 from col 5 → end ("fgh"),
-    // row 1 full ("ijklmnop"), row 2 from start to col 3 ("qrst").
-    let text = extract_selection_text(&buf, SelectionRange::normalised((5, 0), (3, 2)));
-    assert_eq!(text, "fgh\nijklmnop\nqrst");
-}
-
-#[test]
-fn extract_selection_text_trims_trailing_spaces_per_row() {
-    // Row 0 has trailing blanks past the visible chars.
-    let buf = make_buf(&["hi      "], 8);
-    let text = extract_selection_text(&buf, SelectionRange::normalised((0, 0), (7, 0)));
-    assert_eq!(text, "hi");
-}
-
 /// Wide chars (East-Asian Wide / Fullwidth / most emoji) advance the
 /// terminal's cursor by their display width — so a row of model
 /// width N that contains a wide char must NOT emit a trailing
@@ -137,46 +97,4 @@ fn wide_char_does_not_emit_extra_space_into_byte_stream() {
         !out.contains("ab📄 cd"),
         "spillover blank must not be emitted as a literal space"
     );
-}
-
-fn highlight(buf: &mut FrameBuffer, anchor: (u16, u16), drag: (u16, u16), clip: (u16, u16)) {
-    let clip = layout::Rect {
-        row: 0,
-        col: 0,
-        width: clip.0,
-        height: clip.1,
-    };
-    apply_selection_highlight_in_content_coords(
-        buf,
-        SelectionHighlight {
-            anchor,
-            drag,
-            clip,
-            scroll_y: 0,
-        },
-    );
-}
-
-/// The highlighted cells of every row, as `#`.
-fn highlighted(buf: &FrameBuffer) -> Vec<String> {
-    let mark = |cell: &Cell| if cell.style.reverse { '#' } else { '.' };
-    let lines = buf.lines.iter();
-    lines
-        .map(|line| line.cells.iter().map(mark).collect())
-        .collect()
-}
-
-#[test]
-fn selection_highlight_stays_inside_the_selected_widget() {
-    let mut buf = make_buf(&["abcdef"], 6);
-    highlight(&mut buf, (1, 0), (3, 0), (6, 1));
-    assert_eq!(highlighted(&buf), [".###.."]);
-
-    let mut buf = make_buf(&["abcdef"], 6);
-    highlight(&mut buf, (1, 0), (5, 0), (3, 1));
-    assert_eq!(highlighted(&buf), [".##..."]);
-
-    let mut buf = make_buf(&["abcdef", "ghijkl"], 6);
-    highlight(&mut buf, (0, 0), (5, 1), (6, 1));
-    assert_eq!(highlighted(&buf), ["######", "......"]);
 }

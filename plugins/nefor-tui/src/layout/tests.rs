@@ -1,11 +1,12 @@
 use super::*;
 use crate::desc::{
-    Alignment, Anchor, Dimension, FlexFit, MarkdownTheme, Span, Style, WidgetDescription, WrapMode,
+    Alignment, Anchor, Dimension, FlexFit, MarkdownTheme, ScrollbarMode, Span, StickTo, Style,
+    WidgetDescription, WrapMode,
 };
 use crate::frame::FrameBuffer;
 use crate::instance::InstanceState;
 use crate::reconciler::Reconciler;
-use crate::scrollable::{ScrollableState, ScrollbarMode, StickTo};
+use crate::widgets::scrollable::ScrollableState;
 
 fn text(content: &str) -> WidgetDescription {
     WidgetDescription::Text {

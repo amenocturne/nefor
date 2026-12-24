@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::input::KeyMessage;
+use crate::key::KeyMessage;
 
 static PASTE_COUNTER: AtomicU64 = AtomicU64::new(0);
 

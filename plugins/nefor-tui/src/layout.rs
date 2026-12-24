@@ -20,7 +20,7 @@ use crate::widgets::placement::{
 };
 use crate::widgets::scrollable::{layout_scrollable, paint_scrollable};
 use crate::widgets::text::{layout_spans, layout_text, paint_spans, paint_text};
-use crate::widgets::text_input::{layout_text_input, paint_text_input};
+use crate::widgets::text_input::draw::{layout_text_input, paint_text_input};
 
 /// Box constraints flowing down from parent to child during the measure
 /// pass. A child must return a [`Size`] within these bounds.

@@ -1,11 +1,93 @@
 //! A window over a child taller than itself, with a scrollbar.
 
-use crate::desc::{ScrollableStyle, Style, WidgetDescription};
+use crate::desc::{ScrollableStyle, ScrollbarMode, StickTo, Style, WidgetDescription};
 use crate::frame::write_run;
 use crate::frame::{Cell, FrameBuffer};
 use crate::instance::{InstanceState, WidgetInstance};
 use crate::layout::{layout, paint, Constraints, Rect, Size};
-use crate::scrollable::{ScrollbarMode, StickTo};
+
+/// Per-instance state preserved across `view` rebuilds via the reconciler.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ScrollableState {
+    /// Vertical scroll offset, in cells, into the child's content. `0` =
+    /// top of content visible at top of viewport.
+    pub scroll_y: u16,
+    /// Child height from the last layout pass.
+    pub content_height: u16,
+    /// Most recent viewport height (the scrollable's own measured size).
+    pub viewport_height: u16,
+    /// Whether the prior render had `scroll_y == scroll_y_max` (i.e. the
+    /// viewport sat at the bottom). Drives `stick_to = "end"` auto-pin
+    /// when content grows. `true` for first paint so chat-style transcripts
+    /// land pinned.
+    pub was_at_end: bool,
+    /// Whether the prior render had `scroll_y == 0` (top). Drives
+    /// `stick_to = "start"` so an explicit start-anchor stays put when
+    /// content grows above what was visible.
+    pub was_at_start: bool,
+    /// Whether the state has been seeded by at least one paint pass. Used
+    /// to detect first-paint so `stick_to = "end"` lands at the bottom on
+    /// initial mount even before the user scrolls.
+    pub seeded: bool,
+    /// Passive reveal anchor maintained across geometry changes. Keyboard
+    /// navigation sets it; direct scrolling clears it so wheel input owns the
+    /// viewport until navigation chooses another row.
+    pub reveal_range: Option<(u16, u16)>,
+}
+
+impl ScrollableState {
+    /// Current maximum scroll offset given cached geometry. Returns `0`
+    /// when content fits inside the viewport.
+    pub fn scroll_y_max(&self) -> u16 {
+        self.content_height.saturating_sub(self.viewport_height)
+    }
+}
+
+/// Default rows-per-wheel-notch (matches the legacy chat plugin's choice).
+pub const WHEEL_STEP_ROWS: u16 = 3;
+
+/// Apply a wheel notch to `state`, clamping against the cached geometry.
+/// Positive `delta` scrolls down (toward end); negative scrolls up.
+///
+/// Also refreshes the `was_at_end` / `was_at_start` bookkeeping so the
+/// next paint pass observes the user's new position immediately. Without
+/// this, a wheel scroll from the bottom would clamp `scroll_y` correctly
+/// but leave `was_at_end = true` from the prior frame, and the next
+/// `paint_scrollable` would re-pin to the bottom under `stick_to = end`
+/// — making the transcript look "not scrollable" until content grew.
+/// The Lua API path (`apply_scroll_command`) used to mirror this update
+/// itself; sinking it here keeps wheel and `tui.scroll_by` symmetric.
+pub fn scroll_by_signed(state: &mut ScrollableState, delta: i32) {
+    state.reveal_range = None;
+    let max = state.scroll_y_max();
+    let next = (state.scroll_y as i32)
+        .saturating_add(delta)
+        .clamp(0, max as i32);
+    set_scroll_y(state, next as u16);
+}
+
+/// Move the viewport only as far as needed to reveal the half-open content
+/// range `[start, end)`. Callers describe content geometry; this function
+/// remains the single owner of offset, bounds, and sticky-anchor math.
+pub fn reveal_range(state: &mut ScrollableState, start: u16, end: u16) {
+    state.reveal_range = Some((start, end));
+    let viewport_end = state.scroll_y.saturating_add(state.viewport_height);
+    let next = if start < state.scroll_y {
+        start
+    } else if end > viewport_end {
+        end.saturating_sub(state.viewport_height)
+    } else {
+        state.scroll_y
+    };
+    set_scroll_y(state, next);
+}
+
+pub(crate) fn set_scroll_y(state: &mut ScrollableState, offset: u16) {
+    let max = state.scroll_y_max();
+    state.scroll_y = offset.min(max);
+    state.was_at_end = state.scroll_y == max;
+    state.was_at_start = state.scroll_y == 0;
+}
 
 /// Whether this scrollable should reserve a column for the scrollbar
 /// gutter, given its visibility policy + cached geometry. The reserved
@@ -136,7 +218,7 @@ pub(crate) fn paint_scrollable(inst: &mut WidgetInstance, rect: Rect, out: &mut 
         };
         st.scroll_y = scroll_y;
         if let Some((start, end)) = st.reveal_range {
-            crate::scrollable::reveal_range(st, start, end);
+            crate::widgets::scrollable::reveal_range(st, start, end);
         }
         let scroll_y = st.scroll_y;
         // Update edge bookkeeping so the next paint pass observes a
@@ -247,3 +329,6 @@ pub(crate) fn scrollbar_styles(style: &Option<ScrollableStyle>) -> (Style, Style
     };
     (track, thumb)
 }
+
+#[cfg(test)]
+mod tests;

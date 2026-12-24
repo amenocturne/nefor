@@ -23,23 +23,6 @@ pub enum AppendError {
     AmbiguousTarget(WidgetKey),
 }
 
-fn append_target<'a>(node: &'a mut WidgetDescription, key: &WidgetKey) -> Option<&'a mut String> {
-    use WidgetDescription as W;
-    match node {
-        W::Text {
-            key: Some(k),
-            content,
-            ..
-        }
-        | W::Markdown {
-            key: Some(k),
-            source: content,
-            ..
-        } if k == &key.0 => Some(content),
-        _ => None,
-    }
-}
-
 impl std::borrow::Borrow<str> for WidgetKey {
     fn borrow(&self) -> &str {
         &self.0
@@ -106,36 +89,4 @@ impl ScrollCommand {
             | Self::Reveal { key, .. } => key,
         }
     }
-}
-
-pub(crate) fn append_to_instances(
-    root: Option<&mut crate::instance::WidgetInstance>,
-    key: WidgetKey,
-    text: &str,
-) -> Result<(), AppendError> {
-    use crate::instance::{LayoutResult, WidgetInstance};
-    fn find<'a>(
-        inst: &'a mut WidgetInstance,
-        key: &WidgetKey,
-        target: &mut Option<(&'a mut String, &'a mut LayoutResult)>,
-    ) -> Result<(), AppendError> {
-        if let Some(content) = append_target(&mut inst.last_desc, key) {
-            if target.is_some() {
-                return Err(AppendError::AmbiguousTarget(key.clone()));
-            }
-            *target = Some((content, &mut inst.layout));
-        }
-        for child in &mut inst.children {
-            find(child, key, target)?;
-        }
-        Ok(())
-    }
-    let mut target = None;
-    if let Some(root) = root {
-        find(root, &key, &mut target)?;
-    }
-    let (content, layout) = target.ok_or(AppendError::MissingTarget(key))?;
-    content.push_str(text);
-    layout.leaf_sizes = [None; 2];
-    Ok(())
 }

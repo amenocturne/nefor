@@ -12,8 +12,8 @@ use tokio::{
 use crate::clipboard_image::{is_clipboard_image_paste_key, save_system_clipboard_image};
 use crate::engine::Engine;
 use crate::error::TuiError;
-use crate::input::from_key_event;
 use crate::input_protocol::Input;
+use crate::key::from_key_event;
 use crate::mouse::from_crossterm as from_mouse_event;
 use crate::tty::{open_tty, RawModeGuard};
 use crate::view_protocol::{DisplayCommand, DisplayFrame};
@@ -144,7 +144,7 @@ fn pump_terminal_events(
     events: impl IntoIterator<Item = std::io::Result<Event>>,
 ) -> Result<(), TuiError> {
     enum Action {
-        Key(crate::input::KeyMessage),
+        Key(crate::key::KeyMessage),
         Mouse(crate::mouse::MouseMessage),
         Paste(String),
     }

@@ -1,31 +1,15 @@
-//! Input router — keys to focused text_input vs bubble to Lua.
+//! What a key or a paste does to the focused text input, and which keys the
+//! config gets instead.
 //!
-//! Browser-style policy from spec §"Input routing model":
-//!
-//! - Engine inspects the description tree once per reconcile and caches
-//!   the path to the first `focused = true` text_input (by tree order).
-//!   Subsequent focused inputs are user error: a `tracing::warn!` fires.
-//! - On each key event, the router asks: is this an editing key (printable
-//!   char, backspace, delete, arrows, home/end, enter w/o shift, ctrl+a,
-//!   ctrl+v, ctrl+z, ctrl+y, shift+enter when multi-line)?
-//!   If yes AND a focused text_input exists → route to it; otherwise
-//!   bubble to Lua's `update` as a `key.<name>` message.
-//!
-//! Ctrl+C bubbles unconditionally — universally "exit/cancel" in raw-mode
-//! terminals. The desktop "Ctrl+C = copy" convention does not apply here
-//! (a text_input that swallows Ctrl+C strands the user with no way out of
-//! the app).
-//!
-//! Modifier-prefixed keys (Ctrl+B, Esc, Tab, F-keys, PgUp/PgDn) and
-//! release/repeat events ALWAYS bubble — even when a text_input is
-//! focused. This is the same shape as a focused `<input>` in a browser.
+//! Ctrl+C always goes to the config: it is how a person leaves a terminal
+//! program. So do Esc, Tab, the function keys and the other chords.
 
 use crate::desc::WidgetDescription;
-use crate::input::KeyMessage;
-use crate::instance::{InstanceKind, InstanceState, WidgetInstance};
-use crate::text_input::{
-    allows_newline_insert, cursor_in_wrap_for, line_end, wrap_value, TextInputState,
-};
+use crate::find::{find_focused_path, instance_at_path};
+use crate::instance::{InstanceState, WidgetInstance};
+use crate::key::KeyMessage;
+use crate::widgets::text_input::rows::{cursor_in_wrap_for, wrap_value};
+use crate::widgets::text_input::{allows_newline_insert, line_end, TextInputState};
 
 /// Unhandled keys bubble to Lua; unhandled paste is discarded.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -42,62 +26,6 @@ pub enum RouteDecision {
         on_submit: Option<String>,
         value: String,
     },
-}
-
-/// Walk the instance tree depth-first and return the path (sequence of
-/// child indices from the root) to the first text_input whose
-/// description carries `focused = true`. Logs a `tracing::warn!` for
-/// every additional focused text_input encountered.
-pub fn find_focused_path(root: &WidgetInstance) -> Option<Vec<usize>> {
-    let mut path = Vec::new();
-    let mut found: Option<Vec<usize>> = None;
-    let mut extras = 0usize;
-    walk_focused(root, &mut path, &mut found, &mut extras);
-    if extras > 0 {
-        tracing::warn!(
-            extras,
-            "multiple text_inputs declared focused = true; first by tree order wins"
-        );
-    }
-    found
-}
-
-fn walk_focused(
-    inst: &WidgetInstance,
-    path: &mut Vec<usize>,
-    found: &mut Option<Vec<usize>>,
-    extras: &mut usize,
-) {
-    if matches!(inst.kind(), InstanceKind::TextInput) {
-        if let WidgetDescription::TextInput { focused, key, .. } = &inst.last_desc {
-            if *focused && key.is_some() {
-                if found.is_none() {
-                    *found = Some(path.clone());
-                } else {
-                    *extras += 1;
-                }
-            }
-        }
-    }
-    for (i, child) in inst.children.iter().enumerate() {
-        path.push(i);
-        walk_focused(child, path, found, extras);
-        path.pop();
-    }
-}
-
-/// Reach into the tree following `path` and return a mutable reference
-/// to the targeted instance.
-pub fn instance_at_path<'a>(
-    root: &'a mut WidgetInstance,
-    path: &[usize],
-) -> Option<&'a mut WidgetInstance> {
-    let mut cur: &mut WidgetInstance = root;
-    for &i in path {
-        let child = cur.children.get_mut(i)?;
-        cur = child;
-    }
-    Some(cur)
 }
 
 /// Whether a key with the given name + mods is an editing key the engine
@@ -221,7 +149,7 @@ pub fn arrow_should_bubble(state: &TextInputState, key_name: &str, max_lines: u1
 }
 
 /// Returns the new value for content changes.
-fn apply_editing_key(state: &mut TextInputState, key: &KeyMessage) -> Option<String> {
+pub(crate) fn apply_editing_key(state: &mut TextInputState, key: &KeyMessage) -> Option<String> {
     let has_shift = key.mods.contains(&"shift");
     let has_ctrl = key.mods.contains(&"ctrl");
     let has_alt = key.mods.contains(&"alt");
