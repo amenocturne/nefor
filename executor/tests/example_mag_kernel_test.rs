@@ -107,11 +107,6 @@ fn example_mag_kernel_tool_truncation_parity() {
 }
 
 #[test]
-fn example_mag_kernel_inspector_refresh() {
-    run_lua_test("tests/lua/mag-kernel/inspector_refresh_test.lua");
-}
-
-#[test]
 fn example_mag_kernel_compaction_boundary() {
     run_lua_test("tests/lua/mag-kernel/compaction_boundary_test.lua");
 }

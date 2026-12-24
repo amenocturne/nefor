@@ -4,17 +4,13 @@ local root = _repo_root
 local turn = dofile(root .. "/tests/lua/mag-kernel/turn_fixture.lua")
 local messages_api = require("nodes.turn.messages")
 local service_lib = require("libs.conversation-manager.service")
-local conversation_protocol = require("nefor.conversation_protocol")
 local model_context = require("libs.model-context")
 local json = nefor.json
 nefor.log = { warn = function() end }
 
 local function continuation_request(results, label, history, following)
-  local requests, errors, replies = {}, {}, {}
-  local t = turn { history = history, provider = "parity", tools = { "read" }, inspector_transport = {
-    take_request = function(_, env) return env.body.request end,
-    publish_reply = function(reply) replies[#replies + 1] = reply end,
-  } }
+  local requests, errors = {}, {}
+  local t = turn { history = history, provider = "parity", tools = { "read" } }
   t.set_provider(require("libs.compositors.provider").agent_side("parity", {
     stream = function(_, request)
       requests[#requests + 1] = request
@@ -40,16 +36,11 @@ local function continuation_request(results, label, history, following)
   local batch = t.done.first.value
   local handle = t.feedback(results, following)
   local prepared = assert(messages_api.of_results(batch.calls, results, {}))
-  local function send(body) t.send(conversation_protocol.inspector_request_pending { request = body }) end
   local invocations = { t.requests[1].request_id, t.requests[2].request_id }
   assert(#requests == 2, label .. ": no unique continuation request: " .. table.concat(errors, "\n"))
   local request = requests[2]
   assert(invocations[2] ~= invocations[1], label .. ": expected a continuation request of its own")
-  if (label == "batch" or label == "mixed-error") then
-    dofile(root .. "/tests/lua/mag-kernel/inspector_parity_fixture.lua")(
-      send, replies, "run", "worker", batch, results, handle, prepared, request.messages)
-  end
-  return request.messages, t.facts, prepared, t.persisted, "worker", handle, send, replies
+  return request.messages, t.facts, prepared, t.persisted, "worker", handle
 end
 
 local function result(id, lines)
@@ -168,7 +159,8 @@ do
     for i, r in ipairs(case.results) do
       assert(provider_rows[r.id] == expected[i], "provider bytes changed for " .. r.id)
       assert(replay_rows[r.id] == expected[i], "replay bytes changed for " .. r.id)
-      assert(restored:reader():tool_result_text(conversation_id, r.id) == expected[i])
+      assert(require("libs.conversation-manager.projection").tool_result_text(
+        restored:writer():owned(conversation_id), r.id) == expected[i])
       total = total + #expected[i]
       if r.error then
         assert(transport[r.id].error == r.error and transport[r.id].content == nil,

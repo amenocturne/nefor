@@ -1,25 +1,15 @@
--- What the model reads of its tools' results, and what the inspector shows of them.
+-- What the model reads of its tools' results; a chat can show the same.
 local T = dofile(_repo_root .. "/tests/lua/conversation-manager/harness.lua")
-local protocol = require("nefor.conversation_protocol")
 local model_context = require("libs.model-context")
 local eq = T.eq
 
 local function manager()
-  local replies = {}
-  local bus = T.bus { inspector_transport = {
-    take_request = function(_, message) return message.body.request end,
-    publish_reply = function(reply) replies[#replies + 1] = reply end,
-  } }
+  local bus = T.bus()
 
-  -- The text that the inspector gets for a call, or why it gets none.
+  -- The text of a call's result, or why there is none.
   function bus.look(call_id, id)
-    local said = #replies
-    bus.send(protocol.inspector_request_pending { request = protocol.tool_result_request {
-      request_id = "look", conversation_id = id or "c", tool_call_id = call_id } })
-    eq(#replies, said + 1)
-    local reply = replies[#replies]
-    eq({ reply.request_id, reply.tool_call_id }, { "look", call_id })
-    return reply.text or reply.error.code, reply.full_tool_output_unavailable
+    local text, missing = T.projection.tool_result_text(bus.state(id or "c"), call_id)
+    return text or missing
   end
 
   -- The assistant message `message_id` calls a tool for each of `ids`.
@@ -69,11 +59,8 @@ do
   eq({ context.messages[2].content, context.messages[6].content }, { last, first }, "the model reads the same")
 
   bus.create("other")
-  eq({ bus.look("last", "other"), bus.look("x:last"), bus.look("last", "absent"), bus.look("last", "") },
-    { "tool_call_not_found", "tool_call_not_found", "conversation_not_found", "invalid_tool_result_request" })
-  local said = #bus.said
-  bus.send(protocol.tool_result_request { request_id = "public", conversation_id = "c", tool_call_id = "first" })
-  eq(#bus.said, said, "a result isn't sent over the bus again")
+  eq({ bus.look("last", "other"), bus.look("x:last"), bus.look("last", "absent") },
+    { "tool_call_not_found", "tool_call_not_found", "conversation_not_found" })
 
   local request = { request_id = "compact", provider = "p", model = "m", epoch_id = context.policy_state.epoch_id,
     history_id = context.history_id, context_watermark = context.watermark, history_cutoff = context.history_length, trigger = "manual" }
@@ -108,19 +95,12 @@ do
   eq(bus.look("error"), "tool_result_ambiguous")
 end
 
--- The full output is on disk, until somebody deletes it.
+-- Where the full output is comes with the text.
 do
-  local path = nefor.fs.data_root() .. "/full-output.txt"
-  local file = assert(io.open(path, "wb"))
-  file:write("the whole output"); file:close()
   local bus = manager()
   bus.calls("batch", { "read" })
-  bus.result("read", { result = "a part • café", full_tool_output_path = path })
-  local text, gone = bus.look("read")
-  eq({ text, gone }, { "a part • café" })
-  assert(os.remove(path))
-  text, gone = bus.look("read")
-  eq({ text, gone }, { "a part • café", true })
+  bus.result("read", { result = "a part • café", full_tool_output_path = "/full-output.txt" })
+  eq({ T.projection.tool_result_text(bus.state("c"), "read") }, { "a part • café", nil, "/full-output.txt" })
 end
 
 -- MAG can say how much room a result has. It counts in bytes, up to the limit of

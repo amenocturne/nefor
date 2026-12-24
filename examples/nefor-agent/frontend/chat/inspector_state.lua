@@ -118,13 +118,6 @@ function M.diagnostic(state, msg, now_ms)
     { kind = "diagnostic", value = d }, now_ms)
 end
 
-function M.result_key(ref)
-  local function part(id) return #id .. ":" .. id end
-  if ref.disposition == "never_model_facing" then return nil end
-  return part(ref.run_id) .. part(ref.firing_id) .. part(tostring(ref.index))
-    .. part(ref.conversation_id) .. ref.tool_call_id
-end
-
 function M.tool_result_ref(state, run_id, firing_id, index, actor_id)
   local node = M.node(state, run_id, actor_id)
   local unused = node and (node.unused_tool_results or {})[firing_id]
@@ -138,8 +131,7 @@ function M.tool_result_ref(state, run_id, firing_id, index, actor_id)
     local batch = type(output) == "table" and (output.constructor == "ToolCalls" and output.value or output)
     local call = batch and batch.calls and batch.calls[index]
     if call and call.caller.constructor == "Model" then
-      return { run_id = run_id, firing_id = firing_id, index = index,
-        conversation_id = call.caller.value.conversation_id, tool_call_id = call.id }
+      return { conversation_id = call.caller.value.conversation_id, tool_call_id = call.id }
     end
   end
 end

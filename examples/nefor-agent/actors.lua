@@ -20,8 +20,6 @@
 --   the result of a tool       from `mag` to the conversation (`settlements`)
 --   what a model or an inbox   between `mag` and the actors of these nodes
 --     is given, and answers    (nodes/private_firings.lua)
---   a long result, when the    from the conversation to the chat (`agent.inspector`)
---     person looks at it
 --
 -- Three things are said about each actor: who it is (a name others use), what it may do
 -- (settings, tools, prompts), and whom it tells when something is lost.
@@ -152,13 +150,9 @@ return function(root, packages, programs, settings, providers, launch, sessions)
 
   -- === Conversations ===
 
-  agent.inspector = launch.frontend == "tui" and require("libs.conversation-manager.inspector-transport").new() or nil
   local conversations = require("libs.conversation-manager.runtime")
   agent.validate_saved = conversations.validate_import
-  agent.manager = conversations.build {
-    session_id = launch.session_id,
-    settlement_ingress = settlements, inspector_transport = agent.inspector,
-  }
+  agent.manager = conversations.build { session_id = launch.session_id, settlement_ingress = settlements }
   add(agent.manager)
   return agent
 end

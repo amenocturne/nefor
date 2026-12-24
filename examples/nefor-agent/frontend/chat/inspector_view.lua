@@ -5,6 +5,7 @@ local tool_display = require("nefor.tool_display")
 local utf8_prefix = require("nefor.utf8_prefix")
 local tui = require("libs.tui.primitives")
 local common = require("frontend.chat.common")
+local conversation_projection = require("frontend.chat.conversation_projection")
 local inspector_state = require("frontend.chat.inspector_state")
 local STYLE = common.STYLE
 
@@ -122,15 +123,6 @@ end
 
 M.fact = fact_widget
 
-local function result_text(reply, ref)
-  if reply and reply.status == "ready" then return reply.text end
-  if ref.disposition == "never_model_facing" then
-    return "Not sent to the model (" .. ref.status .. "): " .. ref.reason
-  end
-  if reply and reply.status == "error" then return "Model-facing tool result unavailable: " .. reply.code end
-  return "Loading model-facing tool result…"
-end
-
 local function value_widget(key, value)
   return tui.text { content = tostring(key) .. "\n" .. encode(value), style = STYLE.status, wrap = "word" }
 end
@@ -156,30 +148,30 @@ local RENDER_PROFILES = {
   ["shell-script"] = { terminal = true },
 }
 
--- `refs` collects every tool result shown, so that inspector_results can fetch
--- the texts and the next paint has them.
-local function result_widget(state, ref, name, refs)
-  refs[#refs + 1] = ref
-  local key = inspector_state.result_key(ref)
-  local reply = key and (state.popup.tool_results or {})[key]
-  local children = {
-    tui.text { content = tostring(name or "tool") .. " · " .. ref.tool_call_id, style = STYLE.system },
-    tui.text { content = result_text(reply, ref), style = STYLE.status, wrap = "word" },
-  }
-  if reply and reply.full_tool_output_unavailable then
-    children[#children + 1] = tui.text { content = "Full tool output unavailable", style = STYLE.status }
+-- A tool's result as the model read it. A run's records only say which one it was;
+-- the text is in the conversation.
+local function result_widget(state, ref, name)
+  local children = { tui.text { content = tostring(name or "tool") .. " · " .. ref.tool_call_id, style = STYLE.system } }
+  local function add(text, wrap) children[#children + 1] = tui.text { content = text, style = STYLE.status, wrap = wrap } end
+  if ref.disposition == "never_model_facing" then
+    add("Not sent to the model (" .. ref.status .. "): " .. ref.reason, "word")
+  else
+    local text, missing, output_path = conversation_projection.tool_result_text(
+      state.conversation_projection, ref.conversation_id, ref.tool_call_id)
+    add(text or "Model-facing tool result unavailable: " .. missing, "word")
+    if output_path and not nefor.fs.exists(output_path) then add("Full tool output unavailable") end
   end
   return tui.column { gap = 0, children = children }
 end
 
-local function arrival_renderer(state, run_id, refs)
+local function arrival_renderer(state, run_id)
   return function(key, arrival)
     local slots, slot_refs = inspector_state.result_slots(state, run_id, arrival.arrival_id)
     if not slots then return value_widget(key, arrival.value) end
     local children = { tui.text { content = key, style = STYLE.status_dim } }
     for index, result in ipairs(slots) do
       local ref = slot_refs[index]
-      children[#children + 1] = ref and result_widget(state, ref, result.name, refs)
+      children[#children + 1] = ref and result_widget(state, ref, result.name)
         or tui.text { content = encode(result), style = STYLE.status, wrap = "word" }
     end
     return tui.column { gap = 0, children = children }
@@ -187,14 +179,14 @@ local function arrival_renderer(state, run_id, refs)
 end
 
 -- All about one actor: what it was made with, received, produced and did.
-function M.node(state, run_id, actor_id, refs)
+function M.node(state, run_id, actor_id)
   local node = inspector_state.node(state, run_id, actor_id)
   local kind = inspector_state.factory_kind(node)
   local profile = RENDER_PROFILES[kind] or {}
   local children = { tui.text { content = tostring(node.factory or "actor") .. " · " .. node.status,
     style = STYLE.status, wrap = "word" } }
   local function add(widget) children[#children + 1] = widget end
-  local render_arrival = arrival_renderer(state, run_id, refs)
+  local render_arrival = arrival_renderer(state, run_id)
   if profile.source then
     add(fact_widget("Content", node.last_output, state.expanded_details))
     add(section("Input", node.inputs, render_arrival))
@@ -207,7 +199,7 @@ function M.node(state, run_id, actor_id, refs)
     or inspector_state.merged(state, run_id, { [actor_id] = true })
   local activity = {}
   for index, item in ipairs(items) do
-    activity[#activity + 1] = M.activity(item, state, node, index == #items, profile, refs)
+    activity[#activity + 1] = M.activity(item, state, node, index == #items, profile)
   end
   if #activity > 0 then
     add(tui.text { content = "Activity", style = STYLE.popup_user, wrap = "none" })
@@ -220,7 +212,7 @@ end
 
 -- One thing an actor did, or nil for output the view leaves out. `options` is
 -- a render profile; `is_last` marks the newest activity shown.
-function M.activity(item, state, node, is_last, options, refs)
+function M.activity(item, state, node, is_last, options)
   local value, kind = item.value, item.value.kind
   local result = kind == "tool_result" or kind == "error"
   local stream = kind == "stdout" or kind == "stderr"
@@ -232,7 +224,7 @@ function M.activity(item, state, node, is_last, options, refs)
       if stream then return nil end
       local ref = inspector_state.tool_result_ref(state, call.run_id, call.tool_slot.firing_id,
         call.tool_slot.index, call.actor_id)
-      if ref then return result_widget(state, ref, value.value.name, refs) end
+      if ref then return result_widget(state, ref, value.value.name) end
       return tui.text { content = "Called by the workflow itself, not by a model. The result went to the next node or the workflow's output.",
         style = STYLE.status_dim, wrap = "word" }
     end

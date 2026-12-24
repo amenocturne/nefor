@@ -54,7 +54,6 @@ local WRONG = {
   write_folders = { "~/notes", { "notes" }, { 3 }, { "/no-such-folder" } },
   create_worktree = { "yes", { "unsure" } }, open_worktree = { true, { "maybe", "why" } },
   classifier_timeout_ms = { "5000", 0 },
-  inspector_result_timeout_ms = { "20", 0, -1 },
 }
 for name in pairs(defaults) do assert(WRONG[name], "no wrong value here for " .. name) end
 for name, values in pairs(WRONG) do

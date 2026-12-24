@@ -697,23 +697,17 @@ return { respond = function() return mock.text("alias startup ok") end }"#,
 }
 
 #[test]
-fn example_stock_private_inspector_observes_advertised_artifact_unlink() {
+fn a_session_keeps_only_the_part_of_a_long_output_that_the_model_read() {
     if deadline::supervise() {
         return;
     }
-    let dir = isolated_example("inspection-artifact-");
+    let dir = isolated_example("long-output-");
     let config = dir.join("fixture-config");
     std::fs::write(
         config.join("mock-provider/acceptance.lua"),
-        include_str!("agentic_cli_mock_e2e/inspection_artifact_provider.lua"),
+        include_str!("agentic_cli_mock_e2e/long_output_provider.lua"),
     )
     .unwrap();
-    std::fs::write(
-        config.join("private_inspector_peer.lua"),
-        include_str!("agentic_cli_mock_e2e/private_inspection_artifact_peer.lua"),
-    )
-    .unwrap();
-    stage_private_inspector_bridge(&dir);
     stage_raw_append_tap(&dir);
     let start = "visible-artifact-prefix\n";
     let tail = "\nonly-in-dump-tail\n";
@@ -721,7 +715,7 @@ fn example_stock_private_inspector_observes_advertised_artifact_unlink() {
         "{start}{}{tail}",
         "x".repeat(32768 - start.len() - tail.len())
     );
-    let input = dir.join("inspection-input.txt");
+    let input = dir.join("long-output.txt");
     std::fs::write(&input, data).unwrap();
     let env = [(
         "GIT_CEILING_DIRECTORIES",
@@ -735,30 +729,15 @@ fn example_stock_private_inspector_observes_advertised_artifact_unlink() {
     let turn = successful_turn(&first);
     assert_eq!(turn["answer"], "live preview received");
     let session = turn["session_id"].as_str().unwrap();
-    let preview = std::fs::read(dir.join("live-inspection-preview.bin")).unwrap();
-    assert_eq!(
-        std::fs::read(dir.join("inspection-unlinked.ready")).unwrap(),
-        preview
-    );
+    let preview = std::fs::read(dir.join("live-preview.bin")).unwrap();
     let session_log = dir
         .join("data/nefor/sessions")
         .join(format!("{session}.jsonl"));
     let raw = dir.join("raw-append-bus.jsonl");
-    verify_native_inspector_transport(&dir, &session_log, true, 2);
-    assert_eq!(
-        std::fs::read(dir.join("native-artifact-present.bin")).unwrap(),
-        preview
-    );
-    assert_eq!(
-        std::fs::read_to_string(dir.join("live-inspector.receipts")).unwrap(),
-        "artifact-present\nartifact-unlinked\n"
-    );
     verify_advertised_artifact_log(&raw);
     verify_advertised_artifact_log(&session_log);
     let live_bytes = std::fs::metadata(&raw).unwrap().len() as usize;
     std::fs::remove_file(input).unwrap();
-    let mut resume_env = env.to_vec();
-    resume_env.push(("NEFOR_PRIVATE_INSPECTOR_PHASE", "cold"));
     let resumed = run_with_env(
         &dir,
         &[
@@ -769,16 +748,15 @@ fn example_stock_private_inspector_observes_advertised_artifact_unlink() {
             session,
             "use the saved preview",
         ],
-        &resume_env,
+        &env,
     );
     let resumed_turn = successful_turn(&resumed);
     assert_eq!(resumed_turn["session_id"], session);
     assert_eq!(resumed_turn["answer"], "cold preview received");
     assert_eq!(
-        std::fs::read(dir.join("cold-inspection-preview.bin")).unwrap(),
+        std::fs::read(dir.join("cold-preview.bin")).unwrap(),
         preview
     );
-    verify_native_inspector_transport(&dir, &session_log, false, 2);
     verify_advertised_artifact_log(&session_log);
     let bytes = std::fs::read(&raw).unwrap();
     for line in std::str::from_utf8(&bytes[live_bytes..]).unwrap().lines() {
@@ -826,14 +804,6 @@ fn verify_advertised_artifact_log(path: &Path) {
     assert_eq!(canonical, 1);
 }
 
-fn stage_private_inspector_bridge(dir: &Path) {
-    add_fixture_layer(
-        dir,
-        "inspector-bridge",
-        include_str!("agentic_cli_mock_e2e/inspector_bridge.lua"),
-    );
-}
-
 fn stage_raw_append_tap(dir: &Path) {
     add_fixture_layer(
         dir,
@@ -854,28 +824,6 @@ fn fresh_resume_reconstructs_exact_tool_result_bytes() {
         include_str!("agentic_cli_mock_e2e/tool_resume_provider.lua"),
     )
     .unwrap();
-    std::fs::write(
-        config.join("private_inspector_peer.lua"),
-        include_str!("agentic_cli_mock_e2e/private_inspector_peer.lua"),
-    )
-    .unwrap();
-    let provider = config.join("mock-provider/acceptance.lua");
-    let before = std::fs::read_to_string(&provider).unwrap();
-    let needle = r#"  return mock.text(phase .. " tool result received")"#;
-    let wait = r#"
-  if phase == "live" then
-    for _ = 1, 200 do
-      local f = io.open("native-inspector.ready", "rb")
-      if f then assert(f:close()); break end
-      mock.sleep(20)
-    end
-    local f = assert(io.open("native-inspector.ready", "rb"), "native inspector did not settle")
-    assert(f:close())
-  end
-"#;
-    assert_eq!(before.matches(needle).count(), 1);
-    std::fs::write(provider, before.replace(needle, &format!("{wait}{needle}"))).unwrap();
-    stage_private_inspector_bridge(&dir);
     stage_raw_append_tap(&dir);
     let fixtures: Vec<_> = (1..=4)
         .map(|i| {
@@ -918,13 +866,10 @@ fn fresh_resume_reconstructs_exact_tool_result_bytes() {
     verify_exact_one_copy(&raw_live, &fixtures);
     verify_exact_one_copy(&original_session, &fixtures);
     verify_no_disk_copy(&original_session, session, &fixtures);
-    verify_native_inspector_transport(&dir, &original_session, true, 4);
     // The new process cannot repeat the original file read.
     for (path, _, _) in &fixtures {
         std::fs::remove_file(dir.join(path)).unwrap();
     }
-    let mut resume_env = env.to_vec();
-    resume_env.push(("NEFOR_PRIVATE_INSPECTOR_PHASE", "cold"));
     let resumed = run_with_env(
         &dir,
         &[
@@ -935,7 +880,7 @@ fn fresh_resume_reconstructs_exact_tool_result_bytes() {
             session,
             "inspect resumed tool history",
         ],
-        &resume_env,
+        &env,
     );
     let resumed_turn = successful_turn(&resumed);
     assert_eq!(resumed_turn["session_id"], session);
@@ -949,12 +894,7 @@ fn fresh_resume_reconstructs_exact_tool_result_bytes() {
             "first cold provider bytes differ for call {slot}"
         );
         assert!(String::from_utf8_lossy(&live).contains(signature));
-        assert_eq!(
-            std::fs::read(dir.join(format!("native-inspector-{slot}.bin"))).unwrap(),
-            live
-        );
     }
-    verify_native_inspector_transport(&dir, &original_session, false, 4);
     verify_exact_one_copy(&original_session, &fixtures);
     verify_no_cold_tool_admission(&std::fs::read(&raw_live).unwrap(), settled_len, &fixtures);
 }
@@ -1096,14 +1036,6 @@ fn verify_exact_one_copy(tape: &Path, fixtures: &[(String, String, String)]) {
         for env in &envelopes {
             let body = &env["body"];
             let fact = &body["event"];
-            assert!(
-                !matches!(
-                    body["kind"].as_str(),
-                    Some("conversation.tool_result.request" | "conversation.tool_result.reply")
-                ),
-                "inspection wire leaked into {}",
-                tape.display()
-            );
             let expected = if env["from"] == "conversation-manager"
                 && body["kind"] == "conversation.fact.recorded"
                 && fact["kind"] == "tool_result_recorded"
@@ -1132,90 +1064,6 @@ fn verify_exact_one_copy(tape: &Path, fixtures: &[(String, String, String)]) {
             1,
             "one bounded canonical settlement for {call_id} in {}",
             tape.display()
-        );
-    }
-}
-
-fn verify_native_inspector_transport(dir: &Path, session: &Path, live: bool, expected: usize) {
-    use serde_json::Value;
-    for (name, tape) in [
-        ("raw bus", dir.join("raw-append-bus.jsonl")),
-        ("saved", session.into()),
-    ] {
-        let mut requests = Vec::new();
-        let mut replies = Vec::new();
-        let mut fences = Vec::new();
-        for (index, line) in std::fs::read_to_string(&tape).unwrap().lines().enumerate() {
-            let row: Value = serde_json::from_str(line).unwrap();
-            let Some(payload) = row["payload"].as_str() else {
-                continue;
-            };
-            let event: Value = serde_json::from_str(payload).unwrap();
-            let body = &event["body"];
-            match body["kind"].as_str() {
-                Some("conversation.tool_result.request" | "conversation.tool_result.reply") => {
-                    panic!("private envelope leaked to {name}")
-                }
-                Some("conversation.inspection.request_pending") => {
-                    requests.push(index);
-                    assert_eq!(body.as_object().unwrap().len(), 2);
-                }
-                Some("conversation.inspection.reply_pending") => {
-                    replies.push(index);
-                    assert_eq!(body.as_object().unwrap().len(), 2);
-                }
-                Some("fixture.inspector_fence") => fences.push(index),
-                _ => {}
-            }
-        }
-        assert_eq!(
-            (requests.len(), replies.len()),
-            (expected, expected),
-            "{name}: no new private lookups on resume"
-        );
-        // Ordinary fences may replay as ordinary bus traffic. Check their
-        // ordering in the first process; after cold resume verify that no
-        // private exchange or body was regenerated by historical input.
-        if live {
-            assert_eq!(fences.len(), expected, "{name}");
-            for ((request, fence), reply) in requests.iter().zip(fences).zip(replies) {
-                assert!(
-                    request < &fence && fence < reply,
-                    "private marker crossed its fence in {name}"
-                );
-            }
-        }
-    }
-    let receipts = std::fs::read_to_string(dir.join("live-inspector.receipts")).unwrap();
-    assert_eq!(
-        receipts.lines().count(),
-        expected,
-        "including unexpected native receipts"
-    );
-    if !live {
-        assert_eq!(
-            std::fs::read_to_string(dir.join("cold-inspector.shutdown"))
-                .unwrap()
-                .trim(),
-            "clean",
-            "cold peer must receive orderly shutdown rather than die before accepting traffic"
-        );
-        assert!(
-            !dir.join("cold-inspector.receipts").exists(),
-            "unexpected cold native reply"
-        );
-    }
-    let wire = std::fs::read_to_string(dir.join("native-inspector-order.txt")).unwrap();
-    assert_eq!(
-        wire.lines()
-            .filter(|line| line.starts_with("reply "))
-            .count(),
-        expected
-    );
-    for i in 1..=expected {
-        assert!(
-            wire.find(&format!("fence {i}\n")).unwrap()
-                < wire.find(&format!("reply {i}\n")).unwrap()
         );
     }
 }

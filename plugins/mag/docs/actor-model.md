@@ -100,10 +100,9 @@ arrival ID to the calls, a `nefor.tools.ToolCalls` (a model's are inside its
 `nefor.llm.TurnOutput`), and take the call with the same one-based `index`. Its
 `caller` says whether a model asked, and in which conversation.
 
-That entry carries `conversation_id` and `tool_call_id` for the existing
-`conversation.tool_result.request` when the inspector opens a row. It
-identifies a call, not a durable result: the conversation reply determines
-whether text is available. Standalone calls have no conversation reference;
+That entry carries `conversation_id` and `tool_call_id`. It identifies a call,
+not a durable result: the inspector reads the text from that conversation, if
+there is one. Standalone calls have no conversation reference;
 provider-native and request-local settlements do not become executor slots.
 An inbox passes the handle on inside its own decision, so an inspector finds
 the same slots there. No arrival contains the final allocated text used for

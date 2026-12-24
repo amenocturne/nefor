@@ -28,7 +28,6 @@ local toast_widget = require("libs.tui.widget.toast")
 local common        = require("frontend.chat.common")
 local clock = require("frontend.chat.clock")
 local inspector_state = require("frontend.chat.inspector_state")
-local inspector_results = require("frontend.chat.inspector_results")
 local run_panel    = require("frontend.chat.run_panel")
 local transcript   = require("frontend.chat.transcript")
 local conversation = require("frontend.chat.conversation")
@@ -654,8 +653,6 @@ local message_handlers = {
   [tool_protocol.invoke.kind] = on_output(inspector_state.call_started),
   [tool_protocol.stream.kind] = on_output(inspector_state.tool_event),
   [tool_protocol.result.kind] = on_output(inspector_state.tool_event),
-  [conversation_protocol.tool_result_reply.kind] = inspector_results.reply,
-  [inspector_results.timeout_kind] = inspector_results.timeout,
 }
 
 -- The terminal scrolls by itself and says where it is. The sidebar's place
@@ -704,7 +701,6 @@ local function reduce(msg, state, handlers)
 
   local next_state, effects = (handlers[kind] or route_key)(msg, state)
   next_state = follow_sidebar(state, next_state, effects, kind)
-  next_state = inspector_results.reconcile(state, next_state, effects, msg)
   return transcript.flush_graph_results_if_stable(next_state), effects
 end
 

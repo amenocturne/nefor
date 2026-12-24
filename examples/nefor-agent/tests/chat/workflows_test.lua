@@ -248,6 +248,53 @@ do -- the tools of an agent: the calls of its last answer, each with its result
   assert(not chat.screen():find("late", 1, true))
 end
 
+do -- a result that a model read: its text is that of the conversation
+  local chat = with_run({ { path = { "tools" }, members = { "tools" } } }, { "tools" })
+  local agent = chat.conversation("agent")
+  agent.add("message_started", { message_id = "calls", role = "assistant" })
+  agent.call("calls", "one")
+  agent.call("calls", "two")
+  agent.add("message_completed", { message_id = "calls" })
+  -- Runs a call of the model, whose results all say this on the bus.
+  local function runs(firing_id, calls)
+    local batch = {}
+    for index, id in ipairs(calls) do
+      batch[index] = { id = id, name = "read_file", caller = { constructor = "Model", value = { conversation_id = "agent" } } }
+    end
+    arrives(chat, "tools", "generic-tool.ToolCalls", { value = { calls = batch } }, { arrival_id = firing_id })
+    chat.mag("firing", { run_id = "run", id = "tools", firing_id = firing_id, arrivals = { { arrival_id = firing_id } } })
+    for index, id in ipairs(calls) do
+      chat.hears({ kind = "tool-gate.tool.invoke", id = "cap " .. id, name = "read_file", args = {},
+        invocation = { run_id = "run", actor_id = "tools", tool_slot = { firing_id = firing_id, index = index } } }, "mag")
+      chat.hears({ kind = "tool.result", id = "cap " .. id, output = "uncut output" }, "tool-gate")
+    end
+  end
+  local function records(id, fields)
+    agent.add("message_started", { message_id = "result " .. id, role = "tool", tool_call_id = id })
+    fields.exchange_id, fields.allocation = "x:" .. id, "continuation"
+    agent.add("tool_result_recorded", fields)
+    agent.add("message_completed", { message_id = "result " .. id })
+  end
+  local path = nefor.fs.data_root() .. "/output.txt"
+  assert(io.open(path, "wb")):close()
+  inspect(chat, 2)
+  runs("first", { "one", "two", "three" })
+  chat.shows("read_file · one\nModel-facing tool result unavailable: tool_result_not_settled")
+  chat.shows("read_file · three\nModel-facing tool result unavailable: tool_call_not_found")
+  records("one", { result = "what the model read", full_tool_output_path = path })
+  chat.shows("read_file · one\nModel-facing tool result unavailable: tool_result_not_settled")
+  records("two", { result = { type = "media", media_type = "image/png", data = "YQ==" } })
+  chat.shows("read_file · one\nwhat the model read")
+  chat.shows("read_file · two\nModel-facing tool result unavailable: unsupported_tool_result_text")
+  assert(not chat.screen():find("uncut output", 1, true))
+  assert(not chat.screen():find("Full tool output unavailable", 1, true))
+  assert(os.remove(path))
+  chat.shows("what the model read\nFull tool output unavailable")
+  chat.mag("diagnostic", { run_id = "run", from = "tools", diagnostic = { kind = "unused_tool_results", firing_id = "first",
+    reason = "feedback_rejected", slots = { { id = "one", index = 1, status = "ok" } } } })
+  chat.shows("read_file · one\nNot sent to the model (ok): feedback_rejected")
+end
+
 do -- a whole workflow: calls in one line each, and an error cut between two characters
   local chat = with_run(nil, { "worker" })
   local display = require("nefor.tool_display").generic("Read")

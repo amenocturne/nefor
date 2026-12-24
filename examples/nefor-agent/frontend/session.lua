@@ -20,8 +20,6 @@
 local event = require("core.event")
 local envelope = require("core.envelope")
 local session = require("nefor.session_protocol")
-local conversation = require("nefor.conversation_protocol")
-local decode_owned = require("core.json_decode").owned
 local saved_session = require("frontend.saved_session")
 local routes = require("frontend.routes")
 local messages = require("frontend.chat.opening_messages")
@@ -46,7 +44,7 @@ end
 function M.new(options)
   local recorder, chat = assert(options.sessions), assert(options.chat)
   local providers, gate = assert(options.provider_peers), assert(options.tool_gate)
-  local exec, inspector = options.exec, options.inspector
+  local exec = options.exec
   local sources, projections = routes.live_routes(providers, gate)
   local in_inspector = inspector_feed.new(gate)
   -- Whether this engine was started to open a saved session.
@@ -80,7 +78,6 @@ function M.new(options)
     if closed then return end
     closed, phase = true, "over"
     stop_awaiting_runs()
-    if inspector then inspector.disconnect() end
     if code ~= 0 and reason then
       log_error(reason)
       -- The terminal prints it once the screen is gone.
@@ -140,7 +137,6 @@ function M.new(options)
     end
     leaving = true
     stop_awaiting_runs()
-    if inspector then inspector.disconnect() end
     stop_display()
     connection.handoff(request, function()
       if can_retry then return close(0) end
@@ -153,7 +149,6 @@ function M.new(options)
   local function activate()
     phase = "active"
     if exec then exec.opened(current.session_id) end
-    if inspector then inspector.open() end
     for _, entry in ipairs(early) do show(entry) end
     early = {}
     if chat.on_open and not exec then envelope.emit_as(SCREEN, nil, chat.on_open) end
@@ -205,16 +200,6 @@ function M.new(options)
     if not shown then close(1, err) end
   end
 
-  -- The text of a tool result the inspector asked for stays off the bus. A
-  -- marker says when it is ready (libs/conversation-manager/inspector-transport).
-  on[conversation.inspector_reply_pending.kind] = function(_entry, msg)
-    local wire = inspector
-      and inspector.take_reply { from = msg.decoded.from, body = msg.body, original_broadcast_step = true }
-    if not wire then return end
-    local shown, err = show_own(decode_owned(wire))
-    if not shown then log_error(err) end
-  end
-
   -- Everything else: what the agents of a workflow are doing (inspector_feed.lua),
   -- and the messages routes.lua lists.
   local function report(entry, msg)
@@ -243,10 +228,6 @@ function M.new(options)
 
   local function publish(body)
     if phase ~= "active" or leaving or flush then return end
-    if body.kind == conversation.tool_result_request.kind then
-      if inspector then inspector.publish_request { from = SCREEN, body = body } end
-      return
-    end
     envelope.emit_as(SCREEN, nil, body)
   end
 

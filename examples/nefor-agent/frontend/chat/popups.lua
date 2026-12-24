@@ -271,12 +271,12 @@ end
 -- and what each agent was asked and answered. Nil when it has none of them.
 local DIGEST = { source = true, ["process-exec"] = true, ["shell-script"] = true }
 
-local function completed_digest(state, run, refs)
+local function completed_digest(state, run)
   local nodes, agents = {}, {}
   for _, actor_id in ipairs(sorted_keys(run.nodes)) do
     if DIGEST[inspector_state.factory_kind(run.nodes[actor_id])] then
       nodes[#nodes + 1] = actor_heading(actor_id)
-      nodes[#nodes + 1] = inspector_view.node(state, run.run_id, actor_id, refs)
+      nodes[#nodes + 1] = inspector_view.node(state, run.run_id, actor_id)
     end
     local group = actor_id:match("^(.*)%.llm$")
     if group then
@@ -289,11 +289,11 @@ local function completed_digest(state, run, refs)
   return { text("run " .. run_panel.run_title(run) .. " · completed preview", STYLE.footer) }, nodes
 end
 
-local function completed_details(state, run, refs)
+local function completed_details(state, run)
   local children, ids = {}, sorted_keys(run.nodes)
   for _, actor_id in ipairs(ids) do
     children[#children + 1] = actor_heading(actor_id)
-    children[#children + 1] = inspector_view.node(state, run.run_id, actor_id, refs)
+    children[#children + 1] = inspector_view.node(state, run.run_id, actor_id)
   end
   if #ids == 0 then children[1] = text("No node details were captured.", STYLE.status_dim) end
   return { text("run " .. run_panel.run_title(run) .. " · completed node details", STYLE.footer),
@@ -302,7 +302,7 @@ end
 
 -- Everything the selected actors did, in order. An agent is framed by its
 -- assignment and its result; a single other actor shows its full details.
-local function activity(state, run, popup, refs)
+local function activity(state, run, popup)
   local selected, agent
   if popup.actor_ids then
     selected = {}
@@ -332,12 +332,12 @@ local function activity(state, run, popup, refs)
 
   local only = popup.actor_ids and #popup.actor_ids == 1 and popup.actor_ids[1]
   if only and not agent and run.nodes[only] then
-    return header, { inspector_view.node(state, run.run_id, only, refs) }
+    return header, { inspector_view.node(state, run.run_id, only) }
   end
   local children, last_actor = { agent and assignment_widget(state, run.run_id, agent) }, nil
   for index, item in ipairs(items) do
     local widget = inspector_view.activity(item, state, run.nodes[item.actor_id], index == #items,
-      { hide_tool_streams = agent ~= nil }, refs)
+      { hide_tool_streams = agent ~= nil })
     if widget then
       if item.actor_id ~= last_actor then children[#children + 1] = actor_heading(item.actor_id) end
       last_actor = item.actor_id
@@ -349,16 +349,15 @@ local function activity(state, run, popup, refs)
   return header, children
 end
 
--- Also returns the tool results it shows, for inspector_results to fetch.
 function views.node_inspector(state, popup)
   -- A newer completed run can take the inspected one off the record.
   local run = state.runs[popup.run_id] or { run_id = popup.run_id, nodes = {} }
-  local refs, header, children = {}, nil, nil
+  local header, children
   if popup.completed_archive then
-    if state.expanded_details then header, children = completed_details(state, run, refs)
-    else header, children = completed_digest(state, run, refs) end
+    if state.expanded_details then header, children = completed_details(state, run)
+    else header, children = completed_digest(state, run) end
   end
-  if not header then header, children = activity(state, run, popup, refs) end
+  if not header then header, children = activity(state, run, popup) end
   header[#header + 1] = text(string.rep("─", 48), STYLE.footer)
   return frame(popup, {
     title = "── " .. (popup.node_path and "node · " .. table.concat(popup.node_path, " / ")
@@ -369,7 +368,7 @@ function views.node_inspector(state, popup)
     footer = text((popup.unseen and "* unseen output · " or "")
       .. "Ctrl+O details · Up/Down PgUp/PgDn Home/End scroll · Esc/Q close",
       popup.unseen and STYLE.status_warn or STYLE.status_dim, "none"),
-  }), refs
+  })
 end
 
 -- `help_text` returns the text of the help popup.

@@ -12,7 +12,7 @@
 --                     commands.lua, slash.lua, at_path.lua    what Enter does with it
 --                     queued_input.lua             what was sent, and not recorded yet
 --   workflows         run_panel.lua                the sidebar
---                     inspector_state.lua, inspector_view.lua, inspector_results.lua
+--                     inspector_state.lua, inspector_view.lua
 --                                                  the inspector
 --   popups, toasts    popups.lua, questions.lua, session_picker.lua, toasts.lua
 --   the model         model_selection.lua
@@ -70,7 +70,6 @@ function M.new(settings, opening, given)
     reasoning_effort = settings.reasoning_effort,
     prompt_history = history.load(),
     command_completions = slash.completions(),
-    inspector_result_timeout_ms = settings.inspector_result_timeout_ms,
   }
 
   return {

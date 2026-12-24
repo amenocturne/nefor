@@ -38,10 +38,6 @@ function M.new()
     return projection.context(store:peek(conversation_id), options)
   end
 
-  function reader:tool_result_text(conversation_id, tool_call_id)
-    return projection.tool_result_text(store:peek(conversation_id), tool_call_id)
-  end
-
   function reader:accepted_compaction(conversation_id, request_id, sequence)
     return projection.accepted_compaction(store:peek(conversation_id), request_id, sequence)
   end

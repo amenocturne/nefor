@@ -1,5 +1,5 @@
--- Large texts that go past the bus. The bus carries a marker in their place, so
--- they arrive in order, and only whoever they are for can take them.
+-- MAG's tool results go to the manager past the bus. The bus carries a marker in
+-- their place, so they arrive in order, and only the manager can take them.
 local T = dofile(_repo_root .. "/tests/lua/conversation-manager/harness.lua")
 local protocol = require("nefor.conversation_protocol")
 local json, eq = nefor.json, T.eq
@@ -21,7 +21,6 @@ local function outbox()
   return box
 end
 
--- MAG's tool results on their way to the manager.
 do
   local box = outbox()
   local ingress = require("libs.conversation-manager.settlement-ingress").new(box.options)
@@ -74,45 +73,4 @@ do
   -- Anything else goes over the bus.
   second.result = { type = "media", media_type = "image/png", data = "YQ==" }
   eq(publish(second), false)
-end
-
--- A tool's text for the inspector: the chat asks, the manager answers.
-do
-  local box = outbox()
-  local transport = require("libs.conversation-manager.inspector-transport").new(box.options)
-  local function from_bus(row, from)
-    local message = json.decode(row.payload)
-    message.from, message.original_broadcast_step = from or message.from, true
-    return message
-  end
-  local function ask(id)
-    return transport.publish_request { from = "nefor-tui", body = protocol.tool_result_request {
-      request_id = id, conversation_id = "c", tool_call_id = "call" } }
-  end
-  local function answer(text)
-    transport.publish_reply(protocol.tool_result_reply { request_id = "look", conversation_id = "c", tool_call_id = "call", text = text })
-  end
-
-  ask("too early")
-  eq(#box.rows, 0)
-  transport.open()
-  eq(ask("look"), true)
-  eq(transport.publish_request { from = "nefor-tui", body = { kind = "chat.input.submit" } }, false)
-  local request = box.rows[1]
-  eq(box.last().request_id, nil)
-  eq(transport.take_request(request, from_bus(request)).request_id, "look")
-  eq(transport.take_request(request, from_bus(request)), nil)
-
-  answer("private café tool text")
-  assert(not box.rows[2].payload:find("private", 1, true))
-  eq(transport.take_reply(from_bus(box.rows[2], "other")), nil)
-  local reply = json.decode(transport.take_reply(from_bus(box.rows[2])))
-  eq({ reply.body.kind, reply.body.text }, { protocol.tool_result_reply.kind, "private café tool text" })
-  eq({ transport.take_reply(from_bus(box.rows[2])), transport.pending_count() }, { nil, 0 })
-
-  -- The terminal is gone: nothing is kept for it.
-  answer("held")
-  transport.disconnect()
-  answer("late")
-  eq({ transport.pending_count(), #box.rows, transport.take_reply(from_bus(box.rows[3])) }, { 0, 3 })
 end

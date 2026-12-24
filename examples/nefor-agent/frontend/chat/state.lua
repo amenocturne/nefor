@@ -73,7 +73,6 @@ function M.new(fields)
     focus = "prompt",            -- or "sidebar"
     sidebar_cursor = 1,
     sidebar_viewport = nil,      -- what the terminal shows of it: { offset, height }
-    inspector_result_timeout_ms = nil,
 
     -- === Over the screen ===
     popup = nil,                 -- { variant, … } (popups.lua)

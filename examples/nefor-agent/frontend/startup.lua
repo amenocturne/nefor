@@ -71,7 +71,7 @@ function M.prepare(opts)
   local frontend = require("frontend.session").new {
     exec = exec, chat = chat, open_link = require("frontend.open_link"),
     channel = launch.channel, sessions = agent.sessions,
-    provider_peers = provider_names, tool_gate = agent.gate, inspector = agent.inspector,
+    provider_peers = provider_names, tool_gate = agent.gate,
     validate_import = agent.validate_saved,
     when_terminal_projection_ready = agent.workflows.when_terminal_projection_ready,
     resuming = resuming,

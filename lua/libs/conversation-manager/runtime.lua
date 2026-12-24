@@ -195,29 +195,6 @@ function M.build(options)
     if not imported then project_recorded(event, session_id, send) end
   end
 
-  local function handle_tool_result(body)
-    local reply = conversation_protocol.tool_result_reply {
-      request_id = body.request_id,
-      conversation_id = body.conversation_id,
-      tool_call_id = body.tool_call_id,
-    }
-    if not nonempty(body.request_id) or not nonempty(body.conversation_id) or not nonempty(body.tool_call_id) then
-      reply.error = { code = "invalid_tool_result_request" }
-    else
-      local text, code, artifact_path = reader:tool_result_text(body.conversation_id, body.tool_call_id)
-      if code then
-        reply.error = { code = code }
-      else
-        reply.text = text
-        -- The native existence check cannot distinguish missing from inaccessible.
-        if artifact_path and not nefor.fs.exists(artifact_path) then
-          reply.full_tool_output_unavailable = true
-        end
-      end
-    end
-    options.inspector_transport.publish_reply(reply)
-  end
-
   local function handle_context(body)
     local active_lead = body.scope == "active_lead"
     if not nonempty(body.request_id) or (not active_lead and not nonempty(body.conversation_id)) then
@@ -678,13 +655,6 @@ function M.build(options)
       if options.settlement_ingress then
         local fact = options.settlement_ingress.take(entry, decoded.from, body)
         if fact then append_fact(fact) end
-      end
-      return
-    end
-    if body.kind == conversation_protocol.inspector_request_pending.kind then
-      if options.inspector_transport then
-        local request = options.inspector_transport.take_request(entry, decoded)
-        if request then handle_tool_result(request) end
       end
       return
     end

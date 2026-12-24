@@ -66,5 +66,4 @@ return {
   -- === Waiting ===
 
   classifier_timeout_ms = 5000, -- for one command; the classifier may load a model first
-  inspector_result_timeout_ms = 5000, -- how long the inspector waits for a tool result
 }

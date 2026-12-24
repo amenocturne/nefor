@@ -1,7 +1,5 @@
 local root = _repo_root
-local protocol = require("nefor.conversation_protocol")
 local runtime = require("libs.conversation-manager.runtime")
-local json = nefor.json
 local model_context = require("libs.model-context")
 
 return function(continuation_request, batch)
@@ -16,14 +14,9 @@ return function(continuation_request, batch)
   local saved_fs, saved_engine, saved_path, saved_log = nefor.fs, nefor.engine, package.path, nefor.log
   local open = io.open
   local function exercise()
-    local probes = {}
     nefor.fs = {
       data_root = function() return tmp end,
       mkdir_p = function(path) return { ok = os.execute("mkdir -p " .. quote(path)) } end,
-      exists = function(path)
-        probes[#probes + 1] = path
-        return os.execute("test -e " .. quote(path)) == true
-      end,
       temp_dir = function(parent)
         return (command("mktemp -d " .. quote(parent .. "/.tmp-XXXXXX")):gsub("\n$", ""))
       end,
@@ -46,9 +39,7 @@ return function(continuation_request, batch)
     results[3] = { id = batch[3].id, name = batch[3].name, output = advertised.output, output_path = path }
     assert(#results[1].output + #results[3].output + model_context.ITEM_LIMIT * 2 + #results[4].output
       > model_context.TURN_LIMIT)
-    local messages, facts, _, retained, conversation_id, _, send, replies = continuation_request(results, "artifact")
-    local prefix = table.concat(retained, "\n")
-    local expected = messages[3].content
+    local messages, facts, _, retained, conversation_id = continuation_request(results, "artifact")
     local count = 0
     for _, fact in ipairs(facts) do
       if fact.full_tool_output_path then
@@ -56,24 +47,9 @@ return function(continuation_request, batch)
         count = count + 1
       end
     end
-    assert(count == 1 and #probes == 0)
-
-    local function request(id, call)
-      return protocol.tool_result_request { request_id = id, conversation_id = conversation_id, tool_call_id = call }
-    end
-    local function lookup(id, call, text, unavailable)
-      send(request(id, call))
-      local reply = assert(table.remove(replies, 1))
-      assert(reply.request_id == id and reply.conversation_id == conversation_id and reply.tool_call_id == call)
-      assert(reply.text == text and reply.error == nil and reply.full_tool_output_unavailable == unavailable)
-    end
-    io.open = function() error("model-facing lookup must not open the artifact") end
-    lookup("present", slot.id, expected)
-    assert(#probes == 1 and probes[1] == path)
+    assert(count == 1)
+    io.open = function() error("the saved text of a tool doesn't come from the file with its whole output") end
     assert(os.remove(path))
-    lookup("absent", slot.id, expected, true)
-    lookup("lookalike", results[3].id, messages[5].content)
-    assert(#probes == 2 and probes[2] == path)
 
     local plain = { id = slot.id, name = slot.name, output = slot.output, output_path = slot.output_path }
     results[1] = plain
@@ -83,21 +59,17 @@ return function(continuation_request, batch)
     end
 
     local cold = runtime.build { now = function() return "cold" end,
-      emit = function() error("historical lookup or fact produced a live effect") end }
+      emit = function() error("a saved fact was sent again") end }
     local rows = {}
     for i, payload in ipairs(retained) do
       rows[i] = { origin = "step", payload = payload }
     end
-    rows[#rows + 1] = { origin = "step", payload = json.encode {
-      type = "event", from = "chat", body = request("saved", slot.id),
-    } }
     cold.read_old(rows, #rows)
     local restored = assert(cold._internals.reader():context(conversation_id, { provider = "parity", model = "offline" }))
     for i = 3, #messages do
       assert(restored.messages[i].content == messages[i].content
         and restored.messages[i].tool_call_id == messages[i].tool_call_id)
     end
-    assert(#probes == 2 and table.concat(retained, "\n") == prefix)
   end
   local ok, err = pcall(exercise)
   io.open = open

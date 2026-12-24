@@ -10,7 +10,6 @@ return function(opts)
   local function now() return "test" end
   local manager = require("libs.conversation-manager.runtime").build {
     service = service, now = now, check_frame = function() return true end,
-    inspector_transport = opts.inspector_transport,
     emit = function(payload)
       local body = json.decode(payload).body
       assert(not body.kind:find("rejected", 1, true), payload)

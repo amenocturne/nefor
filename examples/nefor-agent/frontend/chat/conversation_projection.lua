@@ -51,6 +51,12 @@ local function action(actions, kind, fields)
   actions[#actions + 1] = value
 end
 
+-- What the model read of a tool's result: the text, or why there is none. Also
+-- where the whole output is, when the text is only a part of it.
+function M.tool_result_text(state, conversation_id, call_id)
+  return canonical_projection.tool_result_text(state.facts.conversations[conversation_id], call_id)
+end
+
 -- === Messages ===
 
 -- Diagnostic messages are for the model only, and discarded ones were tried

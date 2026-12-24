@@ -94,7 +94,6 @@ local CHECKS = {
   create_worktree = judgement,
   open_worktree = judgement,
   classifier_timeout_ms = milliseconds,
-  inspector_result_timeout_ms = milliseconds,
 }
 
 -- Only config/local.lua and the environment have these.
