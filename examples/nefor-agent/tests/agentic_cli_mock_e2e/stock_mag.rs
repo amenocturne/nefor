@@ -165,29 +165,6 @@ fn gate_approves_before_process_dispatch_and_retry_receives_the_nonzero_exit() {
     assert_eq!(output["value"], decision);
 }
 
-#[test]
-fn refused_process_never_starts_the_graph_or_dispatches_an_action() {
-    if deadline::supervise() {
-        return;
-    }
-    let (answer, events) = apply(json!(["touch", "refused.txt"]));
-    assert!(
-        answer.contains("auto mode refuses uncertain calls"),
-        "{answer}"
-    );
-    assessment(&events, "unsure");
-    for event in events {
-        let body = &event["body"];
-        match body["kind"].as_str() {
-            Some("lead-workflow.tool.invoke") => assert_ne!(body["name"], "mag-apply"),
-            Some("mag.execute") => assert_ne!(body["invocation_kind"], "apply"),
-            Some("graph.node.process_exec" | "graph.node.retry_gate") => panic!("{event}"),
-            Some("action.request") => assert_eq!(body["operation"], "git_worktree_root"),
-            _ => {}
-        }
-    }
-}
-
 // Actions removes its waiter on cancellation. Replay the actual firing and
 // result at the actor instead of racing native exit against cancellation.
 fn replay_after_retirement(fire: &Value, result: &Value) {

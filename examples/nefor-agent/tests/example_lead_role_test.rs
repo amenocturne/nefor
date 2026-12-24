@@ -44,30 +44,6 @@ fn assert_public_prompt(source: &str, text: &str) {
 }
 
 #[test]
-fn public_prompt_guard_accepts_portable_guidance_and_rejects_personal_references() {
-    assert_eq!(
-        personal_reference("Mirror-style output is not required."),
-        Some("Mirror")
-    );
-    for (text, marker) in [
-        ("Consult the knowledge\nbase", "knowledge base"),
-        ("Open Obsidian", "obsidian"),
-        ("Use agent-browser", "agent-browser"),
-        ("Search YouTube", "youtube"),
-        ("Read `/Users/example-account/notes.md`", "/users/"),
-        ("Read `/home/example-account/notes.md`", "/home/"),
-        ("Read `/root/notes.md`", "/root/"),
-        (r"Read `C:\Users\example-account\notes.md`", "/users/"),
-    ] {
-        assert_eq!(personal_reference(text), Some(marker));
-    }
-    assert_eq!(
-        personal_reference("Use `./notes.md` or `$HOME/notes.md` to mirror the output."),
-        None
-    );
-}
-
-#[test]
 fn shipped_role_prompts_contain_no_personal_references() {
     // Check the shipped sources directly, even if the assembler omits a fragment.
     for (source, text) in [

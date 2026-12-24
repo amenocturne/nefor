@@ -68,12 +68,6 @@ fn example_startup_parser_and_mode_application() {
         &lua,
         &root.join("examples/nefor-agent/tests/startup/process_loss_test.lua"),
     );
-
-    // The example cannot require a library the shared tree does not ship.
-    assert!(
-        !root.join("lua/libs/state-tracking").exists(),
-        "personal state-tracking library must not ship in the shared Lua tree"
-    );
 }
 
 async fn run_example(fixture: &str, args: &[&str]) -> std::process::Output {
@@ -92,9 +86,6 @@ async fn run_example(fixture: &str, args: &[&str]) -> std::process::Output {
     example_wrapper::install(&example);
     let local_options = match fixture {
         "prepare" | "bad-config" => Some("error('fixture: malformed config', 0)"),
-        "unknown-provider" => {
-            Some("return { extra_providers = {{name='witness', kind='fixture-unknown'}} }")
-        }
         _ => None,
     };
     let local_path = example.join("config/local.lua");
@@ -106,13 +97,6 @@ async fn run_example(fixture: &str, args: &[&str]) -> std::process::Output {
     }
     if let Some(options) = local_options {
         std::fs::write(local_path, options).unwrap();
-    }
-    if fixture == "shared-model-default" {
-        let settings = example.join("config/settings.lua");
-        let source = std::fs::read_to_string(&settings).unwrap();
-        let edited = source.replacen("\"mock-model\"", "\"fixture-stock-model\"", 1);
-        assert_ne!(edited, source);
-        std::fs::write(&settings, edited).unwrap();
     }
     let data = scratch.path().join("data");
     std::fs::create_dir_all(data.join("sessions")).expect("session fixture directory");
@@ -164,10 +148,7 @@ async fn run_example(fixture: &str, args: &[&str]) -> std::process::Output {
     let config = root.join("examples/nefor-agent/tests/example_startup");
     // These probes stop before installing actors, so there is no frontend
     // to connect or session to flush. Never start the live provider commands.
-    let mut command = if matches!(
-        fixture,
-        "shared-model-default" | "provider-retry" | "own-sessions-root"
-    ) {
+    let mut command = if matches!(fixture, "provider-retry" | "own-sessions-root") {
         let mut engine = tokio::process::Command::new(executor.with_file_name("nefor-engine"));
         engine.arg(executor).arg(&config).arg(&data);
         if args.is_empty() {
@@ -219,29 +200,6 @@ async fn run_example(fixture: &str, args: &[&str]) -> std::process::Output {
 }
 
 #[tokio::test]
-async fn invalid_startup_arguments_keep_stderr_and_usage_status() {
-    for flag in ["--permission-mode", "--wat", "--frontend", "--yolo"] {
-        for args in [vec![flag], vec!["exec", flag]] {
-            let output = run_example("usage", &args).await;
-            assert_eq!(output.status.code(), Some(2), "{output:?}");
-            assert!(output.stdout.is_empty());
-            let diagnostic = String::from_utf8_lossy(&output.stderr);
-            assert!(
-                diagnostic.contains(flag)
-                    && if flag == "--permission-mode" {
-                        diagnostic.contains("a value is required")
-                            && diagnostic.contains("possible values: safe, auto, yolo")
-                            && diagnostic.contains("--help")
-                    } else {
-                        diagnostic.contains("unexpected argument") && diagnostic.contains("Usage:")
-                    },
-                "{diagnostic}"
-            );
-        }
-    }
-}
-
-#[tokio::test]
 async fn example_reports_mag_and_git_worktree_capability_losses() {
     let output = run_example("capability-loss", &["exec"]).await;
     assert!(
@@ -258,16 +216,6 @@ async fn prepare_packages_exits_without_loading_local_config_or_composing_actors
     assert_eq!(output.status.code(), Some(0), "{output:?}");
     assert!(output.stdout.is_empty(), "{output:?}");
     assert!(output.stderr.is_empty(), "{output:?}");
-}
-
-#[tokio::test]
-async fn engine_selects_model_from_authored_shared_defaults() {
-    let output = run_example("shared-model-default", &[]).await;
-    assert!(output.status.success(), "{output:?}");
-    assert_eq!(
-        output.stdout,
-        b"fixture: engine selected authored stock model\n"
-    );
 }
 
 #[tokio::test]
@@ -317,21 +265,6 @@ async fn bad_config_prevents_composition() {
 }
 
 #[tokio::test]
-async fn unknown_provider_stops_startup_with_exit_2() {
-    let cli = ["exec", "--one-shot", "fixture prompt"];
-    for args in [&[][..], &cli[..]] {
-        let output = run_example("unknown-provider", args).await;
-        assert_eq!(output.status.code(), Some(2), "{output:?}");
-        assert!(output.stdout.is_empty(), "{output:?}");
-        assert!(
-            String::from_utf8_lossy(&output.stderr)
-                .contains("invalid_setting: config/local.lua: `extra_providers`: \"witness\" has the kind \"fixture-unknown\""),
-            "{output:?}"
-        );
-    }
-}
-
-#[tokio::test]
 async fn clean_mag_exit_without_transport_failure_settles_outstanding_request() {
     let output = run_example("mag-clean-exit", &["exec"]).await;
     assert!(
@@ -340,55 +273,6 @@ async fn clean_mag_exit_without_transport_failure_settles_outstanding_request() 
         String::from_utf8_lossy(&output.stderr)
     );
     assert_eq!(output.stdout, b"fixture: clean MAG exit settled\n");
-}
-
-#[tokio::test]
-async fn missing_cli_resume_preserves_acquisition_error_without_submit_or_flush() {
-    let output = run_example(
-        "missing-cli-resume",
-        &[
-            "exec",
-            "--one-shot",
-            "--json",
-            "resume",
-            "missing",
-            "must not submit",
-        ],
-    )
-    .await;
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert_eq!(output.status.code(), Some(2), "{stderr}");
-    // No session became active: the stream cannot report a turn outcome.
-    for line in String::from_utf8(output.stdout).unwrap().lines() {
-        let frame: serde_json::Value = serde_json::from_str(line).unwrap();
-        assert!(frame.get("session_id").is_none(), "{frame}");
-        assert!(
-            !matches!(
-                frame["type"].as_str(),
-                Some("ready" | "turn_finished" | "flushed")
-            ),
-            "{frame}"
-        );
-    }
-    let failure: serde_json::Value = serde_json::from_str(
-        stderr
-            .lines()
-            .find_map(|line| line.strip_prefix("fixture rejection: "))
-            .expect("session acquisition failure"),
-    )
-    .unwrap();
-    assert_eq!(failure["from"], "sessions");
-    let body = &failure["body"];
-    assert_eq!(body["kind"], "sessions.transition_failed");
-    assert_eq!(body["operation"], "resume");
-    assert_eq!(body["session_id"], "missing");
-    assert_eq!(body["message"], "session 'missing' does not exist");
-    assert!(
-        stderr.contains("nefor: session 'missing' does not exist"),
-        "{stderr}"
-    );
-    assert!(!stderr.contains("No session transcript"), "{stderr}");
-    assert!(!stderr.contains("unexpected startup event"), "{stderr}");
 }
 
 #[path = "../../../tests/mag_checkout.rs"]

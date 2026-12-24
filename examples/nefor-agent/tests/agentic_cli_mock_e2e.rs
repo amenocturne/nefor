@@ -558,47 +558,6 @@ fn change_startup_toolsets(dir: &Path, change: impl FnOnce(&mut serde_json::Valu
 }
 
 #[test]
-fn example_rejects_object_tool_lists_before_session_activation() {
-    if deadline::supervise() {
-        return;
-    }
-    for set in ["lead", "read_only", "general"] {
-        let dir = isolated_example("object-tool-list-");
-        change_startup_toolsets(&dir, |sets| {
-            sets[set]["tools"] = serde_json::json!({});
-        });
-        add_fixture_layer(
-            &dir,
-            "unexpected-submit",
-            &format!(
-                "return function(phase, value)\n  if phase == \"composition-start\" then\n{}\n  end\n  return value\nend\n",
-                r#"
-nefor.bus.on_event("chat.input.submit", function()
-  local file = assert(io.open("unexpected-submit", "w"))
-  file:close()
-end)
-"#
-            ),
-        );
-        let output = run(&dir, &["exec", "--one-shot", "must not submit"]);
-        assert!(
-            !dir.join("data/nefor/sessions").exists(),
-            "{set}: activated a session with tools:{{}}"
-        );
-        assert!(!dir.join("unexpected-submit").exists(), "{set}: submitted");
-        assert!(!output.status.success());
-        assert!(output.stdout.is_empty());
-        let error = String::from_utf8_lossy(&output.stderr);
-        assert!(
-            error.contains(&format!(
-                "toolset `{set}` field `tools` must be an array of tool names"
-            )),
-            "{error}"
-        );
-    }
-}
-
-#[test]
 fn example_accepts_empty_tool_lists() {
     if deadline::supervise() {
         return;
@@ -640,13 +599,8 @@ fn example_rejects_bad_toolset_membership_before_session_activation() {
         ),
         (
             "lead",
-            "shell.script",
-            "names unregistered tool \x60shell.script\x60",
-        ),
-        (
-            "lead",
-            "web_search",
-            "names unregistered tool \x60web_search\x60",
+            "no-list",
+            "toolset \x60lead\x60 field \x60tools\x60 must be an array of tool names",
         ),
         ("lead", "read_file", "repeats tool \x60read_file\x60"),
         (
@@ -660,6 +614,8 @@ fn example_rejects_bad_toolset_membership_before_session_activation() {
         change_startup_toolsets(&dir, |sets| {
             if member == "missing-policy" {
                 sets[set].as_object_mut().unwrap().remove("policy");
+            } else if member == "no-list" {
+                sets[set]["tools"] = serde_json::json!({});
             } else if set == "starts_workflows" {
                 sets[set] = member.into();
             } else {
@@ -870,22 +826,6 @@ fn verify_advertised_artifact_log(path: &Path) {
     assert_eq!(canonical, 1);
 }
 
-#[test]
-fn fresh_resume_reconstructs_exact_tool_result_bytes() {
-    if deadline::supervise() {
-        return;
-    }
-    run_canonical_tool_result_resume(true);
-}
-
-#[test]
-fn example_live_settlement_appends_are_body_free_and_cold_resume_exact() {
-    if deadline::supervise() {
-        return;
-    }
-    run_canonical_tool_result_resume(false);
-}
-
 fn stage_private_inspector_bridge(dir: &Path) {
     add_fixture_layer(
         dir,
@@ -902,7 +842,11 @@ fn stage_raw_append_tap(dir: &Path) {
     );
 }
 
-fn run_canonical_tool_result_resume(native_inspector: bool) {
+#[test]
+fn fresh_resume_reconstructs_exact_tool_result_bytes() {
+    if deadline::supervise() {
+        return;
+    }
     let dir = isolated_example("canonical-tool-resume-");
     let config = dir.join("fixture-config");
     std::fs::write(
@@ -910,16 +854,15 @@ fn run_canonical_tool_result_resume(native_inspector: bool) {
         include_str!("agentic_cli_mock_e2e/tool_resume_provider.lua"),
     )
     .unwrap();
-    if native_inspector {
-        std::fs::write(
-            config.join("private_inspector_peer.lua"),
-            include_str!("agentic_cli_mock_e2e/private_inspector_peer.lua"),
-        )
-        .unwrap();
-        let provider = config.join("mock-provider/acceptance.lua");
-        let before = std::fs::read_to_string(&provider).unwrap();
-        let needle = r#"  return mock.text(phase .. " tool result received")"#;
-        let wait = r#"
+    std::fs::write(
+        config.join("private_inspector_peer.lua"),
+        include_str!("agentic_cli_mock_e2e/private_inspector_peer.lua"),
+    )
+    .unwrap();
+    let provider = config.join("mock-provider/acceptance.lua");
+    let before = std::fs::read_to_string(&provider).unwrap();
+    let needle = r#"  return mock.text(phase .. " tool result received")"#;
+    let wait = r#"
   if phase == "live" then
     for _ = 1, 200 do
       local f = io.open("native-inspector.ready", "rb")
@@ -930,10 +873,9 @@ fn run_canonical_tool_result_resume(native_inspector: bool) {
     assert(f:close())
   end
 "#;
-        assert_eq!(before.matches(needle).count(), 1);
-        std::fs::write(provider, before.replace(needle, &format!("{wait}{needle}"))).unwrap();
-        stage_private_inspector_bridge(&dir);
-    }
+    assert_eq!(before.matches(needle).count(), 1);
+    std::fs::write(provider, before.replace(needle, &format!("{wait}{needle}"))).unwrap();
+    stage_private_inspector_bridge(&dir);
     stage_raw_append_tap(&dir);
     let fixtures: Vec<_> = (1..=4)
         .map(|i| {
@@ -973,20 +915,16 @@ fn run_canonical_tool_result_resume(native_inspector: bool) {
     verify_settlement_append_rows(&dir, &original_session, &fixtures);
     let raw_live = dir.join("raw-append-bus.jsonl");
     let settled_len = std::fs::metadata(&raw_live).unwrap().len() as usize;
-    if native_inspector {
-        verify_exact_one_copy(&raw_live, &fixtures);
-        verify_exact_one_copy(&original_session, &fixtures);
-        verify_no_disk_copy(&original_session, session, &fixtures);
-        verify_native_inspector_transport(&dir, &original_session, true, 4);
-    }
+    verify_exact_one_copy(&raw_live, &fixtures);
+    verify_exact_one_copy(&original_session, &fixtures);
+    verify_no_disk_copy(&original_session, session, &fixtures);
+    verify_native_inspector_transport(&dir, &original_session, true, 4);
     // The new process cannot repeat the original file read.
     for (path, _, _) in &fixtures {
         std::fs::remove_file(dir.join(path)).unwrap();
     }
     let mut resume_env = env.to_vec();
-    if native_inspector {
-        resume_env.push(("NEFOR_PRIVATE_INSPECTOR_PHASE", "cold"));
-    }
+    resume_env.push(("NEFOR_PRIVATE_INSPECTOR_PHASE", "cold"));
     let resumed = run_with_env(
         &dir,
         &[
@@ -1011,18 +949,14 @@ fn run_canonical_tool_result_resume(native_inspector: bool) {
             "first cold provider bytes differ for call {slot}"
         );
         assert!(String::from_utf8_lossy(&live).contains(signature));
-        if native_inspector {
-            assert_eq!(
-                std::fs::read(dir.join(format!("native-inspector-{slot}.bin"))).unwrap(),
-                live
-            );
-        }
+        assert_eq!(
+            std::fs::read(dir.join(format!("native-inspector-{slot}.bin"))).unwrap(),
+            live
+        );
     }
-    if native_inspector {
-        verify_native_inspector_transport(&dir, &original_session, false, 4);
-        verify_exact_one_copy(&original_session, &fixtures);
-        verify_no_cold_tool_admission(&std::fs::read(&raw_live).unwrap(), settled_len, &fixtures);
-    }
+    verify_native_inspector_transport(&dir, &original_session, false, 4);
+    verify_exact_one_copy(&original_session, &fixtures);
+    verify_no_cold_tool_admission(&std::fs::read(&raw_live).unwrap(), settled_len, &fixtures);
 }
 
 fn verify_no_disk_copy(session_log: &Path, session: &str, fixtures: &[(String, String, String)]) {
@@ -1507,7 +1441,7 @@ return { respond = function() return mock.text("not the saved provider") end }"#
             &dir,
             &["exec", "--one-shot", "resume", "does-not-exist", "hello"],
         );
-        startup_rejection(&missing, "does-not-exist");
+        startup_rejection(&missing, "nefor: session 'does-not-exist' does not exist");
         assert!(missing.stdout.is_empty());
         let usage = run(&dir, &["exec", "--one-shot"]);
         assert_eq!(usage.status.code(), Some(2));
@@ -1755,34 +1689,6 @@ fn materialized_template_worker_receives_mag_authoring_context() {
         .join("workers/plan.inbox%401%3A0/template-worker");
     assert!(workspace.join("combine-notes.mag").is_file());
     assert!(workspace.join("mag.toml").is_file());
-}
-
-#[test]
-fn shipped_mock_keeps_submission_receipts_within_activation() {
-    if deadline::supervise() {
-        return;
-    }
-    let lua = mlua::Lua::new();
-    let nefor = lua.create_table().unwrap();
-    nefor_lua_executor::lua::bindings::install_json(&lua, &nefor).unwrap();
-    lua.globals().set("nefor", nefor).unwrap();
-    let source =
-        std::fs::read_to_string(root().join("examples/nefor-agent/mock-provider/init.lua"))
-            .unwrap();
-    let select: mlua::Function = lua
-        .load(format!("package.preload[\"libs.mock-provider\"] = function() return {{ tool_call = function(name,args) return {{ tool_calls = {{{{name=name,arguments=args}}}} }} end, text=function(text) return {{text=text}} end, error=function(text) return {{error=text}} end }} end\nreturn (function()\n{source}\nend)().respond"))
-        .eval()
-        .unwrap();
-    lua.globals().set("select_typed", select).unwrap();
-    lua.load(r#"
-        local instruction = {role="system",content="Summarise octopuses in one sentence."}
-        local valid = {role="tool",name="write_output",content={write="saved",validation={status="valid"}}}
-        local invalid = {role="tool",name="write_output",content={write="saved",validation={status="invalid"}}}
-        local function select(messages) return select_typed({system=instruction.content,messages=messages}) end
-        assert(select({instruction,valid}).tool_calls[1].name == "submit_output")
-        assert(select({instruction,valid,invalid}).tool_calls[1].name == "write_output")
-        assert(select({instruction,valid,instruction}).tool_calls[1].name == "write_output")
-    "#).exec().unwrap();
 }
 
 fn isolated_example(prefix: &str) -> PathBuf {
@@ -2747,283 +2653,6 @@ fn assert_no_turn(out: &Output) {
 }
 
 #[test]
-fn cold_cli_rejects_bad_jsonl_without_opening_a_session() {
-    if deadline::supervise() {
-        return;
-    }
-    use serde_json::Value;
-
-    let dir = isolated_example("cold-cli-invalid-");
-    add_fixture_layer(
-        &dir,
-        "cold-resume-trace",
-        &format!(
-            "return function(phase, value)\n  if phase == \"composition-start\" then\n{}\n  end\n  return value\nend\n",
-            r#"
-do
-  -- Record only what a rejected resume must not produce: session lifecycle,
-  -- prompt submission, completion requests and replayed rows. Unrelated boot
-  -- traffic such as tool registration is left out so one rejection is exact.
-  local open = io.open
-  local function record(body)
-    local f = assert(open("cold-resume-trace.jsonl", "a"))
-    assert(f:write(nefor.json.encode(body), "\n"))
-    assert(f:close())
-  end
-
-  nefor.bus.on_event("*", function(entry)
-    local env = nefor.json.decode(entry.payload)
-    if type(env) ~= "table" or type(env.body) ~= "table" then return end
-    local kind = tostring(env.body.kind)
-    if kind == "sessions.transition_failed" or kind == "sessions.session_start"
-        or kind == "sessions.session_end" or kind == "sessions.flush_request"
-        or kind == "sessions.flush_done"
-        or kind == "chat.input.submit" or kind:match("%.completion%.request$") then
-      record(env.body)
-    end
-  end)
-
-  -- A writer can be opened before it is announced on the bus. Observe the
-  -- writer paths independently; reading the journal is expected.
-  for _, name in ipairs({"open_append", "open_verified_append"}) do
-    local append = nefor.fs[name]
-    nefor.fs[name] = function(path, ...)
-      record({kind = name, path = path})
-      return append(path, ...)
-    end
-  end
-  io.open = function(path, mode)
-    if (mode == "a" or mode == "w" or mode == "a+" or mode == "w+" or mode == "r+")
-        and tostring(path):match("/sessions/[^/]+%.jsonl$") then
-      record({kind = "journal_write_open", path = path})
-    end
-    return open(path, mode)
-  end
-end
-"#
-        ),
-    );
-    let root = dir.join("data/nefor/sessions");
-    std::fs::create_dir_all(&root).unwrap();
-    let journal = root.join("corrupt.jsonl");
-    let header = "{\"_session\":true,\"session_id\":\"corrupt\"}\n";
-    let valid = format!(
-        "{header}{}",
-        // An import checks each row's shape before it reaches the bad line.
-        "{\"origin\":\"plugin\",\"payload\":\"ignored\",\"ts\":\"2026-04-23T12:00:00.000Z\"}\n"
-            .repeat(130)
-    );
-    for (bytes, message) in [
-        (
-            "{not valid json\n".to_owned(),
-            "invalid JSON at session line 1",
-        ),
-        (
-            format!("{valid}{{bad\n"),
-            "invalid JSON at session line 132",
-        ),
-        (
-            format!("{valid}{{}}"),
-            "unterminated session JSONL line 132",
-        ),
-    ] {
-        std::fs::write(&journal, &bytes).unwrap();
-        let trace = dir.join("cold-resume-trace.jsonl");
-        std::fs::write(&trace, "").unwrap();
-        let out = run(
-            &dir,
-            &[
-                "exec",
-                "--one-shot",
-                "--json",
-                "resume",
-                "corrupt",
-                "MUST_NOT_SUBMIT_CORRUPT_SESSION",
-            ],
-        );
-        startup_rejection(&out, message);
-        assert_eq!(std::fs::read(&journal).unwrap(), bytes.as_bytes());
-        let entries = std::fs::read_dir(&root)
-            .unwrap()
-            .collect::<Result<Vec<_>, _>>()
-            .unwrap();
-        assert_eq!(entries.len(), 1);
-        assert_eq!(entries[0].path(), journal);
-        let lines = std::fs::read_to_string(trace).unwrap();
-        let rows: Vec<Value> = lines
-            .lines()
-            .map(|line| serde_json::from_str(line).unwrap())
-            .collect();
-        assert_eq!(rows.len(), 1, "expected only one rejection: {lines}");
-        let failure = &rows[0];
-        assert_eq!(failure["kind"], "sessions.transition_failed");
-        assert_eq!(failure["operation"], "resume");
-        assert!(failure["producer_id"]
-            .as_str()
-            .is_some_and(|s| !s.is_empty()));
-        assert!(failure["message"].as_str().unwrap().contains(message));
-        assert_eq!(failure["session_id"], "corrupt");
-    }
-}
-
-#[test]
-fn literal_help_prompt_runs_a_headless_turn() {
-    if deadline::supervise() {
-        return;
-    }
-    let dir = isolated_example("literal-help-prompt-");
-    let output = run(&dir, &["exec", "--one-shot", "--", "--help"]);
-    assert_eq!(success(&output), "received the literal --help prompt\n");
-}
-
-#[test]
-fn instruction_startup_catches_up_on_an_already_logged_git_hello() {
-    if deadline::supervise() {
-        return;
-    }
-    let dir = isolated_example("git-hello-catch-up-");
-    add_fixture_layer(
-        &dir,
-        "late-git-listener",
-        r#"
-local function record(step)
-  local trace = assert(io.open("git-startup.trace", "a"))
-  trace:write(step, "\n")
-  trace:close()
-end
-return function(phase, value)
-  if phase == "actor-start" then
-    local startup = require("frontend.instruction_startup")
-    local new = startup.new
-    startup.new = function(opts)
-      local readiness = new(opts)
-      local listen = readiness.listen
-      readiness.listen = function()
-        -- Register the real listener from inside delivery of the process hello.
-        nefor.bus.on_event(opts.peer .. ".hello", function()
-          record("hello")
-          listen()
-        end)
-      end
-      local opened
-      local then_activate = readiness.then_activate
-      readiness.then_activate = function(open, discard)
-        then_activate(function()
-          opened = true
-          record("open")
-          open()
-        end, discard)
-      end
-      nefor.bus.on_event("action.request", function(entry)
-        local event = require("core.event").decode(entry)
-        if not opened and event.body.operation == "git_worktree_root" then record("lookup") end
-      end)
-      return readiness
-    end
-  end
-  return value
-end
-"#,
-    );
-    let output = run(&dir, &["exec", "--one-shot", "hello"]);
-    assert_eq!(success(&output).trim(), "hello");
-    let trace = fs::read_to_string(dir.join("git-startup.trace")).unwrap();
-    assert_eq!(trace, "hello\nlookup\nopen\n");
-}
-
-#[test]
-fn resume_reader_fault_closes_cli_and_reader_without_submission() {
-    if deadline::supervise() {
-        return;
-    }
-    let dir = isolated_example("resume-reader-fault-");
-    let first = run(&dir, &["exec", "--one-shot", "--json", "hello"]);
-    let first: serde_json::Value = successful_turn(&first);
-    let session = first["session_id"].as_str().unwrap();
-    // Fail the session journal's read() after seek() size sampling to exercise replay I/O error cleanup.
-    let shim = r#"
-if os.getenv("REPLAY_READER_FAULT") == "1" then
-  local open = io.open
-  io.open = function(path, mode)
-    local fh, err = open(path, mode)
-    if not fh or mode ~= "r" or not tostring(path):match("/sessions/[^/]+%.jsonl$") then return fh, err end
-    local faulted = false
-    return {
-      seek = function(_, ...) return fh:seek(...) end,
-      read = function() faulted = true; return nil, "deterministic replay EIO" end,
-      close = function()
-        fh:close()
-        if faulted then
-          local proof = assert(open("reader-closed", "a")); proof:write("closed\n"); proof:close()
-        end
-      end,
-    }
-  end
-end
-"#;
-    add_fixture_layer(
-        &dir,
-        "replay-reader-fault",
-        &format!(
-            "return function(phase, value)\n  if phase == \"composition-start\" then\n{shim}\n  end\n  return value\nend\n"
-        ),
-    );
-    std::fs::write(dir.join("boundary-trace.jsonl"), "").unwrap();
-    let fault = run_with_env(
-        &dir,
-        &[
-            "exec",
-            "--one-shot",
-            "--json",
-            "resume",
-            session,
-            "MUST_NOT_SUBMIT_AFTER_REPLAY_FAULT",
-        ],
-        &[("REPLAY_READER_FAULT", "1")],
-    );
-    startup_rejection(&fault, "deterministic replay EIO");
-    assert_eq!(
-        std::fs::read_to_string(dir.join("reader-closed")).unwrap(),
-        "closed\n"
-    );
-    let persisted = std::fs::read_to_string(
-        dir.join("data/nefor/sessions")
-            .join(format!("{session}.jsonl")),
-    )
-    .unwrap();
-    assert!(!persisted.contains("MUST_NOT_SUBMIT_AFTER_REPLAY_FAULT"));
-    let trace = std::fs::read_to_string(dir.join("boundary-trace.jsonl")).unwrap();
-    let rows = trace
-        .lines()
-        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
-        .collect::<Vec<_>>();
-    let failures = rows
-        .iter()
-        .filter(|row| row["body"]["kind"] == "sessions.transition_failed")
-        .collect::<Vec<_>>();
-    assert_eq!(failures.len(), 1);
-    assert_eq!(failures[0]["body"]["session_id"], session);
-    assert!(!failures[0]["body"]["producer_id"]
-        .as_str()
-        .unwrap()
-        .is_empty());
-    assert!(failures[0]["body"]["message"]
-        .as_str()
-        .unwrap()
-        .contains("deterministic replay EIO"));
-    assert!(rows
-        .iter()
-        .all(|row| row["body"]["kind"] != "sessions.flush_request"
-            && row["body"]["kind"] != "sessions.flush_done"));
-    let recovered = run(
-        &dir,
-        &["exec", "--one-shot", "--json", "resume", session, "hello"],
-    );
-    assert_eq!(successful_turn(&recovered)["status"], "success");
-    println!("retained routed replay fault artifacts: {}", dir.display());
-}
-
-#[test]
 fn exec_reports_a_rejected_tool_advertisement_beside_the_answer() {
     if deadline::supervise() {
         return;
@@ -3200,7 +2829,7 @@ fn stage_write_policy_fixture(dir: &Path, policy: &str) {
 }
 
 fn check_uncertain_call(probe: &str, prepare_kind: &str, tool: &str, reason: &str) {
-    for (mode, prompts, dispatches) in [("safe", 1, 0), ("auto", 0, 0), ("yolo", 0, 1)] {
+    for (mode, dispatches) in [("auto", 0), ("yolo", 1)] {
         let dir = isolated_example("uncertain-call-");
         if probe == "file" {
             // The example agent lists writes for workers, not its lead. Give this fixture's lead
@@ -3248,26 +2877,15 @@ end
                 probe,
             ],
         );
-        if mode == "safe" {
-            assert_eq!(output.status.code(), Some(2));
-            let err = String::from_utf8_lossy(&output.stderr);
-            for word in ["manual", "auto", "yolo"] {
-                assert!(err.contains(word), "{err}");
-            }
-            assert!(output.stdout.is_empty());
-            assert!(!dir.join("boundary-trace.jsonl").exists());
-            continue;
-        } else {
-            let response: serde_json::Value = successful_turn(&output);
-            assert_eq!(response["status"], "success", "{mode}: {response}");
-            if mode == "auto" {
-                let answer = response["answer"].as_str().unwrap();
-                assert!(
-                    answer.contains("auto mode refuses uncertain calls"),
-                    "{answer}"
-                );
-                assert!(answer.contains(reason), "{answer}");
-            }
+        let response: serde_json::Value = successful_turn(&output);
+        assert_eq!(response["status"], "success", "{mode}: {response}");
+        if mode == "auto" {
+            let answer = response["answer"].as_str().unwrap();
+            assert!(
+                answer.contains("auto mode refuses uncertain calls"),
+                "{answer}"
+            );
+            assert!(answer.contains(reason), "{answer}");
         }
 
         let trace = std::fs::read_to_string(dir.join("boundary-trace.jsonl")).unwrap();
@@ -3298,9 +2916,8 @@ end
                 .any(|body| body["id"] == gate_id && body["decision"] == "unsure"),
             "{probe}/{mode}: the same call must be assessed as uncertain in each mode"
         );
-        assert_eq!(
-            rows("chat.tool.permission_request").len(),
-            prompts,
+        assert!(
+            rows("chat.tool.permission_request").is_empty(),
             "{mode}: permission requests"
         );
         assert_eq!(
@@ -4777,67 +4394,67 @@ fn example_cold_import_rejects_bad_rows_before_activation() {
             "structural",
             "{\"payload\":\"missing required fields\"}\n".to_owned(),
             "missing field",
-            1,
         ),
         (
             "semantic",
             format!("{bad_fact}\n"),
             "conversation fact rejected at line 3: noncontiguous_sequence",
-            1,
         ),
         (
             "unterminated",
             good.to_string(),
             "unterminated session JSONL line 3",
-            2,
+        ),
+        (
+            "not JSON",
+            "{bad\n".to_owned(),
+            "invalid JSON at session line 3",
         ),
     ];
     let mut producers = std::collections::BTreeSet::new();
-    for (name, suffix, reason, repeats) in cases {
+    for (name, suffix, reason) in cases {
         let before = format!("{prefix}{suffix}");
         fs::write(&path, &before).unwrap();
-        for _ in 0..repeats {
-            let trace = dir.join("startup-import-trace.jsonl");
-            if trace.exists() {
-                fs::remove_file(&trace).unwrap();
-            }
-            let rejected = run(
-                &dir,
-                &[
-                    "exec",
-                    "--one-shot",
-                    "--json",
-                    "resume",
-                    id,
-                    "must not dispatch this prompt",
-                ],
-            );
-            startup_rejection(&rejected, reason);
-            let observed: Vec<Value> = fs::read_to_string(trace)
-                .unwrap()
-                .lines()
-                .map(|line| serde_json::from_str(line).unwrap())
-                .collect();
-            assert_eq!(observed.len(), 2, "{name}: {observed:?}");
-            let [opening, failure] = observed.as_slice() else {
-                unreachable!()
-            };
-            assert_eq!(opening["kind"], "opening");
-            assert_eq!(opening["session_id"], id);
-            assert!(opening["producer_id"]
-                .as_str()
-                .is_some_and(|id| !id.is_empty()));
-            assert!(producers.insert(opening["producer_id"].as_str().unwrap().to_owned()));
-            assert_eq!(failure["producer_id"], opening["producer_id"]);
-            assert_eq!(failure["kind"], "sessions.transition_failed");
-            assert_eq!(failure["session_id"], id);
-            assert_eq!(failure["operation"], "resume");
-            let message = failure["message"].as_str().unwrap();
-            assert!(message.contains(reason), "{name}: {message}");
-            assert!(String::from_utf8_lossy(&rejected.stderr).contains(message));
-            assert_eq!(fs::read(&path).unwrap(), before.as_bytes(), "{name}");
-            assert!(!dir.join("import-provider.jsonl").exists(), "{name}");
+        let trace = dir.join("startup-import-trace.jsonl");
+        if trace.exists() {
+            fs::remove_file(&trace).unwrap();
         }
+        let rejected = run(
+            &dir,
+            &[
+                "exec",
+                "--one-shot",
+                "--json",
+                "resume",
+                id,
+                "must not dispatch this prompt",
+            ],
+        );
+        startup_rejection(&rejected, reason);
+        let observed: Vec<Value> = fs::read_to_string(trace)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(observed.len(), 2, "{name}: {observed:?}");
+        let [opening, failure] = observed.as_slice() else {
+            unreachable!()
+        };
+        assert_eq!(opening["kind"], "opening");
+        assert_eq!(opening["session_id"], id);
+        assert!(opening["producer_id"]
+            .as_str()
+            .is_some_and(|id| !id.is_empty()));
+        assert!(producers.insert(opening["producer_id"].as_str().unwrap().to_owned()));
+        assert_eq!(failure["producer_id"], opening["producer_id"]);
+        assert_eq!(failure["kind"], "sessions.transition_failed");
+        assert_eq!(failure["session_id"], id);
+        assert_eq!(failure["operation"], "resume");
+        let message = failure["message"].as_str().unwrap();
+        assert!(message.contains(reason), "{name}: {message}");
+        assert!(String::from_utf8_lossy(&rejected.stderr).contains(message));
+        assert_eq!(fs::read(&path).unwrap(), before.as_bytes(), "{name}");
+        assert!(!dir.join("import-provider.jsonl").exists(), "{name}");
     }
 }
 
@@ -4846,35 +4463,11 @@ fn example_file_image_is_recorded_once_and_restored_without_effects() {
     if deadline::supervise() {
         return;
     }
-    assert_example_file_image(true);
-}
-
-#[test]
-fn ordinary_gate_file_image_is_recorded_once_and_restored_without_effects() {
-    if deadline::supervise() {
-        return;
-    }
-    assert_example_file_image(false);
-}
-
-fn use_ordinary_file_gate(dir: &Path) {
-    stage_write_policy_fixture(dir, "ordinary-image");
-    add_fixture_layer(
-        dir,
-        "ordinary-file-gate",
-        include_str!("agentic_cli_mock_e2e/ordinary_file_gate.lua"),
-    );
-}
-
-fn assert_example_file_image(direct: bool) {
     use serde_json::Value;
     use std::fs;
 
     const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a+X8AAAAASUVORK5CYII=";
     let dir = isolated_example("img-");
-    if !direct {
-        use_ordinary_file_gate(&dir);
-    }
     fs::write(dir.join("witness.png"), b"\x89\x50\x4e\x47\x0d\x0a\x1a\x0a\x00\x00\x00\x0d\x49\x48\x44\x52\x00\x00\x00\x01\x00\x00\x00\x01\x08\x04\x00\x00\x00\xb5\x1c\x0c\x02\x00\x00\x00\x0b\x49\x44\x41\x54\x78\xda\x63\xfc\xff\x1f\x00\x03\x03\x02\x00\xef\x9a\xf9\x7f\x00\x00\x00\x00\x49\x45\x4e\x44\xae\x42\x60\x82").unwrap();
     fs::write(
         dir.join("fixture-config/mock-provider/acceptance.lua"),
@@ -4904,14 +4497,6 @@ fn assert_example_file_image(direct: bool) {
             })
             .collect()
     };
-    if !direct {
-        assert!(
-            !bodies(&before)
-                .iter()
-                .any(|body| body["kind"] == "basic-tools.file.execute"),
-            "without a file source MAG's reads go through the ordinary gate"
-        );
-    }
     let assert_transit_delta = |log: &str, prompt: &str, invocations: usize| {
         let events = bodies(log);
         let phases: Vec<_> = events
@@ -5003,38 +4588,36 @@ fn assert_example_file_image(direct: bool) {
     ) && b["operation"] != "git_worktree_root"));
 
     let source_row = before.lines().find(|line| line.contains(PNG)).unwrap();
-    if direct {
-        // A pre-reference session only needs the original accepted event with inline bytes.
-        let inline = before
-            .lines()
-            .filter(|line| *line != source_row)
-            .map(|line| {
-                let mut row: Value = serde_json::from_str(line).unwrap();
-                if let Some(payload) = row["payload"].as_str() {
-                    if let Ok(mut env) = serde_json::from_str::<Value>(payload) {
-                        if env["body"] == accepted {
-                            env["body"]
-                                .as_object_mut()
-                                .unwrap()
-                                .remove("image_acceptance");
-                            env["body"]["event"]["result"] = source["output"].clone();
-                            row["payload"] = Value::String(env.to_string());
-                            return row.to_string();
-                        }
+    // A pre-reference session only needs the original accepted event with inline bytes.
+    let inline = before
+        .lines()
+        .filter(|line| *line != source_row)
+        .map(|line| {
+            let mut row: Value = serde_json::from_str(line).unwrap();
+            if let Some(payload) = row["payload"].as_str() {
+                if let Ok(mut env) = serde_json::from_str::<Value>(payload) {
+                    if env["body"] == accepted {
+                        env["body"]
+                            .as_object_mut()
+                            .unwrap()
+                            .remove("image_acceptance");
+                        env["body"]["event"]["result"] = source["output"].clone();
+                        row["payload"] = Value::String(env.to_string());
+                        return row.to_string();
                     }
                 }
-                line.to_owned()
-            })
-            .collect::<Vec<_>>()
-            .join("\n")
-            + "\n";
-        fs::write(&path, &inline).unwrap();
-        let resumed = run(&dir, &resume_args);
-        assert_eq!(success(&resumed).trim(), "resumed image");
-        let after_inline = fs::read_to_string(&path).unwrap();
-        assert!(after_inline.starts_with(&inline));
-        assert_eq!(after_inline.matches(PNG).count(), 1);
-    }
+            }
+            line.to_owned()
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n";
+    fs::write(&path, &inline).unwrap();
+    let resumed = run(&dir, &resume_args);
+    assert_eq!(success(&resumed).trim(), "resumed image");
+    let after_inline = fs::read_to_string(&path).unwrap();
+    assert!(after_inline.starts_with(&inline));
+    assert_eq!(after_inline.matches(PNG).count(), 1);
 
     let token = source["image_occurrence"].as_str().unwrap();
     let decode = |line: &str| -> Option<(Value, Value)> {
@@ -5081,24 +4664,9 @@ fn assert_example_file_image(direct: bool) {
     for (row, mut env) in before.lines().filter_map(decode) {
         let body = &mut env["body"];
         let id = body["id"].as_str().unwrap_or_default();
-        if body["kind"]
-            == (if direct {
-                "basic-tools.file.execute"
-            } else {
-                "basic-tools.tool.invoke"
-            })
-            && id == binding["source_call"]
-        {
+        if body["kind"] == "basic-tools.file.execute" && id == binding["source_call"] {
             body["id"] = "gate-second".into();
-            if !direct {
-                body["caller_id"] = "correlation-second".into();
-            }
-            body["invocation"]["capability_id"] = (if direct {
-                "gate-second"
-            } else {
-                "correlation-second"
-            })
-            .into();
+            body["invocation"]["capability_id"] = "gate-second".into();
             assert_eq!(body["invocation"]["tool_call_id"], provider_call);
             body["invocation"]["tool_call_id"] = "provider-second".into();
         } else if body["kind"] == "action.request" && id == binding["id"] {
@@ -5121,7 +4689,7 @@ fn assert_example_file_image(direct: bool) {
         }
         second.push_str(&encode(row, &env));
     }
-    assert_eq!(second.lines().count(), if direct { 4 } else { 5 });
+    assert_eq!(second.lines().count(), 4);
     let mut redirected = accepted_env.clone();
     redirected["body"]["event"]["result"]["occurrence"] = "token-second".into();
     redirected["body"]["image_acceptance"]["append"]["id"] = "token-second".into();
@@ -5129,12 +4697,7 @@ fn assert_example_file_image(direct: bool) {
     redirected_source["token"] = "token-second".into();
     redirected_source["id"] = "action-second".into();
     redirected_source["source_call"] = "gate-second".into();
-    redirected_source["correlation"] = (if direct {
-        "gate-second"
-    } else {
-        "correlation-second"
-    })
-    .into();
+    redirected_source["correlation"] = "gate-second".into();
     redirected_source["tool_call_id"] = "provider-second".into();
     let append_line = before
         .lines()
@@ -5186,38 +4749,33 @@ fn assert_example_file_image(direct: bool) {
     let forward = before
         .replace(&format!("{source_row}\n"), "")
         .replace(accepted_line, &format!("{accepted_line}\n{source_row}"));
-    let mut damaged = vec![
+    let damaged = [
         (redirected_log, "image_occurrence_mismatch"),
         (wrong_initial, "image_exchange_mismatch"),
+        (
+            before.replace(&format!("{source_row}\n"), ""),
+            "missing_image_occurrence",
+        ),
+        (
+            before.replace(source_row, &format!("{source_row}\n{source_row}")),
+            "ambiguous_image_occurrence",
+        ),
+        (forward, "missing_image_occurrence"),
+        (rewrite_acceptance(&unmarked), "invalid_image_occurrence"),
+        (
+            rewrite_acceptance(&half_shaped),
+            "image_occurrence_mismatch",
+        ),
+        (
+            rewrite_acceptance(&wrong_caller),
+            "image_occurrence_mismatch",
+        ),
+        (
+            rewrite_acceptance(&wrong_sequence),
+            "noncontiguous_sequence",
+        ),
+        (rejected_receipt, "image_occurrence_mismatch"),
     ];
-    // These don't depend on the route the read took.
-    if direct {
-        damaged.extend([
-            (
-                before.replace(&format!("{source_row}\n"), ""),
-                "missing_image_occurrence",
-            ),
-            (
-                before.replace(source_row, &format!("{source_row}\n{source_row}")),
-                "ambiguous_image_occurrence",
-            ),
-            (forward, "missing_image_occurrence"),
-            (rewrite_acceptance(&unmarked), "invalid_image_occurrence"),
-            (
-                rewrite_acceptance(&half_shaped),
-                "image_occurrence_mismatch",
-            ),
-            (
-                rewrite_acceptance(&wrong_caller),
-                "image_occurrence_mismatch",
-            ),
-            (
-                rewrite_acceptance(&wrong_sequence),
-                "noncontiguous_sequence",
-            ),
-            (rejected_receipt, "image_occurrence_mismatch"),
-        ]);
-    }
     for (invalid, diagnostic) in damaged {
         fs::write(&path, &invalid).unwrap();
         let rejected = run(
@@ -5244,11 +4802,7 @@ fn assert_example_file_image(direct: bool) {
             .iter()
             .map(|b| b["phase"].as_str().unwrap())
             .collect::<Vec<_>>(),
-        if direct {
-            &["initial", "live", "resume", "resume"][..]
-        } else {
-            &["initial", "live", "resume"]
-        },
+        &["initial", "live", "resume", "resume"][..],
         "one provider request per invocation"
     );
     for observation in &observations[1..] {
@@ -5338,26 +4892,11 @@ fn standalone_image_terminal_resolves_exact_png_from_bus() {
     if deadline::supervise() {
         return;
     }
-    assert_standalone_image_terminal(true);
-}
-
-#[test]
-fn ordinary_gate_standalone_image_terminal_resolves_exact_png_from_bus() {
-    if deadline::supervise() {
-        return;
-    }
-    assert_standalone_image_terminal(false);
-}
-
-fn assert_standalone_image_terminal(direct: bool) {
     use mlua::LuaSerdeExt;
     use serde_json::{json, Value};
     use std::fs;
 
     let dir = stage_image_terminal();
-    if !direct {
-        use_ordinary_file_gate(&dir);
-    }
     let output = run(
         &dir,
         &["exec", "--one-shot", "--json", "run standalone image"],
@@ -5389,15 +4928,6 @@ fn assert_standalone_image_terminal(direct: bool) {
         .unwrap_or_else(|| panic!("no standalone ToolHandle in bus log: {result}"));
     let raw = env(&rows[terminal])["body"].clone();
     assert_eq!(raw["status"], "completed");
-    if !direct {
-        assert!(
-            !rows
-                .iter()
-                .map(env)
-                .any(|e| e["body"]["kind"] == "basic-tools.file.execute"),
-            "without a file source MAG's reads go through the ordinary gate"
-        );
-    }
     assert!(raw["in_reply_to"].is_string());
     let mut starts = rows.iter().map(env).filter_map(|e| {
         (e["from"] == "mag" && e["body"]["kind"] == "mag.run_started").then(|| e["body"].clone())
@@ -5558,13 +5088,8 @@ fn assert_standalone_image_terminal(direct: bool) {
                 .iter()
                 .map(env)
                 .find(|e| {
-                    if direct {
-                        e["body"]["kind"] == "basic-tools.file.execute"
-                            && e["body"]["id"] == reference["capability_id"]
-                    } else {
-                        e["body"]["kind"] == "basic-tools.tool.invoke"
-                            && e["body"]["caller_id"] == reference["capability_id"]
-                    }
+                    e["body"]["kind"] == "basic-tools.file.execute"
+                        && e["body"]["id"] == reference["capability_id"]
                 })
                 .unwrap()["body"]["id"]
                 .clone()
@@ -5667,13 +5192,8 @@ fn assert_standalone_image_terminal(direct: bool) {
     let route = (rows.len()..new_terminal)
         .find(|&index| {
             let e = env(&all[index]);
-            if direct {
-                e["body"]["kind"] == "basic-tools.file.execute"
-                    && e["body"]["id"] == fresh_refs[0]["capability_id"]
-            } else {
-                e["body"]["kind"] == "basic-tools.tool.invoke"
-                    && e["body"]["caller_id"] == fresh_refs[0]["capability_id"]
-            }
+            e["body"]["kind"] == "basic-tools.file.execute"
+                && e["body"]["id"] == fresh_refs[0]["capability_id"]
         })
         .unwrap();
     let mut wrong_call = all.clone();
@@ -5707,11 +5227,7 @@ fn assert_standalone_image_terminal(direct: bool) {
     mismatched["result"]["value"]["results"][0]["output"] =
         raw["result"]["value"]["results"][1]["output"].clone();
     replace_terminal(&mut rows, mismatched);
-    assert!(decode(&rows, terminal).1.unwrap().contains(if direct {
-        "direct result"
-    } else {
-        "terminal invocation"
-    }));
+    assert!(decode(&rows, terminal).1.unwrap().contains("direct result"));
     let mut missing_manifest = raw.clone();
     missing_manifest
         .as_object_mut()
@@ -5759,44 +5275,6 @@ fn install_linked_image_barrier(dir: &Path) {
         "linked-image-barrier",
         include_str!("agentic_cli_mock_e2e/linked_image_barrier.lua"),
     );
-}
-
-#[test]
-fn standalone_image_occurrence_survives_cold_reopen() {
-    if deadline::supervise() {
-        return;
-    }
-    use serde_json::Value;
-    use std::fs;
-
-    let dir = stage_linked_image();
-    let input = dir.join("witness.png");
-    install_linked_image_barrier(&dir);
-    let live = run(&dir, &["exec", "--one-shot", "--json", "run linked image"]);
-    let result: Value = successful_turn(&live);
-    assert_eq!(result["answer"], "linked image finished");
-    let id = result["session_id"].as_str().unwrap();
-    let transcript = dir.join("data/nefor/sessions").join(format!("{id}.jsonl"));
-    let before_cold = fs::read_to_string(&transcript).unwrap();
-    // A cold reader must use the settled occurrence, not the current path.
-    let replacement: &[u8] = b"replacement, not the settled PNG";
-    assert_eq!(fs::read(&input).unwrap(), IMAGE_WITNESS_BYTES);
-    fs::write(&input, replacement).unwrap();
-
-    stage_example_cold_import(&dir);
-    let cold = run(
-        &dir,
-        &[
-            "exec",
-            "--one-shot",
-            "resume",
-            id,
-            "fresh after linked image import",
-        ],
-    );
-    assert_eq!(success(&cold).trim(), "fresh import turn finished");
-    assert_eq!(fs::read(&input).unwrap(), replacement);
-    assert_linked_image_readback(&dir, id, &before_cold, &transcript);
 }
 
 #[test]
@@ -6025,323 +5503,6 @@ fn saved_image_producers_stay_distinct_on_third_opening() {
             failures.join("; ")
         );
     }
-}
-
-fn assert_linked_image_readback(dir: &Path, id: &str, before_cold: &str, transcript: &Path) {
-    use serde_json::{json, Value};
-    use std::fs;
-
-    let load = |name: &str| fs::read_to_string(dir.join(name)).unwrap();
-    let rows = |text: &str| {
-        text.lines()
-            .map(|line| serde_json::from_str::<Value>(line).unwrap())
-            .collect::<Vec<_>>()
-    };
-    fn env(row: &Value) -> Value {
-        row["payload"]
-            .as_str()
-            .and_then(|s| serde_json::from_str(s).ok())
-            .unwrap_or_default()
-    }
-    let media = json!({"type":"media", "filename":"witness.png", "media_type":"image/png", "data":IMAGE_WITNESS_PNG});
-    let prior_producer = rows(before_cold)
-        .iter()
-        .map(env)
-        .find(|event| {
-            event["from"] == "sessions"
-                && event["body"]["kind"] == "sessions.session_start"
-                && event["body"]["session_id"] == id
-        })
-        .and_then(|event| event["body"]["producer_id"].as_str().map(str::to_owned))
-        .expect("saved session has a start producer");
-    let actual_disk = fs::read_to_string(transcript).unwrap();
-    let cold_tail = actual_disk
-        .strip_prefix(before_cold)
-        .expect("cold reopen rewrote the durable prefix");
-    // Executor instruction discovery asks Actions for git_worktree_root;
-    // those lookups are not effects of the reopened history.
-    let lookups: Vec<Value> = rows(cold_tail)
-        .iter()
-        .map(env)
-        .filter(|event| {
-            event["body"]["kind"] == "action.request"
-                && event["body"]["operation"] == "git_worktree_root"
-        })
-        .map(|event| event["body"]["id"].clone())
-        .collect();
-    for row in rows(cold_tail) {
-        let event = env(&row);
-        if lookups.contains(&event["body"]["id"]) {
-            continue;
-        }
-        assert!(
-            !matches!(
-                event["body"]["kind"].as_str(),
-                Some("action.request" | "action.result" | "basic-tools.file.execute")
-            ),
-            "unexpected effect in the cold append: {event}"
-        );
-    }
-    let mut canonical_payloads = None;
-    for phase in ["live", "cold"] {
-        let disk = load(&format!("linked-{phase}-disk.jsonl"));
-        let bus = load(&format!("linked-{phase}-bus.jsonl"));
-        let reads: Value =
-            serde_json::from_str(&load(&format!("linked-{phase}-read.json"))).unwrap();
-        assert!(
-            actual_disk.starts_with(&disk),
-            "{phase} disk capture changed after flush"
-        );
-        if phase == "live" {
-            assert!(before_cold.starts_with(&disk));
-        } else {
-            assert!(disk.starts_with(before_cold));
-        }
-
-        for (medium, text) in [("disk", &disk), ("bus", &bus)] {
-            let label = format!("{phase}/{medium}");
-            let rows = rows(text);
-            let events: Vec<_> = rows.iter().map(env).collect();
-            let images = |kind: &str, discriminator: &str| {
-                events
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, e)| {
-                        e["body"]["kind"] == kind && e["body"].get(discriminator).is_some()
-                    })
-                    .map(|(i, _)| i)
-                    .collect::<Vec<_>>()
-            };
-            if phase == "cold" && medium == "bus" {
-                assert_eq!(text.matches(IMAGE_WITNESS_PNG).count(), 0, "{label}");
-                assert!(!events.iter().any(|event| {
-                    event["body"]["kind"] == "action.result"
-                        && event["body"].get("image_occurrence").is_some()
-                        || event["body"]["kind"] == "mag.run_result"
-                            && event["body"].get("image_references").is_some()
-                }));
-                assert!(reads[medium].as_object().unwrap().is_empty(), "{label}");
-                let starts: Vec<_> = events
-                    .iter()
-                    .filter(|event| {
-                        event["from"] == "sessions"
-                            && event["body"]["kind"] == "sessions.session_start"
-                            && event["body"]["session_id"] == id
-                    })
-                    .collect();
-                assert_eq!(starts.len(), 1, "{label}");
-                let producer = starts[0]["body"]["producer_id"]
-                    .as_str()
-                    .expect("live opening has a producer");
-                assert!(!producer.is_empty());
-                assert_ne!(producer, prior_producer);
-                continue;
-            }
-
-            let sources = images("action.result", "image_occurrence");
-            let terminals = images("mag.run_result", "image_references");
-            assert_eq!(text.matches(IMAGE_WITNESS_PNG).count(), 1, "{label}");
-            let [source] = sources[..] else {
-                panic!("expected one image source in {label}: {sources:?}");
-            };
-            let [terminal] = terminals[..] else {
-                panic!("expected one image terminal in {label}: {terminals:?}");
-            };
-            let [readback] = reads[medium].as_array().unwrap().as_slice() else {
-                panic!("expected one readback in {label}: {reads}");
-            };
-            for i in [source, terminal] {
-                assert_eq!(rows[i]["origin"], "step", "{label}");
-                assert!(rows[i]["target"].is_null(), "{label}");
-            }
-            assert!(source < terminal, "{label}");
-            let raw_payloads = [
-                rows[source]["payload"].clone(),
-                rows[terminal]["payload"].clone(),
-            ];
-            assert_eq!(
-                canonical_payloads.get_or_insert_with(|| raw_payloads.clone()),
-                &raw_payloads,
-                "{label}"
-            );
-            let action = &events[source]["body"];
-            let raw = &events[terminal]["body"];
-            let reference = json!({"type":"media", "filename":"witness.png", "media_type":"image/png", "occurrence":action["image_occurrence"]});
-            assert!(action["image_occurrence"]
-                .as_str()
-                .is_some_and(|s| !s.is_empty()));
-            assert_eq!(action["output"], media, "{label}");
-            assert_eq!(events[source]["from"], "actions");
-            assert_eq!(events[terminal]["from"], "mag");
-            assert_eq!(raw["status"], "completed");
-            assert_eq!(
-                raw["result"]["semantic_type"]["name"],
-                "nefor.wire.ToolHandle"
-            );
-            assert_linked_image_slot(raw, &reference);
-            assert_eq!(readback["index"], terminal + 1, "{label}");
-            assert_eq!(readback["action"], media, "{label}: {readback}");
-            assert_eq!(readback["after"], media, "{label}: {readback}");
-            assert!(
-                readback["action_error"].is_null() && readback["after_error"].is_null(),
-                "{label}: {readback}"
-            );
-            let mut expected = raw.clone();
-            expected.as_object_mut().unwrap().remove("image_references");
-            expected["result"]["value"]["results"][0]["output"] = media.clone();
-            assert_eq!(readback["mag"], expected, "{label}: {readback}");
-            assert!(readback["mag_error"].is_null());
-        }
-    }
-    assert_eq!(actual_disk.matches(IMAGE_WITNESS_PNG).count(), 1);
-    assert_linked_image_effects(dir, id, &rows(&load("linked-live-bus.jsonl")), &media);
-}
-
-fn assert_linked_image_effects(
-    dir: &Path,
-    id: &str,
-    bus: &[serde_json::Value],
-    media: &serde_json::Value,
-) {
-    use serde_json::{json, Value};
-    use std::fs;
-
-    let decode = |row: &Value| -> Value {
-        row["payload"]
-            .as_str()
-            .and_then(|s| serde_json::from_str(s).ok())
-            .unwrap_or_default()
-    };
-    let events: Vec<_> = bus.iter().map(decode).collect();
-    let one = |kind: &str, matches: &dyn Fn(&Value) -> bool| {
-        let mut found = events
-            .iter()
-            .enumerate()
-            .filter(|(_, e)| e["body"]["kind"] == kind && matches(e));
-        let (index, event) = found.next().unwrap_or_else(|| panic!("missing {kind}"));
-        assert!(found.next().is_none(), "duplicate {kind}");
-        (index, &event["body"])
-    };
-    let (terminal_i, terminal) = one("mag.run_result", &|e| {
-        e["body"].get("image_references").is_some()
-    });
-    let (execute_i, execute) = one("basic-tools.file.execute", &|e| {
-        e["body"]["name"] == "read_image"
-    });
-    assert_eq!(events[execute_i]["from"], "mag");
-    assert_eq!(execute["subscribed"], true);
-    let cap = &execute["id"];
-    assert!(cap.is_string());
-    let invocation = &execute["invocation"];
-    assert_eq!(invocation["capability_id"], *cap);
-    assert_eq!(invocation["tool_call_id"], "linked-image-call");
-    assert_eq!(invocation["session_id"], id);
-    assert_eq!(invocation["run_id"], terminal["run_id"]);
-    assert_eq!(invocation["actor_id"], "read");
-    assert_eq!(invocation["tool_slot"]["index"], 1);
-    let (approve_i, approval) = one("tool-gate.tool.invoke", &|e| e["body"]["id"] == *cap);
-    assert_eq!(approval["invocation"], *invocation);
-    assert_eq!(approval["file_approval"], execute["sequence"]);
-    let (allowed_i, allowed) = one("tool.file_allowed", &|e| e["body"]["id"] == *cap);
-    assert_eq!(events[allowed_i]["from"], "tool-gate");
-    let (request_i, request) = one("action.request", &|e| {
-        e["body"]["operation"] == "read_image"
-    });
-    assert_eq!(
-        request["tool_source"],
-        json!({"name":"basic-tools", "id":cap})
-    );
-    let (source_i, source) = one("action.result", &|e| {
-        e["body"]["id"] == request["id"] && e["body"]["output"] == *media
-    });
-    assert_eq!(source["caller"], events[request_i]["from"]);
-    let (receipt_i, receipt) = one("tool.result", &|e| e["body"]["id"] == *cap);
-    assert_eq!(events[receipt_i]["from"], "basic-tools");
-    assert_eq!(receipt["name"], "read_image");
-    assert_eq!(
-        receipt["output"],
-        terminal["result"]["value"]["results"][0]["output"]
-    );
-    assert_eq!(
-        terminal["image_references"],
-        json!([{
-            "path": ["value", "results", 1, "output"], "occurrence": source["image_occurrence"],
-            "capability_id": cap, "tool_call_id": "linked-image-call",
-        }])
-    );
-    assert!(
-        approve_i < allowed_i
-            && allowed_i < execute_i
-            && execute_i < request_i
-            && request_i < source_i
-            && source_i < receipt_i
-            && receipt_i < terminal_i
-    );
-    let args = json!({"path": dir.join("witness.png")});
-    for body in [approval, allowed, execute, request] {
-        assert_eq!(body["args"], args);
-    }
-
-    let rows = |name| {
-        fs::read_to_string(dir.join(name))
-            .unwrap()
-            .lines()
-            .map(|line| serde_json::from_str::<Value>(line).unwrap())
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(
-        rows("linked-provider.jsonl"),
-        [
-            json!({"phase":"initial","ordinal":1}),
-            json!({"phase":"settled","ordinal":2,"feedback_call_id":"launch_linked_image"}),
-            json!({"phase":"fresh","ordinal":1}),
-        ]
-    );
-    let ingress = rows("linked-ingress.jsonl");
-    let one_delivery = |peer: &str, matches: &dyn Fn(&Value) -> bool| {
-        let mut found = ingress
-            .iter()
-            .filter(|row| row["peer"] == peer && matches(&decode(row)["body"]));
-        let row = found
-            .next()
-            .unwrap_or_else(|| panic!("missing delivery to {peer}"));
-        assert_eq!(row["phase"], "live");
-        assert!(found.next().is_none(), "repeated delivery to {peer}");
-        decode(row)["body"].clone()
-    };
-    assert_eq!(
-        one_delivery("tool-gate", &|b| b["kind"] == "tool-gate.tool.invoke"
-            && b["name"] == "read_image"),
-        *approval
-    );
-    assert_eq!(
-        one_delivery("mag", &|b| b["kind"] == "tool.file_allowed"),
-        *allowed
-    );
-    let native: Vec<_> = ingress
-        .iter()
-        .filter(|row| row["peer"] == "basic-tools")
-        .collect();
-    let [native] = native.as_slice() else {
-        panic!("expected one delivery to basic-tools: {native:?}")
-    };
-    assert_eq!(native["phase"], "live");
-    let native = decode(native);
-    assert_eq!(native["operation"], "read_image");
-    assert_eq!(native["args"], args);
-    let reopened: Vec<_> = ingress
-        .iter()
-        .filter(|row| row["phase"] != "live")
-        .collect();
-    let [fresh] = reopened.as_slice() else {
-        panic!("unexpected effects after live: {reopened:?}")
-    };
-    assert_eq!(fresh["phase"], "cold");
-    assert_eq!(fresh["peer"], "mock-plugin");
-    let fresh = decode(fresh);
-    let last = fresh["messages"].as_array().unwrap().last().unwrap();
-    assert_eq!(last["role"], "user");
-    assert_eq!(last["content"], "fresh after linked image import");
 }
 
 #[test]

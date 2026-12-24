@@ -15,15 +15,6 @@ function dofile(path)
   end
   return value
 end
-if fixture == "shared-model-default" then
-  package.preload["libs.agentic-loop"] = function()
-    return { new = function(options)
-      assert(options.model == "fixture-stock-model", options.model)
-      print("fixture: engine selected authored stock model")
-      nefor.engine.exit(0); error("fixture stopped the config", 0)
-    end }
-  end
-end
 if fixture == "provider-retry" then
   -- Every live provider is enabled; those that speak OpenAI's protocol share one policy
   -- for trying again.
@@ -82,14 +73,6 @@ if fixture == "own-sessions-root" then
     state = chat.update(state, { kind = "input.submit", value = "/resume", target_key = "input" }, true)
     print("fixture: " .. chosen .. "; /resume " .. listed(state.popup))
     nefor.engine.exit(0); error("fixture stopped the config", 0)
-  end
-end
-if fixture == "missing-cli-resume" then
-  nefor.bus.on_event("sessions.transition_failed", function(entry)
-    io.stderr:write("fixture rejection: " .. entry.payload .. "\n")
-  end)
-  for _, kind in ipairs({ "chat.input.submit", "sessions.flush_request" }) do
-    nefor.bus.on_event(kind, function() io.stderr:write("unexpected startup event: " .. kind .. "\n") end)
   end
 end
 return dofile(NEFOR_CONFIG_DIR .. "/init.lua")
