@@ -46,6 +46,32 @@ do
   eq(T.reopen(chat.rows).lines(), lines)
 end
 
+do -- while the lead works, the transcript ends with what it does, and follows it
+  local chat = T.open()
+  local lead = chat.lead()
+  chat.sends("go")
+  chat.shows("[thinking...]")
+  eq(chat.widget("transcript").stick_to, "end")
+  lead.add("message_started", { message_id = "answer", role = "assistant" })
+  lead.add("content_chunk_appended", { message_id = "answer", chunk = { kind = "reasoning", data = "1. look\n2. tell" } })
+  chat.shows("▼ thinking…\n  1. look\n  2. tell")
+end
+
+do -- each row keeps its own name when one above it goes away
+  local chat = T.open()
+  chat.lead()
+  chat.sends("go")
+  local id = chat.published[1].submission_id
+  for _, title in ipairs { "first", "second" } do
+    chat.hears { kind = "chat.error.append", title = title, message = "m", non_terminal = true }
+  end
+  chat.screen()
+  chat.hears { kind = "agentic_loop.request_completed", request_id = id, status = "error", error = { code = "lead_run_ended" } }
+  local names = {}
+  for i, row in ipairs(chat.widget("transcript").child.child.children) do names[i] = row.key end
+  eq(names, { "e1", "e2", "e3", "_append" })
+end
+
 -- The results of one answer show together, as the model reads them, when the last
 -- of them is in. Of an image the chat says only that there is one.
 do
@@ -277,7 +303,7 @@ do
   chat.shows("read a thing …")
   assert(not chat.screen():find("mag-apply", 1, true))
   lead.add("tool_result_recorded", { exchange_id = "x:two", result = "running", completion_delivery = "async" })
-  chat.shows("mag-apply a thing")
+  chat.shows("mag-apply a thing [async]")
 end
 
 -- Only the conversation on screen is shown.

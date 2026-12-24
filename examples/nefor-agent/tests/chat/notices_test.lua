@@ -27,6 +27,19 @@ do -- an actor of the config can write these by hand, with anything in them, and
   end
 end
 
+do -- of several notices the first is shown, each for its time
+  local chat = T.open()
+  chat.hears { kind = "chat.toast", text = "first notice", ttl_ms = 2000 }
+  chat.hears { kind = "chat.toast", text = "second notice", ttl_ms = 4000 }
+  chat.wait(1000)
+  chat.shows("first notice")
+  chat.wait(2000)
+  chat.shows("second notice")
+  assert(not chat.screen():find("first notice", 1, true))
+  chat.wait(2000)
+  assert(not chat.screen():find("second notice", 1, true))
+end
+
 do -- a mistake in how an entry is drawn costs that entry, and is reported once
   local spec = require("frontend.terminal_chat").new {}
   local state = spec.update(spec.initial_state, { kind = "sessions.session_start", session_id = "s" })
@@ -129,7 +142,7 @@ do -- the instruction files the lead read, each once, also in a session that is 
     chat.saves({ kind = "mag.run_started", session_id = "s", run_id = principal, scope = principal, principal = principal }, "mag")
   end
   lead.message("m", "user", "hello")
-  read(chat, "AGENTS.md", "subagent")
+  read(chat, "nested/AGENTS.md", "subagent")
   read(chat, "AGENTS.md", "lead")
   read(chat, "AGENTS.md", "lead")
   local shown = { "> hello", "read /repo/AGENTS.md: text of AGENTS.md" }

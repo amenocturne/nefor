@@ -79,6 +79,22 @@ do -- the up arrow brings back what was sent, also by an earlier nefor
   eq(chat.state.input_value, "")
 end
 
+do -- the arrows go through all that was sent. The list ends at the oldest, and below the newest is the empty input
+  local chat = T.open()
+  for _, text in ipairs { "one", "two" } do chat.sends(text) end
+  local function pressed(key)
+    chat.press(key)
+    return chat.state.input_value
+  end
+  eq({ pressed("up"), pressed("up"), pressed("down"), pressed("down") }, { "two", "one", "two", "" })
+  for _ = 1, 60 do pressed("up") end
+  local oldest = chat.state.input_value
+  eq(pressed("up"), oldest)
+  assert(pressed("down") ~= oldest)
+  chat.types("draft")
+  eq(pressed("up"), "draft", "only an empty input shows them")
+end
+
 do -- a file named with @ is sent with its text
   local path = nefor.fs.data_root() .. "/my notes.lua"
   local file = assert(io.open(path, "w"))
@@ -100,6 +116,18 @@ do -- the terminal keeps what is typed, and is only told when the chat changes i
   eq(#chat.commands, 1, "only the scrolling")
 end
 
+do -- while the sidebar has the keys, the input says how to come back
+  local chat = T.open()
+  chat.press("tab")
+  chat.wait(500)
+  chat.shows("can't focus an empty sidebar")
+  chat.mag("run_started", { run_id = "run", run_name = "review", principal = "subagent" })
+  chat.press("tab")
+  eq({ chat.widget("input").focused, chat.widget("input").placeholder }, { false, "— Tab to return" })
+  chat.press("tab")
+  eq(chat.widget("input").focused, true)
+end
+
 -- === Completion ===
 
 do -- paths, one folder at a time, without what nobody wants to name
@@ -108,7 +136,8 @@ do -- paths, one folder at a time, without what nobody wants to name
   nefor.fs.list_dir = function(path)
     listed[#listed + 1] = path
     if path == "./notes/" then return { { name = "other.txt" }, { name = "alpine.txt" }, { name = "alpha.txt" } } end
-    return { { name = ".hidden" }, { name = "a.py" }, { name = "node_modules", is_dir = true }, { name = "notes", is_dir = true } }
+    return { { name = ".hidden" }, { name = "a.py" }, { name = "node_modules", is_dir = true }, { name = "notes", is_dir = true },
+      { name = "two words.md" } }
   end
   local chat = T.open()
   local function offered()
@@ -117,19 +146,51 @@ do -- paths, one folder at a time, without what nobody wants to name
     return names
   end
   chat.types("Read @")
-  eq(offered(), { "notes", "a.py" })
+  eq(offered(), { "notes", "a.py", "two words.md" })
   chat.shows("notes/")
   chat.types("Read @N")
   chat.press("tab")
   eq(chat.commands, { { kind = "set_value", key = "input", expected = "Read @N", value = "Read @notes/" } })
+  eq(offered(), { "alpha.txt", "alpine.txt", "other.txt" })
   chat.types("Read @notes/al")
   eq(offered(), { "alpha.txt", "alpine.txt" })
   chat.press("down", "tab")
   eq(chat.state.input_value, "Read @notes/alpine.txt")
+  chat.types("Read @")
+  chat.press("up")
+  chat.types("Read @")
+  chat.press("tab")
+  eq(chat.state.input_value, "Read @\"two words.md\"", "the same text again keeps the place in the list")
+  chat.types("Read @notes/z")
+  chat.shows("no matches")
+  chat.types("Read notes")
+  eq(chat.state.completion, nil)
   chat.types("Read @notes/a")
   chat.press("escape")
   eq({ offered(), chat.state.input_value, listed }, { {}, "Read @notes/a", { ".", "./notes/" } })
   nefor.fs.list_dir = list_dir
+end
+
+do -- a list longer than its place on the screen shows the part with the cursor
+  local chat = T.open()
+  chat.types("/")
+  local commands = chat.state.completion.matches
+  local function rows() return chat.widget("input-field").children[1].children end
+  local style = rows()[1].style
+  assert(#rows() < #commands and rows()[2].style ~= style, "the row under the cursor stands out")
+  chat.press("up")
+  eq(rows()[#rows()].style, style)
+  assert(rows()[#rows()].content:find(commands[#commands].name, 1, true))
+end
+
+do -- /raw offers the calls there are, also one that starts while the list is open
+  local chat = T.open()
+  local lead = chat.lead()
+  lead.add("message_started", { message_id = "calls", role = "assistant" })
+  chat.types("/raw ")
+  chat.shows("no matches")
+  lead.call("calls", "one", "read_file")
+  eq(#chat.state.completion.matches, 1)
 end
 
 do -- commands: Enter runs the one under the cursor

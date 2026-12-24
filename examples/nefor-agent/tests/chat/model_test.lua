@@ -73,6 +73,8 @@ do -- the providers are asked again, and typing looks through the models
   chat.shows("● m")
   for _, key in ipairs { "L", "a", "r", "g" } do chat.press(key) end
   chat.shows("search: Larg")
+  chat.press("backspace")
+  assert(not chat.screen():find("search: Larg", 1, true))
   chat.shows("(no matches)")
   eq(chat.press("enter"), { "chat.model.set" })
   eq(chat.published[1].model, "org/large")
@@ -173,6 +175,7 @@ do -- what the person chose counts more than the session's
   local chat = open()
   chat.sends("/model p shared")
   chat.hears(SAVED)
+  boots(chat, "p", "its default")
   eq(chat.state.model, "m")
   chat.hears { kind = "chat.model.set_ack", provider = "p", model = "shared" }
   chat.hears(SAVED)

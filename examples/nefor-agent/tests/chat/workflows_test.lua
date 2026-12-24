@@ -224,6 +224,18 @@ do -- a command: what it was started with and what it prints, in order; and a no
   chat.shows("shell-script · done")
 end
 
+do -- what an agent thinks, its lines under each other, and answers
+  local chat = with_run(AGENT, { "agent.entry", "agent.llm" })
+  chat.hears { kind = "conversation.provider.invoke.request", request_id = "one", invocation = { run_id = "run", actor_id = "agent.llm" } }
+  chat.hears { kind = "conversation.provider.event", request_id = "one", event = "reasoning_delta", text = "first\nsecond" }
+  chat.hears { kind = "conversation.provider.event", request_id = "one", event = "text_delta", text = "done" }
+  inspect(chat, 2)
+  chat.shows("▸ reasoning\nassistant\ndone")
+  chat.press("ctrl_o")
+  chat.shows("▼ reasoning\n  first\n  second\nassistant\ndone")
+  chat.shows("Ctrl+O")
+end
+
 do -- the tools of an agent: the calls of its last answer, each with its result
   local chat, actor = with_run({ { path = { "tools" }, members = { "tools" } } }, {})
   chat.mag("actor_spawned", { run_id = "run", id = "tools", factory = "nefor.factory.run-tool" })
@@ -293,6 +305,18 @@ do -- a result that a model read: its text is that of the conversation
   chat.mag("diagnostic", { run_id = "run", from = "tools", diagnostic = { kind = "unused_tool_results", firing_id = "first",
     reason = "feedback_rejected", slots = { { id = "one", index = 1, status = "ok" } } } })
   chat.shows("read_file · one\nNot sent to the model (ok): feedback_rejected")
+end
+
+do -- a call that a program made and no model
+  local chat = with_run({ { path = { "tools" }, members = { "tools" } } }, { "tools" })
+  arrives(chat, "tools", "generic-tool.ToolCalls",
+    { value = { calls = { { id = "one", name = "read_file", caller = { constructor = "Program" } } } } }, { arrival_id = "first" })
+  chat.mag("firing", { run_id = "run", id = "tools", firing_id = "first", arrivals = { { arrival_id = "first" } } })
+  chat.hears { kind = "tool-gate.tool.invoke", id = "cap", name = "read_file", args = {},
+    invocation = { run_id = "run", actor_id = "tools", tool_slot = { firing_id = "first", index = 1 } } }
+  chat.hears { kind = "tool.result", id = "cap", output = "text" }
+  inspect(chat, 2)
+  chat.shows("Called by the workflow itself, not by a model.")
 end
 
 do -- a whole workflow: calls in one line each, and an error cut between two characters
