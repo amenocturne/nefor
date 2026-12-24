@@ -1,1111 +1,657 @@
--- basic-tools and git-worktree tool definitions and their capability wrapper.
--- Driven by executor/tests/capability_tools_lua_test.rs.
-
-local json = nefor.json
-local json_data = require("nefor.json_copy")
-
-local function eq(actual, expected, label)
-  if actual ~= expected then
-    error(string.format("%s:\n  expected %s\n  got      %s", label,
-      tostring(expected), tostring(actual)), 2)
-  end
-end
-
--- Structural JSON equality, including the array/object distinction.
-local function same(a, b, path)
-  path = path or "$"
-  if type(a) ~= "table" or type(b) ~= "table" then
-    if a ~= b then error(path .. ": " .. tostring(a) .. " ~= " .. tostring(b), 2) end
-    return
-  end
-  local a_array = json_data.is_array(a) or (next(a) ~= nil and #a > 0)
-  local b_array = json_data.is_array(b) or (next(b) ~= nil and #b > 0)
-  if a_array ~= b_array then error(path .. ": array/object mismatch", 2) end
-  for key, value in pairs(a) do
-    if b[key] == nil then error(path .. "." .. tostring(key) .. ": unexpected", 2) end
-    same(value, b[key], path .. "." .. tostring(key))
-  end
-  for key in pairs(b) do
-    if a[key] == nil then error(path .. "." .. tostring(key) .. ": missing", 2) end
-  end
-end
-
-local function read_fixture(name)
-  local file = assert(io.open(TOOL_FIXTURES .. "/" .. name, "r"))
-  local text = file:read("a")
-  file:close()
-  return json.decode(text)
-end
-
-local sent, delivered = {}, {}
-nefor.engine = {
-  now = function() return 0 end,
-  send = function(payload) sent[#sent + 1] = json.decode(payload) end,
-  record_write = function(target, payload)
-    delivered[#delivered + 1] = { target = target, envelope = json.decode(payload) }
-    return true
-  end,
-}
-
-local function connect(spec)
-  spec.child = { write = function(_, line) return nefor.engine.record_write(spec.name, line) end }
-end
-
+-- The way of a call to a file or a command: from the gate or from MAG, through
+-- the actions, to a line for the program that does it, and back.
+package.path = _repo_root .. "/plugins/tool-gate/lua/?/init.lua;" .. _repo_root .. "/plugins/tool-gate/lua/?.lua;" .. package.path
 local tools = require("libs.compositors.tools")
-
-local function last_sent(kind, id)
-  for index = #sent, 1, -1 do
-    local body = sent[index].body
-    if body.kind == kind and (id == nil or body.id == id) then return body, sent[index].from end
-  end
-end
-
-local function raw(from, body)
-  return { origin = "step", payload = json.encode { type = "event", from = from, body = body } }
-end
-
--- The gate learns a plugin's tools once both have announced themselves.
-local function hello(spec)
-  spec.receive_msg(raw("tool-gate", { kind = "tool-gate.hello" }))
-  spec.on_stdout('{"ready":true}')
-  return json.decode(json.encode(last_sent("tool-gate.tools.advertise")))
-end
-
-local function routed(spec, body)
-  spec.receive_msg(raw("tool-gate", body))
-end
-
-local function invoke(spec, id, name, args)
-  routed(spec, { kind = spec.name .. ".tool.invoke", id = id, name = name, args = args })
-end
-
-local function native_id()
-  return delivered[#delivered].envelope.id
-end
-
--- An Actions backend over JSON lines, attached as the tool compositors do.
-local function lines_backend(actor, peer)
-  local backend = actor.attach_peer(peer, {
-    invoke = function(id, operation, args)
-      return nefor.engine.record_write(peer, json.encode { id = id, operation = operation, args = args })
-    end,
-    cancel = function(id)
-      return nefor.engine.record_write(peer, json.encode { id = id, operation = "capability.cancel" })
-    end,
-  })
-  backend.ready()
-  return backend
-end
-
--- Advertisements equal the previous Rust-owned advertisements.
-local losses = {}
-local actions = require("libs.actions.actor").new { name = "actions", on_loss = function(peer, message)
-  losses[#losses + 1] = { peer = peer, message = message }
-end }
 local action = require("nefor.action_protocol")
-local basic = tools.basic_actor_spec {
-  gate = "tool-gate", binary = "/bin/basic-tools", actions = actions,
-  on_capability_lost = function(peer, message)
-    losses[#losses + 1] = { peer = peer, message = message }
-  end,
-  max_read_bytes = 12345,
-  decide_write = function(args)
-    if args.path == "scratch.txt" then return "safe" end
-    return "denied", "the destination is not scratch.txt"
-  end,
-}
-local missing_spec, missing_err = tools.basic_actor_spec { max_read_bytes = 1 }
-eq(missing_spec, nil, "missing binary returns no capability spec")
-eq(missing_err.code, "invalid_setting", "missing binary returns a settings error")
-do
-  local classify = function() return "safe" end
-  local ok, err = pcall(tools.basic_actor_spec, { gate = "tool-gate", binary = "/bin/basic-tools", actions = actions, max_read_bytes = 1, classify_command = classify, classify_argv = classify, on_capability_lost = function() end })
-  eq(ok, false, "write_file's Default decision must be chosen by the composition")
-  assert(tostring(err):find("decide_write is not defined", 1, true), tostring(err))
-end
-for _, case in ipairs({
-  { build = tools.basic_actor_spec, opts = { gate = "tool-gate", binary = "/bin/basic-tools", actions = actions, max_read_bytes = 1 } },
-}) do
-  for _, value in ipairs({ false, "not a callback" }) do
-    case.opts.on_capability_lost = value or nil
-    local spec, err = case.build(case.opts)
-    eq(spec, nil, "required loss callback returns no spec")
-    eq(err.code, "invalid_setting")
-    assert(err.message:find("on_capability_lost", 1, true))
+local new_actions = require("libs.actions.actor").new
+local eq, json = dofile(_repo_root .. "/tests/lua/conversation-manager/harness.lua").eq, nefor.json
+
+-- === One bus, with what is on it ===
+
+local sent, waiting, actors, losses, running
+local refused = {} -- the kinds that the bus doesn't take
+
+-- Everyone reads what is published, in order.
+local function run()
+  if running then return end
+  running = true
+  while waiting[1] do
+    local entry = table.remove(waiting, 1)
+    for _, actor in ipairs(actors) do actor.receive_msg(entry) end
   end
-end
-eq(basic.name, "basic-tools", "actor keeps the basic-tools source name")
-eq(table.concat(basic.command, " "), "/bin/basic-tools --read-file-max-bytes 12345",
-  "binary receives the read cap and no gate flag")
-connect(basic)
-same(hello(basic), read_fixture("basic-tools-advertisement.json"))
-eq(last_sent("basic-tools.hello").kind, "basic-tools.hello", "ready basic-tools plugin is announced on the bus")
-local worktree = tools.git_worktree_actor_spec {
-  binary = "/bin/git-worktree", actions = actions,
-}
-eq(table.concat(worktree.command, " "), "/bin/git-worktree", "git-worktree has no gate flag")
-eq(worktree.to_plugin, nil, "worktree backend reads no bus traffic, so it never advertises tools")
-
--- Both plugins reply with their own JSON lines.
-local function worktree_reply(id, output)
-  worktree.on_stdout(json.encode({ id = id, output = output }))
-end
-local function basic_reply(line)
-  basic.on_stdout(json.encode(line))
+  running = false
 end
 
--- Deliver the mock bus in append order, with production handlers on both sides.
-local position = #sent
-local pumping
-local function pump()
-  if pumping then return end
-  pumping = true
-  while position < #sent do
-    position = position + 1
-    local env = { origin = "step", payload = json.encode(sent[position]) }
-    actions.receive_msg(env)
-    basic.receive_msg(env)
-  end
-  pumping = false
+nefor.engine.send = function(payload, target)
+  local message = json.decode(payload)
+  if refused[message.body.kind] then error("invalid_framing") end
+  message.payload = payload
+  sent[#sent + 1] = message
+  waiting[#waiting + 1] = { origin = "step", target = target, payload = payload }
 end
-for _, spec in ipairs({ basic, worktree }) do
-  for _, key in ipairs({ "receive_msg", "on_stdout" }) do
-    local handler = spec[key]
-    spec[key] = function(...)
-      handler(...)
-      pump()
-    end
-  end
-end
-connect(worktree)
-worktree.on_stdout('{"ready":true}')
-eq(last_sent("git-worktree.hello").kind, "git-worktree.hello", "ready worktree plugin is announced on the bus")
+nefor.engine.try_send = function(payload) return (pcall(nefor.engine.send, payload)) end
 
--- Invalid arguments are rejected in Lua before any capability request.
-invoke(basic, "bad-1", "read_file", { path = "x", max_bytes = 20000 })
-eq(last_sent("tool.result", "bad-1").error,
-  "read_file: argument `max_bytes` must be at most 12345, got 20000", "configured cap enforced in Lua")
-invoke(basic, "bad-2", "write_file", { path = "x", new_string = "y", mode = "append" })
-eq(last_sent("tool.result", "bad-2").error,
-  "write_file: unknown argument `mode`; accepted arguments: path, new_string, cwd, old_string",
-  "closed schema rejects unknown arguments")
-invoke(basic, "bad-3", "read_image", { path = "x", extra = 1 })
-eq(last_sent("tool.result", "bad-3").error,
-  "read_image: unknown argument `extra`; accepted arguments: path, cwd",
-  "schemas without additionalProperties are closed too")
-eq(#delivered, 0, "no invalid invocation reaches a capability")
-
--- Valid invocations become capability requests; results settle the call.
-invoke(basic, "gate-1", "read_file", { path = "README.md", offset = 2 })
-local request = delivered[#delivered]
-eq(request.target, "basic-tools", "capability request delivered to the binary")
-assert(request.envelope.id ~= "gate-1", "native id is private")
-eq(request.envelope.operation, "read_file", "operation name")
-eq(#delivered, 1, "exactly one native execution for read_file")
-eq(request.envelope.args.offset, 2, "validated arguments forwarded")
-basic_reply { id = native_id(), output = "text" }
-local result, from = last_sent("tool.result", "gate-1")
-eq(result.output, "text", "capability output becomes tool output")
-eq(from, "basic-tools", "result emitted as the source")
-
-invoke(basic, "gate-2", "write_file", { path = "x", new_string = "" })
-basic_reply { id = native_id(), error = "io error" }
-eq(last_sent("tool.result", "gate-2").error, "io error", "capability error becomes tool error")
-
--- Cancelling a routed write detaches the public waiter, not the native write.
-do
-  invoke(basic, "cancel-write", "write_file", { path = "scratch.txt", new_string = "changed" })
-  local id = native_id()
-  local request_id = assert(last_sent(action.request.kind)).id
-  local dispatched = #delivered
-  routed(basic, { kind = "basic-tools.tool.cancel", id = "cancel-write" })
-  assert(last_sent(action.cancel.kind, request_id), "routed file cancel reaches the action owner")
-  eq(#delivered, dispatched, "no attempt to cancel the native write")
-  basic_reply { id = id, output = "written" }
-  eq(last_sent(action.result.kind, request_id), nil, "detached write emits no action result")
-  eq(last_sent("tool.result", "cancel-write"), nil, "late completion cannot reach the gate")
+local function says(from, body)
+  nefor.engine.send(json.encode { type = "event", from = from, body = body })
+  run()
 end
 
--- Admission fails at the checked native send. Only the public tool id may
--- settle the gate call, even if a stale native response arrives afterwards.
-do
-  local start = #sent
-  local deliver = nefor.engine.record_write
-  local rejected
-  nefor.engine.record_write = function(_, payload)
-    rejected = json.decode(payload)
-    return nil, { code = "invalid_framing", message = "bad request line" }
-  end
-  invoke(basic, "public-admission", "read_file", { path = "README.md" })
-  nefor.engine.record_write = deliver
-  eq(rejected.operation, "read_file", "checked native admission attempted")
-  assert(rejected.id ~= "public-admission")
-  basic_reply { id = rejected.id, output = "late" }
-  local count = 0
-  for i = start + 1, #sent do
+-- What was published last of this kind, about this id.
+local function last(kind, id)
+  for i = #sent, 1, -1 do
     local body = sent[i].body
-    if body.kind == "tool.result" then
-      eq(body.id, "public-admission", "gate sees only the original public correlation")
-      assert(body.error:find("bad request line", 1, true))
-      count = count + 1
+    if body.kind == kind and (id == nil or body.id == id) then return body, sent[i].from end
+  end
+  return {}
+end
+local function answer(id) return last("tool.result", id) end
+local function has(text, part)
+  if not tostring(text):find(part, 1, true) then error(("expected %q in: %s"):format(part, tostring(text)), 2) end
+end
+
+-- Puts the program of `actor` on the bus: `program.lines` is what it was told,
+-- `program.says` is a line of its own. `refuse` is why it takes no more lines.
+local function start(actor)
+  local program = { lines = {} }
+  actor.child = { write = function(_, line)
+    if program.refuse then return nil, program.refuse end
+    program.lines[#program.lines + 1] = json.decode(line)
+    return true
+  end }
+  function program.says(line)
+    actor.on_stdout(json.encode(line))
+    run()
+  end
+  function program.last() return program.lines[#program.lines] end
+  function program.answers(output) program.says { id = program.last().id, output = output } end
+  actors[#actors + 1] = actor
+  return program
+end
+
+-- The actions, the file tools and git, as a composition with these settings.
+local actions, basic, files, git
+local function empty_bus() sent, waiting, actors, losses, running = {}, {}, {}, {}, false end
+local function fresh(options, action_options)
+  empty_bus()
+  local function lost(peer, message) losses[#losses + 1] = { peer, message } end
+  action_options = action_options or {}
+  action_options.name, action_options.on_loss = "actions", lost
+  actions = new_actions(action_options)
+  local settings = { gate = "tool-gate", binary = "/bin/basic-tools", actions = actions, on_capability_lost = lost, max_read_bytes = 12345,
+    decide_write = function(args)
+      if args.path == "scratch.txt" then return "safe" end
+      return "denied", "the destination is not scratch.txt"
+    end }
+  for key, value in pairs(options or {}) do settings[key] = value end
+  basic = tools.basic_actor_spec(settings)
+  actors[1] = actions
+  files, git = start(basic), start(tools.git_worktree_actor_spec { binary = "/bin/git-worktree", actions = actions })
+  says("tool-gate", { kind = "tool-gate.hello" })
+  files.says { ready = true }
+  git.says { ready = true }
+end
+
+local function gate(what, id, name, args, policy)
+  says("tool-gate", { kind = "basic-tools.tool." .. what, id = id, name = name, args = args, approval_policy = policy })
+end
+local function invoke(id, name, args) gate("invoke", id, name, args) end
+local function act(from, id, operation, args)
+  says(from, action.request { executor = "actions", id = id, operation = operation, args = args })
+end
+local function stop(from, id) says(from, action.cancel { executor = "actions", id = id }) end
+
+local NO_TIMEOUT = { present = false, milliseconds = 0 }
+local SLEEP = { script = "sleep 9", cwd = ".", timeout = NO_TIMEOUT }
+
+-- === Settings, and what is offered ===
+
+for problem, change in pairs {
+  ["basic_actor_spec binary"] = function(s) s.binary = nil end,
+  ["on_capability_lost must be a function"] = function(s) s.on_capability_lost = "no" end,
+  ["max_read_bytes must be a positive integer"] = function(s) s.max_read_bytes = 0 end,
+  ["decide_write is not defined"] = function(s) s.decide_write = nil end,
+} do
+  local settings = { gate = "tool-gate", binary = "/bin/basic-tools", actions = new_actions { name = "actions", on_loss = error },
+    max_read_bytes = 1, on_capability_lost = error, decide_write = "safe" }
+  change(settings)
+  local ok, spec, err = pcall(tools.basic_actor_spec, settings)
+  assert(not ok or spec == nil, problem)
+  has(ok and err.message or spec, problem)
+end
+
+do -- the gate and everyone else hear of the tools once the program is ready
+  fresh()
+  local file = assert(io.open(_repo_root .. "/tests/lua/tool/fixtures/basic-tools-advertisement.json"))
+  eq(last("tool-gate.tools.advertise"), json.decode(file:read("a")))
+  file:close()
+  eq(basic.command, { "/bin/basic-tools", "--read-file-max-bytes", "12345" })
+  eq({ last("basic-tools.hello").kind, last("git-worktree.hello").kind }, { "basic-tools.hello", "git-worktree.hello" })
+end
+
+-- === A call of the gate ===
+
+do -- its arguments are checked, the program does it, and its answer is the call's
+  fresh()
+  for id, case in pairs {
+    a = { "read_file", { path = "x", max_bytes = 20000 }, "read_file: argument `max_bytes` must be at most 12345, got 20000" },
+    b = { "write_file", { path = "x", new_string = "y", mode = "append" },
+      "write_file: unknown argument `mode`; accepted arguments: path, new_string, cwd, old_string" },
+    c = { "write_file", { path = "x", new_string = "y", cwd = "relative" }, "write_file: cwd must be an absolute directory path" },
+  } do
+    invoke(id, case[1], case[2])
+    eq(answer(id).error, case[3])
+  end
+  eq(files.lines, {})
+
+  invoke("read", "read_file", { path = "README.md", offset = 2 })
+  eq(#files.lines, 1)
+  eq({ files.last().operation, files.last().args }, { "read_file", { path = "README.md", offset = 2 } })
+  files.answers("text")
+  eq({ answer("read").output, select(2, answer("read")) }, { "text", "basic-tools" })
+  invoke("write", "write_file", { path = "a/b", new_string = "", cwd = "/tree/" })
+  eq(files.last().args, { path = "/tree/a/b", new_string = "" })
+  files.says { id = files.last().id, error = "disk full" }
+  eq(answer("write").error, "disk full")
+  local image = { media_type = "image/png", filename = "a.png", data = "YQ==" }
+  invoke("image", "read_image", { path = "a.png" })
+  files.answers(image)
+  for key, value in pairs(image) do eq(answer("image").output[key], value) end
+end
+
+do -- what it means under each policy; nothing is done meanwhile
+  fresh()
+  for i, case in ipairs {
+    { "read_file", "x", "ReadOnly", "safe" }, { "read_file", "x", "Default", "safe" }, { "read_image", "x", "ReadOnly", "safe" },
+    { "write_file", "scratch.txt", "ReadOnly", "denied", "it writes a file" }, { "write_file", "scratch.txt", "Default", "safe" },
+    { "write_file", "x", "Default", "denied", "the destination is not scratch.txt" },
+  } do
+    gate("prepare", "p" .. i, case[1], { path = case[2], new_string = case[1] == "write_file" and "" or nil }, case[3])
+    eq({ last("tool.prepared", "p" .. i).decision, last("tool.prepared", "p" .. i).reason }, { case[4], case[5] }, i)
+  end
+  gate("cancel", "p2")
+  eq(files.lines, {})
+  invoke("p1", "read_file", { path = "x" })
+  eq(files.last().operation, "read_file")
+end
+
+do -- cancelling a write only means that nobody waits for it
+  fresh()
+  invoke("write", "write_file", { path = "scratch.txt", new_string = "x" })
+  gate("cancel", "write")
+  eq(#files.lines, 1)
+  files.answers("written")
+  eq(answer("write"), {})
+end
+
+do -- the program takes no more lines: that call failed, and only that one
+  fresh()
+  invoke("before", "read_file", { path = "x" })
+  local before = files.last().id
+  files.refuse = { code = "invalid_framing", message = "bad line" }
+  invoke("refused", "read_file", { path = "x" })
+  files.refuse = nil
+  has(answer("refused").error, "bad line")
+  eq({ losses, answer("before") }, { {}, {} })
+  files.says { id = before, output = "text" }
+  eq(answer("before").output, "text")
+end
+
+-- === Actions, which workflows ask for directly ===
+
+do -- a shell step of a workflow
+  fresh()
+  local asked, steps = nil, require("nodes.actions")
+  local step = steps.new(function(body) asked = body end, "actions")
+  step { kind = "graph.node.shell_script", run_id = "run", node_id = "tests", firing_id = "1",
+    params = { script = "just test", cwd = "/tree", timeout = NO_TIMEOUT }, context = { scope = "run" } }
+  says(steps.name, asked)
+  eq({ files.last().operation, files.last().args.script, files.last().args.cwd }, { "shell.script", "just test", "/tree" })
+  files.answers { stdout = "ok", stderr = "", termination = { kind = "code", code = 0 } }
+  step(last("action.result", asked.id))
+  eq({ asked.kind, asked.output.value.stdout }, { "graph.node.done", "ok" })
+end
+
+do -- each caller has ids of its own, and only the program that was asked can answer
+  fresh()
+  local open = { repository = "/r", path = "/p", branch = "b" }
+  act("one", "same", "git_worktree_open", open)
+  act("one", "same", "git_worktree_open", open)
+  eq(git.lines, { { id = git.last().id, operation = "git_worktree_open", args = open } })
+  local first = git.last().id
+  act("two", "same", "git_worktree_open", open)
+  local second = git.last().id
+  eq(#git.lines, 2)
+  files.says { id = first, output = "wrong program" }
+  eq(last("action.result"), {})
+  stop("three", "same")
+  git.says { id = first, output = { ok = false, error = { kind = "invalid_branch" } } }
+  eq({ last("action.result").caller, last("action.result").output.error.kind }, { "one", "invalid_branch" })
+  stop("two", "same")
+  act("one", "same", "git_worktree_open", open)
+  local before = #sent
+  for _, late in ipairs { first, second } do git.says { id = late, output = "late" } end
+  eq(#sent, before)
+  git.answers("new")
+  eq(last("action.result").output, "new")
+end
+
+do -- a command says what it prints, and can be stopped, once, by who started it
+  fresh()
+  for _, command in ipairs { { "shell.script", { script = "cat", cwd = "/p", timeout = { present = true, milliseconds = 100 }, stdin = "in" } },
+    { "process.exec", { argv = { "cat" }, cwd = "/p", timeout = NO_TIMEOUT, stdin = "in" } } } do
+    act("one", "command", command[1], command[2])
+    local line = files.last()
+    eq({ line.operation, line.args }, command)
+    files.says { id = line.id, stream = "stdout", text = "partial", skipped_bytes = 17 }
+    local stream = last("action.stream", "command")
+    eq({ stream.stream, stream.text, stream.skipped_bytes }, { "stdout", "partial", 17 })
+    stop("two", "command")
+    eq(files.last(), line)
+    local count = #files.lines
+    stop("one", "command")
+    stop("one", "command")
+    eq({ #files.lines, files.last() }, { count + 1, { id = line.id, operation = "capability.cancel" } })
+    files.says { id = line.id, error = "cancelled" }
+    eq(last("action.result"), {})
+  end
+end
+
+do -- wrong arguments reach no program
+  fresh()
+  for id, case in pairs {
+    a = { "git_worktree_open", { repository = "/r", branch = "b" } },
+    b = { "shell.script", { cwd = "/p", script = "true", timeout = { present = false, milliseconds = 1 } } },
+    c = { "shell.script", { cwd = "/p", script = "true", timeout = 5 } },
+    d = { "process.exec", { cwd = "/p", argv = { "ls", false }, timeout = NO_TIMEOUT } },
+    e = { "read_file", { path = "x", offset = -1 } }, f = { "read_image", { path = "x", root = "/implicit" } },
+    g = { "write_file", { path = "x" } }, h = { "format_disk", {} },
+  } do
+    act("one", id, case[1], case[2])
+    assert(last("action.result", id).error, case[1])
+  end
+  eq({ files.lines, git.lines }, { {}, {} })
+end
+
+do -- the folder's instructions come first, now or later, and the action runs once
+  local go
+  fresh(nil, { before_dispatch = function(_, proceed) go = proceed end })
+  act("mag", "read", "read_file", { path = "x" })
+  eq(#files.lines, 0)
+  go()
+  go()
+  eq(#files.lines, 1)
+  files.answers("text")
+  eq(last("action.result", "read").output, "text")
+  act("mag", "stopped", "read_file", { path = "x" })
+  stop("mag", "stopped")
+  go()
+  eq(#files.lines, 1)
+end
+
+-- === What can't be published ===
+
+do -- a decision that the bus doesn't take is an error, and nothing runs
+  fresh()
+  refused = { ["tool.prepared"] = true }
+  gate("prepare", "read", "read_file", { path = "x" }, "ReadOnly")
+  eq({ answer("read").error_code, files.lines, losses }, { "output_rejected", {}, {} })
+  refused = { ["tool.prepared"] = true, ["tool.result"] = true }
+  gate("prepare", "again", "read_file", { path = "x" }, "ReadOnly")
+  refused = {}
+  eq({ files.lines, #losses }, { {}, 1 }, "when not even that can be said, the tools are lost")
+end
+
+do -- a command whose output the bus doesn't take is stopped, and its caller hears it
+  fresh()
+  act("mag", "command", "shell.script", SLEEP)
+  local id = files.last().id
+  refused = { ["action.stream"] = true }
+  files.says { id = id, stream = "stdout", text = "\u{fffd}" }
+  refused = {}
+  eq(files.last(), { id = id, operation = "capability.cancel" })
+  eq({ last("action.result").error_code, losses }, { "output_rejected", {} })
+  local before = #sent
+  files.says { id = id, output = "late" }
+  stop("mag", "command")
+  eq({ #sent - 1, #files.lines }, { before, 2 })
+
+  -- With no way left to answer or to stop it, the program is lost. That is said once.
+  act("mag", "command", "shell.script", SLEEP)
+  id = files.last().id
+  refused, files.refuse = { ["action.stream"] = true, ["action.result"] = true }, { code = "invalid_framing", message = "bad line" }
+  files.says { id = id, stream = "stdout", text = "x" }
+  refused = {}
+  files.says { id = id, output = "late" }
+  eq({ #losses, losses[1][1] }, { 1, "basic-tools" })
+end
+
+do -- a line that nefor can't handle fails its own call, not those around it
+  local answers = {}
+  local actor = tools.git_worktree_actor_spec { binary = "/bin/git-worktree", actions = { attach_peer = function()
+    return { result = function(id, body)
+      if body.output == "broken" then error("no such field") end
+      answers[#answers + 1] = { id, body.output or body.error }
+    end }
+  end } }
+  for id, output in ipairs { "fine", "broken", "fine too" } do actor.on_stdout(json.encode { id = tostring(id), output = output }) end
+  eq({ #answers, answers[1], answers[2][1], answers[3] }, { 3, { "1", "fine" }, "2", { "3", "fine too" } })
+  has(answers[2][2], "no such field")
+end
+
+-- === Who is gone ===
+
+do -- the program: nobody knows what its calls did
+  fresh()
+  act("mag", "read", "read_file", { path = "x" })
+  local id = files.last().id
+  actions.process_lost("basic-tools")
+  run()
+  has(last("action.result", "read").error, "accepted outcomes are unknown")
+  local before = #sent
+  files.says { id = id, output = "late" }
+  actions.process_lost("basic-tools")
+  act("mag", "next", "read_file", { path = "x" })
+  eq({ #sent, #losses }, { before + 2, 1 })
+  eq(last("action.result", "next").error, "Action backend is not ready")
+end
+
+do -- the caller: its commands stop, and those of others go on
+  fresh()
+  act("other", "command", "shell.script", SLEEP)
+  local others = files.last().id
+  act("mag", "command", "shell.script", SLEEP)
+  local id = files.last().id
+  act("mag", "file", "read_file", { path = "x" })
+  actions.process_lost("mag")
+  eq({ #files.lines, files.last() }, { 4, { id = id, operation = "capability.cancel" } })
+  files.says { id = id, output = "late" }
+  eq(last("action.result"), {})
+  files.says { id = others, output = "done" }
+  eq(last("action.result").caller, "other")
+end
+
+-- === File calls of MAG ===
+
+local sequence = 0
+local function execute(id, name, args, fields)
+  sequence = sequence + 1
+  local body = { kind = "basic-tools.file.execute", id = id, sequence = sequence, name = name, args = args, subscribed = true,
+    from = "node", invocation = { actor_id = "node", capability_id = id } }
+  for key, value in pairs(fields or {}) do body[key] = value end
+  says("mag", body)
+end
+
+do -- they run in MAG's order, also when the folder of a later one is known first
+  local known = {}
+  fresh { observe_file_dispatch = function(call, done) known[call.body.id] = done end }
+  execute("one", "read_image", { path = "one" })
+  execute("two", "read_image", { path = "two" })
+  known.two()
+  run()
+  eq(files.lines, {})
+  known.one()
+  run()
+  eq({ files.lines[1].args.path, files.lines[2].args.path }, { "one", "two" })
+  execute("again", "read_image", { path = "x" }, { sequence = 1 })
+  execute("command", "shell.script", SLEEP)
+  eq(known.again or known.command, nil, "an old one, or one that is no file call")
+end
+
+do -- what is read goes to MAG without being saved twice; the bus carries only a mark
+  fresh()
+  execute("read", "read_file", { path = "x" })
+  files.answers("the text")
+  eq(answer("read").output, "the text")
+  local mark
+  for _, message in ipairs(sent) do
+    if message.body.kind == "action.result.pending" then mark = message
+    elseif message.body.id ~= "read" then assert(not message.payload:find("the text", 1, true)) end
+  end
+  local before = #sent
+  says("actions", mark.body)
+  eq(#sent, before + 1, "a mark counts once")
+
+  execute("nobody", "read_file", { path = "x" }, { subscribed = false })
+  eq(#files.lines, 2)
+  before = #sent
+  files.answers("the text")
+  eq(#sent, before)
+end
+
+do -- too many at once, or too much, is an error for that one alone
+  fresh()
+  for i = 1, 128 do execute("read" .. i, "read_file", { path = "x" }) end
+  execute("too many", "read_file", { path = "x" })
+  has(answer("too many").error, "publication failed")
+  execute("nobody", "read_file", { path = "x" }, { subscribed = false })
+  eq(#files.lines, 129, "one that nobody waits for takes no place")
+  says("mag", { kind = "basic-tools.file.detach", id = "read1" })
+  execute("a place", "read_file", { path = "x" })
+  eq(#files.lines, 130)
+
+  running = true -- the marks wait on the bus
+  files.says { id = files.lines[2].id, output = ("a"):rep(4 * 1024 * 1024 - 140 * 1024) }
+  files.says { id = files.lines[3].id, output = ("b"):rep(64 * 1024) }
+  running = false
+  run()
+  assert(answer("read2").output)
+  eq({ answer("read3").output, answer("read3").error_code }, { nil, "output_rejected" })
+end
+
+do -- MAG is gone: a read is forgotten, a write that waited is given up, and that is no loss of the tools
+  local replies = require("libs.compositors.private-tool-replies").new { source = "basic-tools" }
+  fresh { private_file_result_transport = replies, prepared_writes = { cwd = "/tree", decide = function() return "safe" end } }
+  execute("read", "read_file", { path = "x" })
+  local read = files.last().id
+  says("tool-gate", { kind = "basic-tools.tool.prepare", id = "write", file_approval_id = "outer", name = "write_file",
+    approval_policy = "Default", args = { path = "y", new_string = "z" } })
+  basic.dependency_lost("mag")
+  basic.dependency_lost("mag")
+  local before = #sent
+  files.says { id = read, output = "late" }
+  files.says { id = "write", output = { handle = "h", resolved = "/tree/y" } }
+  for i = before + 1, #sent do assert(sent[i].body.kind:find("^action")) end
+  eq({ #files.lines, files.last(), losses }, { 3, { id = "write", operation = "write.discard" }, {} })
+end
+
+do -- a read whose answer couldn't reach MAG
+  local disconnected, told = 0, 0
+  fresh { private_file_result_transport = { bind_source = function() end, reserve = function() end,
+    disconnect = function() disconnected = disconnected + 1 end }, on_private_file_reply_lost = function() told = told + 1 end }
+  execute("read", "read_file", { path = "x" })
+  eq({ disconnected, told, losses, files.lines }, { 1, 1, {}, {} })
+end
+
+do -- what MAG is told stays in order, and stops at the first line that it doesn't take
+  local module = require("libs.compositors.private-tool-replies")
+  local function deliver(refuses, code, ...)
+    local marks, told, retired = {}, {}, 0
+    local replies = module.new { source = "basic-tools", try_send = function(payload)
+      local mark = json.decode(payload)
+      mark.private_tool_marker_payload = payload
+      marks[mark.body.id] = mark
+      return true
+    end }
+    replies.bind_source(function() retired = retired + 1 end)
+    for _, id in ipairs { "a", "b" } do
+      assert(replies.publish(replies.reserve(id, "read_file"), { kind = "tool.result", id = id, name = "read_file", output = id }))
     end
+    local function tells(name)
+      if name == refuses then return nil, { code = code, message = "refused" } end
+      told[#told + 1] = name
+      return true
+    end
+    local egress = module.mag_egress { transport = replies,
+      ordinary = function(messages)
+        for _, message in ipairs(messages) do
+          local ok, err = tells(message.body.kind)
+          if not ok then return ok, err end
+        end
+        return true
+      end,
+      deliver = function(_, line) return tells(json.decode(line).body.output or "an error") end }
+    local messages = {}
+    for i, name in ipairs { ... } do messages[i] = marks[name] or { body = { kind = name } } end
+    local ok = egress(messages)
+    assert(replies.reserve("later", "read_file"), "until its process is lost, MAG may still be told")
+    eq(retired, 0)
+    replies.disconnect()
+    replies.disconnect()
+    eq(retired, 1)
+    return { ok or false, table.concat(told, " ") }
   end
-  eq(count, 1, "native admission failure settles one public call")
+  eq(deliver(nil, nil, "x", "a", "y", "b"), { true, "x a y b" })
+  eq(deliver("x", "writer_closed", "x", "a"), { false, "" })
+  eq(deliver("a", "unavailable", "x", "a", "b"), { false, "x" })
+  eq(deliver("a", "invalid_framing", "a", "b"), { true, "an error b" })
 end
 
-local function direct(body)
-  body.executor = actions.name
-  actions.receive_msg(raw("mag", body))
-  pump()
-end
+-- === Writes that a person or a rule allows ===
 
--- A MAG shell step asks the same executor for its action.
-do
-  local output = {}
-  local steps = require("nodes.actions")
-  local receive = steps.new(function(body) output[#output + 1] = body end, actions.name)
-  receive { kind = "graph.node.shell_script", run_id = "run", node_id = "shell-node", firing_id = "1",
-    params = { script = "printf fixture", cwd = "/explicit", timeout = { present = false, milliseconds = 0 } },
-    context = { scope = "run-scope" } }
-  local shell_action = output[#output]
-  eq(shell_action.kind, action.request.kind, "the step asks for an action")
-  local shell_before = #delivered
-  actions.receive_msg(raw(steps.name, shell_action))
-  pump()
-  eq(#delivered, shell_before + 1, "exactly one native execution")
-  local command = delivered[#delivered]
-  eq(command.target, request.target, "shell and read_file share the native endpoint")
-  eq(command.envelope.operation, "shell.script", "typed native request")
-  eq(command.envelope.args.cwd, "/explicit", "the node's explicit cwd is preserved")
-  eq(command.envelope.workflow_node, nil, "native executor does not know the caller kind")
-  basic_reply { id = native_id(), output = { stdout = "fixture", stderr = "", termination = { kind = "code", code = 0 } } }
-  receive(assert(last_sent("action.result", shell_action.id)))
-  eq(output[#output].kind, "graph.node.done", "the native result settles the shell step")
-  eq(output[#output].output.value.stdout, "fixture", "typed shell result retained")
-end
-
--- Scope duplicate suppression and cancellation to the originating caller.
-do
-  local function caller_request(caller, id, operation, args)
-    return raw(caller, action.request { executor = actions.name, id = id, operation = operation, args = args })
-  end
-  local function cancel(caller, id)
-    actions.receive_msg(raw(caller, action.cancel { executor = actions.name, id = id }))
-  end
-  local dup_before = #delivered
-  local open = caller_request("first", "shared", "git_worktree_open", { repository = "/r", path = "/p", branch = "" })
-  actions.receive_msg(open)
-  local first = native_id()
-  actions.receive_msg(open)
-  eq(#delivered, dup_before + 1, "same caller cannot replace an outstanding request")
-  actions.receive_msg(caller_request("second", "shared", "git_worktree_open", { repository = "", path = "", branch = "b" }))
-  local second = native_id()
-  assert(first ~= second)
-  eq(#delivered, dup_before + 2, "independent caller using same id is dispatched")
-  eq(delivered[#delivered].target, "git-worktree", "worktree backend remains distinct")
-  basic_reply { id = first, output = "wrong peer" }
-  eq(last_sent(action.result.kind, "shared"), nil, "unrelated backend cannot settle the action")
-  cancel("unrelated", "shared")
-  worktree_reply(first, { ok = false, error = { kind = "invalid_branch" } })
-  eq(last_sent(action.result.kind, "shared").caller, "first", "result identifies the caller")
-  eq(last_sent(action.result.kind, "shared").output.error.kind, "invalid_branch", "typed Git error is preserved")
-  cancel("second", "shared")
-  actions.receive_msg(open)
-  local reused = native_id()
-  assert(reused ~= first and reused ~= second)
-  local count = #sent
-  for _, late in ipairs({ first, second }) do
-    worktree_reply(late, "late")
-  end
-  eq(#sent, count, "late replies cannot settle a reused id")
-  worktree_reply(reused, "new")
-  eq(last_sent(action.result.kind, "shared").output, "new", "reuse after settlement works")
-
-  local timeout = { present = true, milliseconds = 100 }
-  for _, process in ipairs({
-    { "shell.script", { cwd = "/p", script = "cat", timeout = timeout, stdin = "shell input" } },
-    { "process.exec", { cwd = "/p", argv = { "cat" }, timeout = timeout, stdin = "argv input" } },
-  }) do
-    local process_before = #delivered
-    actions.receive_msg(caller_request("first", "process", process[1], process[2]))
-    eq(#delivered, process_before + 1, "direct invocation uses the process backend")
-    eq(delivered[#delivered].envelope.args.stdin, process[2].stdin, "optional stdin survives validation")
-    local id = native_id()
-    cancel("second", "process")
-    eq(#delivered, process_before + 1, "wrong caller cannot cancel")
-    cancel("first", "process")
-    cancel("first", "process")
-    eq(#delivered, process_before + 2, "duplicate cancel sends one native cancel")
-    eq(native_id(), id, "process cancel uses the native correlation")
-    basic_reply { id = id, error = "cancelled" }
-    eq(last_sent(action.result.kind, "process"), nil, "late process result cannot settle detached waiter")
-  end
-
-  for _, operation in ipairs({
-    { function(id) basic_reply { id = id, output = "late" } end,
-      "write_file", { path = "fixture", new_string = "value" } },
-    { function(id) worktree_reply(id, "late") end,
-      "git_worktree_open", { repository = "/r", path = "/p", branch = "b" } },
-  }) do
-    local late_reply = operation[1]
-    local detach_before = #delivered
-    direct(action.request { id = "detach", operation = operation[2], args = operation[3] })
-    local id = native_id()
-    direct(action.cancel { id = "detach" })
-    eq(#delivered, detach_before + 1, "file/Git detachment never sends a native cancel")
-    local detach_count = #sent
-    late_reply(id)
-    eq(#sent, detach_count, "file/Git cancellation drops correlation at the actor")
-    eq(last_sent(action.result.kind, "detach"), nil, "no action settlement for a detached result")
-  end
-
-  dup_before = #delivered
-  for index, invalid in ipairs({
-    { "git_worktree_open", { repository = "/r", branch = "b" } },
-    { "shell.script", { cwd = "/p", script = "true", timeout = { present = false, milliseconds = 1 } } },
-    { "process.exec", { cwd = "/p", argv = { "ls", false }, timeout = { present = false, milliseconds = 0 } } },
-    { "read_file", { path = "x", offset = -1 } },
-    { "read_image", { path = "x", root = "/implicit" } },
-    { "write_file", { path = "x" } },
-  }) do
-    local id = "bad-action-" .. index
-    actions.receive_msg(caller_request("first", id, invalid[1], invalid[2]))
-    assert(last_sent(action.result.kind, id).error)
-  end
-  eq(#delivered, dup_before, "malformed actions never dispatch")
-
-  local image = { media_type = "image/png", filename = "fixture.png", data = "YQ==" }
-  invoke(basic, "image", "read_image", { path = "fixture.png" })
-  basic_reply { id = native_id(), output = image }
-  same(last_sent("tool.result", "image").output, image)
-end
-
--- Definition-time permission and mandatory decision checks.
-do
-  local tool = require("libs.tool")
-  eq(basic.source.get("read_file").permission, "ReadOnly", "read_file permission")
-  eq(basic.source.get("write_file").permission, "Default", "write_file permission")
-  for _, case in ipairs({
-    { { name = "invalid", permission = "typo" }, "valid permission" },
-    { { name = "invalid", permission = "ReadOnly" }, "decide(arguments)" },
-  }) do
-    local ok, err = pcall(tool.define_action, case[1], function() end)
-    eq(ok, false, "invalid action definition refused")
-    assert(tostring(err):find(case[2], 1, true), tostring(err))
-  end
-end
-
--- Process streams map to action.stream; cancellation reaches the capability.
-direct(action.request { id = "process-stream", operation = "shell.script", args = { script = "sleep 9", cwd = ".",
-  timeout = { present = false, milliseconds = 0 } } })
-basic_reply { id = native_id(), stream = "stdout", text = "partial", skipped_bytes = 17 }
-local process_id = native_id()
-local stream = last_sent(action.stream.kind, "process-stream")
-eq(stream.text, "partial", "capability stream becomes action.stream")
-eq(stream.stream, "stdout", "stream channel preserved")
-eq(stream.skipped_bytes, 17, "preview byte loss survives the capability wrapper")
-direct(action.cancel { id = "process-stream" })
-local cancel = delivered[#delivered].envelope
-eq(cancel.operation, "capability.cancel", "cancel delivered to the binary")
-eq(cancel.id, process_id, "cancel names the native invocation")
-local count = #sent
-basic_reply { id = native_id(), error = "cancelled" }
-eq(#sent, count, "a cancelled invocation's late result is dropped")
-
--- git-worktree structured output passes through unchanged.
-direct(action.request { id = "git-open", operation = "git_worktree_open",
-  args = { repository = "/r", path = "/p", branch = "b" } })
-same(delivered[#delivered].envelope, { id = native_id(), operation = "git_worktree_open",
-  args = { repository = "/r", path = "/p", branch = "b" } })
-worktree_reply(native_id(), { ok = false, error = { kind = "git-failed" } })
-eq(last_sent(action.result.kind, "git-open").output.error.kind, "git-failed", "structured output preserved")
-
--- What each tool says a call means under each approval policy. The gate asks
--- with a prepare request; nothing reaches the capability while it decides.
-do
-  local function prepare(spec, id, name, args, policy)
-    routed(spec, {
-      kind = spec.name .. ".tool.prepare", id = id, name = name, args = args, approval_policy = policy,
-    })
-    local prepared = last_sent("tool.prepared", id)
-    assert(prepared, name .. " answers the prepare request under " .. policy)
-    return prepared.decision, prepared.reason
-  end
-  local delivered_before = #delivered
-  local sequence = 0
-  local function check(spec, name, args, policy, decision, reason)
-    sequence = sequence + 1
-    local got, why = prepare(spec, "decide-" .. sequence, name, args, policy)
-    eq(got, decision, name .. " under " .. policy)
-    eq(why, reason, name .. " under " .. policy .. " gives its reason")
-  end
-  -- Reading tools: safe for every caller, by their own definition.
-  for _, name in ipairs({ "read_file", "read_image" }) do
-    check(basic, name, { path = "x" }, "ReadOnly", "safe", nil)
-    check(basic, name, { path = "x" }, "Default", "safe", nil)
-  end
-  -- Writing tools: denied for a ReadOnly caller, with the reason.
-  check(basic, "write_file", { path = "x", new_string = "" }, "ReadOnly", "denied", "it writes a file")
-  -- For a Default caller the worktree tools mean what this composition chose.
-  -- write_file under Default is the composition's write decision.
-  check(basic, "write_file", { path = "x", new_string = "" }, "Default", "denied",
-    "the destination is not scratch.txt")
-  check(basic, "write_file", { path = "scratch.txt", new_string = "" }, "Default", "safe", nil)
-  check(basic, "write_file", { path = "scratch.txt", new_string = "" }, "ReadOnly", "denied", "it writes a file")
-  eq(#delivered, delivered_before, "deciding sends nothing to a capability")
-
-  -- A prepared call that is then invoked runs on the same id.
-  prepare(basic, "prepared-run", "read_file", { path = "README.md" }, "ReadOnly")
-  eq(#delivered, delivered_before, "still nothing before the invoke")
-  routed(basic, {
-    kind = "basic-tools.tool.invoke", id = "prepared-run", name = "read_file",
-    args = { path = "README.md" }, approval_policy = "ReadOnly",
-  })
-  eq(delivered[#delivered].envelope.operation, "read_file", "the invoke reaches the capability")
-  basic_reply { id = native_id(), output = "text" }
-  -- Cancelling a prepared call that never ran sends no capability cancel.
-  prepare(basic, "prepared-dropped", "read_file", { path = "x" }, "Default")
-  -- A prepare request that names no policy is an error, not a Default caller.
-  routed(basic, {
-    kind = "basic-tools.tool.prepare", id = "no-policy", name = "read_file", args = { path = "x" },
-  })
-  eq(last_sent("tool.prepared", "no-policy"), nil, "nothing is decided without a policy")
-  eq(last_sent("tool.result", "no-policy").error,
-    "read_file: this call could not be decided: no approval policy `nil`; the caller must state one of ReadOnly, Default",
-    "the caller is told what is missing")
-  local before_cancel = #delivered
-  routed(basic, {
-    kind = "basic-tools.tool.cancel", id = "prepared-dropped",
-  })
-  eq(#delivered, before_cancel, "a call that never executed has nothing to cancel in the binary")
-end
-
--- Ordered writes use distinct ids for the source assessment and MAG execution.
-do
+do -- the program looks up the destination, the decision is about that, and MAG says when it is written
   local decision = "unsure"
-  local ordered_actions = require("libs.actions.actor").new { name = "ordered-actions", on_loss = error }
-  local ordered = assert(tools.basic_actor_spec {
-    gate = "tool-gate", binary = "/bin/basic-tools", actions = ordered_actions,
-    max_read_bytes = 1024, on_capability_lost = function(_, message) error(message) end,
-    prepared_writes = { cwd = "/fixture", decide = function(resolved)
-      eq(resolved, "/fixture/ordered.txt", "Default decides on the prepared destination")
-      return decision, "fixture review"
-    end },
-  })
-  connect(ordered)
-  local function ingress(line)
-    ordered.on_stdout(json.encode(line))
-  end
-  ingress { ready = true }
-
+  fresh { prepared_writes = { cwd = "/tree", decide = function(path)
+    eq(path, "/tree/a.txt")
+    return decision, "ask the person"
+  end } }
   local function prepare(id, policy)
-    routed(ordered, { kind = "basic-tools.tool.prepare", id = id, file_approval_id = id .. "-outer",
-      name = "write_file", approval_policy = policy, args = { path = "ordered.txt", new_string = "original" } })
+    says("tool-gate", { kind = "basic-tools.tool.prepare", id = id, file_approval_id = id .. " outer", name = "write_file",
+      approval_policy = policy, args = { path = "a.txt", new_string = "first" } })
   end
-  local function prepared(id)
-    ingress { id = id, output = { handle = "handle-" .. id, resolved = "/fixture/ordered.txt" } }
+  local function found(id) files.says { id = id, output = { handle = "handle of " .. id, resolved = "/tree/a.txt" } } end
+  local function allow(id) says("tool-gate", { kind = "tool.file_allowed", id = id .. " outer" }) end
+  local function close(id) says("tool-gate", { kind = "tool.result", id = id .. " outer", error = "denied" }) end
+  local function write(id, prepared, fields)
+    fields = fields or {}
+    fields.preparation_id = prepared or id
+    execute(id .. " outer", "write_file", { path = "a.txt", new_string = "edited" }, fields)
   end
-  local function terminal(id)
-    routed(ordered, { kind = "tool.result", id = id .. "-outer", error = "canceled or denied" })
+  local function decided(id) return last("tool.prepared", id).decision end
+  local function operations()
+    local out = {}
+    for i, line in ipairs(files.lines) do out[i] = line.operation:sub(#"write." + 1) .. " " .. line.id end
+    files.lines = {}
+    return out
   end
-  local function allow(id)
-    routed(ordered, { kind = "tool.file_allowed", id = id .. "-outer" })
-  end
-  local function execute(id, sequence, subscribed, preparation_id)
-    local outer = id .. "-outer"
-    ordered.receive_msg(raw("mag", { kind = "basic-tools.file.execute", id = outer, sequence = sequence,
-      subscribed = subscribed, name = "write_file", from = "node", preparation_id = preparation_id or id,
-      invocation = { actor_id = "node", capability_id = outer },
-      args = { path = "ordered.txt", new_string = "approved edit" } }))
-  end
-  local function native(operation, id, label)
-    local line = delivered[#delivered].envelope
-    eq(line.operation, "write." .. operation, label)
-    eq(line.id, id, label .. " uses the assessment id")
-    return line
-  end
+  local NOT_PREPARED = "Approved write preparation unavailable"
 
-  local gate_before = #delivered
-  local original_prepare = ordered.source.prepare
-  local watched = setmetatable({}, { __mode = "v" })
-  ordered.source.prepare = function(body)
-    watched.args = body.args
-    return original_prepare(body)
-  end
-  prepare("readonly", "ReadOnly")
-  ordered.source.prepare = original_prepare
-  eq(last_sent("tool.prepared", "readonly").decision, "denied", "ReadOnly denies synchronously")
-  eq(#delivered, gate_before, "synchronous denial sends no native preparation")
-  -- The gate sends only the outer terminal, not a cancel of this assessment.
-  collectgarbage("collect")
-  eq(watched.args, nil, "synchronous denial releases assessment args before the gate terminal")
-  eq(ordered.source.cancel { id = "readonly" }, nil, "synchronous denial leaves no source call")
-  terminal("readonly")
-  local emitted = #sent
-  prepared("readonly")
-  eq(#sent, emitted, "late preparation cannot reopen a denied assessment")
-  allow("readonly")
-  execute("readonly", 1, true)
-  eq(last_sent("tool.result", "readonly-outer").error, "Approved write preparation unavailable",
-    "late dispatch cannot acquire a denied write")
-  eq(#delivered, gate_before, "denial and late events send no native work")
+  prepare("allowed", "Default")
+  eq(decided("allowed"), nil)
+  found("allowed")
+  eq(decided("allowed"), "unsure")
+  allow("allowed")
+  close("allowed")
+  write("allowed")
+  eq({ files.last().handle, files.last().args.new_string }, { "handle of allowed", "edited" })
+  files.answers("written")
+  eq(last("tool.result", "allowed outer").output, "written")
+  eq(operations(), { "prepare allowed", "execute allowed" })
 
-  gate_before = #delivered
-  prepare("cancel-first", "Default")
-  eq(#delivered, gate_before + 1, "Default starts exactly one native preparation")
-  native("prepare", "cancel-first", "Default starts native preparation")
-  eq(last_sent("tool.prepared", "cancel-first"), nil, "Default waits for native preparation")
-  terminal("cancel-first")
-  eq(#delivered, gate_before + 2, "cancel-first delivers exactly one discard")
-  native("discard", "cancel-first", "cancel-first releases native preparation")
-  eq(ordered.source.cancel { id = "cancel-first" }, nil, "cancel-first releases the source call")
-  prepared("cancel-first")
-  eq(last_sent("tool.prepared", "cancel-first"), nil, "late preparation after cancel is inert")
+  prepare("unwatched", "Default")
+  found("unwatched")
+  allow("unwatched")
+  write("unwatched", nil, { subscribed = false })
+  local before = #sent
+  files.answers("written")
+  eq({ #sent, operations() }, { before, { "prepare unwatched", "execute unwatched" } }, "nobody waits for it, and it is written")
 
-  gate_before = #delivered
-  prepare("allow-first", "Default")
-  prepared("allow-first")
-  eq(last_sent("tool.prepared", "allow-first").decision, "unsure", "Default publishes the deferred decision")
-  allow("allow-first")
-  terminal("allow-first")
-  execute("allow-first", 2, false)
-  eq(#delivered, gate_before + 2, "detached allow-first sends only prepare and execute")
-  local write = native("execute", "allow-first", "detached allow-first still dispatches")
-  eq(write.handle, "handle-allow-first", "execution uses the authorized native handle")
-  eq(write.args.new_string, "approved edit", "execution uses approved args")
-  eq(ordered.source.cancel { id = "allow-first" }, nil, "execute releases the source assessment")
-  emitted = #sent
-  ingress { id = "allow-first", output = "written" }
-  eq(#sent, emitted, "detached write does not publish a result to the former subscriber")
+  prepare("read only", "ReadOnly")
+  eq(decided("read only"), "denied")
+  allow("read only")
+  write("read only")
+  eq({ answer("read only outer").error, operations() }, { NOT_PREPARED, {} })
 
-  before = #delivered
-  prepare("mismatched", "Default")
-  prepared("mismatched")
-  allow("mismatched")
-  execute("mismatched", 3, true, "allow-first")
-  eq(last_sent("tool.result", "mismatched-outer").error, "Approved write preparation unavailable",
-    "a MAG dispatch cannot substitute another assessment")
-  eq(#delivered, before + 2, "mismatch only prepares and discards")
-  native("discard", "mismatched", "mismatch releases the unconsumed preparation")
-  emitted = #sent
-  ingress { id = "mismatched", output = "stale" }
-  eq(#sent, emitted, "a result without execution is inert")
+  prepare("denied", "Default")
+  close("denied")
+  found("denied")
+  eq({ decided("denied"), operations() }, { nil, { "prepare denied", "discard denied" } })
+
+  prepare("not allowed", "Default")
+  found("not allowed")
+  write("not allowed")
+  eq({ answer("not allowed outer").error, operations() }, { NOT_PREPARED, { "prepare not allowed", "discard not allowed" } })
+
+  prepare("swapped", "Default")
+  found("swapped")
+  allow("swapped")
+  write("swapped", "allowed")
+  eq({ answer("swapped outer").error, operations() }, { NOT_PREPARED, { "prepare swapped", "discard swapped" } })
+
+  prepare("given up", "Default")
+  found("given up")
+  allow("given up")
+  says("mag", { kind = "basic-tools.file.abandon", id = "given up outer" })
+  eq(operations(), { "prepare given up", "discard given up" })
 
   decision = "invalid"
-  prepare("bad-decision", "Default")
-  prepared("bad-decision")
-  assert(last_sent("tool.result", "bad-decision").error:find("decision is invalid", 1, true))
-  eq(last_sent("tool.prepared", "bad-decision"), nil, "invalid decision cannot authorize a write")
-  native("discard", "bad-decision", "failed decision releases the prepared handle")
-  local after_discard = #delivered
-  allow("bad-decision")
-  execute("bad-decision", 4, true)
-  eq(#delivered, after_discard, "late allow cannot dispatch the failed assessment")
+  prepare("undecided", "Default")
+  found("undecided")
+  has(answer("undecided").error, "decision is invalid")
+  allow("undecided")
+  write("undecided")
+  eq({ decided("undecided"), operations() }, { nil, { "prepare undecided", "discard undecided" } })
 end
 
-local send = nefor.engine.send
-nefor.engine.send = function(payload)
-  if json.decode(payload).body.kind == "tool.prepared" then error("invalid_framing") end
-  return send(payload)
-end
-local before_prepare = #delivered
-routed(basic, { kind = "basic-tools.tool.prepare", id = "rejected-prepare", name = "read_file",
-  args = { path = "x" }, approval_policy = "ReadOnly" })
-eq(last_sent("tool.prepared", "rejected-prepare"), nil, "rejected prepare did not publish")
-eq(last_sent("tool.result", "rejected-prepare").error_code, "output_rejected", "prepare has a checked terminal fallback")
-eq(#delivered, before_prepare, "no native execution on rejected prepare")
-do
-  local before_losses = #losses
-  nefor.engine.send = function(payload)
-    local kind = json.decode(payload).body.kind
-    if kind == "tool.prepared" or kind == "tool.result" then error("invalid_framing") end
-    return send(payload)
+-- === The gate's own program ===
+
+do -- it reads what concerns it, in order, with who said it; its lines are published under its name
+  empty_bus()
+  local program = start(assert(tools.gate_spec("tool-gate", {}, { instruction_cwd = "/repo", instruction_actions = "actions" })))
+  program.says { ready = true }
+  program.says { kind = "tool-gate.mode_changed", mode = "safe" }
+  for i, kind in ipairs { "tool-gate.hello", "tool-gate.mode_changed" } do
+    eq({ sent[i].from, sent[i].body.kind }, { "tool-gate", kind })
   end
-  routed(basic, { kind = "basic-tools.tool.prepare", id = "unanswerable-prepare", name = "read_file",
-    args = { path = "x" }, approval_policy = "ReadOnly" })
-  eq(#losses, before_losses + 1, "a prepare that cannot be answered at all is a lost capability")
-  eq(#delivered, before_prepare, "and runs nothing")
-end
-nefor.engine.send = send
+  says("basic-tools", { kind = "tool-gate.tools.advertise", source = "basic-tools", tools = { { name = "broken", display = {} } } })
+  has(json.encode(sent[#sent].body), "Invalid display for broken")
+  eq(program.lines, {})
 
-nefor.engine.send = function(payload)
-  local body = json.decode(payload).body
-  if body.kind == action.stream.kind then error("invalid_framing") end
-  return send(payload)
-end
-direct(action.request { id = "rejected-stream", operation = "shell.script", args = { script = "sleep 9", cwd = ".",
-  timeout = { present = false, milliseconds = 0 } } })
-basic_reply { id = native_id(), stream = "stdout", text = "rejected" }
-eq(delivered[#delivered].envelope.operation, "capability.cancel", "rejection cancels owned process")
-eq(last_sent(action.result.kind, "rejected-stream").error_code, "output_rejected", "bounded owner failure")
-local cancels = #delivered
-direct(action.cancel { id = "rejected-stream" })
-eq(#delivered, cancels, "stream failure releases invocation ownership")
-local settled_count = #sent
-basic_reply { id = native_id(), output = "late" }
-eq(#sent, settled_count, "no duplicate terminal")
-nefor.engine.send = send
-
-local deliver = nefor.engine.record_write
-do
-  local before_losses = #losses
-  invoke(basic, "accepted-invoke", "read_file", { path = "x" })
-  local accepted = native_id()
-  local rejected
-  nefor.engine.record_write = function(_, payload)
-    rejected = json.decode(payload).id
-    return nil, { code = "unavailable", message = "write refused" }
-  end
-  invoke(basic, "rejected-invoke", "read_file", { path = "y" })
-  nefor.engine.record_write = deliver
-  assert(last_sent("tool.result", "rejected-invoke").error:find("write refused", 1, true))
-  eq(#losses, before_losses, "one refused invocation is not backend loss")
-  settled_count = #sent
-  basic_reply { id = assert(rejected), output = "late" }
-  eq(#sent, settled_count, "rejected invocation releases capability waiter")
-  eq(last_sent("tool.result", "accepted-invoke"), nil, "accepted invocation still awaits its reply")
-  basic_reply { id = accepted, output = "read" }
-  eq(last_sent("tool.result", "accepted-invoke").output, "read")
+  local warn, warnings = nefor.log.warn, {}
+  nefor.log.warn = function(message) warnings[#warnings + 1] = message end
+  says("nefor-tui", { kind = "tool.permission_response", id = "one", decision = "deny" })
+  says("tool-gate", { kind = "tool.permission_response", id = "own", decision = "approve" })
+  says("mag", { kind = "basic-tools.file.detach", id = "none of its business" })
+  program.refuse = { code = "invalid_framing", message = "bad line" }
+  says("basic-tools", { kind = "tool.prepared", id = "lost" })
+  eq(warnings, { "tool-gate: delivery refused" })
+  nefor.log.warn = warn
+  says("mag", { kind = "tool-gate.tool.invoke", id = "refused", name = "read_file", args = { path = "x" } })
+  program.refuse = nil
+  eq(answer("refused").error, "Tool gate invocation refused: bad line")
+  says("mag", { kind = "tool-gate.tool.invoke", id = "two", name = "read_file", args = { path = "x" } })
+  eq(answer("two"), {})
+  eq({ #program.lines, program.lines[1], program.lines[2].body.id },
+    { 2, { from = "nefor-tui", body = { kind = "tool.permission_response", id = "one", decision = "deny" } }, "two" })
 end
 
-local function result_count(id)
-  local total = 0
-  for _, env in ipairs(sent) do
-    if env.body.kind == action.result.kind and env.body.id == id then total = total + 1 end
-  end
-  return total
-end
-for _, stream_failure in ipairs({ false, true }) do
-  local id = stream_failure and "rejected-stream-cancel" or "rejected-cancel"
-  direct(action.request { id = id, operation = "shell.script", args = { script = "sleep 9", cwd = ".",
-    timeout = { present = false, milliseconds = 0 } } })
-  nefor.engine.record_write = function(_, payload)
-    if json.decode(payload).operation == "capability.cancel" then
-      return nil, { code = "invalid_framing", message = "bad cancel line" }
+do -- an agent hears once in a session which instructions a folder has, also when the session is opened again
+  local folder = nefor.fs.data_root() .. "/repo"
+  assert(nefor.fs.mkdir_p(folder).ok)
+  local file <close> = assert(io.open(folder .. "/AGENTS.md", "w"))
+  file:write("Write tests.")
+  file:flush()
+  local function notices_of_a_read(rows)
+    empty_bus()
+    local actor = assert(tools.gate_spec("tool-gate", {}, { instruction_cwd = folder, session_id = "s" }))
+    actor.read_old(rows)
+    local program = start(actor)
+    says("mag", { kind = "mag.run_started", run_id = "lead", run_name = "lead", session_id = "s", scope = "probe", principal = "lead" })
+    says("basic-tools", { kind = "tool-gate.tools.advertise", source = "basic-tools", tools = { { name = "read_file",
+      context = { folders = { { from = "file_path", arg = "path" } } }, display = require("nefor.tool_display").generic("read") } } })
+    for i, id in ipairs { "probe/one", "probe/two" } do
+      says("mag", { kind = "tool-gate.tool.invoke", id = id, from = "lead.run-tool", name = "read_file", args = { path = folder .. "/a.lua" },
+        invocation = { session_id = "s", run_id = "lead", run_scope = "probe", actor_id = "lead.run-tool", capability_id = id, principal = "lead" } })
+      eq(program.lines[i + 1].body.id, id)
     end
-    return deliver("basic-tools", payload)
-  end
-  local before_losses = #losses
-  if stream_failure then
-    nefor.engine.send = function(payload)
-      if json.decode(payload).body.kind == action.stream.kind then error("invalid_framing") end
-      return send(payload)
+    local notices, saved = {}, {}
+    for i, message in ipairs(sent) do
+      saved[i] = { origin = "step", payload = message.payload }
+      if message.body.kind == "chat.instruction.notice" then notices[#notices + 1] = message.body.text end
     end
-    basic_reply { id = native_id(), stream = "stdout", text = "rejected" }
-    eq(last_sent(action.result.kind, id).error_code, "output_rejected", "stream failure still settles actual id")
-    eq(result_count(id), 1, "one physical stream-failure terminal")
-  else
-    direct(action.cancel { id = id })
-    pump()
-    eq(result_count(id), 0, "refused cancellation is not completion")
+    return notices, saved
   end
-  eq(#losses, before_losses, "a refused cancellation is not backend loss")
-  local before_late = #sent
-  basic_reply { id = native_id(), output = "late" }
-  eq(#sent, before_late, "late result cannot duplicate settlement after cancel rejection")
-  nefor.engine.record_write, nefor.engine.send = deliver, send
+  local notices, saved = notices_of_a_read({})
+  eq(#notices, 1)
+  has(notices[1], "- AGENTS.md")
+  eq((notices_of_a_read(saved)), {})
 end
-
--- Even when stream, terminal (including fallback), and cancel all fail,
--- report the loss once and never let a late native reply recreate the waiter.
-direct(action.request { id = "multiple-rejections", operation = "shell.script", args = {
-  script = "sleep 9", cwd = ".", timeout = { present = false, milliseconds = 0 },
-} })
-local rejected_native_id = native_id()
-local before_losses = #losses
-nefor.engine.send = function(payload)
-  local kind = json.decode(payload).body.kind
-  if kind == action.stream.kind or kind == action.result.kind then error("invalid_framing") end
-  return send(payload)
-end
-nefor.engine.record_write = function() return nil, { code = "invalid_framing", message = "bad cancel line" } end
-basic_reply { id = rejected_native_id, stream = "stdout", text = "rejected" }
-eq(#losses, before_losses + 1, "combined stream, terminal, and cancel failure signals loss once")
-nefor.engine.record_write, nefor.engine.send = deliver, send
-basic_reply { id = rejected_native_id, output = "late" }
-eq(result_count("multiple-rejections"), 0, "late reply is inert even after combined rejection")
-
--- Native readiness is independent of tool advertisements, in either order.
-do
-  local barrier = require("libs.startup-readiness")._new {
-    required_plugins = { "basic-tools", "git-worktree" }, required_tools = { "read_file" },
-  }
-  barrier.observe({ kind = "tool.register", tools = { { name = "read_file" } } }, false)
-  barrier.observe({ kind = "git-worktree.hello" }, true)
-  barrier.observe({ kind = "basic-tools.hello" }, false)
-  assert(not barrier.snapshot().ready)
-  barrier.observe({ kind = "git-worktree.hello" }, false)
-  assert(barrier.snapshot().ready)
-end
-
--- Keep admission capacity for detached executions distinct from reply slots.
--- Exercise real encoding and exact raw frames, not a decoded/re-encoded mock.
-do
-  local binding = require("libs.actions.private-replies").new("actions", "private-reader")
-  local raw_frames, fail_send = {}, false
-  local saved_send = nefor.engine.try_send
-  nefor.engine.try_send = function(payload)
-    if fail_send then return nil, "simulated append rejection" end
-    raw_frames[#raw_frames + 1] = { origin = "step", payload = payload }
-    return true
-  end
-  local function private_request(id, subscribed)
-    return binding.request(action.request { id = id, executor = "actions", operation = "read_file",
-      args = { path = id } }, subscribed)
-  end
-  fail_send = true
-  eq(private_request("could-not-send", true), false)
-  fail_send = false
-  assert(private_request("could-not-send", true), "failed append releases registration")
-  binding.detach("could-not-send")
-  local queued = raw_frames[#raw_frames]
-  local early = assert(binding.claim(queued, "could-not-send"))
-  eq(binding.claim(queued, "could-not-send"), nil, "detached dispatch is one-shot")
-  assert(binding.finish(early, action.result { id = "could-not-send", caller = "private-reader", output = "secret" }))
-  eq(#raw_frames, 1, "detached result has no marker or public body")
-
-  local pending = {}
-  for i = 1, 128 do
-    local id = "read-" .. i
-    assert(private_request(id, true))
-    pending[i] = assert(binding.claim(raw_frames[#raw_frames], id))
-  end
-  eq(private_request("reply-overflow", true), false)
-  assert(private_request("no-waiter", false), "reply count cap must not reject an unsubscribed request")
-  local detached = assert(binding.claim(raw_frames[#raw_frames], "no-waiter"))
-  assert(binding.finish(detached, action.result { id = "no-waiter", caller = "private-reader", output = "secret" }))
-  binding.detach("read-128")
-  assert(private_request("late-subscription", true), "detach after claim releases reply capacity")
-  assert(binding.finish(pending[128], action.result { id = "read-128", caller = "private-reader", output = "secret" }))
-  local first = action.result { id = "read-1", caller = "private-reader", output = string.rep("a", 4 * 1024 * 1024 - 132 * 1024) }
-  assert(binding.finish(pending[1], first))
-  local marker = raw_frames[#raw_frames]
-  local body = json.decode(marker.payload).body
-  eq(body.kind, "action.result.pending")
-  eq(body.output, nil)
-  eq(binding.take({ payload = marker.payload, target = "basic-tools" }, body.token), nil)
-  eq(binding.take({ payload = marker.payload .. " " }, body.token), nil)
-  eq(binding.finish(pending[2], action.result { id = "read-2", caller = "private-reader", output = string.rep("b", 64 * 1024) }), false)
-  assert(binding.finish(pending[2], action.result { id = "read-2", caller = "private-reader",
-    error = "bounded terminal", error_code = "output_rejected" }), "reserve survives full success pool")
-  local m2 = raw_frames[#raw_frames]
-  eq(binding.take(m2, json.decode(m2.payload).body.token).error_code, "output_rejected")
-  eq(binding.take(marker, body.token).output, first.output)
-  eq(binding.take(marker, body.token), nil, "marker is one-shot")
-  nefor.engine.try_send = saved_send
-end
-
-
--- Run the exact stock private egress wrapper against deterministic ordered
--- tails. The real example agent test separately verifies native wire substitution.
-do
-  local module = require("libs.compositors.private-tool-replies")
-  local function run(events, injection)
-    local writes, attempts, frames = {}, {}, {}
-    local seq = 0
-    local stage = module.new { source = "basic-tools", now = function() return "stamp" end,
-      encode = json.encode, check_frame = function() return true end,
-      try_send = function(wire) frames[#frames + 1] = wire; return true end,
-      mint = function() seq = seq + 1; return "token-" .. seq end }
-    local source_retired = 0
-    stage.bind_source(function() source_retired = source_retired + 1 end)
-    local function marker(id)
-      local slot = assert(stage.reserve(id, "read_file"))
-      assert(stage.publish(slot, { kind = "tool.result", id = id, name = "read_file", output = id }))
-      local wire = frames[#frames]
-      local env = json.decode(wire)
-      env.private_tool_marker_payload = wire
-      return env
-    end
-    local envs = { prefix = { body = { kind = "prefix" } }, ordinary = { body = { kind = "ordinary" } },
-      a = marker("a"), b = marker("b") }
-    local wrapper = module.mag_egress { transport = stage,
-      ordinary = function(entries)
-        for _, env in ipairs(entries) do
-          attempts[#attempts + 1] = env.body.kind
-          if injection == "prefix" and env.body.kind == "prefix" then
-            return nil, { code = "writer_closed", message = "closed pipe" }
-          end
-          writes[#writes + 1] = env.body.kind
-        end
-        return true
-      end,
-      deliver = function(peer, wire)
-        eq(peer, "mag")
-        local body = json.decode(wire).body
-        attempts[#attempts + 1] = body.id
-        if injection == "a" and body.id == "a" then
-          return nil, { code = "unavailable", message = "no writer" }
-        end
-        writes[#writes + 1] = body.id
-        return true
-      end }
-    local tail = {}
-    for i, key in ipairs(events) do tail[i] = envs[key] end
-    local ok, err = wrapper(tail)
-    if injection then
-      eq(ok, nil)
-      eq(err.code, injection == "prefix" and "writer_closed" or "unavailable")
-    end
-    eq(source_retired, 0, "egress has not advanced the source fold")
-    local wire_open = stage.wire_open()
-    assert(stage.reserve("earlier-execute", "read_file"), "an earlier approved execution can still fold")
-    stage.disconnect()
-    wrapper { envs.b }
-    stage.disconnect()
-    eq(source_retired, 1, "ordered source retirement is idempotent")
-    return ok, table.concat(writes, ","), table.concat(attempts, ","), wire_open
-  end
-  local ok, writes, attempts, live = run({ "prefix", "a" })
-  assert(ok and live, "prefix reaches MAG before disconnection")
-  eq(writes, "prefix,a"); eq(attempts, "prefix,a")
-  ok, writes, attempts, live = run({ "prefix", "ordinary", "a", "b" }, "prefix")
-  assert(not ok and not live, "closed writer awaits ordered broker loss")
-  eq(writes, ""); eq(attempts, "prefix")
-  ok, writes, attempts, live = run({ "prefix", "a", "b" }, "a")
-  assert(not ok and not live, "unavailable writer stops egress")
-  eq(writes, "prefix"); eq(attempts, "prefix,a")
-end
--- The source detaches an already dispatched read on MAG loss without a
--- backend cancel, without a second loss, and without publishing late bytes.
-do
-  local module = require("libs.compositors.private-tool-replies")
-  local frames, invokes = {}, {}
-  local saved_send, saved_deliver = nefor.engine.try_send, nefor.engine.record_write
-  nefor.engine.try_send = function(payload) frames[#frames + 1] = { origin = "step", payload = payload }; return true end
-  nefor.engine.record_write = function(target, payload)
-    eq(target, "basic-tools")
-    invokes[#invokes + 1] = json.decode(payload)
-    return true
-  end
-  local ordinal = 0
-  local stage = module.new { source = "basic-tools", now = function() return "stamp" end,
-    encode = json.encode, check_frame = function() return true end,
-    try_send = function() error("late reply must not publish") end, mint = function() ordinal = ordinal + 1; return "private-slot-" .. ordinal end }
-  local loss_count = 0
-  local function loss() loss_count = loss_count + 1 end
-  local private_actions = require("libs.actions.actor").new { name = "actions", on_loss = loss }
-  local source = tools.basic_actor_spec { binary = "/bin/basic-tools", actions = private_actions,
-    gate = "gate", max_read_bytes = 1024,
-    prepared_writes = { cwd = "/fixture", decide = function() return "safe" end },
-    private_file_result_transport = stage, on_capability_lost = loss }
-  connect(source)
-  source.on_stdout('{"ready":true}')
-  source.receive_msg(raw("mag", { kind = "basic-tools.file.execute", sequence = 1, id = "private",
-    from = "read-node", name = "read_file", subscribed = true, args = { path = "fixture" },
-    invocation = { actor_id = "read-node", capability_id = "private" } }))
-  private_actions.receive_msg(frames[#frames])
-  eq(#invokes, 1, "exactly one native read before MAG loss")
-  source.receive_msg(raw("gate", { kind = "basic-tools.tool.prepare", id = "write-assess",
-    file_approval_id = "write-outer", name = "write_file", approval_policy = "Default",
-    args = { path = "pending.txt", new_string = "must not execute" } }))
-  eq(#invokes, 2, "private read and pending native write preparation")
-  eq(invokes[2].operation, "write.prepare", "write was retained before loss")
-  local frames_before = #frames
-  local protocol = require("nefor.session_protocol")
-  local function session(kind)
-    source.receive_msg(raw("sessions", { kind = kind, session_id = "s",
-      producer_id = "new-opening" }))
-  end
-  session(protocol.session_start.kind)
-  source.dependency_lost("mag")
-  source.dependency_lost("mag")
-  source.on_stdout(json.encode { id = invokes[1].id, output = "late-result" })
-  source.on_stdout(json.encode { id = "write-assess",
-    output = { handle = "late", resolved = "/fixture/pending.txt" } })
-  eq(#invokes, 3, "only one discard, no read cancellation or write execution")
-  eq(invokes[3].operation, "write.discard", "MAG loss retires pending write")
-  eq(invokes[3].id, "write-assess", "discard addresses the pending write")
-  eq(#frames, frames_before, "no post-loss result or marker")
-  eq(loss_count, 0, "already known MAG loss does not manufacture another loss")
-  nefor.engine.try_send, nefor.engine.record_write = saved_send, saved_deliver
-end
-
--- A private read reply that cannot reach MAG detaches MAG and hands the
--- loss to the owner, which settles the runs waiting on it.
-do
-  local disconnected, reply_lost, capability_lost = 0, 0, 0
-  local stage = { bind_source = function() end, reserve = function() return nil end,
-    disconnect = function() disconnected = disconnected + 1 end }
-  local source = tools.basic_actor_spec { binary = "/bin/basic-tools", gate = "gate", max_read_bytes = 1024,
-    actions = require("libs.actions.actor").new { name = "actions", on_loss = error },
-    prepared_writes = { cwd = "/fixture", decide = function() return "safe" end },
-    private_file_result_transport = stage,
-    on_capability_lost = function() capability_lost = capability_lost + 1 end,
-    on_private_file_reply_lost = function() reply_lost = reply_lost + 1 end }
-  connect(source)
-  source.on_stdout('{"ready":true}')
-  source.receive_msg(raw("mag", { kind = "basic-tools.file.execute", sequence = 1, id = "unreachable",
-    from = "read-node", name = "read_file", subscribed = true, args = { path = "fixture" },
-    invocation = { actor_id = "read-node", capability_id = "unreachable" } }))
-  eq(disconnected, 1, "MAG's private replies are detached")
-  eq(reply_lost, 1, "the owner settles MAG's waiting runs")
-  eq(capability_lost, 0, "the owner, not the file source, decides what the loss means")
-end
-
--- Only unresolved backend work gets an unknown outcome on exit.
-do
-  local lost = 0
-  local router = require("libs.actions.actor").new { name = "actions", on_loss = function() lost = lost + 1 end }
-  local backend = lines_backend(router, "basic-tools")
-  local function request_action(id)
-    router.receive_msg(raw("caller", action.request { executor = "actions", id = id, operation = "read_file",
-      args = { path = id } }))
-    return native_id()
-  end
-  local first = request_action("before-pipe-fault")
-  local second = request_action("missing-after-pipe-fault")
-  backend.result(first, { output = "accepted final output" })
-  eq(last_sent("action.result", "before-pipe-fault").output, "accepted final output")
-  router.process_lost("basic-tools")
-  local missing = assert(last_sent("action.result", "missing-after-pipe-fault"))
-  assert(missing.error:find("accepted outcomes are unknown", 1, true))
-  local settled_after_fault = #sent
-  backend.result(second, { output = "late" })
-  router.process_lost("basic-tools")
-  eq(#sent, settled_after_fault, "late native output and following OS exit cannot resettle either action")
-  eq(lost, 1)
-end
-
-do
-  local warn, warned = nefor.log.warn, 0
-  nefor.log.warn = function(message, fields)
-    eq(message, "tool-gate: delivery refused")
-    eq(fields.error, "bad frame")
-    warned = warned + 1
-  end
-  nefor.engine.record_write = function(peer, payload)
-    if json.decode(payload).body.id == "refused" then return nil, { code = "invalid_framing", message = "bad frame" } end
-    return deliver(peer, payload)
-  end
-  local gate = assert(tools.gate_spec("tool-gate", {}, { instruction_cwd = "/repo", instruction_actions = "actions" }))
-  connect(gate)
-  local function event(kind, id)
-    return raw("basic-tools", { kind = kind, id = id })
-  end
-  local start = #delivered
-  gate.receive_msg(event("tool-gate.tools.advertise", "refused"))
-  gate.receive_msg(event("tool.prepared", "queued"))
-  gate.receive_msg(event("basic-tools.file.execute", "private"))
-  gate.receive_msg(event("tool.prepared", "later"))
-  eq(warned, 1, "refused advertisement is logged")
-  eq(#delivered, start + 2, "later gate rows forward once")
-  for i, id in ipairs({ "queued", "later" }) do
-    eq(delivered[start + i].target, "tool-gate")
-    eq(delivered[start + i].envelope.from, "basic-tools", "the gate learns each message's sender")
-    eq(delivered[start + i].envelope.body.id, id, "queue order is preserved")
-  end
-  nefor.engine.record_write, nefor.log.warn = deliver, warn
-end
-
-do
-  local gate = assert(tools.gate_spec("tool-gate", {}, { instruction_cwd = "/repo" }))
-  connect(gate)
-  local function gate_request(id)
-    gate.receive_msg(raw("mag", { kind = "tool-gate.tool.invoke", id = id, name = "read_file", args = { path = "x" } }))
-  end
-  nefor.engine.record_write = function(peer)
-    eq(peer, "tool-gate")
-    return nil, { code = "unavailable", message = "gate write refused" }
-  end
-  gate_request("gate-refused")
-  nefor.engine.record_write = deliver
-  assert(last_sent("tool.result", "gate-refused").error:find("gate write refused", 1, true))
-  gate_request("gate-next")
-  eq(delivered[#delivered].envelope.body.id, "gate-next", "gate continues after refusal")
-  eq(last_sent("tool.result", "gate-next"), nil, "admission is not a result")
-end
-
--- The gate reads a permission answer from the bus, and its lines become bus
--- messages under its name, after the hello its actor publishes for it.
-do
-  local gate = assert(tools.gate_spec("tool-gate", {}, { instruction_cwd = "/repo" }))
-  connect(gate)
-  local start = #delivered
-  gate.receive_msg(raw("nefor-tui", { kind = "tool.permission_response", id = "outer-id-7", decision = "deny" }))
-  gate.receive_msg(raw("tool-gate", { kind = "tool.permission_response", id = "own", decision = "approve" }))
-  eq(#delivered, start + 1, "the gate does not read its own messages")
-  same(delivered[start + 1], { target = "tool-gate", envelope = { from = "nefor-tui",
-    body = { kind = "tool.permission_response", id = "outer-id-7", decision = "deny" } } })
-  local published = #sent
-  gate.on_stdout('{"ready":true}')
-  gate.on_stdout(json.encode { kind = "tool-gate.mode_changed", mode = "safe" })
-  eq(sent[published + 1].from, "tool-gate")
-  eq(sent[published + 1].body.kind, "tool-gate.hello", "the actor announces the ready gate")
-  eq(sent[published + 2].from, "tool-gate")
-  eq(sent[published + 2].body.kind, "tool-gate.mode_changed", "the gate's lines are published under its name")
-end
-
--- The action waits for scope observation, whether it completes now or later.
-do
-  local deferred
-  local hook_actor = require("libs.actions.actor").new {
-    name = "actions", on_loss = error,
-    before_dispatch = function(env, proceed)
-      deferred = proceed
-      if env.body.id == "immediate" then proceed() end
-    end,
-  }
-  local backend = lines_backend(hook_actor, "basic-tools")
-  for _, id in ipairs({ "immediate", "held" }) do
-    local start = #delivered
-    hook_actor.receive_msg(raw("mag", action.request { id = id, executor = "actions",
-      operation = "read_file", args = { path = "scratch.txt" } }))
-    eq(#delivered, start + (id == "immediate" and 1 or 0), "dispatch follows scope observation")
-    deferred()
-    eq(#delivered, start + 1, "action invokes exactly once even if the hook retained proceed")
-    eq(delivered[#delivered].target, "basic-tools")
-    backend.result(native_id(), { output = "fixture content" })
-    eq(assert(last_sent("action.result", id)).output, "fixture content", "action still settles")
-  end
-end
-
--- Plugin lines fail one at a time: a line whose handling raises is skipped,
--- the rest of its batch is still handled, and its call is answered with an error.
-do
-  local error_log, logged = nefor.log.error, {}
-  nefor.log.error = function(message, fields) logged[#logged + 1] = { message = message, fields = fields } end
-  local settled = {}
-  local stub_actions = { attach_peer = function()
-    return {
-      ready = function() return true end,
-      result = function(id, body)
-        if id == "middle" and body.output then error("fixture: result handler raised") end
-        settled[#settled + 1] = { id = id, body = body }
-      end,
-    }
-  end }
-  local plugin = tools.git_worktree_actor_spec { binary = "/bin/git-worktree", actions = stub_actions }
-  for _, line in ipairs({
-    json.encode { id = "first", output = { ok = true } },
-    json.encode { id = "middle", output = { ok = true } },
-    json.encode { id = "last", output = { ok = true } },
-  }) do plugin.on_stdout(line) end
-  eq(#settled, 3, "every call in the batch settles")
-  eq(settled[1].id, "first")
-  eq(settled[1].body.output.ok, true, "earlier line handled")
-  eq(settled[2].id, "middle")
-  assert(settled[2].body.error:find("fixture: result handler raised", 1, true), "failed call answered with its error")
-  eq(settled[3].id, "last")
-  eq(settled[3].body.output.ok, true, "later line still handled")
-  eq(#logged, 1, "the failed line is logged once")
-  eq(logged[1].fields.id, "middle")
-
-  -- Without an id there is no call to answer.
-  local seen = {}
-  local bare = require("libs.json-lines-plugin").new {
-    name = "bare", on_ready = function() end,
-    on_line = function(value)
-      if value.fail then error("fixture: bare line raised") end
-      seen[#seen + 1] = value.n
-    end,
-  }
-  bare.on_stdout('{"n":1}')
-  local ok, err = pcall(bare.on_stdout, '{"fail":true}')
-  bare.on_stdout('{"n":3}')
-  assert(not ok and tostring(err):find("fixture: bare line raised", 1, true))
-  eq(table.concat(seen, ","), "1,3", "lines around an unanswerable failure are handled")
-  eq(#logged, 2, "the line without an id is logged")
-  nefor.log.error = error_log
-end
-return true
