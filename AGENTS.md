@@ -51,6 +51,18 @@ code already does.
 - **Wrong comments.** Delete or fix any wrong comment in the change that touches
   the code.
 
+## Lua style
+
+- **What a file defines at its top level doesn't change.** Give a variable its
+  value where it is declared, and don't assign to it or fill it from elsewhere
+  in the file. A bare `local door` that some function sets later makes a reader
+  look for everyone who can touch it. Pass the value to the functions that need
+  it, or declare it before them.
+- **What has to change is local to the smallest function that needs it.**
+  Filling a table in the loop right below it and only reading it afterwards is
+  fine. State that lasts, such as an actor's, belongs inside the function that
+  makes the actor.
+
 ## Commands
 
 - Verification breadth is part of this repository's workflow, not a generic completion ritual. During development, run only tests targeted at the code and behavior that changed.
