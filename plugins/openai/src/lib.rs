@@ -5,8 +5,6 @@
 //! integration tests can exercise them without driving the binary
 //! end-to-end.
 
-pub mod auth;
-pub mod catalog;
 pub mod config;
 pub mod openai;
 pub mod state;

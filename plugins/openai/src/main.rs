@@ -1,5 +1,10 @@
-// One process serves one configured OpenAI-compatible endpoint. Spawn more
-// instances to expose more endpoints.
+// One process serves one configured OpenAI-compatible endpoint. Its only caller is
+// lua/openai/init.lua, which starts it.
+//
+// It reads `{ from, body }` lines, where the kind of the body is `completion.request`,
+// `completion.cancel`, `models.list` or `key.set`. It answers a request with bodies that have
+// its `request_id`: what comes of it, and at last one that is `completed`, `failed` or
+// `cancelled`. It answers `models.list` with `models.listed` or `models.failed`.
 
 mod error;
 mod publisher;
@@ -13,8 +18,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const CHANNEL_CAP: usize = 256;
-use openai_provider::auth::{AuthSnapshot, AuthState, AuthStore, LogoutOutcome};
-use openai_provider::catalog::ToolCatalog;
+use clap::Parser;
 use openai_provider::config::Config;
 use openai_provider::openai::{
     Message, ModelInfo, ReasoningContinuation, ToolCall, REASONING_CONTEXT_FORMAT,
@@ -29,17 +33,6 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use self::error::LlmError;
-
-const NO_LOGIN_FLOW_MESSAGE: &str =
-    "openai-provider has no built-in login flow — wire up an auth plugin (e.g. anthropic-auth) and have it push <prefix>.auth.set events";
-
-const LOGOUT_REFUSED_ENV_MESSAGE: &str =
-    "no login to revoke — credentials come from --api-key (or OPENAI_PROVIDER_API_KEY env var); restart the plugin without it to clear";
-
-const HTTP_401_MESSAGE: &str =
-    "auth failed (HTTP 401) — re-login or check --api-key / OPENAI_PROVIDER_API_KEY";
-
-const PLUGIN_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 #[tokio::main]
 async fn main() {
@@ -63,7 +56,7 @@ async fn main() {
 }
 
 async fn run() -> Result<(), LlmError> {
-    let config = Config::from_args();
+    let config = Config::parse();
     let (client_builder, roots) = nefor_provider_toolkit::http::client_builder()?;
     tracing::info!(
         native_roots = roots.loaded,
@@ -78,24 +71,10 @@ async fn run() -> Result<(), LlmError> {
     let (in_tx, mut in_rx) = mpsc::channel::<std::io::Result<Incoming>>(CHANNEL_CAP);
     spawn_stdin_reader(in_tx);
 
-    send_event(&out_tx, ready_line()).await?;
-    tracing::info!(
-        provider = %config.provider_name,
-        model = ?config.model,
-        base_url = %config.base_url,
-        "ready"
-    );
-
-    send_event(&out_tx, hello_body(&config)).await?;
-    send_event(&out_tx, register_body()).await?;
-    send_event(&out_tx, ready_body(&config)).await?;
-
-    let auth = Arc::new(AuthStore::from_env_key(config.api_key.clone()));
-    let initial_snap = auth.snapshot().await;
-    send_event(&out_tx, auth_status_body(&config, &initial_snap)).await?;
+    send_line(&out_tx, ready_line()).await?;
+    tracing::info!(base_url = %config.base_url, "ready");
 
     let completions = Arc::new(CompletionRuns::new());
-    let catalog = Arc::new(ToolCatalog::new());
 
     let tasks = Arc::new(publisher::Tasks::default());
     let result = publisher::TASKS
@@ -105,8 +84,6 @@ async fn run() -> Result<(), LlmError> {
                 _ = out_tx.closed() => Err(TransportError::WriterClosed.into()),
                 result = run_dispatch_loop(
                     &completions,
-                    &auth,
-                    &catalog,
                     &config,
                     &client,
                     &out_tx,
@@ -117,17 +94,6 @@ async fn run() -> Result<(), LlmError> {
         .await;
     let cleanup = tasks.shutdown().await;
     drop(in_rx);
-    if result.is_ok() && cleanup.is_ok() {
-        match tokio::time::timeout(
-            Duration::from_secs(2),
-            send_line(&out_tx, goodbye_body(&config)),
-        )
-        .await
-        {
-            Ok(Ok(())) => {}
-            outcome => tracing::warn!(?outcome, "goodbye unavailable during teardown"),
-        }
-    }
     drop(out_tx);
     let drained = match tokio::time::timeout(Duration::from_secs(2), &mut writer_handle).await {
         Ok(result) => result.map_err(|error| LlmError::Task(error.to_string())),
@@ -149,30 +115,19 @@ async fn run() -> Result<(), LlmError> {
 
 async fn run_dispatch_loop(
     completions: &Arc<CompletionRuns>,
-    auth: &Arc<AuthStore>,
-    catalog: &Arc<ToolCatalog>,
     config: &Config,
     client: &reqwest::Client,
     out_tx: &mpsc::Sender<Line>,
     in_rx: &mut mpsc::Receiver<std::io::Result<Incoming>>,
 ) -> Result<(), LlmError> {
+    let mut key = None;
     loop {
         tokio::select! {
             _ = out_tx.closed() => return Err(TransportError::WriterClosed.into()),
             maybe = in_rx.recv() => {
                 match maybe {
-                    Some(Ok(incoming)) => {
-                        dispatch_event_with_completions(
-                            completions,
-                            auth,
-                            catalog,
-                            config,
-                            client,
-                            out_tx,
-                            &incoming.from,
-                            &incoming.body,
-                        )
-                        .await?;
+                    Some(Ok(Incoming { body, .. })) => {
+                        dispatch(completions, &mut key, config, client, out_tx, &body).await?;
                     }
                     Some(Err(e)) => return Err(TransportError::from(e).into()),
                     None => {
@@ -189,172 +144,53 @@ async fn run_dispatch_loop(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn dispatch_event_with_completions(
+async fn dispatch(
     completions: &Arc<CompletionRuns>,
-    auth: &Arc<AuthStore>,
-    catalog: &Arc<ToolCatalog>,
+    key: &mut Option<String>,
     config: &Config,
     client: &reqwest::Client,
     out_tx: &mpsc::Sender<Line>,
-    from: &str,
     body: &Map<String, Value>,
 ) -> Result<(), LlmError> {
-    let kind = match body.get("kind").and_then(Value::as_str) {
-        Some(k) => k,
-        None => return Ok(()),
-    };
-
-    let prefix = config.event_prefix();
-    if kind == format!("{prefix}completion.request") {
-        dispatch_completion_request(completions, auth, catalog, config, client, out_tx, body)
-            .await?;
-        return Ok(());
-    }
-    if kind == format!("{prefix}completion.cancel") {
-        if let Some(request_id) = body.get("request_id").and_then(Value::as_str) {
-            completions.cancel(request_id).await;
+    let field = |name| body.get(name).and_then(Value::as_str);
+    match field("kind") {
+        Some("completion.request") => {
+            dispatch_completion_request(completions, key.clone(), config, client, out_tx, body)
+                .await?;
         }
-        return Ok(());
-    }
-
-    dispatch_event(auth, catalog, config, client, out_tx, from, body).await
-}
-
-async fn dispatch_event(
-    auth: &Arc<AuthStore>,
-    catalog: &Arc<ToolCatalog>,
-    config: &Config,
-    client: &reqwest::Client,
-    out_tx: &mpsc::Sender<Line>,
-    from: &str,
-    body: &Map<String, Value>,
-) -> Result<(), LlmError> {
-    let kind = match body.get("kind").and_then(Value::as_str) {
-        Some(k) => k,
-        None => return Ok(()),
-    };
-
-    // Catalog advertisements use a shared, non-prefixed kind.
-    if kind == "tool.register" {
-        let tools = body
-            .get("tools")
-            .map(ToolCatalog::parse_tools)
-            .unwrap_or_default();
-        let from_str = from.to_owned();
-        tracing::info!(plugin = %from_str, count = tools.len(), "tool.register");
-        catalog.register_from(&from_str, tools).await;
-        return Ok(());
-    }
-
-    let prefix = config.event_prefix();
-    let suffix = match kind.strip_prefix(&prefix) {
-        Some(s) => s,
-        None => return Ok(()),
-    };
-    match suffix {
-        "auth.set" => {
-            let token = match body.get("token").and_then(Value::as_str) {
-                Some(t) if !t.is_empty() => t.to_owned(),
-                _ => {
-                    tracing::warn!("auth.set without non-empty token; ignoring");
-                    return Ok(());
-                }
-            };
-            let snap = auth.apply_auth_set(token).await;
-            send_event(out_tx, auth_status_body(config, &snap)).await?;
+        Some("completion.cancel") => {
+            if let Some(request_id) = field("request_id") {
+                completions.cancel(request_id).await;
+            }
         }
-        "login_requested" => {
-            let snap = auth
-                .apply_login_requested(NO_LOGIN_FLOW_MESSAGE.to_owned())
-                .await;
-            send_event(out_tx, auth_status_body(config, &snap)).await?;
+        // Not an argument of the process, where everybody could read it.
+        Some("key.set") => {
+            *key = field("key")
+                .filter(|key| !key.is_empty())
+                .map(str::to_owned);
         }
-        "models.list_requested" => {
-            let token = auth.token().await;
-            match list_models(
+        Some("models.list") => {
+            let listed = list_models(
                 client,
                 &config.base_url,
-                token.as_deref(),
+                key.as_deref(),
                 &config.auth_header,
             )
-            .await
-            {
-                Ok(models) => {
-                    send_event(out_tx, models_listed_body(config, &models)).await?;
-                }
-                Err(e) => {
-                    let msg = match &e {
-                        StreamError::Exhausted { retry, .. } => retry.to_string(),
-                        StreamError::Unauthorized { body } => {
-                            format!("HTTP 401: {}", snippet(body))
-                        }
-                        StreamError::Http { status, body } => {
-                            format!("HTTP {status}: {}", snippet(body))
-                        }
-                        StreamError::Request(s) => format!("request failed: {s}"),
-                        StreamError::Body(s) => format!("read error: {s}"),
-                        // list_models doesn't send `tools`; the variant
-                        // can't fire here, but match exhaustively.
-                        StreamError::ToolsUnsupported { body } => {
-                            format!("HTTP 400: {}", snippet(body))
-                        }
-                        StreamError::Malformed(message) => {
-                            format!("malformed streamed response: {message}")
-                        }
-                        StreamError::Provider { message, .. } => {
-                            format!("provider stream error: {message}")
-                        }
-                        StreamError::Refusal(message) => {
-                            format!("provider refused the request: {message}")
-                        }
-                        StreamError::IncompleteToolCall { index, missing } => {
-                            format!(
-                                "incomplete streamed tool call at index {index}: missing {missing}"
-                            )
-                        }
-                    };
-                    if matches!(e, StreamError::Unauthorized { .. }) {
-                        let snap = auth.mark_auth_error(HTTP_401_MESSAGE.to_owned()).await;
-                        send_event(out_tx, auth_status_body(config, &snap)).await?;
-                    }
-                    send_event(out_tx, models_list_failed_body(config, &msg)).await?;
-                }
-            }
-        }
-        "model.set" => {
-            let model = match body.get("model").and_then(Value::as_str) {
-                Some(m) if !m.is_empty() => m,
-                _ => {
-                    tracing::warn!("model.set without non-empty model; ignoring");
-                    return Ok(());
-                }
+            .await;
+            let answer = match listed {
+                Ok(models) => models_listed_body(&models),
+                Err(error) => models_failed_body(&error),
             };
-            send_event(out_tx, model_set_ack_body(config, model)).await?;
+            send_line(out_tx, answer).await?;
         }
-        "logout_requested" => match auth.apply_logout().await {
-            LogoutOutcome::Cleared => {
-                let snap = auth.snapshot().await;
-                send_event(out_tx, auth_status_body(config, &snap)).await?;
-            }
-            LogoutOutcome::RefusedEnv => {
-                let snap = AuthSnapshot {
-                    token: auth.token().await,
-                    state: AuthState::Error(LOGOUT_REFUSED_ENV_MESSAGE.to_owned()),
-                    source: None,
-                };
-                send_event(out_tx, auth_status_body(config, &snap)).await?;
-            }
-        },
-        _ => {}
+        other => tracing::warn!(kind = ?other, "ignoring an unknown message"),
     }
     Ok(())
 }
 
 async fn dispatch_completion_request(
     completions: &Arc<CompletionRuns>,
-    auth: &Arc<AuthStore>,
-    catalog: &Arc<ToolCatalog>,
+    key: Option<String>,
     config: &Config,
     client: &reqwest::Client,
     out_tx: &mpsc::Sender<Line>,
@@ -366,9 +202,9 @@ async fn dispatch_completion_request(
         .filter(|id| !id.is_empty())
         .map(str::to_owned)
     else {
-        send_event(
+        send_line(
             out_tx,
-            completion_error_body(config, "", "completion.request missing `request_id`"),
+            completion_error_body("", "completion.request missing `request_id`"),
         )
         .await?;
         return Ok(());
@@ -378,8 +214,7 @@ async fn dispatch_completion_request(
         .get("model")
         .and_then(Value::as_str)
         .filter(|model| !model.is_empty())
-        .map(str::to_owned)
-        .or_else(|| config.model.clone());
+        .map(str::to_owned);
     let messages = match body.get("messages").and_then(Value::as_array) {
         Some(items) => {
             let mut messages = Vec::with_capacity(items.len());
@@ -397,10 +232,9 @@ async fn dispatch_completion_request(
                         for failure in parsed.tool_call_failures {
                             tracing::debug!(tool_call_id = ?failure.id, error = %failure.error, "invalid tool call in completion history");
                         }
-                        send_event(
+                        send_line(
                             out_tx,
                             completion_error_body(
-                                config,
                                 &request_id,
                                 "invalid tool call in completion history",
                             ),
@@ -409,8 +243,7 @@ async fn dispatch_completion_request(
                         return Ok(());
                     }
                     Err(message) => {
-                        send_event(out_tx, completion_error_body(config, &request_id, &message))
-                            .await?;
+                        send_line(out_tx, completion_error_body(&request_id, &message)).await?;
                         return Ok(());
                     }
                 }
@@ -418,19 +251,18 @@ async fn dispatch_completion_request(
             messages
         }
         None => {
-            send_event(
+            send_line(
                 out_tx,
-                completion_error_body(config, &request_id, "completion.request missing `messages`"),
+                completion_error_body(&request_id, "completion.request missing `messages`"),
             )
             .await?;
             return Ok(());
         }
     };
     if !completion_request_has_model_input(&messages) {
-        send_event(
+        send_line(
             out_tx,
             completion_error_body(
-                config,
                 &request_id,
                 "completion request needs at least one non-empty user message or tool result",
             ),
@@ -438,21 +270,20 @@ async fn dispatch_completion_request(
         .await?;
         return Ok(());
     }
-    let messages = completion_request_messages(body, messages);
 
     let run = match completions.begin(request_id.clone()).await {
         Ok(run) => run,
         Err(message) => {
-            send_event(out_tx, completion_error_body(config, &request_id, &message)).await?;
+            send_line(out_tx, completion_error_body(&request_id, &message)).await?;
             return Ok(());
         }
     };
     let cancel = run.cancellation_token();
     let Some(model) = requested_model else {
         completions.finish(&request_id, &run).await;
-        send_event(
+        send_line(
             out_tx,
-            completion_error_body(config, &request_id, "no model configured"),
+            completion_error_body(&request_id, "no model configured"),
         )
         .await?;
         return Ok(());
@@ -467,101 +298,21 @@ async fn dispatch_completion_request(
             "json_schema": {"name": "mag_output", "strict": true, "schema": schema},
         })
     });
-    let authored_tools = body.get("tools").and_then(Value::as_array);
-    let authored_names = authored_tools
+    let tools = body
+        .get("tools")
+        .and_then(Value::as_array)
+        .filter(|tools| !tools.is_empty())
         .map(|tools| {
-            tools
-                .iter()
-                .filter_map(Value::as_str)
-                .map(str::to_owned)
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
-    let direct_specs = match body.get("tool_specs") {
-        Some(value @ Value::Array(_)) => ToolCatalog::parse_tools(value),
-        None => Vec::new(),
-        Some(_) => {
-            completions.finish(&request_id, &run).await;
-            send_event(
-                out_tx,
-                completion_error_body(
-                    config,
-                    &request_id,
-                    "completion.request `tool_specs` must be an array",
-                ),
-            )
-            .await?;
-            return Ok(());
-        }
-    };
-    let advertised = catalog.project_names(&authored_names).await;
-    let conflicts = direct_specs.iter().any(|direct| {
-        !direct.owner.is_empty()
-            && advertised
-                .iter()
-                .any(|spec| spec.name == direct.name && spec.owner != direct.owner)
-    });
-    if conflicts {
-        completions.finish(&request_id, &run).await;
-        send_event(
-            out_tx,
-            completion_error_body(
-                config,
-                &request_id,
-                "request-local tool owner conflicts with an advertised tool",
-            ),
-        )
-        .await?;
-        return Ok(());
-    }
-    let projected_specs = if authored_names.is_empty() {
-        authored_tools
-            .map(|tools| ToolCatalog::parse_tools(&Value::Array(tools.clone())))
-            .unwrap_or_default()
-    } else {
-        authored_names
-            .iter()
-            .filter_map(|name| {
-                let known = advertised.iter().find(|spec| &spec.name == name);
-                if known.is_some_and(|spec| !spec.execution.is_routed()) {
-                    return known.cloned();
-                }
-                direct_specs
-                    .iter()
-                    .find(|spec| &spec.name == name && spec.execution.is_routed())
-                    .or(known)
-                    .cloned()
-            })
-            .collect()
-    };
-    let projected_names = projected_specs
-        .iter()
-        .map(|spec| spec.name.clone())
-        .collect::<Vec<_>>();
-    let missing = authored_names
-        .iter()
-        .filter(|name| !projected_names.contains(name))
-        .collect::<Vec<_>>();
-    if !missing.is_empty() {
-        tracing::warn!(
-            request_id,
-            missing = ?missing,
-            "projected stale tool names out of completion request"
-        );
-    }
-    let mut tools = ToolCatalog::format_openai_tools(projected_specs.iter());
-    if let Some(extra) = body.get("extra_tools").and_then(Value::as_array) {
-        tools.extend(extra.iter().cloned());
-    }
-    let tools = if tools.is_empty() { None } else { Some(tools) };
+            let native = |tool| serde_json::json!({"type": "function", "function": tool});
+            tools.iter().map(native).collect::<Vec<_>>()
+        });
     let request_additions = match body.get("request_additions") {
         Some(Value::Object(additions)) => Some(additions.clone()),
         Some(_) => {
             completions.finish(&request_id, &run).await;
-            send_event(
+            send_line(
                 out_tx,
                 completion_error_body(
-                    config,
                     &request_id,
                     "completion.request `request_additions` must be an object",
                 ),
@@ -573,7 +324,6 @@ async fn dispatch_completion_request(
     };
 
     let completions = Arc::clone(completions);
-    let auth = Arc::clone(auth);
     let config = config.clone();
     let client = client.clone();
     let out_tx = out_tx.clone();
@@ -583,14 +333,12 @@ async fn dispatch_completion_request(
         let (out_tx, rx) = Publisher::for_invocation(CHANNEL_CAP, &cancel, &cancel);
         let work = async {
             let started = Instant::now();
-            let event_prefix = config.event_prefix();
-            let token = auth.token().await;
             let tools_supported = completions.model_supports_tools(&model).await;
             let attempted_tools = tools_supported && tools.is_some();
             let mut result = run_completion_attempt(
                 &client,
                 &config,
-                token.as_deref(),
+                key.as_deref(),
                 &model,
                 &messages,
                 if tools_supported {
@@ -615,7 +363,7 @@ async fn dispatch_completion_request(
                 result = run_completion_attempt(
                     &client,
                     &config,
-                    token.as_deref(),
+                    key.as_deref(),
                     &model,
                     &messages,
                     None,
@@ -647,7 +395,6 @@ async fn dispatch_completion_request(
                         }
                         let _ = out_tx
                             .send(completion_event_body_from_iter(
-                                &event_prefix,
                                 &request_id,
                                 "usage",
                                 fields,
@@ -662,7 +409,6 @@ async fn dispatch_completion_request(
                             .unwrap_or_else(|_| Value::String(call.function.arguments.clone()));
                         let _ = out_tx
                             .send(completion_event_body(
-                                &event_prefix,
                                 &request_id,
                                 "tool_call",
                                 [
@@ -699,7 +445,6 @@ async fn dispatch_completion_request(
                     }
                     let _ = out_tx
                         .send(completion_event_body_from_iter(
-                            &event_prefix,
                             &request_id,
                             "completed",
                             fields,
@@ -708,9 +453,8 @@ async fn dispatch_completion_request(
                 }
                 Err(error) => {
                     let mut body = completion_event_body(
-                        &event_prefix,
                         &request_id,
-                        "error",
+                        "failed",
                         [
                             ("message", Value::String(error.to_string())),
                             ("model", Value::String(model)),
@@ -724,8 +468,9 @@ async fn dispatch_completion_request(
         };
         let result = out_tx.run(&wire, rx, &stop, work).await;
         let suppressed = cancel.is_cancelled();
-        let terminal = if result.is_err()
-            && !suppressed
+        let terminal = if suppressed && !stop.is_cancelled() {
+            send_line(&wire, completion_event_body(&request_id, "cancelled", [])).await
+        } else if result.is_err()
             && !stop.is_cancelled()
             && matches!(result, Err(publisher::OutputFailure::Full))
         {
@@ -733,7 +478,7 @@ async fn dispatch_completion_request(
                 &wire,
                 &stop,
                 &out_tx.abandonment_token(),
-                completion_error_body(&config, &request_id, ADMISSION_FAILURE),
+                completion_error_body(&request_id, ADMISSION_FAILURE),
                 "output_backpressure",
             )
             .await
@@ -766,10 +511,6 @@ async fn run_completion_attempt(
     out_tx: &Publisher,
     request_id: &str,
 ) -> Result<StreamOutcome, StreamError> {
-    let event_prefix = config.event_prefix();
-    let text_event_prefix = event_prefix.clone();
-    let reasoning_event_prefix = event_prefix.clone();
-    let retry_event_prefix = event_prefix;
     let id_for_text = request_id.to_owned();
     let tx_for_text = out_tx.clone();
     let suppress_text_deltas = response_format.is_some();
@@ -795,7 +536,6 @@ async fn run_completion_attempt(
         move |text| {
             if !suppress_text_deltas {
                 let _ = tx_for_text.try_send(completion_event_body(
-                    &text_event_prefix,
                     &id_for_text,
                     "text_delta",
                     [("text", Value::String(text.to_owned()))],
@@ -808,7 +548,6 @@ async fn run_completion_attempt(
                     reasoning_started_at = Some(Instant::now());
                 }
                 let _ = tx_for_reasoning.try_send(completion_event_body(
-                    &reasoning_event_prefix,
                     &id_for_reasoning,
                     "reasoning_delta",
                     [("text", Value::String(text.to_owned()))],
@@ -819,7 +558,6 @@ async fn run_completion_attempt(
                     .map(|started| started.elapsed().as_millis() as u64)
                     .unwrap_or(0);
                 let _ = tx_for_reasoning.try_send(completion_event_body(
-                    &reasoning_event_prefix,
                     &id_for_reasoning,
                     "reasoning_end",
                     [
@@ -831,7 +569,6 @@ async fn run_completion_attempt(
         },
         move |progress| {
             let _ = tx_for_retry.try_send(completion_event_body_from_iter(
-                &retry_event_prefix,
                 &id_for_retry,
                 "retry",
                 progress.fields(),
@@ -842,38 +579,31 @@ async fn run_completion_attempt(
 }
 
 fn completion_event_body<const N: usize>(
-    prefix: &str,
     request_id: &str,
     event: &str,
     fields: [(&str, Value); N],
 ) -> Map<String, Value> {
-    completion_event_body_from_iter(prefix, request_id, event, fields)
+    completion_event_body_from_iter(request_id, event, fields)
 }
 
 fn completion_event_body_from_iter<K: AsRef<str>>(
-    prefix: &str,
     request_id: &str,
     event: &str,
     fields: impl IntoIterator<Item = (K, Value)>,
 ) -> Map<String, Value> {
     let mut body = Map::new();
-    body.insert(
-        "kind".into(),
-        Value::String(format!("{prefix}completion.event")),
-    );
+    body.insert("kind".into(), Value::String(event.to_owned()));
     body.insert("request_id".into(), Value::String(request_id.to_owned()));
-    body.insert("event".into(), Value::String(event.to_owned()));
     for (name, value) in fields {
         body.insert(name.as_ref().to_owned(), value);
     }
     body
 }
 
-fn completion_error_body(config: &Config, request_id: &str, message: &str) -> Map<String, Value> {
+fn completion_error_body(request_id: &str, message: &str) -> Map<String, Value> {
     completion_event_body(
-        &config.event_prefix(),
         request_id,
-        "error",
+        "failed",
         [("message", Value::String(message.to_owned()))],
     )
 }
@@ -1010,7 +740,6 @@ fn parse_provider_message(
             let text = required_message_content("tool", content)?;
             let tool_call_id = obj
                 .get("tool_call_id")
-                .or_else(|| obj.get("tool_name"))
                 .and_then(Value::as_str)
                 .ok_or_else(|| "tool message missing `tool_call_id`".to_owned())?
                 .to_owned();
@@ -1036,21 +765,6 @@ fn required_message_content(role: &str, content: Option<String>) -> Result<Strin
     content.ok_or_else(|| format!("{role} message missing `content`"))
 }
 
-fn completion_request_messages(body: &Map<String, Value>, messages: Vec<Message>) -> Vec<Message> {
-    let Some(system) = body
-        .get("system")
-        .and_then(Value::as_str)
-        .filter(|system| !system.trim().is_empty())
-    else {
-        return messages;
-    };
-
-    let mut request_messages = Vec::with_capacity(messages.len() + 1);
-    request_messages.push(Message::system(system));
-    request_messages.extend(messages);
-    request_messages
-}
-
 fn completion_request_has_model_input(history: &[Message]) -> bool {
     history.iter().any(|message| match message {
         Message::User { content } => !content.trim().is_empty(),
@@ -1059,25 +773,9 @@ fn completion_request_has_model_input(history: &[Message]) -> bool {
     })
 }
 
-fn auth_status_body(config: &Config, snap: &AuthSnapshot) -> Map<String, Value> {
+fn models_listed_body(models: &[ModelInfo]) -> Map<String, Value> {
     let mut m = Map::new();
-    m.insert(
-        "kind".into(),
-        Value::String(format!("{}auth.status", config.event_prefix())),
-    );
-    m.insert("state".into(), Value::String(snap.state.wire_str().into()));
-    if let AuthState::Error(message) = &snap.state {
-        m.insert("message".into(), Value::String(message.clone()));
-    }
-    m
-}
-
-fn models_listed_body(config: &Config, models: &[ModelInfo]) -> Map<String, Value> {
-    let mut m = Map::new();
-    m.insert(
-        "kind".into(),
-        Value::String(format!("{}models.listed", config.event_prefix())),
-    );
+    m.insert("kind".into(), "models.listed".into());
     m.insert(
         "models".into(),
         Value::Array(
@@ -1123,16 +821,6 @@ fn models_listed_body(config: &Config, models: &[ModelInfo]) -> Map<String, Valu
     m
 }
 
-fn model_set_ack_body(config: &Config, model: &str) -> Map<String, Value> {
-    let mut m = Map::new();
-    m.insert(
-        "kind".into(),
-        Value::String(format!("{}model.set_ack", config.event_prefix())),
-    );
-    m.insert("model".into(), Value::String(model.to_owned()));
-    m
-}
-
 fn add_retry_exhaustion(body: &mut Map<String, Value>, error: &StreamError) {
     if let StreamError::Exhausted { retry, .. } = error {
         if let Ok(value) = serde_json::to_value(retry) {
@@ -1141,14 +829,31 @@ fn add_retry_exhaustion(body: &mut Map<String, Value>, error: &StreamError) {
     }
 }
 
-fn models_list_failed_body(config: &Config, message: &str) -> Map<String, Value> {
-    let mut m = Map::new();
-    m.insert(
-        "kind".into(),
-        Value::String(format!("{}models.list_failed", config.event_prefix())),
-    );
-    m.insert("message".into(), Value::String(message.to_owned()));
-    m
+fn models_failed_body(error: &StreamError) -> Map<String, Value> {
+    let mut body = Map::from_iter([
+        ("kind".to_owned(), Value::from("models.failed")),
+        ("message".to_owned(), Value::from(error.to_string())),
+    ]);
+    match error {
+        StreamError::Unauthorized { body: reason } => {
+            body.insert("code".into(), "unauthorized".into());
+            body.insert(
+                "message".into(),
+                format!("HTTP 401: {}", snippet(reason)).into(),
+            );
+        }
+        StreamError::Http {
+            status,
+            body: reason,
+        } => {
+            body.insert(
+                "message".into(),
+                format!("HTTP {status}: {}", snippet(reason)).into(),
+            );
+        }
+        _ => {}
+    }
+    body
 }
 
 fn reasoning_provider_context(
@@ -1164,89 +869,4 @@ fn reasoning_provider_context(
         "format": REASONING_CONTEXT_FORMAT,
         "artifact": reasoning.artifact(),
     }))
-}
-
-fn hello_body(config: &Config) -> Map<String, Value> {
-    let mut m = Map::new();
-    m.insert(
-        "kind".into(),
-        Value::String(format!("{}hello", config.event_prefix())),
-    );
-    m.insert("version".into(), Value::String(PLUGIN_VERSION.into()));
-    m.insert(
-        "provider".into(),
-        Value::String(config.provider_name.clone()),
-    );
-    if let Some(model) = config.model.as_ref() {
-        m.insert("model".into(), Value::String(model.clone()));
-    }
-    m.insert("base_url".into(), Value::String(config.base_url.clone()));
-    m
-}
-
-fn ready_body(config: &Config) -> Map<String, Value> {
-    let mut m = Map::new();
-    m.insert(
-        "kind".into(),
-        Value::String(format!("{}ready", config.event_prefix())),
-    );
-    m
-}
-
-fn goodbye_body(config: &Config) -> Map<String, Value> {
-    let mut m = Map::new();
-    m.insert(
-        "kind".into(),
-        Value::String(format!("{}goodbye", config.event_prefix())),
-    );
-    m.insert("reason".into(), Value::String("stream closed".into()));
-    m
-}
-
-/// Announce raw request and response types and their conversions to generic
-/// provider types.
-fn register_body() -> Map<String, Value> {
-    let mut m = Map::new();
-    m.insert("kind".into(), Value::String("combinators.register".into()));
-    m.insert(
-        "types".into(),
-        Value::Array(vec![
-            Value::String("RawRequest".into()),
-            Value::String("RawResponse".into()),
-        ]),
-    );
-
-    let impls = vec![
-        // canonical → openai's wire (the architecturally-required direction).
-        // NOTE: `in` is cross-namespace here. Today's registry will
-        // reject this; intentional. See docstring above.
-        register_into_entry(
-            "generic-provider.ProviderIn",
-            "RawRequest",
-            "into.completion_request_to_raw_request",
-        ),
-        // openai's wire → canonical (allowed by current spec; bare in,
-        // cross-namespace out).
-        register_into_entry(
-            "RawResponse",
-            "generic-provider.ProviderOut",
-            "into.raw_response_to_completion_event",
-        ),
-    ];
-    m.insert("implementations".into(), Value::Array(impls));
-    m
-}
-
-/// Build one `implementations[]` entry for an `Into<in, out>` declaration.
-fn register_into_entry(in_type: &str, out_type: &str, handler: &str) -> Value {
-    let mut entry = Map::new();
-    entry.insert("trait".into(), Value::String("Into".into()));
-    entry.insert("in".into(), Value::String(in_type.into()));
-    entry.insert("out".into(), Value::String(out_type.into()));
-    entry.insert("handler".into(), Value::String(handler.into()));
-    Value::Object(entry)
-}
-
-async fn send_event(out_tx: &mpsc::Sender<Line>, body: Map<String, Value>) -> Result<(), LlmError> {
-    send_line(out_tx, body).await.map_err(Into::into)
 }

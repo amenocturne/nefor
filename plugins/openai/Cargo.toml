@@ -56,7 +56,7 @@ futures-util = "0.3"
 httpdate = "1"
 tokio-util = { workspace = true }
 uuid = { version = "1", features = ["v4"] }
-clap = { workspace = true, features = ["env"] }
+clap = { workspace = true }
 
 [dev-dependencies]
 mlua = { workspace = true }

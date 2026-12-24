@@ -1,7 +1,6 @@
     #[test]
-    fn completion_events_are_namespaced_and_request_correlated() {
+    fn completion_events_are_request_correlated() {
         let event = completion_event_body(
-            "ollama.",
             "req-42",
             "tool_call",
             [
@@ -11,15 +10,11 @@
             ],
         );
         assert_eq!(
-            event.get("kind").and_then(Value::as_str),
-            Some("ollama.completion.event")
-        );
-        assert_eq!(
             event.get("request_id").and_then(Value::as_str),
             Some("req-42")
         );
         assert_eq!(
-            event.get("event").and_then(Value::as_str),
+            event.get("kind").and_then(Value::as_str),
             Some("tool_call")
         );
         assert_eq!(event.get("id").and_then(Value::as_str), Some("call-1"));
@@ -27,44 +22,15 @@
 
     #[test]
     fn completion_errors_are_terminal_and_request_correlated() {
-        let config = cfg("ollama");
-        let event = completion_error_body(&config, "req-err", "upstream failed");
-        assert_eq!(
-            event.get("kind").and_then(Value::as_str),
-            Some("ollama.completion.event")
-        );
+        let event = completion_error_body("req-err", "upstream failed");
         assert_eq!(
             event.get("request_id").and_then(Value::as_str),
             Some("req-err")
         );
-        assert_eq!(event.get("event").and_then(Value::as_str), Some("error"));
+        assert_eq!(event.get("kind").and_then(Value::as_str), Some("failed"));
         assert_eq!(
             event.get("message").and_then(Value::as_str),
             Some("upstream failed")
-        );
-    }
-
-    #[test]
-    fn direct_completion_prepends_top_level_system_once_before_request_messages() {
-        let body = make_event_body(
-            "ollama.completion.request",
-            &[("system", Value::String("top-level system".into()))],
-        );
-        let messages = vec![Message::system("message system"), Message::user("question")];
-
-        let request_messages = completion_request_messages(&body, messages);
-
-        assert_eq!(request_messages.len(), 3);
-        assert_eq!(request_messages[0].role(), "system");
-        assert_eq!(request_messages[0].content(), Some("top-level system"));
-        assert_eq!(request_messages[1].content(), Some("message system"));
-        assert_eq!(request_messages[2].content(), Some("question"));
-        assert_eq!(
-            request_messages
-                .iter()
-                .filter(|message| message.content() == Some("top-level system"))
-                .count(),
-            1
         );
     }
 
@@ -90,38 +56,6 @@
 
 
     #[test]
-    fn hello_body_carries_version_provider_model_base_url() {
-        let c = cfg("ollama");
-        let b = hello_body(&c);
-        assert_eq!(b.get("kind").unwrap().as_str(), Some("ollama.hello"));
-        assert_eq!(b.get("version").unwrap().as_str(), Some(PLUGIN_VERSION));
-        assert_eq!(b.get("provider").unwrap().as_str(), Some("ollama"));
-        assert_eq!(b.get("model").unwrap().as_str(), Some("qwen2.5-coder:7b"));
-        assert_eq!(
-            b.get("base_url").unwrap().as_str(),
-            Some("http://localhost:11434")
-        );
-    }
-
-    #[test]
-    fn hello_body_uses_groq_prefix_when_configured() {
-        let c = cfg("groq");
-        let b = hello_body(&c);
-        assert_eq!(b.get("kind").unwrap().as_str(), Some("groq.hello"));
-        assert_eq!(b.get("provider").unwrap().as_str(), Some("groq"));
-    }
-
-    #[test]
-    fn ready_body_kind_only_with_prefix() {
-        let b = ready_body(&cfg("ollama"));
-        assert_eq!(b.get("kind").unwrap().as_str(), Some("ollama.ready"));
-        assert_eq!(b.len(), 1);
-
-        let b2 = ready_body(&cfg("openrouter"));
-        assert_eq!(b2.get("kind").unwrap().as_str(), Some("openrouter.ready"));
-    }
-
-    #[test]
     fn snippet_truncates_long_strings() {
         let long = "a".repeat(500);
         let s = snippet(&long);
@@ -130,274 +64,7 @@
     }
 
     #[test]
-    fn auth_status_body_connected_omits_message() {
-        let snap = AuthSnapshot {
-            token: Some("tok".into()),
-            state: AuthState::Connected,
-            source: None,
-        };
-        let b = auth_status_body(&cfg("ollama"), &snap);
-        assert_eq!(b.get("kind").unwrap().as_str(), Some("ollama.auth.status"));
-        assert_eq!(b.get("state").unwrap().as_str(), Some("connected"));
-        assert!(!b.contains_key("message"));
-    }
-
-    #[test]
-    fn auth_status_body_login_required_omits_message() {
-        let snap = AuthSnapshot {
-            token: None,
-            state: AuthState::LoginRequired,
-            source: None,
-        };
-        let b = auth_status_body(&cfg("ollama"), &snap);
-        assert_eq!(b.get("state").unwrap().as_str(), Some("login_required"));
-        assert!(!b.contains_key("message"));
-    }
-
-    #[test]
-    fn auth_status_body_error_includes_message() {
-        let snap = AuthSnapshot {
-            token: None,
-            state: AuthState::Error("nope".into()),
-            source: None,
-        };
-        let b = auth_status_body(&cfg("groq"), &snap);
-        assert_eq!(b.get("kind").unwrap().as_str(), Some("groq.auth.status"));
-        assert_eq!(b.get("state").unwrap().as_str(), Some("error"));
-        assert_eq!(b.get("message").unwrap().as_str(), Some("nope"));
-    }
-
-    #[tokio::test]
-    async fn auth_state_starts_connected_when_env_key_present() {
-        let auth = AuthStore::from_env_key(Some("envkey".into()));
-        let snap = auth.snapshot().await;
-        assert_eq!(snap.state, AuthState::Connected);
-        let body = auth_status_body(&cfg("ollama"), &snap);
-        assert_eq!(body.get("state").unwrap().as_str(), Some("connected"));
-    }
-
-    #[tokio::test]
-    async fn auth_state_starts_login_required_when_no_env_key() {
-        let auth = AuthStore::from_env_key(None);
-        let snap = auth.snapshot().await;
-        assert_eq!(snap.state, AuthState::LoginRequired);
-        let body = auth_status_body(&cfg("ollama"), &snap);
-        assert_eq!(body.get("state").unwrap().as_str(), Some("login_required"));
-        assert!(!body.contains_key("message"));
-    }
-
-    #[tokio::test]
-    async fn auth_set_event_updates_token_and_emits_connected_status() {
-        let (auth, tx, mut rx) = auth_test_rig(None);
-        let catalog = Arc::new(ToolCatalog::new());
-        let config = cfg("ollama");
-        let client = reqwest::Client::builder().build().expect("client");
-
-        let body = make_event_body(
-            "ollama.auth.set",
-            &[("token", Value::String("new-tok".into()))],
-        );
-        dispatch_event(
-            &auth,
-            &catalog,
-            &config,
-            &client,
-            &tx,
-            "nefor-chat",
-            &body,
-        )
-        .await
-        .expect("dispatch ok");
-
-        let emitted = drain(&mut rx).await;
-        assert_eq!(emitted.len(), 1);
-        assert_eq!(
-            emitted[0].get("kind").unwrap().as_str(),
-            Some("ollama.auth.status")
-        );
-        assert_eq!(emitted[0].get("state").unwrap().as_str(), Some("connected"));
-        assert_eq!(auth.token().await.as_deref(), Some("new-tok"));
-    }
-
-    #[tokio::test]
-    async fn login_requested_emits_error_status_for_openai_provider() {
-        let (auth, tx, mut rx) = auth_test_rig(None);
-        let catalog = Arc::new(ToolCatalog::new());
-        let config = cfg("ollama");
-        let client = reqwest::Client::builder().build().expect("client");
-
-        let body = make_event_body("ollama.login_requested", &[]);
-        dispatch_event(
-            &auth,
-            &catalog,
-            &config,
-            &client,
-            &tx,
-            "nefor-chat",
-            &body,
-        )
-        .await
-        .expect("dispatch ok");
-
-        let emitted = drain(&mut rx).await;
-        assert_eq!(emitted.len(), 1);
-        assert_eq!(emitted[0].get("state").unwrap().as_str(), Some("error"));
-        let msg = emitted[0].get("message").unwrap().as_str().unwrap();
-        assert!(msg.contains("no built-in login flow"), "message was: {msg}");
-    }
-
-    #[tokio::test]
-    async fn logout_requested_with_env_token_emits_error_status_no_clear() {
-        let (auth, tx, mut rx) = auth_test_rig(Some("envkey"));
-        let catalog = Arc::new(ToolCatalog::new());
-        let config = cfg("ollama");
-        let client = reqwest::Client::builder().build().expect("client");
-
-        let body = make_event_body("ollama.logout_requested", &[]);
-        dispatch_event(
-            &auth,
-            &catalog,
-            &config,
-            &client,
-            &tx,
-            "nefor-chat",
-            &body,
-        )
-        .await
-        .expect("dispatch ok");
-
-        let emitted = drain(&mut rx).await;
-        assert_eq!(emitted.len(), 1);
-        assert_eq!(emitted[0].get("state").unwrap().as_str(), Some("error"));
-        let msg = emitted[0].get("message").unwrap().as_str().unwrap();
-        assert!(msg.contains("--api-key"), "message was: {msg}");
-
-        // Token must remain.
-        assert_eq!(auth.token().await.as_deref(), Some("envkey"));
-        let snap = auth.snapshot().await;
-        // Stored state still Connected — the error went out on the wire
-        // but didn't mutate the in-memory state.
-        assert_eq!(snap.state, AuthState::Connected);
-    }
-
-    #[tokio::test]
-    async fn logout_requested_after_auth_set_clears_token_emits_login_required() {
-        let (auth, tx, mut rx) = auth_test_rig(None);
-        let catalog = Arc::new(ToolCatalog::new());
-        let config = cfg("ollama");
-        let client = reqwest::Client::builder().build().expect("client");
-
-        // First, auth.set so the token source is AuthSet.
-        dispatch_event(
-            &auth,
-            &catalog,
-            &config,
-            &client,
-            &tx,
-            "nefor-chat",
-            &make_event_body(
-                "ollama.auth.set",
-                &[("token", Value::String("acquired".into()))],
-            ),
-        )
-        .await
-        .expect("dispatch ok");
-        // Drain the connected status.
-        let _ = drain(&mut rx).await;
-
-        dispatch_event(
-            &auth,
-            &catalog,
-            &config,
-            &client,
-            &tx,
-            "nefor-chat",
-            &make_event_body("ollama.logout_requested", &[]),
-        )
-        .await
-        .expect("dispatch ok");
-
-        let emitted = drain(&mut rx).await;
-        assert_eq!(emitted.len(), 1);
-        assert_eq!(
-            emitted[0].get("state").unwrap().as_str(),
-            Some("login_required")
-        );
-        assert!(auth.token().await.is_none());
-    }
-
-    #[tokio::test]
-    async fn http_401_response_transitions_to_error_state() {
-        // We can't drive a real HTTP request from a unit test cleanly,
-        // but mark_auth_error is the same path the dispatcher takes on
-        // StreamError::Unauthorized.
-        let (auth, _tx, _rx) = auth_test_rig(Some("badkey"));
-        let snap = auth.mark_auth_error(HTTP_401_MESSAGE.to_owned()).await;
-        assert_eq!(snap.state.wire_str(), "error");
-        let body = auth_status_body(&cfg("ollama"), &snap);
-        assert_eq!(body.get("state").unwrap().as_str(), Some("error"));
-        let msg = body.get("message").unwrap().as_str().unwrap();
-        assert!(msg.contains("401"), "message was: {msg}");
-    }
-
-    #[tokio::test]
-    async fn model_set_emits_ack() {
-        let (auth, tx, mut rx) = auth_test_rig(None);
-        let catalog = Arc::new(ToolCatalog::new());
-        let config = cfg("ollama");
-        let client = reqwest::Client::builder().build().expect("client");
-
-        let body = make_event_body(
-            "ollama.model.set",
-            &[("model", Value::String("new-model".into()))],
-        );
-        dispatch_event(
-            &auth,
-            &catalog,
-            &config,
-            &client,
-            &tx,
-            "nefor-chat",
-            &body,
-        )
-        .await
-        .expect("dispatch ok");
-
-        let emitted = drain(&mut rx).await;
-        assert_eq!(emitted.len(), 1);
-        assert_eq!(
-            emitted[0].get("kind").unwrap().as_str(),
-            Some("ollama.model.set_ack")
-        );
-        assert_eq!(emitted[0].get("model").unwrap().as_str(), Some("new-model"));
-    }
-
-    #[tokio::test]
-    async fn model_set_with_empty_model_is_ignored() {
-        let (auth, tx, mut rx) = auth_test_rig(None);
-        let catalog = Arc::new(ToolCatalog::new());
-        let config = cfg("ollama");
-        let client = reqwest::Client::builder().build().expect("client");
-
-        let body = make_event_body("ollama.model.set", &[("model", Value::String("".into()))]);
-        dispatch_event(
-            &auth,
-            &catalog,
-            &config,
-            &client,
-            &tx,
-            "nefor-chat",
-            &body,
-        )
-        .await
-        .expect("dispatch ok");
-
-        let emitted = drain(&mut rx).await;
-        assert!(emitted.is_empty());
-    }
-
-    #[test]
-    fn models_listed_body_carries_models_with_prefix() {
+    fn models_listed_body_carries_models() {
         let models = vec![
             ModelInfo {
                 id: "a".into(),
@@ -412,10 +79,10 @@
                 default_reasoning_effort: Some("low".into()),
             },
         ];
-        let b = models_listed_body(&cfg("ollama"), &models);
+        let b = models_listed_body(&models);
         assert_eq!(
             b.get("kind").unwrap().as_str(),
-            Some("ollama.models.listed")
+            Some("models.listed")
         );
         let arr = b.get("models").unwrap().as_array().expect("array");
         assert_eq!(arr.len(), 2);
@@ -448,75 +115,7 @@
         );
     }
 
-    #[test]
-    fn model_set_ack_body_carries_model_with_prefix() {
-        let b = model_set_ack_body(&cfg("groq"), "llama-3.3");
-        assert_eq!(b.get("kind").unwrap().as_str(), Some("groq.model.set_ack"));
-        assert_eq!(b.get("model").unwrap().as_str(), Some("llama-3.3"));
-    }
 
-    #[tokio::test]
-    async fn auth_set_with_empty_token_is_ignored() {
-        let (auth, tx, mut rx) = auth_test_rig(None);
-        let catalog = Arc::new(ToolCatalog::new());
-        let config = cfg("ollama");
-        let client = reqwest::Client::builder().build().expect("client");
-
-        let body = make_event_body("ollama.auth.set", &[("token", Value::String("".into()))]);
-        dispatch_event(
-            &auth,
-            &catalog,
-            &config,
-            &client,
-            &tx,
-            "nefor-chat",
-            &body,
-        )
-        .await
-        .expect("dispatch ok");
-
-        let emitted = drain(&mut rx).await;
-        assert!(emitted.is_empty(), "no status should be emitted");
-        assert!(auth.token().await.is_none());
-    }
-
-
-
-    #[tokio::test]
-    async fn dispatch_tool_register_populates_catalog_for_sender() {
-        let (auth, tx, _rx) = auth_test_rig(None);
-        let catalog = Arc::new(ToolCatalog::new());
-        let config = cfg("ollama");
-        let client = reqwest::Client::builder().build().expect("client");
-
-        let body = make_event_body(
-            "tool.register",
-            &[(
-                "tools",
-                serde_json::json!([{
-                    "name": "read_file",
-                    "description": "Read a file.",
-                    "parameters": {"type": "object"}
-                }]),
-            )],
-        );
-        dispatch_event(
-            &auth,
-            &catalog,
-            &config,
-            &client,
-            &tx,
-            "basic-tools",
-            &body,
-        )
-        .await
-        .expect("dispatch ok");
-
-        let tools = catalog.to_openai_tools().await;
-        assert_eq!(tools.len(), 1);
-        let advertised = catalog.project_names(&["read_file".into()]).await;
-        assert_eq!(advertised[0].owner, "basic-tools");
-    }
 
     #[test]
     fn history_serialization_normalizes_malformed_tool_arguments() {
@@ -538,23 +137,21 @@
     }
 
     async fn assert_completion_rejected(messages: Value, expected: &str) {
-        let (auth, tx, mut rx) = auth_test_rig(None);
-        let catalog = Arc::new(ToolCatalog::new());
+        let (tx, mut rx) = mpsc::channel(16);
         let config = cfg("ollama");
         let client = reqwest::Client::new();
         let body = make_event_body(
-            "ollama.completion.request",
+            "completion.request",
             &[("request_id", Value::from("invalid")), ("messages", messages)],
         );
         let completions = Arc::new(CompletionRuns::new());
-        dispatch_completion_request(&completions, &auth, &catalog, &config, &client, &tx, &body)
+        dispatch_completion_request(&completions, None, &config, &client, &tx, &body)
             .await
             .expect("dispatch");
         let emitted = drain(&mut rx).await;
         assert_eq!(emitted.len(), 1);
-        assert_eq!(emitted[0]["kind"], "ollama.completion.event");
         assert_eq!(emitted[0]["request_id"], "invalid");
-        assert_eq!(emitted[0]["event"], "error");
+        assert_eq!(emitted[0]["kind"], "failed");
         assert_eq!(emitted[0]["message"], expected);
     }
 
@@ -578,64 +175,6 @@
             "completion request needs at least one non-empty user message or tool result",
         )
         .await;
-    }
-
-    #[test]
-    fn register_body_kind_is_combinators_register() {
-        let b = register_body();
-        assert_eq!(
-            b.get("kind").and_then(Value::as_str),
-            Some("combinators.register")
-        );
-    }
-
-    #[test]
-    fn register_body_declares_raw_request_and_raw_response_bare() {
-        let b = register_body();
-        let types = b
-            .get("types")
-            .and_then(Value::as_array)
-            .expect("types array");
-        let names: Vec<&str> = types.iter().filter_map(Value::as_str).collect();
-        assert!(names.contains(&"RawRequest"));
-        assert!(names.contains(&"RawResponse"));
-        // Bare names — no dots.
-        for n in &names {
-            assert!(!n.contains('.'), "type entry `{n}` must be bare");
-        }
-    }
-
-    #[test]
-    fn register_body_carries_two_into_entries_against_generic_provider() {
-        let b = register_body();
-        let impls = b
-            .get("implementations")
-            .and_then(Value::as_array)
-            .expect("impls array");
-        assert_eq!(impls.len(), 2);
-
-        // Entry 0: Into<generic-provider.ProviderIn -> RawRequest>
-        let e0 = impls[0].as_object().expect("obj");
-        assert_eq!(e0.get("trait").and_then(Value::as_str), Some("Into"));
-        assert_eq!(
-            e0.get("in").and_then(Value::as_str),
-            Some("generic-provider.ProviderIn")
-        );
-        assert_eq!(e0.get("out").and_then(Value::as_str), Some("RawRequest"));
-        assert!(e0
-            .get("handler")
-            .and_then(Value::as_str)
-            .map(|s| !s.is_empty())
-            .unwrap_or(false));
-
-        // Entry 1: Into<RawResponse -> generic-provider.ProviderOut>
-        let e1 = impls[1].as_object().expect("obj");
-        assert_eq!(e1.get("trait").and_then(Value::as_str), Some("Into"));
-        assert_eq!(e1.get("in").and_then(Value::as_str), Some("RawResponse"));
-        assert_eq!(
-            e1.get("out").and_then(Value::as_str),
-            Some("generic-provider.ProviderOut")
-        );
     }
 
     #[test]
@@ -788,8 +327,8 @@
         let completed = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let observed = completed.clone();
         let result = publisher.run(&wire, input, &CancellationToken::new(), async {
-            publisher.try_send(completion_error_body(&cfg("fixture"), "req", "first")).expect("first handoff");
-            assert!(publisher.try_send(completion_error_body(&cfg("fixture"), "req", "second")).is_err());
+            publisher.try_send(completion_error_body("req", "first")).expect("first handoff");
+            assert!(publisher.try_send(completion_error_body("req", "second")).is_err());
             std::future::pending::<()>().await;
             observed.store(true, std::sync::atomic::Ordering::SeqCst);
         }).await;
@@ -801,10 +340,10 @@
     #[tokio::test]
     async fn terminal_fallback_carries_its_error_category() {
         let (wire, mut output) = mpsc::channel(16);
-        publisher::terminal(&wire, &CancellationToken::new(), &CancellationToken::new(), completion_error_body(&cfg("fixture"), "req", ADMISSION_FAILURE), "output_backpressure").await.expect("fallback");
+        publisher::terminal(&wire, &CancellationToken::new(), &CancellationToken::new(), completion_error_body("req", ADMISSION_FAILURE), "output_backpressure").await.expect("fallback");
         let event = output.recv().await.expect("fallback");
         assert_eq!(event["request_id"], "req");
-        assert_eq!(event["event"], "error");
+        assert_eq!(event["kind"], "failed");
         assert_eq!(event["error_category"], "output_backpressure");
     }
 
@@ -812,17 +351,17 @@
     async fn fallback_after_writer_closed_is_not_replaced() {
         let (wire, output) = mpsc::channel(1);
         drop(output);
-        assert!(matches!(publisher::terminal(&wire, &CancellationToken::new(), &CancellationToken::new(), completion_error_body(&cfg("fixture"), "req", ADMISSION_FAILURE), "output_backpressure").await, Err(TransportError::WriterClosed)));
+        assert!(matches!(publisher::terminal(&wire, &CancellationToken::new(), &CancellationToken::new(), completion_error_body("req", ADMISSION_FAILURE), "output_backpressure").await, Err(TransportError::WriterClosed)));
     }
 
     #[tokio::test]
     async fn hard_cancel_suppresses_a_fallback_waiting_for_writer_capacity() {
         let (wire, mut output) = mpsc::channel(1);
-        send_line(&wire, completion_error_body(&cfg("fixture"), "req", "earlier")).await.expect("fill wire queue");
+        send_line(&wire, completion_error_body("req", "earlier")).await.expect("fill wire queue");
         let abandoned = CancellationToken::new();
         let cancel = abandoned.clone();
         let task = tokio::spawn(async move {
-            publisher::terminal(&wire, &CancellationToken::new(), &abandoned, completion_error_body(&cfg("fixture"), "req", ADMISSION_FAILURE), "output_admission").await
+            publisher::terminal(&wire, &CancellationToken::new(), &abandoned, completion_error_body("req", ADMISSION_FAILURE), "output_admission").await
         });
         tokio::task::yield_now().await;
         cancel.cancel();

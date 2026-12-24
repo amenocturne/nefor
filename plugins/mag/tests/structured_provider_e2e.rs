@@ -210,7 +210,7 @@ async fn spawn_provider(kind: ProviderKind, base_url: &str, data_dir: &Path) -> 
         .stderr(Stdio::null())
         .kill_on_drop(true);
     if matches!(kind, ProviderKind::OpenAi) {
-        command.arg("--model").arg("test-model")
+        command
             .arg("--retry-policy")
             .arg(r#"{"max_attempts":8,"max_rounds":1,"backoff_multiplier":2,"initial_delay_ms":500,"max_delay_ms":30000,"round_cooldown_ms":0,"jitter_bps":0,"response_headers_timeout_ms":120000}"#);
     }
@@ -729,7 +729,7 @@ async fn run_case(kind: ProviderKind, answer: AnswerCase) {
     .await;
 
     let mut manager = canonical_conversation_service::CanonicalConversation::new(match kind {
-        ProviderKind::OpenAi => "libs.compositors.openai-translator",
+        ProviderKind::OpenAi => "openai",
         ProviderKind::ChatGpt => "chatgpt-provider",
     });
     let stock =
@@ -800,7 +800,8 @@ async fn run_case(kind: ProviderKind, answer: AnswerCase) {
             .native_request
             .take()
             .expect("actual provider compositor native request");
-        assert_eq!(private_request["request_id"], request_id);
+        // plugins/openai numbers its requests itself, and its program knows nothing of the agent.
+        let native_id = private_request["request_id"].clone();
         let expected_messages = context_messages(&all_facts);
         assert!(
             expected_messages
@@ -829,11 +830,16 @@ async fn run_case(kind: ProviderKind, answer: AnswerCase) {
 
         let completion_kind = format!("{}.completion.event", kind.name());
         let completed = loop {
-            let Some(body) =
+            let Some(mut body) =
                 read_outgoing(&mut provider_out, "structured provider completion").await
             else {
                 continue;
             };
+            if matches!(kind, ProviderKind::OpenAi) && body.get("request_id") == Some(&native_id) {
+                let event = body.insert("kind".into(), json!(completion_kind)).unwrap();
+                body.insert("event".into(), event);
+                body.insert("request_id".into(), json!(request_id));
+            }
             assert_ne!(
                 body.get("kind").and_then(Value::as_str),
                 Some("completion.event"),

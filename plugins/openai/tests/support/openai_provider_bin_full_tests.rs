@@ -9,21 +9,21 @@
 
         assert!(!events
             .iter()
-            .any(|event| { event.get("event").and_then(Value::as_str) == Some("text_delta") }));
+            .any(|event| { event.get("kind").and_then(Value::as_str) == Some("text_delta") }));
         assert!(events.iter().any(|event| {
-            event.get("event").and_then(Value::as_str) == Some("reasoning_delta")
+            event.get("kind").and_then(Value::as_str) == Some("reasoning_delta")
         }));
         assert!(events
             .iter()
-            .any(|event| event.get("event").and_then(Value::as_str) == Some("usage")));
+            .any(|event| event.get("kind").and_then(Value::as_str) == Some("usage")));
         let usage = events
             .iter()
-            .find(|event| event.get("event").and_then(Value::as_str) == Some("usage"))
+            .find(|event| event.get("kind").and_then(Value::as_str) == Some("usage"))
             .expect("usage event");
         assert!(usage.get("duration_ms").and_then(Value::as_u64).is_some());
         let reasoning_end = events
             .iter()
-            .find(|event| event.get("event").and_then(Value::as_str) == Some("reasoning_end"))
+            .find(|event| event.get("kind").and_then(Value::as_str) == Some("reasoning_end"))
             .expect("reasoning end event");
         assert!(reasoning_end
             .get("duration_ms")
@@ -31,7 +31,7 @@
             .is_some());
         let terminal = events.last().expect("terminal event");
         assert_eq!(
-            terminal.get("event").and_then(Value::as_str),
+            terminal.get("kind").and_then(Value::as_str),
             Some("completed")
         );
         assert_eq!(
@@ -40,7 +40,7 @@
         );
         assert_eq!(
             terminal.get("model").and_then(Value::as_str),
-            Some("qwen2.5-coder:7b")
+            Some("fixture-model")
         );
         assert!(terminal
             .get("duration_ms")
@@ -50,8 +50,8 @@
             events
                 .iter()
                 .filter(|event| matches!(
-                    event.get("event").and_then(Value::as_str),
-                    Some("completed" | "error")
+                    event.get("kind").and_then(Value::as_str),
+                    Some("completed" | "failed")
                 ))
                 .count(),
             1
@@ -63,7 +63,7 @@
         let events = dispatch_direct_completion(None).await;
         let deltas: Vec<_> = events
             .iter()
-            .filter(|event| event.get("event").and_then(Value::as_str) == Some("text_delta"))
+            .filter(|event| event.get("kind").and_then(Value::as_str) == Some("text_delta"))
             .filter_map(|event| event.get("text").and_then(Value::as_str))
             .collect();
 
@@ -80,13 +80,6 @@
     #[tokio::test]
     async fn direct_completion_caches_tools_unsupported_per_model() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
-        #[derive(Clone, Copy)]
-        struct DirectTestDeps<'a> {
-            completions: &'a Arc<CompletionRuns>,
-            auth: &'a Arc<AuthStore>,
-            catalog: &'a Arc<ToolCatalog>,
-        }
 
         async fn read_request(stream: &mut tokio::net::TcpStream) -> Value {
             let mut bytes = Vec::new();
@@ -118,14 +111,14 @@
         async fn dispatch_and_wait(
             request_id: &str,
             model: &str,
-            deps: DirectTestDeps<'_>,
+            completions: &Arc<CompletionRuns>,
             config: &Config,
             client: &reqwest::Client,
             tx: &mpsc::Sender<Line>,
             rx: &mut mpsc::Receiver<Line>,
         ) {
             let body = make_event_body(
-                "ollama.completion.request",
+                "completion.request",
                 &[
                     ("request_id", Value::String(request_id.into())),
                     ("model", Value::String(model.into())),
@@ -133,30 +126,16 @@
                         "messages",
                         serde_json::json!([{"role": "user", "content": "answer"}]),
                     ),
-                    ("tools", serde_json::json!(["read_file"])),
                     (
-                        "tool_specs",
+                        "tools",
                         serde_json::json!([{
                             "name": "read_file", "description": "Read a file",
                             "parameters": {"type": "object"}
                         }]),
                     ),
-                    (
-                        "conversation_id",
-                        Value::String("stable-provider-context".into()),
-                    ),
                 ],
             );
-            dispatch_event_with_completions(
-                deps.completions,
-                deps.auth,
-                deps.catalog,
-                config,
-                client,
-                tx,
-                "mag",
-                &body,
-            )
+            dispatch(completions, &mut None, config, client, tx, &body)
             .await
             .expect("dispatch completion");
 
@@ -165,8 +144,8 @@
                     .await
                     .expect("completion timeout")
                     .expect("completion channel");
-                let event = outgoing.get("event").and_then(Value::as_str);
-                if matches!(event, Some("completed" | "error")) {
+                let event = outgoing.get("kind").and_then(Value::as_str);
+                if matches!(event, Some("completed" | "failed")) {
                     assert_eq!(event, Some("completed"));
                     break;
                 }
@@ -211,22 +190,15 @@
             }
         });
 
-        let auth = Arc::new(AuthStore::from_env_key(Some("test-key".into())));
         let completions = Arc::new(CompletionRuns::new());
-        let catalog = Arc::new(ToolCatalog::new());
-        let deps = DirectTestDeps {
-            completions: &completions,
-            auth: &auth,
-            catalog: &catalog,
-        };
         let mut config = cfg("ollama");
         config.base_url = format!("http://{addr}");
         let client = reqwest::Client::builder().build().expect("client");
         let (tx, mut rx) = mpsc::channel(32);
 
-        dispatch_and_wait("first-a", "model-a", deps, &config, &client, &tx, &mut rx).await;
-        dispatch_and_wait("second-a", "model-a", deps, &config, &client, &tx, &mut rx).await;
-        dispatch_and_wait("first-b", "model-b", deps, &config, &client, &tx, &mut rx).await;
+        dispatch_and_wait("first-a", "model-a", &completions, &config, &client, &tx, &mut rx).await;
+        dispatch_and_wait("second-a", "model-a", &completions, &config, &client, &tx, &mut rx).await;
+        dispatch_and_wait("first-b", "model-b", &completions, &config, &client, &tx, &mut rx).await;
 
         server.await.expect("server");
         let mut tool_presence = Vec::new();
@@ -263,22 +235,14 @@
             let _ = s.shutdown().await;
         });
 
-        let (auth, tx, mut rx) = auth_test_rig(Some("envkey"));
-        let catalog = Arc::new(ToolCatalog::new());
+        let (tx, mut rx) = mpsc::channel(16);
         let mut config = cfg("ollama");
         config.base_url = format!("http://{}", addr);
         let client = reqwest::Client::builder().build().expect("client");
 
-        let body = make_event_body("ollama.models.list_requested", &[]);
-        dispatch_event(
-            &auth,
-            &catalog,
-            &config,
-            &client,
-            &tx,
-            "test-caller",
-            &body,
-        )
+        let body = make_event_body("models.list", &[]);
+        let completions = Arc::new(CompletionRuns::new());
+        dispatch(&completions, &mut None, &config, &client, &tx, &body)
         .await
         .expect("dispatch ok");
 
@@ -292,17 +256,23 @@
     #[tokio::test]
     async fn a_failed_model_list_says_so_with_the_reason() {
         let event = request_models("403 Forbidden", "denied").await;
-        assert_eq!(event["kind"], "ollama.models.list_failed");
+        assert_eq!(event["kind"], "models.failed");
         assert_eq!(event["message"], "HTTP 403: denied");
+        assert!(event.get("code").is_none());
+
+        let event = request_models("401 Unauthorized", "who are you").await;
+        assert_eq!(event["kind"], "models.failed");
+        assert_eq!(event["code"], "unauthorized");
+        assert_eq!(event["message"], "HTTP 401: who are you");
     }
 
     #[tokio::test]
-    async fn models_list_requested_emits_models_listed_event() {
+    async fn a_model_list_is_sorted_by_name() {
         let body = r#"{"object":"list","data":[{"id":"qwen2.5-coder:7b"},{"id":"llama3:8b"}]}"#;
         let event = request_models("200 OK", body).await;
         assert_eq!(
             event.get("kind").unwrap().as_str(),
-            Some("ollama.models.listed")
+            Some("models.listed")
         );
         let arr = event.get("models").unwrap().as_array().expect("array");
         // Sorted alphabetically.
@@ -315,19 +285,18 @@
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let mut config = cfg("fixture"); config.base_url = format!("http://{}", listener.local_addr().expect("addr"));
         let completions = Arc::new(CompletionRuns::new());
-        let auth = Arc::new(AuthStore::from_env_key(None));
-        let catalog = Arc::new(ToolCatalog::new());
         let client = reqwest::Client::new();
         let (wire, mut output) = mpsc::channel(32);
         let tasks = Arc::new(publisher::Tasks::default());
         publisher::TASKS.scope(tasks.clone(), async {
             for id in ["shutdown-first", "shutdown-second"] {
-                let request = make_event_body("fixture.completion.request", &[
+                let request = make_event_body("completion.request", &[
                     ("request_id", Value::String(id.into())),
+                    ("model", Value::String("fixture-model".into())),
                     ("messages", serde_json::json!([{"role":"user", "content":id}])),
                 ]);
                 dispatch_completion_request(
-                    &completions, &auth, &catalog, &config, &client, &wire, &request,
+                    &completions, None, &config, &client, &wire, &request,
                 ).await.expect("completion");
             }
         }).await;
@@ -369,7 +338,7 @@
         let client = reqwest::Client::new();
         let result = tokio::time::timeout(Duration::from_secs(2), publisher.run(&wire, input, &CancellationToken::new(), async {
             let _ = run_completion_attempt(&client, &config, None, "test-model", &[Message::user("answer")], None, None, None, None, publisher.cancellation_token(), &publisher, "req").await;
-            let _ = publisher.send(completion_event_body("fixture.", "req", "completed", [])).await;
+            let _ = publisher.send(completion_event_body("req", "completed", [])).await;
         })).await.expect("publisher termination");
         assert!(matches!(result, Err(publisher::OutputFailure::Full)));
         assert!(publisher.cancellation_token().is_cancelled());

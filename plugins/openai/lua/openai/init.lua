@@ -67,10 +67,10 @@ local function command(options)
     -- The program appends /v1/chat/completions itself.
     "--base-url", (options.base_url:gsub("/+$", ""):gsub("/v1$", "")),
     "--retry-policy", json.encode(options.retry or default_retry),
-    "--api-key=", -- otherwise the program inherits a key from the environment
   }
   if options.name then table.move({ "--name", options.name }, 1, 2, #argv + 1, argv) end
-  return table.move(options.arguments or {}, 1, #(options.arguments or {}), #argv + 1, argv)
+  local more = options.arguments or {}
+  return table.move(more, 1, #more, #argv + 1, argv)
 end
 
 -- The service takes the arguments of a call as JSON text. Nil when they are no object.
@@ -116,20 +116,16 @@ local function receive(program, line, on_ready)
   if type(body) ~= "table" then return end
   if body.ready then
     if on_ready then on_ready() end
-    return
-  end
-  local kind = body.kind:match("%.(%w+%.[%w_]+)$")
-  if kind == "completion.event" then
+  elseif body.kind == "models.listed" then
+    table.remove(program.lists, 1)(body)
+  elseif body.kind == "models.failed" then
+    table.remove(program.lists, 1)(nil, body)
+  else
     local on_event = program.streams[body.request_id]
     if not on_event then return end
-    body.kind = body.event == "error" and "failed" or body.event
     if ENDINGS[body.kind] then program.streams[body.request_id] = nil end
-    body.event, body.request_id = nil, nil
+    body.request_id = nil
     on_event(body)
-  elseif kind == "models.listed" then
-    table.remove(program.lists, 1)(body)
-  elseif kind == "models.list_failed" then
-    table.remove(program.lists, 1)(nil, { code = body.code, message = body.message })
   end
 end
 
@@ -162,7 +158,6 @@ local function start(options)
   end
 
   local function write(program, body)
-    body.kind = (options.name or "openai") .. "." .. body.kind
     local ok, err = program.child:write(assert(json.encode { from = "openai", body = body }))
     if not ok then lost(program, err.message) end
   end
@@ -188,7 +183,7 @@ local function start(options)
     }
     if not child then return nil, err end
     program.child, current = child, program
-    if options.key then write(program, { kind = "auth.set", token = options.key }) end
+    if options.key then write(program, { kind = "key.set", key = options.key }) end
     return program
   end
 
@@ -233,7 +228,7 @@ local function start(options)
     local program, err = connect()
     if not program then return reply(nil, { message = err }) end
     table.insert(program.lists, reply)
-    write(program, { kind = "models.list_requested" })
+    write(program, { kind = "models.list" })
   end
 
   -- For who doesn't want to wait for the first request to see whether the program starts.

@@ -47,12 +47,7 @@ async fn spawn_provider_with_policy(
             "fixture",
             "--base-url",
             base_url,
-            "--model",
-            "fixture-model",
-            "--api-key",
-            "offline-fixture-token",
         ])
-        .env_remove("OPENAI_PROVIDER_API_KEY")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -75,7 +70,8 @@ async fn spawn_provider_with_policy(
 
 async fn send_completion(stdin: &mut ChildStdin, request_id: &str, additions: Value) {
     let body = json!({
-        "kind": "fixture.completion.request",
+        "kind": "completion.request",
+        "model": "fixture-model",
         "request_id": request_id,
         "messages": [{"role": "user", "content": "sanitized fixture"}],
         "request_additions": additions,
@@ -88,7 +84,8 @@ async fn send_completion(stdin: &mut ChildStdin, request_id: &str, additions: Va
 
 async fn send_completion_messages(stdin: &mut ChildStdin, request_id: &str, messages: Value) {
     let body = json!({
-        "kind": "fixture.completion.request",
+        "kind": "completion.request",
+        "model": "fixture-model",
         "request_id": request_id,
         "messages": messages,
     })
@@ -104,9 +101,7 @@ async fn next_completion_event(
 ) -> Map<String, Value> {
     loop {
         let body = read_body(reader).await;
-        if body.get("kind").and_then(Value::as_str) == Some("fixture.completion.event")
-            && body.get("request_id").and_then(Value::as_str) == Some(request_id)
-        {
+        if body.get("request_id").and_then(Value::as_str) == Some(request_id) {
             return body;
         }
     }
@@ -174,7 +169,7 @@ async fn direct_completion_dispatch_preserves_usage_id_and_request_additions() {
     let mut events = Vec::new();
     loop {
         let event = next_completion_event(&mut stdout, "request-fixture").await;
-        let terminal = event.get("event").and_then(Value::as_str) == Some("completed");
+        let terminal = event.get("kind").and_then(Value::as_str) == Some("completed");
         events.push(event);
         if terminal {
             break;
@@ -183,7 +178,7 @@ async fn direct_completion_dispatch_preserves_usage_id_and_request_additions() {
     server.await.expect("server");
     let usage_events: Vec<_> = events
         .iter()
-        .filter(|event| event["event"] == "usage")
+        .filter(|event| event["kind"] == "usage")
         .collect();
     assert_eq!(usage_events.len(), 1, "exactly one terminal usage event");
     assert_eq!(usage_events[0]["completion_id"], "completion-fixture");
@@ -198,7 +193,7 @@ async fn direct_completion_dispatch_preserves_usage_id_and_request_additions() {
     );
     let completed = events
         .iter()
-        .find(|event| event["event"] == "completed")
+        .find(|event| event["kind"] == "completed")
         .expect("completed");
     assert_eq!(completed["completion_id"], "completion-fixture");
     child.kill().await.expect("kill provider");
@@ -264,7 +259,7 @@ async fn direct_completion_sends_empty_and_whitespace_tool_results_exactly() {
 
         loop {
             let event = next_completion_event(&mut stdout, request_id).await;
-            if event["event"] == "completed" {
+            if event["kind"] == "completed" {
                 assert_eq!(event["text"], "done");
                 break;
             }
@@ -344,7 +339,7 @@ async fn native_reasoning_round_trips_beside_assistant_tool_calls_and_tool_resul
     send_completion_messages(&mut stdin, "continuation", history).await;
     let completed = loop {
         let event = next_completion_event(&mut stdout, "continuation").await;
-        if event["event"] == "completed" {
+        if event["kind"] == "completed" {
             break event;
         }
     };
@@ -459,10 +454,10 @@ async fn streamed_tool_call_arguments_reach_the_completion_unchanged() {
     let mut calls = Vec::new();
     loop {
         let event = next_completion_event(&mut stdout, "tool-call").await;
-        match event["event"].as_str() {
+        match event["kind"].as_str() {
             Some("tool_call") => calls.push(event),
             Some("completed") => break,
-            Some("failed") | Some("error") => panic!("completion failed: {event:?}"),
+            Some("failed") => panic!("completion failed: {event:?}"),
             _ => {}
         }
     }
@@ -575,10 +570,10 @@ async fn streamed_reasoning_blocks_survive_the_next_completion_request() {
     let mut visible_reasoning = String::new();
     let completed = loop {
         let event = next_completion_event(&mut stdout, "first").await;
-        if event["event"] == "reasoning_delta" {
+        if event["kind"] == "reasoning_delta" {
             visible_reasoning.push_str(event["text"].as_str().expect("reasoning delta"));
         }
-        if event["event"] == "completed" {
+        if event["kind"] == "completed" {
             break event;
         }
     };
@@ -599,7 +594,7 @@ async fn streamed_reasoning_blocks_survive_the_next_completion_request() {
     ])).await;
     loop {
         let event = next_completion_event(&mut stdout, "replay").await;
-        if event["event"] == "completed" {
+        if event["kind"] == "completed" {
             assert_eq!(event["text"], "done");
             break;
         }
@@ -671,7 +666,7 @@ async fn plaintext_reasoning_fields_round_trip_without_visible_text_substitution
         send_completion_messages(&mut stdin, "plaintext-continuation", history).await;
         let completed = loop {
             let event = next_completion_event(&mut stdout, "plaintext-continuation").await;
-            if event["event"] == "completed" {
+            if event["kind"] == "completed" {
                 break event;
             }
         };
@@ -750,7 +745,7 @@ async fn incompatible_context_is_ignored_and_malformed_compatible_context_fails(
     )
     .await;
     loop {
-        if next_completion_event(&mut stdout, "foreign").await["event"] == "completed" {
+        if next_completion_event(&mut stdout, "foreign").await["kind"] == "completed" {
             break;
         }
     }
@@ -770,7 +765,7 @@ async fn incompatible_context_is_ignored_and_malformed_compatible_context_fails(
     )
     .await;
     let error = next_completion_event(&mut stdout, "malformed").await;
-    assert_eq!(error["event"], "error");
+    assert_eq!(error["kind"], "failed");
     assert!(error["message"]
         .as_str()
         .is_some_and(|message| message.contains("entries must be objects")));
@@ -785,14 +780,14 @@ async fn invalid_or_colliding_request_additions_fail_without_reaching_upstream()
 
     send_completion(&mut stdin, "non-object", json!(["not", "an", "object"])).await;
     let invalid = next_completion_event(&mut stdout, "non-object").await;
-    assert_eq!(invalid["event"], "error");
+    assert_eq!(invalid["kind"], "failed");
     assert!(invalid["message"]
         .as_str()
         .is_some_and(|message| message.contains("must be an object")));
 
     send_completion(&mut stdin, "collision", json!({"model": "replacement"})).await;
     let collision = next_completion_event(&mut stdout, "collision").await;
-    assert_eq!(collision["event"], "error");
+    assert_eq!(collision["kind"], "failed");
     assert!(collision["message"]
         .as_str()
         .is_some_and(|message| message.contains("collides with canonical field `model`")));
@@ -845,9 +840,9 @@ async fn terminal_stdin_fault_cancels_accepted_http_work_and_exits() {
         .read_to_string(&mut remainder)
         .await
         .expect("output EOF");
-    assert!(!remainder.contains("\"event\":\"completed\""));
+    assert!(!remainder.contains("\"kind\":\"completed\""));
     assert!(
-        !remainder.contains("\"event\":\"error\""),
+        !remainder.contains("\"kind\":\"failed\""),
         "lost transport does not invent terminal"
     );
 }
@@ -936,11 +931,11 @@ async fn request_scoped_completion_reports_safe_retry_counters_and_exhaustion() 
     let mut progress = Vec::new();
     let terminal = loop {
         let body = read_body(&mut stdout).await;
-        if body["kind"] == "fixture.completion.event" && body["request_id"] == "retry-request" {
-            if body["event"] == "retry" {
+        if body["request_id"] == "retry-request" {
+            if body["kind"] == "retry" {
                 progress.push(body.clone());
             }
-            if body["event"] == "error" {
+            if body["kind"] == "failed" {
                 break body.clone();
             }
         }
@@ -1028,10 +1023,10 @@ async fn persistent_429_native_process_exhausts_at_48_sends_with_one_error_event
     let mut notices = Vec::new();
     let terminal = loop {
         let body = read_body(&mut stdout).await;
-        if body["kind"] == "fixture.completion.event" && body["request_id"] == "exhaust48" {
-            match body["event"].as_str().unwrap() {
+        if body["request_id"] == "exhaust48" {
+            match body["kind"].as_str().unwrap() {
                 "retry" => notices.push(body.clone()),
-                "error" => break body.clone(),
+                "failed" => break body.clone(),
                 unexpected => panic!("unexpected semantic or terminal event: {unexpected}"),
             }
         }
@@ -1052,56 +1047,16 @@ async fn persistent_429_native_process_exhausts_at_48_sends_with_one_error_event
     child.kill().await.unwrap();
 }
 
-// The same native executable consumes each policy encoded by the shipped Lua helper.
 #[tokio::test]
-async fn lua_multiplier_changes_native_retry_progress() {
-    use mlua::LuaSerdeExt;
+async fn the_multiplier_sets_how_the_delays_grow() {
     for (multiplier, expected) in [
         (1.0, vec![20, 20, 20]),
         (1.5, vec![20, 30, 45]),
         (3.0, vec![20, 60, 180]),
     ] {
-        let lua = mlua::Lua::new();
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-        lua.globals()
-            .get::<mlua::Table>("package")
-            .unwrap()
-            .set(
-                "path",
-                format!(
-                    "{0}/lua/?/init.lua;{0}/../../lua/?.lua;{0}/../../lua/?/init.lua",
-                    root.display()
-                ),
-            )
-            .unwrap();
-        let json = lua.create_table().unwrap();
-        json.set(
-            "encode",
-            lua.create_function(|lua, value: mlua::Value| {
-                let value: Value = lua.from_value(value)?;
-                serde_json::to_string(&value).map_err(mlua::Error::external)
-            })
-            .unwrap(),
-        )
-        .unwrap();
-        let nefor = lua.create_table().unwrap();
-        nefor.set("json", json).unwrap();
-        lua.globals().set("nefor", nefor).unwrap();
-        lua.globals().set("multiplier", multiplier).unwrap();
-        let args: Vec<String> = lua
-            .from_value(
-                lua.load(
-                    r#"
-            return require("openai-provider").retry_args({max_attempts=4,max_rounds=1,
-                backoff_multiplier=multiplier,initial_delay_ms=20,max_delay_ms=1000,
-                round_cooldown_ms=0,jitter_bps=0,response_headers_timeout_ms=1000})
-        "#,
-                )
-                .eval()
-                .unwrap(),
-            )
-            .unwrap();
-        assert_eq!(args[0], "--retry-policy");
+        let policy = json!({"max_attempts":4, "max_rounds":1, "backoff_multiplier":multiplier,
+            "initial_delay_ms":20, "max_delay_ms":1000, "round_cooldown_ms":0, "jitter_bps":0,
+            "response_headers_timeout_ms":1000});
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
@@ -1117,7 +1072,7 @@ async fn lua_multiplier_changes_native_retry_progress() {
             }
         });
         let (mut child, mut stdin, mut stdout) =
-            spawn_provider_with_policy(&format!("http://{addr}"), &args[1]).await;
+            spawn_provider_with_policy(&format!("http://{addr}"), &policy.to_string()).await;
         send_completion_messages(
             &mut stdin,
             "multiplier",
@@ -1127,16 +1082,14 @@ async fn lua_multiplier_changes_native_retry_progress() {
         let mut delays = Vec::new();
         loop {
             let body = read_body(&mut stdout).await;
-            if body["kind"] == "fixture.completion.event" {
-                if body["event"] == "retry" {
-                    delays.push(body["delay_ms"].as_u64().unwrap());
-                }
-                if body["event"] == "error" {
-                    break;
-                }
+            if body["kind"] == "retry" {
+                delays.push(body["delay_ms"].as_u64().unwrap());
+            }
+            if body["kind"] == "failed" {
+                break;
             }
         }
-        assert_eq!(delays, expected, "Lua multiplier {multiplier}");
+        assert_eq!(delays, expected, "multiplier {multiplier}");
         server.await.unwrap();
         child.kill().await.unwrap();
     }
@@ -1181,9 +1134,9 @@ async fn native_eof_is_bounded_before_output_and_never_publishes_unfinished_tool
         let mut retries = 0;
         let terminal = loop {
             let event = next_completion_event(&mut stdout, "eof").await;
-            match event["event"].as_str().expect("event") {
+            match event["kind"].as_str().expect("event") {
                 "retry" => retries += 1,
-                "error" => break event,
+                "failed" => break event,
                 other => panic!("unfinished completion cannot publish {other}"),
             }
         };
@@ -1210,17 +1163,7 @@ async fn native_eof_is_bounded_before_output_and_never_publishes_unfinished_tool
 async fn local_provider() -> (TcpListener, Child, ChildStdin, BufReader<ChildStdout>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let addr = listener.local_addr().expect("addr");
-    let (child, stdin, mut stdout) = spawn_provider(&format!("http://{addr}")).await;
-    timeout(Duration::from_secs(5), async {
-        while read_body(&mut stdout)
-            .await
-            .get("kind")
-            .and_then(Value::as_str)
-            != Some("fixture.auth.status")
-        {}
-    })
-    .await
-    .expect("provider startup");
+    let (child, stdin, stdout) = spawn_provider(&format!("http://{addr}")).await;
     (listener, child, stdin, stdout)
 }
 
@@ -1242,9 +1185,8 @@ async fn expect_event(
     let body = timeout(Duration::from_secs(5), read_body(stdout))
         .await
         .expect("expected completion event");
-    assert_eq!(body["kind"], "fixture.completion.event", "{body:?}");
     assert_eq!(body["request_id"], id, "{body:?}");
-    assert_eq!(body["event"], event, "{body:?}");
+    assert_eq!(body["kind"], event, "{body:?}");
     body
 }
 
@@ -1254,11 +1196,9 @@ async fn expect_clean_exit(
     mut stdout: BufReader<ChildStdout>,
 ) {
     drop(stdin);
-    let last = read_body(&mut stdout).await;
-    assert_eq!(
-        last["kind"], "fixture.goodbye",
-        "unexpected output: {last:?}"
-    );
+    let mut rest = String::new();
+    stdout.read_to_string(&mut rest).await.expect("output");
+    assert_eq!(rest, "", "unexpected output");
     assert!(timeout(Duration::from_secs(5), child.wait())
         .await
         .expect("exit timeout")
@@ -1292,7 +1232,7 @@ async fn expect_success(stdout: &mut BufReader<ChildStdout>, id: &str, text: &st
 }
 
 #[tokio::test]
-async fn midstream_cancel_closes_only_the_target_socket_without_a_terminal_event() {
+async fn midstream_cancel_closes_only_the_target_socket() {
     let (listener, child, mut stdin, mut stdout) = local_provider().await;
     send_completion(&mut stdin, "target", json!({})).await;
     let (mut target, _) = accept_request(&listener).await;
@@ -1312,7 +1252,7 @@ async fn midstream_cancel_closes_only_the_target_socket_without_a_terminal_event
         );
     }
     let cancel = |id: &str| {
-        json!({"kind":"fixture.completion.cancel", "request_id":id})
+        json!({"kind":"completion.cancel", "request_id":id})
             .as_object()
             .unwrap()
             .clone()
@@ -1332,6 +1272,7 @@ async fn midstream_cancel_closes_only_the_target_socket_without_a_terminal_event
             .unwrap(),
         0
     );
+    expect_event(&mut stdout, "target", "cancelled").await;
 
     send_delta(&mut sibling, "lo").await;
     sibling.write_all(SSE_END.as_bytes()).await.unwrap();
@@ -1345,26 +1286,18 @@ async fn midstream_cancel_closes_only_the_target_socket_without_a_terminal_event
 }
 
 #[tokio::test]
-async fn direct_tool_projection_and_extra_tools_are_request_local() {
+async fn tools_belong_to_the_request_that_names_them() {
     let (listener, child, mut stdin, mut stdout) = local_provider().await;
-    let selected =
-        json!({"name":"read_file", "description":"Read", "parameters":{"type":"object"}});
-    let excluded =
-        json!({"name":"write_file", "description":"Write", "parameters":{"type":"object"}});
-    let extra = json!({"type":"function", "function":{"name":"finalize", "description":"Finish", "parameters":{"type":"object"}}});
-    for id in ["selected", "plain"] {
-        let mut body = json!({"kind":"fixture.completion.request", "request_id":id,
-            "messages":[{"role":"user", "content":id}], "tools":["read_file"]});
-        if id == "selected" {
-            body["tool_specs"] = json!([excluded, selected]);
-            body["extra_tools"] = json!([extra]);
-        }
+    let tool = json!({"name":"read_file", "description":"Read", "parameters":{"type":"object"}});
+    for (id, tools) in [("with", json!([tool])), ("none", json!([]))] {
+        let body = json!({"kind":"completion.request", "request_id":id, "model":"fixture-model",
+            "messages":[{"role":"user", "content":id}], "tools":tools});
         write_message(&mut stdin, "test-caller", body.as_object().unwrap().clone()).await;
         let (mut socket, request) = accept_request(&listener).await;
-        if id == "selected" {
+        if id == "with" {
             assert_eq!(
                 request["tools"],
-                json!([{"type":"function", "function":selected}, extra])
+                json!([{"type":"function", "function":tool}])
             );
         } else {
             assert!(request.get("tools").is_none(), "leaked tools: {request}");
@@ -1383,7 +1316,7 @@ async fn direct_tool_projection_and_extra_tools_are_request_local() {
 }
 
 #[tokio::test]
-async fn direct_http_failure_emits_only_a_correlated_error() {
+async fn direct_http_failure_emits_only_a_correlated_failure() {
     let (listener, child, mut stdin, mut stdout) = local_provider().await;
     send_completion(&mut stdin, "invalid", json!({})).await;
     let (mut socket, _) = accept_request(&listener).await;
@@ -1391,7 +1324,7 @@ async fn direct_http_failure_emits_only_a_correlated_error() {
     let response = format!("HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
     socket.write_all(response.as_bytes()).await.unwrap();
     drop(socket);
-    let error = expect_event(&mut stdout, "invalid", "error").await;
+    let error = expect_event(&mut stdout, "invalid", "failed").await;
     let message = error["message"].as_str().unwrap();
     assert!(
         message.contains("400") && message.contains("Input is a zero-length"),

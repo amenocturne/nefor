@@ -33,17 +33,16 @@
                 .expect("write response");
         });
 
-        let auth = Arc::new(AuthStore::from_env_key(Some("test-key".into())));
         let completions = Arc::new(CompletionRuns::new());
-        let catalog = Arc::new(ToolCatalog::new());
         let mut config = cfg("ollama");
         config.base_url = format!("http://{addr}");
         let client = reqwest::Client::builder().build().expect("client");
         let (tx, mut rx) = mpsc::channel(16);
         let mut body = make_event_body(
-            "ollama.completion.request",
+            "completion.request",
             &[
                 ("request_id", Value::String("req-direct".into())),
+                ("model", Value::String("fixture-model".into())),
                 (
                     "messages",
                     serde_json::json!([{"role": "user", "content": "answer"}]),
@@ -54,16 +53,7 @@
             body.insert("output_schema".into(), schema);
         }
 
-        dispatch_event_with_completions(
-            &completions,
-            &auth,
-            &catalog,
-            &config,
-            &client,
-            &tx,
-            "mag",
-            &body,
-        )
+        dispatch(&completions, &mut None, &config, &client, &tx, &body)
         .await
         .expect("dispatch ok");
 
@@ -75,8 +65,8 @@
                 .expect("completion event channel closed");
             let event = outgoing;
             let terminal = matches!(
-                event.get("event").and_then(Value::as_str),
-                Some("completed" | "error")
+                event.get("kind").and_then(Value::as_str),
+                Some("completed" | "failed")
             );
             emitted.push(event);
             if terminal {

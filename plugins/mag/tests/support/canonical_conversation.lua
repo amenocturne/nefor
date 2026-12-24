@@ -24,8 +24,19 @@ local function record_write(value)
   delivered[#delivered + 1] = nefor.json.decode(nefor.json.encode(value)).body
   return true
 end
+-- The real plugin, with the output of its program left to the test.
+local function plugin(name)
+  nefor.spawn = function()
+    return { write = function(_, line) return record_write(nefor.json.decode(line)) end }
+  end
+  local client = require("openai").start { name=name, base_url="http://unused" }
+  local side = require("libs.compositors.provider").agent_side(name, client, { conversations=service:reader() })
+  return { to_plugin = function(events) for _, event in ipairs(events) do side.handle(event.body) end end }
+end
 local function provider(name, translator)
-  if not providers[name] then
+  if not providers[name] and translator == "openai" then
+    providers[name] = plugin(name)
+  elseif not providers[name] then
     providers[name]=require("libs.compositors.translated-provider").spawn_spec(name, {}, {
       translator=require(translator or "libs.compositors.openai-translator").translator, tool_gate="tool-gate",
       selected_provider=function() return name end,
