@@ -1,220 +1,55 @@
-# nefor principles
+# Principles
 
-The [Nefor Manifesto](manifesto.md) governs feature and architectural decisions. This document records supporting design and writing principles within that world; where the two conflict, follow the manifesto.
+How the rules of the [manifesto](manifesto.md) look in everyday work on this repository. If the two
+disagree, the manifesto is right. How code and comments are written is in
+[`AGENTS.md`](../AGENTS.md).
 
-This document captures the design and writing principles that nefor has committed to. It exists so contributors — including future us — can check their work against a stable reference, instead of having to reconstruct the discipline from scratch every time.
+## Before you add something
 
-When in doubt while writing code, a spec, a doc, or a commit message: read the manifesto and the relevant section below, then decide.
+1. Ask what breaks without it. If the answer is that somebody has to write a few lines in their config, don't
+   add it.
+2. If nefor can't be used without it, add the smallest thing that helps.
+3. Look for something next to it that can go in the same change.
 
-Four sections:
+Solve the problem that is there. No options, formats or layers for one that might come.
 
-1. [Architecture principles](#architecture-principles) — how the system is shaped
-2. [Engine / protocol principles](#engine--protocol-principles) — what the engine commits to
-3. [Writing principles](#writing-principles) — how we express things in prose
-4. [Documentation structure principles](#documentation-structure-principles) — how artifacts are organised
+## Where it goes
 
----
+Try these from the top; the first that can do it is the right one:
 
-## Architecture principles
+1. the config that needs it,
+2. a Lua library, when a second config needs it too,
+3. a plugin, when it takes a program,
+4. the executor, when Lua can't get at it otherwise,
+5. the engine, when no process could do it.
 
-### Current layer model
+[Architecture](architecture.md) says what belongs in each folder.
 
-nefor has four practical layers:
+## Changing something that exists
 
-1. **Engine / bus** — least opinion. Runs commands, bridges stdio and keeps an ordered in-memory log. The executor hosts Lua and calls bus subscribers.
-2. **Plugins** — isolated capability processes. Providers, tools, interfaces, registries, and MAG run outside the engine and communicate through lines.
-3. **Lua composition and libraries** — bus-aware policy and wiring. The actors that own plugins, sessions, approval policy, provider/tool adaptation, actor spawning, UI reducers, and example defaults live here.
-4. **MAG programs/kernel** — graph execution used by the example agent lead workflow. MAG is a shipped capability, not the only place workflow logic exists.
+- When a better way is found, the old one goes in the same change. No flag that keeps both, and no
+  code for a format nobody writes any more.
+- What is left undone is written down where people will meet it: as a limit in the documentation, or as
+  a `TODO` in the code.
+- Before 1.0, a minor version may break configs. The changelog then says what to write instead.
 
-Every file gets one layer assignment. Mismatch is the most common architectural bug.
+## States and errors
 
-### Contracts, not implementations
+- A state, a kind or a reason that code acts on is one of a closed list: an enum in Rust, a table in
+  Lua. Text is for people.
+- If a value has a standard form, take it: SemVer, ISO 8601, UUID, URI.
+- An unknown value is an error that says what it was, never a guess.
 
-The APIs at layer boundaries are more valuable than the implementations behind them. The current public boundary is a process speaking JSON lines to its owning Lua actor, described in docs/protocol.md. A plugin or config that speaks that boundary should not depend on private implementation details of the engine or another plugin.
+## Writing documentation
 
-### Unix philosophy, all the way down
-
-Small tools, composed with clear interfaces, over monoliths with configuration surface. The engine brokers; plugins specialise; cross-cutting concerns such as persistence, policy, metrics, and routing conventions are Lua/plugin work.
-
-When tempted to add just one more thing to the engine: write a plugin or Lua library instead.
-
-### YAGNI on speculative design
-
-Build only what the current problem requires. Do not design public docs around hypothetical future transports, protocol suites, or compatibility layers until they ship.
-
-### No v2 that carries v1's legacy
-
-We do not ship backwards-incompatible major versions that try to live alongside the old paradigm. If a rewrite is different enough to need v2, it is a different project.
-
-Consequences for how we work:
-
-- **No tech-debt deferral.** Do it right now, or acknowledge the limitation in the current contract.
-- **No compatibility shims by default.** During pre-public development, prefer deleting replaced shapes over carrying fallbacks.
-- **No paradigm cohabitation.** When a better idea lands, do not keep the old paradigm around as a flag.
-
-### No stringly-typed state
-
-Every piece of state that carries meaning — errors, kinds, reasons, codes, modes, phases — should be a closed enum or table of known values at the layer that owns it. Strings exist at serialization boundaries and for human-readable output.
-
-### Runner / broker split
-
-The engine binary has two relevant subsystems:
-
-- **Runner** — starts the exact command registered by Lua with direct `Command::new(binary).args(...)`, bridges stdio, and detects exit. It does not discover binaries or installation layouts, invoke a shell, set per-plugin cwd, or parse lines.
-- **Broker** — reports process output to the client, appends published strings and writes direct deliveries to process stdin. The executor reads the log and calls Lua subscribers.
-
-Each plugin's owning Lua actor reads its lines, decides when it is ready, and decides what reaches the bus.
-
-### Do we even need it?
-
-Before asking how do we build it, ask do we actually need it? Default to removing requirements, not accommodating them.
-
-1. When a feature is proposed, first ask what breaks if we do not add this.
-2. If the answer is some users would need a wrapper, decline the feature; users write wrappers.
-3. If the answer is the system is unusable, proceed, but pick the smallest thing that fixes it.
-4. Before merging any addition, check whether something adjacent can be deleted in the same commit.
-
----
-
-## Engine / protocol principles
-
-These principles shape the current string bus and the Lua actors around it. The behavior document is docs/protocol.md.
-
-### Minimal engine
-
-The Rust engine understands process spawning, raw line movement, direct delivery, and in-memory log bookkeeping. It does not parse plugin event bodies or enforce plugin sub-protocols.
-
-When adding functionality: first ask can Lua or a plugin do this? If yes, keep it out of the engine.
-
-### Lua-owned protocol semantics
-
-Each plugin's readiness, message handling and routing live in the Lua actor that owns it (`lua/core/actor.lua`, `lua/libs/json-lines-plugin`). Docs should describe that ownership plainly instead of attributing it to Rust.
-
-### Published events, not magical global broadcast
-
-The bus contains what Lua explicitly publishes, including imported batches. Every actor reads every row; each actor decides what reaches its own process. A line a plugin writes but its actor does not publish is not bus traffic.
-
-### The engine identifies processes; Lua stamps envelopes
-
-The engine reports which process wrote a line. The owning actor publishes what the process said, under the process's name, and the composition stamps the time.
-
-### Plugins are processes
-
-The engine does not regulate what plugins do inside their own process. Language, runtime, concurrency model, subprocesses, filesystem access, network calls, and external systems are outside the engine contract.
-
-### Sub-protocols emerge
-
-Plugins define their own message shapes under their plugin-name namespace. nefor does not centrally register or validate these. When a pattern feels universal enough to document, it goes in docs/plugin-authoring.md, not in engine code.
-
----
-
-## Writing principles
-
-These apply to spec text, docs, READMEs, inline comments, commit messages — any prose we write about nefor.
-
-### Voice: hard lines + exit doors
-
-When a rule is binding, state it flatly. When you've drawn a line, immediately point at the sanctioned alternative.
-
-> ✅ "No other envelope fields are permitted. Plugins needing more metadata put it in body."
->
-> ✅ "The engine reports a plugin's exit. A config that wants a restart does it in its own actor."
->
-> ❌ "Implementations MAY support larger payloads through out-of-band mechanisms not specified by this document."
-
-The first form asserts authority and tells the reader what to do next. The second is ceremony.
-
-### Describe observable protocol behaviour, not plugin behaviour
-
-The spec describes what the protocol implementation does. It does not prescribe what plugins do internally. Any sentence of the form "the plugin makes/decides/uses/avoids X" where X is plugin-internal is a smell — rewrite as engine-speak.
-
-> ✅ "`json-lines-plugin` logs and skips a line that is not a JSON object."
->
-> ❌ "The plugin must make sure every line it writes is a JSON object."
-
-The first is binding and describes observable protocol behaviour. The second is a wish about plugin implementation we cannot enforce and have no reason to care about.
-
-### No RFC hedging where a bright line is honest
-
-Use SHOULD and MAY for genuinely optional behaviour. Do not dilute a MUST into a SHOULD because prose culture expects hedging. If the implementation enforces it, say MUST. If the engine doesn't enforce it at all, the statement probably doesn't belong in the spec — move it to docs.
-
-### Trust the principle, don't hedge with examples
-
-A parenthetical list of examples is usually standing in for "any N you might imagine" — and when the rule is correctly stated, the examples add nothing. Delete them.
-
-> ✅ "the language, the runtime, the concurrency model"
->
-> ❌ "the language, the runtime, the concurrency model (tokio, ZIO, async Python, bare threads, single-threaded event loop, whatever)"
-
-The abstraction proves itself; the example list weakens it by suggesting you needed to illustrate.
-
-### "Free-form" is a smell
-
-When documenting a field, ask: could we pick a standard format here? If yes, pick it and enforce it. "Free-form" is tech debt that consumers pay — every downstream parser copes with the long tail of what people send.
-
-Candidates that should use standards: versions (SemVer), timestamps (ISO-8601), IDs (UUID where unique-per-universe matters), URIs. Candidates that are genuinely free-form: human-readable diagnostic strings (where machine-readable form already exists in `code`).
-
-### Self-contained field descriptions
-
-Every rule that applies to a field should be reachable from that field's own paragraph, either inline or via cross-reference. A reader drilling into one field should not be able to violate a rule that was declared earlier in the document.
-
-Three things to include at every field:
-
-1. **Format constraints** (type, length, character set, reserved values)
-2. **Dispatch consequences** — if malformed, what error surfaces
-3. **Cross-references** to the broader rule when the inline statement is a summary
-
-### State the "why" for every parameter
-
-Every required field should answer "why does this exist?" in its own description. A reader should not have to infer the purpose from context. If a field's purpose is only diagnostic, say so ("sent as-is for plugin-side consumption; engine makes no decisions"). If it gates behaviour, state that ("engine rejects on mismatch").
-
-### Generic names in examples
-
-JSON examples in the spec use `plugin-a`, `plugin-b`, `plugin-name`. Not actual plugin names from the ecosystem. Specific names elevate some plugins above others and tie spec examples to implementation choices that may change. `docs/plugin-authoring.md` and other ecosystem documents may use real names.
-
----
-
-## Documentation structure principles
-
-### Spec and docs are different contracts
-
-- **Spec** — frozen per version, describes enforced behaviour, stability-critical. Reader is implementing conformance.
-- **Docs** — lives, describes conventions and style, grows with the ecosystem. Reader is writing an everyday plugin.
-
-Never mix them. Numbered sections in the spec should not contain SHOULD-language advisory content; that's a signal to split.
-
-### Version the contract, not the implementation
-
-Major boundaries get their own versioned artifact (spec, combinator laws, capability WITs). Reference implementations track their own semver. A third party implementing the contract can upgrade the implementation without breaking the contract, and vice versa.
-
-### Each doc file has one audience
-
-- `docs/protocol.md` — current shipped protocol behavior.
-- `docs/plugin-authoring.md` — people writing plugins.
-- `docs/glossary.md` — anyone wanting a fast term lookup.
-- `docs/principles.md` — contributors editing anything in the repo.
-- `AGENTS.md` — AI agents working in this repo.
-- `README.md` — humans landing on the repo.
-
-When a file's audience drifts, split it.
-
-### No orphan documents
-
-Every doc under `docs/` should be reachable from the README, from a sibling doc, or from a spec cross-reference. If a document has no inbound link, it's either wrong, obsolete, or needs to be connected.
-
----
-
-## How this document evolves
-
-New principles get added here when:
-
-1. A contributor (or reviewer) catches a violation that couldn't be explained by an existing principle.
-2. A design decision gets made that affects multiple future edits.
-3. A conversation discovers a rule that was implicit and should be explicit.
-
-Existing principles get refined or retired only when:
-
-1. A real consumer forces a change.
-2. A contradiction with a more fundamental principle is discovered.
-
-Principles in this document are not personal preferences. They are decisions we've made in light of specific tradeoffs, and they should survive until the tradeoffs change.
+- **Start with what the reader wants to do**, and with a problem before its solution.
+- **Say what is there now.** What was there before is in Git and in the changelog.
+- **One place for a subject.** The others link to it. What a function or a file does is said at
+  its top, and the documents point there.
+- **Say what happens, not what somebody ought to do.** "A line that isn't JSON is logged and
+  skipped" helps; "Plugins should write valid JSON" doesn't.
+- **Say a rule plainly, and then the way around it.** "The engine doesn't restart a process. A
+  config that wants that does it in `on_exit`."
+- **Examples run.** Copy them from something that works, or try them.
+- **A document has one kind of reader.** The [README](../README.md) lists them all. One that
+  nothing links to is wrong, old, or needs a link.

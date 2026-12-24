@@ -1,27 +1,25 @@
 # Glossary
 
-Quick lookup for current Nefor terminology. Process behavior is described in the [engine README](../engine/README.md); the longer live implementation account remains [`protocol.md`](protocol.md).
+Words that mean something particular in nefor.
 
-| Term                       | Definition                                                                                                                                                                             | Primary reference                                                       |
-| -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------- |
-| **Actor artifact**         | Compiled MAG data describing a concrete typed graph for a fresh run. It crosses the evaluator/host/kernel boundary rather than exposing live kernel tables.                            | `plugins/mag/docs/ir.md`                                                |
-| **Approval request/reply** | Permission traffic for a tool call, including a `mag-apply` call assessed as a whole workflow.                                                                                         | [example permission guide](../examples/nefor-agent/docs/permissions.md) |
-| **Body**                   | The JSON object a message carries, with a `kind`. A plugin writes bare bodies; its owning actor publishes them under the plugin's name.                                                | [`plugin-authoring.md`](plugin-authoring.md)                            |
-| **Broker**                 | Engine transport layer that attaches subprocesses, records raw published entries in an in-memory log, and serves positioned reads. It does not parse what it carries.                  | `engine/src/bus/`                                                       |
-| **Bus**                    | Append-only publication history. Direct delivery is separate. Publication does not imply every peer receives an entry: wrappers, targets, self-skip, and prefix routing may narrow it. | [`protocol.md`](protocol.md)                                            |
-| **Engine**                 | The `nefor-engine` binary: process spawner, raw line router and in-memory bus owner. It is session-blind and has no provider/persona/UI policy.                                        | `engine/README.md`                                                      |
-| **Envelope**               | A bus row's JSON object: `{type, from, ts, body}`. Lua actors publish envelopes; plugins never see or write them.                                                                      | [`protocol.md`](protocol.md)                                            |
-| **Event**                  | A bus row with `type: event`; its object body is opaque to the Rust engine and interpreted by Lua actors.                                                                              | [`protocol.md`](protocol.md)                                            |
-| **Factory**                | A MAG kernel constructor and declared contract used for lazy run-scoped actor creation. The shipped factory registry is an implementation API, not a third-party plugin interface.     | `plugins/mag/docs/actor-model.md`                                       |
-| **Graph delta**            | Nefor-library data representing one atomic operational graph change. It is an application concept, not a MAG artifact format.                                                          | `plugins/mag/docs/ir.md`                                                |
-| **Graph modification**     | Nefor-owned raw artifact data interpreted and validated by the MAG plugin and kernel before application. MAG core assigns it no format or schema.                                      | `plugins/mag/docs/ir.md`                                                |
-| **Kind**                   | Discriminator inside `body` identifying a message shape. Plugins prefix their kinds with their name.                                                                                   | [`plugin-authoring.md`](plugin-authoring.md)                            |
-| **Lua actor**              | Composition-local `{name, receive_msg}` value with its own bus subscription registered by `core.actor`. It is not a process; it may own one.                                           | `lua/core/actor.lua`                                                    |
-| **MAG actor**              | Run-scoped in-memory actor managed by the MAG kernel. It communicates on typed graph edges and is unaware of the engine bus.                                                           | `plugins/mag/docs/actor-model.md`                                       |
-| **Manifest event**         | Optional ecosystem convention advertising plugin version and accepted/emitted event kinds. Nothing validates it.                                                                       | [`plugin-authoring.md`](plugin-authoring.md)                            |
-| **Plugin**                 | OS subprocess that reads and writes JSON lines on stdin/stdout, owned by one Lua actor. It never touches the bus. Do not use the term interchangeably with Lua actor or MAG actor.     | [`plugin-authoring.md`](plugin-authoring.md)                            |
-| **Ready**                  | The `{"ready":true}` line a plugin writes first. Its owning actor decides whether and when to announce it on the bus.                                                                  | [`plugin-authoring.md`](plugin-authoring.md)                            |
-| **Run context**            | Per-`mag.execute` inventory, routing, firing, correlation, and observer state isolated from concurrent MAG runs. It is a kernel implementation concept.                                | `plugins/mag/docs/ir.md`                                                |
-| **Runner**                 | Engine subsystem that starts the exact command requested by the bus client and bridges stdio.                                                                                          | `engine/src/bus/runner.rs`                                              |
-
-Hello, goodbye, heartbeat, manifest and request IDs are plugin ecosystem conventions, not core protocol primitives.
+| Word | Meaning |
+| --- | --- |
+| **Config** | A folder with an `init.lua`. It decides everything ([Writing a config](config.md)). |
+| **Engine** | The program that starts processes, carries their lines and keeps the bus. Knows nothing else. |
+| **Executor** | The program that runs a config's Lua. The engine starts it first. |
+| **`nefor`** | The command in front of both, with the terminal. Its code is in `wrapper/`. |
+| **Bus** | The list of messages everyone in a config can read and add to ([The bus and its processes](protocol.md)). |
+| **Entry**, **body**, **kind** | An entry is one line of the bus. Between nefor's libraries it is JSON with a `body`, and the body's `kind` says what the message is. |
+| **Actor** | A part of a config that listens to the bus and has a state of its own. It is Lua, not a process, but it can have one. |
+| **Node**, **MAG actor** | A step of a workflow, inside the `mag` program. It gets values along the edges of its graph and has nothing to do with the bus. |
+| **Plugin** | A program with the Lua that starts it ([Writing a plugin](plugin-authoring.md)). |
+| **MAG** | The language workflows are written in. |
+| **Workflow**, **run** | A MAG program with agents and commands as its steps, and one execution of it. |
+| **Lead** | The agent a person talks to. |
+| **Worker** | An agent inside a workflow. |
+| **Gate** | The plugin `tool-gate`, which decides whether a tool call runs. |
+| **Policy**, **mode** | What an agent may do (`ReadOnly`, `Default`), and how careful nefor is at the moment (`safe`, `auto`, `yolo`) ([Permissions](../examples/nefor-agent/docs/permissions.md)). |
+| **Toolset** | The tools an agent has, with its policy. |
+| **Session** | One conversation with everything that happened in it, in one file. |
+| **Turn** | What an agent does from a message until it answers without calling a tool. |
+| **Compaction** | Shortening a conversation so that it fits the model again. |
