@@ -95,7 +95,7 @@ async fn serve(
     spawn_stdin_reader(input);
     send_line(lines, ready_line()).await?;
 
-    // By request ID. Dropping one cancels its request.
+    // How to cancel each request, by its ID.
     let mut running: HashMap<String, oneshot::Sender<()>> = HashMap::new();
     loop {
         let body = tokio::select! {
@@ -124,7 +124,11 @@ async fn serve(
                 running.insert(request_id, cancel);
                 requests.spawn(complete(service.clone(), body, events, cancelled));
             }
-            "completion.cancel" => drop(running.remove(&request_id)),
+            "completion.cancel" => {
+                if let Some(cancel) = running.remove(&request_id) {
+                    let _ = cancel.send(()); // An error means that it has ended.
+                }
+            }
             "models.list" => {
                 let service = service.clone();
                 requests.spawn(async move {
@@ -152,7 +156,8 @@ async fn complete(
     let mut answer = Answer::default();
     let result = tokio::select! {
         biased;
-        _ = cancelled => None,
+        // Not when `serve` has ended: then nobody has cancelled it.
+        Ok(()) = cancelled => None,
         result = service.ask(request, &mut answer, &events) => Some(result),
     };
     let duration_ms = started.elapsed().as_millis() as u64;
