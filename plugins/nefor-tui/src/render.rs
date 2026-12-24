@@ -7,7 +7,7 @@ use crate::ansi::{
     write_move_to, write_style, CLEAR_LINE, CLEAR_SCREEN, HIDE_CURSOR, RESET_STYLE, SYNC_BEGIN,
     SYNC_END,
 };
-use crate::frame::{char_width, FrameBuffer, StyledChar};
+use crate::frame::{characters, FrameBuffer, StyledChar};
 use crate::layout::Size;
 
 pub(crate) struct Renderer {
@@ -76,16 +76,13 @@ impl Renderer {
 
 fn push_line(out: &mut String, line: &[StyledChar]) {
     let mut style = None;
-    let mut col = 0;
-    while let Some(styled) = line.get(col) {
+    // The terminal itself moves on by the width of a character.
+    for (_, styled) in characters(line) {
         if style != Some(styled.style) {
             write_style(out, &styled.style);
             style = Some(styled.style);
         }
         out.push(styled.ch);
-        // The terminal itself moves on by the width of a character. The blank
-        // that follows a wide one in the frame must not be sent.
-        col += char_width(styled.ch).max(1);
     }
     out.push_str(RESET_STYLE);
 }

@@ -120,7 +120,7 @@ fn a_wide_table_is_made_to_fit() {
 │ Tool      │ Purpose                       │
 ├───────────┼───────────────────────────────┤
 │ read_file │ reads file contents from disk │
-│ b         │ 你 好                           │";
+│ b         │ 你好                          │";
     assert_eq!(shown(60, 6, markdown(source)), expected);
 
     let narrow = "\

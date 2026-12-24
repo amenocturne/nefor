@@ -59,6 +59,10 @@ fn a_drag_copies_the_text_it_covers() {
     assert_eq!(screen.select((4, 0), (6, 0)).unwrap(), "two");
     assert_eq!(screen.select((4, 0), (3, 2)).unwrap(), "two\nthree\nfour");
     assert_eq!(screen.select((3, 2), (4, 0)).unwrap(), "two\nthree\nfour");
+    // From the second half of a wide character to the first half of another.
+    let wide = selectable("panel", column([text("a你好📄b")]));
+    let mut wide = Screen::with(12, 1, wide);
+    assert_eq!(wide.select((2, 0), (5, 0)).unwrap(), "你好📄");
     // A click alone selects nothing.
     screen.mouse(MouseKind::Click, "left", 1, 1);
     screen.mouse(MouseKind::Up, "left", 1, 1);

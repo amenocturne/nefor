@@ -6,7 +6,7 @@ use std::ops::Range;
 use super::Engine;
 use crate::desc::WidgetDescription;
 use crate::find::{find_at, find_mut};
-use crate::frame::FrameBuffer;
+use crate::frame::{characters, FrameBuffer, StyledChar};
 use crate::instance::{InstanceState, WidgetInstance};
 use crate::layout::{paint, Rect, Size};
 
@@ -74,9 +74,10 @@ impl Selection {
         let scroll_y = self.widget_in(root).map_or(0, |widget| scroll_y(widget));
         for (at, row) in (0..).zip(self.rect.rows()) {
             let columns = self.columns(scroll_y.saturating_add(at), self.rect.width);
-            if let Some(line) = frame.line_mut(row) {
-                let line = line.iter_mut().skip(self.rect.col.into());
-                for styled in line.skip(columns.start).take(columns.len()) {
+            let shown = frame.line_mut(row);
+            if let Some(line) = shown.and_then(|line| line.get_mut(self.rect.col.into()..)) {
+                let columns = whole_characters(line, columns);
+                for styled in &mut line[columns] {
                     styled.style.reverse = !styled.style.reverse;
                 }
             }
@@ -104,11 +105,24 @@ impl Selection {
         paint(drawn, Rect::whole(content), &mut frame);
         let rows = rows.zip(&frame.lines).map(|(row, line)| {
             let columns = self.columns(row, content.width);
-            let text: String = line[columns].iter().map(|styled| styled.ch).collect();
+            let line = &line[whole_characters(line, columns)];
+            let text: String = characters(line).map(|(_, styled)| styled.ch).collect();
             text.trim_end_matches(' ').to_owned()
         });
         Some(rows.collect::<Vec<_>>().join("\n"))
     }
+}
+
+/// `columns` and the other half of a wide character that they cut.
+fn whole_characters(line: &[StyledChar], columns: Range<usize>) -> Range<usize> {
+    let mut covered = characters(line)
+        .map(|(taken, _)| taken)
+        .filter(|taken| taken.start < columns.end && columns.start < taken.end);
+    let Some(first) = covered.next() else {
+        return 0..0;
+    };
+    let end = covered.last().map_or(first.end, |last| last.end);
+    first.start..end.min(line.len())
 }
 
 fn is_selectable(inst: &WidgetInstance) -> bool {

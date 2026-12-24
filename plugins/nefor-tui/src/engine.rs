@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use crate::desc::{WidgetDescription, WrapMode};
 use crate::error::TuiError;
 use crate::find::{find, find_mut};
+use crate::frame::characters;
 use crate::input_protocol::{Input, ScrollPosition, WidgetInput};
 use crate::instance::{InstanceState, WidgetInstance};
 use crate::key::KeyMessage;
@@ -244,7 +245,7 @@ impl Engine {
     pub fn snapshot(&self) -> String {
         let lines = self.renderer.shown().lines.iter();
         let rows: Vec<String> = lines
-            .map(|line| line.iter().map(|styled| styled.ch).collect())
+            .map(|line| characters(line).map(|(_, styled)| styled.ch).collect())
             .collect();
         rows.join("\n")
     }

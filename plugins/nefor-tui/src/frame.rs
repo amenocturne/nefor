@@ -54,6 +54,18 @@ pub(crate) fn text_width(text: &str) -> usize {
     text.chars().map(char_width).sum()
 }
 
+/// The characters of a row of the screen, each with the columns it takes. The
+/// blanks that fill up wide characters are left out.
+pub(crate) fn characters(line: &[StyledChar]) -> impl Iterator<Item = (Range<usize>, &StyledChar)> {
+    let mut next = 0;
+    std::iter::from_fn(move || {
+        let styled = line.get(next)?;
+        let start = next;
+        next += char_width(styled.ch).max(1);
+        Some((start..next, styled))
+    })
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct FrameBuffer {
     pub(crate) lines: Vec<Vec<StyledChar>>,

@@ -172,7 +172,7 @@ fn text_wraps_or_is_cut_by_its_mode() {
         ("char", 3, "abcdefg", "abc\ndef\ng"),
         ("none", 4, "abcdefghij", "abcd"),
         ("ellipsis", 10, "semantic-projection", "semantic-…"),
-        ("ellipsis", 7, "语义workflow", "语 义 wo…"),
+        ("ellipsis", 7, "语义workflow", "语义wo…"),
         ("ellipsis", 1, "你", "…"),
         ("tail", 14, "prefix/useful/file.rs", "useful/file.rs"),
         ("tail", 11, "你你/useful.rs", "/useful.rs"),
