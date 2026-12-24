@@ -624,34 +624,67 @@ do -- it reads what concerns it, in order, with who said it; its lines are publi
     { 2, { from = "nefor-tui", body = { kind = "tool.permission_response", id = "one", decision = "deny" } }, "two" })
 end
 
-do -- an agent hears once in a session which instructions a folder has, also when the session is opened again
-  local folder = nefor.fs.data_root() .. "/repo"
-  assert(nefor.fs.mkdir_p(folder).ok)
-  local file <close> = assert(io.open(folder .. "/AGENTS.md", "w"))
+-- A gate that reads this folder, an MAG run of the lead's, and a tool that takes a path.
+local function lead_with_gate(options)
+  options.instruction_cwd = nefor.fs.data_root() .. "/repo"
+  assert(nefor.fs.mkdir_p(options.instruction_cwd).ok)
+  local file <close> = assert(io.open(options.instruction_cwd .. "/AGENTS.md", "w"))
   file:write("Write tests.")
-  file:flush()
-  local function notices_of_a_read(rows)
+  local actor = assert(tools.gate_spec("tool-gate", {}, options))
+  actor.read_old(options.saved or {})
+  local program = start(actor)
+  says("mag", { kind = "mag.run_started", run_id = "lead", run_name = "lead", session_id = "s", scope = "probe", principal = "lead" })
+  says("reader", { kind = "tool-gate.tools.advertise", source = "reader", tools = { { name = "read_file",
+    context = { folders = { { from = "file_path", arg = "path" } } }, display = require("nefor.tool_display").generic("read") } } })
+  local function reads(id)
+    says("mag", { kind = "tool-gate.tool.invoke", id = "probe/" .. id, from = "lead.run-tool", name = "read_file",
+      args = { path = options.instruction_cwd .. "/a.lua" }, invocation = { session_id = "s", run_id = "lead", run_scope = "probe",
+        actor_id = "lead.run-tool", capability_id = "probe/" .. id, principal = "lead" } })
+  end
+  return program, reads, actor
+end
+
+do -- an agent hears once in a session which instructions a folder has, also when the session is opened again
+  local function hears(saved)
     empty_bus()
-    local actor = assert(tools.gate_spec("tool-gate", {}, { instruction_cwd = folder, session_id = "s" }))
-    actor.read_old(rows)
-    local program = start(actor)
-    says("mag", { kind = "mag.run_started", run_id = "lead", run_name = "lead", session_id = "s", scope = "probe", principal = "lead" })
-    says("basic-tools", { kind = "tool-gate.tools.advertise", source = "basic-tools", tools = { { name = "read_file",
-      context = { folders = { { from = "file_path", arg = "path" } } }, display = require("nefor.tool_display").generic("read") } } })
-    for i, id in ipairs { "probe/one", "probe/two" } do
-      says("mag", { kind = "tool-gate.tool.invoke", id = id, from = "lead.run-tool", name = "read_file", args = { path = folder .. "/a.lua" },
-        invocation = { session_id = "s", run_id = "lead", run_scope = "probe", actor_id = "lead.run-tool", capability_id = id, principal = "lead" } })
-      eq(program.lines[i + 1].body.id, id)
-    end
-    local notices, saved = {}, {}
+    local program, reads = lead_with_gate { session_id = "s", saved = saved }
+    reads("one")
+    reads("two")
+    eq({ program.lines[2].body.id, program.lines[3].body.id }, { "probe/one", "probe/two" })
+    local notices, rows = {}, {}
     for i, message in ipairs(sent) do
-      saved[i] = { origin = "step", payload = message.payload }
+      rows[i] = { origin = "step", payload = message.payload }
       if message.body.kind == "chat.instruction.notice" then notices[#notices + 1] = message.body.text end
     end
-    return notices, saved
+    return notices, rows
   end
-  local notices, saved = notices_of_a_read({})
+  local notices, rows = hears()
   eq(#notices, 1)
   has(notices[1], "- AGENTS.md")
-  eq((notices_of_a_read(saved)), {})
+  eq((hears(rows)), {})
+end
+
+do -- a call waits until git says which repository its folder is in, and what comes after it waits too
+  fresh()
+  local program, reads, actor = lead_with_gate { session_id = "s", instruction_actions = "actions" }
+  local function forwarded()
+    local out = {}
+    for i, line in ipairs(program.lines) do out[i] = line.body.kind:gsub("^tool%-gate%.", "") end
+    return out
+  end
+  program.lines = {}
+  reads("one")
+  says("nefor-tui", { kind = "tool-gate.set_mode", mode = "safe" })
+  eq({ forwarded(), last("chat.instruction.notice") }, { {}, {} })
+  local folder = nefor.fs.data_root() .. "/repo"
+  eq({ git.last().operation, git.last().args.directory }, { "git_worktree_root", folder })
+  git.answers { ok = true, root = folder }
+  eq(forwarded(), { "tool.invoke", "set_mode" })
+  has(last("chat.instruction.notice").text, "- AGENTS.md")
+
+  local scope
+  actor.resolve_instruction_scope(folder, nil, folder, function(found) scope = found end)
+  run()
+  git.answers { ok = true, root = "/elsewhere" }
+  eq({ scope.root, scope.scope }, { "/elsewhere", "git_repo" })
 end

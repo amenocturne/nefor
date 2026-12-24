@@ -424,36 +424,9 @@ function M.new(opts)
     return step(1)
   end
 
-  function S._reset()
-    reminded_scopes = {}
-    read_files = {}
-    tool_contexts = {}
-  end
-
-  function S._state(principal)
-    return {
-      reminded_scopes = bucket(reminded_scopes, principal, false) or {},
-      read_files = bucket(read_files, principal, false) or {},
-      tool_contexts = tool_contexts,
-      all_reminded_scopes = reminded_scopes,
-      all_read_files = read_files,
-    }
-  end
-
-  S._normalise = normalise
-  S._parent_dir = parent_dir
-  S._to_absolute = to_absolute
-  S._folder_for_path = folder_for_path
-  S._git_root = git_root
-
   return S
 end
 
 M.resolve_scope = resolve_scope
-M._normalise = normalise
-M._parent_dir = parent_dir
-M._to_absolute = to_absolute
-M._folder_for_path = folder_for_path
-M._git_root = git_root
 
 return M
