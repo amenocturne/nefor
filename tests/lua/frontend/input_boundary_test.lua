@@ -153,6 +153,31 @@ if not arg[2] or arg[2] == 'view' then
   assert(tui == original_tui, 'one call of the chat must not change another call’s bindings')
 end
 
+if not arg[2] or arg[2] == 'waiting' then
+  nefor.engine.now = function() return '2026-12-09T12:00:00.100Z' end
+  nefor.json.mark_array = function(value) return value end
+  local spec = require('frontend.terminal_chat').new {}
+  local function waiting(state, names)
+    return (spec.update(state, { kind = messages.waiting_for, names = names, _event_source = 'frontend' }))
+  end
+  local function shows(widget, text)
+    if widget.content == text or widget.child and shows(widget.child, text) then return true end
+    for _, child in ipairs(widget.children or {}) do
+      if shows(child, text) then return true end
+    end
+    return false
+  end
+  local line = '[waiting for git-worktree, mag to start…]'
+  local state = waiting(spec.initial_state, { 'git-worktree', 'mag' })
+  assert(spec.view(state, nil, true).content == line, 'before the session opens there is only this line')
+  local opened = session.session_start { session_id = 'first', producer_id = 'recorder' }
+  opened._event_source = 'sessions'
+  state = spec.update(state, opened)
+  assert(shows(spec.view(state), line), 'the open chat still says it')
+  state = waiting(state, {})
+  assert(not state.waiting_for and not shows(spec.view(state), line))
+end
+
 -- Exercise completion through the actual native-input adapter and the chat.
 do
   local listed = {}

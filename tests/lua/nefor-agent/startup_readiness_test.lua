@@ -96,25 +96,36 @@ do
   assert_eq(table.concat(state.missing_tools, ","), "mag", "latest catalog owns readiness")
 end
 
--- Omitted advertisement times out with the absent tool and source named.
+-- Once the wait has taken long, the config hears who is missing, and every change of it.
 do
-  local failure
+  local heard, ready = {}, 0
   local barrier = readiness._new {
     required_plugins = required_plugins,
     required_tools = required_tools,
     tool_sources = sources,
-    on_error = function(message) failure = message end,
+    on_waiting = function(names) heard[#heard + 1] = table.concat(names, ",") end,
+    on_ready = function() ready = ready + 1 end,
   }
-  for _, name in ipairs(required_plugins) do
-    barrier.observe({ kind = name .. ".hello" })
-  end
+  barrier.observe({ kind = "provider.hello" })
+  assert_eq(#heard, 0, "a short wait is not worth a word")
+  barrier.give_notice()
+  assert_eq(heard[1], "basic-tools,chat-surface,custom-gate,mag")
+  barrier.observe({ kind = "chat.toast" })
+  assert_eq(#heard, 1, "nothing changed")
+  barrier.observe({ kind = "chat.surface.ready" })
+  for _, name in ipairs({ "mag", tool_gate }) do barrier.observe({ kind = name .. ".hello" }) end
+  assert_eq(heard[#heard], "basic-tools")
   barrier.observe({ kind = "tool.register", tools = {
     { name = "read_file" }, { name = "process.exec" }, { name = "shell.script" },
   } })
-  barrier.timeout()
-  assert(failure and failure:find("mag", 1, true), "diagnostic names missing tool")
-  assert(failure:find("lead-workflow", 1, true), "diagnostic names missing source")
-  assert(failure:find("installed", 1, true), "diagnostic gives corrective direction")
+  barrier.forget("basic-tools")
+  assert_eq(heard[#heard], "lead-workflow", "every program is there or gone, and a tool is missing")
+  assert_eq(ready, 0)
+  barrier.observe({ kind = "tool.register", tools = {
+    { name = "read_file" }, { name = "process.exec" }, { name = "shell.script" }, { name = "mag" },
+  } })
+  assert_eq(heard[#heard], "", "the last word is that nobody is missing")
+  assert_eq(ready, 1)
 end
 
 -- The CLI supplies the configured gate name. Test the bus adapter as well
@@ -125,12 +136,7 @@ do
     assert_eq(pattern, "*")
     observe = callback
   end }
-  local defer, armed
-  local previous_engine = nefor.engine
-  nefor.engine = { defer = function(callback) defer = callback end }
-  nefor.process = { after = function(ms) armed = ms end }
-  local barrier = readiness.wait { tool_gate = tool_gate, required_tools = { "read_file" }, timeout_ms = 42 }
-  assert_eq(armed, nil, "config setup does not arm the readiness timer")
+  local barrier = readiness.wait { tool_gate = tool_gate, required_tools = { "read_file" } }
   local function register(from, fields)
     local entry = fields or {}
     entry.origin = entry.origin or "step"
@@ -143,11 +149,9 @@ do
   assert_eq(barrier.snapshot().ready, false, "another source cannot supply the catalog")
   register(tool_gate, { target = "other-peer" })
   assert_eq(barrier.snapshot().ready, false, "a targeted registration is not the public catalog")
-  defer()
-  assert_eq(armed, 42, "the first live turn arms the original configured budget")
   register(tool_gate)
   assert_eq(barrier.snapshot().ready, true, "the configured gate's live broadcast supplies the catalog")
-  nefor.bus, nefor.process, nefor.engine = nil, nil, previous_engine
+  nefor.bus = nil
 end
 
 print("startup_readiness_test: all assertions passed")

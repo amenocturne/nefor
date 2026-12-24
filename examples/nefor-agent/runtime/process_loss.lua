@@ -31,8 +31,8 @@ return function(opts)
       -- It waits behind the calls the gate still holds, to read a folder's instructions.
       tools.gate.deliver("nefor-agent", { kind = "tool.file_source_lost", dependency = name })
     end
-    if opts.instructions then opts.instructions.process_lost(name, code) end
     if stopping then return end
+    if opts.instructions then opts.instructions.process_lost(name, code) end
 
     -- The chat shows popups from this sender.
     envelope.emit_as("example-agent", nil, chat_protocol.popup {

@@ -1,7 +1,8 @@
 -- `nefor exec`: the chat without a terminal. The nefor program sends prompts and
 -- controls as messages and prints what comes back.
 --
---   opening ── the session and its provider are ready ──> running
+--   opening ── the session and its programs are ready ──> running
+--   opening ── told to stop ──> flushing
 --   running ── told to stop, once every request is answered ──> settling
 --   settling ──> flushing ── the session is written ──> receipt ──> closed
 --
@@ -35,12 +36,20 @@ function M.new(opts)
     end
   end
 
+  local function flushed()
+    if phase ~= "flushing" then return end
+    phase = "receipt"
+    send { type = "flushed" }
+  end
+
   local function receive(frame, dispatch)
     if frame.type == "flush_received" and phase == "receipt" then
       phase = "closed"
       opts.shutdown.stop(0)
     elseif frame.type == "shutdown" and phase == "opening" then
-      phase = "stop_on_open"
+      -- Nothing was asked yet. Without a session there is nothing to write either.
+      phase = "flushing"
+      if session_id then flush() else flushed() end
     elseif phase ~= "running" then
       return
     elseif frame.type == "shutdown" then
@@ -99,24 +108,24 @@ function M.new(opts)
 
   local function opened(id) session_id = id end
   local function ready()
-    local stopping = phase == "stop_on_open"
+    if phase ~= "opening" then return end
     phase = "running"
     send { type = "ready", session_id = session_id }
-    if stopping then receive { type = "shutdown" } end
   end
-  local function flushed()
-    if phase ~= "flushing" then return end
-    phase = "receipt"
-    send { type = "flushed" }
+  local told = false
+  local function waiting(names)
+    if told then return end
+    told = true
+    io.stderr:write("nefor: waiting for ", table.concat(names, ", "), " to start\n")
+    io.stderr:flush()
   end
-  local function listen(fail)
+  local function listen()
     require("libs.startup-readiness").wait {
       required_plugins = opts.required_plugins, required_provider = opts.selected_provider,
       required_tools = opts.tool_readiness.required_tools, tool_sources = opts.tool_readiness.tool_sources,
-      tool_gate = opts.tool_gate, timeout_ms = opts.timeout_ms,
-      before_timeout = opts.instructions and opts.instructions.timeout,
+      tool_gate = opts.tool_gate, notice_after_ms = opts.notice_after_ms, on_waiting = waiting,
       is_ready = function() return session_id ~= nil and opts.selected_provider() ~= nil and opts.loop.is_ready() end,
-      on_ready = ready, on_error = fail,
+      on_ready = ready,
     }
   end
   local function process_exit(peer, fail)

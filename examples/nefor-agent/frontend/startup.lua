@@ -14,6 +14,10 @@
 --   exec.lua           `nefor exec`, which has no terminal
 local M = {}
 
+-- How long a start may take before the person is told which programs it waits for. macOS
+-- checks a program the first time it runs, and nothing can hurry that.
+local NOTICE_AFTER_MS = 5000
+
 -- An initial TUI prompt uses the same input as typed text, unless the lead
 -- must queue it behind a replay. Exec sends its first prompt over the channel.
 local function submit_initial_prompt(text, loop, resuming)
@@ -40,12 +44,13 @@ end
 function M.prepare(opts)
   local agent, settings, launch = opts.agent, opts.settings, opts.launch
   local resuming = launch.session_id ~= nil
+  local required_plugins = { agent.mag.name, agent.gate, agent.tools.git.name, agent.files }
+  local selected_provider = require("runtime.providers").follow_selection(not resuming and settings.provider or nil)
   local exec = launch.frontend == "exec" and require("frontend.exec").new {
-    loop = agent.loop, shutdown = opts.shutdown, instructions = opts.instructions,
-    required_plugins = { agent.mag.name, agent.gate, agent.tools.git.name, agent.files },
-    selected_provider = require("runtime.providers").follow_selection(not resuming and settings.provider or nil),
+    loop = agent.loop, shutdown = opts.shutdown,
+    required_plugins = required_plugins, selected_provider = selected_provider,
     tool_readiness = agent.tool_readiness,
-    tool_gate = agent.gate, timeout_ms = settings.startup_timeout_ms,
+    tool_gate = agent.gate, notice_after_ms = NOTICE_AFTER_MS,
   }
 
   -- Names this opening in what the recorder and the chat say about it.
@@ -85,13 +90,26 @@ function M.prepare(opts)
     if session_id and launch.prompt then submit_initial_prompt(launch.prompt, agent.loop, resuming) end
   end
 
+  -- The chat can be used before every program is there; what needs one of them waits.
+  local starting
+  local function listen()
+    frontend.start()
+    if exec then return exec.listen() end
+    starting = require("libs.startup-readiness").wait {
+      required_plugins = required_plugins, required_provider = selected_provider,
+      notice_after_ms = NOTICE_AFTER_MS, on_waiting = frontend.waiting_for,
+    }
+  end
+
   return {
     request_id = request_id,
-    process_exit = exec and function(name) exec.process_exit(name, opts.fail) end or nil,
-    listen = function()
-      frontend.start()
-      if exec then exec.listen(opts.fail) end
+    -- Whether the frontend has decided what follows.
+    process_exit = function(name)
+      if not exec then return starting.forget(name) end
+      exec.process_exit(name, opts.fail)
+      return true
     end,
+    listen = listen,
     prepare_import = frontend.prepare_import,
     admit_first_input = admit_first_input,
   }

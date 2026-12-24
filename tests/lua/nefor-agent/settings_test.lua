@@ -54,7 +54,7 @@ local WRONG = {
   skills_folders = { ".claude", { 3 }, { a = "x" } }, sessions_folder = { false, {} },
   write_folders = { "~/notes", { "notes" }, { 3 }, { "/no-such-folder" } },
   create_worktree = { "yes", { "unsure" } }, open_worktree = { true, { "maybe", "why" } },
-  startup_timeout_ms = { "10000", 0, -1 }, classifier_timeout_ms = { "5000", 0 },
+  classifier_timeout_ms = { "5000", 0 },
   inspector_result_timeout_ms = { "20", 0, -1 },
 }
 for name in pairs(defaults) do assert(WRONG[name], "no wrong value here for " .. name) end
@@ -79,7 +79,6 @@ refused({ own = 'return { extra_providers = { { name = "ollama", kind = "openai"
   'two providers are called "ollama"')
 refused({ own = 'return { extra_providers = { { name = "lab", kind = "openai", base_url = "x", usage_id = "lab/cost" } } }' },
   '"lab" has a `usage_id`')
-refused({ variables = { NEFOR_STARTUP_TIMEOUT_MS = "soon" } }, "NEFOR_STARTUP_TIMEOUT_MS: `startup_timeout_ms`")
 refused({ variables = { NEFOR_DEFAULT_PROVIDER = "nobody" } }, 'NEFOR_DEFAULT_PROVIDER: there is no provider "nobody"')
 refused({ launch = { provider = "nobody", model = "x" } }, '--model: there is no provider "nobody"')
 refused({ catalog = { { name = "a", kind = "mocked" } } }, 'config/providers.lua: "a" has the kind "mocked"')
@@ -100,7 +99,6 @@ runs({ own = 'return { provider = "chatgpt", model = "gpt-5.5" }' }, "chatgpt", 
 runs({ variables = { NEFOR_DEFAULT_MODEL = "variable" } }, "mock-plugin", "variable")
 runs({ variables = { NEFOR_DEFAULT_MODEL = "variable" }, own = 'return { model = "own" }' }, "mock-plugin", "own")
 runs({ own = 'return { model = "own" }', launch = { provider = "chatgpt", model = "asked" } }, "chatgpt", "asked")
-assert(runs({ variables = { NEFOR_STARTUP_TIMEOUT_MS = "2500" } }, "mock-plugin", "mock-model").startup_timeout_ms == 2500)
 
 -- An extra provider's account is shown like the others.
 local extra = runs({ own = [[return { extra_providers = {

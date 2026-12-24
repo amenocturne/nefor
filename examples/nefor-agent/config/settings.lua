@@ -8,8 +8,8 @@
 --
 -- For one start, use the command line: `nefor --model chatgpt/gpt-5.5 --effort low`. What
 -- wins, from the weakest: this file, the environment (NEFOR_DEFAULT_PROVIDER,
--- NEFOR_DEFAULT_MODEL, NEFOR_SESSIONS_DIR, NEFOR_STARTUP_TIMEOUT_MS), config/local.lua,
--- the command line. A setting that is misspelt or can't be right stops the start.
+-- NEFOR_DEFAULT_MODEL, NEFOR_SESSIONS_DIR), config/local.lua, the command line. A setting
+-- that is misspelt or can't be right stops the start.
 --
 -- What else there is to change, each in a file of its own:
 --
@@ -66,7 +66,6 @@ return {
 
   -- === Waiting ===
 
-  startup_timeout_ms = 10000,   -- for the programs nefor needs
   classifier_timeout_ms = 5000, -- for one command; the classifier may load a model first
   inspector_result_timeout_ms = 5000, -- how long the inspector waits for a tool result
 }

@@ -1,6 +1,8 @@
 -- Messages the frontend sends its own chat while a session opens. They never
 -- go on the bus.
 return {
+  -- The programs the start still waits for (frontend/startup.lua).
+  waiting_for = "frontend.waiting_for",
   -- A saved session, read back (frontend/saved_session.lua).
   saved_conversation = "saved_conversation",
   saved_in_order = "frontend.saved_in_order",

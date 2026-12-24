@@ -397,7 +397,7 @@ the TUI and the CLI use validated saved rows to reconstruct actor state in the
 replacement process; those rows remain outside its bus and do not re-execute
 work.
 
-Prompt-bearing frontends use `libs.startup-readiness` as a live-process barrier. A composition supplies `required_provider` as a function over the agentic loop's acknowledged model snapshot. Only a live `<provider>.hello` establishes provider liveness; a saved copy cannot release startup, and restored `chat.model.set_ack` events describe selection rather than readiness.
+Prompt-bearing frontends use `libs.startup-readiness` as a live-process barrier. A composition supplies `required_provider` as a function over the agentic loop's acknowledged model snapshot. Only a live `<provider>.hello` establishes provider liveness; a saved copy cannot release startup, and restored `chat.model.set_ack` events describe selection rather than readiness. It has no deadline, because macOS can hold a program for a while the first time it runs. When the wait takes long, `on_waiting` hears which programs are missing; the example shows them in the chat, and `nefor exec` writes one line to stderr. A program that exits is reported by its `on_exit`.
 
 Continuation settlement deltas describe exchange identity and status, not the raw settlement body. Text-bearing tool messages expose the shared-budget render only once it is final. Image tool messages in completion and release deltas carry media type but no image content; the provider reads the original image from local canonical context.
 
@@ -644,7 +644,7 @@ The executor is one ordinary bus client: it publishes batches, reads from a
 position, starts and stops processes, and exits the engine through the same
 commands any client could send.
 
-Stock startup and lead-workflow deadlines use the in-process
+Lead-workflow deadlines use the in-process
 `nefor.process.after(delay_ms, callback)` timer (returning a cancel function),
 not shell processes. The callback runs on the Lua owner just like a process
 callback.

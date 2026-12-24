@@ -127,7 +127,6 @@ end
 -- the first prompt waits until that is known.
 local instructions = agent.find_project and require("frontend.instruction_startup").new {
   peer = tools.git.name, prepare = agent.find_project, resolve = tools.gate.resolve_instruction_scope,
-  timeout_ms = launch.frontend == "tui" and settings.startup_timeout_ms or nil,
   failed = fail,
 } or nil
 
@@ -150,8 +149,7 @@ local function exited(name, code)
     report_loss(name, code, shutdown.stopping())
   end
   shutdown.exited(name)
-  if shutdown.stopping() then return end
-  if frontend.process_exit then return frontend.process_exit(name) end
+  if shutdown.stopping() or frontend.process_exit(name) then return end
   if name ~= tools.files.name and name ~= tools.gate.name then
     shutdown.stop(code == 0 and 0 or 1)
   end

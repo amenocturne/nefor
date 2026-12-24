@@ -91,10 +91,11 @@ local function transcript(state, statusline, failed)
   })
 end
 
-local function render(state, statusline, slash, failed)
-  if state.opening and state.opening.operation == "resume" then
+local function render(state, statusline, slash, failed, opening)
+  local waiting = state.waiting_for and "[waiting for " .. state.waiting_for .. " to start…]"
+  if opening or state.opening and state.opening.operation == "resume" then
     local warning = quit.warning_text(state, tui.now_ms())
-    local progress = "[loading session…]" .. (warning and "  " .. warning or "")
+    local progress = (waiting or "[loading session…]") .. (warning and "  " .. warning or "")
     return tui.text { content = progress, style = STYLE.system, wrap = "none" }
   end
   -- While the input has the focus the terminal keeps what is typed to it. A
@@ -148,6 +149,7 @@ local function render(state, statusline, slash, failed)
       blank_row(),
       tui.expanded { child = transcript(state, statusline, failed) },
       queued_message(state),
+      waiting and tui.text { content = waiting, style = STYLE.system, wrap = "word" } or nil,
       input_field,
       state.rewind_notice and tui.text {
         content = state.rewind_notice,
@@ -178,8 +180,9 @@ local function render(state, statusline, slash, failed)
 end
 
 function M.build(deps)
-  return function(state, failed)
-    return render(state, deps.statusline, deps.slash, failed)
+  -- `opening`: the session is not open yet, so only say what it waits for.
+  return function(state, failed, opening)
+    return render(state, deps.statusline, deps.slash, failed, opening)
   end
 end
 

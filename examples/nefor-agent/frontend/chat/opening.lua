@@ -134,6 +134,9 @@ function M.wrap(update, slash)
         variant = "error", body = message.message,
         title = state.opening.startup and "Startup resume failed" or "Session switch failed",
       } }), {}
+    elseif kind == messages.waiting_for then
+      local names = table.concat(message.names, ", ")
+      return shallow_merge(state, { waiting_for = names ~= "" and names or NIL_SENTINEL }), {}
     elseif kind == messages.switch_refused then
       return failed(state, message.message)
 

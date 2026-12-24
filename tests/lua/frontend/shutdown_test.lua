@@ -2,9 +2,10 @@ local root = assert(arg[1])
 package.path = root .. '/examples/nefor-agent/?.lua;' .. package.path
 local shutdown_module = require('runtime.shutdown')
 
--- Builds a shutdown with fake effects; `refuse` names peers whose close fails.
-local function setup(refuse)
-  local log = { closed = {}, exited = nil, finished = 0, notices = {} }
+-- Builds a shutdown with fake effects; `refuse` names peers whose close fails, and
+-- `starting` those that haven't said hello.
+local function setup(refuse, starting)
+  local log = { closed = {}, killed = {}, exited = nil, finished = 0, notices = {} }
   nefor = { json = { encode = function(value) return value end }, engine = {
     now = function() return 0 end,
     send = function(message) log.notices[message.body.kind] = true end,
@@ -15,10 +16,13 @@ local function setup(refuse)
       return true
     end,
     exit = function(code) log.exited = code end,
-  } }
+  }, bus = { on_event = function(kind, hear)
+    if not (starting and starting[kind:match('^(.*)%.hello$')]) then hear() end
+  end } }
   local s = shutdown_module.new('mag', function() end, function(done) log.finished = log.finished + 1; done(true) end)
   for _, peer in ipairs({ 'mag', 'basic-tools', 'tool-gate' }) do
-    s.started(peer, { close = function() return nefor.engine.close(peer) end })
+    s.started(peer, { close = function() return nefor.engine.close(peer) end,
+      kill = function() log.killed[#log.killed + 1] = peer; return true end })
   end
   return s, log
 end
@@ -33,6 +37,13 @@ assert(#log.closed == 3 and log.exited == nil)
 s.exited('basic-tools')
 s.exited('tool-gate')
 assert(log.finished == 1 and log.exited == 0)
+
+-- One that hasn't started yet is killed, and the rest goes as always.
+s, log = setup({}, { mag = true })
+s.stop(0)
+assert(#log.closed == 0 and #log.killed == 1 and log.killed[1] == 'mag')
+s.exited('mag')
+assert(#log.closed == 2 and #log.killed == 1)
 
 -- A dependency that already exited refuses its close: the others still get
 -- EOF, and the journal is sealed once the rest have exited.

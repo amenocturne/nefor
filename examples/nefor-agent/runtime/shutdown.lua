@@ -7,13 +7,15 @@
 --   4. when all of them are gone, the session is written to its end, and the engine exits
 --
 -- A program that has gone says so in its exit callback, after the
--- last thing it wrote.
+-- last thing it wrote. One that hasn't started yet has nothing to end, and may not read
+-- for a while, so it is killed instead.
 local M = {}
 
 -- `graphs` is the name of the mag process, and `finish_session(done)` writes the rest of
 -- the session.
 function M.new(graphs, stop_agents, finish_session)
   local running = {} -- the programs, by name
+  local ready = {}   -- those that have said that they are there
   local code         -- the exit code, from `stop` on
   local closing      -- step 2 or later
 
@@ -30,7 +32,10 @@ function M.new(graphs, stop_agents, finish_session)
 
   -- A program that has just gone can't be closed. It is not waited for either.
   local function close(name)
-    if running[name]:close() then
+    local program = running[name]
+    local ended
+    if ready[name] then ended = program:close() else ended = program:kill() end
+    if ended then
       running[name] = "closing"
       return true
     end
@@ -43,7 +48,10 @@ function M.new(graphs, stop_agents, finish_session)
   end
 
   return {
-    started = function(name, child) running[name] = child end,
+    started = function(name, child)
+      running[name] = child
+      nefor.bus.on_event(name .. ".hello", function() ready[name] = true end)
+    end,
     -- True once it was closed here, so that its end is no loss.
     input_closed = function(name) return running[name] == "closing" end,
     exited = function(name)

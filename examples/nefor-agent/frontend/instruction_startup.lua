@@ -1,6 +1,6 @@
 -- Hold the session back until it is known which instruction files apply to this
 -- folder. The Git process says where the repository begins; until it does, or
--- fails, or takes too long, the first prompt would miss them.
+-- fails, the first prompt would miss them.
 local event = require("core.event")
 local replay = require("libs.sessions.replay")
 
@@ -10,12 +10,11 @@ function M.new(opts)
   local state = "waiting for live " .. opts.peer .. ".hello"
   local hello = opts.peer .. ".hello"
   local reply = "waiting for the Git worktree root reply"
-  local activate, discard, cancel, pending
+  local activate, discard, pending
 
   local function finish(failure)
     if not state then return end
     state = nil
-    if cancel then cancel() end
     local open, abort = activate, discard
     activate, discard = nil, nil
     if not open then
@@ -29,17 +28,6 @@ function M.new(opts)
     end
   end
 
-  -- The readiness budget starts after the saved rows have been folded.
-  local function timeout()
-    if not state then return false end
-    finish("startup deadline expired " .. state)
-    return true
-  end
-  if opts.timeout_ms then
-    nefor.engine.defer(function()
-      if state then cancel = nefor.process.after(math.max(1, math.floor(opts.timeout_ms)), timeout) end
-    end)
-  end
   local function prepared(ok, err)
     if ok then
       finish()
@@ -70,7 +58,6 @@ function M.new(opts)
 
   return {
     listen = listen,
-    timeout = timeout,
     then_activate = function(open, abort)
       if state then
         activate, discard = open, abort

@@ -8,8 +8,7 @@ on Apple Silicon macOS.
 
 The witness stages the unmodified stock composition, verifies locally prepared
 material, and boots the real engine and executor under a no-IP profile. A stdio
-tap counts actual Git requests and selectively withholds one kind of reply in
-the deadline cases. It checks ordinary, linked and explicit worktree
+tap counts actual Git requests. It checks ordinary, linked and explicit worktree
 roots, completed non-Git fallback, and refusal on a Git error. The live mock
 turn checks instruction reminder ordering and a subfolders discovery without
 its own Git request. Failure cases must exit nonzero without a session journal

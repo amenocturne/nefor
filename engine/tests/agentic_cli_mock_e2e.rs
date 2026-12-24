@@ -1,6 +1,6 @@
 //! Headless example agent acceptance: real engine/plugins, deterministic provider, and closed stdin.
 use std::fs;
-use std::io::Read;
+use std::io::{BufRead, BufReader, Read};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -345,7 +345,6 @@ end
                 root().join("engine/tests/agentic_cli_mock_e2e/provider.lua")
             },
         )
-        .env("NEFOR_STARTUP_TIMEOUT_MS", "10000")
         .env("OPENAI_PROVIDER_API_KEY", "offline-sentinel")
         .arg("--config")
         .arg(&fixture_config)
@@ -714,31 +713,11 @@ fn example_validates_and_waits_for_an_aliased_provider_tool_source() {
         return;
     }
     let dir = isolated_example("alias-toolset-");
-    let alias = r#"
-if os.getenv("NEFOR_TEST_WITHHOLD_ALIAS_ADVERTISEMENT") then
-  local compositor = require("libs.compositors.provider")
-  local spawn_spec = compositor.spawn_spec
-  compositor.spawn_spec = function(name, ...)
-    local spec, err = spawn_spec(name, ...)
-    if name == "web-alias" and spec then spec.source.advertise = function() end end
-    return spec, err
-  end
-  local readiness = require("libs.startup-readiness")
-  local wait = readiness.wait
-  readiness.wait = function(opts)
-    local on_error = opts.on_error
-    opts.on_error = function(message, state)
-      local file = assert(io.open("readiness-error.txt", "w"))
-      file:write(message)
-      file:close()
-      on_error(message, state)
-    end
-    return wait(opts)
-  end
-end
-return { extra_providers = { { kind = "chatgpt", name = "web-alias" } } }
-"#;
-    std::fs::write(dir.join("fixture-config/config/local.lua"), alias).unwrap();
+    std::fs::write(
+        dir.join("fixture-config/config/local.lua"),
+        r#"return { extra_providers = { { kind = "chatgpt", name = "web-alias" } } }"#,
+    )
+    .unwrap();
     std::fs::write(
         dir.join("fixture-config/mock-provider/acceptance.lua"),
         r#"local mock = require("libs.mock-provider")
@@ -752,23 +731,6 @@ mock.serve { respond = function() return mock.text("alias startup ok") end }"#,
             .push("web_search".into());
     });
     let prompt = "alias startup readiness probe";
-    let unavailable = run_with_env(
-        &dir,
-        &["exec", "--one-shot", prompt],
-        &[
-            ("NEFOR_TEST_WITHHOLD_ALIAS_ADVERTISEMENT", "1"),
-            ("NEFOR_STARTUP_TIMEOUT_MS", "2500"),
-        ],
-    );
-    assert!(!unavailable.status.success());
-    assert!(unavailable.stdout.is_empty());
-    let error = std::fs::read_to_string(dir.join("readiness-error.txt")).unwrap();
-    assert!(
-        error.contains("missing required tool(s): web_search"),
-        "{error}"
-    );
-    assert!(error.contains("web-alias"), "{error}");
-    assert!(accepted_session_text(&dir, prompt).is_empty());
     let answer = run(&dir, &["exec", "--one-shot", prompt]);
     assert!(success(&answer).contains("alias startup ok"));
     let session = accepted_session_text(&dir, prompt);
@@ -1518,31 +1480,37 @@ mock.serve { respond = function() return mock.text("not the saved provider") end
         )
         .unwrap();
     }
-    // The refusal comes when the startup timeout has passed, so wait it out beside the rest.
+    // It says what it waits for only after a while, so wait that out beside the rest.
     thread::scope(|scope| {
         scope.spawn(|| {
-            let withheld = run_with_env(
+            let mut withheld = example_command(
                 &waiting,
                 &[
                     "exec",
                     "--one-shot",
-                    "--json",
                     "resume",
                     &session_id,
                     "This prompt must not submit.",
                 ],
-                &[
-                    ("NEFOR_TEST_PROVIDER_HELLO", "withhold"),
-                    ("NEFOR_STARTUP_TIMEOUT_MS", "8000"),
-                ],
-            );
-            assert_eq!(withheld.status.code(), Some(1));
-            let stderr = String::from_utf8_lossy(&withheld.stderr);
-            assert!(
-                stderr.contains("missing plugin hello(s): mock-plugin"),
-                "{stderr}"
-            );
-            assert_no_turn(&withheld);
+                &[("NEFOR_TEST_PROVIDER_HELLO", "withhold")],
+            )
+            .spawn()
+            .unwrap();
+            let mut stderr = BufReader::new(withheld.stderr.take().unwrap());
+            let mut line = String::new();
+            while !line.starts_with("nefor: ") {
+                line.clear();
+                assert_ne!(stderr.read_line(&mut line).unwrap(), 0, "it stopped");
+            }
+            assert_eq!(line, "nefor: waiting for mock-plugin to start\n");
+            // SAFETY: the child is not reaped yet.
+            unsafe { libc::kill(withheld.id() as libc::pid_t, libc::SIGINT) };
+            let mut rest = String::new();
+            stderr.read_to_string(&mut rest).unwrap();
+            let output = withheld.wait_with_output().unwrap();
+            assert_eq!(output.status.code(), Some(130), "{rest}");
+            assert!(!rest.contains("nefor: "), "{rest}");
+            assert!(output.stdout.is_empty());
             assert_eq!(
                 submissions(&waiting_file),
                 2,

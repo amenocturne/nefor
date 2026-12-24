@@ -83,7 +83,7 @@ local function install(resuming, current_id)
     shutdown = function(code) shutdowns[#shutdowns + 1] = { code = code } end,
   }
   frontend.start()
-  return frontend.prepare_import
+  return frontend.prepare_import, frontend.waiting_for
 end
 local function row(body, from, flags)
   local entry = flags or {}
@@ -152,7 +152,6 @@ do
   nefor.bus.on_entry = on_entry
   deliver_hello(peer, nil)
   deliver_hello('other-peer', nil)
-  assert(not early.timeout(), 'synchronous preparation already completed')
   local function activate() opened = opened + 1 end
   early.then_activate(activate)
   early.then_activate(activate)
@@ -233,6 +232,15 @@ for _, leave in ipairs {
   flushed { code = 'persistence_failed', message = 'disk full' }
   assert(#shutdowns == 1 and shutdowns[1].code == 1)
   assert(errors[#errors]:find('disk full', 1, true), 'the reason is logged')
+end
+
+-- A session that hasn't opened yet shows nothing, except what it waits for when that
+-- takes long.
+do
+  local _, waiting_for = install()
+  assert(#views == 0)
+  waiting_for { 'git-worktree', 'mag' }
+  assert(#views == 1 and outputs[1].body.kind == messages.waiting_for and outputs[1].body.names[2] == 'mag')
 end
 
 -- Once the session is open, what the recorder says while opening one changes

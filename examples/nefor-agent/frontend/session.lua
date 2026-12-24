@@ -60,6 +60,7 @@ function M.new(options)
   local leaving          -- the terminal goes on to another engine
   local flush            -- the recorder was asked to finish, by this request
   local closed
+  local waited_for = {}  -- the programs that take long to start
   local connection, stop_display -- the terminal, once it is there
 
   -- Set by the actor: show a message from the bus, one of our own, or many at
@@ -245,11 +246,12 @@ function M.new(options)
     envelope.emit_as(SCREEN, nil, body)
   end
 
-  -- A new session has nothing to show until it is open, and must not look ready.
-  -- A saved one shows that it is loading.
-  local view = chat.view
+  -- A new session has nothing to show until it is open, and must not look ready. When
+  -- that takes long, it says what it waits for. A saved one shows that it is loading.
+  local view = chat.view ---@type function
   chat.view = function(state, failed)
-    if resuming or phase ~= "waiting" then return view(state, failed) end
+    local opening = phase == "waiting" and not resuming
+    if not opening or #waited_for > 0 then return view(state, failed, opening) end
   end
 
   -- Something could not be sent to the terminal.
@@ -292,6 +294,12 @@ function M.new(options)
       prepared = saved_session.prepare(rows, id, gate)
     end,
     start = start,
+    -- The programs that have not started yet, by name. None ends it.
+    waiting_for = function(names)
+      waited_for = names
+      local shown, err = show_own { from = "frontend", body = { kind = messages.waiting_for, names = names } }
+      if not shown then log_error(err) end
+    end,
   }
 end
 

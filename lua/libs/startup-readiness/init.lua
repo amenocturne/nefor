@@ -1,8 +1,13 @@
--- Bounded startup barrier for prompt-bearing surfaces.
+-- Startup barrier for prompt-bearing surfaces.
 --
 -- A final plugin hello only proves spawn ordering. Readiness instead requires
 -- explicit liveness from every actor the first turn needs and the complete
 -- public tool catalog assembled by tool-gate.
+--
+-- There is no deadline: a program may take long to start, and one that exits
+-- is reported by its `on_exit`. After `notice_after_ms`, `on_waiting(names)`
+-- hears who is still missing, and hears again whenever that changes, the last
+-- time with an empty list.
 
 local tool_protocol = require("nefor.tool_protocol")
 local chat_protocol = require("nefor.chat_protocol")
@@ -14,19 +19,6 @@ local function set(values)
   return out
 end
 
-local function sorted_keys(values)
-  local out = {}
-  for value, present in pairs(values) do
-    if present then out[#out + 1] = value end
-  end
-  table.sort(out)
-  return out
-end
-
-local function join(values)
-  return #values == 0 and "none" or table.concat(values, ", ")
-end
-
 local function new_barrier(opts)
   opts = opts or {}
   local required_tools = set(opts.required_tools)
@@ -35,6 +27,7 @@ local function new_barrier(opts)
   local live_plugins = {}
   local advertised_tools, advertised_actions = {}, {}
   local settled = false
+  local notice_due, noticed = false, ""
 
   local function missing(required, observed)
     local out = {}
@@ -45,21 +38,16 @@ local function new_barrier(opts)
     return out
   end
 
-  local function missing_source_hints(missing_tools)
+  local function missing_sources(missing_tools)
     local missing_set = set(missing_tools)
-    local hints = {}
+    local sources = {}
     for source, tools in pairs(tool_sources) do
-      local source_missing = {}
-      for _, name in ipairs(tools) do
-        if missing_set[name] then source_missing[#source_missing + 1] = name end
-      end
-      if #source_missing > 0 then
-        table.sort(source_missing)
-        hints[#hints + 1] = source .. " (" .. table.concat(source_missing, ", ") .. ")"
-      end
+      local lacks = false
+      for _, name in ipairs(tools) do lacks = lacks or missing_set[name] end
+      if lacks then sources[#sources + 1] = source end
     end
-    table.sort(hints)
-    return hints
+    table.sort(sources)
+    return sources
   end
 
   local function required_plugin_set()
@@ -82,13 +70,20 @@ local function new_barrier(opts)
       ready = #plugins == 0 and #tools == 0 and (opts.is_ready == nil or opts.is_ready()),
       missing_plugins = plugins,
       missing_tools = tools,
-      missing_sources = missing_source_hints(tools),
+      missing_sources = missing_sources(tools),
     }
   end
 
-  local function maybe_ready()
+  local function changed()
     if settled then return end
     local state = snapshot()
+    -- Without the gate no source could bring its tools, so programs come first.
+    local names = #state.missing_plugins > 0 and state.missing_plugins or state.missing_sources
+    local list = table.concat(names, ", ")
+    if notice_due and list ~= noticed then
+      noticed = list
+      opts.on_waiting(names)
+    end
     if not state.ready then return end
     settled = true
     if opts.on_ready then opts.on_ready() end
@@ -113,30 +108,24 @@ local function new_barrier(opts)
       advertised_tools = replacement
       advertised_actions = set(body.workflow_actions)
     end
-    maybe_ready()
+    changed()
   end
 
-  local function timeout()
-    if settled then return end
-    settled = true
-    if opts.before_timeout and opts.before_timeout() then return end
-    local state = snapshot()
-    local message = "startup readiness timed out; missing plugin hello(s): "
-      .. join(state.missing_plugins)
-      .. "; missing required tool(s): " .. join(state.missing_tools)
-      .. (opts.is_ready and not opts.is_ready() and "; session/conversation activation incomplete" or "")
-    if #state.missing_sources > 0 then
-      message = message .. "; expected advertisement source(s): "
-        .. table.concat(state.missing_sources, "; ")
-    end
-    message = message
-      .. ". Check that the listed plugin binaries are installed and that each source advertises to tool-gate."
-    if opts.on_error then opts.on_error(message, state) end
+  local function give_notice()
+    notice_due = true
+    changed()
+  end
+
+  -- Whoever saw this program exit says so. Nobody waits for it any more.
+  local function forget(plugin)
+    live_plugins[plugin] = true
+    changed()
   end
 
   return {
     observe = observe,
-    timeout = timeout,
+    give_notice = give_notice,
+    forget = forget,
     snapshot = snapshot,
     settled = function() return settled end,
   }
@@ -149,6 +138,7 @@ function M.wait(opts)
   local replay = require("libs.sessions.replay")
 
   nefor.bus.on_event("*", function(entry)
+    if barrier.settled() then return end
     local payload = type(entry) == "table" and entry.payload or nil
     if type(payload) ~= "string" then return end
     local env = json_decode.owned(payload)
@@ -160,16 +150,10 @@ function M.wait(opts)
     barrier.observe(env.body)
   end)
 
-  local timeout_ms = tonumber(opts.timeout_ms) or 10000
-  nefor.engine.defer(function()
-    if not barrier.settled() then
-      nefor.process.after(math.max(1, math.floor(timeout_ms)), function() barrier.timeout() end)
-    end
-  end)
+  if opts.on_waiting then nefor.process.after(opts.notice_after_ms, barrier.give_notice) end
   return barrier
 end
 
 M._new = new_barrier
-M._sorted_keys = sorted_keys
 
 return M

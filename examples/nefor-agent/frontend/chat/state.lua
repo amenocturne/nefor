@@ -17,6 +17,7 @@ function M.new(fields)
     -- Set until the session can be used, and again by /new and /resume:
     -- { operation = "new" or "resume", session_id, request_id, startup }.
     opening = nil,
+    waiting_for = nil,           -- the programs that take long to start, as one text
 
     -- === The transcript (entry.lua, transcript.lua) ===
     entries = {},

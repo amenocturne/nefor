@@ -123,7 +123,7 @@ def run(case, cwd, expected_root=None, extra=None, failure=None, live=False):
     roots = [line for line in inbound if line.get('operation') == 'git_worktree_root']
     results = [line for line in outbound if 'output' in line]
     assert any(line.get('ready') is True for line in outbound), (case, outbound)
-    assert len(roots) == (0 if case == 'no-hello' else 4 if live else 1), (case, roots)
+    assert len(roots) == (4 if live else 1), (case, roots)
     if roots:
         assert roots[0]['args']['directory'] == str(cwd), (case, roots)
         assert results[0]['id'] == roots[0]['id'], (case, roots, results)
@@ -165,10 +165,6 @@ with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
             pool.submit(run, 'nongit', non_git),
             pool.submit(run, 'custom', custom, custom, dict(GIT_DIR=str(repo / '.git'), GIT_WORK_TREE=str(custom))),
             pool.submit(run, 'invalid-git-dir', custom, extra=dict(GIT_DIR=str(custom / 'missing')),
-                        failure='not a git repository:'),
-            pool.submit(run, 'no-hello', non_git, extra=dict(FIXTURE_WITHHOLD='ready', NEFOR_STARTUP_TIMEOUT_MS='4500'),
-                        failure='startup deadline expired waiting for live git-worktree.hello'),
-            pool.submit(run, 'no-reply', non_git, extra=dict(FIXTURE_WITHHOLD='result', NEFOR_STARTUP_TIMEOUT_MS='4500'),
-                        failure='startup deadline expired waiting for the Git worktree root reply')]
+                        failure='not a git repository:')]
     for job in jobs:
         job.result()

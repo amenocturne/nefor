@@ -55,7 +55,7 @@ function M.new(settings, opening, given)
   return {
     initial_state = chat.initial_state,
     on_open = chat.on_open,
-    view = function(state, failed) return primitives.encode((with_tui(chat.view, state, failed))) end,
+    view = function(state, failed, is_opening) return primitives.encode((with_tui(chat.view, state, failed, is_opening))) end,
     -- Whether something on screen changes with the clock alone.
     needs_tick = function(state)
       return state.awaiting_answer or state.active_turn_id ~= nil or state.popup ~= nil

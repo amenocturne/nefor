@@ -93,7 +93,6 @@ local CHECKS = {
   write_folders = existing_folders,
   create_worktree = judgement,
   open_worktree = judgement,
-  startup_timeout_ms = milliseconds,
   classifier_timeout_ms = milliseconds,
   inspector_result_timeout_ms = milliseconds,
 }
@@ -110,7 +109,6 @@ local ENVIRONMENT = {
   provider = "NEFOR_DEFAULT_PROVIDER",
   model = "NEFOR_DEFAULT_MODEL",
   sessions_folder = "NEFOR_SESSIONS_DIR",
-  startup_timeout_ms = "NEFOR_STARTUP_TIMEOUT_MS",
 }
 
 -- === Putting them together ===
@@ -157,7 +155,7 @@ function M.resolve(defaults, catalog, launch)
   for name, variable in pairs(ENVIRONMENT) do
     local value = os.getenv(variable)
     if value and value ~= "" then
-      set(name, CHECKS[name] == milliseconds and tonumber(value) or value, variable)
+      set(name, value, variable)
     end
   end
 

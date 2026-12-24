@@ -19,9 +19,8 @@ return {
 }
 ```
 
-`NEFOR_DEFAULT_PROVIDER`, `NEFOR_DEFAULT_MODEL`, `NEFOR_SESSIONS_DIR` and
-`NEFOR_STARTUP_TIMEOUT_MS` win over `config/settings.lua`, `config/local.lua` wins over
-them, and the options `--model` and `--effort` win over everything.
+`NEFOR_DEFAULT_PROVIDER`, `NEFOR_DEFAULT_MODEL` and `NEFOR_SESSIONS_DIR` win over
+`config/settings.lua`, `config/local.lua` wins over them, and the options `--model` and `--effort` win over everything.
 
 A setting that is misspelt, has a value of the wrong kind, or names a provider or a folder
 that doesn't exist stops the start, and the message says which one and where it was set.
