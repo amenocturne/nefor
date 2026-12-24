@@ -27,6 +27,8 @@
 -- Only public modules are named in the prompt. Every other module under the
 -- roots stays importable but is not advertised.
 
+local json_data = require("nefor.json_copy")
+
 local M = {}
 local Context = {}
 Context.__index = Context
@@ -38,16 +40,7 @@ only; configured package roots remain immutable.]]
 
 local function dense_list(value, label)
   if type(value) ~= "table" then error(label .. " must be a list", 3) end
-  local count = 0
-  for key in pairs(value) do
-    if type(key) ~= "number" or key < 1 or key % 1 ~= 0 then
-      error(label .. " must be a dense list", 3)
-    end
-    count = count + 1
-  end
-  for index = 1, count do
-    if value[index] == nil then error(label .. " must be a dense list", 3) end
-  end
+  if not json_data.dense(value) then error(label .. " must be a dense list", 3) end
   return value
 end
 

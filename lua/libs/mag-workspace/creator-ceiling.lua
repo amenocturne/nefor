@@ -1,5 +1,6 @@
 local mag = require("libs.mag-workspace")
 local approval = require("nefor.tool_approval")
+local dense = require("nefor.json_copy").dense
 local contract = require("nefor.mag_factory_approval")
 local M = {}
 
@@ -9,8 +10,8 @@ local function text(value) return type(value) == "string" and value ~= "" end
 -- alone could skip an actor or a template in a malformed compiler reply.
 local function inventory_problem(decoded)
   if type(decoded) ~= "table" or (decoded.kind ~= "program" and decoded.kind ~= "delta")
-      or type(decoded.modification) ~= "table" or not contract.dense(decoded.modification.actors)
-      or not contract.dense(decoded.operations) then
+      or type(decoded.modification) ~= "table" or not dense(decoded.modification.actors)
+      or not dense(decoded.operations) then
     return "expected a decoded program or delta with dense actor and operation lists"
   end
   if decoded.kind == "delta" and #decoded.operations ~= 0 then return "a delta cannot have operations" end
@@ -30,7 +31,7 @@ local function inventory_problem(decoded)
   for index, op in ipairs(decoded.operations) do
     local context = "operations[" .. index .. "]"
     if type(op) ~= "table" or not text(op.id) or seen[op.id] or type(op.template) ~= "table"
-        or not contract.dense(op.template.actors) then
+        or not dense(op.template.actors) then
       return context .. " lacks a unique id or dense template actor list"
     end
     seen[op.id] = true
@@ -42,11 +43,11 @@ end
 local function bound_parameters(actor, is_template)
   local bindings = actor.parameter_bindings
   if bindings == nil and not is_template then return {} end
-  if not contract.dense(bindings) then return nil, "parameter_bindings must be a dense list" end
+  if not dense(bindings) then return nil, "parameter_bindings must be a dense list" end
   local roots = {}
   for _, binding in ipairs(bindings) do
     local path = type(binding) == "table" and binding.path
-    if not contract.dense(path) or #path == 0 then return nil, "a parameter binding lacks a path" end
+    if not dense(path) or #path == 0 then return nil, "a parameter binding lacks a path" end
     for _, part in ipairs(path) do
       if not text(part) then return nil, "a parameter binding has an invalid path" end
     end

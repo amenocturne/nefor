@@ -39,4 +39,16 @@ function M.is_array(value)
   return is_array(value)
 end
 
+-- Whether the keys of a table are 1, 2, 3 and so on, without a gap; also when it is empty.
+function M.dense(value)
+  if type(value) ~= "table" then return false end
+  local count = 0
+  for key in pairs(value) do
+    if math.type(key) ~= "integer" or key < 1 then return false end
+    count = count + 1
+  end
+  for index = 1, count do if value[index] == nil then return false end end
+  return true
+end
+
 return M

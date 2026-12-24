@@ -1,6 +1,7 @@
 -- Strict declarative presentation contract for chat tools. Live catalogs own
 -- specialized compact/expanded choices; uncataloged semantic tools use the
 -- generic contract below.
+local dense = require("nefor.json_copy").dense
 local utf8_prefix = require("nefor.utf8_prefix")
 local M = {}
 
@@ -30,26 +31,12 @@ local function nonempty(value)
   return type(value) == "string" and value ~= ""
 end
 
-local function dense_list(value)
-  if type(value) ~= "table" then return false end
-  local count = 0
-  for key, _ in pairs(value) do
-    if type(key) ~= "number" or key < 1 or key % 1 ~= 0 then return false end
-    count = count + 1
-  end
-  if count == 0 then
-    return next(value) == nil
-  end
-  for index = 1, count do if value[index] == nil then return false end end
-  return true
-end
-
 local function validate_path(path, where)
   if type(path) == "string" then
     if nonempty(path) then return true end
     return nil, where .. " must be non-empty"
   end
-  if not dense_list(path) or #path == 0 then
+  if not dense(path) or #path == 0 then
     return nil, where .. " must be a non-empty string or string list"
   end
   for index, part in ipairs(path) do
@@ -120,7 +107,7 @@ local function validate_field(field, where)
 end
 
 local function validate_fields(fields, where)
-  if not dense_list(fields) then return nil, where .. " must be a JSON array" end
+  if not dense(fields) then return nil, where .. " must be a JSON array" end
   for index, field in ipairs(fields) do
     local ok, err = validate_field(field, where .. "[" .. index .. "]")
     if not ok then return nil, err end
@@ -134,7 +121,7 @@ local function validate_primary(primary, where)
   for key, _ in pairs(primary) do
     if key ~= "parts" then return nil, where .. " has unknown field `" .. tostring(key) .. "`" end
   end
-  if not dense_list(primary.parts) or #primary.parts == 0 then
+  if not dense(primary.parts) or #primary.parts == 0 then
     return nil, where .. ".parts must be a non-empty JSON array"
   end
   for index, part in ipairs(primary.parts) do
@@ -234,7 +221,7 @@ function M.validate(contract)
     end
     ok, err = validate_selector(variant.select, "display.variant.select")
     if not ok then return nil, err end
-    if type(variant.cases) ~= "table" or dense_list(variant.cases) then return nil, "display.variant.cases must be an object" end
+    if type(variant.cases) ~= "table" or dense(variant.cases) then return nil, "display.variant.cases must be an object" end
     for name, policy in pairs(variant.cases) do
       if not nonempty(name) then return nil, "display.variant case name must be non-empty" end
       ok, err = validate_policy(policy, "display.variant.cases." .. name)

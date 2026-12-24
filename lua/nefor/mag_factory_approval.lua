@@ -3,6 +3,7 @@
 -- judge describes separate review of a capability's arguments. cancel is
 -- explicitly a noop here: routing, not approval metadata, owns wire cancel.
 local approval = require("nefor.tool_approval")
+local dense = require("nefor.json_copy").dense
 local M = {}
 
 local function text(value) return type(value) == "string" and value ~= "" end
@@ -18,23 +19,12 @@ local function exact(value, fields)
   return true
 end
 
-function M.dense(value)
-  if type(value) ~= "table" then return false end
-  local count = 0
-  for key in pairs(value) do
-    if type(key) ~= "number" or key < 1 or key % 1 ~= 0 then return false end
-    count = count + 1
-  end
-  for index = 1, count do if value[index] == nil then return false end end
-  return true
-end
-
 local function noop(value)
   return exact(value, { kind = true }) and value.kind == "noop"
 end
 
 local function decision(value)
-  return M.dense(value) and (#value == 1 or #value == 2)
+  return dense(value) and (#value == 1 or #value == 2)
     and approval.check_decision(value[1], value[2]) == nil
 end
 
@@ -68,7 +58,7 @@ function M.problem(contract, params)
   if not noop(judge) then
     if not exact(judge, {kind = true, tool = true, arguments = true, shown = true, runtime_bound = true})
         or judge.kind ~= "capability" or not text(judge.tool) or not declared(judge.shown)
-        or not M.dense(judge.arguments) or #judge.arguments == 0
+        or not dense(judge.arguments) or #judge.arguments == 0
         or type(judge.runtime_bound) ~= "table" then
       return "judge must be noop or a capability with tool, arguments, shown and runtime_bound"
     end

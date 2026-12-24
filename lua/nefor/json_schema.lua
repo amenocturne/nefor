@@ -52,23 +52,10 @@ local function sorted_keys(map)
   return keys
 end
 
-local function dense_count(value)
-  local count = 0
-  for key in pairs(value) do
-    if math.type(key) ~= "integer" or key < 1 then return nil end
-    count = count + 1
-  end
-  for index = 1, count do
-    if value[index] == nil then return nil end
-  end
-  return count
-end
-
 local function is_list(value)
   if type(value) ~= "table" then return false end
   if json_data.is_array(value) then return true end
-  local count = dense_count(value)
-  return count ~= nil and count > 0
+  return next(value) ~= nil and json_data.dense(value)
 end
 
 local function is_map(value)
@@ -206,7 +193,7 @@ local function value_kind(value)
   if kind == "table" then
     if json_data.is_array(value) then return "array" end
     if next(value) == nil then return "empty" end
-    if dense_count(value) then return "array" end
+    if json_data.dense(value) then return "array" end
     if is_map(value) then return "object" end
     return "table"
   end
