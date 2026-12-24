@@ -1,0 +1,138 @@
+//! What a command prints: all of it for the result, and what is new for those who watch.
+
+use std::io;
+use std::time::Duration;
+
+use tokio::io::{AsyncRead, AsyncReadExt};
+use tokio::time::{interval, MissedTickBehavior};
+
+use crate::Call;
+
+/// How often those who watch are told. It limits their lines, however fast a command prints.
+const LIVE_INTERVAL: Duration = Duration::from_millis(200);
+/// How much they get at once.
+const LIVE_BYTES: usize = 16 * 1024;
+/// How much of the start and of the end the result has.
+const KEPT_BYTES: usize = 512 * 1024;
+
+/// Reads until everybody who can print there has closed it. Gives the text for the result.
+pub(crate) async fn follow(
+    pipe: Option<impl AsyncRead + Unpin>,
+    name: &str,
+    call: &Call,
+) -> io::Result<String> {
+    let Some(mut pipe) = pipe else {
+        return Ok(String::new());
+    };
+    let mut kept = Kept::default();
+    let mut live = Live::default();
+    let mut chunk = vec![0; 8 * 1024];
+    let mut ticks = interval(LIVE_INTERVAL);
+    ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    loop {
+        tokio::select! {
+            size = pipe.read(&mut chunk) => {
+                let printed = &chunk[..size?];
+                if printed.is_empty() {
+                    break;
+                }
+                kept.push(printed);
+                live.push(printed);
+            }
+            _ = ticks.tick() => live.report(name, call),
+        }
+    }
+    live.report(name, call);
+    if !live.unfinished.is_empty() {
+        call.stream(name, text(&live.unfinished), 0);
+    }
+    Ok(kept.into_text())
+}
+
+fn text(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+/// Gives the number of bytes it took away.
+fn keep_end(bytes: &mut Vec<u8>, length: usize) -> u64 {
+    let excess = bytes.len().saturating_sub(length);
+    bytes.drain(..excess);
+    excess as u64
+}
+
+/// The start and the end of the output.
+#[derive(Default)]
+struct Kept {
+    start: Vec<u8>,
+    end: Vec<u8>,
+    omitted: u64,
+}
+
+impl Kept {
+    fn push(&mut self, bytes: &[u8]) {
+        let room = KEPT_BYTES - self.start.len();
+        let (start, end) = bytes.split_at(room.min(bytes.len()));
+        self.start.extend(start);
+        self.end.extend(end);
+        // Not every time, because it moves all the bytes.
+        if self.end.len() > 2 * KEPT_BYTES {
+            self.omitted += keep_end(&mut self.end, KEPT_BYTES);
+        }
+    }
+
+    fn into_text(mut self) -> String {
+        self.omitted += keep_end(&mut self.end, KEPT_BYTES);
+        let mut bytes = self.start;
+        if self.omitted > 0 {
+            let omitted = format!("\n[... {} bytes of output omitted ...]\n", self.omitted);
+            bytes.extend(omitted.as_bytes());
+        }
+        bytes.extend(self.end);
+        text(&bytes)
+    }
+}
+
+/// What has not been reported yet.
+#[derive(Default)]
+struct Live {
+    /// The start of a character whose end is still to come.
+    unfinished: Vec<u8>,
+    new: Vec<u8>,
+    skipped: u64,
+}
+
+impl Live {
+    fn push(&mut self, bytes: &[u8]) {
+        self.new.extend(bytes);
+        if self.new.len() > 2 * LIVE_BYTES {
+            self.skipped += keep_end(&mut self.new, LIVE_BYTES);
+        }
+    }
+
+    fn report(&mut self, name: &str, call: &Call) {
+        self.skipped += keep_end(&mut self.new, LIVE_BYTES);
+        let skipped = std::mem::take(&mut self.skipped);
+        let mut report = String::new();
+        if skipped > 0 {
+            report = text(&std::mem::take(&mut self.unfinished));
+            report += &format!("[... {skipped} bytes skipped in live output ...]\n");
+        }
+        let mut bytes = std::mem::take(&mut self.unfinished);
+        bytes.append(&mut self.new);
+        self.unfinished = bytes.split_off(bytes.len() - unfinished_length(&bytes));
+        report += &text(&bytes);
+        if !report.is_empty() {
+            call.stream(name, report, skipped);
+        }
+    }
+}
+
+/// How many bytes at the end begin a character without ending it.
+fn unfinished_length(bytes: &[u8]) -> usize {
+    let last = bytes.utf8_chunks().last();
+    let invalid = last.map_or(&[][..], |chunk| chunk.invalid());
+    match std::str::from_utf8(invalid) {
+        Err(error) if error.error_len().is_none() => invalid.len(),
+        _ => 0,
+    }
+}

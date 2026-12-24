@@ -5,7 +5,7 @@ edition.workspace = true
 authors.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "File, image, and process operations behind Lua-defined tools, over JSON lines."
+description = "Reads and writes files, reads images and runs commands, as asked by JSON lines"
 
 [[bin]]
 name = "basic-tools"
@@ -20,12 +20,10 @@ tracing-subscriber = { workspace = true }
 clap = { workspace = true }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 libc = "0.2"
+base64 = "0.22"
 
 [dev-dependencies]
-tokio = { workspace = true }
-serde_json = { workspace = true }
 tempfile = "3"
-base64 = "0.22"
 
 [lints]
 workspace = true
