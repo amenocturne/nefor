@@ -57,7 +57,7 @@ function M.completion(options)
     apply = function(entry, value, typed)
       local path = split(typed) .. shown_name(entry)
       if path:find("%s") then path = "\"" .. path:gsub('"', '\\"') .. "\"" end
-      return value:sub(1, #value - #typed) .. path
+      return value:sub(1, #value - #typed - 1) .. "@" .. path
     end,
   }
 end

@@ -38,8 +38,10 @@ function M.find_last(state, is_it)
   end
 end
 
--- An instruction file the lead read. Each shows once.
-function M.add_instruction_file(state, notice)
+-- The transcript shows the instruction files the lead read, each once. What its subagents
+-- read stays out of it.
+function M.instruction_file_read(state, notice)
+  if notice.invocation.principal ~= "lead" then return state end
   local shown = M.find_last(state, function(entry) return entry.notice_id == notice.notice_id end)
   return shown and state or M.push(state, Entry.agents_md(notice))
 end

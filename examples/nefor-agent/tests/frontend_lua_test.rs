@@ -95,7 +95,6 @@ macro_rules! frontend_lua_tests {
 frontend_lua_tests! {
     actor => "actor_test.lua",
     connector => "connector_test.lua",
-    recorded_notices => "recorded_notices_test.lua",
     retry_notice => "retry_notice_test.lua",
     session => "session_test.lua",
     shutdown => "shutdown_test.lua",

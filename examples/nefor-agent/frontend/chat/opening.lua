@@ -92,30 +92,22 @@ end
 
 -- === A saved session ===
 
--- Add one saved row to what the finished conversation will show. Workflow results have a
--- place between the messages, so a session that has them is drawn row by row; without them,
--- the finished conversation is enough.
-local function collect(saved, message, state)
-  if message.kind == messages.saved_in_order then
-    saved.timeline = new_state {
-      conversations = saved.conversations, provider = state.provider, model = state.model,
-    }
-  elseif message.kind == messages.saved_notice then
-    saved.notices[#saved.notices + 1] = message
-  elseif saved.timeline then
-    saved.timeline = conversation.replay_saved_row(saved.timeline, message)
-  else
-    conversations.add_saved_fact(saved.conversations, message)
+-- Workflow results have a place between the messages, so a session that has them is drawn row
+-- by row, on a chat of its own. Without them, the conversation it ends with is enough.
+local function show_rows(state, message)
+  if message.has_workflow_results then
+    local replayed = new_state { provider = state.provider, model = state.model }
+    for _, row in ipairs(message.rows) do replayed = conversation.replay_saved_row(replayed, row) end
+    return conversation.show_replayed_rows(state, replayed)
   end
+  local saved = conversations.new()
+  for _, fact in ipairs(message.rows) do conversations.add_saved_fact(saved, fact) end
+  return conversation.show_saved(state, saved)
 end
 
 local function show_saved(message, state)
-  local saved = { conversations = conversations.new(), notices = {} }
-  for _, frame in ipairs(message.frames) do collect(saved, frame.body, state) end
-  state = M.started(message, state)
-  if saved.timeline then state = conversation.show_replayed_rows(state, saved.timeline)
-  else state = conversation.show_saved(state, saved.conversations) end
-  for _, notice in ipairs(saved.notices) do state = transcript.add_instruction_file(state, notice) end
+  state = show_rows(M.started(message, state), message)
+  for _, notice in ipairs(message.instruction_files) do state = transcript.instruction_file_read(state, notice) end
   return state
 end
 

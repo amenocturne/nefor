@@ -39,7 +39,7 @@ do -- Most of a session is streaming and progress that nothing is rebuilt from. 
     end
     local before = copies
     assert(manager.validate_import(rows))
-    assert(require("frontend.saved_session").prepare(rows, "s", "tool-gate"))
+    assert(require("frontend.saved_session").prepare(rows, "s"))
     local history = require("libs.provider-history").new()
     for _, row in ipairs(rows) do history.observe(row, true) end
     manager.build({ emit = function() end }).read_old(rows, #rows)

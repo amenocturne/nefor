@@ -53,20 +53,6 @@ local function check(frame, phase)
   for k in pairs(frame.body) do assert(expected[k] ~= nil, 'unexpected frontend field: ' .. k) end
 end
 
--- Only an eligible report becomes a toast, and its duration never wraps the
--- TUI clock.
-for _, bad in ipairs { report('round', { message = '' }), report('round', { delay_ms = math.huge }),
-  report('round', { delay_ms = -1 }), report('round', { delay_ms = math.maxinteger - 1500 }) } do
-  assert(notices.toast(bad.body) == nil)
-end
-local display_limit = (1 << 53) - 1
-local edge = assert(notices.toast(report('round', { delay_ms = display_limit - 1500 }).body))
-assert(edge.ttl_ms == display_limit)
-local widget = require('libs.tui.widget.toast')
-local clock = 42000
-local entry = { started_at_ms = clock, ttl_ms = edge.ttl_ms }
-assert(not widget.is_expired(entry, clock))
-assert(widget.is_expired(entry, clock + display_limit))
 local wrong_source = report('round'); wrong_source.from = 'another'
 
 -- Private delivery shares live admission, keeps deferred neighbor order, and
@@ -98,9 +84,8 @@ feed(round)
 assert(#private == 4 and private[1].body.kind == session.session_start.kind)
 check(private[2], 'attempt'); check(private[4], 'round')
 for k, v in pairs(legacy.body) do assert(private[3].body[k] == v, k) end
-feed(round, { target = 'nefor-tui' }); feed(wrong_source)
-feed(report('round', { provider = 'another' })); feed(report('round', { event = 'retry_decision' }))
+feed(wrong_source); feed(report('round', { event = 'retry_decision' }))
 assert(#private == 4)
-assert(notices.ttl_ms({ delay_ms = 30000 }) > 30000, 'the notice outlives the wait')
-assert(notices.ttl_ms({}) == notices.ttl_ms(nil) and notices.ttl_ms(nil) > 0)
-print('retry_notice: eligible toasts and private live projection passed')
+assert(notices.ttl_ms(30000) > 30000, 'the notice outlives the wait')
+assert(notices.ttl_ms(nil) > 0)
+print('retry_notice: toasts and private live projection passed')

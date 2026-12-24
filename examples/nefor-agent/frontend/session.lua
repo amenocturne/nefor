@@ -53,7 +53,7 @@ function M.new(options)
   local phase = "waiting"
   local current          -- the session_start of the session
   local early = {}       -- what was reported before the session was active
-  local prepared         -- a saved session's rows, ready to show
+  local prepared         -- what a saved session shows
   local can_retry        -- the session was refused, and another may be opened
   local leaving          -- the terminal goes on to another engine
   local flush            -- the recorder was asked to finish, by this request
@@ -61,9 +61,8 @@ function M.new(options)
   local waited_for = {}  -- the programs that take long to start
   local connection, stop_display -- the terminal, once it is there
 
-  -- Set by the actor: show a message from the bus, one of our own, or many at
-  -- once.
-  local show, show_own, show_all
+  -- Set by the actor: show a message from the bus, or one of our own.
+  local show, show_own
 
   -- === Ending the engine ===
 
@@ -176,7 +175,7 @@ function M.new(options)
     current = msg.body
     phase = "active"
     if prepared then
-      local shown, err = show_all(prepared)
+      local shown, err = show_own { from = "frontend", body = prepared }
       if not shown then return close(1, err) end
       prepared = nil
       await_saved_runs()
@@ -205,7 +204,7 @@ function M.new(options)
   local function report(entry, msg)
     if phase == "active" and in_inspector(msg) then return show(entry, msg.body) end
     local is_shown = sources[msg.kind]
-    if not is_shown or not is_shown(msg.decoded.from, msg.body, entry) then return end
+    if not is_shown or not is_shown(msg.decoded.from, msg.body) then return end
     if phase == "active" then return show(entry) end
     early[#early + 1] = entry
   end
@@ -266,8 +265,8 @@ function M.new(options)
         connection = connector.open(options.channel, receive_input, send_failed, terminal_lost)
         return connection
       end,
-      fold = function(show_entry, show_message, show_batch)
-        show, show_own, show_all = show_entry, show_message, show_batch
+      fold = function(show_entry, show_message)
+        show, show_own = show_entry, show_message
         nefor.bus.on_entry(receive)
       end,
     }
@@ -276,7 +275,7 @@ function M.new(options)
   return {
     -- Build what a saved session will show, from its rows.
     prepare_import = function(rows, id)
-      prepared = saved_session.prepare(rows, id, gate)
+      prepared = saved_session.prepare(rows, id)
     end,
     start = start,
     fail = function(message) close(1, message) end,

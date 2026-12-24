@@ -1,87 +1,36 @@
--- What the chat shows of a saved session. The recorder has read the session's
--- rows; this picks those the chat needs and sends them to chat/opening.lua in
--- one `saved_conversation` message. Tool output and provider traffic stay out.
+-- What the chat shows of a saved session. The recorder has read the session's rows; this
+-- picks those the chat needs, for one `saved_conversation` message (chat/opening.lua). Tool
+-- output and provider traffic stay out.
 
 local event = require("core.event")
 local conversation = require("nefor.conversation_protocol")
 local chat = require("nefor.chat_protocol")
-local graph = require("nefor.graph_protocol")
-local screen = "nefor-tui"
-local session = require("nefor.session_protocol")
-local replay = require("libs.sessions.replay")
-local images = require("libs.conversation-manager.images")
-local recorded_notices = require("frontend.recorded_notices")
 local messages = require("frontend.chat.opening_messages")
 
 local M = {}
 
--- The kinds the screen is restored from; no other saved row is copied for it.
-local shown = {
-  [conversation.fact_recorded.kind] = true, [chat.graph_result_appended.kind] = true,
-  [chat.instruction_notice.kind] = true, [graph.run_started.kind] = true,
-  [session.session_start.kind] = true,
-}
+local SCREEN = "nefor-tui"
 
-local function frame(envelope, body)
-  local payload = {}
-  for key, value in pairs(body or envelope.body) do payload[key] = value end
-  return { from = envelope.from, body = payload }
-end
-
--- How a workflow ended, as it was told to the screen. Only what the chat draws
--- is copied.
-local function saved_graph_result(row, message)
-  local b = message.body
-  if row.target ~= screen or (message.decoded.from ~= "lead-workflow" and message.decoded.from ~= "engine")
-      or message.kind ~= chat.graph_result_appended.kind
-      or type(b.run_id) ~= "string" or b.run_id == "" or type(b.status) ~= "string" then return end
-  local nodes = {}
-  for _, node in ipairs(type(b.nodes) == "table" and b.nodes or {}) do
-    if type(node) == "table" and type(node.id) == "string" then
-      nodes[#nodes + 1] = { id = node.id, role = type(node.role) == "string" and node.role or nil }
-    end
-  end
-  local body = chat.graph_result_appended {
-    run_id = b.run_id, status = b.status, nodes = nodes,
-    duration_ms = type(b.duration_ms) == "number" and b.duration_ms or nil,
+function M.prepare(rows, session_id)
+  local prepared = {
+    kind = messages.saved_conversation, session_id = session_id,
+    rows = {}, has_workflow_results = false, instruction_files = {},
   }
-  for _, key in ipairs { "run_name", "invocation_label", "error" } do
-    if type(b[key]) == "string" then body[key] = b[key] end
-  end
-  return body
-end
-
-function M.prepare(rows, id, gate)
-  local frames, graph_timeline = {}, false
-  local observe_notice = recorded_notices.reader(id, gate)
+  local shown = {
+    [conversation.fact_recorded.kind] = function(body) table.insert(prepared.rows, body) end,
+    [chat.graph_result_appended.kind] = function(body)
+      table.insert(prepared.rows, body)
+      prepared.has_workflow_results = true
+    end,
+    [chat.instruction_notice.kind] = function(body) table.insert(prepared.instruction_files, body) end,
+  }
   for _, row in ipairs(rows) do
-    if shown[event.kind(row)] and (replay.broadcast_step(row)
-        or (row.origin == "step" and row.target == screen)) then
-      local message = event.decode(row)
-      if message and message.decoded.type == "event" then
-        local body
-        if row.target == screen then
-          body = saved_graph_result(row, message)
-          if body then graph_timeline = true end
-        elseif message.decoded.from == "conversation-manager" and message.kind == conversation.fact_recorded.kind
-            and not message.body.duplicate then
-          -- The chat only says that there was an image. The oldest sessions have it whole here.
-          body = conversation.fact_recorded {
-            session_id = message.body.session_id, event = images.described(message.body.event),
-          }
-        else
-          body = observe_notice(row, message.decoded)
-          if body then body.kind = messages.saved_notice end
-        end
-        if body then frames[#frames + 1] = frame(message.decoded, body) end
-      end
+    local show = shown[event.kind(row)]
+    if show and row.origin == "step" and (row.target == nil or row.target == SCREEN) then
+      show(event.decode(row).body)
     end
   end
-  -- A workflow result has its place between the messages.
-  if graph_timeline then
-    table.insert(frames, 1, frame({ from = "frontend" }, { kind = messages.saved_in_order }))
-  end
-  return { { from = "frontend", body = { kind = messages.saved_conversation, session_id = id, frames = frames } } }
+  return prepared
 end
 
 return M

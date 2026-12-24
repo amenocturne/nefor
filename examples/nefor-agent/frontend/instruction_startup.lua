@@ -1,71 +1,55 @@
 -- Hold the session back until it is known which instruction files apply to this
 -- folder. The Git process says where the repository begins; until it does, or
 -- fails, the first prompt would miss them.
+--
+--   the Git process is there ──> asked for the root ──> open the session
+--                                                  └──> or give up, and say why
 local event = require("core.event")
 local replay = require("libs.sessions.replay")
 
 local M = {}
 
+-- `opts` has the `peer` to wait for, `prepare` and `resolve`, which find the root, and
+-- `failed`, which hears why that didn't work.
 function M.new(opts)
-  local state = "waiting for the Git process"
-  local hello = opts.peer .. ".hello"
-  local reply = "waiting for the Git worktree root reply"
-  local activate, discard, pending
+  local peer_is_there, asked = false, false
+  local result           -- "open" or "discard", once the root is known or can't be
+  local open, discard    -- what the caller wants done then
 
-  local function finish(failure)
-    if not state then return end
-    state = nil
-    local open, abort = activate, discard
-    activate, discard = nil, nil
-    if not open then
-      pending = failure and "discard" or "open"
-    end
-    if failure then
-      if abort then abort() end
-      opts.failed("Instruction scope startup failed: " .. failure)
-    elseif open then
-      open()
-    end
+  local function go_on()
+    if not result or not open then return end
+    if result == "open" then open()
+    elseif discard then discard() end
   end
 
   local function prepared(ok, err)
-    if ok then
-      finish()
-    else
-      finish(err.message)
-    end
+    result = ok and "open" or "discard"
+    go_on()
+    if not ok then opts.failed("Instruction scope startup failed: " .. err.message) end
   end
 
-  -- Only this launch's bus can establish readiness. Remember an early hello
-  -- but wait until the entire prefix has arrived before asking for the root.
+  local function says_hello(entry)
+    if not replay.broadcast_step(entry) then return false end
+    local message = event.decode(entry)
+    return message ~= nil and message.kind == opts.peer .. ".hello" and message.decoded.from == opts.peer
+  end
+
+  -- What was on the bus already is read to its end before the root is asked for.
   local through
-  local ready = false
   local function receive(entry, position)
-    if not state or state == reply then return end
-    if not ready and replay.original_broadcast_step(entry) then
-      local msg = event.decode(entry)
-      ready = msg ~= nil and msg.kind == hello and msg.decoded.from == opts.peer and msg.decoded.type == "event"
-    end
-    if ready and position >= through then
-      state = reply
+    if asked then return end
+    peer_is_there = peer_is_there or says_hello(entry)
+    if peer_is_there and position >= through then
+      asked = true
       opts.prepare(opts.resolve, prepared)
     end
   end
 
-  local function listen()
-    through = nefor.bus.on_entry(receive, 1)
-  end
-
   return {
-    listen = listen,
-    then_activate = function(open, abort)
-      if state then
-        activate, discard = open, abort
-      else
-        local action = pending
-        pending = nil
-        if action == "open" then open() elseif action == "discard" and abort then abort() end
-      end
+    listen = function() through = nefor.bus.on_entry(receive, 1) end,
+    then_activate = function(activate, give_up)
+      open, discard = activate, give_up
+      go_on()
     end,
   }
 end

@@ -9,7 +9,6 @@ local approval = require("nefor.approval_protocol")
 local tool = require("nefor.tool_protocol")
 local provider = require("nefor.provider_protocol")
 local loop = require("nefor.agentic_loop_protocol")
-local replay = require("libs.sessions.replay")
 local retry_notice = require("frontend.retry_notice")
 
 local M = {}
@@ -50,9 +49,8 @@ function M.live_routes(providers, gate)
   -- The loop refused a /compact before anything was recorded of it.
   allow(from("agentic-loop"), chat.compaction_failed)
   allow(from_provider, chat.models_listed, chat.models_list_failed, chat.auth_status, account_usage.values)
-  sources[provider.event_reported.kind] = function(source, body, entry)
-    return from_provider(source) and body.provider == source
-      and replay.original_broadcast_step(entry) and retry_notice.eligible(body)
+  sources[provider.event_reported.kind] = function(source, body)
+    return from_provider(source) and retry_notice.is_shown(body)
   end
   display[provider.event_reported.kind] = retry_notice.toast
   allow(loop_or_provider, session.model_selection_ack, session.model_selection_failed,

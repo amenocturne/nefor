@@ -181,8 +181,8 @@ function on.retry_started(state, action, restoring)
     id = provenance.request_id or action.retry_id,
     turn_id = action.turn_id,
     level = "warn",
-    text = retry_notice.text(action.reason, provenance),
-    ttl_ms = retry_notice.ttl_ms(provenance),
+    text = retry_notice.text(action.reason, provenance.delay_ms),
+    ttl_ms = retry_notice.ttl_ms(provenance.delay_ms),
   })
 end
 

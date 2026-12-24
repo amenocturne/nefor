@@ -154,9 +154,7 @@ do
   nefor.bus.on_entry = on_entry
   deliver_hello(peer, nil)
   deliver_hello('other-peer', nil)
-  local function activate() opened = opened + 1 end
-  early.then_activate(activate)
-  early.then_activate(activate)
+  early.then_activate(function() opened = opened + 1 end)
   assert(opened == 2, 'an early reply must open the staged session exactly once')
 end
 local function event(body, from, flags) fold(row(body, from, flags)) end

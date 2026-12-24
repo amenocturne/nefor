@@ -49,11 +49,8 @@ local M = {}
 
 -- === The transcript and the popups ===
 
--- The transcript shows the instruction files the lead read, each once. What its subagents
--- read stays out of it.
 local function instruction_file_read(msg, state)
-  if msg.invocation.principal ~= "lead" then return state, {} end
-  return transcript.add_instruction_file(state, msg), {}
+  return transcript.instruction_file_read(state, msg), {}
 end
 
 -- A prompt given on the command line. What is typed goes through commands.lua.

@@ -41,12 +41,6 @@ function M.install(options)
     return sent, err
   end
 
-  local function reduce(message, is_input)
-    local effects
-    state, effects = chat.update(state, message, is_input)
-    return effects
-  end
-
   local dispatch
   local function run(effects)
     for _, effect in ipairs(effects) do
@@ -70,7 +64,10 @@ function M.install(options)
 
   -- Draw, then run the effects. While something on screen shows a time, draw
   -- again in a second.
-  local function finish(effects)
+  dispatch = function(message, is_input)
+    if closing or quitting then return true end
+    local effects
+    state, effects = chat.update(state, message, is_input)
     -- Asked before drawing: a run that leaves the panel in between is then
     -- already missing from this view, and no tick has to remove it.
     local ticks = chat.needs_tick and chat.needs_tick(state)
@@ -84,11 +81,6 @@ function M.install(options)
       end)
     end
     return ok, err
-  end
-
-  dispatch = function(message, is_input)
-    if closing or quitting then return true end
-    return finish(reduce(message, is_input))
   end
 
   connection = options.connect(function(frame)
@@ -137,17 +129,6 @@ function M.install(options)
     return message
   end
 
-  -- Many messages, drawn once.
-  local function batch(envelopes)
-    if closing or quitting then return nil, "TUI has quit" end
-    local effects = {}
-    for _, envelope in ipairs(envelopes) do
-      local step = reduce(projected(envelope))
-      for _, effect in ipairs(step) do effects[#effects + 1] = effect end
-    end
-    return finish(effects)
-  end
-
   options.fold(function(entry, projection)
     if closing or quitting then return end
     local message = event.decode(entry)
@@ -158,7 +139,7 @@ function M.install(options)
       dispatch(projected { from = message.decoded.from, body = body })
       if options.exec then options.exec.observe(body) end
     end
-  end, function(envelope) return dispatch(projected(envelope)) end, batch)
+  end, function(envelope) return dispatch(projected(envelope)) end)
   render()
   return function() closing = true end
 end

@@ -213,9 +213,7 @@ end
 -- The chat of a nefor that opens a session with these rows.
 function T.reopen(rows)
   local chat = T.open { operation = "resume", session_id = "s", request_id = "r" }
-  for _, frame in ipairs(require("frontend.saved_session").prepare(rows, "s", "tool-gate")) do
-    chat.hears(frame.body, frame.from)
-  end
+  chat.hears(require("frontend.saved_session").prepare(rows, "s"), "frontend")
   return chat
 end
 
