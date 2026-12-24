@@ -13,7 +13,7 @@ fn repo_root() -> PathBuf {
 }
 
 #[test]
-fn the_validator_forwards_questions_and_probes_its_classifier_once() {
+fn the_validator_forwards_questions() {
     let lua = Lua::new();
     install_stub_nefor(&lua).expect("install nefor stub");
     set_package_path(&lua).expect("set package.path");
@@ -32,20 +32,6 @@ fn the_validator_forwards_questions_and_probes_its_classifier_once() {
 }
 
 #[test]
-fn declared_da_version_is_verified_before_classification() {
-    let lua = Lua::new();
-    install_stub_nefor(&lua).expect("install nefor stub");
-    set_package_path(&lua).expect("set package.path");
-    let test_path = repo_root().join("tests/lua/tool-validator/version_test.lua");
-    let src = std::fs::read_to_string(&test_path)
-        .unwrap_or_else(|e| panic!("read {}: {e}", test_path.display()));
-    lua.load(&src)
-        .set_name(test_path.display().to_string())
-        .exec()
-        .expect("da version verification contract");
-}
-
-#[test]
 fn each_judgment_is_an_executor_local_job_with_its_own_timeout_and_cancel() {
     let lua = Lua::new();
     install_stub_nefor(&lua).expect("install nefor stub");
@@ -59,22 +45,14 @@ fn each_judgment_is_an_executor_local_job_with_its_own_timeout_and_cancel() {
         .expect("local classifier job contract");
 }
 
-/// `classify_command` and argument-vector quoting against the fake classifier
-/// executable beside the Lua test; `nefor.engine.exec` runs real processes.
+/// `nefor.engine.exec` runs real processes, for the shell that reads the quoted text.
 #[test]
 fn command_classification_per_policy_and_argv_quoting() {
     let lua = Lua::new();
     install_stub_nefor(&lua).expect("install nefor stub");
     install_real_exec(&lua).expect("install process runner");
     set_package_path(&lua).expect("set package.path");
-    let dir = repo_root().join("tests/lua/tool-validator");
-    lua.globals()
-        .set(
-            "FAKE_CLASSIFIER",
-            dir.join("fake-classifier.sh").display().to_string(),
-        )
-        .expect("set classifier path");
-    let test_path = dir.join("classify_test.lua");
+    let test_path = repo_root().join("tests/lua/tool-validator/classify_test.lua");
     let src = std::fs::read_to_string(&test_path)
         .unwrap_or_else(|e| panic!("read {}: {e}", test_path.display()));
     if let Err(e) = lua
@@ -132,36 +110,12 @@ fn install_stub_nefor(lua: &Lua) -> mlua::Result<()> {
     log_tbl.set("debug", no_op)?;
     nefor.set("log", log_tbl)?;
 
-    let exec_fn = lua.create_function(|lua, (argv, opts): (Vec<String>, Option<Table>)| {
-        let is_probe = argv.get(1).is_some_and(|arg| arg == "--version");
-        let stdin: Option<String> = match opts {
-            Some(opts) => opts.get("stdin")?,
-            None => None,
-        };
-        let code = if is_probe {
-            0
-        } else if stdin.as_deref().is_some_and(|s| s.contains("forbidden")) {
-            2
-        } else {
-            1
-        };
-        let result = lua.create_table()?;
-        result.set("code", code)?;
-        result.set("stdout", "")?;
-        result.set("stderr", "")?;
-        Ok((
-            result,
-            (code != 0).then(|| format!("fixture exited {code}")),
-        ))
-    })?;
-
     let bus_tbl = lua.create_table()?;
     let on_event = lua.create_function(|_, _: mlua::Variadic<Value>| Ok(()))?;
     bus_tbl.set("on_event", on_event)?;
     nefor.set("bus", bus_tbl)?;
 
     let engine_tbl = lua.create_table()?;
-    engine_tbl.set("exec", exec_fn)?;
     let calls_tbl = lua.create_table()?;
     lua.globals().set("_engine_calls", calls_tbl)?;
     let send_fn = lua.create_function(|lua, args: mlua::Variadic<Value>| {

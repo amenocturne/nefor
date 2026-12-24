@@ -1,12 +1,10 @@
 -- The validator's actor: it forwards the gate's question to the chat surface
--- and decides nothing. Also the classifier probe: one cached probe, and only
--- the configured executable is ever run. Driven by
--- executor/tests/example_tool_validator_test.rs with a stubbed process runner.
+-- and decides nothing. Driven by executor/tests/example_tool_validator_test.rs.
 
-local CLASSIFIER = "/managed/plugins/da/bin/da"
-local tv_lib = require("libs.tool-validator")
-local tv = tv_lib.build { classifier = CLASSIFIER, classifier_args = require("config.classifier"), command_fastpaths = {} }
-local ARGS = { ReadOnly = { "--read-only" }, Default = { "--read-only" } }
+local tv = require("libs.tool-validator").build {
+  classifier = "/managed/plugins/da/bin/da", classifier_args = require("config.classifier"),
+  submit = function() error("a question is not classified") end, command_fastpaths = {},
+}
 local json = nefor.json
 
 local function assert_eq(actual, expected, msg)
@@ -66,42 +64,6 @@ do
   for _, call in ipairs(calls) do
     assert_eq(call.kind ~= "tool.permission_response", true, "the validator never answers a question itself")
   end
-end
-
--- A classifier that cannot be probed is an error that names the configured path.
-do
-  local original_run = nefor.engine.exec
-  nefor.engine.exec = function(_) return nil, "spawn failed: no such file" end
-  local validator = tv_lib.build { classifier = "/missing/plugins/da/bin/da", classifier_args = ARGS, command_fastpaths = {} }
-  local result, reason = validator.classify_command("Default", "git status")
-  nefor.engine.exec = original_run
-  assert_eq(result, nil, "an unusable classifier is an error, not a denial")
-  assert_eq(reason:find("the command could not be classified", 1, true) ~= nil, true, "the failure says what failed")
-  assert_eq(reason:find("/missing/plugins/da/bin/da", 1, true) ~= nil, true, "it names the configured path")
-end
-
--- A classifier can pass its cached version probe and still fail on the actual
--- command; only the injected path is ever run, and the probe runs once.
-do
-  local original_run = nefor.engine.exec
-  local commands, probes = {}, 0
-  nefor.engine.exec = function(argv)
-    commands[#commands + 1] = argv[1]
-    if argv[2] == "--version" then
-      probes = probes + 1
-      return { code = 0, stdout = "da fixture" }
-    end
-    return nil, "classifier process crashed"
-  end
-  local validator = tv_lib.build { classifier = CLASSIFIER, classifier_args = ARGS, command_fastpaths = {} }
-  local result, reason = validator.classify_command("ReadOnly", "git status")
-  validator.classify_command("Default", "git log")
-  nefor.engine.exec = original_run
-  assert_eq(result, nil, "a failure after the probe is an error")
-  assert_eq(reason:find("classifier process crashed", 1, true) ~= nil, true, "the diagnostic is preserved")
-  assert_eq(probes, 1, "the probe is cached")
-  assert_eq(#commands, 3, "one probe and one run per classification")
-  for _, command in ipairs(commands) do assert_eq(command, CLASSIFIER, "only the injected path is run") end
 end
 
 print("tool_validator ask_test: all assertions passed")

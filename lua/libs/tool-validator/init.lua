@@ -18,6 +18,7 @@
 -- arguments, and exits 0 to approve, 1 to defer, 2 to deny. The flags for
 -- each approval policy are the composition's explicit configuration: this
 -- module has no default flags, and `build` fails for a policy without any.
+-- How it is run is the composition's choice too: `submit` below.
 --
 -- Failing to classify is not a decision. For a classifier that cannot be run,
 -- or that exits with a status outside the contract, the result is nil and a
@@ -44,20 +45,18 @@
 --
 -- ## Build options
 --
--- `build{ classifier, classifier_args, command_fastpaths }` returns the
--- actor spec with `classify_command` and `classify_argv` on it. All three
+-- `build{ classifier, classifier_args, submit, command_fastpaths }` returns
+-- the actor spec with `classify_command` and `classify_argv` on it. All four
 -- are required:
 --   * `classifier` — the classifier executable, normally resolved by
 --     the package that ships it.
 --   * `classifier_args` — `{ [policy] = { flags } }`, the classifier flags
 --     for every approval policy. A flag such as the classifier's opt-in
 --     model flag is simply listed for the policies that should use it.
---   * Optional `classifier_check(path)` replaces the generic usability probe;
---     it returns nil and an error if the composition's executable contract is
---     not met.
---   * Optional `submit(argv, stdin) -> outcome, detail` runs the classifier
---     command via a caller-selected adapter, such as a cancellable local
---     job. `outcome` is `safe`, `unsure`, `denied`, or nil with a `detail`.
+--   * `submit(argv, stdin) -> outcome, detail` — runs the classifier.
+--     `outcome` is `safe`, `unsure`, `denied`, or nil with a `detail`.
+--     `libs.tool-validator.local-process` makes one that runs it in the
+--     background, so that nothing waits for it but the call it judges.
 --   * `command_fastpaths` — list of `function(command, policy) -> bool`. If
 --     any returns true the command is safe before the classifier is asked.
 --     A downstream config passes its narrow approvals here instead of forking
@@ -67,7 +66,6 @@ local approval_protocol = require("nefor.approval_protocol")
 local envelope     = require("core.envelope")
 local event        = require("core.event")
 
-local cli          = require("libs.tool-validator.cli")
 local approval     = require("nefor.tool_approval")
 local shell        = require("nefor.shell")
 
@@ -109,8 +107,7 @@ local function classifier_args(opts)
   return by_policy
 end
 
--- build{ classifier, classifier_args, command_fastpaths } -> actor spec.
--- State (the probed classifier path) is per-build so instances don't share.
+-- build{ classifier, classifier_args, submit, command_fastpaths } -> actor spec.
 local function build(opts)
   opts = opts or {}
 
@@ -123,19 +120,9 @@ local function build(opts)
     error("tool-validator: build requires a non-empty `classifier` executable path", 0)
   end
   local args_by_policy = classifier_args(opts)
-  local classify
-  if opts.submit ~= nil then
-    if type(opts.submit) ~= "function" or opts.classifier_check ~= nil then
-      error("tool-validator: `submit` must be a function and replaces `classifier_check`", 0)
-    end
-    classify = function(args, command)
-      return opts.submit({ opts.classifier, table.unpack(args) }, command)
-    end
-  else
-    if opts.classifier_check ~= nil and type(opts.classifier_check) ~= "function" then
-      error("tool-validator: `classifier_check` must be a function", 0)
-    end
-    classify = cli.new(opts.classifier, opts.classifier_check)
+  local submit = opts.submit
+  if type(submit) ~= "function" then
+    error("tool-validator: `submit` is not defined; it runs the classifier", 0)
   end
 
   -- What running `command` means for a caller with approval policy `policy`:
@@ -153,7 +140,7 @@ local function build(opts)
     for _, pred in ipairs(command_fastpaths) do
       if pred(command, policy) then return approval.safe end
     end
-    local outcome, detail = classify(args, command)
+    local outcome, detail = submit({ opts.classifier, table.unpack(args) }, command)
     if outcome == "safe" then return approval.safe end
     if outcome == "unsure" then
       if policy == approval.ReadOnly then return approval.unsure, "not shown to be read-only" end

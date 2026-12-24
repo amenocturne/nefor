@@ -1,8 +1,8 @@
--- Command classification per approval policy, against the fake classifier
--- beside this file, and the quoting that turns an argument vector into the
--- command text that is classified. Driven by
--- executor/tests/example_tool_validator_test.rs, which sets FAKE_CLASSIFIER and
--- backs `nefor.engine.exec` with real processes.
+-- Command classification per approval policy, with a stand-in for running the
+-- classifier, and the quoting that turns an argument vector into the command
+-- text that is classified. Driven by
+-- executor/tests/example_tool_validator_test.rs, which backs
+-- `nefor.engine.exec` with real processes for the quoting.
 
 local tv = require("libs.tool-validator")
 local shell = require("nefor.shell")
@@ -23,11 +23,25 @@ local ARGS = {
   ReadOnly = { "--read-only", "--git", "read" },
   Default = { "--read-only", "--git", "read,add,commit", "--model" },
 }
-local function build(overrides)
-  local opts = { classifier = FAKE_CLASSIFIER, classifier_args = ARGS, command_fastpaths = {} }
-  for key, value in pairs(overrides or {}) do opts[key] = value end
-  return tv.build(opts)
+
+-- It decides from the flags as well as from the command, so a test can tell
+-- which policy's flags it was given.
+local function classifier(argv, command)
+  local flags = table.concat(argv, " ")
+  local program = command:match("^'?([^' ]+)")
+  if program == "CRASH" then return nil, "classifier exited with status 70: classifier exploded" end
+  if program == "rm" then return "denied" end
+  if program == "ls" or program == "MODEL" and flags:find("--model", 1, true)
+      or program == "git" and flags:find("commit", 1, true) then return "safe" end
+  return "unsure"
 end
+
+local function options(overrides)
+  local opts = { classifier = "/managed/bin/da", classifier_args = ARGS, submit = classifier, command_fastpaths = {} }
+  for key, value in pairs(overrides or {}) do opts[key] = value or nil end
+  return opts
+end
+local function build(overrides) return tv.build(options(overrides)) end
 local validator = build()
 
 -- A failed classification has no result, only this message.
@@ -68,12 +82,9 @@ for _, case in ipairs({
   { { classifier_args = { ReadOnly = { 1 }, Default = {} } }, "`classifier_args.ReadOnly` must be a list of strings" },
   { { command_fastpaths = false }, "`command_fastpaths` is not defined; pass a list of predicates, or {} for none" },
   { { classifier = false }, "requires a non-empty `classifier` executable path" },
+  { { submit = false }, "`submit` is not defined; it runs the classifier" },
 }) do
-  local overrides = {}
-  for key, value in pairs(case[1]) do overrides[key] = value end
-  local opts = { classifier = FAKE_CLASSIFIER, classifier_args = ARGS, command_fastpaths = {} }
-  for key, value in pairs(overrides) do opts[key] = value or nil end
-  local ok, err = pcall(tv.build, opts)
+  local ok, err = pcall(build, case[1])
   eq(ok, false, "an incomplete configuration fails at build: " .. case[2])
   assert(tostring(err):find(case[2], 1, true), tostring(err))
 end
@@ -82,14 +93,11 @@ end
 for _, policy in ipairs({ "ReadOnly", "Default" }) do
   local message = fails(validator, policy, "CRASH now")
   assert(message:find("the command could not be classified", 1, true), message)
-  assert(message:find("unknown status 70", 1, true), "it carries the exit status: " .. message)
+  assert(message:find("status 70", 1, true), "it carries the exit status: " .. message)
   assert(message:find("classifier exploded", 1, true), "and the classifier's own message: " .. message)
   assert(message:find("Recovery:", 1, true), "and what to do: " .. message)
 end
 do
-  local message = fails(build({ classifier = "/nonexistent/classifier" }), "Default", "ls")
-  assert(message:find("the command could not be classified", 1, true), message)
-  assert(message:find("/nonexistent/classifier", 1, true), "it names the configured executable: " .. message)
   eq(fails(validator, "Default", ""), "there is no command text to classify", "an empty command is an error")
   eq(fails(validator, "ReadOnly", nil), "there is no command text to classify", "a missing command is an error")
   assert(fails(validator, "Rules", "ls"):find("unknown approval policy `Rules`", 1, true), "an unknown policy is an error")
@@ -97,7 +105,7 @@ end
 
 do
   local seen = {}
-  local fast = build { classifier = "/nonexistent/classifier", command_fastpaths = {
+  local fast = build { submit = function() return nil, "no classifier" end, command_fastpaths = {
     function(command, policy)
       seen[#seen + 1] = policy .. ":" .. command
       return policy == "Default" and command == "make lint"
@@ -152,33 +160,19 @@ do
   eq(err, "the argument vector cannot be classified: argv is empty", "and says so")
 end
 
--- The classifier receives only the selected preset and the original bytes.
--- Transport failures must not trigger a retry or be interpreted as a decision.
+-- The classifier gets the flags of the policy and the command as it is, and is
+-- asked once also when it fails.
 do
-  local original = nefor.engine.exec
-  local calls = 0
+  local asked = {}
   local command = "a\0b\255\n\n"
-  local failure = {
-    { { code = 70, stderr = "diagnostic\n", stdout = "ignored" }, "raw process error",
-      "the classifier exited with the unknown status 70: diagnostic\n" },
-    { { signal = 15 }, "terminated (SIGTERM)", "terminated (SIGTERM)" },
-    { nil, "spawn failed", "spawn failed" },
-  }
-  local v = build { classifier_check = function(path) eq(path, FAKE_CLASSIFIER, "version probe path") end }
-  for i, case in ipairs(failure) do
-    nefor.engine.exec = function(argv, opts)
-      calls = calls + 1
-      eq(table.concat(argv, "|"), FAKE_CLASSIFIER .. "|--read-only|--git|read,add,commit|--model", "exact preset")
-      eq(opts.stdin, command, "stdin is byte-preserving")
-      eq(opts.cwd, nil, "inherit cwd")
-      eq(opts.env, nil, "inherit env")
-      return case[1], case[2]
-    end
-    eq(fails(v, "Default", command), "the command could not be classified: " .. case[3]
-      .. ". Recovery: reinstall or repair the composition-managed command classifier, then retry.", "precise failure")
-    eq(calls, i, "one classification attempt")
-  end
-  nefor.engine.exec = original
+  local v = build { submit = function(argv, stdin)
+    asked[#asked + 1] = table.concat(argv, "|")
+    eq(stdin, command, "the command is not changed")
+    return nil, "it timed out"
+  end }
+  eq(fails(v, "Default", command), "the command could not be classified: it timed out"
+    .. ". Recovery: reinstall or repair the composition-managed command classifier, then retry.", "precise failure")
+  eq(table.concat(asked, "\n"), "/managed/bin/da|--read-only|--git|read,add,commit|--model", "one attempt, exact flags")
 end
 
 return true

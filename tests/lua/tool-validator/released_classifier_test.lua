@@ -1,14 +1,22 @@
 -- The example agent's classifier flags against a released `da` binary
 -- (REAL_CLASSIFIER). Opt-in; see executor/tests/example_tool_validator_test.rs.
 
-local validator = require("libs.tool-validator").build {
-  classifier = REAL_CLASSIFIER,
-  classifier_args = require("config.classifier"),
-  command_fastpaths = {},
-  classifier_check = function(path)
-    return require("libs.tool-validator.da").verify_version(path, "0.3.0")
-  end,
-}
+local OUTCOMES = { [0] = "safe", [1] = "unsure", [2] = "denied" }
+local function build(flags)
+  return require("libs.tool-validator").build {
+    classifier = REAL_CLASSIFIER, classifier_args = flags, command_fastpaths = {},
+    submit = function(argv, stdin)
+      local code = assert(nefor.engine.exec(argv, { stdin = stdin })).code
+      return OUTCOMES[code], "status " .. tostring(code)
+    end,
+  }
+end
+local function check_version(path)
+  local version = assert(nefor.engine.exec { path, "--version" }).stdout
+  assert(version == "da 0.3.0\n", path .. " is " .. version)
+end
+check_version(REAL_CLASSIFIER)
+local validator = build(require("config.classifier"))
 
 local function expect(policy, command, expected)
   local result, reason = validator.classify_command(policy, command)
@@ -34,19 +42,15 @@ expect("ReadOnly", "rm -rf /", "unsure")
 assert(validator.classify_argv("ReadOnly", { "cat", "README.md" }) == "safe")
 assert(validator.classify_argv("ReadOnly", { "rm", "-rf", "build" }) == "unsure")
 -- A usage error from the classifier is an error, not a decision.
-local broken = require("libs.tool-validator").build {
-  classifier = REAL_CLASSIFIER,
-  classifier_args = { ReadOnly = { "--no-such-flag" }, Default = { "--no-such-flag" } },
-  command_fastpaths = {},
-}
+local broken = build { ReadOnly = { "--no-such-flag" }, Default = { "--no-such-flag" } }
 local result, err = broken.classify_command("Default", "ls")
-assert(result == nil and err:find("unknown status 64", 1, true), err)
+assert(result == nil and err:find("status 64", 1, true), err)
 -- A locally built, lock-matched da CLI can be compared without changing the
 -- production flags, stdin, inherited cwd/environment, or result translation.
 local source = os.getenv("NEFOR_TEST_SOURCE_DA")
 if source then
   assert(source ~= REAL_CLASSIFIER, "the differential requires two distinct executables")
-  assert(require("libs.tool-validator.da").verify_version(source, "0.3.0"))
+  check_version(source)
   local function run(path, flags, input)
     return assert(nefor.engine.exec({ path, table.unpack(flags) }, { stdin = input }))
   end

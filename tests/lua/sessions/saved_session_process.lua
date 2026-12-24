@@ -14,6 +14,7 @@ runtime.spawn(sessions)
 runtime.spawn(require("libs.tool-validator").build {
   classifier = "/unused-classifier",
   classifier_args = { ReadOnly = {}, Default = {} },
+  submit = function() error("nothing is classified here") end,
   command_fastpaths = {},
 })
 
