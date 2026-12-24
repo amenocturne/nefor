@@ -14,7 +14,7 @@ use crate::instance::{InstanceState, WidgetInstance};
 use crate::widgets::flex::{layout_flex, paint_flex, Axis};
 use crate::widgets::placement::{layout_anchored, layout_constrained, layout_stack, place};
 use crate::widgets::scrollable::{layout_scrollable, paint_scrollable};
-use crate::widgets::text_input::draw::{layout_text_input, paint_text_input};
+use crate::widgets::text_input::draw::{layout_text_input, paint_text_input, Lines};
 use crate::widgets::{fill, markdown, text};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -199,13 +199,25 @@ pub fn layout(inst: &mut WidgetInstance, c: Constraints) -> Size {
         (W::Anchored { width, height, .. }, _, [child]) => {
             layout_anchored(*width, *height, child, c)
         }
-        (W::TextInput { .. }, ..) => layout_text_input(inst, c),
+        (
+            W::TextInput {
+                min_lines,
+                max_lines,
+                ..
+            },
+            S::TextInput(state),
+            _,
+        ) => {
+            let (min, max) = (*min_lines, *max_lines);
+            layout_text_input(state, Lines { min, max }, c)
+        }
         (W::Scrollable { scrollbar, .. }, S::Scrollable(state), [child]) => {
             layout_scrollable(*scrollbar, state, child, c)
         }
         // Every widget is mounted with its state and its children.
         (
             W::Animation { .. }
+            | W::TextInput { .. }
             | W::Expanded { .. }
             | W::Padding { .. }
             | W::Constrained { .. }
@@ -313,7 +325,23 @@ pub fn paint(inst: &mut WidgetInstance, rect: Rect, out: &mut FrameBuffer) {
             let offset = (*offset_x, *offset_y);
             paint(child, place(*anchor, offset, child.size, rect), out);
         }
-        (W::TextInput { .. }, ..) => paint_text_input(inst, rect, out),
+        (
+            W::TextInput {
+                min_lines,
+                max_lines,
+                focused,
+                placeholder,
+                style,
+                ..
+            },
+            S::TextInput(state),
+            _,
+        ) => {
+            let (min, max) = (*min_lines, *max_lines);
+            let shows = (*focused, placeholder.as_deref());
+            let style = style.unwrap_or_default();
+            paint_text_input(state, Lines { min, max }, shows, style, rect, out);
+        }
         (
             W::Scrollable {
                 scrollbar,
@@ -331,6 +359,7 @@ pub fn paint(inst: &mut WidgetInstance, rect: Rect, out: &mut FrameBuffer) {
             W::Kept
             | W::Spacer { .. }
             | W::Animation { .. }
+            | W::TextInput { .. }
             | W::Padding { .. }
             | W::Align { .. }
             | W::Anchored { .. }

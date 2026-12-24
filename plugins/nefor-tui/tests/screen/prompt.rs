@@ -204,6 +204,8 @@ fn a_long_draft_wraps_and_scrolls_with_the_cursor() {
     // A single line moves sideways instead.
     assert_eq!(with_cursor(6, prompt("abcdefgh", 1), ""), "defgh▮");
     assert_eq!(with_cursor(6, prompt("abcdefgh", 1), "home"), "[a]bcdef");
+    // Half of a wide character is not drawn.
+    assert_eq!(with_cursor(6, prompt("你好bc", 1), ""), " 好bc▮");
 }
 
 #[test]

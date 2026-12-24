@@ -50,9 +50,7 @@ impl InstanceState {
             WidgetDescription::Animation { .. } => Self::Animation(AnimationState::default()),
             WidgetDescription::Scrollable { .. } => Self::Scrollable(ScrollableState::default()),
             WidgetDescription::TextInput { value, .. } => {
-                let mut state = TextInputState::default();
-                state.replace_value(value);
-                Self::TextInput(state)
+                Self::TextInput(TextInputState::new(value))
             }
             _ => Self::None,
         }

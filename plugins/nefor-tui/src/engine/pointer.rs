@@ -10,7 +10,7 @@ use crate::instance::{InstanceState, WidgetInstance};
 use crate::mouse::{MouseKind, MouseMessage};
 use crate::view_protocol::WidgetKey;
 use crate::widgets::scrollable::WHEEL_STEP_ROWS;
-use crate::widgets::text_input::draw::scroll_rows;
+use crate::widgets::text_input::draw::{look_around, Lines};
 
 /// What the wheel has scrolled: its key, the action for the config, and where
 /// it is now.
@@ -95,7 +95,8 @@ impl Engine {
                 return None;
             };
             let before = state.scroll_y;
-            let position = scroll_rows(state, *min_lines, *max_lines, rows);
+            let (min, max) = (*min_lines, *max_lines);
+            let position = look_around(state, Lines { min, max }, rows);
             self.needs_render |= state.scroll_y != before;
             return Some((key, None, position));
         }

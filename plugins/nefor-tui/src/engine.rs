@@ -19,7 +19,7 @@ use crate::reconciler::{mount, reconcile};
 use crate::render::Renderer;
 use crate::view_protocol::{AppendError, ScrollCommand, ViewUpdate, WidgetKey};
 use crate::widgets::animation;
-use crate::widgets::text_input::keys::{is_focused, route_key, route_paste, RouteDecision};
+use crate::widgets::text_input::keys::{self, is_focused, Outcome};
 use selection::Selection;
 
 pub struct Engine {
@@ -127,8 +127,8 @@ impl Engine {
                 "no text input with key {key:?}"
             )));
         };
-        if expected.is_none_or(|expected| state.last_value == expected) {
-            state.replace_value(value);
+        if expected.is_none_or(|expected| state.text() == expected) {
+            state.set_text(value);
             self.needs_render = true;
         }
         Ok(())
@@ -183,47 +183,25 @@ impl Engine {
     pub fn handle_key(&mut self, key: KeyMessage) {
         self.pressed_link = None;
         let root = self.root.as_mut();
-        match root.map_or(RouteDecision::Bubble, |root| route_key(root, &key)) {
-            RouteDecision::Bubble => self.inputs.push(Input::Key(key)),
-            decision => self.handle_edit(decision),
+        match root.map_or(Outcome::Ignored, |root| keys::press(root, &key)) {
+            Outcome::Ignored => self.inputs.push(Input::Key(key)),
+            outcome => self.handle_edit(outcome),
         }
     }
 
+    /// A paste that no text input takes is lost.
     pub fn handle_paste(&mut self, text: &str) {
         if let Some(root) = self.root.as_mut().filter(|_| !text.is_empty()) {
-            let decision = route_paste(root, text);
-            self.handle_edit(decision);
+            let outcome = keys::paste(root, text);
+            self.handle_edit(outcome);
         }
     }
 
-    fn handle_edit(&mut self, decision: RouteDecision) {
-        match decision {
-            RouteDecision::Bubble => return,
-            RouteDecision::Handled => {}
-            RouteDecision::Changed {
-                target_key,
-                on_change,
-                value,
-            } => self.inputs.push(
-                WidgetInput::Change {
-                    target_key: target_key.into(),
-                    action: on_change,
-                    value,
-                }
-                .into(),
-            ),
-            RouteDecision::Submitted {
-                target_key,
-                on_submit,
-                value,
-            } => self.inputs.push(
-                WidgetInput::Submit {
-                    target_key: target_key.into(),
-                    action: on_submit,
-                    value,
-                }
-                .into(),
-            ),
+    fn handle_edit(&mut self, outcome: Outcome) {
+        match outcome {
+            Outcome::Ignored => return,
+            Outcome::Handled => {}
+            Outcome::Report(input) => self.inputs.push(input.into()),
         }
         self.needs_render = true;
     }
