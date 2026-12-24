@@ -17,6 +17,7 @@
 - **Breaking:** The example agent's own tools are in `tools.lua`, and the actor that has them is called `own-tools`. Before, the skill tool was made in `skills.lua` (`build` is now `tool`), in the actor `read-only-tools`.
 - **Breaking:** Removed `libs.generic-provider` and `libs.generic-tool`. Nothing read the types they declared, so a config can delete the calls.
 - ChatGPT: the conversation of a workflow agent with a typed answer can be compacted, and a conversation that used a tool you have since removed can go on. Both ended with `cannot encode internal tool name`.
+- `openai-provider` logs only warnings and errors unless `RUST_LOG` says otherwise.
 - `mock-plugin --name <name>` runs more than one mock provider in a config.
 - A tool source of `libs.tool` that has no `emit` of its own now answers a call with an error when its result can't be sent. The caller waited for ever.
 - **Breaking:** `libs.compositors.provider.json_lines` takes no filter any more; a translator passes on only what its process understands. `libs.compositors.private-tool-replies`, `libs.conversation-manager.settlement-ingress` and `inspector-transport` use the engine's clock, bus and JSON unless they are given others. nefor-pm brings the host functions for a nefor config with it (`lua/nefor-pm/host.lua`), and the mock provider's translator is `libs.mock-provider.translator`.

@@ -137,6 +137,11 @@ Budget errors add `retry` metadata with the same counters/category and
 `reason="attempts_exhausted"|"rounds_exhausted"`; cancellation has no exhaustion
 metadata. Nonbudget errors keep their existing classification.
 
+## Logging
+
+It writes only warnings and errors to stderr. Set `RUST_LOG=info` in the
+environment of nefor to see when it starts and what it requests.
+
 ## Opt-in raw wire logging
 
 Set `NEFOR_OPENAI_WIRE_LOG=1` in the environment inherited by Nefor to emit raw
