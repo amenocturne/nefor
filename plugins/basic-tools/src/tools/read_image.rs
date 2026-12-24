@@ -318,3 +318,6 @@ fn encode_base64(bytes: &[u8]) -> String {
     }
     out
 }
+
+#[cfg(test)]
+mod tests;

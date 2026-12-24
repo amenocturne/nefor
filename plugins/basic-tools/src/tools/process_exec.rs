@@ -49,3 +49,6 @@ fn parse_args(args: &Value) -> Result<Request, ToolError> {
         stdin,
     })
 }
+
+#[cfg(test)]
+mod tests;

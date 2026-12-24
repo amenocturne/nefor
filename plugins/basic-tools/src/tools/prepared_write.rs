@@ -407,3 +407,6 @@ fn io_error(path: &Path, error: io::Error) -> ToolError {
         message: error.to_string(),
     }
 }
+
+#[cfg(test)]
+mod tests;

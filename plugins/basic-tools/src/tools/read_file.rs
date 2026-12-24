@@ -348,3 +348,6 @@ fn valid_utf8_prefix_len(bytes: &[u8], path: &str, at_eof: bool) -> Result<usize
         Err(_) => Err(ToolError::NotUtf8 { path: path.into() }),
     }
 }
+
+#[cfg(test)]
+mod tests;

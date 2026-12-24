@@ -10,7 +10,6 @@ description = "File, image, and process operations behind Lua-defined tools, ove
 [[bin]]
 name = "basic-tools"
 path = "src/main.rs"
-test = false
 
 [dependencies]
 tokio = { workspace = true }

@@ -214,3 +214,6 @@ pub(super) fn changed_lines(old_content: &str, new_content: &str) -> usize {
 pub(super) fn byte_delta(old_len: usize, new_len: usize) -> isize {
     new_len as isize - old_len as isize
 }
+
+#[cfg(test)]
+mod tests;
