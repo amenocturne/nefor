@@ -3,12 +3,7 @@
 local mag = require("libs.mag-workspace")
 local tool = require("libs.tool")
 local tool_display = require("nefor.tool_display")
-
-local function field(label, source, path, kind, extra)
-  local value = { label = label, select = { source = source, path = path }, kind = kind }
-  for key, item in pairs(extra or {}) do value[key] = item end
-  return value
-end
+local field = tool_display.field
 
 local FILE_FIELD = field("file", "args", "file", "path")
 -- The file a workflow came from says more than its id.

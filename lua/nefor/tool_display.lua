@@ -14,6 +14,13 @@ function M.fields(values)
   return values
 end
 
+-- One field of a display. `extra` has `omit`, `sensitive` or, for a text, its bounds.
+function M.field(label, source, path, kind, extra)
+  local value = { label = label, select = { source = source, path = path }, kind = kind }
+  for key, item in pairs(extra or {}) do value[key] = item end
+  return value
+end
+
 local FIELD_KINDS = {
   text = true, scalar = true, status = true, path = true, bytes = true,
   list = true, structured = true,

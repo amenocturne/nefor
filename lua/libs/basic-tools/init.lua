@@ -22,14 +22,9 @@
 local tool = require("libs.tool")
 local approval = require("nefor.tool_approval")
 local tool_display = require("nefor.tool_display")
+local field = tool_display.field
 
 local M = {}
-
-local function field(label, source, path, kind, extra)
-  local value = { label = label, select = { source = source, path = path }, kind = kind }
-  for key, item in pairs(extra or {}) do value[key] = item end
-  return value
-end
 
 local function display(label, primary, fields, result)
   return {

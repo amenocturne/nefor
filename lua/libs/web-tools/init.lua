@@ -3,16 +3,12 @@
 -- need no approval is said here; what they do is the client's part.
 
 local tool = require("libs.tool")
+local tool_display = require("nefor.tool_display")
 
 local M = {}
 
-local function field(label, source, path, kind, omit)
-  return {
-    label = label,
-    select = { source = source, path = path },
-    kind = kind,
-    omit = omit,
-  }
+local function field(label, source, path, kind)
+  return tool_display.field(label, source, path, kind, { omit = "missing" })
 end
 
 local function composed_primary(parts)
@@ -28,7 +24,7 @@ local function content_display(label, primary, fields)
     compact = {
       label = label,
       primary = type(primary) == "string"
-        and field(primary, "args", primary, "scalar", "missing") or primary,
+        and field(primary, "args", primary, "scalar") or primary,
     },
     expanded = { label = label, fields = fields },
     result = {
@@ -42,7 +38,7 @@ local function content_display(label, primary, fields)
           max_lines = 40,
           max_bytes = 12000,
         },
-        field("results", "result", "results", "structured", "missing"),
+        field("results", "result", "results", "structured"),
       },
     },
     lifecycle = "delayed",
@@ -101,9 +97,9 @@ local function definitions(run, cancel)
       description = "Search the public web. Use separate calls for separate queries." .. citation_guidance,
       parameters = query_schema(),
       display = content_display("web search", "query", {
-        field("query", "args", "query", "scalar", "missing"),
-        field("recency days", "args", "recency_days", "scalar", "missing"),
-        field("domains", "args", "domains", "list", "missing"),
+        field("query", "args", "query", "scalar"),
+        field("recency days", "args", "recency_days", "scalar"),
+        field("domains", "args", "domains", "list"),
       }),
     },
     define {
@@ -114,9 +110,9 @@ local function definitions(run, cancel)
         line = { type = "integer", minimum = 0, description = "Optional zero-indexed line number." },
       }, { "url" }),
       display = content_display("web open page",
-        field("page", "args", "url", "path", "missing"), {
-        field("page", "args", "url", "path", "missing"),
-        field("line (zero-indexed)", "args", "line", "scalar", "missing"),
+        field("page", "args", "url", "path"), {
+        field("page", "args", "url", "path"),
+        field("line (zero-indexed)", "args", "line", "scalar"),
       }),
     },
     define {
@@ -127,12 +123,12 @@ local function definitions(run, cancel)
         link = { type = "integer", minimum = 0, description = "Numbered link from the opened page." },
       }, { "url", "link" }),
       display = content_display("web click", composed_primary({
-        field("target", "args", "url", "path", "missing"),
+        field("target", "args", "url", "path"),
         literal(" link "),
-        field("link", "args", "link", "scalar", "missing"),
+        field("link", "args", "link", "scalar"),
       }), {
-        field("page", "args", "url", "path", "missing"),
-        field("link", "args", "link", "scalar", "missing"),
+        field("page", "args", "url", "path"),
+        field("link", "args", "link", "scalar"),
       }),
     },
     define {
@@ -144,12 +140,12 @@ local function definitions(run, cancel)
       }, { "url", "pattern" }),
       display = content_display("web find", composed_primary({
         literal("“"),
-        field("pattern", "args", "pattern", "scalar", "missing"),
+        field("pattern", "args", "pattern", "scalar"),
         literal("” in "),
-        field("target", "args", "url", "path", "missing"),
+        field("target", "args", "url", "path"),
       }), {
-        field("pattern", "args", "pattern", "scalar", "missing"),
-        field("page", "args", "url", "path", "missing"),
+        field("pattern", "args", "pattern", "scalar"),
+        field("page", "args", "url", "path"),
       }),
     },
     define {
@@ -157,9 +153,9 @@ local function definitions(run, cancel)
       description = "Search the public web for images. This remains an image query on the provider wire." .. citation_guidance,
       parameters = query_schema(),
       display = content_display("web image search", "query", {
-        field("query", "args", "query", "scalar", "missing"),
-        field("recency days", "args", "recency_days", "scalar", "missing"),
-        field("domains", "args", "domains", "list", "missing"),
+        field("query", "args", "query", "scalar"),
+        field("recency days", "args", "recency_days", "scalar"),
+        field("domains", "args", "domains", "list"),
       }),
     },
     define {
@@ -170,12 +166,12 @@ local function definitions(run, cancel)
         page = { type = "integer", minimum = 0, description = "Zero-indexed PDF page number." },
       }, { "url", "page" }),
       display = content_display("web screenshot", composed_primary({
-        field("target", "args", "url", "path", "missing"),
+        field("target", "args", "url", "path"),
         literal(" page "),
-        field("page", "args", "page", "scalar", "missing"),
+        field("page", "args", "page", "scalar"),
       }), {
-        field("page reference", "args", "url", "path", "missing"),
-        field("page (zero-indexed)", "args", "page", "scalar", "missing"),
+        field("page reference", "args", "url", "path"),
+        field("page (zero-indexed)", "args", "page", "scalar"),
       }),
     },
   }

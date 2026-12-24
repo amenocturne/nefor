@@ -14,12 +14,7 @@ local tool = require("libs.tool")
 local instruction_display = require("nefor.instruction_display")
 local instruction_files = require("libs.instruction-files")
 local tool_display = require("nefor.tool_display")
-
-local function field(label, source, path, kind, extra)
-  local value = { label = label, select = { source = source, path = path }, kind = kind }
-  for key, item in pairs(extra or {}) do value[key] = item end
-  return value
-end
+local field = tool_display.field
 
 local function display(label, primary, fields, result_kind, result_text, result_fields, lifecycle)
   return {
