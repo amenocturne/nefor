@@ -78,9 +78,12 @@ enum Command {
 #[derive(Debug, Args)]
 #[group(skip)]
 pub(crate) struct Exec {
-    /// Print frontend events as JSON lines instead of completed answers
+    /// Print events as JSON lines instead of completed answers
     #[arg(long, global = true)]
     pub(crate) json: bool,
+    /// With --json, also print what a terminal would show
+    #[arg(long, global = true)]
+    pub(crate) screen: bool,
     /// Replace FILE with the last completed answer
     #[arg(short = 'o', long, global = true, value_name = "FILE")]
     pub(crate) output_last_message: Option<PathBuf>,
@@ -165,6 +168,9 @@ pub(crate) fn parse(args: Vec<OsString>) -> Result<Launch, clap::Error> {
                     return Err(usage("expected exec resume (ID | --last) [PROMPT]"));
                 }
                 opts.prompt = values.next();
+            }
+            if opts.screen && !opts.json {
+                return Err(usage("--screen requires --json"));
             }
             if opts.prompt.as_deref().is_some_and(|s| s.trim().is_empty()) {
                 return Err(usage("exec prompt cannot be blank"));

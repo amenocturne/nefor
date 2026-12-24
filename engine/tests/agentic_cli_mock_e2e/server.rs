@@ -211,13 +211,9 @@ fn server_socket_starts_with_projection_then_live_turn() {
     assert_eq!(snapshot["type"], "projection");
     assert!(snapshot["state"].to_string().contains("hello"));
     writeln!(socket, "{}", json!({"type":"prompt","text":"hello"})).unwrap();
-    // Both streams carry the display; leaving stdout unread can fill the pipe.
-    let (next, printed) = std::thread::scope(|scope| {
-        let printed = scope.spawn(|| turn(&mut output));
-        (turn(&mut feed), printed.join().unwrap())
-    });
+    let next = turn(&mut feed);
     assert_ne!(next["request_id"], first["request_id"]);
-    assert_eq!(printed, next);
+    assert_eq!(turn(&mut output), next);
     deadline::waiting_for("socket shutdown");
     std::thread::scope(|scope| {
         scope.spawn(|| std::io::copy(&mut feed, &mut std::io::sink()).unwrap());
@@ -250,7 +246,7 @@ fn server_displays_compaction_refusal_and_unavailable_usage() {
         return;
     }
     let dir = isolated_example("server-commands-");
-    let mut child = start(&dir, &["exec", "--json"]);
+    let mut child = start(&dir, &["exec", "--json", "--screen"]);
     let mut input = child.stdin.take().unwrap();
     let mut output = BufReader::new(child.stdout.take().unwrap());
     for (command, reply) in [("compact", "nothing to compact"), ("usage", "Unavailable:")] {

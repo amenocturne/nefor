@@ -145,7 +145,8 @@ enum Phase {
     Confirmed(u8),
 }
 fn output(opts: &Exec, line: &str, event: &Value) -> Result<()> {
-    if opts.json {
+    // `kind` marks what is meant for a terminal to draw.
+    if opts.json && (opts.screen || event["kind"].is_null()) {
         writeln!(io::stdout(), "{line}")?;
     }
     if event["type"] == "turn_finished" {
@@ -371,6 +372,7 @@ mod tests {
         let listener = UnixListener::bind(&channel).unwrap();
         let opts = Exec {
             json: false,
+            screen: false,
             output_last_message: None,
             control_socket: Some(dir.path().join("control")),
             one_shot: false,
@@ -446,6 +448,7 @@ mod tests {
         let listener = UnixListener::bind(&channel).unwrap();
         let opts = Exec {
             json: false,
+            screen: false,
             output_last_message: None,
             control_socket: Some(dir.path().join("control")),
             one_shot: true,

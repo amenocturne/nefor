@@ -15,6 +15,7 @@ for (const [action, expected] of [["stop", 0], ["SIGINT", 130], ["SIGTERM", 143]
     const lines = createInterface({ input: Readable.fromWeb(child.stdout) });
     for await (const line of lines) {
       const event = JSON.parse(line);
+      assert.equal(event.kind, undefined, "the screen needs --screen");
       if (event.type === "ready") {
         assert.equal(id, undefined);
         id = event.session_id;

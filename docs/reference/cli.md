@@ -46,7 +46,9 @@ provider does not stream. `-o FILE` or `--output-last-message FILE` replaces
 that file with the latest answer. Diagnostics go to stderr.
 
 `--json` writes the events forwarded by the config as JSON lines, not a
-single result object or the raw session log. The example agent reports a
+single result object or the raw session log. Add `--screen` to also get what a
+terminal would show, as lines with a `kind` such as `view`: they are many times
+larger than the events. The example agent reports a
 successful turn as, for example:
 
 ```json
@@ -81,7 +83,9 @@ per line on stdin, not as bare text. Examples:
 `steer` nudges the lead after a tool round rather than submitting another
 prompt. `cancel` interrupts the turn. `stop` ends the server; wait for
 `turn_finished` before sending it if you want the answer. Malformed input
-produces a diagnostic. EOF stops input, not the server.
+produces a diagnostic. EOF stops input, not the server. The replies to `compact`
+and `usage` are part of the screen only, so read them with `--json --screen` or
+through a control socket.
 
 `--one-shot` never reads stdin, so it can run inside a shell's `while read`
 loop. The prompt is always the argument; for a prompt from a file, use
@@ -90,7 +94,7 @@ loop. The prompt is always the argument; for a prompt from a file, use
 
 `--control-socket PATH` selects a local Unix socket instead of stdin. One
 client can attach and send the same controls. It receives the config's current
-projection first, then live events in order. A `view` event can be partial,
+projection first, then live events and the screen in order. A `view` event can be partial,
 where `{"kind":"kept"}` stands for the child in that place of the last view;
 attaching sends the full state first. `nefor` binds the socket before
 starting the engine; if it cannot, for example because a file is left at

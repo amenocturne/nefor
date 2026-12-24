@@ -56,6 +56,7 @@ fn exec_keeps_prompt_and_io_out_of_config_arguments() {
         "resume",
         "--last",
         "  ü\n",
+        "--screen",
         "--one-shot",
         "-o",
         "file",
@@ -70,7 +71,7 @@ fn exec_keeps_prompt_and_io_out_of_config_arguments() {
     let Frontend::Exec(e) = l.frontend else {
         panic!()
     };
-    assert!(e.json && e.one_shot);
+    assert!(e.json && e.screen && e.one_shot);
     assert_eq!(e.prompt.as_deref(), Some("  ü\n"));
     assert_eq!(e.output_last_message, Some("file".into()));
     assert_eq!(e.control_socket, Some("sock".into()));
@@ -120,6 +121,7 @@ fn invalid_forms_are_usage_errors() {
         &["exec", ""],
         &["exec", "resume", "id", " "],
         &["exec", "resume", "--last", ""],
+        &["exec", "--screen"],
         &["exec", "--one-shot"],
         &["exec", "--one-shot", " \n"],
         &["exec", "--one-shot", "resume", "id"],
