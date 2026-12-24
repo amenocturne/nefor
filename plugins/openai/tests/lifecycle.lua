@@ -1,3 +1,4 @@
+local root = ... or "."
 local function identity(value) return value end
 
 local function provider(dev, profile)
@@ -36,7 +37,7 @@ local function provider(dev, profile)
     end },
   }, { __index = _G })
   local file = "plugins/openai/lua/openai/init.lua"
-  local openai = assert(loadfile(file, "t", env))("openai", "/repo/" .. file)
+  local openai = assert(loadfile(root .. "/" .. file, "t", env))("openai", "/repo/" .. file)
   local model = openai.start { base_url = "http://localhost:11434/v1", model = "gemma3" }
   local replies = {}
   local function ask(text)

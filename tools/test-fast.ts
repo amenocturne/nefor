@@ -10,6 +10,7 @@ const tests = [
   "frontend_lua_test",
   "lines",
   "message_type_test",
+  "nefor_pm_test",
   "read_only_tools_test",
   "tool_constructor_test",
 ];
