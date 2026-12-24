@@ -40,10 +40,6 @@ fast:
 example:
     bun --no-env-file tools/test-example.ts
 
-# Physical no-IP mock startup and live Git Actions check (Apple Silicon only).
-stock-instruction-git binaries classifier:
-    uv run --offline --no-project tests/stock-instruction-git/witness.py '{{binaries}}' '{{classifier}}'
-
 # Exercise headless startup and sessions with mocks.
 headless: _build-headless
     bun --no-env-file tools/test-headless.ts
