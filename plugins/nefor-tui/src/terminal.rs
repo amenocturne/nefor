@@ -203,5 +203,4 @@ fn paint(
 }
 
 #[cfg(test)]
-#[path = "terminal_pump_tests.rs"]
-mod terminal_pump_tests;
+mod tests;
