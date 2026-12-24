@@ -1,46 +1,26 @@
 # git-worktree
 
-Creates, opens and locates Git worktrees. Create and open back MAG's
-`nefor.worktree` library.
+Creates, opens and finds Git worktrees. The worktree steps of a workflow
+(`nefor.worktree` in MAG) use it, and so does the search for instruction files.
 
-It executes three distinct operations:
-
-- `git_worktree_create` creates a new branch and worktree. Existing paths or local branches are errors; creation never adopts.
-- `git_worktree_open` validates an existing repository/path/branch triple without changing it. Opening never creates.
-- `git_worktree_root` takes `{ directory }` (an absolute directory path) and asks Git for the containing worktree root. It runs only `git -C <directory> rev-parse --show-toplevel`, inheriting the plugin's environment and retaining Git's discovery and trust checks. It does not choose an instruction scope when Git cannot return a root.
-
-Create and open require explicit absolute repository and worktree paths. Successful worktrees outlive the plugin request and the MAG run; this plugin has no removal, merge, inventory, or cleanup surface.
-
-## Input and output
-
-The plugin speaks JSON lines and knows nothing about nefor. It first writes
-`{"ready":true}`, then reads one request per line on stdin and writes one
-result per line on stdout, in completion order:
+It knows nothing about nefor. It writes `{"ready":true}`, then answers one request per
+line, in the order in which they finish:
 
 ```text
 in:  {"id":"7","operation":"git_worktree_root","args":{"directory":"/repo/src"}}
 out: {"id":"7","output":{"ok":true,"root":"/repo"}}
 ```
 
-On success, `output` is `{ ok: true, worktree }` for create/open or
-`{ ok: true, root }` for root discovery. A failure returns
-`{ ok: false, error: { operation, kind, message } }` with no root or worktree.
-A line that is not a request is reported on stderr and skipped.
+| Operation | Arguments; paths are absolute | What it does |
+| --- | --- | --- |
+| `git_worktree_create` | `repository`, `path`, `branch`, `base` | Makes a new branch from the commit `base`, and a worktree for it. If one of them exists, that is an error. |
+| `git_worktree_open` | `repository`, `path`, `branch` | Checks that this worktree exists and has this branch. Changes nothing. |
+| `git_worktree_root` | `directory` | Says which worktree the folder is in. |
 
-The plugin defines no model-facing tools. The `git_worktree_create` and
-`git_worktree_open` tools — descriptions, parameter schemas, display contracts,
-argument validation, and tool-gate advertisement — are Lua definitions in
-[`lua/libs/git-worktree`](../../lua/libs/git-worktree/init.lua), built with
-[`libs.tool`](../../lua/libs/tool/init.lua). Its owning actor,
-`libs.compositors.tools.git_worktree_actor_spec`, carries Actions requests to
-it and its results back, and announces `git-worktree.hello` on the bus once the
-plugin is ready.
+A failure is `{"ok":false,"error":{"operation","kind","message"}}` in `output`. A line that isn't a request is
+reported on stderr and skipped.
 
-## Teardown
+There is no operation to merge or remove a worktree: what it makes stays.
 
-Each Git command runs as the leader of its own process group. At EOF on stdin
-the plugin stops starting commands, kills the groups of the commands still
-running, reaps their leaders, writes the results they produced and exits.
-Effects already made stay: there is no retry or deletion during teardown, and
-callers must treat accepted effects as unknown if the process disappears
-before a result.
+When its stdin ends, it stops the Git commands that run, writes their results and exits. What
+they have done by then stays done.
