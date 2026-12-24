@@ -1,159 +1,97 @@
--- Startup barrier for prompt-bearing surfaces.
+-- Waits until all that the first request needs is there: the programs have said hello, and
+-- the gate offers the tools.
 --
--- A final plugin hello only proves spawn ordering. Readiness instead requires
--- explicit liveness from every actor the first turn needs and the complete
--- public tool catalog assembled by tool-gate.
---
--- There is no deadline: a program may take long to start, and one that exits
--- is reported by its `on_exit`. After `notice_after_ms`, `on_waiting(names)`
--- hears who is still missing, and hears again whenever that changes, the last
--- time with an empty list.
+-- There is no deadline. A program may take long to start, and whoever sees one exit says so
+-- with `forget`.
 
+local event = require("core.event")
+local replay = require("libs.sessions.replay")
 local tool_protocol = require("nefor.tool_protocol")
-local chat_protocol = require("nefor.chat_protocol")
+
 local M = {}
 
-local function set(values)
-  local out = {}
-  for _, value in ipairs(values or {}) do out[value] = true end
-  return out
+local function missing(required, there)
+  local names = {}
+  for _, name in ipairs(required) do
+    if not there[name] then names[#names + 1] = name end
+  end
+  table.sort(names)
+  return names
 end
 
-local function new_barrier(opts)
-  opts = opts or {}
-  local required_tools = set(opts.required_tools)
-  local required_actions = set(opts.required_actions)
-  local tool_sources = opts.tool_sources or {}
-  local live_plugins = {}
-  local advertised_tools, advertised_actions = {}, {}
-  local settled = false
-  local notice_due, noticed = false, ""
+-- `opts`:
+--
+--   required_plugins    the names of programs that have to be there
+--   required_provider() the provider whose models are in use, or nil. That can change.
+--   required_tools, tool_sources, tool_gate
+--                       tools that the gate of this name has to offer, and which source
+--                       brings which, { [source] = { tool, ... } }. Can be left out.
+--   is_ready()          whether the config itself is ready, if it has something to add
+--   on_ready()          called once, when all is there
+--   notice_after_ms, on_waiting(names)
+--                       after this time, who is missing, and again whenever that changes,
+--                       the last time with nobody
+--
+-- Returns `forget(name)`, for a program that has ended: nobody waits for it any more.
+function M.wait(opts)
+  local here, tools = {}, {} -- the programs and tools that are there, by name
+  local done, notice_due, noticed = false, false, ""
 
-  local function missing(required, observed)
-    local out = {}
-    for name in pairs(required) do
-      if not observed[name] then out[#out + 1] = name end
-    end
-    table.sort(out)
-    return out
+  local function missing_programs()
+    local required = { table.unpack(opts.required_plugins) }
+    required[#required + 1] = opts.required_provider()
+    return missing(required, here)
   end
 
-  local function missing_sources(missing_tools)
-    local missing_set = set(missing_tools)
-    local sources = {}
-    for source, tools in pairs(tool_sources) do
-      local lacks = false
-      for _, name in ipairs(tools) do lacks = lacks or missing_set[name] end
-      if lacks then sources[#sources + 1] = source end
+  local function missing_sources()
+    local without = {}
+    for source, names in pairs(opts.tool_sources or {}) do
+      if #missing(names, tools) > 0 then without[#without + 1] = source end
     end
-    table.sort(sources)
-    return sources
-  end
-
-  local function required_plugin_set()
-    local values = opts.required_plugins
-    if type(values) == "function" then values = values() end
-    local required = set(values)
-    if type(opts.required_provider) == "function" then
-      local provider = opts.required_provider()
-      if type(provider) == "string" and provider ~= "" then required[provider] = true end
-    end
-    return required
-  end
-
-  local function snapshot()
-    local plugins = missing(required_plugin_set(), live_plugins)
-    local tools = missing(required_tools, advertised_tools)
-    for _, action in ipairs(missing(required_actions, advertised_actions)) do tools[#tools + 1] = action end
-    table.sort(tools)
-    return {
-      ready = #plugins == 0 and #tools == 0 and (opts.is_ready == nil or opts.is_ready()),
-      missing_plugins = plugins,
-      missing_tools = tools,
-      missing_sources = missing_sources(tools),
-    }
+    table.sort(without)
+    return without
   end
 
   local function changed()
-    if settled then return end
-    local state = snapshot()
+    if done then return end
     -- Without the gate no source could bring its tools, so programs come first.
-    local names = #state.missing_plugins > 0 and state.missing_plugins or state.missing_sources
+    local names = missing_programs()
+    local programs_ready = #names == 0
+    if programs_ready then names = missing_sources() end
     local list = table.concat(names, ", ")
     if notice_due and list ~= noticed then
       noticed = list
       opts.on_waiting(names)
     end
-    if not state.ready then return end
-    settled = true
+    if not programs_ready or #missing(opts.required_tools or {}, tools) > 0 then return end
+    if opts.is_ready and not opts.is_ready() then return end
+    done = true
     if opts.on_ready then opts.on_ready() end
   end
 
-  local function observe(body, replayed)
-    if settled or replayed or type(body) ~= "table" then return end
-    local kind = body.kind
-    if type(kind) ~= "string" then return end
-
-    local plugin = kind:match("^(.+)%.hello$")
-    if plugin then live_plugins[plugin] = true end
-    if kind == chat_protocol.surface_ready.kind then live_plugins["chat-surface"] = true end
-
-    if kind == tool_protocol.registered.kind then
-      local replacement = {}
-      for _, schema in ipairs(body.tools or {}) do
-        if type(schema) == "table" and type(schema.name) == "string" then
-          replacement[schema.name] = true
-        end
-      end
-      advertised_tools = replacement
-      advertised_actions = set(body.workflow_actions)
-    end
-    changed()
-  end
-
-  local function give_notice()
-    notice_due = true
-    changed()
-  end
-
-  -- Whoever saw this program exit says so. Nobody waits for it any more.
-  local function forget(plugin)
-    live_plugins[plugin] = true
-    changed()
-  end
-
-  return {
-    observe = observe,
-    give_notice = give_notice,
-    forget = forget,
-    snapshot = snapshot,
-    settled = function() return settled end,
-  }
-end
-
-function M.wait(opts)
-  local json_decode = require("core.json_decode")
-  opts = opts or {}
-  local barrier = new_barrier(opts)
-  local replay = require("libs.sessions.replay")
-
   nefor.bus.on_event("*", function(entry)
-    if barrier.settled() then return end
-    local payload = type(entry) == "table" and entry.payload or nil
-    if type(payload) ~= "string" then return end
-    local env = json_decode.owned(payload)
-    if type(env) ~= "table" or type(env.body) ~= "table" then return end
-    if opts.tool_gate ~= nil and env.body.kind == tool_protocol.registered.kind
-        and (env.from ~= opts.tool_gate or env.type ~= "event" or not replay.original_broadcast_step(entry)) then
-      return
+    if done or not replay.broadcast_step(entry) then return end
+    local message = event.decode(entry)
+    if not message then return end
+    local program = message.kind:match("^(.+)%.hello$")
+    if program then
+      here[program] = true
+    elseif message.kind == tool_protocol.registered.kind and message.decoded.from == opts.tool_gate then
+      tools = {}
+      for _, tool in ipairs(message.body.tools) do tools[tool.name] = true end
     end
-    barrier.observe(env.body)
+    changed()
   end)
 
-  if opts.on_waiting then nefor.process.after(opts.notice_after_ms, barrier.give_notice) end
-  return barrier
-end
+  nefor.process.after(opts.notice_after_ms, function()
+    notice_due = true
+    changed()
+  end)
 
-M._new = new_barrier
+  return { forget = function(name)
+    here[name] = true
+    changed()
+  end }
+end
 
 return M
