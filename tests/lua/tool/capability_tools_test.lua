@@ -246,20 +246,10 @@ do -- a command says what it prints, and can be stopped, once, by who started it
   end
 end
 
-do -- wrong arguments reach no program
+do -- something that no program does
   fresh()
-  for id, case in pairs {
-    a = { "git_worktree_open", { repository = "/r", branch = "b" } },
-    b = { "shell.script", { cwd = "/p", script = "true", timeout = { present = false, milliseconds = 1 } } },
-    c = { "shell.script", { cwd = "/p", script = "true", timeout = 5 } },
-    d = { "process.exec", { cwd = "/p", argv = { "ls", false }, timeout = NO_TIMEOUT } },
-    e = { "read_file", { path = "x", offset = -1 } }, f = { "read_image", { path = "x", root = "/implicit" } },
-    g = { "write_file", { path = "x" } }, h = { "format_disk", {} },
-  } do
-    act("one", id, case[1], case[2])
-    assert(last("action.result", id).error, case[1])
-  end
-  eq({ files.lines, git.lines }, { {}, {} })
+  act("one", "a", "format_disk", {})
+  eq(last("action.result", "a").error, "Unknown action operation")
 end
 
 do -- the folder's instructions come first, now or later, and the action runs once

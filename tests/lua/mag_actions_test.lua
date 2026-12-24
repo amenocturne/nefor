@@ -1,6 +1,5 @@
 package.path = 'lua/?.lua;examples/nefor-agent/?.lua;' .. package.path
 local process = require('nodes.actions')
-local contracts = require('libs.actions.contracts')
 
 local function actor()
   local sent = {}
@@ -38,7 +37,6 @@ do
   assert(#sent == 1)
   local first = sent[1]
   assert(first.kind == 'action.request' and first.executor == 'actions' and first.operation == 'process.exec')
-  assert(contracts.validate(first.operation, first.args))
   assert(first.args.argv[3] == '$literal' and first.args.cwd == '.' and first.args.timeout.present == false)
   -- The request names its run, so the gate can scope instruction reminders.
   local invocation = first.invocation
@@ -108,23 +106,6 @@ do
   assert(sent[2].error:find('spawn failed', 1, true))
 end
 
-local function rejected(key, value)
-  local receive, sent = actor()
-  local invalid = fire('invalid', '1')
-  invalid.params[key] = value
-  receive(invalid)
-  assert(#sent == 1)
-  done(sent[1], 'invalid', '1')
-  assert(sent[1].error:find(key, 1, true))
-end
-rejected('argv', {})
-rejected('argv', {'true', 2})
-rejected('cwd', '')
-rejected('timeout', {present=false, milliseconds=1})
-for _, ms in ipairs({0, -1, 1.5, '25', 1e20}) do
-  rejected('timeout', {present=true, milliseconds=ms})
-end
-
 for _, ms in ipairs({25, 9223372036854775807, 9223372036854775000, 9223372036854720000}) do
   local receive, sent = actor()
   local input = fire('bounded', '1')
@@ -151,9 +132,6 @@ do
   receive(reply(sent[1], { kind = 'code', code = 7 }))
   assert(sent[2].output.wire == 'nefor.process.Result')
   assert(sent[2].output.value.termination.value.code == 7)
-  receive(step('graph.node.shell_script',
-    { script = '', cwd = '/repo', timeout = { present = false, milliseconds = 0 } }, '2'))
-  assert(#sent == 3 and sent[3].firing_id == '2' and sent[3].error:find('script', 1, true))
 end
 
 do
@@ -161,7 +139,6 @@ do
   local create = { repository = '/repo', path = '/wt', branch = 'topic', base = 'main' }
   receive(step('graph.node.worktree_create', create))
   assert(sent[1].operation == 'git_worktree_create' and sent[1].args.base == 'main')
-  assert(contracts.validate(sent[1].operation, sent[1].args))
   local worktree = { repository = '/repo', path = '/wt', branch = 'topic', head = 'abc' }
   receive { kind = 'action.result', caller = process.name, id = sent[1].id, output = { ok = true, worktree = worktree } }
   assert(sent[2].kind == 'graph.node.done' and sent[2].node_id == 'graph.node.worktree_create')
@@ -172,10 +149,4 @@ do
   receive { kind = 'action.result', caller = process.name, id = sent[3].id,
     output = { ok = false, error = { kind = 'branch-mismatch', message = 'wrong branch' } } }
   assert(sent[4].error == 'git_worktree_open: branch-mismatch: wrong branch')
-
-  local missing = { repository = '/repo', path = '/wt', branch = 'topic' }
-  receive(step('graph.node.worktree_create', missing, '2'))
-  assert(sent[5].error:find('base', 1, true))
-  receive(step('graph.node.worktree_open', { repository = '/repo', path = '', branch = 'topic' }, '2'))
-  assert(sent[6].error:find('path', 1, true))
 end

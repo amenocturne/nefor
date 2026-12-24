@@ -4,7 +4,6 @@
 --
 -- A node does one step at a time; other nodes and runs don't wait for it.
 local action = require("nefor.action_protocol")
-local contracts = require("libs.actions.contracts")
 local node = require("nodes.node")
 
 -- A program that fails still has a result. What it means is the workflow's call.
@@ -22,26 +21,16 @@ local function worktree(output)
   return nil, output.error.kind .. ": " .. output.error.message
 end
 
--- By the kind of the firing. The node's params are the action's arguments; the
--- ones in `filled` must not be empty, which MAG's types can't say.
+-- By the kind of the firing. The node's params are the action's arguments, and the program
+-- says what is wrong with them.
 local STEPS = {
-  ["graph.node.process_exec"] = { operation = "process.exec", result = process_result, filled = { "cwd" } },
-  ["graph.node.shell_script"] = { operation = "shell.script", result = process_result, filled = { "cwd", "script" } },
-  ["graph.node.worktree_create"] = { operation = "git_worktree_create", result = worktree,
-    filled = { "repository", "path", "branch", "base" } },
-  ["graph.node.worktree_open"] = { operation = "git_worktree_open", result = worktree,
-    filled = { "repository", "path", "branch" } },
+  ["graph.node.process_exec"] = { operation = "process.exec", result = process_result },
+  ["graph.node.shell_script"] = { operation = "shell.script", result = process_result },
+  ["graph.node.worktree_create"] = { operation = "git_worktree_create", result = worktree },
+  ["graph.node.worktree_open"] = { operation = "git_worktree_open", result = worktree },
 }
 
 local M = { name = "mag-actions", kinds = STEPS }
-
-local function check(step, params)
-  local _, err = contracts.validate(step.operation, params)
-  if err then return err end
-  for _, field in ipairs(step.filled) do
-    if params[field] == "" then return step.operation .. ": expected non-empty " .. field end
-  end
-end
 
 -- `executor` is the name of the actions actor.
 function M.new(publish, executor)
@@ -107,8 +96,6 @@ function M.new(publish, executor)
   local receive = node.receiver(M.kinds, {
     open = function() return {} end,
     fire = function(queue, firing)
-      local problem = check(STEPS[firing.kind], firing.params)
-      if problem then return publish(node.failed(firing, problem)) end
       queue[#queue + 1] = firing
       if #queue == 1 then start(queue) end
     end,

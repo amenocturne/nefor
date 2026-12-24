@@ -6,15 +6,21 @@
 --   caller <── action.result ─── this actor <── result ── program
 --
 -- It doesn't decide whether something may be done: who sends a request has asked before.
--- contracts.lua says which operations there are, and which program does each.
 local action = require("nefor.action_protocol")
-local contracts = require("libs.actions.contracts")
 local envelope = require("core.envelope")
 local event = require("core.event")
 local model_context = require("libs.model-context")
 local private_bodies = require("libs.private-bodies")
 
 local PROGRAM_LOST = "Capability backend lost; accepted outcomes are unknown"
+
+local FILES, GIT = "basic-tools", "git-worktree"
+-- The program that does each operation, and says what is wrong with its arguments.
+local PROGRAM_OF = {
+  read_file = FILES, read_image = FILES, write_file = FILES, ["shell.script"] = FILES, ["process.exec"] = FILES,
+  git_worktree_root = GIT, git_worktree_open = GIT, git_worktree_create = GIT,
+}
+local IS_COMMAND = { ["shell.script"] = true, ["process.exec"] = true }
 
 local M = {}
 
@@ -66,7 +72,7 @@ function M.new(opts)
   -- when it has, nobody hears of it.
   local function drop(request)
     close(request)
-    if request.cancellable then request.program.client.cancel(request.native_id) end
+    if IS_COMMAND[request.operation] then request.program.client.cancel(request.native_id) end
   end
 
   local function carry_out(request, args)
@@ -83,13 +89,12 @@ function M.new(opts)
     local operation = body.operation
     local request = { id = body.id, caller = caller, operation = operation }
     if open[key(caller, body.id)] then return end
-    local contract, problem = contracts.validate(operation, body.args)
-    if not contract then return answer(request, { error = problem }) end
-    local program = programs[contract.peer]
+    if not PROGRAM_OF[operation] then return answer(request, { error = "Unknown action operation" }) end
+    local program = programs[PROGRAM_OF[operation]]
     if not program or program.state ~= "live" then
       return answer(request, { error = "Action backend is not ready", error_code = code_of_loss(operation) })
     end
-    request.program, request.cancellable = program, contract.cancellable
+    request.program = program
     -- An id of its own: two callers can use the same one, and a caller can use one again
     -- while a late answer to the first is on its way.
     request.native_id = envelope.next_id("native-action")
