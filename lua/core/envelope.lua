@@ -14,8 +14,17 @@ function M.next_seq()
   return id_seq
 end
 
+-- These ids start over whenever a session is opened, so a saved one can come back. They
+-- have a counter of their own: with the one above, how many uuids were made before would
+-- decide whether that happens, and the tests that open a session twice couldn't count on it.
+-- ast-grep-ignore: changing-file-variable
+local last_id = 0
+
+-- An id for something that ends with this process. What must differ from everything saved
+-- takes uuid_lite.
 function M.next_id(prefix)
-  return prefix .. "-" .. M.next_seq()
+  last_id = last_id + 1
+  return prefix .. "-" .. last_id
 end
 
 -- Use the VM’s random seed so processes started in the same second do not share an ID sequence.
