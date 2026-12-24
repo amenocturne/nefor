@@ -16,6 +16,7 @@ function complete(id: string, cost: number, finish_reason: string, ...deltas: ob
 }
 
 let refused = false;
+const answering = Promise.withResolvers<void>(); // when it has begun the answer that never ends
 
 function answer(request: any): Response {
   const last = request.messages.at(-1);
@@ -30,6 +31,7 @@ function answer(request: any): Response {
   if (last.content.includes("silent")) {
     // It begins, and never ends.
     const beginning = new TextEncoder().encode(chunk("endless", { content: "Well, " }));
+    answering.resolve();
     return new Response(new ReadableStream({ start: (controller) => controller.enqueue(beginning) }), events);
   }
   if (last.content.includes("postcard")) {
@@ -65,8 +67,7 @@ const agent = Bun.spawn(
 );
 if (ask.includes("silent")) {
   // The program dies while the answer is on its way.
-  const requests = Bun.file("requests.jsonl");
-  while (!(await requests.exists()) || !(await requests.text()).includes("silent")) await Bun.sleep(50);
+  await Promise.race([answering.promise, agent.exited]);
   await Bun.sleep(500);
   const processes = Bun.spawnSync(["ps", "-axo", "pid=,command="]).stdout.toString().split("\n");
   const program = processes.find((line) => line.includes("openai-provider ") && line.includes(`localhost:${service.port}`));
