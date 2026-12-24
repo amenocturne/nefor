@@ -48,6 +48,8 @@ code already does.
   them; a file that needs banners to navigate probably needs splitting.
 - **The example config has its own standards.** `examples/nefor-agent/` reads
   like a guide to how Nefor works, with as many comments as that takes.
+- **What is left for later** is `TODO: ...`, saying what has to be done and when.
+  The push hook lists them all.
 - **Wrong comments.** Delete or fix any wrong comment in the change that touches
   the code.
 

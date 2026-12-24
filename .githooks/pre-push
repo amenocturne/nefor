@@ -7,4 +7,10 @@ cargo clippy --workspace --all-targets -- -D warnings
 echo "pre-push: running tests..."
 just test default
 
+todos=$(git grep -nE '(--|//|#) TODO:' -- ':!*.md' ':!.githooks' || true)
+if [ -n "$todos" ]; then
+  echo "pre-push: not done yet:"
+  echo "$todos"
+fi
+
 echo "pre-push: all checks passed."
