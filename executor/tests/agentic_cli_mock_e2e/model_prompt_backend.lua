@@ -45,7 +45,8 @@ nefor.on(nefor.name .. ".completion.request", function(body)
     return nefor.emit("completion.event", { request_id = id, event = "error", message = "expected mag-apply receipt" })
   end
   if #receipts == 0 or (scenario == "interrupt" and #receipts == 1) then
-    local call = mock.tool_call("mag-apply", { file = "probe" .. #receipts .. ".mag", content = program })
+    local call = mock.tool_calls {{ id = "apply-" .. #receipts, name = "mag-apply",
+      arguments = { file = "probe" .. #receipts .. ".mag", content = program } }}
     return complete(id, request.model, "", call.tool_calls)
   end
   local answer = nefor.json.encode(receipts)

@@ -36,15 +36,6 @@ local DEFAULT_DURATION_MS = 250
 local DEFAULT_CHUNK_CODEPOINTS = 16
 local DELAY_SLICE_MS = 100
 
-local tool_id_counter = 0
-
--- Fresh ids per call: consumers correlate tool results by exact id, so a
--- repeated id across turns would attach a later result to an earlier call.
-local function mint_tool_id(name)
-  tool_id_counter = tool_id_counter + 1
-  return "call_mock_" .. tostring(name):gsub("[^%w_]", "_") .. "_" .. tostring(tool_id_counter)
-end
-
 local function with_options(response, opts)
   opts = opts or {}
   response.reasoning = opts.reasoning
@@ -69,14 +60,15 @@ function M.tool_call(name, arguments, opts)
 end
 
 --- Several tool calls in one response: `{ { name, arguments }, ... }`.
---- Text may accompany them through `opts.text`.
+--- Text may accompany them through `opts.text`. A call without an `id` gets one
+--- when it is sent.
 function M.tool_calls(calls, opts)
   assert(type(calls) == "table" and #calls > 0, "mock.tool_calls: at least one call is required")
   local out = {}
   for i, call in ipairs(calls) do
     assert(type(call.name) == "string" and call.name ~= "",
       "mock.tool_calls: call " .. i .. " needs a name")
-    out[i] = { id = call.id or mint_tool_id(call.name), name = call.name, arguments = call.arguments or {} }
+    out[i] = { id = call.id, name = call.name, arguments = call.arguments or {} }
   end
   local response = with_options({ kind = "tool_calls", tool_calls = out }, opts)
   response.text = opts and opts.text or ""
@@ -180,6 +172,22 @@ function M.serve(config)
   local hello = config.hello == nil and {} or config.hello
 
   local in_flight = {}
+  local minted_tool_ids = 0
+
+  -- Fresh ids per call: consumers correlate tool results by exact id, so a
+  -- repeated id across turns would attach a later result to an earlier call.
+  local function mint_tool_id(tool_name)
+    minted_tool_ids = minted_tool_ids + 1
+    return "call_mock_" .. tool_name:gsub("[^%w_]", "_") .. "_" .. minted_tool_ids
+  end
+
+  local function with_ids(tool_calls)
+    local out = {}
+    for i, call in ipairs(tool_calls) do
+      out[i] = { id = call.id or mint_tool_id(call.name), name = call.name, arguments = call.arguments }
+    end
+    return out
+  end
 
   local function emit_event(request_id, event, fields)
     local body = fields or {}
@@ -248,7 +256,7 @@ function M.serve(config)
       text = text,
       finish_reason = response.kind == "tool_calls" and "tool_calls" or "stop",
       usage = { prompt_tokens = 0, completion_tokens = completion_tokens, model = model },
-      tool_calls = response.tool_calls,
+      tool_calls = response.tool_calls and with_ids(response.tool_calls),
       reasoning = reasoning_text,
     }
     emit_event(request_id, "usage", {

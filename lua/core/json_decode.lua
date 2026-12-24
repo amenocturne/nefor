@@ -4,6 +4,9 @@
 -- Returns nil and an error for invalid JSON, as `nefor.json.decode` does.
 local json = nefor.json
 local json_data = require("nefor.json_copy")
+
+-- The most recent parse, for all consumers together.
+-- ast-grep-ignore: changing-file-variable
 local previous_payload, previous_value
 
 local M = {}

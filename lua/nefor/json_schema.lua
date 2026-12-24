@@ -87,11 +87,9 @@ local function finite_number(value)
   return type(value) == "number" and value == value and value ~= math.huge and value ~= -math.huge
 end
 
-local function compiled_patterns()
-  return setmetatable({}, { __mode = "k" })
-end
-
-local PATTERNS = compiled_patterns()
+-- The compiled pattern of each checked schema. It goes away with its schema.
+-- ast-grep-ignore: changing-file-variable
+local PATTERNS = setmetatable({}, { __mode = "k" })
 
 local function check_node(schema, where)
   if not is_map(schema) then return nil, where .. " must be a schema object" end

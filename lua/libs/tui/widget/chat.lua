@@ -1,6 +1,8 @@
 local M = {}
 
--- What entries looked like when they were last drawn, see opts.entry_look.
+-- What entries looked like when they were last drawn, see opts.entry_look. A picture
+-- stays for the next frame and goes away with its entry.
+-- ast-grep-ignore: changing-file-variable
 local pictures = setmetatable({}, { __mode = "k" })
 
 -- opts.entry_look(entry) names the way an entry is shown now. Set it when

@@ -27,13 +27,10 @@ local NIL_SENTINEL = common.NIL_SENTINEL
 
 local M = {}
 
-local requests = 0
-
 -- Leave for another engine: a new session, or the saved one with this id. The
 -- terminal shows the next engine's screen as soon as that one draws.
 function M.open(state, operation, session_id)
-  requests = requests + 1
-  local request_id = "chat-transition-" .. requests
+  local request_id = "chat-transition-" .. require("core.envelope").uuid_lite()
   return shallow_merge(state, {
     input_value = "",
     completion = NIL_SENTINEL,

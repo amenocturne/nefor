@@ -15,11 +15,8 @@ local error_value = require("nefor.error")
 
 local M = {}
 
-local last_local_id = 0
-
 local function next_local_id()
-  last_local_id = last_local_id + 1
-  return "chat-local-entry-" .. last_local_id
+  return "chat-local-entry-" .. require("core.envelope").uuid_lite()
 end
 
 local function copy(entry)

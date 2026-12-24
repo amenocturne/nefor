@@ -1,10 +1,14 @@
 -- Register Lua actors and subprocess adapters so both can participate in the composition’s
 -- dispatch.
 
+local listen = require("core.listen")
+
+-- A process has one bus, so there is one list of who listens on it.
+-- ast-grep-ignore: changing-file-variable
 local M = {
   actors = {},
-
   installed = false,
+  saved = nil, -- the rows of the session that is resumed, known at the install
 }
 
 -- Register an actor. Two shapes:
@@ -15,9 +19,6 @@ local M = {
 --
 --   * Process owner — the actor reads stdout one line at a time and writes
 --     through its own `child` handle. It decides what reaches the bus.
-local saved
-local listen = require("core.listen")
-
 function M.spawn(spec)
   if type(spec) ~= "table" then
     error("actor.spawn: spec must be a table", 2)
@@ -42,20 +43,20 @@ function M.spawn(spec)
 
   -- Only attach after native registration has accepted a command actor.
   M.actors[#M.actors + 1] = spec
-  if M.installed then listen(spec.receive_msg, spec.read_old, saved) end
+  if M.installed then listen(spec.receive_msg, spec.read_old, M.saved) end
 end
 
 function M.install(rows)
   if M.installed then return end
-  saved = rows
-  for _, spec in ipairs(M.actors) do listen(spec.receive_msg, spec.read_old, saved) end
+  M.saved = rows
+  for _, spec in ipairs(M.actors) do listen(spec.receive_msg, spec.read_old, rows) end
   M.installed = true
 end
 
 -- Test-only: clear all registered actors and reset draining state.
 -- Production code should not call this.
 function M._reset()
-  saved = nil
+  M.saved = nil
   M.actors = {}
   M.installed = false
 end

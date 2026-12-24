@@ -96,10 +96,12 @@ local sessions, recorder_err = require("libs.sessions").new {
   root = settings.sessions_folder, allow_empty_handoff = launch.channel ~= nil,
 }
 if recorder_err then return stop(recorder_err) end
-local saved, problem
-if launch.session_id then
-  saved, problem = sessions.open_saved(launch.session_id, require("libs.conversation-manager.runtime").validate_import)
+local function open_saved()
+  if launch.session_id then
+    return sessions.open_saved(launch.session_id, require("libs.conversation-manager.runtime").validate_import)
+  end
 end
+local saved, problem = open_saved()
 
 -- === Who does it ===
 

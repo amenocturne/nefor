@@ -5,8 +5,9 @@ local M = {}
 
 local json = nefor.json
 
+-- Ids must differ within the whole process, so everyone counts together.
+-- ast-grep-ignore: changing-file-variable
 local id_seq = 0
-local id_counter = 0
 
 function M.next_seq()
   id_seq = id_seq + 1
@@ -14,24 +15,15 @@ function M.next_seq()
 end
 
 function M.next_id(prefix)
-  id_counter = id_counter + 1
-  return prefix .. "-" .. tostring(id_counter)
-end
-
-function M.advance_id_past(id_string)
-  local n = tonumber(id_string:match("%-(%d+)$"))
-  if n and n >= id_counter then
-    id_counter = n
-  end
+  return prefix .. "-" .. M.next_seq()
 end
 
 -- Use the VM’s random seed so processes started in the same second do not share an ID sequence.
 function M.uuid_lite()
-  id_seq = id_seq + 1
   return string.format(
     "rg-%d-%d-%d",
     os.time(),
-    id_seq,
+    M.next_seq(),
     math.random(0, 2 ^ 31 - 1)
   )
 end
@@ -86,11 +78,6 @@ end
 -- A third return value of "encoding" separates JSON errors from executor admission errors.
 function M.checked_emit_as(from, target, body)
   return emit_as(from, target, body, true)
-end
-
-function M._reset()
-  id_seq = 0
-  id_counter = 0
 end
 
 return M
