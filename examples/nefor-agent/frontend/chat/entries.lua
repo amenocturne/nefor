@@ -9,15 +9,11 @@ local tool_presentation = require("frontend.chat.tool_presentation")
 local raw_selector = require("frontend.chat.raw_selector")
 
 local STYLE = common.STYLE
-local CODE = { fg = common.C.md_code_fg, bg = common.C.md_code_block_bg }
+local text = common.text
 
 local M = {}
 
 -- === Pieces ===
-
-local function text(content, style, wrap)
-  return tui.text { content = content, style = style, wrap = wrap or "none" }
-end
 
 local function stack(rows)
   return tui.column { gap = 0, children = rows }
@@ -28,7 +24,7 @@ local function indent(value)
 end
 
 local function code_block(value, wrap)
-  return text(chat_format.pad_block(indent(value)), CODE, wrap or "word")
+  return text(chat_format.pad_block(indent(value)), STYLE.code, wrap or "word")
 end
 
 local function as_text(value)
@@ -40,7 +36,7 @@ end
 -- `queued` is set for a prompt that waits for the lead (queued_input.lua).
 local function user_entry(entry, queued)
   return common.bordered_box(tui.text { content = entry.text, wrap = "word" },
-    queued and STYLE.user_chrome_queued or STYLE.user_chrome)
+    queued and STYLE.user_queued or STYLE.user)
 end
 
 -- Reasoning opens by itself while it is all there is of the answer.
@@ -69,7 +65,7 @@ end
 -- keeps each part in place while the others come and go as the answer streams.
 local function assistant_entry(entry, expanded, place)
   local key = "transcript-assistant:" .. place
-  local body = entry.text ~= "" and common.md(entry.text) or nil
+  local body = entry.text ~= "" and common.markdown(entry.text) or nil
   if body then body.key = key .. ":body" end
   local function slot(name, row) return tui.column { key = name, gap = 0, children = { row } } end
   return stack {
@@ -89,7 +85,7 @@ end
 
 -- === Tool calls ===
 
-local function tool_style(entry) return entry.error and STYLE.tool_error or STYLE.tool_name end
+local function tool_style(entry) return entry.error and STYLE.status_danger or STYLE.tool_name end
 
 -- A path that is too long loses its beginning, not the file's name.
 local function path_header(entry, projection)
@@ -165,7 +161,7 @@ local function graph_result_header(entry, glyph)
   local parts = { glyph .. "mag result [async]", entry.invocation_label or name }
   if entry.duration_ms then parts[3] = chat_format.format_wall_clock_duration_ms(entry.duration_ms) end
   return text(table.concat(parts, " · "),
-    entry.status == "failed" and STYLE.graph_result_error or STYLE.graph_result_name)
+    entry.status == "failed" and STYLE.status_danger or STYLE.graph_result)
 end
 
 local function node_table(nodes)
@@ -216,8 +212,8 @@ local function compaction_header(entry)
   if entry.status ~= "complete" then return text(label, STYLE.system) end
   -- What the model remembers from before this line is the summary.
   return tui.row { gap = 1, children = {
-    text(label, STYLE.compaction_separator),
-    tui.expanded { child = tui.fill { char = "─", style = STYLE.compaction_separator } },
+    text(label, STYLE.user),
+    tui.expanded { child = tui.fill { char = "─", style = STYLE.user } },
   } }
 end
 

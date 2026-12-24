@@ -7,8 +7,8 @@
 local Entry = require("frontend.chat.entry")
 local common = require("frontend.chat.common")
 local raw_selector = require("frontend.chat.raw_selector")
-local shallow_merge = common.shallow_merge
-local NIL_SENTINEL = common.NIL_SENTINEL
+local with = common.with
+local NONE = common.NONE
 
 local M = {}
 
@@ -17,13 +17,13 @@ local M = {}
 function M.push_entry(state, entry)
   local entries = { table.unpack(state.entries) }
   entries[#entries + 1] = entry
-  return shallow_merge(state, { entries = entries })
+  return with(state, { entries = entries })
 end
 
 function M.replace_entry(state, index, entry)
   local entries = { table.unpack(state.entries) }
   entries[index] = entry
-  return shallow_merge(state, { entries = entries })
+  return with(state, { entries = entries })
 end
 
 -- The last entry `is_it` accepts, and its place.
@@ -38,7 +38,7 @@ local function is_answering(entry)
 end
 
 local function answering_index(state)
-  return find_last(state, is_answering) or NIL_SENTINEL
+  return find_last(state, is_answering) or NONE
 end
 
 -- An instruction file the lead read. Each shows once.
@@ -46,7 +46,7 @@ function M.add_instruction_file(state, notice)
   local seen = state.instruction_notice_ids
   if seen[notice.notice_id] then return state end
   return M.push_entry(
-    shallow_merge(state, { instruction_notice_ids = shallow_merge(seen, { [notice.notice_id] = true }) }),
+    with(state, { instruction_notice_ids = with(seen, { [notice.notice_id] = true }) }),
     Entry.agents_md(notice.path, notice.dir or notice.path, notice.text, notice.notice_id))
 end
 
@@ -62,10 +62,10 @@ local function append_delta(state, message_id, turn_id, extend)
   local index, entry = answer_entry(state, message_id)
   if entry then
     state = M.replace_entry(state, index, extend(entry))
-    return shallow_merge(state, { in_flight = answering_index(state), awaiting_answer = false })
+    return with(state, { in_flight = answering_index(state), awaiting_answer = false })
   end
   state = M.push_entry(state, extend(Entry.bind_canonical(Entry.assistant_stream(), message_id, turn_id)))
-  return shallow_merge(state, { in_flight = #state.entries, awaiting_answer = false })
+  return with(state, { in_flight = #state.entries, awaiting_answer = false })
 end
 
 function M.append_assistant_delta(state, delta, message_id, turn_id)
@@ -84,12 +84,12 @@ function M.finalize_assistant(state, text, model, duration_ms, message_id, turn_
     if entry.reasoning and entry.reasoning.streaming then entry = Entry.finalize_reasoning(entry) end
     if message_id then entry = Entry.bind_canonical(entry, message_id, turn_id) end
     state = M.replace_entry(state, index, Entry.finalize(entry, { text = text, model = model, duration_ms = duration_ms }))
-    state = shallow_merge(state, { in_flight = answering_index(state) })
+    state = with(state, { in_flight = answering_index(state) })
   elseif text or model or duration_ms then
     entry = Entry.bind_canonical(Entry.assistant_stream(), message_id, turn_id)
     state = M.push_entry(state, Entry.finalize(entry, { text = text, model = model, duration_ms = duration_ms }))
   end
-  return shallow_merge(state, { awaiting_answer = false, turn_started_at = NIL_SENTINEL })
+  return with(state, { awaiting_answer = false, turn_started_at = NONE })
 end
 
 -- Take back what streamed for a message that is no part of the transcript.
@@ -100,11 +100,11 @@ function M.discard_message(state, message_id)
       entries[#entries + 1] = entry
       if index == state.in_flight then in_flight = #entries end
     elseif index == state.in_flight then
-      in_flight = NIL_SENTINEL
+      in_flight = NONE
     end
   end
   if #entries == #state.entries then return state end
-  return shallow_merge(state, { entries = entries, in_flight = in_flight })
+  return with(state, { entries = entries, in_flight = in_flight })
 end
 
 local function change_answer(state, is_it, change)
@@ -140,7 +140,7 @@ function M.upsert_tool_call(state, id, name, arguments, display, turn_id)
     return M.replace_entry(state, index, Entry.set_tool_call(entry, name, arguments, display, turn_id))
   end
   local selector, raw_number = raw_selector.assign(state.raw_selector)
-  return shallow_merge(M.push_entry(state, Entry.tool_call(id, name, arguments, display, turn_id, raw_number)),
+  return with(M.push_entry(state, Entry.tool_call(id, name, arguments, display, turn_id, raw_number)),
     { raw_selector = selector })
 end
 
@@ -169,8 +169,8 @@ function M.close_lead_unit(state, keep_open_tools)
     end
     entries[index] = entry
   end
-  return shallow_merge(state, {
-    entries = entries, in_flight = NIL_SENTINEL, awaiting_answer = false, turn_started_at = NIL_SENTINEL,
+  return with(state, {
+    entries = entries, in_flight = NONE, awaiting_answer = false, turn_started_at = NONE,
   })
 end
 
@@ -188,13 +188,13 @@ function M.append_graph_result(state, entry)
   if not is_busy(state) then return M.push_entry(state, entry) end
   local waiting = { table.unpack(state.held_graph_results or {}) }
   waiting[#waiting + 1] = entry
-  return shallow_merge(state, { held_graph_results = waiting })
+  return with(state, { held_graph_results = waiting })
 end
 
 function M.flush_graph_results(state)
   if not state.held_graph_results then return state end
   for _, entry in ipairs(state.held_graph_results) do state = M.push_entry(state, entry) end
-  return shallow_merge(state, { held_graph_results = NIL_SENTINEL })
+  return with(state, { held_graph_results = NONE })
 end
 
 function M.flush_graph_results_if_stable(state)

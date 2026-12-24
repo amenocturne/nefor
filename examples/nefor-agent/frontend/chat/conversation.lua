@@ -18,8 +18,8 @@ local prompt = require("frontend.chat.prompt")
 local toasts = require("frontend.chat.toasts")
 local raw_selector = require("frontend.chat.raw_selector")
 local retry_notice = require("frontend.retry_notice")
-local shallow_merge = common.shallow_merge
-local NIL_SENTINEL = common.NIL_SENTINEL
+local with = common.with
+local NONE = common.NONE
 
 local M = {}
 
@@ -41,51 +41,51 @@ local function unrecorded_entries(state)
 end
 
 function on.active_changed(state, action)
-  return shallow_merge(state, {
+  return with(state, {
     conversation_id = action.conversation_id,
-    current_context_tokens = NIL_SENTINEL,
+    current_context_tokens = NONE,
     entries = unrecorded_entries(state),
-    in_flight = NIL_SENTINEL,
-    active_turn_id = NIL_SENTINEL,
-    active_turn_entry_start = NIL_SENTINEL,
+    in_flight = NONE,
+    active_turn_id = NONE,
+    active_turn_entry_start = NONE,
     raw_selector = raw_selector.initial(),
-    raw_tool_id = NIL_SENTINEL,
-    rewind_request = NIL_SENTINEL,
-    rewind_notice = NIL_SENTINEL,
+    raw_tool_id = NONE,
+    rewind_request = NONE,
+    rewind_notice = NONE,
   })
 end
 
 -- The actions that follow draw the whole conversation again.
 function on.snapshot_reset(state)
-  return shallow_merge(transcript.flush_graph_results(transcript.close_lead_unit(state)), {
+  return with(transcript.flush_graph_results(transcript.close_lead_unit(state)), {
     entries = {},
-    current_context_tokens = NIL_SENTINEL,
+    current_context_tokens = NONE,
     raw_selector = raw_selector.initial(),
-    raw_tool_id = NIL_SENTINEL,
+    raw_tool_id = NONE,
   })
 end
 
 function on.rewind_restored(state, action)
-  return shallow_merge(state, {
+  return with(state, {
     input_value = action.pending_edit.text or "",
-    rewind_request = NIL_SENTINEL,
+    rewind_request = NONE,
     rewind_notice = "Rewound to before this prompt — edit and send to continue",
     awaiting_answer = false,
-    in_flight = NIL_SENTINEL,
-    active_turn_id = NIL_SENTINEL,
-    active_turn_entry_start = NIL_SENTINEL,
-    queued_entry_id = NIL_SENTINEL,
-    sent_entry_id = NIL_SENTINEL,
+    in_flight = NONE,
+    active_turn_id = NONE,
+    active_turn_entry_start = NONE,
+    queued_entry_id = NONE,
+    sent_entry_id = NONE,
   })
 end
 
 -- A prompt was recorded. After a rewind, that is the edited one.
 function on.rewind_cleared(state)
   if not state.rewind_notice then return state end
-  return shallow_merge(state, {
+  return with(state, {
     input_value = "",
-    rewind_notice = NIL_SENTINEL,
-    rewind_request = NIL_SENTINEL,
+    rewind_notice = NONE,
+    rewind_request = NONE,
   })
 end
 
@@ -98,15 +98,15 @@ end
 function on.response_usage_updated(state, action)
   local usage = action.response_usage or {}
   if not measures_shown_model(state, usage) then return state end
-  return shallow_merge(state, {
-    current_context_tokens = context_usage.total(usage.latest_response_usage) or NIL_SENTINEL,
+  return with(state, {
+    current_context_tokens = context_usage.total(usage.latest_response_usage) or NONE,
   })
 end
 
 function on.response_usage_restored(state, action)
   local usage = action.response_usage or {}
   local tokens = measures_shown_model(state, usage) and context_usage.total(usage.latest_response_usage)
-  return shallow_merge(state, { current_context_tokens = tokens or NIL_SENTINEL })
+  return with(state, { current_context_tokens = tokens or NONE })
 end
 
 -- === Messages and tool calls ===
@@ -140,7 +140,7 @@ function on.assistant_completed(state, action)
   end
   local tokens = context_usage.total(terminal.latest_response_usage)
   if tokens and measures_shown_model(state, terminal) then
-    state = shallow_merge(state, { current_context_tokens = tokens })
+    state = with(state, { current_context_tokens = tokens })
   end
   return state
 end
@@ -150,7 +150,7 @@ end
 function on.message_discarded(state, action)
   local without = transcript.discard_message(state, action.message_id)
   if without == state then return state end
-  return shallow_merge(without, { turn_discarded_assistant = true })
+  return with(without, { turn_discarded_assistant = true })
 end
 
 -- While a saved session is read back, a tool call the message made can still
@@ -179,16 +179,16 @@ function on.restore_open_boundary(state, action)
   for index, entry in ipairs(state.entries) do
     if entry.turn_id == action.turn_id then first = index; break end
   end
-  return shallow_merge(state, { active_turn_id = action.turn_id, active_turn_entry_start = first })
+  return with(state, { active_turn_id = action.turn_id, active_turn_entry_start = first })
 end
 
 function on.turn_started(state, action)
-  if state.active_turn_id == action.turn_id then return shallow_merge(state, { awaiting_answer = true }) end
-  return shallow_merge(state, {
+  if state.active_turn_id == action.turn_id then return with(state, { awaiting_answer = true }) end
+  return with(state, {
     active_turn_id = action.turn_id,
     active_turn_entry_start = #state.entries + 1,
     awaiting_answer = true,
-    turn_discarded_assistant = NIL_SENTINEL,
+    turn_discarded_assistant = NONE,
   })
 end
 
@@ -249,17 +249,17 @@ end
 
 local function end_turn(state, action)
   state = toasts.drop(state, "turn_id", action.turn_id)
-  return shallow_merge(settle_answer(state, action.terminal), {
-    active_turn_id = NIL_SENTINEL,
-    active_turn_entry_start = NIL_SENTINEL,
-    turn_discarded_assistant = NIL_SENTINEL,
+  return with(settle_answer(state, action.terminal), {
+    active_turn_id = NONE,
+    active_turn_entry_start = NONE,
+    turn_discarded_assistant = NONE,
   })
 end
 
 function on.turn_completed(state, action)
   local model = (action.terminal or {}).model
   return transcript.flush_graph_results_if_stable(
-    shallow_merge(end_turn(state, action), { last_turn_model = model }))
+    with(end_turn(state, action), { last_turn_model = model }))
 end
 
 -- End a turn that gave no answer, and say why.
@@ -311,8 +311,8 @@ function on.compaction_pending(state, action)
 end
 
 function on.compaction_completed(state, action)
-  return shallow_merge(compaction_ended(state, action.compaction, "complete"), {
-    current_context_tokens = NIL_SENTINEL,
+  return with(compaction_ended(state, action.compaction, "complete"), {
+    current_context_tokens = NONE,
   })
 end
 
@@ -353,9 +353,9 @@ end
 
 function M.rewind_rejected(msg, state)
   if not state.rewind_request or msg.request_id ~= state.rewind_request.request_id then return state, {} end
-  return shallow_merge(state, {
-    rewind_request = NIL_SENTINEL,
-    rewind_notice = NIL_SENTINEL,
+  return with(state, {
+    rewind_request = NONE,
+    rewind_notice = NONE,
     popup = {
       variant = "warning",
       title = "Rewind unavailable",
@@ -372,7 +372,7 @@ end
 -- conversation it ended with, or its rows one by one with workflow results
 -- between them.
 function M.show_saved(state, saved)
-  state = shallow_merge(state, { conversations = saved })
+  state = with(state, { conversations = saved })
   return carry_out(state, conversations.saved_conversation(saved))
 end
 
@@ -394,14 +394,14 @@ function M.show_replayed_rows(state, staged)
     if entry.kind == "tool_call" and entry.output == nil then entry = Entry.mark_historical_unsettled(entry) end
     entries[i] = entry.streaming and Entry.finalize(entry) or entry
   end
-  return shallow_merge(state, {
+  return with(state, {
     entries = entries,
-    conversation_id = staged.conversation_id or NIL_SENTINEL,
+    conversation_id = staged.conversation_id or NONE,
     conversations = staged.conversations,
     raw_selector = staged.raw_selector,
-    current_context_tokens = staged.current_context_tokens or NIL_SENTINEL,
-    awaiting_answer = false, in_flight = NIL_SENTINEL, active_turn_id = NIL_SENTINEL,
-    active_turn_entry_start = NIL_SENTINEL, turn_started_at = NIL_SENTINEL,
+    current_context_tokens = staged.current_context_tokens or NONE,
+    awaiting_answer = false, in_flight = NONE, active_turn_id = NONE,
+    active_turn_entry_start = NONE, turn_started_at = NONE,
   })
 end
 

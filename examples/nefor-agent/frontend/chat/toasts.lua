@@ -3,7 +3,7 @@
 
 local common = require("frontend.chat.common")
 local clock = require("frontend.chat.clock")
-local shallow_merge = common.shallow_merge
+local with = common.with
 
 local M = {}
 
@@ -14,7 +14,7 @@ function M.drop(state, field, value)
   for _, toast in ipairs(state.toasts) do
     if toast[field] ~= value then kept[#kept + 1] = toast end
   end
-  return shallow_merge(state, { toasts = kept })
+  return with(state, { toasts = kept })
 end
 
 -- A toast replaces the one shown under the same id. One that belongs to a turn
@@ -23,8 +23,8 @@ function M.add(state, toast)
   state = M.drop(state, "id", toast.id)
   local toasts = {}
   for _, shown in ipairs(state.toasts) do toasts[#toasts + 1] = shown end
-  toasts[#toasts + 1] = shallow_merge(toast, { started_at_ms = clock.now_ms() })
-  return shallow_merge(state, { toasts = toasts })
+  toasts[#toasts + 1] = with(toast, { started_at_ms = clock.now_ms() })
+  return with(state, { toasts = toasts })
 end
 
 return M

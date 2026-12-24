@@ -7,22 +7,22 @@ local clock = require("frontend.chat.clock")
 local inspector_state = require("frontend.chat.inspector_state")
 local short_duration_ms = require("frontend.chat.chat_format").short_duration_ms
 local run_projection = require("nefor.mag_run_projection")
-local STYLE   = common.STYLE
-local CURSOR_ROW_STYLE = common.CURSOR_ROW_STYLE
-local shallow_merge = common.shallow_merge
-local NIL_SENTINEL = common.NIL_SENTINEL
+local STYLE = common.STYLE
+local text = common.text
+local with = common.with
+local NONE = common.NONE
 
 local M = { MAX_WIDTH = 36, LINGER_MS = 2000 }
 
 -- How a node row looks. Killed and failed differ in the inspector's words, not
 -- here: both read as stopped, in red.
 local LOOK = {
-  pending = { glyph = "○", style = STYLE.panel_pending },
-  running = { glyph = "●", style = STYLE.panel_running },
-  waiting = { glyph = "○", style = STYLE.panel_pending },
-  done    = { glyph = "✓", style = STYLE.panel_done },
-  failed  = { glyph = "⊗", style = STYLE.panel_error },
-  killed  = { glyph = "⊗", style = STYLE.panel_error },
+  pending = { glyph = "○", style = STYLE.status_dim },
+  running = { glyph = "●", style = STYLE.status_warn },
+  waiting = { glyph = "○", style = STYLE.status_dim },
+  done    = { glyph = "✓", style = STYLE.status_ok },
+  failed  = { glyph = "⊗", style = STYLE.status_danger },
+  killed  = { glyph = "⊗", style = STYLE.status_danger },
 }
 
 local ENDED = { done = true, failed = true, killed = true }
@@ -73,17 +73,13 @@ local advance_group_activity = run_projection.advance_group_activity
 local build_nodes = run_projection.build_nodes
 local group_elapsed_ms = run_projection.group_elapsed_ms
 
-local function text(content, style, wrap)
-  return tui.text { content = content, style = style, wrap = wrap or "none" }
-end
-
 local function name_widget(name, style)
   return tui.expanded { fit = "loose", child = text(name, style, "ellipsis") }
 end
 
 local function node_row_widget(row, now_ms, selected)
   local node, look = row.logical_node, LOOK[row.logical_node.status]
-  local style = selected and CURSOR_ROW_STYLE or look.style
+  local style = selected and STYLE.cursor_row or look.style
   local count = node.display_count
   return tui.row { gap = 0, children = {
     text(string.rep("  ", row.depth) .. look.glyph .. " ", style),
@@ -120,7 +116,7 @@ end
 
 local function run_header_widget(row, now_ms, selected, active_turn_id)
   local run = row.run
-  local style = selected and CURSOR_ROW_STYLE or STYLE.footer
+  local style = selected and STYLE.cursor_row or STYLE.footer
   local lead = run.principal == "lead"
   local extra = (run.rejected > 0 and " ✗" .. run.rejected .. " rej" or "")
     .. (run.noops > 0 and " ⊘" .. run.noops or "")
@@ -215,7 +211,7 @@ end
 function M.panel(state)
   local now_ms = clock.now_ms()
   local focused = state.focus == "sidebar"
-  local title_style = focused and STYLE.popup_user or STYLE.footer
+  local title_style = focused and STYLE.popup or STYLE.footer
   local children = {
     text(focused and "▌ Workflows · focused" or "Workflows", title_style),
     text(string.rep("─", 30), title_style),
@@ -229,7 +225,7 @@ function M.panel(state)
     else
       children[#children + 1] = node_row_widget(row, now_ms, i == cursor)
       if row.stale_text then
-        children[#children + 1] = text(string.rep("  ", row.depth + 2) .. row.stale_text, STYLE.panel_stale)
+        children[#children + 1] = text(string.rep("  ", row.depth + 2) .. row.stale_text, STYLE.status_danger)
       end
     end
   end
@@ -257,7 +253,7 @@ function M.vertical_separator()
   return tui.constrained {
     min_width = 1,
     max_width = 1,
-    child = tui.fill { char = "│", style = STYLE.panel_separator },
+    child = tui.fill { char = "│", style = STYLE.footer },
   }
 end
 
@@ -275,7 +271,7 @@ end
 local update_run = inspector_state.update_run
 
 local function with_nodes(run, changed, now_ms)
-  local nodes = shallow_merge(run.nodes, changed)
+  local nodes = with(run.nodes, changed)
   return { nodes = nodes, group_activity = advance_group_activity(run, nodes, now_ms) }
 end
 
@@ -285,13 +281,13 @@ local function update_node(state, msg, now_ms, change)
     local patch = node and change(node)
     if not patch then return nil end
     patch.last_activity_ms = now_ms
-    return with_nodes(run, { [msg.id] = shallow_merge(node, patch) }, now_ms)
+    return with_nodes(run, { [msg.id] = with(node, patch) }, now_ms)
   end)
 end
 
 local function ended(node, status, now_ms)
   if ENDED[node.status] then return node end
-  return shallow_merge(node, {
+  return with(node, {
     status = status, finished_at_ms = now_ms,
     settled_at_ms = node.settled_at_ms or (node.status == "working" and now_ms or nil),
   })
@@ -299,9 +295,9 @@ end
 
 local function add_run(state, run)
   if state.runs[run.run_id] then return state end
-  run = shallow_merge({ nodes = {}, logical_nodes = {}, unfolded = {}, arrivals = {}, firings = {},
+  run = with({ nodes = {}, logical_nodes = {}, unfolded = {}, arrivals = {}, firings = {},
     capabilities = {}, activity_seq = 0, rejected = 0, noops = 0 }, run)
-  return shallow_merge(state, { runs = shallow_merge(state.runs, { [run.run_id] = run }) })
+  return with(state, { runs = with(state.runs, { [run.run_id] = run }) })
 end
 
 function M.run_started(state, msg, now_ms)
@@ -328,8 +324,8 @@ function M.actor_spawned(state, msg, now_ms)
   return update_run(state, msg.run_id, function(run)
     local seq = 1 -- spawn order, for runs that declare no nodes
     for _ in pairs(run.nodes) do seq = seq + 1 end
-    local node = run.nodes[msg.id] or shallow_merge(inspector_state.spawned(msg), { seq = seq })
-    return { nodes = shallow_merge(run.nodes, { [msg.id] = shallow_merge(node, {
+    local node = run.nodes[msg.id] or with(inspector_state.spawned(msg), { seq = seq })
+    return { nodes = with(run.nodes, { [msg.id] = with(node, {
       status = "pending", last_activity_ms = now_ms,
     }) }) }
   end)
@@ -342,7 +338,7 @@ end
 -- An activation starts. `started_at_ms` keeps the first one.
 function M.actor_busy(state, msg, now_ms)
   return update_node(state, msg, now_ms, function(node)
-    return { status = "working", started_at_ms = node.started_at_ms or now_ms, settled_at_ms = NIL_SENTINEL,
+    return { status = "working", started_at_ms = node.started_at_ms or now_ms, settled_at_ms = NONE,
       activation_started_at_ms = node.status == "working" and node.activation_started_at_ms or now_ms }
   end)
 end
@@ -387,7 +383,7 @@ local function run_ended(state, msg, now_ms, status, node_status, failure)
   return update_run(state, msg.run_id, function(run)
     local nodes = {}
     for id, node in pairs(run.nodes) do nodes[id] = ended(node, node_status, now_ms) end
-    return shallow_merge(with_nodes(run, nodes, now_ms), {
+    return with(with_nodes(run, nodes, now_ms), {
       completed_at_ms = run.completed_at_ms or now_ms, status = status, failure = failure,
     })
   end)
@@ -405,7 +401,7 @@ end
 
 function M.toggle_fold(state, run_id, key)
   return update_run(state, run_id, function(run)
-    return { unfolded = shallow_merge(run.unfolded, { [key] = not run.unfolded[key] or NIL_SENTINEL }) }
+    return { unfolded = with(run.unfolded, { [key] = not run.unfolded[key] or NONE }) }
   end)
 end
 

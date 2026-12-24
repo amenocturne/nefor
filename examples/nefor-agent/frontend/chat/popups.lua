@@ -15,8 +15,6 @@ local run_panel     = require("frontend.chat.run_panel")
 local model_selection = require("frontend.chat.model_selection")
 
 local STYLE         = common.STYLE
-local MARKDOWN_THEME = common.MARKDOWN_THEME
-local CURSOR_ROW_STYLE = common.CURSOR_ROW_STYLE
 local compact       = common.compact
 
 local M = {}
@@ -50,15 +48,15 @@ end
 
 function views.help(_state, popup, help_text)
   return frame(popup, {
-    title = "── help ──", style = STYLE.popup_user, width = "60%", height = "60%",
+    title = "── help ──", style = STYLE.popup, width = "60%", height = "60%",
     children = { text(help_text()), text("(Esc / Q / Enter to close)", STYLE.status_dim) },
   })
 end
 
 local MESSAGE = {
-  info    = { glyph = "ℹ", style = STYLE.popup_info },
+  info    = { glyph = "ℹ", style = STYLE.popup },
   warning = { glyph = "⚠", style = STYLE.popup_warn },
-  error   = { glyph = "✕", style = STYLE.popup_danger },
+  error   = { glyph = "✕", style = STYLE.status_danger },
 }
 
 local function message(_state, popup)
@@ -67,7 +65,7 @@ local function message(_state, popup)
     title = string.format(" %s %s %s ", popup.variant, look.glyph, popup.title or ""),
     style = look.style, width = "60%", height = "50%",
     children = compact {
-      tui.markdown { source = popup.body or "", theme = MARKDOWN_THEME, wrap = "word" },
+      common.markdown(popup.body or ""),
       popup.source and text("from: " .. popup.source, STYLE.footer) or nil,
       text("Esc / Q to close", STYLE.status_dim),
     },
@@ -86,7 +84,7 @@ end
 function views.terminate_workflow(_state, popup)
   local all = popup.scope == "all"
   return frame(popup, {
-    title = all and " terminate ALL workflows " or " terminate workflow ", style = STYLE.popup_danger,
+    title = all and " terminate ALL workflows " or " terminate workflow ", style = STYLE.status_danger,
     width = "60%", height = "35%",
     children = {
       text(all and "Terminate every active MAG workflow, including the lead?"
@@ -100,13 +98,13 @@ end
 
 local function picker(popup, spec)
   return frame(popup, {
-    title = spec.title, style = STYLE.popup_user, width = spec.width, height = spec.height,
+    title = spec.title, style = STYLE.popup, width = spec.width, height = spec.height,
     children = {
       picker_widget.view({
         state        = { cursor = popup.cursor },
         entries      = function() return spec.rows end,
         format_entry = spec.format,
-        cursor_style = CURSOR_ROW_STYLE,
+        cursor_style = STYLE.cursor_row,
         row_style    = STYLE.status,
         show_search  = false,
         empty_style  = STYLE.status_dim,
@@ -224,11 +222,11 @@ end
 function views.model_picker(state, popup)
   local lines, rows = M.model_picker_lines(state)
   local selected = rows[picker_widget.clamp_cursor(popup.cursor, #rows)]
-  if selected then lines[selected.visual_start].style = CURSOR_ROW_STYLE end
+  if selected then lines[selected.visual_start].style = STYLE.cursor_row end
   lines[#lines + 1] = text("", STYLE.status, "none")
   lines[#lines + 1] = text("↑/↓ select · Enter pick · Esc close · type to filter", STYLE.status_dim, "none")
   return frame(popup, {
-    title = "── pick a model ──", style = STYLE.popup_user, width = "60%", height = "60%", gap = 0,
+    title = "── pick a model ──", style = STYLE.popup, width = "60%", height = "60%", gap = 0,
     children = lines,
   })
 end
@@ -238,7 +236,7 @@ end
 -- Opened from the sidebar on one node (`actor_ids` are its actors), on a whole
 -- run, or on the last completed run (`completed_archive`).
 
-local function actor_heading(actor_id) return text("· " .. actor_id, STYLE.popup_user, "none") end
+local function actor_heading(actor_id) return text("· " .. actor_id, STYLE.popup, "none") end
 
 local function last_activity(last_ms, last_kind)
   if not last_ms then return text("no activity observed yet", STYLE.status_dim) end
@@ -251,7 +249,7 @@ local function assignment_widget(state, run_id, group)
   local is_agent, assignment = inspector_state.agent_assignment(state, run_id, group)
   if not is_agent then return nil end
   return tui.column { gap = 0, children = {
-    text("Initial assignment", STYLE.popup_user, "none"),
+    text("Initial assignment", STYLE.popup, "none"),
     text(assignment or "Not observed.", assignment and STYLE.status or STYLE.status_dim, "word"),
   } }
 end
@@ -362,7 +360,7 @@ function views.node_inspector(state, popup)
   return frame(popup, {
     title = "── " .. (popup.node_path and "node · " .. table.concat(popup.node_path, " / ")
       or "run · " .. run_panel.run_title(run)) .. " ──",
-    style = STYLE.popup_user, width = "90%", height = "90%",
+    style = STYLE.popup, width = "90%", height = "90%",
     header = tui.column { gap = 0, children = header },
     children = children,
     footer = text((popup.unseen and "* unseen output · " or "")

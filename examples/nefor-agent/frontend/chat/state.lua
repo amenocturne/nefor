@@ -2,7 +2,7 @@
 -- (controller.lua) returns a copy with its changes, and view.lua draws it.
 --
 -- This is the whole list. A field that starts as nil is there only while what it
--- stands for is, and `NIL_SENTINEL` in a change clears it.
+-- stands for is, and `NONE` in a change clears it.
 
 local conversations = require("frontend.chat.conversations")
 local raw_selector = require("frontend.chat.raw_selector")

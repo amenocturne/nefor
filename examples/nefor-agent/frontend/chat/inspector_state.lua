@@ -6,7 +6,7 @@
 local tool_protocol = require("nefor.tool_protocol")
 local provider_protocol = require("nefor.provider_protocol")
 local common = require("frontend.chat.common")
-local shallow_merge = common.shallow_merge
+local with = common.with
 
 local M = { STALE_MS = 30000 }
 
@@ -15,13 +15,13 @@ function M.update_run(state, run_id, change)
   local run = state.runs[run_id]
   local patch = run and change(run)
   if not patch then return state end
-  return shallow_merge(state, { runs = shallow_merge(state.runs, { [run_id] = shallow_merge(run, patch) }) })
+  return with(state, { runs = with(state.runs, { [run_id] = with(run, patch) }) })
 end
 
 local function update_node(state, run_id, actor_id, change)
   return M.update_run(state, run_id, function(run)
     local node = run.nodes[actor_id]
-    return node and { nodes = shallow_merge(run.nodes, { [actor_id] = shallow_merge(node, change(node)) }) }
+    return node and { nodes = with(run.nodes, { [actor_id] = with(node, change(node)) }) }
   end)
 end
 
@@ -32,18 +32,18 @@ local function append_stream(state, run_id, actor_id, binding, value, now_ms, ca
   return M.update_run(state, run_id, function(run)
     local node = run.nodes[actor_id]
     if not node then return nil end
-    local items = shallow_merge(node.streams[binding])
+    local items = with(node.streams[binding] or {}, {})
     local last = items[#items]
     if last and JOINED[value.kind] and last.value.kind == value.kind
         and last.capability_id == call.id and last.batch_id == call.batch_id then
       local text = last.value.text .. value.text
-      items[#items] = shallow_merge(last, { value = shallow_merge(last.value, { text = text }), at_ms = now_ms })
+      items[#items] = with(last, { value = with(last.value, { text = text }), at_ms = now_ms })
     else
       items[#items + 1] = { value = value, seq = run.activity_seq + 1, at_ms = now_ms, actor_id = actor_id,
         capability_id = call.id, batch_id = call.batch_id }
     end
-    return { activity_seq = run.activity_seq + 1, nodes = shallow_merge(run.nodes, {
-      [actor_id] = shallow_merge(node, { streams = shallow_merge(node.streams, { [binding] = items }),
+    return { activity_seq = run.activity_seq + 1, nodes = with(run.nodes, {
+      [actor_id] = with(node, { streams = with(node.streams, { [binding] = items }),
         last_activity_ms = now_ms, last_activity_kind = binding }),
     }) }
   end)
@@ -73,22 +73,22 @@ function M.spawned(msg)
 end
 
 function M.arrival(state, msg, now_ms)
-  local arrival = shallow_merge(msg, { at_ms = now_ms })
+  local arrival = with(msg, { at_ms = now_ms })
   state = M.update_run(state, msg.run_id, function(run)
-    return { arrivals = shallow_merge(run.arrivals, { [msg.arrival_id] = arrival }) }
+    return { arrivals = with(run.arrivals, { [msg.arrival_id] = arrival }) }
   end)
   return update_node(state, msg.run_id, msg.from, function(node)
-    return { outputs = shallow_merge(node.outputs, { [msg.wire] = arrival }),
+    return { outputs = with(node.outputs, { [msg.wire] = arrival }),
       last_output = arrival, last_activity_ms = now_ms, last_activity_kind = "output" }
   end)
 end
 
 function M.firing(state, msg, now_ms)
   state = M.update_run(state, msg.run_id, function(run)
-    return { firings = shallow_merge(run.firings, { [msg.firing_id] = msg.arrivals }) }
+    return { firings = with(run.firings, { [msg.firing_id] = msg.arrivals }) }
   end)
   return update_node(state, msg.run_id, msg.id, function(node)
-    local inputs = shallow_merge(node.inputs)
+    local inputs = with(node.inputs, {})
     for _, ref in ipairs(msg.arrivals) do
       local arrival = state.runs[msg.run_id].arrivals[ref.arrival_id]
       if arrival then inputs[arrival.wire] = arrival end
@@ -106,12 +106,12 @@ function M.diagnostic(state, msg, now_ms)
   if d.kind == "unused_tool_results" then
     return update_node(state, msg.run_id, msg.from, function(node)
       local unused = node.unused_tool_results or {}
-      local slots = shallow_merge(unused[d.firing_id])
+      local slots = with(unused[d.firing_id] or {}, {})
       for _, slot in ipairs(d.slots or {}) do
         slots[slot.index] = { disposition = "never_model_facing", tool_call_id = slot.id,
           status = slot.status, reason = d.reason }
       end
-      return { unused_tool_results = shallow_merge(unused, { [d.firing_id] = slots }) }
+      return { unused_tool_results = with(unused, { [d.firing_id] = slots }) }
     end)
   end
   return append_stream(state, msg.run_id, msg.from, "diagnostic",
@@ -174,7 +174,7 @@ function M.call_started(state, msg, now_ms)
   local call = { id = id, run_id = invocation.run_id, actor_id = invocation.actor_id,
     name = msg.name, tool_slot = slot, batch_id = slot and slot.firing_id or node.latest_firing }
   state = M.update_run(state, call.run_id, function(run)
-    return { capabilities = shallow_merge(run.capabilities, { [id] = call }) }
+    return { capabilities = with(run.capabilities, { [id] = call }) }
   end)
   -- A provider call shows its deltas, not the request.
   if msg.kind == provider_protocol.invoke_requested.kind then return state end
@@ -261,7 +261,7 @@ function M.agent_result(state, run_id, group)
   local node = run.nodes[group .. ".llm"]
   local output = node and node.last_output
   if output and output.wire == "nefor.llm.TurnOutput" and output.value.value.constructor == "Finished" then
-    return shallow_merge(output, { value = output.value.value.value })
+    return with(output, { value = output.value.value.value })
   end
   local failure = run.failure
   if failure and (failure.from == group or failure.from:sub(1, #group + 1) == group .. ".") then return failure end

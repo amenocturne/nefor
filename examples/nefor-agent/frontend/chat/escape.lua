@@ -21,8 +21,8 @@ local conversations = require("frontend.chat.conversations")
 local questions = require("frontend.chat.questions")
 local queued_input = require("frontend.chat.queued_input")
 local transcript = require("frontend.chat.transcript")
-local shallow_merge = common.shallow_merge
-local NIL_SENTINEL = common.NIL_SENTINEL
+local with = common.with
+local NONE = common.NONE
 local publish = common.publish
 
 local M = {}
@@ -33,7 +33,7 @@ local DELAY_MS = 600
 -- === Stopping ===
 
 local function forget_presses(state)
-  return shallow_merge(state, { last_esc_ms = NIL_SENTINEL, escape_token = NIL_SENTINEL, escape_count = NIL_SENTINEL })
+  return with(state, { last_esc_ms = NONE, escape_token = NONE, escape_count = NONE })
 end
 
 -- `turn_id` is given when the person was asked about that turn.
@@ -83,7 +83,7 @@ end
 -- Remember that Esc was pressed `count` times. Also returns the timer.
 local function remember_presses(state, now_ms, count)
   local token = state.escape_token_seq + 1
-  return shallow_merge(state, {
+  return with(state, {
     last_esc_ms = now_ms, escape_token = token, escape_token_seq = token, escape_count = count,
   }), { kind = "dispatch_after", delay_ms = DELAY_MS, body = chat_protocol.escape_timeout { token = token } }
 end
@@ -101,24 +101,24 @@ local function closed_something(state, before)
   local popup = state.popup
   local variant = popup and popup.variant
   if variant == "info" or variant == "warning" or variant == "error" then
-    return shallow_merge(state, { popup = NIL_SENTINEL }), {}
+    return with(state, { popup = NONE }), {}
   elseif variant == "tool_permission" then
     return questions.answer(state, false)
   elseif variant == "rewind_picker" then
-    local closed = shallow_merge(state, { popup = NIL_SENTINEL })
+    local closed = with(state, { popup = NONE })
     -- The second Esc opened this. A third one means to stop everything.
     if before == 2 then return stop_everything(closed) end
     return forget_presses(closed), {}
   elseif popup or #state.toasts > 0 then
-    return shallow_merge(state, { popup = NIL_SENTINEL, toasts = {} }), {}
+    return with(state, { popup = NONE, toasts = {} }), {}
   end
 
   -- The rewind was asked for and can't be taken back; wait for the answer.
   if state.rewind_request then return state, {} end
-  if state.focus == "sidebar" then return shallow_merge(state, { focus = "prompt" }), {} end
-  if state.completion then return shallow_merge(state, { completion = NIL_SENTINEL }), {} end
+  if state.focus == "sidebar" then return with(state, { focus = "prompt" }), {} end
+  if state.completion then return with(state, { completion = NONE }), {} end
   if state.history_cursor then
-    return shallow_merge(state, { input_value = "", history_cursor = NIL_SENTINEL }), {}
+    return with(state, { input_value = "", history_cursor = NONE }), {}
   end
 end
 
@@ -146,7 +146,7 @@ function M.pressed(_msg, state)
   local idle = not state.awaiting_answer and not state.active_turn_id
   if idle then
     local waiting, timer = remember_presses(state, now, 2)
-    return shallow_merge(waiting, { popup = rewind_picker(state) }), { timer }
+    return with(waiting, { popup = rewind_picker(state) }), { timer }
   end
   local stopped, stop = stop_lead(state)
   local waiting, timer = remember_presses(stopped, now, 2)

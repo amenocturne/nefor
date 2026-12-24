@@ -22,8 +22,8 @@ local quit = require("frontend.chat.quit")
 local transcript = require("frontend.chat.transcript")
 local Entry = require("frontend.chat.entry")
 local messages = require("frontend.chat.opening_messages")
-local shallow_merge = common.shallow_merge
-local NIL_SENTINEL = common.NIL_SENTINEL
+local with = common.with
+local NONE = common.NONE
 
 local M = {}
 
@@ -31,27 +31,27 @@ local M = {}
 -- terminal shows the next engine's screen as soon as that one draws.
 function M.open(state, operation, session_id)
   local request_id = "chat-transition-" .. require("core.envelope").uuid_lite()
-  return shallow_merge(state, {
+  return with(state, {
     input_value = "",
-    completion = NIL_SENTINEL,
-    popup = NIL_SENTINEL,
+    completion = NONE,
+    popup = NONE,
     opening = { operation = operation, session_id = session_id, request_id = request_id },
   }), { { kind = "switch_session", request = { resume = session_id, request_id = request_id } } }
 end
 
 -- The session could not be opened, or could not be left for another one.
 local function failed(state, reason)
-  return transcript.push_entry(shallow_merge(state, { opening = NIL_SENTINEL }),
+  return transcript.push_entry(with(state, { opening = NONE }),
     Entry.error("Session switch failed", reason, true)), {}
 end
 
 function M.started(msg, state)
   local changes = { session_id = msg.session_id }
   if state.opening then
-    changes.completion = NIL_SENTINEL
-    changes.opening = NIL_SENTINEL
+    changes.completion = NONE
+    changes.opening = NONE
   end
-  return shallow_merge(state, changes), {}
+  return with(state, changes), {}
 end
 
 local RETRY = { new = true, clear = true, resume = true }
@@ -130,13 +130,13 @@ function M.wrap(update, slash)
 
     elseif kind == messages.session_rejected then
       rejected = true
-      return shallow_merge(state, { opening = NIL_SENTINEL, input_value = "", popup = {
+      return with(state, { opening = NONE, input_value = "", popup = {
         variant = "error", body = message.message,
         title = state.opening.startup and "Startup resume failed" or "Session switch failed",
       } }), {}
     elseif kind == messages.waiting_for then
       local names = table.concat(message.names, ", ")
-      return shallow_merge(state, { waiting_for = names ~= "" and names or NIL_SENTINEL }), {}
+      return with(state, { waiting_for = names ~= "" and names or NONE }), {}
     elseif kind == messages.switch_refused then
       return failed(state, message.message)
 

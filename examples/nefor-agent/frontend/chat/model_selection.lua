@@ -13,8 +13,8 @@
 local session_protocol = require("nefor.session_protocol")
 local common = require("frontend.chat.common")
 local context_usage = require("nefor.context_usage")
-local shallow_merge = common.shallow_merge
-local NIL_SENTINEL = common.NIL_SENTINEL
+local with = common.with
+local NONE = common.NONE
 local publish = common.publish
 
 local M = {}
@@ -31,8 +31,8 @@ end
 -- When the latest listing failed, `list_error` says why and the last one stays.
 
 function M.update_provider(state, name, patch)
-  local record = shallow_merge(state.providers[name], patch)
-  return shallow_merge(state, { providers = shallow_merge(state.providers, { [name] = record }) })
+  local record = with(state.providers[name] or {}, patch)
+  return with(state, { providers = with(state.providers, { [name] = record }) })
 end
 
 function M.provider_names(providers)
@@ -73,13 +73,13 @@ function M.listed(state, msg)
     context_windows = valid_windows(msg.context_windows),
     max_context_windows = valid_windows(msg.max_context_windows),
     reasoning_defaults = defaults,
-    list_error = NIL_SENTINEL,
+    list_error = NONE,
   })
   if msg.provider ~= state.provider then return state end
   local window, maximum, effort = limits(state, state.provider, state.model)
-  return shallow_merge(state, {
-    max_tokens = window or NIL_SENTINEL,
-    max_context_tokens = maximum or NIL_SENTINEL,
+  return with(state, {
+    max_tokens = window or NONE,
+    max_context_tokens = maximum or NONE,
     -- A restored selection's nil is not an uninitialized default.
     reasoning_effort = not state.model_from_history and not state.reasoning_effort and effort or nil,
   })
@@ -151,7 +151,7 @@ function M.request(state, provider, model)
   if not nonempty(provider) or not nonempty(model) then return state, {} end
   local asked = { provider = provider, model = model, previous = {} }
   for _, field in ipairs(OF_MODEL) do asked.previous[field] = state[field] end
-  return shallow_merge(state, { pending_model_selection = asked }), {
+  return with(state, { pending_model_selection = asked }), {
     publish(session_protocol.model_selected { provider = provider, model = model }),
   }
 end
@@ -163,15 +163,15 @@ end
 local function adopt(state, provider, model, effort)
   local changed = provider ~= state.provider or model ~= state.model
   local window, maximum = limits(state, provider, model)
-  state = shallow_merge(state, {
+  state = with(state, {
     provider = provider,
     model = model,
-    reasoning_effort = effort or NIL_SENTINEL,
-    max_tokens = window or not changed and state.max_tokens or NIL_SENTINEL,
-    max_context_tokens = maximum or NIL_SENTINEL,
-    pending_model_selection = NIL_SENTINEL,
+    reasoning_effort = effort or NONE,
+    max_tokens = window or not changed and state.max_tokens or NONE,
+    max_context_tokens = maximum or NONE,
+    pending_model_selection = NONE,
   })
-  return changed and shallow_merge(state, { current_context_tokens = NIL_SENTINEL }) or state
+  return changed and with(state, { current_context_tokens = NONE }) or state
 end
 
 local function adopt_with_defaults(state, provider, model, effort)
@@ -197,7 +197,7 @@ function M.acknowledge(state, msg)
       and msg.session_id == state.session_id
     if not for_this_session or not provider or not model or asked or state.model_selected_by_user then return state end
     -- A session saved without an effort had none, so no default is put in.
-    return shallow_merge(adopt(state, provider, model, effort), { model_from_history = true })
+    return with(adopt(state, provider, model, effort), { model_from_history = true })
   end
   if msg.selection_origin == "provider_boot" and (asked or state.model_from_history or state.model_selected_by_user) then
     return state
@@ -208,7 +208,7 @@ function M.acknowledge(state, msg)
     -- for an earlier request.
     if not provider and not model then return state end
     if (provider or asked.provider) ~= asked.provider or (model or asked.model) ~= asked.model then return state end
-    return shallow_merge(adopt_with_defaults(state, asked.provider, asked.model, effort),
+    return with(adopt_with_defaults(state, asked.provider, asked.model, effort),
       { model_selected_by_user = true })
   end
 
@@ -224,12 +224,12 @@ function M.reject(state, msg)
   if not asked then return state, false end
   if nonempty(msg.provider) and msg.provider ~= asked.provider then return state, false end
   if nonempty(msg.model) and msg.model ~= asked.model then return state, false end
-  local patch = { pending_model_selection = NIL_SENTINEL }
+  local patch = { pending_model_selection = NONE }
   for _, field in ipairs(OF_MODEL) do
     patch[field] = asked.previous[field]
-    if patch[field] == nil then patch[field] = NIL_SENTINEL end
+    if patch[field] == nil then patch[field] = NONE end
   end
-  return shallow_merge(state, patch), true
+  return with(state, patch), true
 end
 
 -- A provider that is logged out will never answer.

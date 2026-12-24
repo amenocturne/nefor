@@ -5,8 +5,8 @@ local toast = require("libs.tui.widget.toast")
 local chat_protocol = require("nefor.chat_protocol")
 local common = require("frontend.chat.common")
 local clock = require("frontend.chat.clock")
-local shallow_merge = common.shallow_merge
-local NIL_SENTINEL = common.NIL_SENTINEL
+local with = common.with
+local NONE = common.NONE
 
 local M = {}
 
@@ -37,7 +37,7 @@ end
 function M.reset(state)
   local others, warning = split_toasts(state)
   if not state.exit_token and not warning then return state end
-  return shallow_merge(state, { exit_token = NIL_SENTINEL, last_ctrl_c_ms = NIL_SENTINEL, toasts = others })
+  return with(state, { exit_token = NONE, last_ctrl_c_ms = NONE, toasts = others })
 end
 
 -- Quit at once: Ctrl+D and /quit do this.
@@ -52,7 +52,7 @@ function M.ctrl_c(_msg, state)
   toasts[#toasts + 1] = {
     id = WARNING_ID, text = M.WARNING_TEXT, level = "warn", started_at_ms = now, ttl_ms = WARNING_TTL_MS,
   }
-  return shallow_merge(state, {
+  return with(state, {
     exit_token = token, exit_token_seq = token, last_ctrl_c_ms = now, toasts = toasts,
   }), { { kind = "dispatch_after", delay_ms = DELAY_MS, body = chat_protocol.exit_timeout { token = token } } }
 end
@@ -60,7 +60,7 @@ end
 -- No second press came in time.
 function M.timeout(msg, state)
   if msg.token ~= state.exit_token then return state, {} end
-  return shallow_merge(state, { exit_token = NIL_SENTINEL, last_ctrl_c_ms = NIL_SENTINEL }), {}
+  return with(state, { exit_token = NONE, last_ctrl_c_ms = NONE }), {}
 end
 
 return M

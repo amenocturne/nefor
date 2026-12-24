@@ -45,8 +45,8 @@ local queued_input = require("frontend.chat.queued_input")
 local model_selection = require("frontend.chat.model_selection")
 local opening_messages = require("frontend.chat.opening_messages")
 
-local shallow_merge = common.shallow_merge
-local NIL_SENTINEL  = common.NIL_SENTINEL -- clears a field in a merge
+local with = common.with
+local NONE = common.NONE
 local publish       = common.publish
 local message_text  = require("frontend.chat.chat_format").message_text
 
@@ -62,11 +62,11 @@ local function prune_expired(state)
     if not toast_widget.is_expired(toast, now) then shown[#shown + 1] = toast end
   end
   if runs == state.runs and #shown == #state.toasts then return state end
-  return shallow_merge(state, { runs = runs, toasts = shown })
+  return with(state, { runs = runs, toasts = shown })
 end
 
 local function close_popup(state)
-  return shallow_merge(state, { popup = NIL_SENTINEL })
+  return with(state, { popup = NONE })
 end
 
 -- === What others report ===
@@ -81,7 +81,7 @@ end
 -- A prompt given on the command line. What is typed goes through commands.lua.
 local function handle_chat_submit(msg, state)
   if msg.text == "" then return state, {} end
-  state = shallow_merge(state, { rewind_notice = NIL_SENTINEL, rewind_request = NIL_SENTINEL, awaiting_answer = true })
+  state = with(state, { rewind_notice = NONE, rewind_request = NONE, awaiting_answer = true })
   return queued_input.observe_external_submit(state, msg.text, msg.submission_id), {}
 end
 
@@ -90,7 +90,7 @@ local function handle_error_append(msg, state)
   local entry = Entry.error(message_text(msg.title) or "Something went wrong",
     message_text(msg.message) or "The operation failed.", msg.retryable)
   if msg.non_terminal then return transcript.push_entry(state, entry), {} end
-  state = shallow_merge(state, { awaiting_answer = false, turn_started_at = NIL_SENTINEL })
+  state = with(state, { awaiting_answer = false, turn_started_at = NONE })
   return transcript.flush_graph_results(transcript.push_entry(state, entry)), {}
 end
 
@@ -108,7 +108,7 @@ local POPUP_LEVEL = { info = "info", warning = "warning", warn = "warning", erro
 
 local function handle_popup(msg, state)
   local level = POPUP_LEVEL[msg.level] or "info"
-  return shallow_merge(state, { popup = {
+  return with(state, { popup = {
     variant = level, title = message_text(msg.title) or level,
     body = message_text(msg.message or msg.text) or "", source = msg.source,
   } }), {}
@@ -128,14 +128,14 @@ end
 -- === Providers, models and tools ===
 
 local function handle_usage_values(msg, state)
-  local usage = shallow_merge(state.usage)
+  local usage = with(state.usage, {})
   for _, value in ipairs(msg.values) do usage[value.usage_id] = value.usage end
   local popup = state.popup
   if popup and popup.usage_ids then
-    popup = shallow_merge(popup, {
+    popup = with(popup, {
       body = usage_view.popup(popup.usage_ids, usage, state.providers, os.time, os.date) })
   end
-  return shallow_merge(state, { usage = usage, popup = popup }), {}
+  return with(state, { usage = usage, popup = popup }), {}
 end
 
 local function handle_auth_status(msg, state)
@@ -153,8 +153,8 @@ end
 local function models_answered(msg, state, next_state)
   local popup = state.popup
   if popup and popup.variant == "model_picker" then
-    next_state.popup = shallow_merge(popup, {
-      awaiting = shallow_merge(popup.awaiting, { [msg.provider] = NIL_SENTINEL }),
+    next_state.popup = with(popup, {
+      awaiting = with(popup.awaiting, { [msg.provider] = NONE }),
     })
   end
   return next_state, {}
@@ -175,7 +175,7 @@ end
 local function handle_model_set_failed(msg, state)
   local next_state, rolled_back = model_selection.reject(state, msg)
   if not rolled_back then return state, {} end
-  return shallow_merge(next_state, {
+  return with(next_state, {
     popup = {
       variant = "warning",
       title = "/model",
@@ -187,7 +187,7 @@ local function handle_model_set_failed(msg, state)
 end
 
 local function handle_reasoning_set_ack(msg, state)
-  return shallow_merge(state, {
+  return with(state, {
     provider = msg.provider or state.provider,
     reasoning_effort = msg.effort or msg.reasoning_effort or state.reasoning_effort,
   }), {}
@@ -200,11 +200,11 @@ local function handle_tool_register(msg, state)
   for _, tool in ipairs(msg.tools) do
     displays[tool.name] = tool_display.validate(tool.display) and tool.display or nil
   end
-  return shallow_merge(state, { tool_displays = displays }), {}
+  return with(state, { tool_displays = displays }), {}
 end
 
 local function handle_gate_mode_changed(msg, state)
-  return shallow_merge(state, { gate_mode = msg.mode == "normal" and "safe" or msg.mode }), {}
+  return with(state, { gate_mode = msg.mode == "normal" and "safe" or msg.mode }), {}
 end
 
 -- === Workflows ===
@@ -226,7 +226,7 @@ local function on_output(change)
     local next_state, popup = change(state, msg, now), state.popup
     if popup and popup.variant == "node_inspector" and popup.at_end == false
         and next_state.runs[popup.run_id] ~= state.runs[popup.run_id] then
-      return shallow_merge(next_state, { popup = shallow_merge(popup, { unseen = true }) })
+      return with(next_state, { popup = with(popup, { unseen = true }) })
     end
     return next_state
   end)
@@ -241,7 +241,7 @@ end
 local function handle_toggle_sidebar(_msg, state)
   local showing = not state.show_sidebar
   -- A hidden sidebar can't keep the focus.
-  return shallow_merge(state, { show_sidebar = showing, focus = showing and state.focus or "prompt" }), {}
+  return with(state, { show_sidebar = showing, focus = showing and state.focus or "prompt" }), {}
 end
 
 -- Tab moves the focus between the prompt and the sidebar, unless it completes
@@ -249,21 +249,21 @@ end
 local function handle_focus_cycle(msg, state)
   if state.completion then return prompt.take(msg, state) or state, {} end
   if state.popup then return state, {} end
-  if state.focus == "sidebar" then return shallow_merge(state, { focus = "prompt" }), {} end
+  if state.focus == "sidebar" then return with(state, { focus = "prompt" }), {} end
   if not state.show_sidebar then return state, {} end
   -- The last finished workflow has no row any more, but can still be opened.
   local now = clock.now_ms()
   if #run_panel.row_model(state, now) == 0 and not run_panel.recent_completed(state.runs, now) then
     return toasts.add(state, { text = "can't focus an empty sidebar", level = "warn", ttl_ms = 2500 }), {}
   end
-  return shallow_merge(state, { focus = "sidebar" }), {}
+  return with(state, { focus = "sidebar" }), {}
 end
 
 local function handle_toggle_expand(_msg, state)
   local expanded = not state.expanded_details
-  return shallow_merge(state, {
+  return with(state, {
     expanded_details = expanded,
-    raw_tool_id = expanded and state.raw_tool_id or NIL_SENTINEL,
+    raw_tool_id = expanded and state.raw_tool_id or NONE,
   }), {}
 end
 
@@ -272,7 +272,7 @@ local function handle_toggle_tool_raw(_msg, state)
   for i = #state.entries, 1, -1 do
     local entry = state.entries[i]
     if entry.kind == "tool_call" then
-      return shallow_merge(state, { raw_tool_id = state.raw_tool_id == entry.id and NIL_SENTINEL or entry.id }), {}
+      return with(state, { raw_tool_id = state.raw_tool_id == entry.id and NONE or entry.id }), {}
     end
   end
   return state, {}
@@ -280,7 +280,7 @@ end
 
 local function handle_help_key(_msg, state)
   if state.input_value ~= "" then return state, {} end
-  return shallow_merge(state, { popup = { variant = "help" } }), {}
+  return with(state, { popup = { variant = "help" } }), {}
 end
 
 local function handle_mouse_selection(msg, state)
@@ -340,7 +340,7 @@ local function sidebar_cursor_moved(msg, state, now)
     cursor = run_panel.clamp_cursor(cursor + ROWS_MOVED[msg.kind], #rows)
   end
   effects[#effects + 1] = common.scroll_reveal("sidebar", rows[cursor].visual_start, rows[cursor].visual_end)
-  return shallow_merge(state, { sidebar_cursor = cursor }), effects
+  return with(state, { sidebar_cursor = cursor }), effects
 end
 
 -- Open the inspector: on one node with everything inside it, on a whole run, or
@@ -358,7 +358,7 @@ local function sidebar_row_opened(_msg, state, now)
       for i, member in ipairs(row.logical_node.members) do popup.actor_ids[i] = member.id end
     end
   end
-  return shallow_merge(state, { popup = popup }), {}
+  return with(state, { popup = popup }), {}
 end
 
 local function sidebar_row_folded(_msg, state, now)
@@ -369,7 +369,7 @@ end
 
 local function sidebar_termination_asked(msg, state, now)
   if msg.kind == "key.X" then
-    return shallow_merge(state, { popup = { variant = "terminate_workflow", scope = "all" } }), {}
+    return with(state, { popup = { variant = "terminate_workflow", scope = "all" } }), {}
   end
   local row = run_panel.selected_row(state, now)
   local run = row and row.run_id and state.runs[row.run_id]
@@ -377,7 +377,7 @@ local function sidebar_termination_asked(msg, state, now)
   -- The lead's run lasts the whole session. Stopping it means stopping its turn.
   local turn_id = run.principal == "lead" and state.active_turn_id or nil
   if run.principal == "lead" and not turn_id then return state, {} end
-  return shallow_merge(state, { popup = {
+  return with(state, { popup = {
     variant = "terminate_workflow", scope = "one", run_id = run.run_id, turn_id = turn_id,
     label = run.run_name or run.run_id,
   } }), {}
@@ -415,7 +415,7 @@ local function scrolled_to_edge(msg, state)
   local target = scroll_target(state)
   if msg.kind == "key.home" then return state, { common.scroll_to(target, 0) } end
   if state.popup and state.popup.unseen then
-    state = shallow_merge(state, { popup = shallow_merge(state.popup, { unseen = false }) })
+    state = with(state, { popup = with(state.popup, { unseen = false }) })
   end
   return state, { common.scroll_to_end(target) }
 end
@@ -480,7 +480,7 @@ local function pick_key(msg, state, rows, pick)
   }, msg)
   if result == nil then return state, {} end
   if result.selected and pick then return pick(result.selected) end
-  return shallow_merge(state, { popup = shallow_merge(state.popup, result.state) }), {}
+  return with(state, { popup = with(state.popup, result.state) }), {}
 end
 
 local popup_keys = {
@@ -516,10 +516,10 @@ local popup_keys = {
     local selected = p.prompts[p.cursor]
     if selected == nil then return state, {} end
     local request_id = "chat-rewind-" .. require("core.envelope").uuid_lite()
-    return shallow_merge(close_popup(state), {
-      last_esc_ms = NIL_SENTINEL,
-      escape_token = NIL_SENTINEL,
-      escape_count = NIL_SENTINEL,
+    return with(close_popup(state), {
+      last_esc_ms = NONE,
+      escape_token = NONE,
+      escape_count = NONE,
       rewind_request = { request_id = request_id, conversation_id = state.conversation_id },
       rewind_notice = "Rewinding…",
     }), {
@@ -548,7 +548,7 @@ local popup_keys = {
     if result.selected then
       return model_selection.request(close_popup(state), result.selected.provider, result.selected.model)
     end
-    local next_state = shallow_merge(state, { popup = shallow_merge(state.popup, result.state) })
+    local next_state = with(state, { popup = with(state.popup, result.state) })
     local row = result.state.cursor and rows_of(next_state)[result.state.cursor]
     return next_state, {
       row and common.scroll_reveal(popups.scroll_key("model_picker"), row.visual_start, row.visual_end),
@@ -661,12 +661,12 @@ local function viewport_moved(msg, state)
   if msg.target_key == "sidebar" and msg.viewport_height then
     local old = state.sidebar_viewport
     if old and old.offset == msg.scroll_y and old.height == msg.viewport_height then return state end
-    return shallow_merge(state, { sidebar_viewport = { offset = msg.scroll_y, height = msg.viewport_height } })
+    return with(state, { sidebar_viewport = { offset = msg.scroll_y, height = msg.viewport_height } })
   elseif msg.target_key == "popup_node_inspector" and msg.scroll_y_max and popup and popup.variant == "node_inspector" then
     local at_end = msg.scroll_y >= msg.scroll_y_max
     if popup.at_end == at_end and not (at_end and popup.unseen) then return state end
-    return shallow_merge(state, {
-      popup = shallow_merge(popup, { at_end = at_end, unseen = not at_end and popup.unseen }),
+    return with(state, {
+      popup = with(popup, { at_end = at_end, unseen = not at_end and popup.unseen }),
     })
   end
 end
@@ -681,7 +681,7 @@ local function follow_sidebar(before, state, effects, kind)
     effects[#effects + 1] = common.scroll_reveal("sidebar", row.visual_start, row.visual_end)
   end
   if cursor == state.sidebar_cursor then return state end
-  return shallow_merge(state, { sidebar_cursor = cursor })
+  return with(state, { sidebar_cursor = cursor })
 end
 
 local function reduce(msg, state, handlers)

@@ -18,13 +18,13 @@ local model_selection = require("frontend.chat.model_selection")
 local opening = require("frontend.chat.opening")
 local escape = require("frontend.chat.escape")
 local quit = require("frontend.chat.quit")
-local shallow_merge = common.shallow_merge
-local NIL_SENTINEL = common.NIL_SENTINEL
+local with = common.with
+local NONE = common.NONE
 local publish = common.publish
 
 -- The line was taken: empty the prompt and change what else the command does.
-local function taken(state, patch)
-  return shallow_merge(shallow_merge(state, { input_value = "", completion = NIL_SENTINEL }), patch)
+local function taken(state, changes)
+  return with(with(state, { input_value = "", completion = NONE }), changes or {})
 end
 
 local function warn(state, title, body)
@@ -78,7 +78,7 @@ function commands.raw(state, args)
   if not entry then return warn(state, "/raw", "No tool call matching `" .. args .. "`") end
   return taken(state, {
     expanded_details = true,
-    raw_tool_id = state.raw_tool_id == entry.id and NIL_SENTINEL or entry.id,
+    raw_tool_id = state.raw_tool_id == entry.id and NONE or entry.id,
   }), {}
 end
 
@@ -156,10 +156,10 @@ local function send(state, text)
   local busy = state.awaiting_answer or state.in_flight ~= nil
   local next_state = taken(queued_input.submit(state, prompt, busy, submission_id), {
     prompt_history = remember(state.prompt_history, text),
-    history_cursor = NIL_SENTINEL,
+    history_cursor = NONE,
   })
   if not busy then
-    next_state = shallow_merge(next_state, { awaiting_answer = true, turn_started_at = clock.now_ms() })
+    next_state = with(next_state, { awaiting_answer = true, turn_started_at = clock.now_ms() })
   end
   return next_state, {
     common.scroll_to_end("transcript"),

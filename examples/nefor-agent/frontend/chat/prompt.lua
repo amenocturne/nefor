@@ -4,7 +4,7 @@
 
 local prompt = require("libs.tui.widget.prompt")
 local common = require("frontend.chat.common")
-local shallow_merge = common.shallow_merge
+local with = common.with
 
 local M = {}
 
@@ -22,7 +22,7 @@ local function options(state)
 end
 
 local function changed(state, patch)
-  return shallow_merge(state, {
+  return with(state, {
     input_value = patch.value, completion = patch.completion, history_cursor = patch.history_cursor,
   })
 end

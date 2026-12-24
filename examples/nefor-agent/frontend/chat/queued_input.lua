@@ -15,8 +15,8 @@
 
 local Entry = require("frontend.chat.entry")
 local common = require("frontend.chat.common")
-local shallow_merge = common.shallow_merge
-local NIL_SENTINEL = common.NIL_SENTINEL
+local with = common.with
+local NONE = common.NONE
 
 local M = {}
 
@@ -31,7 +31,7 @@ end
 local function with_entries(state, change)
   local entries = { table.unpack(state.entries) }
   change(entries)
-  return shallow_merge(state, { entries = entries })
+  return with(state, { entries = entries })
 end
 
 local function append(state, entry)
@@ -41,7 +41,7 @@ end
 -- Entries after the removed one move up, so places kept in the state do too.
 local function remove(state, index)
   local function moved(place) return place and place > index and place - 1 or place end
-  return shallow_merge(with_entries(state, function(entries) table.remove(entries, index) end), {
+  return with(with_entries(state, function(entries) table.remove(entries, index) end), {
     in_flight = moved(state.in_flight), active_turn_entry_start = moved(state.active_turn_entry_start),
   })
 end
@@ -53,7 +53,7 @@ local function holding(entry, ids, texts)
 end
 
 local function show_sent(state, entry)
-  return shallow_merge(append(state, entry), {
+  return with(append(state, entry), {
     sent_submission_ids = entry.submission_ids, sent_entry_id = entry.local_id,
   })
 end
@@ -71,7 +71,7 @@ function M.submit(state, text, busy, submission_id)
   end
   local entry = holding(Entry.user(text, submission_id), { submission_id }, { text })
   if not busy then return show_sent(state, entry) end
-  return shallow_merge(append(state, entry), { queued_entry_id = entry.local_id })
+  return with(append(state, entry), { queued_entry_id = entry.local_id })
 end
 
 -- A prompt that wasn't typed here, such as one from the command line.
@@ -94,7 +94,7 @@ function M.accept_steered(state, submission_ids)
     if submission_ids and submission_ids[i] ~= ids[i] then return state, false end
   end
   if count == #ids then
-    return shallow_merge(show_sent(remove(state, index), queued), { queued_entry_id = NIL_SENTINEL }), true
+    return with(show_sent(remove(state, index), queued), { queued_entry_id = NONE }), true
   end
   local taken = holding(Entry.user("", ids[1]),
     { table.unpack(ids, 1, count) }, { table.unpack(texts, 1, count) })
@@ -119,8 +119,8 @@ function M.reconcile_echo(state, submission_ids, message_id, turn_id)
   if not index then return state, false end
   local message = Entry.bind_canonical(sent, message_id, turn_id)
   message.submission_texts = nil
-  return shallow_merge(append(remove(state, index), message), {
-    sent_submission_ids = NIL_SENTINEL, sent_entry_id = NIL_SENTINEL,
+  return with(append(remove(state, index), message), {
+    sent_submission_ids = NONE, sent_entry_id = NONE,
   }), true
 end
 
@@ -142,15 +142,15 @@ end
 function M.reject(state, submission_id)
   local next_state, left = without_submission(state, state.queued_entry_id, submission_id)
   if next_state then
-    if #left == 0 then next_state = shallow_merge(next_state, { queued_entry_id = NIL_SENTINEL }) end
+    if #left == 0 then next_state = with(next_state, { queued_entry_id = NONE }) end
     return next_state, true
   end
   next_state, left = without_submission(state, state.sent_entry_id, submission_id)
   if not next_state then return state, false end
-  if #left > 0 then return shallow_merge(next_state, { sent_submission_ids = left }), true end
-  next_state = shallow_merge(next_state, { sent_submission_ids = NIL_SENTINEL, sent_entry_id = NIL_SENTINEL })
+  if #left > 0 then return with(next_state, { sent_submission_ids = left }), true end
+  next_state = with(next_state, { sent_submission_ids = NONE, sent_entry_id = NONE })
   if state.active_turn_id == nil and state.in_flight == nil then
-    next_state = shallow_merge(next_state, { awaiting_answer = false, turn_started_at = NIL_SENTINEL })
+    next_state = with(next_state, { awaiting_answer = false, turn_started_at = NONE })
   end
   return next_state, true
 end
@@ -158,11 +158,11 @@ end
 -- Put what was queued back into the prompt, before what is typed there.
 function M.restore(state)
   local index, queued = find(state, state.queued_entry_id)
-  if not index then return shallow_merge(state, { queued_entry_id = NIL_SENTINEL }), false end
-  return shallow_merge(remove(state, index), {
-    queued_entry_id = NIL_SENTINEL,
-    sent_submission_ids = NIL_SENTINEL,
-    sent_entry_id = NIL_SENTINEL,
+  if not index then return with(state, { queued_entry_id = NONE }), false end
+  return with(remove(state, index), {
+    queued_entry_id = NONE,
+    sent_submission_ids = NONE,
+    sent_entry_id = NONE,
     input_value = queued.text .. " " .. state.input_value,
   }), true
 end

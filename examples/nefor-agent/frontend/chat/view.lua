@@ -24,7 +24,6 @@ local quit = require("frontend.chat.quit")
 
 local STYLE   = common.STYLE
 local compact = common.compact
-local CURSOR_ROW_STYLE = common.CURSOR_ROW_STYLE
 
 local M = {}
 
@@ -107,7 +106,7 @@ local function render(state, statusline, slash, failed, opening)
   local input_focused = not switching and not popup_owns_keys
     and state.focus ~= "sidebar"
   local input_border_style = input_focused and STYLE.input_border or STYLE.input_border_unfocused
-  if state.rewind_notice ~= nil then input_border_style = STYLE.popup_user end
+  if state.rewind_notice ~= nil then input_border_style = STYLE.popup end
   -- An empty grey input looks broken, so it says how to get back to it.
   local prompt_placeholder
   if not input_focused and state.focus == "sidebar" then
@@ -131,7 +130,7 @@ local function render(state, statusline, slash, failed, opening)
     max_lines       = 6,
     selectable      = true,
     completions_view = {
-      cursor_style = CURSOR_ROW_STYLE,
+      cursor_style = STYLE.cursor_row,
       empty_style  = STYLE.status_dim,
     },
   })
@@ -155,7 +154,7 @@ local function render(state, statusline, slash, failed, opening)
       input_field,
       state.rewind_notice and tui.text {
         content = state.rewind_notice,
-        style = STYLE.popup_user,
+        style = STYLE.popup,
         wrap = "word",
       } or nil,
       statusline.view(state),

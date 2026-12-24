@@ -4,8 +4,8 @@
 local approval_protocol = require("nefor.approval_protocol")
 local common = require("frontend.chat.common")
 local chat_format = require("frontend.chat.chat_format")
-local shallow_merge = common.shallow_merge
-local NIL_SENTINEL = common.NIL_SENTINEL
+local with = common.with
+local NONE = common.NONE
 
 local M = {}
 
@@ -25,16 +25,16 @@ function M.asked(msg, state)
   -- could not be shown to be safe).
   if msg.reason and msg.reason ~= "" then body = msg.reason .. (body ~= "" and "\n\n" .. body or "") end
   local question = { variant = "tool_permission", id = msg.id, tool = msg.tool or msg.name or "?", body = body }
-  if not is_question(state.popup) then return shallow_merge(state, { popup = question }), {} end
+  if not is_question(state.popup) then return with(state, { popup = question }), {} end
   local queue = { table.unpack(state.popup_queue) }
   queue[#queue + 1] = question
-  return shallow_merge(state, { popup_queue = queue }), {}
+  return with(state, { popup_queue = queue }), {}
 end
 
 local function next_question(state)
   local queue = { table.unpack(state.popup_queue) }
   local popup = table.remove(queue, 1)
-  return shallow_merge(state, { popup = popup or NIL_SENTINEL, popup_queue = queue })
+  return with(state, { popup = popup or NONE, popup_queue = queue })
 end
 
 -- Answer the question on screen.
@@ -53,7 +53,7 @@ function M.closed(msg, state)
   for _, question in ipairs(state.popup_queue) do
     if question.id ~= msg.id then queue[#queue + 1] = question end
   end
-  return shallow_merge(state, { popup_queue = queue }), {}
+  return with(state, { popup_queue = queue }), {}
 end
 
 return M

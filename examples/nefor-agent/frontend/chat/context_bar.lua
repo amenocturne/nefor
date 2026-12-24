@@ -96,7 +96,7 @@ function M.segment(used, regular, maximum, requested_width)
   local zones, capacity = regions(regular, maximum)
   if not capacity then
     local neutral = { text = string.rep(" ", 14) .. "?" .. string.rep(" ", 15),
-      fg = common.C.md_code_fg, bg = "#30303C" }
+      fg = common.C.code, bg = "#30303C" }
     return measurement(spans[1], { neutral }, "?")
   end
   widths(zones, capacity, requested_width)
@@ -115,7 +115,7 @@ function M.segment(used, regular, maximum, requested_width)
     for j = 1, zone.width do
       cell = cell + 1
       local active = cell <= filled
-      local fg = not used and common.C.md_code_fg or (active and "#101010" or zone.color.label)
+      local fg = not used and common.C.code or (active and "#101010" or zone.color.label)
       local bg = not used and "#30303C" or (active and zone.color.filled or zone.color.empty)
       local char = text:sub(j, j)
       local previous = spans[#spans]

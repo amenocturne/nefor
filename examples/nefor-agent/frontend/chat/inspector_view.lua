@@ -98,7 +98,7 @@ end
 local function fact_widget(title, fact, expanded)
   if type(fact) ~= "table" then return nil end
   local children = {
-    tui.text { content = title, style = STYLE.popup_user, wrap = "none" },
+    tui.text { content = title, style = STYLE.popup, wrap = "none" },
     tui.text { content = readable_value(fact.value), style = STYLE.status, wrap = "word" },
   }
   if expanded then
@@ -132,7 +132,7 @@ local function section(title, values, render)
   for key in pairs(values) do keys[#keys + 1] = key end
   if #keys == 0 then return nil end
   table.sort(keys)
-  local children = { tui.text { content = title, style = STYLE.popup_user, wrap = "none" } }
+  local children = { tui.text { content = title, style = STYLE.popup, wrap = "none" } }
   for _, key in ipairs(keys) do children[#children + 1] = render(key, values[key]) end
   return tui.column { gap = 1, children = children }
 end
@@ -202,7 +202,7 @@ function M.node(state, run_id, actor_id)
     activity[#activity + 1] = M.activity(item, state, node, index == #items, profile)
   end
   if #activity > 0 then
-    add(tui.text { content = "Activity", style = STYLE.popup_user, wrap = "none" })
+    add(tui.text { content = "Activity", style = STYLE.popup, wrap = "none" })
     for _, widget in ipairs(activity) do add(widget) end
   elseif kind == "run-tool" then
     add(tui.text { content = "No tools run", style = STYLE.status_dim, wrap = "none" })
@@ -239,7 +239,7 @@ function M.activity(item, state, node, is_last, options)
     local wrap = "word"
     if primary_is_path then wrap = state.expanded_details and "char" or "tail" end
     local style = STYLE.system
-    if result then style = kind == "error" and STYLE.tool_error or STYLE.status_ok end
+    if result then style = kind == "error" and STYLE.status_danger or STYLE.status_ok end
     return tui.text { content = content, style = style, wrap = wrap }
   elseif stream and options.terminal then
     return tui.text { content = value.text,
@@ -248,7 +248,7 @@ function M.activity(item, state, node, is_last, options)
     local diagnostic = value.value
     return tui.text { content = "validation attempt " .. tostring(diagnostic.attempt or "?")
       .. (state.expanded_details and "\nviolations:\n" .. encode(diagnostic.violations) or " · details hidden"),
-      style = STYLE.tool_error, wrap = "word" }
+      style = STYLE.status_danger, wrap = "word" }
   elseif kind == "diagnostic" then
     return tui.text { content = encode(value.value), style = STYLE.status_dim, wrap = "word" }
   end
