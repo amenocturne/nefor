@@ -39,6 +39,7 @@ With Homebrew alone, copy the config yourself, from the same version as the prog
 
 ```sh
 brew install amenocturne/tap/nefor
+mkdir -p ~/.config
 cp -R "$(brew --prefix amenocturne/tap/nefor)/share/nefor/examples/nefor-agent" ~/.config/nefor
 ```
 

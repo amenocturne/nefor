@@ -5,7 +5,7 @@ in [`lua/meta/nefor.lua`](../lua/meta/nefor.lua), and the lines between the engi
 Lua executor in [`engine/README.md`](../engine/README.md).
 
 Two programs run a config. The engine starts processes, carries their lines and keeps the bus.
-It never looks into a line, and knows nothing of Lua, JSON or sessions. The Lua executor
+It never looks into a line, and knows nothing of Lua or sessions. The Lua executor
 is the first process it starts, and runs `init.lua`.
 
 ## The bus

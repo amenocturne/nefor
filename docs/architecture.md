@@ -18,7 +18,7 @@ Only the engine and the executor are always there. The rest is what a config sta
 
 | Folder | What is in it | What must not get in |
 | --- | --- | --- |
-| `engine/` | Processes, lines, the bus. | Anything about their content: JSON, Lua, sessions, agents. `just check engine-boundary` checks it. |
+| `engine/` | Processes, lines, the bus. | Anything about what the lines say: messages, Lua, sessions, agents. `just check engine-boundary` keeps Lua out. |
 | `executor/` | Lua and the `nefor` table. | What a single config wants. |
 | `plugins/` | Work for programs: HTTP, files, compiling, drawing. | Knowledge of the config or of other plugins. |
 | `lua/` | What more than one config can use. | Choices. A library takes them as arguments. |
