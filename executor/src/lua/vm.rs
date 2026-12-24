@@ -43,6 +43,16 @@ pub(super) fn install_runtime_options(
     nefor.set("runtime", runtime)
 }
 
+/// Lets `require` find the files beside init.lua, before any others.
+fn search_modules_in(lua: &Lua, folder: &str) -> mlua::Result<()> {
+    let package: Table = lua.globals().get("package")?;
+    let others: String = package.get("path")?;
+    package.set(
+        "path",
+        format!("{folder}/?.lua;{folder}/?/init.lua;{others}"),
+    )
+}
+
 pub(super) fn load_init_chunk(lua: &Lua, path: &Path) -> Result<(), LuaError> {
     let src = fs::read_to_string(path).map_err(LuaError::InitLuaRead)?;
     let path_buf = path.to_path_buf();
@@ -53,6 +63,9 @@ pub(super) fn load_init_chunk(lua: &Lua, path: &Path) -> Result<(), LuaError> {
         let resolved = fs::canonicalize(parent)
             .map(|p| p.display().to_string())
             .unwrap_or_else(|_| parent.display().to_string());
+        if let Err(e) = search_modules_in(lua, &resolved) {
+            tracing::warn!("failed to let require find the config's modules: {e}");
+        }
         if let Err(e) = lua.globals().set("NEFOR_CONFIG_DIR", resolved) {
             tracing::warn!("failed to set NEFOR_CONFIG_DIR: {e}");
         }
@@ -105,6 +118,18 @@ mod tests {
             let runtime: Table = nefor.get("runtime").unwrap();
             assert_eq!(runtime.get::<Vec<String>>("argv").unwrap(), args);
         }
+    }
+
+    #[test]
+    fn a_config_can_require_the_files_beside_it() {
+        let lua = new_composition_lua();
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir(dir.path().join("people")).unwrap();
+        fs::write(dir.path().join("people/guest.lua"), "return 'a guest'").unwrap();
+        let path = dir.path().join("init.lua");
+        fs::write(&path, "seen = require('people.guest')").unwrap();
+        load_init_chunk(&lua, &path).unwrap();
+        assert_eq!(lua.globals().get::<String>("seen").unwrap(), "a guest");
     }
 
     #[test]
