@@ -424,10 +424,7 @@ let outside_fed: fn(Actor) -> Bool = |actor| =>
 // An outside-fed input is covered by the host, so nothing in the graph may feed it.
 let input_coverage_valid: fn(Actor, List<TypeDescriptor>) -> Bool = |actor, sources| =>
   if outside_fed(actor) then (=)(count(sources), 0) else {
-    // Without a source there is no missing slot to find in a pair either.
-    if (=)(count(sources), 0) then false else {
-      descriptor_input_covered_by(actor.input.type, sources)
-    }
+    descriptor_input_covered_by(actor.input.type, sources)
   }
 let with_stock_toolset: fn(Actor, nefor.contracts.Toolset) -> Actor = |actor, scope| =>
   assoc(actor, "stock_toolset", StockToolset.Configured(scope))
