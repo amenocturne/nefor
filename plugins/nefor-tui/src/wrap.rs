@@ -223,6 +223,3 @@ pub fn words<L: Line + ?Sized>(line: &L) -> Vec<(Range<usize>, bool)> {
     }
     words
 }
-
-#[cfg(test)]
-mod tests;

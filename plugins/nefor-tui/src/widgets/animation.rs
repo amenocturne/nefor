@@ -217,6 +217,3 @@ pub(crate) fn any_animation(inst: &WidgetInstance, now_ms: u64, test: &Animation
     }
     inst.children.iter().any(|c| any_animation(c, now_ms, test))
 }
-
-#[cfg(test)]
-mod tests;

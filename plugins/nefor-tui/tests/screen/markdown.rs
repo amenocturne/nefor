@@ -1,0 +1,131 @@
+use super::*;
+
+fn markdown(source: &str) -> Value {
+    json!({"kind": "markdown", "source": source, "wrap": "word"})
+}
+
+/// The bytes of `source` drawn by a theme.
+fn themed(theme: Value, source: &str) -> String {
+    drawn(12, 4, with(markdown(source), json!({"theme": theme})))
+}
+
+#[test]
+fn blocks_are_separated_by_one_blank_row() {
+    let source = "\
+# Header
+a <b>line</b>
+the next line
+
+- one
+- two
+  - inner
+
+1. first
+2. second
+
+- [x] done
+
+> quoted
+
+| a | b |
+| --- | --- |
+| 1 | 2 |
+
+---
+";
+    let expected = "\
+Header
+
+a <b>line</b>
+the next line
+
+- one
+- two
+
+  - inner
+
+1. first
+2. second
+
+- [x] done
+
+▎ quoted
+
+│ a │ b │
+├───┼───┤
+│ 1 │ 2 │
+
+────────────────────";
+    assert_eq!(shown(20, 30, markdown(source)), expected);
+    assert_eq!(shown(20, 3, markdown("")), "");
+}
+
+#[test]
+fn an_element_is_drawn_in_the_style_of_the_theme() {
+    let bold = style(json!({"bold": true}));
+    let heading = json!({"style": bold});
+    for (element, source, expected) in [
+        ("bold", "a **b** c", "\x1b[0ma \x1b[0;1mb\x1b[0m c"),
+        ("italic", "a _b_ c", "\x1b[0ma \x1b[0;1mb\x1b[0m c"),
+        ("strikethrough", "a ~~b~~ c", "\x1b[0ma \x1b[0;1mb\x1b[0m c"),
+        ("code", "a `b` c", "\x1b[0ma \x1b[0;1mb\x1b[0m c"),
+        ("link", "a [b](c) d", "\x1b[0ma \x1b[0;1mb\x1b[0m d"),
+        ("list_marker", "- a", "\x1b[0;1m- \x1b[0ma"),
+        ("blockquote", "> a", "\x1b[0;1m▎ \x1b[0ma"),
+    ] {
+        let bytes = themed(json!({element: bold}), source);
+        assert!(bytes.contains(expected), "{element}: {bytes:?}");
+        let plain = themed(json!({}), source);
+        assert!(!plain.contains("\x1b[0;"), "{element}: {plain:?}");
+    }
+    for level in 1..=6 {
+        let bytes = themed(
+            json!({format!("h{level}"): heading}),
+            &format!("{} a", "#".repeat(level)),
+        );
+        assert!(bytes.contains("\x1b[0;1ma\x1b[0m "), "{level}: {bytes:?}");
+    }
+    let marked =
+        json!({"h2": {"style": bold, "prefix": "●"}, "italic": style(json!({"italic": true}))});
+    let bytes = themed(marked, "## a _b_");
+    assert!(bytes.contains("\x1b[0;1m● a \x1b[0;1;3mb"), "{bytes:?}");
+}
+
+#[test]
+fn code_has_its_background_over_the_whole_row() {
+    let code = style(json!({"bg": {"indexed": 7}}));
+    let bytes = themed(json!({"code_block": code}), "```\nx = 1\n  y\n```");
+    assert!(
+        bytes.contains("\x1b[0;48;5;7mx = 1       \x1b[0m"),
+        "{bytes:?}"
+    );
+    assert!(
+        bytes.contains("\x1b[0;48;5;7m  y         \x1b[0m"),
+        "{bytes:?}"
+    );
+}
+
+#[test]
+fn a_wide_table_is_made_to_fit() {
+    let source = "\
+| Tool | Purpose |
+| --- | --- |
+| read_file | reads file contents from disk |
+| b | 你好 |
+";
+    let expected = "\
+│ Tool      │ Purpose                       │
+├───────────┼───────────────────────────────┤
+│ read_file │ reads file contents from disk │
+│ b         │ 你 好                           │";
+    assert_eq!(shown(60, 6, markdown(source)), expected);
+
+    let narrow = "\
+│ Tool │ Purpose       │
+├──────┼───────────────┤
+│ read │ reads file    │
+│ _fil │ contents from │
+│ e    │ disk          │";
+    let shown = shown(25, 6, markdown(source));
+    assert!(shown.starts_with(narrow), "{shown}");
+}

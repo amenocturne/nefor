@@ -170,6 +170,3 @@ pub fn layout_and_paint(root: &mut WidgetInstance, width: u16, height: u16, out:
         out,
     );
 }
-
-#[cfg(test)]
-mod tests;

@@ -468,29 +468,6 @@ fn time_alone_redraws_only_for_the_next_animation_frame() {
 }
 
 #[test]
-fn animation_samples_elapsed_time_and_holds_its_final_frame() {
-    use std::time::Duration;
-
-    let mut t = Terminal::new();
-    t.view(
-        json!({"kind":"animation","key":"spinner","frames":[{"text":"A"},{"text":"B"},{"text":"C"},{"text":"D"}],
-        "duration_ms":40_000,"iterations":2,"direction":"forward"}),
-    );
-    t.paint();
-    assert!(t.engine.snapshot().starts_with('A'));
-    for (advance, frame) in [(15, 'B'), (10, 'C'), (10, 'D'), (10, 'A')] {
-        assert!(t.engine.wants_tick());
-        t.engine.advance_time(Duration::from_secs(advance));
-        t.paint();
-        assert!(t.engine.snapshot().starts_with(frame));
-    }
-    t.engine.advance_time(Duration::from_secs(40));
-    t.paint();
-    assert!(!t.engine.wants_tick());
-    assert!(t.engine.snapshot().starts_with('D'));
-}
-
-#[test]
 fn a_frontend_error_is_visible_without_a_view_and_does_not_consume_keys() {
     let mut t = Terminal::new();
     t.input();

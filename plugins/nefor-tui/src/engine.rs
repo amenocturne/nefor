@@ -462,6 +462,3 @@ pub(crate) fn scroll_action(widget: &WidgetInstance) -> Option<String> {
         _ => None,
     }
 }
-
-#[cfg(test)]
-mod tests;

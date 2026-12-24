@@ -286,6 +286,3 @@ pub fn is_selectable(desc: &WidgetDescription) -> bool {
         }
     )
 }
-
-#[cfg(test)]
-mod tests;

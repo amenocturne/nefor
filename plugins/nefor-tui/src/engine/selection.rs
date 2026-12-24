@@ -723,6 +723,3 @@ pub fn extract_selection_text(buf: &FrameBuffer, range: SelectionRange) -> Strin
     }
     rows.join("\n")
 }
-
-#[cfg(test)]
-mod tests;

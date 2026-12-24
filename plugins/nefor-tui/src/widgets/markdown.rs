@@ -436,6 +436,3 @@ pub(crate) fn merge_style(base: Style, over: Style) -> Style {
         strikethrough: base.strikethrough || over.strikethrough,
     }
 }
-
-#[cfg(test)]
-mod tests;

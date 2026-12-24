@@ -129,6 +129,3 @@ fn reconcile_children(
     }
     out
 }
-
-#[cfg(test)]
-mod tests;

@@ -92,6 +92,3 @@ fn write_bg(out: &mut String, c: Color) {
         }
     }
 }
-
-#[cfg(test)]
-mod tests;

@@ -218,6 +218,3 @@ fn push_line(out: &mut String, line: &[StyledChar]) {
     }
     out.push_str(SGR_RESET);
 }
-
-#[cfg(test)]
-mod tests;

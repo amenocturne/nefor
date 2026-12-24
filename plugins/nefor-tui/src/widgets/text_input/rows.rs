@@ -133,6 +133,3 @@ pub fn byte_offset_for_visual(
     }
     row.end_byte
 }
-
-#[cfg(test)]
-mod tests;

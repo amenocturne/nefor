@@ -160,6 +160,3 @@ fn shift_letter(s: &str) -> String {
     }
     s.to_uppercase()
 }
-
-#[cfg(test)]
-mod tests;

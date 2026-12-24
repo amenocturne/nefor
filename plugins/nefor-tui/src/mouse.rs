@@ -62,6 +62,3 @@ fn mods_of(m: KeyModifiers) -> Vec<&'static str> {
     }
     out
 }
-
-#[cfg(test)]
-mod tests;

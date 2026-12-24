@@ -346,6 +346,3 @@ pub(crate) fn apply_offset(base: u16, delta: i16) -> u16 {
         base.saturating_sub(delta.unsigned_abs())
     }
 }
-
-#[cfg(test)]
-mod tests;

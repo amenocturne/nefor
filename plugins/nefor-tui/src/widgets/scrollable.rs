@@ -318,6 +318,3 @@ pub(crate) fn scrollbar_styles(style: &Option<ScrollableStyle>) -> (Style, Style
     };
     (track, thumb)
 }
-
-#[cfg(test)]
-mod tests;

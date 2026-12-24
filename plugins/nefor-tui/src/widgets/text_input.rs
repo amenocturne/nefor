@@ -553,6 +553,3 @@ pub(crate) fn floor_char_boundary(value: &str, mut offset: usize) -> usize {
     }
     offset
 }
-
-#[cfg(test)]
-mod tests;

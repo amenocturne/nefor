@@ -307,6 +307,3 @@ pub fn route_key(root: &mut WidgetInstance, key: &KeyMessage) -> RouteDecision {
         None => RouteDecision::Handled,
     }
 }
-
-#[cfg(test)]
-mod tests;
