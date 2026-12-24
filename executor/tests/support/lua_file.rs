@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use mlua::Lua;
 
 #[path = "../../../tests/mag_checkout.rs"]
-mod mag_checkout;
+pub(crate) mod mag_checkout;
 
 /// `file` is a path in `tests/lua`. The file finds the libraries and the example
 /// config, `nefor.json`, `nefor.fs` with an empty data folder, and an engine
