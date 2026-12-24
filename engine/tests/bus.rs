@@ -1,11 +1,11 @@
-use nefor::bus::{
-    connection::{run_reader, run_writer_observed, ConnectionOutbound},
+use nefor::{
+    frame::{ConnectionId, ConnectionInbound, ReaderEnd},
+    protocol::ProcessName,
+};
+use nefor::{
+    lines::{run_reader, run_writer_observed, ConnectionOutbound},
     transport::Transport,
     Broker,
-};
-use nefor::bus::{
-    control::ProcessName,
-    frame::{ConnectionId, ConnectionInbound, ReaderEnd},
 };
 use serde_json::{json, Value};
 use std::pin::Pin;
@@ -233,7 +233,7 @@ async fn start_child(
     script: &str,
 ) -> (
     Client,
-    tokio::task::JoinHandle<Result<i32, nefor::bus::BrokerError>>,
+    tokio::task::JoinHandle<Result<i32, nefor::BrokerError>>,
 ) {
     let (broker, mut client) = Client::pair();
     let running = tokio::spawn(broker.run());

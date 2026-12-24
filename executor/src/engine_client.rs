@@ -9,9 +9,9 @@ use std::{
     },
 };
 
-use nefor::bus::{
-    control::{BusCommand, BusFrame},
+use nefor::{
     frame::{BoxedReader, BoxedWriter},
+    protocol::{BusCommand, BusFrame},
 };
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},

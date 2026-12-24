@@ -4,9 +4,9 @@ use std::process::Stdio;
 
 use tokio::process::Command;
 
-use crate::bus::error::BrokerError;
-use crate::bus::spawn::ProcessSpec;
-use crate::bus::transport::{BoxedReader, BoxedWriter, ExitOutcome, ProcessGroup, Transport};
+use crate::error::BrokerError;
+use crate::spawn::ProcessSpec;
+use crate::transport::{BoxedReader, BoxedWriter, ExitOutcome, ProcessGroup, Transport};
 
 /// Spawn the subprocess explicitly declared by `spec`.
 pub fn spawn_process(spec: &ProcessSpec) -> Result<Transport, BrokerError> {

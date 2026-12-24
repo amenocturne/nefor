@@ -1,5 +1,5 @@
 use nefor_lua_executor::{
-    event_log::{LogEntry, Origin},
+    log_entry::{LogEntry, Origin},
     newtypes::PluginName,
 };
 

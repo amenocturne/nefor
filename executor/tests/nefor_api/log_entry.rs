@@ -1,6 +1,6 @@
 use mlua::{Lua, Value};
 use nefor_lua_executor::{
-    event_log::{LogEntry, Origin},
+    log_entry::{LogEntry, Origin},
     lua::log::log_entry_to_lua_table_with,
     newtypes::PluginName,
 };

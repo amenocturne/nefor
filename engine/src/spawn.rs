@@ -7,7 +7,7 @@
 //! discovery. Plugins that need shell features wrap themselves in a
 //! user-chosen wrapper script and expose that as their `command`.
 
-use super::control::ProcessName;
+use crate::protocol::ProcessName;
 
 /// A single process launch config.
 #[derive(Debug, Clone)]

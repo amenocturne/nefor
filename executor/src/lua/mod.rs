@@ -3,13 +3,13 @@
 pub mod bindings;
 mod callback_error;
 pub mod error;
-#[doc(hidden)]
-pub mod executor;
 #[cfg(unix)]
 #[doc(hidden)]
 pub mod executor_child;
+#[doc(hidden)]
+pub mod owner;
 
+mod config;
 pub mod log;
-mod vm;
 
 pub use error::LuaError;

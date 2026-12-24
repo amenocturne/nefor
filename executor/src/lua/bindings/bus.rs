@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 
 use mlua::{Function, Lua, RegistryKey, Table, Value};
 
-use crate::event_log::LogEntry;
+use crate::log_entry::LogEntry;
 
 use super::super::{callback_error::raised_for_row, log::log_entry_to_lua_table_with};
 

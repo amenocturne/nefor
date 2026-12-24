@@ -1,11 +1,9 @@
 //! Lua owns composition. The pipe driver keeps running even when Lua blocks.
 
-mod spawn;
-
 use mlua::{Function, Lua, Table};
-use nefor::bus::{
-    control::{BusCommand, BusFrame, ProcessError, ProcessObservation},
+use nefor::{
     frame::{normalize_line, AdmissionError, BoxedReader, BoxedWriter},
+    protocol::{BusCommand, BusFrame, ProcessError, ProcessObservation},
 };
 use std::{
     collections::VecDeque,
@@ -18,20 +16,18 @@ use tokio::sync::{mpsc, oneshot};
 use super::{
     bindings::{
         bus::{dispatch_subscriptions, install_bus_with_attachment, EventSubscriptions},
-        engine::{
-            admission_result, install_check_frame, install_defer, install_publish, install_send,
-        },
-        process, CooperativeTasks, SendTarget,
+        engine::{install_check_frame, install_defer, install_publish, install_send},
+        process, spawn, CooperativeTasks, SendTarget,
     },
     callback_error,
-    error::LuaError,
-    vm::{
+    config::{
         install_nefor_surface, install_runtime_options, load_init_chunk, run_one_cooperative_task,
     },
+    error::LuaError,
 };
 use crate::{
-    event_log::LogEntry,
-    executor_stdio::{Client, Stdio},
+    engine_client::{Client, Stdio},
+    log_entry::LogEntry,
     paths::DataDir,
 };
 
@@ -64,11 +60,11 @@ pub(crate) async fn run_config(
     }
 }
 
-fn process_result(frame: BusFrame) -> mlua::Result<()> {
+pub(super) fn process_result(frame: BusFrame) -> mlua::Result<()> {
     process_admission(frame)?.map_err(mlua::Error::external)
 }
 
-fn process_admission(frame: BusFrame) -> mlua::Result<Result<(), AdmissionError>> {
+pub(super) fn process_admission(frame: BusFrame) -> mlua::Result<Result<(), AdmissionError>> {
     let BusFrame::ProcessResult { error, .. } = frame else {
         return Err(mlua::Error::runtime("unexpected process operation result"));
     };
@@ -98,7 +94,7 @@ fn run_owner(
     client: Client,
     mut deliveries: mpsc::UnboundedReceiver<BusFrame>,
 ) -> Result<(), LuaError> {
-    let lua = super::vm::new_composition_lua();
+    let lua = super::config::new_composition_lua();
     let nefor = install_nefor_surface(&lua, config.data_dir, move || {
         config.engine_executable.canonicalize()
     })?;

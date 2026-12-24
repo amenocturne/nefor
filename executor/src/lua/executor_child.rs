@@ -8,7 +8,7 @@ use std::{
     path::PathBuf,
 };
 
-use super::executor::{self, ExecutorConfig};
+use super::owner::{self, ExecutorConfig};
 
 pub async fn run_composition(
     init: PathBuf,
@@ -63,5 +63,5 @@ pub async fn run_composition(
     if unsafe { libc::dup2(null.as_raw_fd(), libc::STDIN_FILENO) } == -1 {
         return Err(io::Error::last_os_error().into());
     }
-    executor::run_config(Box::pin(reader), Box::pin(writer), init, argv, config).await
+    owner::run_config(Box::pin(reader), Box::pin(writer), init, argv, config).await
 }

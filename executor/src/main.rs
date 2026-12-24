@@ -5,7 +5,7 @@
 //! ```
 
 #[cfg(unix)]
-use nefor_lua_executor::lua::{executor::ExecutorConfig, executor_child, LuaError};
+use nefor_lua_executor::lua::{executor_child, owner::ExecutorConfig, LuaError};
 
 #[cfg(unix)]
 fn run() -> anyhow::Result<i32> {

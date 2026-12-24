@@ -1,4 +1,4 @@
-//! Lua-table conversion for `event_log::LogEntry`.
+//! Lua-table conversion for `log_entry::LogEntry`.
 //!
 //! Each subscription receives a fresh table:
 //!
@@ -13,7 +13,7 @@
 
 use mlua::{Lua, Table, Value};
 
-use crate::event_log::{LogEntry, Origin};
+use crate::log_entry::{LogEntry, Origin};
 
 /// Reuse the payload string across subscribers to the same entry.
 pub fn log_entry_to_lua_table_with(

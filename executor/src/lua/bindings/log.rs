@@ -1,0 +1,113 @@
+//! `nefor.log`.
+
+use mlua::{Lua, Table, Value};
+
+/// Install `nefor.log.{debug, info, warn, error}` onto `nefor_tbl`.
+pub fn install_log(lua: &Lua, nefor_tbl: &Table) -> mlua::Result<()> {
+    let log = lua.create_table()?;
+    log.set(
+        "debug",
+        lua.create_function(|_, a: LogArgs| {
+            tracing::debug!(target: "nefor::lua", "{}{}", a.msg, a.fields);
+            Ok(())
+        })?,
+    )?;
+    log.set(
+        "info",
+        lua.create_function(|_, a: LogArgs| {
+            tracing::info!(target: "nefor::lua", "{}{}", a.msg, a.fields);
+            Ok(())
+        })?,
+    )?;
+    log.set(
+        "warn",
+        lua.create_function(|_, a: LogArgs| {
+            tracing::warn!(target: "nefor::lua", "{}{}", a.msg, a.fields);
+            Ok(())
+        })?,
+    )?;
+    log.set(
+        "error",
+        lua.create_function(|_, a: LogArgs| {
+            tracing::error!(target: "nefor::lua", "{}{}", a.msg, a.fields);
+            Ok(())
+        })?,
+    )?;
+    nefor_tbl.set("log", log)?;
+    Ok(())
+}
+
+struct LogArgs {
+    msg: String,
+    fields: String,
+}
+
+impl mlua::FromLuaMulti for LogArgs {
+    fn from_lua_multi(mut values: mlua::MultiValue, lua: &Lua) -> mlua::Result<Self> {
+        let msg_val = values.pop_front().unwrap_or(Value::Nil);
+        let msg = match msg_val {
+            Value::String(s) => s.to_str()?.to_owned(),
+            Value::Nil => {
+                return Err(mlua::Error::runtime(
+                    "nefor.log.<level>: missing message (first argument must be a string)",
+                ));
+            }
+            other => other
+                .to_string()
+                .unwrap_or_else(|_| format!("<{}>", other.type_name())),
+        };
+
+        let fields_val = values.pop_front().unwrap_or(Value::Nil);
+        let fields = match fields_val {
+            Value::Nil => String::new(),
+            Value::Table(t) => format_fields(lua, &t)?,
+            other => {
+                return Err(mlua::Error::runtime(format!(
+                    "nefor.log.<level>: fields must be a table or nil (got {})",
+                    other.type_name(),
+                )));
+            }
+        };
+
+        Ok(LogArgs { msg, fields })
+    }
+}
+
+fn format_fields(_lua: &Lua, t: &Table) -> mlua::Result<String> {
+    let mut out = String::new();
+    let mut first = true;
+    for pair in t.clone().pairs::<Value, Value>() {
+        let (k, v) = pair?;
+        if first {
+            out.push_str(" [");
+            first = false;
+        } else {
+            out.push_str(", ");
+        }
+        let k_str = value_to_display_str(&k);
+        let v_str = value_to_display_str(&v);
+        out.push_str(&k_str);
+        out.push('=');
+        out.push_str(&v_str);
+    }
+    if !first {
+        out.push(']');
+    }
+    Ok(out)
+}
+
+fn value_to_display_str(v: &Value) -> String {
+    match v {
+        Value::Nil => "nil".to_string(),
+        Value::Boolean(b) => b.to_string(),
+        Value::Integer(i) => i.to_string(),
+        Value::Number(n) => n.to_string(),
+        Value::String(s) => s
+            .to_str()
+            .map(|s| s.to_string())
+            .unwrap_or_else(|_| "<bad utf8>".into()),
+        other => other
+            .to_string()
+            .unwrap_or_else(|_| format!("<{}>", other.type_name())),
+    }
+}

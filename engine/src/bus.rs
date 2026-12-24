@@ -6,11 +6,11 @@ use std::{
     num::NonZeroUsize,
 };
 
-use crate::bus::{
-    control::{BusCommand, BusFrame, ProcessError, ProcessName, ProcessObservation},
+use crate::{
     frame::{
         normalize_line, read_frames, ConnectionId, ConnectionInbound, Framing, ReaderEnd, WriterEnd,
     },
+    protocol::{BusCommand, BusFrame, ProcessError, ProcessName, ProcessObservation},
 };
 use futures::{
     future::BoxFuture,
@@ -23,9 +23,9 @@ use tokio::{
     task::JoinHandle,
 };
 
-use super::{
-    connection::{run_writer_observed, ConnectionOutbound},
-    runner::{self, ChildIo},
+use crate::{
+    lines::{run_writer_observed, ConnectionOutbound},
+    process::{self, ChildIo},
     transport::{ExitOutcome, ProcessGroup, Transport},
     BrokerError, ProcessSpec,
 };
@@ -75,7 +75,7 @@ impl Broker {
             name: ProcessName::new("initial")?,
             command,
         };
-        let transport = runner::spawn(&spec, ChildIo::BusSocket)?;
+        let transport = process::spawn(&spec, ChildIo::BusSocket)?;
         *self = Self::from_transport(transport, spec.name);
         Ok(())
     }
@@ -426,7 +426,7 @@ impl Bus {
                         name: peer.clone(),
                         command,
                     };
-                    runner::spawn_process(&spec)
+                    process::spawn_process(&spec)
                         .map(|transport| {
                             self.attach(ConnectionId::next(), transport, peer);
                         })

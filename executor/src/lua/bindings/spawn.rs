@@ -2,11 +2,17 @@
 use std::{num::NonZeroU64, path::Path};
 
 use mlua::{Function, Lua, Table, UserData, UserDataMethods, Value};
-use nefor::bus::control::{BusCommand, BusFrame, ProcessName, ProcessObservation};
+use nefor::protocol::{BusCommand, BusFrame, ProcessName, ProcessObservation};
 
-use super::{
-    admission_result, callback_error, normalize_line, process_admission, process_result, Client,
+use super::engine::admission_result;
+use crate::{
+    engine_client::Client,
+    lua::{
+        callback_error,
+        owner::{process_admission, process_result},
+    },
 };
+use nefor::frame::normalize_line;
 
 struct Child {
     client: Client,
@@ -21,7 +27,7 @@ impl Child {
     ) -> mlua::Result<(Option<bool>, Option<Table>)> {
         let reply = self.client.request(|id| command(id, self.peer.clone()))?;
         if let BusFrame::ProcessResult {
-            error: Some(nefor::bus::control::ProcessError::Failed { message }),
+            error: Some(nefor::protocol::ProcessError::Failed { message }),
             ..
         } = reply
         {
@@ -84,7 +90,7 @@ fn command(options: &Table) -> mlua::Result<Vec<String>> {
     Ok(command)
 }
 
-pub(super) fn install(lua: &Lua, nefor: &Table, client: Client) -> mlua::Result<Table> {
+pub(in crate::lua) fn install(lua: &Lua, nefor: &Table, client: Client) -> mlua::Result<Table> {
     let children = lua.create_table()?;
     let active = children.clone();
     let mut serial = 0u64;
@@ -141,7 +147,7 @@ fn exit_code(outcome: &serde_json::Value) -> i64 {
     }
 }
 
-pub(super) fn dispatch(
+pub(in crate::lua) fn dispatch(
     lua: &Lua,
     children: &Table,
     observation: &ProcessObservation,

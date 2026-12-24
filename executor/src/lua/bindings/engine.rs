@@ -2,10 +2,10 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
 use mlua::{Lua, RegistryKey, Table, Value};
-use nefor::bus::frame::{normalize_line, AdmissionError};
+use nefor::frame::{normalize_line, AdmissionError};
 
 pub type CooperativeTasks = Arc<Mutex<VecDeque<RegistryKey>>>;
-use crate::event_log::LogEntry;
+use crate::log_entry::LogEntry;
 use crate::newtypes::{PluginName, Timestamp};
 use mlua::LuaSerdeExt;
 

@@ -2,8 +2,8 @@
 //! config sees. It reaches the engine's message bus and processes over its
 //! owned bus connection.
 
-pub mod event_log;
-mod executor_stdio;
+mod engine_client;
+pub mod log_entry;
 pub mod lua;
 pub mod newtypes;
 pub mod paths;

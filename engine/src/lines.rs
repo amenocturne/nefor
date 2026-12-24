@@ -7,8 +7,8 @@ use std::time::{Duration, Instant};
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 use tokio::sync::{mpsc, oneshot};
 
-use crate::bus::frame::{read_frames, ConnectionId, ConnectionInbound, Framing, WriterEnd};
-use crate::bus::lag::{LagStep, LagWatch, REPORT_AFTER};
+use crate::frame::{read_frames, ConnectionId, ConnectionInbound, Framing, WriterEnd};
+use crate::lag::{LagStep, LagWatch, REPORT_AFTER};
 
 /// How often a writer checks whether its peer has fallen behind.
 const LAG_CHECK: Duration = Duration::from_millis(500);

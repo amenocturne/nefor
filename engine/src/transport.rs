@@ -6,7 +6,7 @@
 
 use std::pin::Pin;
 
-pub use crate::bus::frame::{BoxedReader, BoxedWriter};
+pub use crate::frame::{BoxedReader, BoxedWriter};
 
 pub struct Transport {
     /// Read half: opaque lines for child processes, or `BusCommand` JSON lines for command connections.

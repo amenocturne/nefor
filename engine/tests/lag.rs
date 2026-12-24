@@ -1,4 +1,4 @@
-use nefor::bus::lag::{LagStep, LagWatch, REPORT_EVERY};
+use nefor::lag::{LagStep, LagWatch, REPORT_EVERY};
 use std::time::{Duration, Instant};
 
 #[test]
