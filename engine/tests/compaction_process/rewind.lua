@@ -5,7 +5,6 @@ local emit_as = require("core.envelope").emit_as
 local json = nefor.json
 local service = require("libs.conversation-manager.service").new()
 local writer = service:writer()
-local equal = require("libs.conversation-manager.domain").equal
 local sessions = assert(require("libs.sessions").new { root = DIR .. "/sessions" })
 local resumed = os.getenv("COMPACTION_TEST_PHASE") == "resume"
 local runtime = require("libs.conversation-manager.runtime")
@@ -64,7 +63,7 @@ local function observe(entry)
     prompt("original", "original prompt")
     prompt("later", "later prompt")
     emit { kind = "conversation.active.set", conversation_id = "rewind", request_id = "activate" }
-  elseif kind == "conversation.active.changed" and not resumed then
+  elseif kind == "conversation.fact.recorded" and body.event.kind == "active_selected" and not resumed then
     local c = assert(writer:owned("rewind"))
     assert(#c.messages == kept_count + 2)
     witness = { session_id = sessions.current_id(), original_head = c.head,
@@ -79,44 +78,29 @@ local function observe(entry)
     assert(event.request_id == "attempt" and event.conversation_id == "rewind")
     assert(event.sequence == witness.sequence and event.expected_head == witness.original_head)
     assert(event.target_history_id == witness.target_history_id and event.message_id == nil)
-    publication[#publication + 1] = body.duplicate and "duplicate fact" or "fact"
-  elseif kind == "conversation.projection.delta" and body.change.kind == "rewind_committed" then
-    local change = body.change
-    assert(body.conversation_id == "rewind" and body.sequence == witness.sequence)
-    assert(not resumed, "a resume does not project imported facts again")
-    assert(equal(change, { kind = "rewind_committed" }), "rewind delta must only mark the commit")
-    publication[#publication + 1] = "delta"
-    witness.live_delta_bytes = #entry.payload + 1
-  elseif kind == "conversation.rewind.committed" then
-    assert(not resumed and body.request_id == "attempt" and body.conversation_id == "rewind")
-    assert(body.sequence == witness.sequence)
+    assert(not resumed, "a resume says no saved fact again")
+    witness.rewind_bytes = #entry.payload + 1
     assert_rewound()
+    publication[#publication + 1] = body.duplicate and "duplicate" or "fact"
     if body.duplicate then
-      assert(table.concat(publication, ",") == "fact,delta,ack,duplicate fact")
       emit { kind = request.kind, request_id = "stale", conversation_id = request.conversation_id,
         message_id = request.message_id, expected_head = request.expected_head }
     else
-      assert(table.concat(publication, ",") == "fact,delta")
-      publication[#publication + 1] = "ack"
       emit(request)
     end
   elseif kind == "conversation.rewind.rejected" then
     assert(not resumed and body.request_id == "stale" and body.conversation_id == "rewind", body.code)
     assert(body.code == "stale_rewind_target", body.code)
-    assert(table.concat(publication, ",") == "fact,delta,ack,duplicate fact")
+    assert(table.concat(publication, ",") == "fact,duplicate")
     assert_rewound()
     finish(witness)
   elseif kind == "sessions.session_start" then
     assert(resumed and body.session_id == witness.session_id)
     assert_rewound()
     prompt("edited", "edited prompt")
-  elseif resumed and kind == "conversation.projection.delta"
-      and body.change.kind == "message_completed" then
-    local change = body.change
-    assert((change.completed_text_message ~= nil) ~= (change.message ~= nil), "expected one completion variant")
-    local message = change.completed_text_message or change.message
-    if message.id ~= "edited" then return end
-    assert(body.sequence == witness.sequence + 3)
+  elseif resumed and kind == "conversation.fact.recorded" and body.event.kind == "message_completed" then
+    if body.event.message_id ~= "edited" then return end
+    assert(body.event.sequence == witness.sequence + 3)
     assert(#publication == 0)
     local c = assert(writer:owned("rewind"))
     assert(c.last_sequence == witness.sequence + 3)

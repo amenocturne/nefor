@@ -626,9 +626,7 @@ local message_handlers = {
   [approval_protocol.permission_requested.kind] = questions.asked,
   [approval_protocol.permission_closed.kind] = questions.closed,
 
-  [conversation_protocol.active_changed.kind] = conversation.handle_event,
-  [conversation_protocol.fact_recorded.kind] = conversation.handle_event,
-  [conversation_protocol.projection_delta.kind] = conversation.handle_event,
+  [conversation_protocol.fact_recorded.kind] = conversation.recorded,
   [conversation_protocol.rewind_rejected.kind] = conversation.rewind_rejected,
   [chat_protocol.compaction_failed.kind] = conversation.compaction_rejected,
 

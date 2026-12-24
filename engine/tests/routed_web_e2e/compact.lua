@@ -55,7 +55,7 @@ local function baseline()
     -- Delay acceptance until the live head advances to test whether the actor reads the
     -- original sequence.
     case.add_late_facts()
-    emit("conversation-manager", nil, case.delta)
+    emit("conversation-manager", nil, case.accepted)
   end)
 end
 

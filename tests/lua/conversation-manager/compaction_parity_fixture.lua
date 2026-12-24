@@ -77,17 +77,16 @@ function M.new(compatible, provider_options, on_recorded)
   eq(#baseline.context.messages, 2)
   eq(#baseline.context.tail_messages, 1)
 
-  local function pending_delta(request)
-    return { kind = "conversation.projection.delta", conversation_id = id, sequence = request.sequence,
-      change = projection.change(writer:owned(id), request) }
+  local function recorded(request)
+    return { kind = "conversation.fact.recorded", event = request }
   end
   local function add_late_facts()
     local late = close("late") -- Its history id is inside the accepted head, but it was still open then.
     start("new-tail", "assistant", "new tail"); close("new-tail")
     return late
   end
-  return { id = id, reader = history_reader, event = event, baseline = baseline, delta = pending_delta(event),
-    pending_delta = pending_delta, admit = admit, fact = fact,
+  return { id = id, reader = history_reader, event = event, baseline = baseline, accepted = recorded(event),
+    recorded = recorded, admit = admit, fact = fact,
     prefix_message = function() return writer:owned(id).message_by_id.prefix end,
     live_input = function() return old_projection(writer:owned(id), event) end,
     add_late_facts = add_late_facts, advance_checkpoint = function() complete(event, format, "advanced artifact") end,

@@ -31,8 +31,7 @@ function M.live_routes(providers, gate)
   end
   local function from_provider(source) return providers[source] == true end
   local function loop_or_provider(source) return source == "agentic-loop" or from_provider(source) end
-  allow(from("conversation-manager"), conversation.active_changed, conversation.fact_recorded,
-    conversation.projection_delta, conversation.rewind_rejected)
+  allow(from("conversation-manager"), conversation.fact_recorded, conversation.rewind_rejected)
   allow(from("mag"), graph.run_started, graph.nodes_declared, graph.arrival, graph.firing,
     graph.diagnostic, graph.actor_spawned, graph.actor_ready, graph.actor_busy, graph.actor_idle,
     graph.actor_killed, graph.modification_rejected, graph.modification_noop, graph.run_complete, graph.run_failed)

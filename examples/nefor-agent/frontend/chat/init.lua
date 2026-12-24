@@ -4,7 +4,7 @@
 -- with those.
 --
 --   the conversation  conversation.lua             what a change of it does
---                     conversation_projection.lua  what conversation-manager says of it
+--                     conversations.lua  the chat's own copy of them all
 --   the transcript    entry.lua, transcript.lua    what is in it, and its changes
 --                     entries.lua                  how it is drawn
 --                     tool_presentation.lua, raw_selector.lua    tool calls in it

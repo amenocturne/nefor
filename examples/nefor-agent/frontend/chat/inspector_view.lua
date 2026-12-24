@@ -5,7 +5,7 @@ local tool_display = require("nefor.tool_display")
 local utf8_prefix = require("nefor.utf8_prefix")
 local tui = require("libs.tui.primitives")
 local common = require("frontend.chat.common")
-local conversation_projection = require("frontend.chat.conversation_projection")
+local conversations = require("frontend.chat.conversations")
 local inspector_state = require("frontend.chat.inspector_state")
 local STYLE = common.STYLE
 
@@ -156,8 +156,8 @@ local function result_widget(state, ref, name)
   if ref.disposition == "never_model_facing" then
     add("Not sent to the model (" .. ref.status .. "): " .. ref.reason, "word")
   else
-    local text, missing, output_path = conversation_projection.tool_result_text(
-      state.conversation_projection, ref.conversation_id, ref.tool_call_id)
+    local text, missing, output_path = conversations.tool_result_text(
+      state.conversations, ref.conversation_id, ref.tool_call_id)
     add(text or "Model-facing tool result unavailable: " .. missing, "word")
     if output_path and not nefor.fs.exists(output_path) then add("Full tool output unavailable") end
   end

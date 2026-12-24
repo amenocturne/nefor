@@ -174,14 +174,12 @@ local function compact(id, messages)
   sequence = sequence + 1
   accepted[sequence] = messages and { messages = messages, tail_messages = {} }
   running = nil
-  tell(conversation.projection_delta { conversation_id = "talk", sequence = sequence, change = {
-    kind = "context_compaction_pending", request_id = id, compaction = { request_id = id, conversation_id = "talk",
-      provider = "plan", model = "small", epoch_id = "epoch", history_id = "m1" } } })
+  tell(conversation.fact_recorded { event = { kind = "context_compaction_requested", conversation_id = "talk", sequence = sequence,
+    request_id = id, provider = "plan", model = "small", epoch_id = "epoch", history_id = "m1" } })
   return running
 end
 local function given_up(id)
-  tell(conversation.projection_delta { conversation_id = "talk", sequence = 99,
-    change = { kind = "context_compaction_failed", request_id = id } })
+  tell(conversation.fact_recorded { event = { kind = "context_compaction_failed", conversation_id = "talk", sequence = 99, request_id = id } })
 end
 
 local done = compact("done", AS_IT_WAS)
@@ -249,8 +247,8 @@ prepare_never("a", THRESHOLDS)
 assert(only(conversation.compaction_prepared).outcome.error.code == "compaction_unsupported")
 prepare_never("b")
 assert(only(conversation.compaction_prepared).outcome.capability.kind == "unsupported")
-never.handle(conversation.projection_delta { conversation_id = "talk", sequence = 1, change = {
-  kind = "context_compaction_pending", compaction = { request_id = "c", provider = "plan" } } })
+never.handle(conversation.fact_recorded { event = { kind = "context_compaction_requested", conversation_id = "talk", sequence = 1,
+  request_id = "c", provider = "plan" } })
 assert(only(conversation.context_compact_failed).error.message == "context compaction is not supported by plan")
 
 -- === Looking at the web ===

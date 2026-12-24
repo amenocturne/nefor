@@ -342,16 +342,15 @@ function M.new(opts)
     end
   end
 
-  local function turn_recorded(change)
-    if not turn or change.turn_id ~= turn.id then return end
+  local function turn_recorded(fact)
+    if not turn or fact.turn_id ~= turn.id then return end
     turn.recorded = true
     if turn.ending then close_turn() end
   end
 
-  local function message_recorded(change)
-    local recorded = change.message or change.completed_text_message
+  local function message_recorded(fact)
     for i, message in ipairs(turn and turn.unrecorded or {}) do
-      if message.id == recorded.delivery_id then
+      if message.id == fact.delivery_id then
         table.remove(turn.unrecorded, i)
         turn.begun = true
         work_on(message.request_ids)
@@ -526,12 +525,12 @@ function M.new(opts)
     compaction_over()
   end
 
-  local function compaction_recorded(change)
-    if compaction and change.request_id == compaction.request_id then compaction_over() end
+  local function compaction_recorded(fact)
+    if compaction and fact.request_id == compaction.request_id then compaction_over() end
   end
 
-  local changes = {
-    message_completed = message_recorded,
+  local on_fact = {
+    message_started = message_recorded,
     turn_completed = turn_recorded, turn_failed = turn_recorded, turn_interrupted = turn_recorded,
     context_compaction_completed = compaction_recorded, context_compaction_failed = compaction_recorded,
     -- The person goes back to an earlier prompt. What waited belongs to the
@@ -542,10 +541,11 @@ function M.new(opts)
     end,
   }
 
-  local function conversation_changed(body)
-    if not conversation_id or body.conversation_id ~= conversation_id or type(body.change) ~= "table" then return end
-    local follow = changes[body.change.kind]
-    if follow then follow(body.change) end
+  local function fact_recorded(body)
+    local fact = body.event
+    if body.duplicate or not conversation_id or fact.conversation_id ~= conversation_id then return end
+    local follow = on_fact[fact.kind]
+    if follow then follow(fact) end
   end
 
   local function saved_session_read(body)
@@ -669,7 +669,7 @@ function M.new(opts)
     [session_protocol.model_selection_ack.kind] = model.accepted,
     [session_protocol.model_selection_failed.kind] = model.refused,
     [session_protocol.reasoning_selected.kind] = model.set_effort,
-    [conversation_protocol.projection_delta.kind] = conversation_changed,
+    [conversation_protocol.fact_recorded.kind] = fact_recorded,
     [conversation_protocol.context_snapshot.kind] = manager_answered,
     [conversation_protocol.fact_rejected.kind] = fact_rejected,
     [graph_protocol.loaded.kind] = function(body) if program.loaded(body) then deliver_waiting() end end,

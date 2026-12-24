@@ -17,20 +17,11 @@ local compile_pressure = CASE == "compile-pressure"
 local authored_cancel = CASE == "authored-cancel"
 local admission_case = CASE:match("^admission%-")
 local seeded_session = CASE == "seeded-session" and dofile(ROOT .. "/engine/tests/compaction_process/seeded_session.lua")
-local held_ack
 local service=require("libs.conversation-manager.service").new()
 local settlements = require("libs.conversation-manager.settlement-ingress").new()
 local manager = {service=service, settlement_ingress=settlements}
 if seeded_session then
 manager.emit = function(payload) seeded_session.observe(payload, nefor.engine.send) end
-elseif CASE ~= "tool-batch" and not authored_cancel and not admission_case and not compile_pressure and not CASE:match("^resume%-") then
-manager.emit = function(payload)
-  local body=nefor.json.decode(payload).body
-  if not held_ack and body.kind=="conversation.fact.recorded" and body.event.sequence==1 then held_ack=payload; return end
-  nefor.engine.send(payload)
-  if body.kind=="conversation.context.notice.accepted" or body.kind=="conversation.context.snapshot" then nefor.engine.send(payload) end
-  if held_ack and body.kind=="conversation.fact.recorded" and body.event.sequence==2 then nefor.engine.send(held_ack); held_ack=nil end
-end
 end
 actor.spawn(require("libs.conversation-manager.runtime").build(manager))
 -- The provider, and a line in the file of its requests for every compaction it was told to stop.
@@ -49,7 +40,7 @@ actor.spawn(require("libs.compositors.provider").new("gpt", function(hooks)
     end }
   end
   return client
-end, { conversations = service:reader() }))
+end, { conversations = require("libs.provider-history").new() }))
 local tool=require("libs.tool")
 local first_call
 local function echo(_, call)
@@ -156,13 +147,13 @@ if CASE:match("^resume%-") then
 end
 local events={}
 local kill_sent=false
-local saved_result
-local replay_conversation
+local rows={}
 
 local function emit(body) nefor.engine.send(nefor.json.encode{type="event",from="test-driver",ts=nefor.engine.now(),body=body}) end
 actor.spawn{name="test-driver",receive_msg=function(entry)
   local env=nefor.json.decode(entry.payload); local b=env.body
   if type(b)~="table" then return end
+  rows[#rows+1]=entry
   events[#events+1]={from=entry.origin,body=b}
   local f=assert(io.open(DIR.."/trace.jsonl","a")); f:write(nefor.json.encode(events[#events]),"\n"); f:close()
   if b.kind=="fixture.ready" then
@@ -173,36 +164,19 @@ actor.spawn{name="test-driver",receive_msg=function(entry)
   elseif CASE=="cancel" and b.kind=="conversation.context.compact.accepted" and not kill_sent then
     kill_sent=true; emit{kind="mag.kill_run",id="kill",run_id="acceptance"}
   elseif b.kind=="mag.run_result" or b.kind=="mag.error" then
-    if CASE=="soft" and b.kind=="mag.run_result" and b.status=="completed"
-        and b.result and b.result.value and b.result.value.constructor=="Ok" then
-      saved_result=b
-      local function session_control(kind, from_resume)
-        nefor.engine.send(nefor.json.encode{type="event",from="sessions",ts=nefor.engine.now(),body={
-          kind=kind,session_id="replayed",producer_id="test-driver",resume_id="fixture-opening",from_resume=from_resume,
-        }})
+    if CASE=="soft" then
+      -- A provider that reads what was said reaches the same compaction.
+      local reopened,conversation=require("libs.provider-history").new(),nil
+      for _,row in ipairs(rows) do
+        reopened.observe(row,true)
+        local body=nefor.json.decode(row.payload).body
+        if body.kind=="conversation.fact.recorded" then conversation=body.event.conversation_id end
       end
-      -- A new opening refolds the recorded facts and reaches the same compaction state.
-      session_control("sessions.session_start",true)
-      local replay_facts={}
-      for _,e in ipairs(events) do
-        if e.body.kind=="conversation.fact.recorded" then replay_facts[#replay_facts+1]=e.body end
-      end
-      table.sort(replay_facts,function(left,right) return left.event.sequence<right.event.sequence end)
-      for _,fact in ipairs(replay_facts) do
-        replay_conversation=fact.event.conversation_id
-        nefor.engine.send(nefor.json.encode{type="event",from="conversation-manager",ts=nefor.engine.now(),body=fact})
-      end
-      session_control("sessions.resume_done")
-      emit{kind="test.replay.done"}
-      return
+      local context=assert(reopened:context(conversation,{provider="gpt",model="gpt-test"}))
+      assert(context.compaction and context.policy_state.epoch_id==context.compaction.request_id)
+      assert(context.pending_compaction==nil)
     end
     local out=assert(io.open(DIR.."/result.json","w")); out:write(nefor.json.encode{events=events,result=b}); out:close()
-    nefor.engine.exit(0)
-  elseif b.kind=="test.replay.done" then
-    local context=assert(service:reader():context(replay_conversation,{provider="gpt",model="gpt-test"}))
-    assert(context.compaction and context.policy_state.epoch_id==context.compaction.request_id)
-    assert(context.pending_compaction==nil)
-    local out=assert(io.open(DIR.."/result.json","w")); out:write(nefor.json.encode{events=events,result=saved_result,replayed_context=context}); out:close()
     nefor.engine.exit(0)
   end
 end}

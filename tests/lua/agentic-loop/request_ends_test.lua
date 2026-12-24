@@ -165,7 +165,7 @@ local function play(seed, saved)
     loop.receive_msg(entry())
     reader.receive_msg(entry())
     local body = message.body
-    local kind, change = body.kind, body.change
+    local kind = body.kind
     if kind == protocol.turn_requests.kind then current = body.request_ids
     elseif kind == protocol.request_failed.kind then
       for _, run in ipairs(runs) do
@@ -187,8 +187,8 @@ local function play(seed, saved)
     elseif kind == "conversation.compaction.prepare.request" then
       send(body.provider, { kind = "conversation.compaction.prepared", request_id = body.request_id,
         provider = body.provider, outcome = { kind = "Ready", capability = { kind = "supported" } } })
-    elseif kind == "conversation.projection.delta" and change.kind == "context_compaction_pending" then
-      compactions[#compactions + 1] = change.compaction
+    elseif kind == "conversation.fact.recorded" and body.event.kind == "context_compaction_requested" then
+      compactions[#compactions + 1] = body.event
     end
     return true
   end

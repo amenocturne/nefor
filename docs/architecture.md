@@ -81,8 +81,6 @@ that broke off is `discarded`: it stays in the file and nobody reads it.
 A provider can return something with an answer that only it understands, such as encrypted
 thinking. It is kept with that message and sent back only to the same provider and model.
 
-What a model read of one tool's result, with the marker where it was cut, is `tool_result_text(conversation, tool_call_id)` of `libs.conversation-manager.projection`. It returns the text, or nothing and a code: `tool_call_not_found`, `tool_result_not_settled` while the call or another one of its round still runs, or `unsupported_tool_result_text` for an image. A third value is the path of the file with the whole output, when there is one. A frontend keeps the conversations from the recorded facts and asks its own copy; the inspector of the example agent does, and says when that file is gone.
-
 ## The model of a session
 
 `/model` is a request, not a fact: `chat.model.set` asks, the provider answers with

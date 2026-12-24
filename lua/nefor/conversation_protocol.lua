@@ -3,7 +3,6 @@ local message = require("nefor.message_type").new
 
 return {
   input_cause = { internal_async_completion = "internal_async_completion" },
-  active_changed = message("conversation.active.changed"),
   active_set = message("conversation.active.set"),
   compaction_prepare_request = message("conversation.compaction.prepare.request"),
   compaction_prepared = message("conversation.compaction.prepared"),
@@ -26,9 +25,7 @@ return {
   fact_recorded = message("conversation.fact.recorded"),
   tool_settlement_pending = message("conversation.tool_settlement.pending"),
   fact_rejected = message("conversation.fact.rejected"),
-  projection_delta = message("conversation.projection.delta"),
   query_rejected = message("conversation.query.rejected"),
-  rewind_committed = message("conversation.rewind.committed"),
   rewind_rejected = message("conversation.rewind.rejected"),
   rewind_request = message("conversation.rewind.request"),
 }

@@ -11,14 +11,9 @@ function M.observe(payload, send)
   if b.kind == "conversation.context.snapshot" and b.request_id:match("^conversation%-context%-") then
     assert(b.context.messages == nil and b.context.tail_messages == nil)
     label = "history_before_compaction"
-  elseif b.kind == "conversation.projection.delta" then
-    local c = b.change
-    if c.kind == "context_compaction_pending" then
-      label = "pending"
-      assert(c.compaction and c.input == nil and c.context == nil)
-    elseif c.kind == "context_compaction_completed" then
-      label = "completed"
-    end
+  elseif b.kind == "conversation.fact.recorded" then
+    if b.event.kind == "context_compaction_requested" then label = "pending"
+    elseif b.event.kind == "context_compaction_completed" then label = "completed" end
   end
   if label then
     local f = assert(io.open(DIR .. "/frames.jsonl", "a"))
@@ -121,34 +116,30 @@ function M.start(reader, resumed_sessions, opening, saved_session_id)
     elseif b.kind == "conversation.context.compact.request" then
       assert(b.trigger == "manual" and b.conversation_id == conversation_id)
       compact_request = b.request_id
-    elseif b.kind == "conversation.projection.delta" then
-      local c = b.change
-      if c.kind == "conversation_created" then
+    elseif b.kind == "conversation.fact.recorded" then
+      local fact = b.event
+      if fact.kind == "created" then
         assert(not conversation_id, "unexpected new conversation")
-        conversation_id = b.conversation_id
-      elseif c.kind == "context_compaction_pending" then
-        assert(b.conversation_id == conversation_id and c.request_id == compact_request)
-        assert(c.input == nil and c.context == nil)
-        local op = assert(c.compaction)
-        assert(op.request_id == c.request_id and op.conversation_id == conversation_id
-          and op.status == "pending" and op.provider == "gpt" and op.model == "gpt-test"
-          and op.trigger == "manual" and op.history_cutoff > 0 and op.history_id ~= nil
-          and op.epoch_id and op.context_watermark < b.sequence)
-        pending = c.request_id
-      elseif c.kind == "context_compaction_completed" then
-        assert(not committed and b.conversation_id == conversation_id and c.request_id == pending and not c.context)
-        committed = c.request_id
-        if restart_case then seed("tail", 5, message_bytes) else submit("continued") end
+        conversation_id = fact.conversation_id
       end
-    elseif b.kind == "conversation.fact.recorded" and b.event.conversation_id == conversation_id then
+      assert(fact.conversation_id == conversation_id)
       session_id = session_id or assert(b.session_id)
       assert(b.session_id == session_id)
-      if b.event.event_id == "seed/done" then
+      if fact.kind == "context_compaction_requested" then
+        assert(fact.request_id == compact_request and fact.provider == "gpt" and fact.model == "gpt-test"
+          and fact.trigger == "manual" and fact.history_cutoff > 0 and fact.history_id ~= nil
+          and fact.epoch_id and fact.context_watermark < fact.sequence)
+        pending = fact.request_id
+      elseif fact.kind == "context_compaction_completed" then
+        assert(not committed and fact.request_id == pending)
+        committed = fact.request_id
+        if restart_case then seed("tail", 5, message_bytes) else submit("continued") end
+      elseif fact.event_id == "seed/done" then
         emit { kind = "chat.compaction.request", trigger = "manual" }
-      elseif b.event.event_id == "tail/done" then
+      elseif fact.event_id == "tail/done" then
         finish { session_id = session_id, conversation_id = conversation_id }
-      elseif committed and b.event.kind == "turn_completed" then
-        continued = b.event.turn_id
+      elseif committed and fact.kind == "turn_completed" then
+        continued = fact.turn_id
       end
     elseif b.kind == "chat.compaction.commit" and message.from == "agentic-loop"
         and entry.origin == "step" and entry.target == "nefor-tui" then

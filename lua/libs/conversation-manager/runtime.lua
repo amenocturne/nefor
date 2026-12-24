@@ -4,7 +4,6 @@ local json_decode = require("core.json_decode")
 local provider_protocol = require("nefor.provider_protocol")
 local manager = require("libs.conversation-manager")
 local domain = manager.domain
-local projection = require("libs.conversation-manager.projection")
 local service_lib = require("libs.conversation-manager.service")
 local evidence = require("libs.conversation-manager.image-evidence")
 local images = require("libs.conversation-manager.image-occurrences")
@@ -13,14 +12,6 @@ local M = {}
 
 local function nonempty(value)
   return type(value) == "string" and value ~= ""
-end
-
-local function projection_delta(event, change)
-  return conversation_protocol.projection_delta {
-    conversation_id = event.conversation_id,
-    sequence = event.sequence,
-    change = change,
-  }
 end
 
 local function fold_recorded(store, media, body, lane)
@@ -34,16 +25,6 @@ end
 
 local function recorded_authority(body, from)
   return from == "conversation-manager" or not images.has_acceptance(body)
-end
-
-local function project_recorded(event, session_id, send)
-  if event.kind == "active_selected" then
-    send(conversation_protocol.active_changed {
-      session_id = session_id,
-      conversation_id = event.conversation_id,
-      sequence = event.sequence,
-    })
-  end
 end
 
 local function encode_event(json, ts, body)
@@ -153,25 +134,10 @@ function M.build(options)
     }
   end
 
-
-  local function publish_recorded(event, duplicate, conversation, previous_tool_call_id, attempt)
-    send(recorded_fact(event, duplicate, attempt))
-    if not duplicate then
-      local delta = projection_delta(event, projection.wire_change(conversation, event, previous_tool_call_id))
-      send(delta)
-    end
-  end
-
   local function append_fact(fact, attempt)
-    local previous_tool_call_id
-    if type(fact) == "table" and fact.kind == "tool_call_completed" then
-      local conversation = store:owned(fact.conversation_id)
-      local exchange = conversation and conversation.exchange_by_id[fact.exchange_id]
-      previous_tool_call_id = exchange and exchange.tool_call_id
-    end
     local conversation, e, duplicate, event = store:append(fact)
     if not conversation then reject(fact, e, attempt and media:receipt(attempt)); return nil, nil, nil, e end
-    publish_recorded(event, duplicate, conversation, previous_tool_call_id, attempt)
+    send(recorded_fact(event, duplicate, attempt))
     return conversation, duplicate, event
   end
 
@@ -192,7 +158,6 @@ function M.build(options)
     if err and not imported then diagnose(body.event, err) end
     if not event then return end
     if event.kind == "active_selected" then active_conversation_id = event.conversation_id end
-    if not imported then project_recorded(event, session_id, send) end
   end
 
   local function handle_context(body)
@@ -268,9 +233,7 @@ function M.build(options)
         context = domain.copy(e.context), message = e.message })
       return
     end
-    publish_recorded(event, duplicate, conversation)
-    send(conversation_protocol.rewind_committed { request_id = body.request_id,
-      conversation_id = body.conversation_id, sequence = event.sequence, duplicate = duplicate })
+    send(recorded_fact(event, duplicate))
   end
 
   local function handle_compaction_request(body)
@@ -393,7 +356,7 @@ function M.build(options)
         notice_id = fact.notice_id, conversation_id = conversation_id, code = e.code })
       return
     end
-    publish_recorded(event, duplicate, after)
+    send(recorded_fact(event, duplicate))
     local receipt = { kind = "Accepted", notice_id = fact.notice_id, message_id = fact.message_id,
       epoch_id = fact.epoch_id, watermark = event.sequence }
     send(conversation_protocol.context_notice_accepted { command_id = body.command_id, request_id = body.request_id,
@@ -433,15 +396,7 @@ function M.build(options)
       conversation_id = body.conversation_id,
       kind = "active_selected",
     })
-    if event and not duplicate then
-      active_conversation_id = body.conversation_id
-      send(conversation_protocol.active_changed {
-        request_id = body.request_id,
-        session_id = session_id,
-        conversation_id = active_conversation_id,
-        sequence = event.sequence,
-      })
-    end
+    if event and not duplicate then active_conversation_id = body.conversation_id end
   end
 
   local rejection_types = {

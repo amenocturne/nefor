@@ -1,5 +1,4 @@
--- The manager on the bus: what it takes, what it records, and what the chat, the
--- agent loop and the providers get from it.
+-- The manager on the bus: what it takes, what it records, and what it answers.
 local T = dofile(_repo_root .. "/tests/lua/conversation-manager/harness.lua")
 local runtime = require("libs.conversation-manager.runtime")
 local json, eq = nefor.json, T.eq
@@ -8,9 +7,8 @@ local json, eq = nefor.json, T.eq
 do
   local bus = T.bus()
   bus.send({ kind = "sessions.session_start", session_id = "s", producer_id = "producer" }, "sessions")
-  local change, recorded = bus.create("c")
-  eq(change.kind, "conversation_created")
-  eq({ recorded.event.sequence, recorded.event.event_id, recorded.session_id }, { 1, "c:1", "s" })
+  local recorded = bus.create("c")
+  eq({ recorded.event.kind, recorded.event.sequence, recorded.event.event_id, recorded.session_id }, { "created", 1, "c:1", "s" })
   eq(bus.reader:watermark("c"), 1, "it hears itself on the bus")
 
   local fact = { kind = "message_started", event_id = "m", conversation_id = "c", message_id = "m", role = "user" }
@@ -28,33 +26,22 @@ do
   eq(bus.reader:watermark("c"), 2)
 end
 
--- What the chat hears of a turn, and what the agent loop reads of it.
+-- A turn as it is recorded, and what the agent loop reads of it.
 do
   local bus = T.bus()
   bus.create("c")
-  local change = bus.add("c", "turn_started", { turn_id = "turn", run_id = "run" })
-  eq({ change.kind, change.run_id }, { "turn_started", "run" })
+  bus.add("c", "turn_started", { turn_id = "turn", run_id = "run" })
   bus.message("c", "user", "user", "question", { turn_id = "turn", delivery_id = "queued" })
   bus.add("c", "message_started", { turn_id = "turn", message_id = "answer", role = "assistant" })
   bus.add("c", "content_chunk_appended", { message_id = "answer", chunk = { kind = "reasoning", data = "think" } })
-  change = bus.add("c", "content_chunk_appended", { message_id = "answer", chunk = { kind = "text", data = "answer" } })
-  eq(change.chunk.data, "answer")
+  bus.add("c", "content_chunk_appended", { message_id = "answer", chunk = { kind = "text", data = "answer" } })
   bus.add("c", "tool_exchange_started", { exchange_id = "x", message_id = "answer", tool_name = "read_file" })
   bus.add("c", "tool_call_completed", { exchange_id = "x", call = { id = "call", name = "read_file", arguments = { path = "x" } } })
-  change = bus.add("c", "tool_result_recorded", { exchange_id = "x", result = { text = "data" }, completion_delivery = "async" })
-  eq({ change.exchange.id, change.exchange.result.text, change.exchange.completion_delivery }, { "x", "data", "async" })
-  change = bus.add("c", "message_completed", { message_id = "answer", model = "m", duration_ms = 42 })
-  local answer = change.message
-  eq({ answer.text, answer.reasoning, answer.tool_calls[1].id, answer.tool_calls[1].arguments.path, answer.terminal.duration_ms },
-    { "answer", "think", "call", "x", 42 })
-  eq(#change.context_messages, 1)
+  bus.add("c", "tool_result_recorded", { exchange_id = "x", result = { text = "data" }, completion_delivery = "async" })
+  bus.add("c", "message_completed", { message_id = "answer", model = "m", duration_ms = 42 })
   bus.add("c", "message_started", { turn_id = "turn", message_id = "result", role = "tool", tool_call_id = "call" })
-  change = bus.add("c", "message_completed", { message_id = "result" })
-  eq({ change.message.tool_call_id, change.message.tool_exchange_id, change.message.content.text }, { "call", "x", "data" })
-  eq(#change.message.chunks, 0)
-  change = bus.add("c", "turn_completed", { turn_id = "turn", run_id = "run" })
-  eq({ change.kind, change.message_start, change.message_end, change.watermark },
-    { "turn_completed", 1, 3, bus.reader:watermark("c") })
+  bus.add("c", "message_completed", { message_id = "result" })
+  bus.add("c", "turn_completed", { turn_id = "turn", run_id = "run" })
 
   bus.message("c", "came back", "user", "[mag_run(run_id=sub) result] payload", { input_cause = "internal_async_completion" })
   local snapshot = bus.ask("c")
@@ -99,20 +86,19 @@ do
   end
   eq(rewind("early", "edit").code, "inactive_conversation")
   local active = bus.send { kind = "conversation.active.set", request_id = "active", conversation_id = "c" }
-  eq({ active.kind, active.conversation_id, active.session_id }, { "conversation.active.changed", "c", "s" })
+  eq({ active.kind, active.event.kind, active.event.conversation_id, active.session_id }, { "conversation.fact.recorded", "active_selected", "c", "s" })
 
   eq(rewind("missing", "missing").code, "invalid_rewind_target")
   local said, sent = #bus.said, #bus.rows
   local committed = rewind("back", "edit")
-  eq(committed.kind, "conversation.rewind.committed")
-  eq(bus.said[said + 1].event.target_history_id, "edit")
-  eq(bus.said[said + 2].change.kind, "rewind_committed")
+  eq({ committed.kind, #bus.said }, { "conversation.fact.recorded", said + 1 })
+  eq({ committed.event.kind, committed.event.request_id, committed.event.target_history_id }, { "rewind_committed", "back", "edit" })
   for i = sent + 1, #bus.rows do assert(#bus.rows[i].payload < 1024, "a rewind sent the conversation again") end
   local after = bus.reader:conversation("c")
   eq({ after.pending_edit.text, #after.messages, #after.messages[1].content }, { "edit me", 1, #large })
 
   local again = rewind("back", "edit")
-  eq({ again.duplicate, again.sequence }, { true, committed.sequence })
+  eq({ again.duplicate, again.event.sequence }, { true, committed.event.sequence })
   eq(rewind("back", "missing").code, "event_id_conflict")
   local stale = rewind("late", "edit")
   eq({ stale.kind, stale.code }, { "conversation.rewind.rejected", "stale_rewind_target" })
@@ -189,7 +175,7 @@ do
   bus.create("c")
   session("session_start", "other")
   session("session_end", "own")
-  local _, recorded = bus.add("c", "message_started", { message_id = "m", role = "user" })
+  local recorded = bus.add("c", "message_started", { message_id = "m", role = "user" })
   eq({ recorded.session_id, recorded.event.sequence }, { "own", 2 })
 end
 
@@ -207,35 +193,6 @@ do
   reopened.actor.read_old(bus.rows, #bus.rows)
   eq(#reopened.said, 0, "a reopened session says nothing again")
   eq(reopened.send(proposal).duplicate, true)
-end
-
--- A finished message of plain text goes to the chat once, not in every form it
--- can be read in. The chat makes of it what it would make of the whole change.
-do
-  local codec = require("nefor.completed_text_projection")
-  local bus = T.bus()
-  bus.create("c")
-  local text = { kind = "text", data = '"quoted" \\ slash\r\n\t 雪 👩🏽‍💻' }
-  for _, case in ipairs {
-    { id = "assistant", role = "assistant", chunks = { text, { kind = "text", data = "" }, text }, compact = true },
-    { id = "user", role = "user", chunks = { text }, fields = { delivery_id = "delivery-✓" }, compact = true },
-    { id = "authored", role = "user", chunks = { text }, fields = { authored_prompt = "custom input" } },
-    { id = "reasoning", role = "assistant", chunks = { text, { kind = "reasoning", data = "" } } },
-    { id = "native", role = "assistant", chunks = { text, { kind = "native", data = { label = "citation" } } } },
-    { id = "structured", role = "assistant", chunks = { text, { kind = "structured", data = { value = "json" } } } },
-    { id = "interrupted", role = "assistant", chunks = { text }, ending = "message_interrupted" },
-  } do
-    local fields = case.fields or {}
-    fields.message_id, fields.role = case.id, case.role
-    bus.add("c", "message_started", fields)
-    for _, chunk in ipairs(case.chunks) do bus.add("c", "content_chunk_appended", { message_id = case.id, chunk = chunk }) end
-    local change, recorded = bus.add("c", case.ending or "message_completed", { message_id = case.id, duration_ms = 42 })
-    local sent = change.completed_text_message
-    eq(sent ~= nil, case.compact == true, case.id)
-    if sent then eq({ change.message == nil, sent.text == nil, sent.content == nil }, { true, true, true }) end
-    local whole = T.projection.change(bus.state("c"), recorded.event)
-    eq(codec.decode(change), json.decode(json.encode(whole)), case.id)
-  end
 end
 
 -- A reopened session goes on with the model of its last turn. An effort counts

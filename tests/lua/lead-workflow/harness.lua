@@ -294,18 +294,18 @@ function T.lead_turn(request_id)
   local begin = T.last("mag.host.input").packet.value.value
   T.clear()
   return { answer = function(text)
-    local function change(fields)
-      fields.turn_id = begin.turn_id
-      T.say("conversation-manager", { kind = "conversation.projection.delta", conversation_id = conversation_id, change = fields })
+    local function records(fact)
+      fact.turn_id, fact.conversation_id = begin.turn_id, conversation_id
+      T.say("conversation-manager", { kind = "conversation.fact.recorded", event = fact })
     end
     local messages = { begin.messages[1] }
     for _, input in ipairs(T.all("mag.host.input")) do
       for _, message in ipairs(input.packet.value.value.messages or {}) do messages[#messages + 1] = message end
     end
     for _, message in ipairs(messages) do
-      change { kind = "message_completed", message = { delivery_id = message.delivery_id.value } }
+      records { kind = "message_started", delivery_id = message.delivery_id.value }
     end
-    change { kind = "turn_completed" }
+    records { kind = "turn_completed" }
     T.mag("host.outcome", { run_id = run_id, port = "turns", packet = { occurrence = begin.occurrence,
       value = { constructor = "Settled", value = { constructor = "Ok", value = text } } } })
   end }

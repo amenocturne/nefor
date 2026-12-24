@@ -9,7 +9,7 @@ local function image_admission(reader, sessions)
   -- Base64 size for a 4 MiB read_image payload.
   local data = string.rep("a", 5592405) .. "A=="
   local media = { type = "media", media_type = "image/png", filename = "fixture.png", data = data }
-  local completion, canonical, settlement, requested, ready, provider_ready, live_lane
+  local canonical, settlement, requested, ready, provider_ready, live_lane
   local occurrences = require("libs.conversation-manager.image-occurrences").new()
   local function seed()
     local function append(id, kind, fields)
@@ -52,20 +52,10 @@ local function image_admission(reader, sessions)
       session_id = b.session_id
       seed()
     elseif b.kind == "conversation.fact.recorded" and b.event.event_id == "media" then
-      assert(b.event.result.data == nil and #entry.payload < 4096)
+      settlement = #entry.payload + 1
+      assert(b.event.result.data == nil and settlement < 4096)
       assert(assert(occurrences:resolve(live_lane, b)).result.data == data)
-    elseif b.kind == "conversation.projection.delta" and b.conversation_id == conversation_id then
-      if b.change.kind == "tool_result_recorded" then
-        settlement = #entry.payload + 1
-      elseif b.change.kind == "message_completed" and b.change.message.id == tool_id then
-        completion = #entry.payload + 1
-        for _, message in ipairs({ b.change.message, b.change.context_messages[1] }) do
-          assert(message.content == nil and #message.structured == 0 and #message.chunks == 0)
-          assert(message.tool_image_media_type == "image/png" and message.status == "completed")
-        end
-      end
     elseif b.kind == "conversation.fact.recorded" and b.event.event_id == "tool-done" then
-      -- Enqueue a barrier after publication, even if the completion delta was rejected.
       emit { kind = "fixture.image-ready" }
     elseif b.kind == "fixture.image-ready" then
       ready = true
@@ -74,8 +64,7 @@ local function image_admission(reader, sessions)
     elseif requested and b.kind == "conversation.provider.event.reported" and b.event == "completed"
         and b.request_id == phase then
       local f = assert(io.open(DIR .. "/result.json", "w"))
-      f:write(nefor.json.encode { session_id = session_id, canonical = canonical, settlement = settlement,
-        completion = completion or 0 }); f:close()
+      f:write(nefor.json.encode { session_id = session_id, canonical = canonical, settlement = settlement }); f:close()
       nefor.engine.exit(0)
     end
     if ready and provider_ready and not requested then

@@ -3,12 +3,10 @@ local chat_text = require("nefor.chat_text")
 local model_context = require("libs.model-context")
 local images = require("libs.conversation-manager.image-occurrences")
 
-local completed_text = require("nefor.completed_text_projection")
-
 local M = {}
 
-local function projected_exchange(exchange, omit_settlement_body)
-  local projected = {
+local function projected_exchange(exchange)
+  return {
     id = exchange.id,
     tool_call_id = exchange.tool_call_id,
     message_id = exchange.message_id,
@@ -17,12 +15,9 @@ local function projected_exchange(exchange, omit_settlement_body)
     arguments = domain.copy(exchange.arguments),
     completion_delivery = exchange.completion_delivery,
     allocation = exchange.allocation,
+    result = domain.copy(exchange.result),
+    error = domain.copy(exchange.error),
   }
-  if not omit_settlement_body then
-    projected.result = domain.copy(exchange.result)
-    projected.error = domain.copy(exchange.error)
-  end
-  return projected
 end
 
 local function settlement_content(exchange)
@@ -76,7 +71,7 @@ local function continuation_contents(conversation, assistant_id)
   return by_exchange
 end
 
-local function projected_message(conversation, message, include_provider_context, tool_batches, display_tool_results)
+local function projected_message(conversation, message, include_provider_context, tool_batches)
   local chunks = domain.copy(message.chunks)
   local text = {}
   local reasoning = {}
@@ -86,9 +81,6 @@ local function projected_message(conversation, message, include_provider_context
     if chunk.kind == "text" and type(chunk.data) == "string" then text[#text + 1] = chunk.data end
     if chunk.kind == "reasoning" and type(chunk.data) == "string" then reasoning[#reasoning + 1] = chunk.data end
     if chunk.kind == "structured" then
-      if display_tool_results and model_context.is_image_media(chunk.data) then
-        chunk.data = images.image_metadata(chunk.data)
-      end
       structured[#structured + 1] = domain.copy(chunk.data)
     end
   end
@@ -106,7 +98,6 @@ local function projected_message(conversation, message, include_provider_context
   local content = table.concat(text)
   if content == "" and #structured == 1 then content = domain.copy(structured[1]) end
   local settlement = message.tool_exchange_id and conversation.exchange_by_id[message.tool_exchange_id]
-  local tool_image_media_type
   if settlement then
     content = nil
     if message.status ~= "open" and settled(settlement) then
@@ -119,14 +110,7 @@ local function projected_message(conversation, message, include_provider_context
       else
         content = settlement_content(settlement)
       end
-      -- The provider reads the image from local canonical context. Display
-      -- projections keep the media type without copying the image body.
-      if display_tool_results and (model_context.is_image_media(content)
-          or model_context.is_image_reference(content) or images.is_image_metadata(content)) then
-        tool_image_media_type, content = content.media_type, nil
-      else
-        content = domain.copy(content)
-      end
+      content = domain.copy(content)
       if type(content) == "string" then text[1] = content
       elseif content ~= nil then structured[1] = content end
     end
@@ -152,7 +136,6 @@ local function projected_message(conversation, message, include_provider_context
     tool_exchange_id = message.tool_exchange_id,
     tool_allocation = settlement and settlement.allocation,
     tool_error = settlement and settlement.status == "error",
-    tool_image_media_type = tool_image_media_type,
     completion_delivery = settlement and settlement.completion_delivery,
     chunks = chunks,
     content = content,
@@ -197,6 +180,13 @@ local function tool_result_ready(conversation, exchange, message)
   return exchange.allocation ~= "continuation" or batch_settled(conversation, assistant)
 end
 
+-- What the model reads as the result of a finished call. Nothing while that isn't
+-- known: the results of one answer share the room there is, so none is before all are in.
+function M.result_content(conversation, exchange)
+  if exchange.allocation ~= "continuation" then return settlement_content(exchange) end
+  return continuation_contents(conversation, exchange.message_id)[exchange.id]
+end
+
 function M.tool_result_text(conversation, tool_call_id)
   if not conversation then return nil, "conversation_not_found" end
   local exchange
@@ -218,12 +208,7 @@ function M.tool_result_text(conversation, tool_call_id)
   end
   if not tool_result_ready(conversation, exchange, message) then return nil, "tool_result_not_settled" end
 
-  local content
-  if exchange.allocation == "continuation" then
-    content = continuation_contents(conversation, exchange.message_id)[exchange.id]
-  else
-    content = settlement_content(exchange)
-  end
+  local content = M.result_content(conversation, exchange)
   if type(content) ~= "string" then return nil, "unsupported_tool_result_text" end
   return content, nil, exchange.full_tool_output_path
 end
@@ -283,13 +268,17 @@ local function latest_response(conversation, provider, model)
   return domain.copy(latest)
 end
 
-local function conversation_projection(conversation, include_provider_context, display_tool_results)
+-- How much of its context the conversation's own model used last.
+function M.response_usage(conversation)
+  return latest_response(conversation, conversation.provenance.provider, conversation.provenance.model)
+end
+
+function M.conversation(conversation, include_provider_context)
   if not conversation then return nil end
   local messages, active_message_ids, active_turn_ids, tool_batches = {}, {}, {}, {}
   for _, message in ipairs(conversation.messages) do
     if active_message(conversation, message) then
-      messages[#messages + 1] = projected_message(
-        conversation, message, include_provider_context, tool_batches, display_tool_results)
+      messages[#messages + 1] = projected_message(conversation, message, include_provider_context, tool_batches)
       active_message_ids[message.id] = true
       if message.turn_id then active_turn_ids[message.turn_id] = true end
     end
@@ -297,7 +286,7 @@ local function conversation_projection(conversation, include_provider_context, d
   local exchanges = {}
   for _, exchange in ipairs(conversation.exchanges) do
     if active_message_ids[exchange.message_id] then
-      exchanges[#exchanges + 1] = projected_exchange(exchange, display_tool_results and (exchange.allocation == "continuation" or model_context.is_image_media(exchange.result)))
+      exchanges[#exchanges + 1] = projected_exchange(exchange)
     end
   end
   local turns = {}
@@ -319,7 +308,7 @@ local function conversation_projection(conversation, include_provider_context, d
     retries = domain.copy(conversation.retries),
     turns = turns,
     compactions = compactions,
-    response_usage = latest_response(conversation, conversation.provenance.provider, conversation.provenance.model),
+    response_usage = M.response_usage(conversation),
     policy_state = domain.policy_state(conversation, conversation.provenance.provider, conversation.provenance.model),
     pending_edit = domain.copy(conversation.pending_edit),
     history_head = conversation.head,
@@ -327,14 +316,6 @@ local function conversation_projection(conversation, include_provider_context, d
     last_sequence = conversation.last_sequence,
     watermark = conversation.last_sequence,
   }
-end
-
-function M.conversation(conversation, include_provider_context)
-  return conversation_projection(conversation, include_provider_context)
-end
-
-function M.transcript(conversation)
-  return conversation_projection(conversation, false, true)
 end
 
 function M.context(conversation, options)
@@ -394,28 +375,6 @@ function M.context(conversation, options)
   }
 end
 
--- A settlement can release an already-closed tool message, including a
--- continuation sibling. Update those messages in place to retain history order.
-local function release_in_batch(change, conversation, assistant, tool_batches, settlement)
-  if assistant.status == "open" or not in_model_history(conversation, assistant) then return end
-  local ids, updates = {}, {}
-  for i = #conversation.messages, 1, -1 do
-    local message = conversation.messages[i]
-    if message == assistant then break end
-    local exchange = conversation.exchange_by_id[message.tool_exchange_id]
-    if exchange and exchange.message_id == assistant.id
-        and (not settlement or exchange == settlement or exchange.allocation == "continuation")
-        and in_model_history(conversation, message) and tool_result_ready(conversation, exchange, message) then
-      ids[#ids + 1] = exchange.tool_call_id
-      if exchange.allocation == "continuation" or exchange == settlement then
-        updates[#updates + 1] = projected_message(conversation, message, true, tool_batches, true)
-      end
-    end
-  end
-  if #ids > 0 then change.tool_result_ready_ids = ids end
-  if #updates > 0 then change.context_message_updates = updates end
-end
-
 local function through(records, field, sequence)
   local out = {}
   for _, record in ipairs(records) do
@@ -464,220 +423,6 @@ function M.accepted_compaction(conversation, request_id, sequence)
     end
   end
   return { context = context, request = compaction_request(op) }
-end
-
-local function change_for(after, event, previous_tool_call_id, encode_completed_text)
-  local kind = event.kind
-  local change = {
-    kind = kind, turn_id = event.turn_id, run_id = event.run_id,
-    actor_id = event.actor_id,
-  }
-  if not change.turn_id then
-    local message = event.message_id and after.message_by_id[event.message_id] or nil
-    if not message and event.exchange_id then
-      local exchange = after.exchange_by_id[event.exchange_id]
-      message = exchange and after.message_by_id[exchange.message_id] or nil
-    end
-    change.turn_id = message and message.turn_id or nil
-  end
-  if change.turn_id then
-    local turn = after.turn_by_id[change.turn_id]
-    change.run_id = change.run_id or (turn and turn.run_id or nil)
-    change.actor_id = change.actor_id or (turn and turn.actor_id or nil)
-  end
-  if kind == "created" then
-    change.kind = "conversation_created"
-    change.conversation = M.conversation(after)
-  elseif kind == "message_started" or kind == "message_completed" or kind == "message_interrupted" then
-    local message = after.message_by_id[event.message_id]
-    local tool_batches = {}
-    change.message = projected_message(after, message, false, tool_batches, true)
-    if kind == "message_completed" and encode_completed_text then
-      change.completed_text_message = encode_completed_text(change.message)
-      if change.completed_text_message then
-        change.message = nil
-        return change
-      end
-    end
-    if kind ~= "message_started" then
-      change.context_messages = { domain.copy(change.message) }
-      if in_model_history(after, message) then
-        local exchange = after.exchange_by_id[message.tool_exchange_id]
-        if exchange and in_model_history(after, after.message_by_id[exchange.message_id])
-            and tool_result_ready(after, exchange, message) then
-          change.tool_result_ready_ids = { exchange.tool_call_id }
-        elseif #message.exchange_ids > 0 then
-          release_in_batch(change, after, message, tool_batches)
-        end
-      end
-    end
-  elseif kind == "content_chunk_appended" then
-    change.message_id = event.message_id
-    change.chunk = domain.copy(event.chunk)
-    if change.chunk.kind == "structured" and model_context.is_image_media(change.chunk.data) then
-      change.chunk.data = images.image_metadata(change.chunk.data)
-    end
-  elseif kind:sub(1, 5) == "tool_" then
-    local exchange = after.exchange_by_id[event.exchange_id]
-    -- Prepared continuation ends are not display text; only the batch
-    -- release can publish the exact render.
-    change.exchange = projected_exchange(exchange, exchange.allocation == "continuation" or model_context.is_image_media(exchange.result))
-    if kind == "tool_result_recorded" or kind == "tool_error_recorded" then
-      release_in_batch(change, after, after.message_by_id[exchange.message_id], {}, exchange)
-    elseif kind == "tool_call_completed" and previous_tool_call_id ~= exchange.tool_call_id then
-      change.previous_tool_call_id = previous_tool_call_id
-    end
-  elseif kind == "retry_started" then
-    change.retry = domain.copy(after.retries[#after.retries])
-  elseif kind == "turn_started" then
-    local turn = after.turn_by_id[event.turn_id]
-    change.provenance = domain.copy(turn and turn.provenance or {})
-  elseif kind:sub(1, 5) == "turn_" then
-    local turn = after.turn_by_id[event.turn_id]
-    change.kind = kind
-    change.turn_id = turn.id
-    change.run_id = turn.run_id
-    change.actor_id = turn.actor_id
-    change.message_start = turn.message_start
-    change.message_end = turn.message_end
-    change.watermark = turn.sequence_end or event.sequence
-    change.terminal = domain.copy(turn.terminal)
-  elseif kind:sub(1, #"context_compaction") == "context_compaction" then
-    local compaction = after.compaction_by_id[event.request_id]
-    change.kind = kind:gsub("_requested$", "_pending")
-    change.compaction = public_compaction(compaction, false)
-    change.request_id = event.request_id
-  elseif kind:sub(1, #"context_notice_") == "context_notice_" then
-    change.notice = domain.copy(after.notice_by_id[event.notice_id])
-    change.request_id = event.request_id
-    change.policy_state = domain.policy_state(after, event.provider, event.model)
-    if kind == "context_notice_appended" then
-      change.message = provider_message(projected_message(after, after.message_by_id[event.message_id], true, {}, true))
-      change.context_messages = { domain.copy(change.message) }
-    end
-  elseif kind == "response_usage_recorded" then
-    change.response_usage = latest_response(after, after.provenance.provider, after.provenance.model)
-  elseif kind == "provenance_updated" then
-    change.provenance = domain.copy(after.provenance)
-  elseif kind:sub(1, 13) == "conversation_" then
-    change.status = after.status
-    change.terminal = domain.copy(after.terminal)
-  end
-  return change
-end
-
-function M.change(after, event, previous_tool_call_id)
-  return change_for(after, event, previous_tool_call_id)
-end
-
-local function carries_tool_text(message)
-  return message and message.role == "tool" and message.tool_allocation == "continuation"
-    and type(message.content) == "string"
-end
-
-local function visit_change_messages(change, visit)
-  if change.message ~= nil then
-    if type(change.message) ~= "table" then return false end
-    visit(change.message, "message", 1)
-  end
-  for _, field in ipairs({ "context_messages", "context_message_updates" }) do
-    local messages = change[field]
-    if messages ~= nil then
-      if type(messages) ~= "table" then return false end
-      for index, message in ipairs(messages) do
-        if type(message) ~= "table" then return false end
-        visit(message, field, index)
-      end
-    end
-  end
-  return true
-end
-
--- The producer knows that these values are already derivable from recorded
--- facts. Preserve the ordered releases and all non-body metadata on the wire.
-function M.wire_change(after, event, previous_tool_call_id)
-  local change = change_for(after, event, previous_tool_call_id, completed_text.encode_message)
-  visit_change_messages(change, function(message)
-    if carries_tool_text(message) then
-      message.content, message.text, message.display_text = nil, nil, nil
-      message.tool_text_ref = true
-    end
-  end)
-  return change
-end
-
--- The marker may arrive after more facts (including a rewind). Capture only
--- the rendered tool text, from the fold at the triggering fact's sequence.
-function M.capture_tool_text(after, event)
-  local kind = event.kind
-  if kind == "message_completed" or kind == "message_interrupted" then
-    local message = after.message_by_id[event.message_id]
-    if not message or (message.role ~= "tool" and #message.exchange_ids == 0) then return nil end
-  elseif kind ~= "tool_result_recorded" and kind ~= "tool_error_recorded" then
-    return nil
-  end
-  local change = change_for(after, event)
-  local captured = { kind = change.kind, layout = {}, messages = {}, text_count = 0, slot_count = 0,
-    ready_ids = change.tool_result_ready_ids }
-  visit_change_messages(change, function(message, field, index)
-    local text = carries_tool_text(message)
-    local slots = captured.layout[field] or {}
-    slots[index] = { id = message.id, text = text == true }
-    captured.layout[field] = slots
-    captured.slot_count = captured.slot_count + 1
-    if text then
-      captured.messages[message.id] = { content = message.content, text = message.text, display_text = message.display_text }
-      captured.text_count = captured.text_count + 1
-    end
-  end)
-  return captured.text_count > 0 and captured or nil
-end
-
-function M.resolve_tool_text(change, captured)
-  if captured and captured.kind ~= change.kind then return nil end
-  local references, legacy, slots_seen, unmatched = 0, 0, 0, false
-  local valid = visit_change_messages(change, function(message, field, index)
-    slots_seen = slots_seen + 1
-    local slots = captured and captured.layout[field]
-    local expected = slots and slots[index]
-    if captured and (not expected or message.id ~= expected.id) then unmatched = true; return end
-    if message.tool_text_ref == true then
-      references = references + 1
-      if not expected or not expected.text or message.content ~= nil
-          or message.text ~= nil or message.display_text ~= nil then unmatched = true end
-    elseif expected and expected.text then
-      local body = captured.messages[expected.id]
-      if message.content == body.content and message.text == body.text and message.display_text == body.display_text then
-        legacy = legacy + 1
-      else
-        unmatched = true
-      end
-    end
-  end)
-  -- Validate every ordered release slot, not just those containing text.
-  -- A partially received marker must not spend any captured text.
-  if not valid or unmatched then return nil end
-  if not captured then return change, false end
-  if slots_seen ~= captured.slot_count or not domain.equal(change.tool_result_ready_ids, captured.ready_ids) then return nil end
-  if legacy == captured.text_count and references == 0 then return change, true end
-  if references ~= captured.text_count or legacy ~= 0 then return nil end
-  change = domain.copy(change)
-  visit_change_messages(change, function(message)
-    if message.tool_text_ref ~= true then return end
-    local body = captured.messages[message.id]
-    message.content, message.text, message.display_text = body.content, body.text, body.display_text
-    message.tool_text_ref = nil
-  end)
-  return change, true
-end
-
--- Facts may be ahead of a marker. Retire only sequences that have fallen
--- behind ordered delta delivery, or the matching capture just consumed.
-function M.retire_tool_text(by_sequence, sequence, consumed)
-  if not by_sequence then return end
-  for earlier in pairs(by_sequence) do
-    if earlier < sequence or (consumed and earlier == sequence) then by_sequence[earlier] = nil end
-  end
 end
 
 return M

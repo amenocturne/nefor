@@ -229,9 +229,10 @@ do
   lead.call("calls", "old")
   local reopened = T.reopen(chat.rows)
   eq(reopened.entry("x:old").raw_number, 1)
-  reopened.hears { kind = "conversation.projection.delta", conversation_id = "lead", change = {
-    kind = "tool_call_completed", exchange = { id = "new", name = "read", arguments = {} } } }
-  eq(reopened.entry("new").raw_number, 2)
+  local saved = #chat.rows
+  lead.call("calls", "new")
+  for i = saved + 1, #chat.rows do reopened.hears(nefor.json.decode(chat.rows[i].payload).body, "conversation-manager") end
+  eq(reopened.entry("x:new").raw_number, 2)
 end
 
 -- A call shows while it runs. One that starts a workflow waits until it is known

@@ -4,7 +4,7 @@
 -- This is the whole list. A field that starts as nil is there only while what it
 -- stands for is, and `NIL_SENTINEL` in a change clears it.
 
-local conversation_projection = require("frontend.chat.conversation_projection")
+local conversations = require("frontend.chat.conversations")
 local raw_selector = require("frontend.chat.raw_selector")
 
 local M = {}
@@ -31,7 +31,7 @@ function M.new(fields)
 
     -- === The conversation ===
     conversation_id = nil,
-    conversation_projection = conversation_projection.new(),
+    conversations = conversations.new(), -- the chat's own copy of them all
     active_turn_id = nil,
     active_turn_entry_start = nil,  -- where the turn's entries begin
     turn_discarded_assistant = nil, -- an answer of the turn was taken back

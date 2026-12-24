@@ -141,14 +141,15 @@ function T.bus(options)
 
   function bus.state(id) return service:writer():owned(id) end
 
-  -- What the chat hears of a recorded fact, and the fact.
+  -- What everybody hears of a recorded fact.
   function bus.add(id, kind, fields, image_append_id)
     local count = #bus.said + 1
     bus.send { kind = "conversation.fact.append", image_append_id = image_append_id, fact = merged({
       kind = kind, conversation_id = id, event_id = id .. ":" .. count }, domain.copy(fields or {})) }
-    local recorded, delta = bus.said[count], bus.said[count + 1]
+    local recorded = bus.said[count]
     if recorded.kind ~= "conversation.fact.recorded" then error(kind .. " was refused: " .. tostring(recorded.code), 2) end
-    return delta and delta.change, recorded
+    T.eq(#bus.said, count, "a fact is told once")
+    return recorded
   end
 
   function bus.create(id, provenance)

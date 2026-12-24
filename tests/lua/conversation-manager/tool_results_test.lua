@@ -22,12 +22,11 @@ local function manager()
     bus.add("c", "message_completed", { message_id = message_id })
   end
 
-  -- What the chat hears when a result comes, and when its message is finished.
   function bus.result(id, fields, kind, image_append_id)
     bus.add("c", "message_started", { message_id = "r:" .. id, role = "tool", tool_call_id = id })
     fields.exchange_id, fields.allocation = "x:" .. id, "continuation"
-    local came = bus.add("c", kind or "tool_result_recorded", fields, image_append_id)
-    return came, bus.add("c", "message_completed", { message_id = "r:" .. id })
+    bus.add("c", kind or "tool_result_recorded", fields, image_append_id)
+    bus.add("c", "message_completed", { message_id = "r:" .. id })
   end
 
   bus.create("c")
@@ -42,8 +41,7 @@ do
   eq(bus.look("first"), "tool_result_not_settled")
   local cut, size = model_context.prepare_text(("a"):rep(model_context.ITEM_LIMIT + 1000))
   local long = { result = cut, original_size = size, output_path = "full-output" }
-  local came = bus.result("last", T.domain.copy(long))
-  eq({ came.exchange.tool_call_id, came.exchange.status, came.exchange.result, came.context_message_updates }, { "last", "result" })
+  bus.result("last", T.domain.copy(long))
   eq(bus.look("last"), "tool_result_not_settled")
   bus.result("small", { result = "s", original_size = 1 })
   for _, id in ipairs { "third", "second", "first" } do bus.result(id, T.domain.copy(long)) end
@@ -76,16 +74,9 @@ end
 do
   local bus = manager()
   bus.calls("batch", { "image", "error", "empty" })
-  local _, image = bus.result("image", { result = { type = "media", media_type = "image/png", data = "YQ==" } }, nil, "image")
-  eq({ image.message.content, image.message.tool_image_media_type }, {}, "not before the others are in")
+  bus.result("image", { result = { type = "media", media_type = "image/png", data = "YQ==" } }, nil, "image")
   bus.result("error", { error = "failed", error_format = "prefixed" }, "tool_error_recorded")
-  local came, empty = bus.result("empty", { result = "" })
-  local shown
-  for _, message in ipairs(came.context_message_updates) do
-    if message.tool_call_id == "image" then shown = message end
-  end
-  eq({ shown.tool_image_media_type, #shown.structured, shown.content }, { "image/png", 0 })
-  eq({ empty.message.content == nil, empty.message.tool_text_ref ~= nil }, { true, true }, "a finished text is named, not sent")
+  bus.result("empty", { result = "" })
   eq({ bus.look("image"), bus.look("error"), bus.look("empty") },
     { "unsupported_tool_result_text", "[tool error] failed", "" })
 

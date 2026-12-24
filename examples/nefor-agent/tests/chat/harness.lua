@@ -125,20 +125,14 @@ function T.open(opening, given)
   -- A conversation whose facts reach the chat as conversation-manager sends them,
   -- and the session file as it is written.
   function chat.conversation(id)
-    return CM.chat(id, nil, function(event, store)
+    return CM.chat(id, nil, function(event)
       local wire = event
       if event.kind == "tool_result_recorded" and require("libs.model-context").is_image_media(event.result) then
         wire = require("libs.conversation-manager.image-occurrences").recorded_event(event)
       end
       local recorded = { kind = "conversation.fact.recorded", event = wire, session_id = "s" }
       chat.saves(recorded, "conversation-manager")
-      chat.hears(recorded, "conversation-manager")
-      if event.kind == "active_selected" then
-        chat.hears({ kind = "conversation.active.changed", conversation_id = id }, "conversation-manager")
-      end
-      local delta = { kind = "conversation.projection.delta", conversation_id = id, sequence = event.sequence,
-        change = CM.projection.wire_change(store:peek(id), event) }
-      chat.hears(json.decode(json.encode(delta)), "conversation-manager")
+      chat.hears(json.decode(json.encode(recorded)), "conversation-manager")
     end)
   end
 

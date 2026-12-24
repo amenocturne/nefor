@@ -166,7 +166,7 @@ do
     return out
   end
   local function pending() local op = context().pending_compaction; return op and op.request_id end
-  local function change() return bus.said[#bus.said].change end
+  local function last() return bus.said[#bus.said].event end
 
   local missing = request("missing")
   missing.conversation_id = "missing"
@@ -176,7 +176,7 @@ do
   local invoke = { kind = "conversation.provider.invoke.request", conversation_id = "c", request_id = "turn", provider = "p" }
   eq(bus.send(invoke).code, "compaction_pending")
   command("compact.complete", checkpoint(first))
-  eq({ change().kind, change().context, change().compaction.checkpoint }, { "context_compaction_completed" })
+  eq(last().kind, "context_compaction_completed")
   eq({ context().compaction.checkpoint.artifact, #context().tail_messages, #context().messages }, { "made by the provider", 1, 2 })
   -- The agent loop learns of the checkpoint, not what is in it.
   local view = bus.ask("c", { view = "model", provider = "p", model = "m" }).context
@@ -197,7 +197,7 @@ do
   command("compact.complete", checkpoint(broken, { model = "other" }))
   eq(pending(), "broken")
   command("compact.complete", checkpoint(broken, { optional_usage = { kind = "completed_response", total_tokens = -1 } }))
-  eq({ change().kind, change().compaction.error.code, change().compaction.error.message },
+  eq({ last().kind, last().error.code, last().error.message },
     { "context_compaction_failed", "compaction_commit_rejected", "invalid_response_usage" })
   eq({ context().policy_state.epoch_id, pending() }, { "first" })
 
@@ -206,6 +206,6 @@ do
   local reopened = T.bus()
   reopened.actor.read_old(bus.rows, #bus.rows)
   reopened.send({ kind = "sessions.session_start", session_id = "s", producer_id = "next" }, "sessions")
-  eq(reopened.said[2].change.compaction.error.code, "compaction_interrupted")
+  eq(reopened.said[1].event.error.code, "compaction_interrupted")
   eq(reopened.send(invoke).kind, "conversation.provider.invoke")
 end

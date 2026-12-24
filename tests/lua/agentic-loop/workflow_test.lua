@@ -94,8 +94,9 @@ local function loaded() mag("loaded", { in_reply_to = last("mag.load").id, hash 
 local function started() mag("run_started", { run_id = last("mag.execute").run_id }) end
 
 local conversation_id
-local function changed(change)
-  say("conversation-manager", { kind = "conversation.projection.delta", conversation_id = conversation_id, change = change })
+local function records(fact)
+  fact.conversation_id = conversation_id
+  say("conversation-manager", { kind = "conversation.fact.recorded", event = fact })
 end
 
 -- What the loop asked the conversation manager last, answered.
@@ -130,7 +131,7 @@ local function begin(text, id)
   return turn
 end
 
-local function recorded(message) changed { kind = "message_completed", message = { delivery_id = message.delivery_id.value } } end
+local function recorded(message) records { kind = "message_started", delivery_id = message.delivery_id.value } end
 
 local OK = { constructor = "Settled", value = { constructor = "Ok", value = "answer" } }
 local CANCELLED = { constructor = "Cancelled", value = { reason = "interrupted by user" } }
@@ -143,7 +144,7 @@ end
 local function reported(turn, how)
   mag("host.outcome", { run_id = turn.run_id, port = "turns", packet = { occurrence = turn.packet.occurrence, value = how or OK } })
 end
-local function closed(turn) changed { kind = "turn_completed", turn_id = turn.packet.value.value.turn_id } end
+local function closed(turn) records { kind = "turn_completed", turn_id = turn.packet.value.value.turn_id } end
 
 -- Ends the turn, after the conversation has recorded all it was sent.
 local function finish(turn, how)
@@ -565,12 +566,12 @@ do -- after a rewind too, and what waited belongs to the conversation that was l
   finish(begin("a"))
   begin("b")
   prompt("c")
-  changed { kind = "rewind_committed" }
+  records { kind = "rewind_committed" }
   eq(ends().c.error.code, "conversation_rewound")
 
   fresh()
   finish(begin("a"))
-  changed { kind = "rewind_committed" }
+  records { kind = "rewind_committed" }
   result("run")
   eq(input("Begin"), nil)
 end
@@ -792,9 +793,9 @@ for _, how in ipairs { "completed", "failed" } do -- how much is compacted is as
   compact("again")
   eq(last("chat.compaction.failed").message, "conversation context operation is already in progress")
   eq(last("chat.compaction.failed").submission_id, "again")
-  changed { kind = "context_compaction_" .. how, request_id = "another" }
+  records { kind = "context_compaction_" .. how, request_id = "another" }
   eq(input("Begin"), nil)
-  changed { kind = "context_compaction_" .. how, request_id = request.request_id }
+  records { kind = "context_compaction_" .. how, request_id = request.request_id }
   eq(loop.is_ready(), true)
   eq(texts(input("Begin")), "b")
   eq(#all("chat.compaction.failed"), 1, "the conversation tells the rest")

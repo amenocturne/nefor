@@ -1,16 +1,16 @@
 -- What a change of the conversation does to the screen: to the transcript, and to
 -- what the state says about the turn.
 --
---   conversation-manager ──> conversation_projection.lua ──> `on` here ──> transcript.lua
---     says what changed        turns that into small           carry out     change the
---                              actions                         each one      entries
+--   conversation-manager ──> conversations.lua ──> `on` here ──> transcript.lua
+--     says each fact it        keeps them, and        carry out     change the
+--     recorded                 says what they do      each one      entries
 --
 -- A saved session goes the same way, from its rows (opening.lua).
 
 local chat_protocol = require("nefor.chat_protocol")
 local context_usage = require("nefor.context_usage")
 local common = require("frontend.chat.common")
-local conversation_projection = require("frontend.chat.conversation_projection")
+local conversations = require("frontend.chat.conversations")
 local Entry = require("frontend.chat.entry")
 local transcript = require("frontend.chat.transcript")
 local queued_input = require("frontend.chat.queued_input")
@@ -23,7 +23,7 @@ local NIL_SENTINEL = common.NIL_SENTINEL
 
 local M = {}
 
--- One function for each action of conversation_projection.lua. `restoring` is set
+-- One function for each action of conversations.lua. `restoring` is set
 -- while the rows of a saved session are read one by one.
 local on = {}
 
@@ -79,8 +79,9 @@ function on.rewind_restored(state, action)
   })
 end
 
--- The edited prompt was sent.
+-- A prompt was recorded. After a rewind, that is the edited one.
 function on.rewind_cleared(state)
+  if not state.rewind_notice then return state end
   return shallow_merge(state, {
     input_value = "",
     rewind_notice = NIL_SENTINEL,
@@ -144,10 +145,12 @@ function on.assistant_completed(state, action)
   return state
 end
 
--- What streamed for this message is taken back. The turn may end without any
--- answer, which must then not get an empty one.
+-- What streamed for this message is taken back, if anything did. The turn may end
+-- without any answer, which must then not get an empty one.
 function on.message_discarded(state, action)
-  return shallow_merge(transcript.discard_message(state, action.message_id), { turn_discarded_assistant = true })
+  local without = transcript.discard_message(state, action.message_id)
+  if without == state then return state end
+  return shallow_merge(without, { turn_discarded_assistant = true })
 end
 
 -- While a saved session is read back, a tool call the message made can still
@@ -191,14 +194,13 @@ end
 
 function on.retry_started(state, action, restoring)
   if restoring then return state end
-  local retry = action.retry
-  local provenance = retry.provenance or {}
+  local provenance = action.provenance or {}
   return toasts.add(state, {
     -- The provider's own report of this retry may be on screen already.
-    id = provenance.request_id or retry.id,
+    id = provenance.request_id or action.retry_id,
     turn_id = action.turn_id,
     level = "warn",
-    text = retry_notice.text(retry.reason, provenance),
+    text = retry_notice.text(action.reason, provenance),
     ttl_ms = retry_notice.ttl_ms(provenance),
   })
 end
@@ -337,19 +339,16 @@ end
 
 -- === Every change ===
 
-local function carry_out(state, projection_state, actions, restoring)
-  state = shallow_merge(state, { conversation_projection = projection_state })
+local function carry_out(state, actions, restoring)
   for _, action in ipairs(actions) do
     state = on[action.kind](state, action, restoring)
   end
   return state
 end
 
--- A message of conversation-manager.
-function M.handle_event(msg, state)
-  local projection_state, actions = conversation_projection.reduce(
-    state.conversation_projection, msg)
-  return carry_out(state, projection_state, actions), {}
+-- conversation-manager recorded a fact.
+function M.recorded(msg, state)
+  return carry_out(state, conversations.recorded(state.conversations, msg)), {}
 end
 
 function M.rewind_rejected(msg, state)
@@ -372,8 +371,9 @@ end
 -- A saved session is shown at once (opening.lua), in one of two ways: the
 -- conversation it ended with, or its rows one by one with workflow results
 -- between them.
-function M.show_saved(state, projection_state)
-  return carry_out(state, projection_state, conversation_projection.saved_conversation(projection_state))
+function M.show_saved(state, saved)
+  state = shallow_merge(state, { conversations = saved })
+  return carry_out(state, conversations.saved_conversation(saved))
 end
 
 -- One row of a saved session, on a state of its own: nothing shows yet.
@@ -381,8 +381,7 @@ function M.replay_saved_row(state, msg)
   if msg.kind == chat_protocol.graph_result_appended.kind then
     return transcript.append_graph_result(state, Entry.graph_result(msg))
   end
-  local projection_state, actions = conversation_projection.replay_saved_fact(state.conversation_projection, msg)
-  return carry_out(state, projection_state, actions, true)
+  return carry_out(state, conversations.replay_saved_fact(state.conversations, msg), true)
 end
 
 -- Show what the replayed rows add up to. They can end in the middle of a turn,
@@ -398,7 +397,7 @@ function M.show_replayed_rows(state, staged)
   return shallow_merge(state, {
     entries = entries,
     conversation_id = staged.conversation_id or NIL_SENTINEL,
-    conversation_projection = staged.conversation_projection,
+    conversations = staged.conversations,
     raw_selector = staged.raw_selector,
     current_context_tokens = staged.current_context_tokens or NIL_SENTINEL,
     awaiting_answer = false, in_flight = NIL_SENTINEL, active_turn_id = NIL_SENTINEL,

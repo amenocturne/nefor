@@ -287,13 +287,13 @@ local function compactions(provider)
     end
   end
 
-  local function start(request, sequence)
+  local function start(request)
     local failure = unsupported()
     if failure then return fail(request, failure) end
     -- The conversation as it was when it accepted the compaction. By now it
     -- can hold a sibling's tool result or a newer checkpoint.
     local input, unreadable = provider.conversations:accepted_compaction(
-      request.conversation_id, request.request_id, sequence)
+      request.conversation_id, request.request_id, request.sequence)
     if not input then return fail(request, unreadable) end
     running[request.request_id] = true
     local handle = client:compact({
@@ -311,13 +311,14 @@ local function compactions(provider)
 
   -- The conversation accepted a compaction, or gave one up: the person
   -- cancelled it, or its result was refused.
-  function compaction.conversation_changed(delta)
-    local change = delta.change
-    if change.kind == "context_compaction_pending" and change.compaction.provider == name then
-      start(change.compaction, delta.sequence)
-    elseif change.kind == "context_compaction_failed" and running[change.request_id] then
-      running[change.request_id]:cancel()
-      running[change.request_id] = nil
+  function compaction.fact_recorded(body)
+    local fact = body.event
+    if body.duplicate then return end
+    if fact.kind == "context_compaction_requested" and fact.provider == name then
+      start(fact)
+    elseif fact.kind == "context_compaction_failed" and running[fact.request_id] then
+      running[fact.request_id]:cancel()
+      running[fact.request_id] = nil
     end
   end
 
@@ -361,7 +362,7 @@ function M.agent_side(name, client, opts)
     [provider_protocol.generate.kind] = requests.start,
     [provider_protocol.cancel.kind] = requests.cancel,
     [account_usage.query.kind] = accounts.answer,
-    [conversation_protocol.projection_delta.kind] = compaction.conversation_changed,
+    [conversation_protocol.fact_recorded.kind] = compaction.fact_recorded,
     [conversation_protocol.compaction_prepare_request.kind] = function(body)
       if body.provider == name then compaction.prepare(body) end
     end,

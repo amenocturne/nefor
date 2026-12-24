@@ -17,6 +17,7 @@ local chat_protocol = require("nefor.chat_protocol")
 local graph_protocol = require("nefor.graph_protocol")
 local common = require("frontend.chat.common")
 local clock = require("frontend.chat.clock")
+local conversations = require("frontend.chat.conversations")
 local questions = require("frontend.chat.questions")
 local queued_input = require("frontend.chat.queued_input")
 local transcript = require("frontend.chat.transcript")
@@ -122,12 +123,12 @@ local function closed_something(state, before)
 end
 
 local function rewind_picker(state)
-  local prompts = state.conversation_projection.user_prompts
+  local prompts, head = conversations.rewind_targets(state.conversations)
   return {
     variant = "rewind_picker",
     prompts = prompts,
     cursor = math.max(1, #prompts),
-    expected_head = state.conversation_projection.history_head,
+    expected_head = head,
   }
 end
 

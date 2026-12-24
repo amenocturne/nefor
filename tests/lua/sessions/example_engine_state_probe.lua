@@ -212,10 +212,11 @@ local function observe_entry(row)
   if editing and b.request_id == 'fixture.rewind' and decoded.decoded.from == 'conversation-manager' then
     if b.kind == conversation_protocol.rewind_rejected.kind then
       io.stderr:write(tostring('fixture rewind rejected: ' .. tostring(b.code)) .. "\n"); nefor.engine.exit(1)
-    elseif b.kind == conversation_protocol.rewind_committed.kind then
-      rewind_sequence = assert(b.sequence)
-      nefor.engine.defer(function() query_context('fixture.rewound-context') end)
     end
+  elseif editing and b.kind == conversation_protocol.fact_recorded.kind and b.event.kind == 'rewind_committed'
+      and b.event.request_id == 'fixture.rewind' then
+    rewind_sequence = assert(b.event.sequence)
+    nefor.engine.defer(function() query_context('fixture.rewound-context') end)
   elseif editing and b.kind == sessions.flush_done.kind and b.request_id == 'fixture.edit.flush'
       and decoded.decoded.from == 'sessions' and b.producer_id == actors.sessions.producer_id()
       and b.session_id == opening.session_id then

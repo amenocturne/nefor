@@ -16,7 +16,7 @@ nefor.engine = {
 
 for _, compatible in ipairs({ true, false }) do
   local case = parity.new(compatible, json.decode('{"service_tier":"fast","opaque":{"empty":[]}}'))
-  local id, event, delta = case.id, case.event, case.delta
+  local id, event, accepted = case.id, case.event, case.accepted
   local expected = parity.request(case.baseline)
   eq(expected.options, json.decode('{"service_tier":"fast","opaque":{"empty":[]}}'))
 
@@ -30,16 +30,15 @@ for _, compatible in ipairs({ true, false }) do
     end, { conversations = case.reader })
     return spec, asked
   end
-  local function notify(spec, notification, sequence)
-    local wire = domain.copy(notification); wire.sequence = sequence
+  local function notify(spec, notification)
     spec.receive_msg { origin = "step",
-      payload = json.encode { type = "event", from = "conversation-manager", body = wire } }
+      payload = json.encode { type = "event", from = "conversation-manager", body = notification } }
   end
   local function assert_parity(stage)
-    local accepted = assert(case.reader:accepted_compaction(id, event.request_id, event.sequence))
-    assert(domain.equal(accepted, case.baseline), id .. ": accepted input changed after " .. stage)
+    local input = assert(case.reader:accepted_compaction(id, event.request_id, event.sequence))
+    assert(domain.equal(input, case.baseline), id .. ": accepted input changed after " .. stage)
     local spec, asked = new_actor()
-    notify(spec, delta, event.sequence)
+    notify(spec, accepted)
     assert(#asked == 1 and domain.equal(asked[1].request, expected), id .. ": request after " .. stage)
   end
 
@@ -51,7 +50,7 @@ for _, compatible in ipairs({ true, false }) do
 
   local spec, asked = new_actor()
   published = {}
-  notify(spec, delta, event.sequence)
+  notify(spec, accepted)
   eq(#asked, 1)
   local checkpoint = { provider = provider, model = parity.model, format = parity.format,
     artifact = { items = { { type = "compaction", encrypted_content = "advanced artifact" } } } }
@@ -67,13 +66,13 @@ for _, compatible in ipairs({ true, false }) do
   eq(case.live().compaction.request_id, "seed")
   assert_parity("rewind and branch replacement")
 
-  local unreadable = case.pending_delta(case.admit("unreadable", case.live().history_length))
+  local unreadable = case.recorded(case.admit("unreadable", case.live().history_length))
   local prefix_msg = case.prefix_message()
   local completed_sequence = prefix_msg.completed_sequence
   -- Simulate a missing historical closure after a valid acceptance.
   prefix_msg.completed_sequence = nil
   published = {}
-  notify(spec, unreadable, unreadable.sequence)
+  notify(spec, unreadable)
   prefix_msg.completed_sequence = completed_sequence
   eq(#asked, 1)
   eq(#published, 1)

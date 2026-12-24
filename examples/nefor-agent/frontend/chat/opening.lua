@@ -16,7 +16,7 @@
 local chat = require("nefor.chat_protocol")
 local common = require("frontend.chat.common")
 local new_state = require("frontend.chat.state").new
-local projection = require("frontend.chat.conversation_projection")
+local conversations = require("frontend.chat.conversations")
 local conversation = require("frontend.chat.conversation")
 local quit = require("frontend.chat.quit")
 local transcript = require("frontend.chat.transcript")
@@ -67,20 +67,20 @@ end
 local function collect(saved, message, state)
   if message.kind == messages.saved_in_order then
     saved.timeline = new_state {
-      conversation_projection = saved.projection, provider = state.provider, model = state.model,
+      conversations = saved.conversations, provider = state.provider, model = state.model,
     }
   elseif message.kind == messages.saved_notice then
     saved.notices[#saved.notices + 1] = message
   elseif saved.timeline then
     saved.timeline = conversation.replay_saved_row(saved.timeline, message)
   else
-    projection.add_saved_fact(saved.projection, message)
+    conversations.add_saved_fact(saved.conversations, message)
   end
 end
 
 local function present(saved, state)
   if saved.timeline then state = conversation.show_replayed_rows(state, saved.timeline)
-  else state = conversation.show_saved(state, saved.projection) end
+  else state = conversation.show_saved(state, saved.conversations) end
   for _, notice in ipairs(saved.notices) do state = transcript.add_instruction_file(state, notice) end
   return state
 end
@@ -144,7 +144,7 @@ function M.wrap(update, slash)
       return state, {}
     elseif kind == messages.saved_conversation then
       local function restore()
-        local saved = { projection = projection.new(), notices = {} }
+        local saved = { conversations = conversations.new(), notices = {} }
         for _, frame in ipairs(message.frames) do collect(saved, frame.body, state) end
         return present(saved, M.started(message, state))
       end
