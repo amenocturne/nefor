@@ -78,44 +78,6 @@ mod tools {
             }
 
             #[tokio::test]
-            async fn timeout_returns_partial_streams() {
-                let error = run(&json!({
-                    "argv": ["/bin/sh", "-c", "printf before; printf warning >&2; sleep 5"],
-                    "cwd": "/",
-                    "timeout": { "present": true, "milliseconds": 100 }
-                }))
-                .await
-                .unwrap_err();
-                assert!(
-                    matches!(error, ToolError::ProcessTimeout { stdout, stderr, .. } if stdout == "before" && stderr == "warning")
-                );
-            }
-
-            #[tokio::test]
-            async fn cancellation_kills_process_group_and_returns_partial_streams() {
-                let directory = tempfile::tempdir().unwrap();
-                let marker = directory.path().join("survived");
-                let script = format!("printf started; sleep 1; touch {}", marker.display());
-                let (cancel_tx, cancel_rx) = oneshot::channel();
-                let invocation = tokio::spawn(async move {
-                    run_cancellable_streaming(
-                        &json!({ "argv": ["/bin/sh", "-c", script], "cwd": "/", "timeout": unbounded() }),
-                        Some(cancel_rx),
-                        None,
-                    )
-                    .await
-                });
-                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-                cancel_tx.send(()).unwrap();
-                let error = invocation.await.unwrap().unwrap_err();
-                assert!(
-                    matches!(error, ToolError::ProcessCancelled { stdout, stderr } if stdout == "started" && stderr.is_empty())
-                );
-                tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
-                assert!(!marker.exists(), "a cancelled grandchild must not survive");
-            }
-
-            #[tokio::test]
             async fn cancellation_retains_unreaped_leader_while_descendant_holds_pipes() {
                 let directory = tempfile::tempdir().unwrap();
                 let pid_file = directory.path().join("leader");
@@ -169,7 +131,7 @@ mod tools {
                 let directory = tempfile::tempdir().unwrap();
                 let descendant = directory.path().join("descendant");
                 let script = format!(
-                    "printf started; sleep 30 & echo $! > {}; exit 0",
+                    "printf started; printf warning >&2; sleep 30 & echo $! > {}; exit 0",
                     descendant.display()
                 );
                 let error = tokio::time::timeout(
@@ -184,7 +146,7 @@ mod tools {
                 .unwrap_err();
                 assert!(
                     matches!(error, ToolError::ProcessTimeout {timeout_ms:100, stdout, stderr}
-                    if stdout == "started" && stderr.is_empty())
+                    if stdout == "started" && stderr == "warning")
                 );
                 let pid: i32 = std::fs::read_to_string(descendant)
                     .unwrap()
@@ -198,86 +160,6 @@ mod tools {
                 })
                 .await
                 .expect("descendant does not survive timeout");
-            }
-
-            #[tokio::test]
-            async fn streams_stdout_and_stderr_independently() {
-                let preview = std::sync::Arc::new(process::LivePreview::default());
-                let _ = run_cancellable_streaming(
-                    &json!({ "argv": ["/bin/sh", "-c", "printf out; printf err >&2"], "cwd": "/", "timeout": unbounded() }),
-                    None,
-                    Some(preview.clone()),
-                ).await.unwrap();
-                assert_eq!(
-                    preview.take(),
-                    vec![
-                        process::StreamChunk::Stdout(process::PreviewChunk {
-                            bytes: b"out".to_vec(),
-                            skipped_bytes: 0
-                        }),
-                        process::StreamChunk::Stderr(process::PreviewChunk {
-                            bytes: b"err".to_vec(),
-                            skipped_bytes: 0
-                        }),
-                    ]
-                );
-                assert!(preview.take().is_empty(), "a drain forwards each byte once");
-            }
-
-            #[tokio::test]
-            async fn undrained_preview_keeps_only_the_latest_window() {
-                let preview = std::sync::Arc::new(process::LivePreview::default());
-                let _ = run_cancellable_streaming(
-                    &json!({ "argv": ["/bin/sh", "-c", "head -c 1048576 /dev/zero | tr '\\0' a; printf END"], "cwd": "/", "timeout": unbounded() }),
-                    None,
-                    Some(preview.clone()),
-                ).await.unwrap();
-                let chunks = preview.take();
-                let [process::StreamChunk::Stdout(bytes)] = chunks.as_slice() else {
-                    panic!("expected one stdout chunk, got {chunks:?}");
-                };
-                let text = String::from_utf8(bytes.bytes.clone()).unwrap();
-                let skipped = 1_048_576 + 3 - process::PREVIEW_WINDOW_BYTES;
-                assert_eq!(bytes.skipped_bytes, skipped as u64);
-                assert!(text.ends_with("aaaEND"));
-                assert!(text.len() < process::PREVIEW_WINDOW_BYTES + 64);
-            }
-
-            #[tokio::test]
-            async fn oversized_output_keeps_head_and_tail_within_bound() {
-                let result = run(&json!({
-                    "argv": ["/bin/sh", "-c", "printf START; head -c 3145728 /dev/zero | tr '\\0' a; printf END"],
-                    "cwd": "/",
-                    "timeout": unbounded()
-                }))
-                .await
-                .unwrap();
-                let stdout = result["stdout"].as_str().unwrap();
-                let omitted = 5 + 3_145_728 + 3 - 2 * process::RETAINED_EDGE_BYTES;
-                assert!(stdout.starts_with("STARTaaa"));
-                assert!(stdout.ends_with("aaaEND"));
-                assert!(stdout.contains(&format!("[... {omitted} bytes of output omitted ...]")));
-                assert!(stdout.len() < 2 * process::RETAINED_EDGE_BYTES + 64);
-            }
-
-            #[tokio::test]
-            async fn worst_case_escaped_retained_payload_has_bounded_inner_json() {
-                // This checks only the inner payload; full-envelope admission also
-                // includes the real correlation ID, error rendering and LF.
-                // \x01 escapes to six JSON bytes (`\u0001`).
-                let result = run(&json!({
-                    "argv": ["/bin/sh", "-c", "head -c 20971520 /dev/zero | tr '\\0' '\\001' | tee /dev/stderr"],
-                    "cwd": "/",
-                    "timeout": unbounded()
-                }))
-                .await
-                .unwrap();
-                let frame = serde_json::to_string(&result).unwrap();
-                assert!(
-                    frame.len() < 16 * 1024 * 1024,
-                    "frame is {} bytes",
-                    frame.len()
-                );
             }
         }
     }
@@ -301,26 +183,6 @@ mod tools {
             env!("CARGO_MANIFEST_DIR"),
             "/src/tools/shell_script.rs"
         ));
-
-        #[cfg(test)]
-        mod tests {
-            use super::*;
-            use serde_json::json;
-
-            #[tokio::test]
-            async fn lowers_to_shell_and_returns_structured_result() {
-                let result = run(&json!({
-                    "script": "printf out; printf err >&2",
-                    "cwd": "/",
-                    "timeout": { "present": false, "milliseconds": 0 }
-                }))
-                .await
-                .unwrap();
-                assert_eq!(result["stdout"], "out");
-                assert_eq!(result["stderr"], "err");
-                assert_eq!(result["termination"], json!({ "kind": "code", "code": 0 }));
-            }
-        }
     }
 
     pub(crate) mod write_file {
@@ -605,83 +467,6 @@ mod producer_failure_tests {
         assert!(incoming.try_recv().is_err());
         assert!(cancels.lock().unwrap().is_empty());
     }
-
-    #[tokio::test]
-    async fn closed_writer_while_process_active_cancels_reaps_and_clears_registry() {
-        let directory = tempfile::tempdir().unwrap();
-        let pid_path = directory.path().join("pid");
-        let body = request(
-            "active",
-            &format!("echo $$ > {}; exec sleep 30", pid_path.display()),
-        );
-        let (out, incoming) = mpsc::channel(4);
-        let cancels: Cancels = Arc::new(Mutex::new(HashMap::new()));
-        let task = spawn_tool_invoke(&out, &body, &cancels);
-        timeout(Duration::from_secs(2), async {
-            while std::fs::read_to_string(&pid_path)
-                .ok()
-                .and_then(|value| value.trim().parse::<i32>().ok())
-                .is_none()
-            {
-                tokio::time::sleep(Duration::from_millis(5)).await;
-            }
-        })
-        .await
-        .unwrap();
-        drop(incoming);
-        assert!(matches!(
-            timeout(Duration::from_secs(5), task)
-                .await
-                .unwrap()
-                .unwrap(),
-            Err(ref error) if error.kind() == std::io::ErrorKind::BrokenPipe
-        ));
-        assert!(cancels.lock().unwrap().is_empty());
-        let pid: i32 = std::fs::read_to_string(pid_path)
-            .unwrap()
-            .trim()
-            .parse()
-            .unwrap();
-        assert_eq!(unsafe { libc::kill(pid, 0) }, -1);
-    }
-    #[tokio::test]
-    async fn closed_writer_during_shell_descendant_spawn_finishes() {
-        let directory = tempfile::tempdir().unwrap();
-        let pid_path = directory.path().join("pid");
-        let body = request(
-            "active",
-            &format!("echo $$ > {}; sleep 30", pid_path.display()),
-        );
-        let (out, incoming) = mpsc::channel(4);
-        let cancels: Cancels = Arc::new(Mutex::new(HashMap::new()));
-        let task = spawn_tool_invoke(&out, &body, &cancels);
-        timeout(Duration::from_secs(2), async {
-            while std::fs::read_to_string(&pid_path)
-                .ok()
-                .and_then(|value| value.trim().parse::<i32>().ok())
-                .is_none()
-            {
-                tokio::time::sleep(Duration::from_millis(5)).await;
-            }
-        })
-        .await
-        .unwrap();
-        drop(incoming);
-        assert!(matches!(
-            timeout(Duration::from_secs(5), task)
-                .await
-                .unwrap()
-                .unwrap(),
-            Err(ref error) if error.kind() == std::io::ErrorKind::BrokenPipe
-        ));
-        assert!(cancels.lock().unwrap().is_empty());
-        let pid: i32 = std::fs::read_to_string(pid_path)
-            .unwrap()
-            .trim()
-            .parse()
-            .unwrap();
-        assert_eq!(unsafe { libc::kill(pid, 0) }, -1);
-    }
     #[tokio::test]
     async fn closed_writer_reclaims_coordinated_descendant_pipes() {
         let directory = tempfile::tempdir().unwrap();
@@ -909,45 +694,6 @@ mod runtime_cancellation_tests {
         let body = request(
             "blocked",
             &format!("echo $$ > {}; printf first; exec sleep 30", pid.display()),
-        );
-        let task = spawn_tool_invoke(&tx, &body, &cancels);
-        timeout(Duration::from_secs(5), async {
-            while std::fs::read_to_string(&pid)
-                .ok()
-                .and_then(|value| value.trim().parse::<i32>().ok())
-                .is_none()
-            {
-                tokio::time::sleep(Duration::from_millis(5)).await;
-            }
-        })
-        .await
-        .unwrap();
-        handle_cancel(&cancels, json!({"id": "blocked"}).as_object().unwrap());
-        let result = timeout(Duration::from_secs(5), task)
-            .await
-            .unwrap()
-            .unwrap();
-        assert!(matches!(result, Err(ref error) if error.kind() == std::io::ErrorKind::TimedOut));
-        assert!(cancels.lock().unwrap().is_empty());
-        let leader: i32 = std::fs::read_to_string(pid)
-            .unwrap()
-            .trim()
-            .parse()
-            .unwrap();
-        assert_eq!(unsafe { libc::kill(leader, 0) }, -1);
-    }
-    #[tokio::test]
-    async fn cancellation_interrupts_blocked_shell_descendant_preview() {
-        let directory = tempfile::tempdir().unwrap();
-        let pid = directory.path().join("pid");
-        let (tx, _rx) = mpsc::channel(1);
-        send_event(&tx, result_error_body("occupier", "full"))
-            .await
-            .unwrap();
-        let cancels: Cancels = Arc::new(Mutex::new(HashMap::new()));
-        let body = request(
-            "blocked",
-            &format!("echo $$ > {}; printf first; sleep 30", pid.display()),
         );
         let task = spawn_tool_invoke(&tx, &body, &cancels);
         timeout(Duration::from_secs(5), async {

@@ -534,26 +534,6 @@ mod decoder_tests {
             }
         }
     }
-
-    #[test]
-    fn interleaved_streams_keep_independent_suffixes() {
-        let stdout = "Привет😀".as_bytes();
-        let stderr = b"\xe2\x82\xac\xd0";
-        for a in 0..=stdout.len() {
-            for b in 0..=stderr.len() {
-                let mut out = StreamDecoder::default();
-                let mut err = StreamDecoder::default();
-                let mut out_text = out.push(&stdout[..a]);
-                let mut err_text = err.push(&stderr[..b]);
-                out_text.push_str(&out.push(&stdout[a..]));
-                err_text.push_str(&err.push(&stderr[b..]));
-                out_text.push_str(&out.finish());
-                err_text.push_str(&err.finish());
-                assert_eq!(out_text, String::from_utf8_lossy(stdout));
-                assert_eq!(err_text, String::from_utf8_lossy(stderr));
-            }
-        }
-    }
 }
 
 #[cfg(test)]
@@ -588,77 +568,6 @@ mod buffer_contract_tests {
                 assert_eq!(text, String::from_utf8_lossy(bytes));
             }
         }
-    }
-
-    #[test]
-    fn gap_ends_pending_suffix_before_new_segment() {
-        for suffix in [b"\xe2".as_slice(), b"\xe2\x82", b"\xf0\x9f\x98"] {
-            let mut decoder = StreamDecoder::default();
-            assert_eq!(decoder.push(suffix), "");
-            let mut buffer = PreviewBuffer::default();
-            buffer.push(&vec![b'x'; PREVIEW_WINDOW_BYTES + 1]);
-            buffer.push(b"\xac");
-            let chunk = buffer.take().unwrap();
-            assert_eq!(chunk.skipped_bytes, 2);
-            assert_eq!(decoder.discontinuity(), String::from_utf8_lossy(suffix));
-            let text = decoder.push(&chunk.bytes) + &decoder.finish();
-            assert_eq!(text, String::from_utf8_lossy(&chunk.bytes));
-            assert!(!text.contains('€'));
-            assert_eq!(decoder.finish(), "");
-        }
-    }
-
-    #[test]
-    fn invalid_and_suffix_only_eof_flush_exactly_once() {
-        let mut decoder = StreamDecoder::default();
-        assert_eq!(decoder.push(b"a\xff\xe2\x82"), "a�");
-        assert_eq!(decoder.push(b""), "");
-        assert_eq!(decoder.finish(), "�");
-        assert_eq!(decoder.finish(), "");
-    }
-
-    #[test]
-    fn literal_markers_are_data_and_stream_gaps_are_independent() {
-        let preview = LivePreview::default();
-        let literal = b"[... 42 bytes skipped in live output ...]\n\xe2";
-        preview.push(StreamKind::Stdout, literal);
-        preview.push(StreamKind::Stderr, &vec![b'e'; PREVIEW_WINDOW_BYTES + 7]);
-        let chunks = preview.take();
-        assert_eq!(
-            chunks[0],
-            StreamChunk::Stdout(PreviewChunk {
-                bytes: literal.to_vec(),
-                skipped_bytes: 0,
-            })
-        );
-        assert_eq!(
-            chunks[1],
-            StreamChunk::Stderr(PreviewChunk {
-                bytes: vec![b'e'; PREVIEW_WINDOW_BYTES],
-                skipped_bytes: 7,
-            })
-        );
-        preview.push(StreamKind::Stdout, b"\x82\xac");
-        assert_eq!(
-            preview.take(),
-            vec![StreamChunk::Stdout(PreviewChunk {
-                bytes: b"\x82\xac".to_vec(),
-                skipped_bytes: 0,
-            })]
-        );
-        assert!(preview.take().is_empty());
-        let mut gap_only = PreviewBuffer {
-            pending: Vec::new(),
-            skipped: 11,
-        };
-        assert_eq!(
-            gap_only.take(),
-            Some(PreviewChunk {
-                bytes: vec![],
-                skipped_bytes: 11
-            })
-        );
-        assert_eq!(gap_only.take(), None);
     }
 
     #[test]

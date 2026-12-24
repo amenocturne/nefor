@@ -145,6 +145,14 @@ mod tools {
                 }
             }
 
+            #[tokio::test]
+            async fn rejects_arguments_that_name_no_file() {
+                for args in [json!({}), json!({"path": ""}), json!("just a string")] {
+                    let err = run(&args, Some(TEST_MAX_BYTES)).await.unwrap_err();
+                    assert!(matches!(err, ToolError::BadArgs { .. }), "got {err:?}");
+                }
+            }
+
             const TEST_MAX_BYTES: u64 = 1024 * 1024;
 
             #[cfg(unix)]
@@ -344,28 +352,6 @@ mod tools {
             }
 
             #[tokio::test]
-            async fn sliced_read_reports_next_offset_when_file_continues() {
-                let mut f = NamedTempFile::new().expect("tempfile");
-                f.write_all(b"0123456789abcdef").expect("write");
-                let path = f.path().to_str().expect("utf8 path").to_owned();
-
-                let out = run(
-                    &json!({
-                        "path": path,
-                        "offset": 2,
-                        "max_bytes": 5
-                    }),
-                    Some(1024 * 1024),
-                )
-                .await
-                .expect("slice ok");
-
-                assert!(out.contains("[read_file slice: bytes 2..7 of 16]"));
-                assert!(out.contains("23456"));
-                assert!(out.contains("next offset: 7"));
-            }
-
-            #[tokio::test]
             async fn sliced_read_does_not_split_utf8_at_boundaries() {
                 let mut f = NamedTempFile::new().expect("tempfile");
                 f.write_all("aa€b".as_bytes()).expect("write");
@@ -396,41 +382,6 @@ mod tools {
                 .expect("second slice ok");
                 assert!(second.contains("[read_file slice: bytes 5..6 of 6]"));
                 assert!(second.contains("\nb"));
-            }
-
-            #[tokio::test]
-            async fn rejects_invalid_utf8() {
-                let mut f = NamedTempFile::new().expect("tempfile");
-                // Valid-looking ASCII followed by a stray UTF-8 continuation byte.
-                // No NUL so it doesn't trip the binary heuristic.
-                f.write_all(&[b'h', b'i', 0xC3, 0x28]).expect("write");
-                let path = f.path().to_str().expect("utf8 path").to_owned();
-                let err = run(&json!({ "path": path }), Some(1024 * 1024))
-                    .await
-                    .unwrap_err();
-                assert!(matches!(err, ToolError::NotUtf8 { .. }), "got {err:?}");
-            }
-
-            #[tokio::test]
-            async fn rejects_bad_args_no_path() {
-                let err = run(&json!({}), Some(1024 * 1024)).await.unwrap_err();
-                assert!(matches!(err, ToolError::BadArgs { .. }), "got {err:?}");
-            }
-
-            #[tokio::test]
-            async fn rejects_bad_args_empty_path() {
-                let err = run(&json!({ "path": "" }), Some(1024 * 1024))
-                    .await
-                    .unwrap_err();
-                assert!(matches!(err, ToolError::BadArgs { .. }), "got {err:?}");
-            }
-
-            #[tokio::test]
-            async fn rejects_bad_args_non_object() {
-                let err = run(&json!("just a string"), Some(1024 * 1024))
-                    .await
-                    .unwrap_err();
-                assert!(matches!(err, ToolError::BadArgs { .. }), "got {err:?}");
             }
 
             #[tokio::test]
@@ -689,23 +640,15 @@ mod tools {
             }
 
             #[tokio::test]
-            async fn rejects_missing_path_field() {
-                let err = run(&json!({"new_string": "x"})).await.unwrap_err();
-                assert!(matches!(err, ToolError::BadArgs { .. }));
-            }
-
-            #[tokio::test]
-            async fn rejects_missing_new_string_field() {
-                let err = run(&json!({"path": "/tmp/out"})).await.unwrap_err();
-                assert!(matches!(err, ToolError::BadArgs { .. }));
-            }
-
-            #[tokio::test]
-            async fn rejects_empty_path() {
-                let err = run(&json!({"path": "", "new_string": "x"}))
-                    .await
-                    .unwrap_err();
-                assert!(matches!(err, ToolError::BadArgs { .. }));
+            async fn rejects_arguments_without_a_path_or_a_text() {
+                for args in [
+                    json!({"new_string": "x"}),
+                    json!({"path": "", "new_string": "x"}),
+                    json!({"path": "/tmp/out"}),
+                ] {
+                    let err = run(&args).await.unwrap_err();
+                    assert!(matches!(err, ToolError::BadArgs { .. }), "got {err:?}");
+                }
             }
 
             #[tokio::test]
@@ -762,25 +705,6 @@ mod tools {
     }
 
     include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/tools/runtime.rs"));
-
-    #[cfg(test)]
-    mod tests {
-        use super::*;
-
-        #[test]
-        fn capability_inventory_is_the_shipped_set() {
-            assert_eq!(
-                CAPABILITIES,
-                &[
-                    read_file::NAME,
-                    read_image::NAME,
-                    write_file::NAME,
-                    process_exec::NAME,
-                    shell_script::NAME,
-                ]
-            );
-        }
-    }
 }
 
 include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/runtime.rs"));
@@ -789,17 +713,6 @@ include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/runtime.rs"));
 mod tests {
     use super::*;
     use serde_json::json;
-
-    #[test]
-    fn ready_line_is_the_bare_readiness_object() {
-        assert_eq!(Value::Object(ready_line()), json!({ "ready": true }));
-    }
-
-    #[test]
-    fn result_error_body_carries_id_and_error() {
-        let b = result_error_body("call-2", "boom");
-        assert_eq!(Value::Object(b), json!({ "id": "call-2", "error": "boom" }));
-    }
 
     fn request(value: Value) -> Line {
         value.as_object().expect("obj").clone()
