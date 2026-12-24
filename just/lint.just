@@ -1,5 +1,7 @@
 set working-directory := ".."
 
+ast_grep := "uvx --from ast-grep-cli==0.51.4 ast-grep"
+
 _help:
     @"{{just_executable()}}" --list lint
 
@@ -7,9 +9,12 @@ _help:
 rust:
     cargo clippy --workspace --all-targets --locked -- -D warnings
 
-# Lint tracked Lua files with selene.
+# ast-grep calls every `ast-grep-ignore` in Lua unused, also those it needs, so that report is off.
+# Lint Lua files with selene and with our own rules in lint/rules.
 lua:
     git ls-files -z '*.lua' | xargs -0 -r selene --quiet --no-summary
+    {{ast_grep}} test --skip-snapshot-tests
+    {{ast_grep}} scan --off=unused-suppression
 
 # Report Cargo dependencies no crate uses (needs cargo-machete; offline).
 deps:

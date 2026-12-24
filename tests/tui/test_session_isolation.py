@@ -324,6 +324,10 @@ esac
     bun.write_text(dispatch + bun.read_text())
     (root / 'tests/tui/test_session_isolation.py').write_text(probe)
     env = dict(os.environ, PATH=f'{root / "bin"}:/usr/bin:/bin')
+    # `just lint lua` runs ast-grep through it.
+    uvx = root / 'bin/uvx'
+    uvx.write_text('#!/bin/sh\n')
+    uvx.chmod(0o700)
     # Keep the real launcher in every recipe, but reuse the interpreter uv
     # already selected instead of resolving Python again for every leaf.
     uv = root / 'bin/uv'

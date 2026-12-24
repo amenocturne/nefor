@@ -1,0 +1,4 @@
+# Rules of our own for Lua files, run by `just lint lua` with ast-grep.
+ruleDirs: [lint/rules]
+testConfigs:
+  - testDir: lint/tests

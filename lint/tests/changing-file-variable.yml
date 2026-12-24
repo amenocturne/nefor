@@ -1,0 +1,61 @@
+id: changing-file-variable
+valid:
+  - |
+    local door = open()
+    local function close() door:close() end
+  # Filled where it is defined, and only read afterwards.
+  - |
+    local doors = {}
+    for i = 1, 3 do doors[i] = open(i) end
+  # What a module offers.
+  - |
+    local M = {}
+    function M.open() return true end
+    M.close = function() return true end
+    return M
+  # Functions that call each other.
+  - |
+    local pong
+    local function ping() return pong() end
+    function pong() return ping() end
+  - |
+    local pong
+    local function ping() return pong() end
+    pong = function() return ping() end
+  # Local to a function.
+  - |
+    local function visits()
+      local count = 0
+      local seen = {}
+      return function(name)
+        count = count + 1
+        seen[name] = true
+      end
+    end
+invalid:
+  - |
+    local door
+    local function let_in() door = open() end
+  - |
+    local count = 0
+    function M.knock() count = count + 1 end
+  - |
+    local on_knock = print
+    bus.on_entry(function() on_knock = nil end)
+  - |
+    local saved, problem
+    if chosen then saved, problem = open(chosen) end
+  # A function defined later can still be replaced by another one.
+  - |
+    local pong
+    pong = function() return 1 end
+    local function break_it() pong = nil end
+  - |
+    local room = {}
+    local function let_in(name) room[name] = true end
+  - |
+    local M = { visitors = {} }
+    function M.let_in(name) M.visitors[#M.visitors + 1] = name end
+  - |
+    local queue = {}
+    local function wait(name) table.insert(queue, name) end

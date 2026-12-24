@@ -64,6 +64,10 @@ code already does.
   Filling a table in the loop right below it and only reading it afterwards is
   fine. State that lasts, such as an actor's, belongs inside the function that
   makes the actor.
+- `just lint lua` finds the variables that break this, except in tests. The few
+  that are right as they are, such as a cache the whole process shares, say why
+  in a comment, with `-- ast-grep-ignore: changing-file-variable` on the line
+  above the variable.
 
 ## Commands
 
@@ -76,7 +80,7 @@ code already does.
 - `just test default` — every bounded default deterministic target, including the registered non-Cargo default checks. Bare workspace Cargo exposes the same Rust target membership.
 - `just test full` — every deterministic default and full target plus the registered non-Cargo full checks. Full Cargo targets require their package's `full-tests` feature and remain absent from bare Cargo. Rust targets and runtime helpers are produced once, captured in an immutable manifest, and executed directly through the watchdog; stable doctests are the explicit conventional Cargo/rustdoc exception. See `docs/testing.md`.
 - `just lint rust` — workspace-wide Clippy with `-D warnings`, as CI runs it; `just check default` already includes it.
-- `just lint lua` — selene over every tracked Lua file (also part of `just check default`); `just lint deps` — cargo-machete for unused Cargo dependencies (CI).
+- `just lint lua` — selene over every tracked Lua file, and our own ast-grep rules from `lint/rules/` (also part of `just check default`); `just lint deps` — cargo-machete for unused Cargo dependencies (CI).
 - `just diagnostics lua [paths]` / `just diagnostics rust` — editor diagnostics (lua-language-server per `.luarc.json`, rust-analyzer); informational, not in CI or any gate. Run `just diagnostics lua <path>` on Lua files you touch and fix what you introduce. `nefor.*` and test-harness globals are declared in `lua/meta/`; a new injected global needs a declaration there. Rust results carry known false positives (inactive code, generated modules).
 - `just fmt rust` — rustfmt; `just fmt all` also formats Markdown with Prettier.
 - `just build release` — release build into `target/release/`.

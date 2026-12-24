@@ -1,0 +1,75 @@
+# What a file defines at its top level doesn't change (AGENTS.md, "Lua style").
+#
+# Two variables of the same name can't be mixed up here: selene's `shadowing` lint, which
+# runs next to this one, doesn't let a function reuse the name of a file's variable.
+id: changing-file-variable
+language: Lua
+severity: error
+message: "`$NAME` is defined at the top level of the file and changes later."
+note: |
+  Make it local to the smallest function that needs it, or give it its value right here.
+  If it has to change, say why in a comment, and put this on the line above the variable:
+  -- ast-grep-ignore: changing-file-variable
+labels:
+  DECLARED: {style: primary, message: defined here}
+  CHANGE: {style: secondary, message: changes here}
+ignores:
+  - "**/tests/**"
+  # TODO: remove once the current work on nodes/ is on main; give READ_BY_MAG its value where it is declared.
+  - examples/nefor-agent/nodes/mag_process.lua
+
+rule:
+  kind: identifier
+  pattern: $NAME
+  inside:
+    all:
+      - kind: variable_list
+      - pattern: $DECLARED
+      - any:
+          - inside: {matches: changing-declaration}
+          - inside: {kind: assignment_statement, inside: {matches: changing-declaration}}
+
+utils:
+  # `local name` or `local name = value` at the top level, with a change below it.
+  changing-declaration:
+    kind: variable_declaration
+    inside: {kind: chunk}
+    precedes:
+      stopBy: end
+      any:
+        - matches: change
+        - has: {stopBy: end, matches: change}
+  change:
+    all:
+      - any: [{matches: assignment}, {matches: filling}]
+      - pattern: $CHANGE
+
+  # `name = value`, but not `local name = value`. Functions that call each other need
+  # `local name` first and `name = function` at the top level after it, so that is fine.
+  assignment:
+    kind: assignment_statement
+    has: {kind: variable_list, has: {kind: identifier, pattern: $NAME}}
+    not:
+      any:
+        - inside: {kind: variable_declaration}
+        - all:
+            - inside: {kind: chunk}
+            - has: {kind: expression_list, has: {kind: function_definition}}
+
+  # A function that puts something into the table or takes it out. `function M.open()` is
+  # not one of these: that is how a module lists what it offers.
+  filling:
+    any:
+      - kind: assignment_statement
+        has: {kind: variable_list, has: {matches: part-of-name}}
+      - pattern: table.insert($NAME, $$$)
+      - pattern: table.remove($NAME, $$$)
+    inside:
+      stopBy: end
+      any: [{kind: function_definition}, {kind: function_declaration}]
+  # `name.field`, `name[key]`, `name.field[key]`
+  part-of-name:
+    any: [{kind: dot_index_expression}, {kind: bracket_index_expression}]
+    has:
+      field: table
+      any: [{kind: identifier, pattern: $NAME}, {matches: part-of-name}]
