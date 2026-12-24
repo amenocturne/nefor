@@ -111,6 +111,7 @@ do -- /compact shows at once. The lead's loop may refuse it, and then says which
   eq(reopened.lines(), { "> hello", "compaction pending" })
   lead.add("context_compaction_failed", lead.failed(request))
   eq(chat.lines()[1], "compaction interrupted")
+  chat.shows("context compaction interrupted · manual · p/m")
   assert(chat.state.entries[1].display_summary:find("cancelled", 1, true))
 end
 

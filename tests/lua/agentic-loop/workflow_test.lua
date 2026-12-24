@@ -335,8 +335,7 @@ do -- a turn can end before the conversation has anything of it: what it says it
   local steer = input("Steer")
   reported(turn, provider_error("broke"))
   local question = last("conversation.context.request")
-  eq(question.view, "deliveries")
-  eq(question.turn_id, turn.packet.value.value.turn_id)
+  eq(question.conversation_id, conversation_id)
   eq(ends().a, nil)
   recorded(messages(turn)[1])
   recorded(messages(steer)[1])
@@ -815,8 +814,8 @@ do -- when it can't, the person reads why, and goes on
   eq(refusal(), "canonical context is unavailable or has no safe compaction prefix")
   compact("c")
   manager_answers { context = CONTEXT }
-  say("conversation-manager", { kind = "conversation.fact.rejected", code = "stale_context_watermark",
-    event_id = "compaction:" .. last("conversation.context.compact.request").request_id .. ":requested" })
+  say("conversation-manager", { kind = "conversation.context.compact.rejected", code = "stale_context_watermark",
+    request_id = last("conversation.context.compact.request").request_id })
   has(refusal(), "stale_context_watermark")
   eq(loop.is_ready(), true)
 end

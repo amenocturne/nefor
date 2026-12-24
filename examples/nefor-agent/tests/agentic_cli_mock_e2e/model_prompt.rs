@@ -323,9 +323,6 @@ fn model_prompt_interrupt_then_late_terminal() {
     assert_eq!(trace.body(late)["result"]["text"], "late");
     assert!(native < delta && delta < interrupt && interrupt < cancel && cancel < first.done);
     assert!(cancel < forwarded && forwarded < observed && observed < late && first.done < late);
-    let rejected = one(events, "conversation.provider.event.rejected", same);
-    assert_eq!(trace.body(rejected)["code"], "provider_request_not_found");
-    assert!(late < rejected);
     let next = trace.round(1, "turn_completed", Some("answer"));
     assert!(late < next.invoke);
     trace.native(&next);

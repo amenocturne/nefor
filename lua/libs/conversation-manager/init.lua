@@ -1,167 +1,87 @@
+-- Keeps the conversations of a session, the lead's and those of all other agents.
+--
+--   node, chat, … ──a fact──> runtime.lua ──> append ──> everybody hears it, with its number
+--   session file ──its rows──> rows.lua ──> apply_recorded
+--
+-- What is where:
+--
+--   domain.lua       what a conversation is, and what each fact changes in it
+--   projection.lua   what the model reads of it
+--   this file        the store: facts in, conversations out
+--   runtime.lua      the actor that has the store of the session. A config starts it, and
+--                    everything that is recorded goes through it; with
+--                    context-commands.lua and provider-requests.lua
+--   rows.lua         reads facts from the rows of a session; the images are in
+--                    image-occurrences.lua and image-evidence.lua
+--   settlement-ingress.lua   how the results of tools get here without the bus
+--
+-- Whoever writes a turn down uses libs/conversation-facts.lua. A provider keeps its own
+-- conversations with libs/provider-history.lua, and the chat with domain.lua directly.
+
 local domain = require("libs.conversation-manager.domain")
+local projection = require("libs.conversation-manager.projection")
 
 local M = { domain = domain }
 
-local function readonly(conversation)
-  return domain.read_model(conversation)
-end
-
--- Whether a fact is the one an event was recorded from. The manager gave the
--- event its sequence.
-local function recorded_from(event, fact)
+-- Whether an event is this fact. The store gave the event its number.
+local function records(event, fact)
   local original = {}
   for key, value in pairs(event) do original[key] = value end
-  original.sequence = nil
+  original.sequence = fact.sequence
   return domain.equal(original, fact)
 end
 
-local function append_to(conversations, event_index, fact, stats)
-  if type(fact) ~= "table" then return domain.error("invalid_event", { value_type = type(fact) }) end
-  if type(fact.event_id) ~= "string" or fact.event_id == "" then
-    return domain.error("invalid_event_id", { kind = fact.kind })
-  end
-  if type(fact.conversation_id) ~= "string" or fact.conversation_id == "" then
-    return domain.error("invalid_conversation_id", { kind = fact.kind })
-  end
-  if fact.sequence ~= nil then
-    return domain.error("sequence_manager_owned", { conversation_id = fact.conversation_id, event_id = fact.event_id, sequence = fact.sequence })
-  end
-
-  local prior = event_index[fact.event_id]
-  if prior then
-    if recorded_from(prior, fact) then
-      local event = domain.copy(fact)
-      event.sequence = prior.sequence
-      local current = conversations[prior.conversation_id]
-      return current, nil, true, event
-    end
-    return domain.error("event_id_conflict", {
-      event_id = fact.event_id,
-      existing_conversation_id = prior.conversation_id,
-      conversation_id = fact.conversation_id,
-    })
-  end
-
-  local current = conversations[fact.conversation_id]
-  local event = domain.copy(fact)
-  event.sequence = current and current.last_sequence + 1 or 1
-  stats.fold_count = stats.fold_count + 1
-  local folded, e = domain.fold(current, event)
-  if not folded then return nil, e end
-
-  conversations[fact.conversation_id] = folded
-  event_index[fact.event_id] = event
-  return folded, nil, false, domain.copy(event)
-end
-
-local function apply_recorded_to(conversations, event_index, event, stats)
-  if type(event) ~= "table" then return domain.error("invalid_event", { value_type = type(event) }) end
-  if type(event.event_id) ~= "string" or event.event_id == "" then
-    return domain.error("invalid_event_id", { kind = event.kind })
-  end
-  if type(event.conversation_id) ~= "string" or event.conversation_id == "" then
-    return domain.error("invalid_conversation_id", { kind = event.kind })
-  end
-
-  local current = conversations[event.conversation_id]
-  local prior = event_index[event.event_id]
-  if prior then
-    if current then domain.read_positions(current, event) end
-    if domain.equal(prior, event) then
-      return conversations[prior.conversation_id], nil, true
-    end
-    return domain.error("event_id_conflict", {
-      event_id = event.event_id,
-      existing_conversation_id = prior.conversation_id,
-      conversation_id = event.conversation_id,
-    })
-  end
-
-  local expected = current and current.last_sequence + 1 or 1
-  if event.sequence ~= expected then
-    return domain.error("noncontiguous_sequence", {
-      conversation_id = event.conversation_id,
-      expected = expected,
-      actual = event.sequence,
-    })
-  end
-
-  stats.fold_count = stats.fold_count + 1
-  local folded, e = domain.fold(current, event)
-  if not folded then return nil, e end
-  conversations[event.conversation_id] = folded
-  event_index[event.event_id] = event
-  return folded, nil, false
-end
-
-local function list(conversations)
-  local ids = {}
-  for id in pairs(conversations) do ids[#ids + 1] = id end
-  table.sort(ids)
-  local out = {}
-  for _, id in ipairs(ids) do out[#out + 1] = readonly(conversations[id]) end
-  return out
-end
-
 function M.new()
-  local conversations = {}
-  local event_index = {}
-  local stats = { fold_count = 0 }
-
+  local conversations, events = {}, {} -- by their ids
   local store = {}
 
+  local function add(event)
+    local conversation, refused = domain.fold(conversations[event.conversation_id], event)
+    if not conversation then return nil, refused end
+    conversations[conversation.id], events[event.event_id] = conversation, event
+    return conversation, nil, false, event
+  end
+
+  -- The fact with this id is there already. The same fact again changes nothing.
+  local function again(event, fact)
+    if records(event, fact) then return conversations[event.conversation_id], nil, true, event end
+    return domain.error("event_id_conflict", { event_id = fact.event_id, conversation_id = fact.conversation_id,
+      existing_conversation_id = event.conversation_id })
+  end
+
+  -- Adds a new fact, and gives it the next number of its conversation. Returns the
+  -- conversation, or nil and why not; then whether the fact was known; and the fact as it
+  -- is recorded.
   function store:append(fact)
-    return append_to(conversations, event_index, fact, stats)
+    if not (fact.event_id and fact.conversation_id) then return domain.error("fact_without_id") end
+    if events[fact.event_id] then return again(events[fact.event_id], fact) end
+    local conversation, event = conversations[fact.conversation_id], {}
+    for key, value in pairs(fact) do event[key] = value end
+    event.sequence = conversation and conversation.last_sequence + 1 or 1
+    return add(event)
   end
 
+  -- Adds a fact that has its number, from a session file or from the manager.
   function store:apply_recorded(event)
-
-    return apply_recorded_to(conversations, event_index, event, stats)
+    if not events[event.event_id] then return add(event) end
+    domain.read_positions(conversations[event.conversation_id], event)
+    return again(events[event.event_id], event)
   end
 
-  function store:get(conversation_id)
-    return readonly(conversations[conversation_id])
-  end
-
-  -- Runtime-only read handle. The manager owns this table; callers must never
-  -- retain or mutate it. Public query responses use get/list snapshots.
+  -- A conversation, to read and not to change.
   function store:peek(conversation_id)
     return conversations[conversation_id]
   end
 
-  function store:list()
-    return list(conversations)
+  -- What the model reads of it (projection.lua); nothing if there is no such conversation.
+  function store:context(conversation_id, options)
+    local conversation = conversations[conversation_id]
+    return conversation and projection.context(conversation, options)
   end
 
-  function store:list_owned()
-    local ids = {}
-    for id in pairs(conversations) do ids[#ids + 1] = id end
-    table.sort(ids)
-    local out = {}
-    for _, id in ipairs(ids) do out[#out + 1] = conversations[id] end
-    return out
-  end
-
-  function store:replay(events)
-    if events ~= nil and type(events) ~= "table" then return domain.error("invalid_events", { value_type = type(events) }) end
-    for index, event in ipairs(events or {}) do
-      if type(event) ~= "table" then return domain.error("invalid_event", { value_type = type(event), replay_index = index }) end
-      local result, e = apply_recorded_to(conversations, event_index, event, stats)
-      if not result then
-        e.context = e.context or {}
-        e.context.replay_index = index
-        return nil, e
-      end
-    end
-    return list(conversations)
-  end
-
-  function store:stats()
-    return { fold_count = stats.fold_count, event_ids = (function()
-      local count = 0
-      for _ in pairs(event_index) do count = count + 1 end
-      return count
-    end)() }
+  -- All of them, by their ids.
+  function store:all()
+    return conversations
   end
 
   return store

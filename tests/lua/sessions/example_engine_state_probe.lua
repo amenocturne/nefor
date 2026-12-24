@@ -118,17 +118,15 @@ local function inspect(path)
   local loop = assert(actors['agentic-loop'])
   local ids = {}
   local conversations = {}
-  local reader = manager.reader()
   local active = manager.active_conversation_id()
-  for _, projection in ipairs(reader:list()) do
-    local id = assert(projection.id or projection.conversation_id)
+  for id, conversation in pairs(manager.store:all()) do
     ids[#ids + 1] = id
-    conversations[id] = { projection = projection, context = reader:context(id), watermark = reader:watermark(id) }
+    conversations[id] = { context = manager.store:context(id), pending_edit = conversation.pending_edit,
+      watermark = conversation.last_sequence }
   end
   assert(#ids > 0 and active and conversations[active], 'nonempty active lead history required')
   local local_context = {}
   for name, owner in pairs(history) do
-    assert(not owner.fault())
     local state = {}
     for _, id in ipairs(ids) do state[id] = assert(owner:context(id), name .. ' missing ' .. id) end
     local_context[name] = state
@@ -170,13 +168,13 @@ finish_observation = function()
   if editing then
     local manager = actors['conversation-manager']._internals
     local active = assert(manager.active_conversation_id())
-    local projection = assert(manager.reader():conversation(active))
+    local conversation = assert(manager.store:peek(active))
     local target
-    for _, message in ipairs(projection.messages) do
+    for _, message in ipairs(conversation.messages) do
       if message.role == 'user' then target = message end
     end
     emit('fixture', 'conversation-manager', conversation_protocol.rewind_request {
-      request_id = 'fixture.rewind', conversation_id = active, expected_head = projection.history_head,
+      request_id = 'fixture.rewind', conversation_id = active, expected_head = conversation.head,
       message_id = assert(target).id,
     })
     return

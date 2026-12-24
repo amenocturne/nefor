@@ -9,7 +9,7 @@ do
   bus.send({ kind = "sessions.session_start", session_id = "s", producer_id = "producer" }, "sessions")
   local recorded = bus.create("c")
   eq({ recorded.event.kind, recorded.event.sequence, recorded.event.event_id, recorded.session_id }, { "created", 1, "c:1", "s" })
-  eq(bus.reader:watermark("c"), 1, "it hears itself on the bus")
+  eq(bus.state("c").last_sequence, 1, "it hears itself on the bus")
 
   local fact = { kind = "message_started", event_id = "m", conversation_id = "c", message_id = "m", role = "user" }
   bus.send { kind = "conversation.fact.append", fact = fact }
@@ -18,15 +18,10 @@ do
   fact.message_id = "other"
   reply = bus.send { kind = "conversation.fact.append", fact = fact }
   eq({ reply.kind, reply.code, reply.event_id }, { "conversation.fact.rejected", "event_id_conflict", "m" })
-
-  -- A saved fact out of order.
-  reply = bus.send({ kind = "conversation.fact.recorded", event = { kind = "message_completed", event_id = "gap",
-    conversation_id = "c", sequence = 9, message_id = "m" } }, "conversation-manager")
-  eq({ reply.kind, reply.code, reply.context.expected }, { "conversation-manager.diagnostic", "noncontiguous_sequence", 3 })
-  eq(bus.reader:watermark("c"), 2)
+  eq(bus.state("c").last_sequence, 2)
 end
 
--- A turn as it is recorded, and what the agent loop reads of it.
+-- A turn as it is recorded, and what a model reads of it.
 do
   local bus = T.bus()
   bus.create("c")
@@ -46,20 +41,13 @@ do
   bus.message("c", "came back", "user", "[mag_run(run_id=sub) result] payload", { input_cause = "internal_async_completion" })
   local snapshot = bus.ask("c")
   eq({ snapshot.kind, snapshot.request_id, snapshot.found }, { "conversation.context.snapshot", "read", true })
-  local context = snapshot.context
-  eq({ context.messages[1].text, context.messages[2].text, context.messages[3].content.text, context.messages[4].text },
+  local where, sequence = snapshot.context, bus.state("c").last_sequence
+  eq({ where.history_length, where.safe_history_cutoff, where.history_id, where.watermark }, { 4, 4, "came back", sequence })
+  eq(where.messages, nil, "the messages don't go over the bus")
+  local read = bus.store:context("c").messages
+  eq({ read[1].content, read[2].content, read[3].content.text, read[4].content },
     { "question", "answer", "data", "[mag_run(run_id=sub) result] payload" })
-  eq(context.messages[2].tool_calls[1].name, "read_file")
-  eq(context.messages[4].input_cause, "internal_async_completion")
-  eq(context.watermark, bus.reader:watermark("c"))
-
-  local deliveries = bus.ask("c", { view = "deliveries", turn_id = "turn" }).context.messages
-  eq(deliveries, { { turn_id = "turn", status = "completed", delivery_id = "queued" } })
-  local history = bus.ask("c", { view = "history" }).context
-  eq({ #history.messages, history.tail_messages }, { 4 })
-  local model = bus.ask("c", { view = "model" }).context
-  eq({ model.history_length, model.safe_history_cutoff }, { 4, 4 })
-  eq({ model.messages == nil, model.tail_messages == nil, model.history_id }, { true, true, "came back" })
+  eq(read[2].tool_calls, { { id = "call", name = "read_file", arguments = { path = "x" } } })
 
   local refused = bus.ask("c", { min_watermark = 999 })
   eq({ refused.kind, refused.request_id, refused.code }, { "conversation.query.rejected", "read", "conversation_watermark_stale" })
@@ -79,12 +67,11 @@ do
   local large = ("z"):rep(2 * 1024 * 1024)
   bus.message("c", "kept", "system", large)
   bus.message("c", "edit", "user", "edit me")
-  local head = bus.reader:conversation("c").history_head
+  local head = bus.state("c").head
   local function rewind(request_id, message_id)
     return bus.send { kind = "conversation.rewind.request", request_id = request_id, conversation_id = "c",
       message_id = message_id, expected_head = head }
   end
-  eq(rewind("early", "edit").code, "inactive_conversation")
   local active = bus.send { kind = "conversation.active.set", request_id = "active", conversation_id = "c" }
   eq({ active.kind, active.event.kind, active.event.conversation_id, active.session_id }, { "conversation.fact.recorded", "active_selected", "c", "s" })
 
@@ -94,8 +81,8 @@ do
   eq({ committed.kind, #bus.said }, { "conversation.fact.recorded", said + 1 })
   eq({ committed.event.kind, committed.event.request_id, committed.event.target_history_id }, { "rewind_committed", "back", "edit" })
   for i = sent + 1, #bus.rows do assert(#bus.rows[i].payload < 1024, "a rewind sent the conversation again") end
-  local after = bus.reader:conversation("c")
-  eq({ after.pending_edit.text, #after.messages, #after.messages[1].content }, { "edit me", 1, #large })
+  local after = bus.store:context("c").messages
+  eq({ bus.state("c").pending_edit.text, #after, #after[1].content }, { "edit me", 1, #large })
 
   local again = rewind("back", "edit")
   eq({ again.duplicate, again.event.sequence }, { true, committed.event.sequence })
@@ -105,7 +92,7 @@ do
 end
 
 -- A model request goes to the provider by way of the manager, once the facts
--- before it are in. It says where the conversation is, not what is in it.
+-- before it are in.
 do
   local bus = T.bus()
   bus.create("c")
@@ -114,7 +101,6 @@ do
     fields.kind, fields.provider = "conversation.provider.invoke.request", "p"
     return bus.send(fields)
   end
-  eq(invoke({ conversation_id = "c" }).code, "invalid_provider_invoke_request")
   eq(invoke({ request_id = "r", conversation_id = "missing" }).code, "conversation_not_found")
   eq(invoke({ request_id = "r", conversation_id = "c", context_watermark = 999 }).code, "conversation_watermark_stale")
 
@@ -125,15 +111,12 @@ do
     tool_specs = { { name = "write_output", description = "draft", parameters = schema, execution = { kind = "routed" } } },
   }
   local request = T.domain.copy(settings)
-  request.request_id, request.conversation_id, request.context_watermark = "r", "c", bus.reader:watermark("c")
-  request.system, request.messages = "rules", { { role = "user", content = "question" } }
+  request.request_id, request.conversation_id, request.context_watermark = "r", "c", bus.state("c").last_sequence
   local sent = invoke(request)
   eq({ sent.kind, sent.request_id, sent.conversation_id, sent.provider, sent.watermark },
-    { "conversation.provider.invoke", "r", "c", "p", bus.reader:watermark("c") })
+    { "conversation.provider.invoke", "r", "c", "p", bus.state("c").last_sequence })
   for field, value in pairs(settings) do eq(sent[field], value, field) end
   assert(json.is_array(sent.tools) and json.is_array(sent.tool_specs[1].parameters.properties.tags.prefixItems))
-  eq({ sent.system == nil, sent.messages == nil }, { true, true })
-  eq(invoke({ request_id = "r", conversation_id = "c" }).code, "provider_request_id_conflict")
 
   local function reported(event, fields)
     fields = fields or {}
@@ -142,12 +125,11 @@ do
     return bus.send(fields)
   end
   local function tokens()
-    local usage = bus.reader:conversation("c").response_usage
+    local usage = T.projection.response_usage(bus.state("c"))
     return usage and usage.latest_response_usage.total_tokens
   end
-  eq(reported("text_delta", { provider = "other", text = "wrong" }).code, "provider_request_mismatch")
-  local event = reported("text_delta", { text = "hello", provider_detail = { opaque = true }, messages = { "no" } })
-  eq({ event.kind, event.conversation_id, event.text, event.provider_detail.opaque, event.messages },
+  local event = reported("text_delta", { text = "hello", provider_detail = { opaque = true } })
+  eq({ event.kind, event.conversation_id, event.text, event.provider_detail.opaque },
     { "conversation.provider.event", "c", "hello", true })
   reported("usage", { model = "m", latest_response_usage = { kind = "completed_response", total_tokens = 55 } })
   eq(tokens(), 55)
@@ -156,12 +138,12 @@ do
   reported("usage", { model = "another", latest_response_usage = other })
   eq(reported("failed", { result = { text = "hello" } }).kind, "conversation.provider.event")
   eq(tokens(), 55)
-  eq(reported("text_delta", { text = "late" }).code, "provider_request_not_found")
+  eq(reported("text_delta", { text = "late" }), nil)
 
   invoke({ request_id = "r2", conversation_id = "c" })
   local cancelled = bus.send { kind = "conversation.provider.cancel.request", request_id = "r2", provider = "p" }
   eq({ cancelled.kind, cancelled.conversation_id }, { "conversation.provider.cancel", "c" })
-  eq(reported("text_delta", { request_id = "r2", text = "late" }).code, "provider_request_not_found")
+  eq(reported("text_delta", { request_id = "r2", text = "late" }), nil)
 end
 
 -- An engine runs one session. A start or an end after its own is a mistake of
@@ -204,7 +186,7 @@ for _, last_turn in ipairs { false, { provider = "later", model = "later-model" 
   bus.add("c", "turn_started", { turn_id = "turn", run_id = "run", provenance = last_turn or nil })
   local reopened = T.bus()
   reopened.actor.read_old(bus.rows, #bus.rows)
-  local reply = reopened.ask(nil, { scope = "active_lead", view = "model", provider = "boot", model = "boot-model" })
+  local reply = reopened.ask(nil, { scope = "active_lead", provider = "boot", model = "boot-model" })
   eq(reply.found, true)
   eq(reply.last_generation, last_turn or nil)
 end

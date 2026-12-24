@@ -65,7 +65,7 @@ return function(continuation_request, batch)
       rows[i] = { origin = "step", payload = payload }
     end
     cold.read_old(rows, #rows)
-    local restored = assert(cold._internals.reader():context(conversation_id, { provider = "parity", model = "offline" }))
+    local restored = assert(cold._internals.store:context(conversation_id, { provider = "parity", model = "offline" }))
     for i = 3, #messages do
       assert(restored.messages[i].content == messages[i].content
         and restored.messages[i].tool_call_id == messages[i].tool_call_id)

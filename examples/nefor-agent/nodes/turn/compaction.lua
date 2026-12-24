@@ -104,7 +104,7 @@ function M.new(publish)
 
   -- The conversation as the model reads it, at `watermark` or later.
   local function read(round, watermark, done)
-    ask(round, conversation.context_request { conversation_id = round.id, view = "model",
+    ask(round, conversation.context_request { conversation_id = round.id,
       min_watermark = watermark, provider = round.provider, model = round.model }, done)
   end
 

@@ -3,13 +3,13 @@
 local json = nefor.json
 local absent = { present = false, value = "" }
 return function(opts)
-  local service = require("libs.conversation-manager.service").new()
-  local t = { reader = service:reader(), facts = {}, requests = {}, done = {}, persisted = {}, operations = {} }
+  local store = require("libs.conversation-manager").new()
+  local t = { reader = store, facts = {}, requests = {}, done = {}, persisted = {}, operations = {} }
   local queue = {}
   local function enqueue(body) queue[#queue + 1] = body end
   local function now() return "test" end
   local manager = require("libs.conversation-manager.runtime").build {
-    service = service, now = now, check_frame = function() return true end,
+    store = store, now = now,
     emit = function(payload)
       local body = json.decode(payload).body
       assert(not body.kind:find("rejected", 1, true), payload)
@@ -42,7 +42,7 @@ return function(opts)
       enqueue { kind = "conversation.compaction.prepared", request_id = body.request_id, provider = body.provider,
         outcome = { kind = "Ready", regular_window = 100, capability = { kind = "supported" } } }
     elseif kind == "conversation.provider.invoke.request" then
-      assert(body.context_watermark == t.reader:watermark(body.conversation_id))
+      assert(body.context_watermark == t.reader:peek(body.conversation_id).last_sequence)
       t.requests[#t.requests + 1] = body
       if opts.provider_actor then t.send(body) end
     elseif kind == "conversation.context.compact.request" or kind == "conversation.context.compact.cancel" then

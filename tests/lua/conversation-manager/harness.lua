@@ -81,10 +81,10 @@ function T.chat(id, store, heard)
     return request
   end
 
-  function chat.compacted(request, fields)
-    local checkpoint = { provider = request.provider, model = request.model, format = "test", artifact = { data = request.request_id } }
-    return merged(merged({ checkpoint = checkpoint,
-      compatibility = { provider = request.provider, model = request.model, format = "test" } }, request), fields)
+  function chat.compacted(request, checkpoint)
+    checkpoint = checkpoint or { provider = request.provider, model = request.model, format = "test",
+      artifact = { data = request.request_id } }
+    return merged({ checkpoint = checkpoint }, request)
   end
 
   function chat.failed(request)
@@ -92,8 +92,7 @@ function T.chat(id, store, heard)
   end
 
   function chat.state() return chat.store:peek(id) end
-  function chat.context(options) return projection.context(chat.state(), options) end
-  function chat.public() return projection.conversation(chat.state()) end
+  function chat.context(options) return chat.store:context(id, options) end
 
   -- What was recorded, written to a file and read again, gives this conversation.
   function chat.reopens()
@@ -118,10 +117,10 @@ end
 -- The manager on a bus of its own. `said` is what it published; `rows` is
 -- everything that was sent, as a session file keeps it.
 function T.bus(options)
-  local service = require("libs.conversation-manager.service").new()
-  local bus = { said = {}, rows = {}, reader = service:reader() }
+  local store = manager.new()
+  local bus = { said = {}, rows = {}, store = store }
   bus.actor = require("libs.conversation-manager.runtime").build(merged({
-    service = service, now = function() return "at" end,
+    store = store, now = function() return "at" end,
     emit = function(payload)
       bus.rows[#bus.rows + 1] = { origin = "step", payload = payload }
       bus.said[#bus.said + 1] = json.decode(payload).body
@@ -139,7 +138,7 @@ function T.bus(options)
     if #bus.said > count then return bus.said[#bus.said] end
   end
 
-  function bus.state(id) return service:writer():owned(id) end
+  function bus.state(id) return store:peek(id) end
 
   -- What everybody hears of a recorded fact.
   function bus.add(id, kind, fields, image_append_id)
@@ -171,7 +170,7 @@ end
 
 function T.texts(messages)
   local out = {}
-  for _, message in ipairs(messages) do out[#out + 1] = message.text or message.content end
+  for _, message in ipairs(messages) do out[#out + 1] = message.content end
   return out
 end
 

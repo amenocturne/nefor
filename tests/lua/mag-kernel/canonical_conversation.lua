@@ -4,7 +4,7 @@ nefor.log = { error = log_error, warn = function() end }
 if type(host_log) == "function" then
   setmetatable(nefor.log, { __call = function(_, ...) return host_log(...) end })
 end
-local service = require("libs.conversation-manager.service").new()
+local store = require("libs.conversation-manager").new()
 local emitted, delivered, providers = {}, {}, {}
 local function capture(payload) emitted[#emitted+1] = nefor.json.decode(payload) end
 local function now() return "test" end
@@ -13,7 +13,7 @@ local settlements = require("libs.conversation-manager.settlement-ingress").new 
   try_send = function(payload) return nefor.engine.try_send(payload) end,
 }
 local manager = require("libs.conversation-manager.runtime").build{
-  service=service, emit=capture, now=now, settlement_ingress=settlements,
+  store=store, emit=capture, now=now, settlement_ingress=settlements,
 }
 nefor.engine = {
   now=function() return "test" end,
@@ -49,7 +49,7 @@ local function tell(name, kind, body)
   local side = providers[name]
   if not side then
     local client = kind == "table" and table_client() or plugin(name, kind)
-    side = require("libs.compositors.provider").agent_side(name, client, { conversations=service:reader() })
+    side = require("libs.compositors.provider").agent_side(name, client, { conversations=store })
     providers[name] = side
     if registered then side.handle(registered) end
   end
@@ -58,6 +58,10 @@ local function tell(name, kind, body)
 end
 function _G.canonical_stock_install(build, specs, kind)
   return build(settlements, specs, kind, canonical_test_handle)
+end
+-- What the model reads of a conversation.
+function _G.canonical_test_messages(conversation_id)
+  return nefor.json.mark_array(store:context(conversation_id).messages)
 end
 -- `kind`: which provider answers, "openai" or "chatgpt" for a plugin, or "table".
 function canonical_test_handle(source, body, kind, payload)

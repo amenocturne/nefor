@@ -1,7 +1,6 @@
 local runtime = require("libs.conversation-manager.runtime")
-local service = require("libs.conversation-manager.service").new()
 local emitted = {}
-local actor = runtime.build({json=nefor.json,service=service,now=function()return "t"end,
+local actor = runtime.build({now=function()return "t"end,
 emit=function(payload)emitted[#emitted+1]=nefor.json.decode(payload).body end})
 local function receive(body)
   actor.receive_msg({origin="mag",payload=nefor.json.encode({type="event",from="mag",body=body})})
@@ -14,7 +13,7 @@ receive({kind="conversation.context.request",request_id="read2",conversation_id=
 assert(last().kind=="conversation.context.snapshot" and last().context.watermark==1)
 receive({kind="conversation.context.notice.bind",command_id="bind",request_id="native",conversation_id="missing"})
 assert(last().kind=="conversation.context.notice.rejected" and last().command_id=="bind" and last().request_id=="native")
-receive({kind="conversation.context.notice.append",command_id="append",conversation_id="wire",expected_watermark=99})
+receive({kind="conversation.context.notice.append",command_id="append",conversation_id="wire",expected_watermark=99,notice_data={}})
 assert(last().kind=="conversation.context.notice.rejected" and last().command_id=="append")
 receive({kind="conversation.context.compact.request",request_id="compact",conversation_id="missing",provider="p"})
 assert(last().kind=="conversation.context.compact.rejected" and last().request_id=="compact")

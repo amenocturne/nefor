@@ -27,12 +27,11 @@ local stock = require("nodes.model_turn")
 local function generation_selection_with_compaction(tokens, same_turn)
   local json = nefor.json
   local cid = "generation:conversation"
-  local service = require("libs.conversation-manager.service").new()
-  local writer, reader = service:writer(), service:reader()
+  local reader = require("libs.conversation-manager").new()
   local commands, replies, requests, done = {}, {}, {}, {}
-  local runtime = require("libs.conversation-manager.runtime").build({ service = service,
+  local runtime = require("libs.conversation-manager.runtime").build({ store = reader,
     emit = function(payload) replies[#replies + 1] = json.decode(payload).body end,
-    check_frame = function() return true end, now = function() return "test" end })
+    now = function() return "test" end })
   local recorded = {}
   local function changed_pair(pair)
     assert_eq(pair.provider, "q")
@@ -65,7 +64,7 @@ local function generation_selection_with_compaction(tokens, same_turn)
           replies[#replies + 1] = { kind = "conversation.compaction.prepared", request_id = body.request_id,
             provider = body.provider, outcome = { kind = "Ready", regular_window = 100, capability = { kind = "supported" } } }
         elseif body.kind == "conversation.provider.invoke.request" then
-          assert_eq(body.context_watermark, reader:watermark(cid))
+          assert_eq(body.context_watermark, reader:peek(cid).last_sequence)
           requests[#requests + 1] = body
         else
           if body.kind == "conversation.context.compact.request" then compact = body end
@@ -196,7 +195,7 @@ local function generation_selection_with_compaction(tokens, same_turn)
     provider_requests(invocation - 1)
     assert(accepted, "the hard compaction request must be recorded before another model request")
     assert_eq(accepted.request_id, compact.request_id)
-    local op = writer:owned(cid).compaction_by_id[accepted.request_id]
+    local op = reader:peek(cid).compaction_by_id[accepted.request_id]
     assert_eq(op.provider, "q")
     assert_eq(op.model, "new")
     manager({ kind = "conversation.context.compact.complete", conversation_id = cid,
@@ -229,8 +228,8 @@ local function generation_selection_with_compaction(tokens, same_turn)
       assert_eq(selected.run_id, opening.run_id)
       changed_pair(snapshot.turns[1].generation_pair)
     end
-    check_turn(writer:owned(cid))
-    local replay = require("libs.conversation-manager.service").new():writer()
+    check_turn(reader:peek(cid))
+    local replay = require("libs.conversation-manager").new()
     local binding = tokens < 90 and "context_notice_appended" or "context_compaction_requested"
     assert_eq(count_kind(recorded, binding), 1)
     for _, event in ipairs(recorded) do
@@ -244,7 +243,7 @@ local function generation_selection_with_compaction(tokens, same_turn)
           local appended, failure = replay:append(wrong)
           assert_eq(appended, nil)
           assert_eq(failure.code, tokens < 90 and "stale_notice_binding" or "stale_compaction_binding")
-          assert_eq(replay:owned(cid).last_sequence, event.sequence - 1)
+          assert_eq(replay:peek(cid).last_sequence, event.sequence - 1)
         end
         reject_pair("p", "old")
         reject_pair("p", "new")
@@ -253,7 +252,7 @@ local function generation_selection_with_compaction(tokens, same_turn)
       local applied, failure = replay:apply_recorded(event)
       assert(applied, failure and failure.code)
     end
-    check_turn(replay:owned(cid))
+    check_turn(replay:peek(cid))
   end
   return diagnostic
 end
@@ -270,11 +269,11 @@ end
 local function usage_of_resumed_request()
   local json = nefor.json
   local cid = "session/conversation"
-  local service = require("libs.conversation-manager.service").new()
+  local store = require("libs.conversation-manager").new()
   local commands, replies, requests, recorded, done, prepared = {}, {}, {}, {}, {}, {}
-  local runtime = require("libs.conversation-manager.runtime").build({ service = service,
+  local runtime = require("libs.conversation-manager.runtime").build({ store = store,
     emit = function(payload) replies[#replies + 1] = json.decode(payload).body end,
-    check_frame = function() return true end, now = function() return "test" end })
+    now = function() return "test" end })
   local function manager(body)
     runtime.receive_msg({ origin = "step", payload = json.encode({ type = "event", from = "mag-model-turn", ts = "test", body = body }) })
   end

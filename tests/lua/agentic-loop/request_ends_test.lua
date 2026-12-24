@@ -288,16 +288,15 @@ local function play(seed, saved)
     else
       reply.kind = "conversation.context.compact.complete"
       reply.checkpoint = { provider = op.provider, model = op.model, format = "f", artifact = { a = 1 } }
-      reply.compatibility = { provider = op.provider, model = op.model, format = "f" }
     end
     send(op.provider, reply)
   end
   function events.rewind()
-    local conversation = reader._internals.get(reader._internals.active_conversation_id())
+    local conversation = reader._internals.store:peek(reader._internals.active_conversation_id())
     for _, message in ipairs(conversation and conversation.messages or {}) do
-      if message.role == "user" then
+      if message.role == "user" and conversation.branch[message.id] then
         return send("nefor-tui", { kind = "conversation.rewind.request", request_id = id("rewind"),
-          conversation_id = conversation.id, message_id = message.id, expected_head = conversation.history_head })
+          conversation_id = conversation.id, message_id = message.id, expected_head = conversation.head })
       end
     end
   end

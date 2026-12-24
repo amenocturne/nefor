@@ -187,7 +187,7 @@ assert(notice.ttl_ms > 3200, "the notice lasts until the next attempt")
 done.on_event { kind = "completed", checkpoint = checkpoint }
 local complete = only(conversation.context_compact_complete)
 assert(complete.request_id == "done" and complete.epoch_id == "epoch" and complete.history_id == "m1")
-assert(complete.checkpoint.artifact == "sealed" and complete.compatibility.format == "f")
+assert(complete.checkpoint.artifact == "sealed")
 
 compact("fails").on_event { kind = "failed", code = "request_shape_invalid", message = "bad request", detail = { field = "model" } }
 local failure = only(conversation.context_compact_failed)

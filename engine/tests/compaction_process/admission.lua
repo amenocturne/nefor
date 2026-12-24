@@ -14,7 +14,7 @@ local function image_admission(reader, sessions)
   local function seed()
     local function append(id, kind, fields)
       fields.kind, fields.event_id, fields.conversation_id = kind, id, conversation_id
-      emit { kind = "conversation.fact.append", fact = fields, image_append_id = id == "media" and (fields.sequence and "rejected-image-attempt" or "direct-image-attempt") or nil }
+      emit { kind = "conversation.fact.append", fact = fields, image_append_id = id == "media" and (fields.exchange_id == "none" and "rejected-image-attempt" or "direct-image-attempt") or nil }
     end
     submit("open-image-session")
     append("created", "created", { provenance = { provider = "gpt", model = "gpt-test" } })
@@ -24,7 +24,7 @@ local function image_admission(reader, sessions)
       call = { id = "call-image", name = "read_image", arguments = { path = "fixture.png" } } })
     append("assistant-done", "message_completed", { message_id = "assistant" })
     append("tool", "message_started", { message_id = tool_id, role = "tool", tool_call_id = "call-image" })
-    append("media", "tool_result_recorded", { exchange_id = "image", sequence = 1,
+    append("media", "tool_result_recorded", { exchange_id = "none",
       result = { type = "media", media_type = "image/png", filename = "fixture.png", data = "Yg==" },
       allocation = "continuation" })
     append("media", "tool_result_recorded", { exchange_id = "image", result = media, allocation = "continuation" })
@@ -43,9 +43,9 @@ local function image_admission(reader, sessions)
     -- One evidence lane for this driver's single image.
     live_lane = live_lane or { requests = {}, routes = {}, actions = {}, pending = {} }
     local source_occurrence = occurrences:observe(live_lane, b, env.from)
-    if source_occurrence and not b.fact.sequence then canonical = #entry.payload + 1 end
+    if source_occurrence and b.fact.exchange_id ~= "none" then canonical = #entry.payload + 1 end
     if b.kind == "conversation.fact.rejected" and b.image_acceptance then
-      assert(b.code == "sequence_manager_owned")
+      assert(b.code == "exchange_not_found")
       assert(not occurrences:reject(live_lane, b))
     end
     if b.kind == "sessions.session_start" then
@@ -72,7 +72,7 @@ local function image_admission(reader, sessions)
       local late = runtime.build { emit = function() end }
       local function check_image(rows, count)
         late.read_old(rows, count)
-        local context = late._internals.reader():context(conversation_id)
+        local context = late._internals.store:context(conversation_id)
         assert(context.messages[2].content.data == data, "late fold lost image bytes")
         request()
       end
@@ -83,8 +83,8 @@ local function image_admission(reader, sessions)
   sessions.init()
 end
 
-return function(service)
+return function(store)
   local sessions = assert(require("libs.sessions").new { root = DIR .. "/sessions" })
   actor.spawn(sessions)
-  return image_admission(service:reader(), sessions)
+  return image_admission(store, sessions)
 end

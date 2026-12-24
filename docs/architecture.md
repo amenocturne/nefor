@@ -54,7 +54,7 @@ it says otherwise.
 5. **Tool calls** in the answer go to the [gate](../plugins/tool-gate/README.md), which asks the
    tool what the call means, decides, and lets it run. Results go back to the model, until it answers without
    a tool call.
-6. **The conversation manager** ([`conversation-manager`](../lua/libs/conversation-manager/domain.lua))
+6. **The conversation manager** ([`conversation-manager`](../lua/libs/conversation-manager/init.lua))
    records every message, call and result as a fact with a number. Whoever shows or sends a
    conversation makes it from these facts: the chat, the provider, `nefor exec`. Nobody else
    keeps a transcript.

@@ -5832,12 +5832,7 @@ fn example_engine_owners_compare_after_a_file_only_reopen() {
     assert_passive(&before, "before the first new input");
     let reply = &before["manager_reply"];
     assert_fresh_reply(reply, &before, &seed, conversation);
-    for field in [
-        "latest_response_usage",
-        "messages",
-        "history_id",
-        "watermark",
-    ] {
+    for field in ["latest_response_usage", "history_id", "watermark"] {
         assert_eq!(reply["context"][field], live_context[field], "{field}");
     }
     let new_hosts = before["lead_hosts"].as_object().unwrap();
@@ -5908,17 +5903,14 @@ fn example_engine_owners_compare_after_a_file_only_reopen() {
     assert_eq!(rewound["manager"]["active"], conversation);
     let pre = &reopened["manager"]["conversations"][conversation];
     let before = &rewound["manager"]["conversations"][conversation];
-    let target = pre["projection"]["messages"]
+    let target = pre["context"]["messages"]
         .as_array()
         .unwrap()
         .iter()
-        .find(|message| message["role"] == "user" && message["text"] == prompt)
+        .find(|message| message["role"] == "user" && message["content"] == prompt)
         .unwrap();
-    assert_eq!(before["projection"]["pending_edit"]["text"], prompt);
-    assert_eq!(
-        before["projection"]["pending_edit"]["source_history_id"],
-        target["id"]
-    );
+    assert_eq!(before["pending_edit"]["text"], prompt);
+    assert_eq!(before["pending_edit"]["source_history_id"], target["id"]);
     assert_ne!(
         before["context"]["history_id"],
         pre["context"]["history_id"]
@@ -5936,42 +5928,36 @@ fn example_engine_owners_compare_after_a_file_only_reopen() {
         rewound["manager_reply"]["context"]["watermark"],
         before["watermark"]
     );
-    assert_semantic_messages(
-        &rewound["manager_reply"]["context"]["messages"],
-        &expected[..2],
-    );
+    assert_semantic_messages(&before["context"]["messages"], &expected[..2]);
 
     // The replacement goes in while the rewound message waits to be edited.
     let edited = read_json(&dir, "actor-after-edit.json");
-    let old_owner = &reopened["manager"]["conversations"][conversation];
-    let old = &old_owner["projection"];
-    assert_semantic_messages(&old_owner["context"]["messages"], &expected);
-    let new_owner = &edited["manager"]["conversations"][conversation];
-    let new = &new_owner["projection"];
+    let old = &reopened["manager"]["conversations"][conversation];
+    assert_semantic_messages(&old["context"]["messages"], &expected);
+    let new = &edited["manager"]["conversations"][conversation];
     assert_eq!(edited["manager"]["active"], conversation);
     assert_eq!(edited["submitted"], 1);
     assert!(new.get("pending_edit").is_none());
-    let replacement = &new["messages"]
+    let replacement = &new["context"]["messages"]
         .as_array()
         .unwrap()
         .iter()
-        .find(|message| message["text"] == EDIT)
+        .find(|message| message["content"] == EDIT)
         .unwrap()["id"];
     assert_ne!(target["id"], *replacement);
-    for projection in [old, new] {
-        let head = projection["messages"].as_array().unwrap().last().unwrap();
-        assert_eq!(head["id"], projection["history_head"]);
+    for context in [&old["context"], &new["context"]] {
+        let head = context["messages"].as_array().unwrap().last().unwrap();
+        assert_eq!(head["id"], context["history_id"]);
     }
     let mut branch = expected[..2].to_vec();
     branch.extend([
         ("user", EDIT),
         ("assistant", "answer on the edited sibling"),
     ]);
-    assert_semantic_messages(&new_owner["context"]["messages"], &branch);
-    assert_semantic_messages(&edited["manager_reply"]["context"]["messages"], &branch);
+    assert_semantic_messages(&new["context"]["messages"], &branch);
     assert_eq!(
         edited["manager_reply"]["context"]["history_id"],
-        new["history_head"]
+        new["context"]["history_id"]
     );
 
     let edited_log = fs::read(dir.join(&relative_log)).unwrap();
@@ -5998,10 +5984,7 @@ fn example_engine_owners_compare_after_a_file_only_reopen() {
     assert_eq!(reply["context"], rewound["manager_reply"]["context"]);
     let restored = &actual["manager"]["conversations"][conversation];
     assert_eq!(restored["watermark"], before["watermark"]);
-    assert_eq!(
-        restored["projection"]["pending_edit"],
-        before["projection"]["pending_edit"]
-    );
+    assert_eq!(restored["pending_edit"], before["pending_edit"]);
     fs::remove_dir_all(dir).unwrap();
 
     let next = "first explicit follow-up on the restored sibling";
@@ -6122,7 +6105,6 @@ fn accepted_compaction_checkpoint_survives_file_only_reopen() {
     let manager = &live["manager"]["conversations"][conversation];
     let context = &manager["context"];
     let checkpoint = &context["compaction"];
-    assert_eq!(checkpoint["status"], "completed");
     assert!(checkpoint["history_cutoff"].as_u64().unwrap() > 0);
     assert_eq!(
         checkpoint["checkpoint"]["artifact"]["items"][0]["encrypted_content"],
@@ -6130,7 +6112,12 @@ fn accepted_compaction_checkpoint_survives_file_only_reopen() {
     );
     assert!(manager["watermark"].as_u64().unwrap() > live["compaction_sequence"].as_u64().unwrap());
     assert_eq!(live["submitted"], 2);
-    assert_eq!(live["manager_reply"]["context"]["compaction"], *checkpoint);
+    let told = &live["manager_reply"]["context"]["compaction"];
+    assert_eq!(told["request_id"], checkpoint["request_id"]);
+    assert!(
+        told.get("checkpoint").is_none(),
+        "the checkpoint is not sent over the bus"
+    );
     let provider = &live["provider_contexts"]["mock-plugin"][conversation];
     assert_eq!(provider["compaction"], *checkpoint);
     assert_eq!(provider["watermark"], manager["watermark"]);

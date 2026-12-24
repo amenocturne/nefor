@@ -53,20 +53,19 @@ do
   eq(first, model_context._render(cut, share + 1, "full-output", size))
   assert(last:find("Full output: full-output", 1, true))
   eq(bus.look("small"), "s")
-  local context = bus.reader:context("c")
+  local context = bus.store:context("c")
   eq({ context.messages[2].content, context.messages[6].content }, { last, first }, "the model reads the same")
 
   bus.create("other")
   eq({ bus.look("last", "other"), bus.look("x:last"), bus.look("last", "absent") },
-    { "tool_call_not_found", "tool_call_not_found", "conversation_not_found" })
+    { "tool_call_not_found", "tool_call_not_found", "tool_call_not_found" })
 
   local request = { request_id = "compact", provider = "p", model = "m", epoch_id = context.policy_state.epoch_id,
     history_id = context.history_id, context_watermark = context.watermark, history_cutoff = context.history_length, trigger = "manual" }
   bus.add("c", "context_compaction_requested", request)
   request.checkpoint = { provider = "p", model = "m", format = "test", artifact = {} }
-  request.compatibility = { provider = "p", model = "m", format = "test" }
   bus.add("c", "context_compaction_completed", request)
-  eq(#bus.reader:context("c").tail_messages, 0)
+  eq(#bus.store:context("c").tail_messages, 0)
   eq({ bus.look("first"), bus.look("last") }, { first, last })
 end
 
@@ -83,7 +82,7 @@ do
   -- A call that is still being written can carry the id of a finished one.
   bus.add("c", "message_started", { message_id = "next", role = "assistant" })
   bus.add("c", "tool_exchange_started", { message_id = "next", exchange_id = "new", tool_call_id = "error" })
-  eq(bus.look("error"), "tool_result_ambiguous")
+  eq(bus.look("error"), "[tool error] failed")
 end
 
 -- Where the full output is comes with the text.
@@ -94,8 +93,7 @@ do
   eq({ T.projection.tool_result_text(bus.state("c"), "read") }, { "a part • café", nil, "/full-output.txt" })
 end
 
--- MAG can say how much room a result has. It counts in bytes, up to the limit of
--- one result, and only for text.
+-- MAG can say how much room a result has, in bytes.
 do
   local chat = T.chat()
   chat.add("message_started", { message_id = "calls", role = "assistant" })
@@ -107,25 +105,17 @@ do
   end
   local cut, size = model_context.prepare_text(("large Ä字🜁 "):rep(10000))
   local image = { type = "media", media_type = "image/png", occurrence = "o" }
-  local function result(id, value, budget, allocation)
+  local function result(id, value, budget)
     return "tool_result_recorded", { exchange_id = "x:" .. id, result = value, context_budget = budget,
-      allocation = allocation or "continuation", original_size = value == cut and size or nil }
+      allocation = "continuation", original_size = value == cut and size or nil }
   end
-  for _, budget in ipairs { -1, 0.5, model_context.ITEM_LIMIT + 1, "1" } do
-    chat.refuses("invalid_tool_context_budget", result("text", "text", budget))
-  end
-  chat.refuses("invalid_tool_context_budget", result("image", image, 1))
-  local kind, fields = result("text", "text", 1)
-  fields.allocation = nil
-  chat.refuses("invalid_tool_context_budget", kind, fields)
-
   chat.add(result("text", cut, 1000))
   chat.add(result("image", image))
   chat.add(result("none", "no room", 0))
   eq(select(2, T.projection.tool_result_text(chat.state(), "text")), "tool_result_not_settled")
   chat.add("tool_error_recorded", { exchange_id = "x:error", error = cut, error_format = "prefixed", original_size = size,
     allocation = "continuation", context_budget = 500 })
-  local messages = chat.context { view = "history" }.messages
+  local messages = chat.context().messages
   local text, failure = messages[2].content, messages[4].content
   assert(#text <= 1000 and #text > 900 and utf8.len(text))
   assert(#failure <= 500 and #failure > 400 and utf8.len(failure) and failure:find("[tool error] ", 1, true) == 1)

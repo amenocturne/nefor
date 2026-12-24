@@ -994,15 +994,12 @@ pub mod kernel {
             let request = stock_request(&round);
             let view = |events: &[Map<String, JsonValue>]| {
                 let invoke = stock_request(events);
-                let query = json!({"kind":"conversation.context.request", "view":"history",
-                    "conversation_id":invoke["conversation_id"], "request_id":invoke["request_id"]});
-                let query = query.as_object().unwrap().clone();
-                host.nodes
-                    .step("test", &query)
-                    .iter()
-                    .find_map(|row| row["event"]["body"]["context"]["messages"].as_array())
+                use mlua::LuaSerdeExt;
+                let lua = &host.nodes.lua;
+                let read: mlua::Function = lua.globals().get("canonical_test_messages").unwrap();
+                let id = invoke["conversation_id"].as_str().unwrap();
+                lua.from_value::<Vec<JsonValue>>(read.call(id).unwrap())
                     .unwrap()
-                    .clone()
             };
             let check_preview = |preview: &str, raw: &str, artifact: Option<&std::path::Path>| {
                 let (head, rest) = preview
@@ -1055,7 +1052,6 @@ pub mod kernel {
             check_preview(tool_preview, &tool, None);
             let child_preview = |message: &JsonValue| -> String {
                 assert_eq!(message["role"], "user");
-                assert_eq!(message["input_cause"], "internal_async_completion");
                 message["content"]
                     .as_str()
                     .unwrap()

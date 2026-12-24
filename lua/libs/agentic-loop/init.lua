@@ -322,7 +322,7 @@ function M.new(opts)
     -- cancelled before it began leaves nothing. The manager reads the log in
     -- order, so by its answer to this we have seen all there is.
     local id = turn.id
-    ask_about_conversation("lead-terminal", { conversation_id = conversation_id, turn_id = id, view = "deliveries" },
+    ask_about_conversation("lead-terminal", { conversation_id = conversation_id },
       function()
         if turn and turn.id == id then close_turn() end
       end)
@@ -501,7 +501,7 @@ function M.new(opts)
     asked.request_id = new_id("conversation-compaction")
     -- How much can be compacted is the manager's to say: a tool call stays
     -- together with its result.
-    ask_about_conversation("conversation-context", { conversation_id = conversation_id, view = "model" }, function(answer)
+    ask_about_conversation("conversation-context", { conversation_id = conversation_id }, function(answer)
       local context = answer.context
       if context.safe_history_cutoff == 0 then
         refuse_compaction(asked, context.history_length == 0 and "nothing to compact"
@@ -518,8 +518,8 @@ function M.new(opts)
   end
 
   -- The conversation went on between the manager's answer and our request.
-  local function fact_rejected(body)
-    if not compaction or body.event_id ~= "compaction:" .. compaction.request_id .. ":requested" then return end
+  local function compaction_rejected(body)
+    if not compaction or body.request_id ~= compaction.request_id then return end
     refuse_compaction(compaction,
       error_value.display(body, "context_compaction_rejected", "context compaction rejected"))
     compaction_over()
@@ -551,7 +551,7 @@ function M.new(opts)
   local function saved_session_read(body)
     if body.session_id ~= opts.saved_session or opening ~= "reading" then return end
     opening = "asking"
-    ask_about_conversation("conversation-context", { scope = "active_lead", view = "model" }, function(answer)
+    ask_about_conversation("conversation-context", { scope = "active_lead" }, function(answer)
       opening = nil
       conversation_id = answer.conversation_id
       model.restore(answer.last_generation)
@@ -671,7 +671,7 @@ function M.new(opts)
     [session_protocol.reasoning_selected.kind] = model.set_effort,
     [conversation_protocol.fact_recorded.kind] = fact_recorded,
     [conversation_protocol.context_snapshot.kind] = manager_answered,
-    [conversation_protocol.fact_rejected.kind] = fact_rejected,
+    [conversation_protocol.context_compact_rejected.kind] = compaction_rejected,
     [graph_protocol.loaded.kind] = function(body) if program.loaded(body) then deliver_waiting() end end,
     [graph_protocol.run_started.kind] = function(body) if program.started(body) then deliver_waiting() end end,
     [graph_protocol.error.kind] = program_failed,

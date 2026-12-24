@@ -28,7 +28,7 @@ local function receipts(reject)
       receive(conversation.compaction_prepared { request_id = body.request_id, provider = body.provider,
         outcome = { kind = "Ready", capability = { kind = "supported" } } })
     elseif body.kind == conversation.context_request.kind then
-      assert(body.view == "model" and body.min_watermark <= sequence)
+      assert(body.min_watermark <= sequence)
       receive(conversation.context_snapshot { request_id = body.request_id, conversation_id = body.conversation_id,
         found = true, context = { watermark = sequence, history_length = 1, policy_state = {} } })
     elseif body.kind == conversation.fact_append.kind then

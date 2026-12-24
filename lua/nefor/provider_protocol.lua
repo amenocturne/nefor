@@ -11,7 +11,5 @@ return {
   event_reported = message("conversation.provider.event.reported"),
   event = message("conversation.provider.event"),
   invoke_rejected = message("conversation.provider.invoke.rejected"),
-  cancel_rejected = message("conversation.provider.cancel.rejected"),
-  event_rejected = message("conversation.provider.event.rejected"),
   context_included = message("conversation.provider.context_included"),
 }

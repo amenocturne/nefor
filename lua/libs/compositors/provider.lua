@@ -276,9 +276,7 @@ local function compactions(provider)
       publish(chat_protocol.toast { id = request.request_id, level = "warn", ttl_ms = body.delay_ms + 1500,
         text = ("Compaction retries in %d s: %s"):format(math.ceil(body.delay_ms / 1000), body.message) })
     elseif body.kind == "completed" then
-      local checkpoint = body.checkpoint
-      settle(conversation_protocol.context_compact_complete, request, { checkpoint = checkpoint,
-        compatibility = { provider = checkpoint.provider, model = checkpoint.model, format = checkpoint.format } })
+      settle(conversation_protocol.context_compact_complete, request, { checkpoint = body.checkpoint })
     elseif body.kind == "failed" then
       fail(request, body)
     elseif body.kind == "lost" then

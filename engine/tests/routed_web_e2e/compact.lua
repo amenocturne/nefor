@@ -35,9 +35,8 @@ local function compact()
   local format = COMPATIBLE and "chatgpt.responses.compaction.v1" or "opaque.other.v1"
   chat.message("prefix", "user", "prefix")
   chat.add("context_compaction_completed", chat.compacted(chat.compact("seed", 1), {
-    compatibility = { provider = "p", model = "m", format = format },
-    checkpoint = { provider = "p", model = "m", format = format,
-      artifact = { items = { { type = "compaction", encrypted_content = "seed artifact" } } } } }))
+    provider = "p", model = "m", format = format,
+    artifact = { items = { { type = "compaction", encrypted_content = "seed artifact" } } } }))
   opened = true
   chat.add("message_started", { message_id = "late", role = "assistant" })
   chat.add("content_chunk_appended", { message_id = "late", chunk = { kind = "text", data = "late close" } })

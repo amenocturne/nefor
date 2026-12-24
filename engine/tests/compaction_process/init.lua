@@ -17,9 +17,9 @@ local compile_pressure = CASE == "compile-pressure"
 local authored_cancel = CASE == "authored-cancel"
 local admission_case = CASE:match("^admission%-")
 local seeded_session = CASE == "seeded-session" and dofile(ROOT .. "/engine/tests/compaction_process/seeded_session.lua")
-local service=require("libs.conversation-manager.service").new()
+local store=require("libs.conversation-manager").new()
 local settlements = require("libs.conversation-manager.settlement-ingress").new()
-local manager = {service=service, settlement_ingress=settlements}
+local manager = {store=store, settlement_ingress=settlements}
 if seeded_session then
 manager.emit = function(payload) seeded_session.observe(payload, nefor.engine.send) end
 end
@@ -134,12 +134,12 @@ if compile_pressure then
 end
 if admission_case then
   local start = dofile(ROOT .. "/engine/tests/compaction_process/admission.lua")
-  return start(service)
+  return start(store)
 end
-if seeded_session then return seeded_session.start(service:reader()) end
+if seeded_session then return seeded_session.start(store) end
 if CASE:match("^resume%-") then
   return dofile(ROOT .. "/engine/tests/compaction_process/seeded_session.lua").start(
-    service:reader(),
+    store,
     resume_sessions,
     opening,
     saved_session_id

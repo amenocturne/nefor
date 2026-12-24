@@ -3,7 +3,7 @@
 local root = _repo_root
 local turn = dofile(root .. "/tests/lua/mag-kernel/turn_fixture.lua")
 local messages_api = require("nodes.turn.messages")
-local service_lib = require("libs.conversation-manager.service")
+local manager = require("libs.conversation-manager")
 local model_context = require("libs.model-context")
 local json = nefor.json
 nefor.log = { warn = function() end }
@@ -139,14 +139,14 @@ do
     end
     local expected = model_context.project_tool_contents(entries)
     local messages, _, prepared, persisted, conversation_id = continuation_request(case.results, case.label)
-    local restored = service_lib.new()
+    local restored = manager.new()
     local error_facts = {}
     for _, line in ipairs(persisted) do
       local fact = json.decode(line).body.event
-      assert(restored:writer():apply_recorded(fact))
+      assert(restored:apply_recorded(fact))
       if fact.kind == "tool_error_recorded" then error_facts[#error_facts + 1] = fact end
     end
-    local replay = assert(restored:reader():context(conversation_id, { provider = "parity", model = "offline" }))
+    local replay = assert(restored:context(conversation_id, { provider = "parity", model = "offline" }))
     local provider_rows, replay_rows = {}, {}
     for _, message in ipairs(messages) do
       if message.role == "tool" then provider_rows[message.tool_call_id] = message.content end
@@ -160,7 +160,7 @@ do
       assert(provider_rows[r.id] == expected[i], "provider bytes changed for " .. r.id)
       assert(replay_rows[r.id] == expected[i], "replay bytes changed for " .. r.id)
       assert(require("libs.conversation-manager.projection").tool_result_text(
-        restored:writer():owned(conversation_id), r.id) == expected[i])
+        restored:peek(conversation_id), r.id) == expected[i])
       total = total + #expected[i]
       if r.error then
         assert(transport[r.id].error == r.error and transport[r.id].content == nil,
@@ -237,9 +237,9 @@ do
   local expected, budgets = model_context.project_tool_contents_with_budgets(entries)
   local outbound, facts, _, retained, id = continuation_request(peers, "typed mixed round", nil, following)
   assert(budgets[1] < model_context.ITEM_LIMIT and #outbound == 8)
-  local cold = service_lib.new()
+  local cold = manager.new()
   local k = 0
-  for _, line in ipairs(retained) do assert(cold:writer():apply_recorded(json.decode(line).body.event)) end
+  for _, line in ipairs(retained) do assert(cold:apply_recorded(json.decode(line).body.event)) end
   for _, fact in ipairs(facts) do
     if fact.kind == "tool_result_recorded" or fact.kind == "tool_error_recorded" then
       k = k + 1
@@ -247,7 +247,7 @@ do
     end
   end
   assert(k == #peers)
-  local restored = assert(cold:reader():context(id, { provider = "parity", model = "offline" }))
+  local restored = assert(cold:context(id, { provider = "parity", model = "offline" }))
   assert(#restored.messages == #outbound)
   for i, peer in ipairs(peers) do
     assert(outbound[i + 2].tool_call_id == peer.id and outbound[i + 2].content == expected[i])

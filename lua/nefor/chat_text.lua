@@ -23,10 +23,6 @@ function M.text(message)
   return nil
 end
 
-function M.provider_content(message, canonical_content)
-  return M.text(message) or canonical_content
-end
-
 function M.display_text(message, json)
   if type(message) ~= "table" then return "" end
   local prompt = M.text(message)

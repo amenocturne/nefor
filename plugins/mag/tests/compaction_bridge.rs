@@ -121,7 +121,7 @@ artifacts.compile(|g| => graph.add_edges(g, edges))"#,
                 receive(fire)
                 local writes = #rows
                 assert(writes > 0)
-                local writer = require('libs.conversation-manager.service').new():writer()
+                local writer = require('libs.conversation-manager').new()
                 for i = 1, writes do
                   assert(#rows == writes, 'preparation before the last receipt')
                   local _, err, duplicate, event = writer:append(assert(rows[i].fact))

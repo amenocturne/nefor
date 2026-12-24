@@ -43,7 +43,7 @@ do -- Most of a session is streaming and progress that nothing is rebuilt from. 
     local history = require("libs.provider-history").new()
     for _, row in ipairs(rows) do history.observe(row, true) end
     manager.build({ emit = function() end }).read_old(rows, #rows)
-    eq(history.fault(), nil)
+    eq(select(2, history:peek("c")), nil)
     return copies - before
   end
   eq(open {

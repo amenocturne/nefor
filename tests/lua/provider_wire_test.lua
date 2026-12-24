@@ -33,7 +33,6 @@ local function compact(id, cutoff)
   add("context_compaction_requested", binding)
   binding.checkpoint = { provider = "chatgpt", model = "model", format = "chatgpt.responses.compaction.v1",
     artifact = { items = {{ type = "compaction", encrypted_content = "checkpoint", extra = { unknown = true } }} } }
-  binding.compatibility = { provider = "chatgpt", model = "model", format = binding.checkpoint.format }
   add("context_compaction_completed", binding)
 end
 add("created", { provenance = { provider = "chatgpt", model = "model", purpose = "lead" } })

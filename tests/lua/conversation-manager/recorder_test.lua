@@ -20,7 +20,7 @@ do
   local read = chat.context { provider = "p", model = "m" }.messages
   local calls, results = {}, {}
   for i, call in ipairs(read[1].tool_calls) do calls[i] = { call.id, call.name, call.arguments.path } end
-  eq({ read[1].text, calls }, { "reading", { { "call_1", "read", "a" }, { "call_2", "read", "b" }, { "call_3", "read", "c" } } })
-  for i = 2, #read do results[i - 1] = { read[i].tool_call_id, read[i].text or read[i].content } end
+  eq({ read[1].content, calls }, { "reading", { { "call_1", "read", "a" }, { "call_2", "read", "b" }, { "call_3", "read", "c" } } })
+  for i = 2, #read do results[i - 1] = { read[i].tool_call_id, read[i].content } end
   eq(results, { { "call_2", "text of b" }, { "call_1", "[tool error] no such file" }, { "call_3", "" } })
 end

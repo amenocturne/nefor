@@ -1,62 +1,34 @@
--- Private ordered fold for one provider instance. Nothing here can send an
--- envelope, contact a backend, or read the manager actor's service.
-local conversation = require('nefor.conversation_protocol')
-local decode = require('core.json_decode').owned
-local reducer = require('libs.conversation-manager')
-local evidence = require('libs.conversation-manager.image-evidence')
-local images = require('libs.conversation-manager.image-occurrences')
-local projection = require('libs.conversation-manager.projection')
-local replay = require('libs.sessions.replay')
+-- A provider's own copy of the conversations. It reads the rows of the session, as
+-- everybody does, so the provider can say what the model reads without asking anybody.
+local rows = require("libs.conversation-manager.rows")
+local manager = require("libs.conversation-manager")
 
 local M = {}
 
 function M.new()
-  local store = reducer.new()
-  local media = images.new(function(id) return store:peek(id) end)
-  local classify = evidence.reader()
-  local fault
+  local store = manager.new()
+  local reader = rows.reader(store)
+  local fault -- why the copy can't be used: the first fact that it couldn't add
+  local history = {}
 
-  local function rejected(err)
-    if err and not fault then fault = err end
+  -- Reads a row; `saved`, if it is from the session's file.
+  function history.observe(entry, saved)
+    local _, refused = reader.read(entry, saved)
+    fault = fault or refused
   end
 
-  local function observe(entry, saved)
-    local env
-    if saved then env = evidence.saved(entry.payload or '') else env = decode(entry.payload or '') end
-    if type(env) ~= 'table' or type(env.body) ~= 'table' then return end
-    local body = env.body
-    local lane = classify(entry, env, saved)
-    if not replay.broadcast_step(entry) or env.type ~= 'event' then return end
-
-    local _, observation_error = media:observe(lane, body, env.from)
-    -- An invalid attempt is not an accepted fact. Failure to resolve an
-    -- authenticated acceptance below, on the other hand, poisons this fold.
-    if body.kind == conversation.fact_rejected.kind then
-      if env.from == 'conversation-manager' then rejected(media:reject(lane, body)) end
-    elseif body.kind == conversation.fact_recorded.kind then
-      -- Older admitted logs have receipt-free facts without a manager sender.
-      -- Neither live facts nor image receipts inherit that compatibility rule.
-      if env.from ~= 'conversation-manager' and (not saved or images.has_acceptance(body)) then return end
-      local event, resolution_error, commit = media:resolve(lane, body)
-      if not event then rejected(resolution_error or observation_error or { code = 'unresolved_recorded_fact' }); return end
-      local value, apply_error = store:apply_recorded(event)
-      if not value then rejected(apply_error or { code = 'unapplied_recorded_fact' }); return end
-      if commit then commit() end
-    end
+  -- As the functions of the store with these names; after a fault nil and what it was.
+  function history:context(conversation_id, options)
+    if fault then return nil, fault end
+    return store:context(conversation_id, options)
   end
 
-  return {
-    observe = observe,
-    fault = function() return fault end,
-    context = function(_, id, options)
-      if fault then return nil, fault end
-      return projection.context(store:peek(id), options)
-    end,
-    conversation = function(_, id)
-      if fault then return nil, fault end
-      return projection.conversation(store:peek(id))
-    end,
-  }
+  function history:peek(conversation_id)
+    if fault then return nil, fault end
+    return store:peek(conversation_id)
+  end
+
+  return history
 end
 
 return M

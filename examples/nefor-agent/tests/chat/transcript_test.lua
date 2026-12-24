@@ -27,7 +27,7 @@ do
   chat.workflow_ends("early")
   lead.message("answer", "assistant", "done", { turn_id = "one" })
   eq(#chat.lines(), 5, "a workflow's result waits for the end of the turn")
-  lead.add("turn_completed", { turn_id = "one", run_id = "run", terminal = { model = "m2", duration_ms = 42, usage = { output_tokens = 3 } } })
+  lead.add("turn_completed", { turn_id = "one", run_id = "run", detail = { model = "m2", duration_ms = 42, usage = { output_tokens = 3 } } })
   eq({ chat.entry("answer").duration_ms, chat.entry("answer").output_tokens }, { 42, 3 })
 
   lead.message("told", "user", "[mag_run(run_id=early) result]", { input_cause = "internal_async_completion" })
@@ -107,7 +107,7 @@ do
   lead.add("message_started", { message_id = "gone", role = "assistant", turn_id = "next" })
   lead.add("content_chunk_appended", { message_id = "gone", chunk = { kind = "text", data = "partial" } })
   lead.add("message_interrupted", { message_id = "gone", visibility = "discarded" })
-  lead.add("turn_failed", { turn_id = "next", run_id = "run", terminal = { model = "m", error = "unreadable" } })
+  lead.add("turn_failed", { turn_id = "next", run_id = "run", detail = { model = "m", error = "unreadable" } })
   eq(chat.lines(), { "> question", "right", "error: Conversation failed: unreadable" })
 end
 
@@ -145,7 +145,7 @@ do
   lead.add("turn_started", { turn_id = "one", run_id = "run" })
   lead.message("first", "user", "first", { turn_id = "one" })
   lead.message("answer", "assistant", "answer", { turn_id = "one" })
-  lead.add("turn_completed", { turn_id = "one", run_id = "run", terminal = { duration_ms = 42 } })
+  lead.add("turn_completed", { turn_id = "one", run_id = "run", detail = { duration_ms = 42 } })
   lead.add("response_usage_recorded", { request_id = "r1", provider = "p", model = "m",
     latest_response_usage = { kind = "completed_response", total_tokens = 30 } })
   lead.message("typed", "user", "second\nline")

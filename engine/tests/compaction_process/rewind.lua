@@ -3,8 +3,7 @@ package.path = ROOT .. "/lua/?.lua;" .. ROOT .. "/lua/?/init.lua;" .. package.pa
 local actor = require("core.actor")
 local emit_as = require("core.envelope").emit_as
 local json = nefor.json
-local service = require("libs.conversation-manager.service").new()
-local writer = service:writer()
+local store = require("libs.conversation-manager").new()
 local sessions = assert(require("libs.sessions").new { root = DIR .. "/sessions" })
 local resumed = os.getenv("COMPACTION_TEST_PHASE") == "resume"
 local runtime = require("libs.conversation-manager.runtime")
@@ -16,7 +15,7 @@ if resumed then
   opening = assert(sessions.open_saved(witness.session_id, runtime.validate_import))
 end
 actor.install(opening and opening.rows)
-actor.spawn(runtime.build { service = service })
+actor.spawn(runtime.build { store = store })
 actor.spawn(sessions)
 
 local function emit(body) emit_as("rewind-fixture", nil, body) end
@@ -45,15 +44,13 @@ end
 local request
 local publication = {}
 local function assert_rewound()
-  local c = assert(writer:owned("rewind"))
+  local c = assert(store:peek("rewind"))
   assert(c.head == witness.retained_head and c.last_sequence == witness.sequence)
-  assert(writer:stats().event_ids == witness.event_ids)
 end
 local function observe(entry)
   local body = json.decode(entry.payload).body
   local kind = body.kind
-  assert(kind ~= "conversation-manager.diagnostic" and kind ~= "conversation.fact.rejected",
-    tostring(body.code or kind))
+  assert(kind ~= "conversation.fact.rejected", tostring(body.code))
   if kind == "rewind-fixture.ready" then
     if resumed then opening.activate() else assert(sessions.init()) end
   elseif kind == "sessions.session_start" and not resumed then
@@ -64,12 +61,12 @@ local function observe(entry)
     prompt("later", "later prompt")
     emit { kind = "conversation.active.set", conversation_id = "rewind", request_id = "activate" }
   elseif kind == "conversation.fact.recorded" and body.event.kind == "active_selected" and not resumed then
-    local c = assert(writer:owned("rewind"))
+    local c = assert(store:peek("rewind"))
     assert(#c.messages == kept_count + 2)
     witness = { session_id = sessions.current_id(), original_head = c.head,
       retained_head = "kept-" .. kept_count,
       target_history_id = "original",
-      sequence = c.last_sequence + 1, event_ids = writer:stats().event_ids + 1 }
+      sequence = c.last_sequence + 1 }
     request = { kind = "conversation.rewind.request", request_id = "attempt", conversation_id = "rewind",
       expected_head = witness.original_head, message_id = "original" }
     emit(request)
@@ -102,7 +99,7 @@ local function observe(entry)
     if body.event.message_id ~= "edited" then return end
     assert(body.event.sequence == witness.sequence + 3)
     assert(#publication == 0)
-    local c = assert(writer:owned("rewind"))
+    local c = assert(store:peek("rewind"))
     assert(c.last_sequence == witness.sequence + 3)
     assert(#c.messages == kept_count + 3)
     assert(c.head == "edited")

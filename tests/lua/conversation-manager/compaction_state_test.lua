@@ -30,9 +30,8 @@ do
   eq({ decide(59).kind, decide(81).kind, decide(90).kind }, { "Allow", "Notice", "Compact" })
   eq(decide(81).notice_data.milestone_percent, 80)
   chat.add("context_notice_appended", notice("n"))
-  eq({ context().messages[3].role, context().messages[3].text }, { "system", "nearly full" })
+  eq({ context().messages[3].role, context().messages[3].content }, { "system", "nearly full" })
   eq(decide(81).kind, "Allow")
-  chat.refuses("notice_pending", "context_notice_appended", notice("another"))
 
   local first = bound("n", { request_id = "first", context_watermark = context().watermark })
   chat.refuses("notice_request_mismatch", "context_notice_delivered", first)
@@ -78,15 +77,14 @@ do
   chat.message("second", "user", "second")
   local stopped = chat.compact("stopped", 3)
   chat.refuses("compaction_pending", "context_compaction_requested", chat.compaction("at once", 3))
-  chat.refuses("stale_compaction_binding", "context_compaction_completed", chat.compacted(stopped, { provider = "other" }))
   chat.add("context_compaction_failed", chat.failed(stopped))
-  chat.refuses("compaction_request_terminal", "context_compaction_completed", chat.compacted(stopped))
+  chat.refuses("compaction_request_not_pending", "context_compaction_completed", chat.compacted(stopped))
 
   -- The model compacts by itself: it calls a tool, whose result comes later.
   chat.add("message_started", { message_id = "calls", role = "assistant" })
   chat.call("calls", "self", "self_compact")
   chat.add("message_completed", { message_id = "calls" })
-  eq(chat.context({ view = "model" }).safe_history_cutoff, 3)
+  eq(chat.context().safe_history_cutoff, 3)
   chat.refuses("unsafe_history_cutoff", "context_compaction_requested", chat.compaction("unsafe", 4))
   local request = chat.compaction("safe", 3, { trigger = "self", tool_call_id = "self", provider_options = { service_tier = "fast" } })
   chat.add("context_compaction_requested", request)
@@ -101,9 +99,7 @@ do
   eq(context.tail_messages[1].tool_calls[1].id, context.tail_messages[2].tool_call_id)
   eq(chat.context { provider = "p", model = "other" }.compaction, nil)
 
-  chat.add("context_compaction_completed", chat.compacted(chat.compact("again", 5),
-    { optional_usage = { kind = "completed_response", total_tokens = 7 } }))
-  eq(chat.context().latest_response_usage.total_tokens, 7)
+  chat.add("context_compaction_completed", chat.compacted(chat.compact("again", 5)))
   -- A checkpoint of five messages is no use for the first two.
   local prefix = chat.context({ history_cutoff = 2 })
   eq({ #prefix.messages, prefix.compaction }, { 2 })
@@ -115,7 +111,7 @@ do
   local bus = T.bus()
   bus.create("c")
   bus.message("c", "first", "user", "first")
-  local function context() return bus.reader:context("c", { provider = "p", model = "m" }) end
+  local function context() return bus.store:context("c", { provider = "p", model = "m" }) end
   local function command(kind, fields)
     fields = domain.copy(fields)
     fields.kind, fields.conversation_id = "conversation.context." .. kind, fields.conversation_id or "c"
@@ -125,10 +121,14 @@ do
 
   eq(short(command("notice.bind", { command_id = "bind", request_id = "r", conversation_id = "missing" })),
     "notice.rejected conversation_not_found")
-  local reply = command("notice.append", { command_id = "append", expected_watermark = 99 })
-  eq({ reply.kind, reply.command_id }, { "conversation.context.notice.rejected", "append" })
-  reply = command("notice.append", { command_id = "append", expected_watermark = context().watermark, text = "notice",
-    notice_data = { milestone_percent = 80, measured_percent = 81, total_tokens = 81, regular_window = 100 } })
+  local function append(watermark)
+    return command("notice.append", { command_id = "append", expected_watermark = watermark, text = "notice",
+      provider = "p", model = "m", epoch_id = context().policy_state.epoch_id, history_id = context().history_id,
+      notice_data = { milestone_percent = 80, measured_percent = 81, total_tokens = 81, regular_window = 100 } })
+  end
+  local reply = append(99)
+  eq({ reply.kind, reply.command_id, reply.code }, { "conversation.context.notice.rejected", "append", "stale_context_watermark" })
+  reply = append(context().watermark)
   eq({ reply.kind, reply.command_id, reply.request_id }, { "conversation.context.notice.accepted", "append" })
   local receipt = reply.receipt
   local ids = { notice_id = receipt.notice_id, epoch_id = receipt.epoch_id, request_id = "r", provider = "p", model = "m",
@@ -136,11 +136,10 @@ do
   ids.command_id, ids.context_watermark = "bind", receipt.watermark
   reply = command("notice.bind", ids)
   eq({ reply.kind, reply.command_id, reply.request_id }, { "conversation.context.notice.accepted", "bind", "r" })
-  ids.command_id, ids.context_watermark, ids.response_id = "acknowledge", nil, "round"
+  ids.command_id = "acknowledge"
   reply = command("notice.acknowledge", ids)
-  eq({ reply.kind, reply.command_id, reply.duplicate }, { "conversation.context.notice.accepted", "acknowledge", false })
-  local again = command("notice.acknowledge", ids)
-  eq({ again.duplicate, again.receipt.watermark }, { true, reply.receipt.watermark })
+  eq({ reply.kind, reply.command_id, reply.operation }, { "conversation.context.notice.accepted", "acknowledge", "context_notice_delivered" })
+  eq(command("notice.acknowledge", ids).receipt, reply.receipt)
   eq(context().policy_state.delivered_notice_id, receipt.notice_id)
 
   local function request(id)
@@ -148,11 +147,9 @@ do
     return { request_id = id, provider = "p", model = "m", epoch_id = c.policy_state.epoch_id, history_id = c.history_id,
       context_watermark = c.watermark, history_cutoff = 1, trigger = "manual" }
   end
-  local function checkpoint(of, fields)
+  local function checkpoint(of)
     local out = domain.copy(of)
     out.checkpoint = { provider = "p", model = "m", format = "test", artifact = "made by the provider" }
-    out.compatibility = { provider = "p", model = "m", format = "test" }
-    for key, value in pairs(fields or {}) do out[key] = value end
     return out
   end
   local function pending() local op = context().pending_compaction; return op and op.request_id end
@@ -169,9 +166,9 @@ do
   eq(last().kind, "context_compaction_completed")
   eq({ context().compaction.checkpoint.artifact, #context().tail_messages, #context().messages }, { "made by the provider", 1, 2 })
   -- The agent loop learns of the checkpoint, not what is in it.
-  local view = bus.ask("c", { view = "model", provider = "p", model = "m" }).context
+  local view = bus.ask("c", { provider = "p", model = "m" }).context
   eq({ view.compaction.request_id, view.compaction.checkpoint, view.history_length }, { "first", nil, 2 })
-  eq(bus.ask("c", { view = "model", provider = "p", model = "other" }).context.compaction, nil)
+  eq(bus.ask("c", { provider = "p", model = "other" }).context.compaction, nil)
 
   local cancelled = request("cancelled")
   command("compact.request", cancelled)
@@ -181,15 +178,11 @@ do
   command("compact.complete", checkpoint(cancelled))
   eq(context().compaction.request_id, "first", "a result after the cancel counts for nothing")
 
-  -- A result that can't be recorded ends the compaction. Somebody else's doesn't.
-  local broken = request("broken")
-  command("compact.request", broken)
-  command("compact.complete", checkpoint(broken, { model = "other" }))
-  eq(pending(), "broken")
-  command("compact.complete", checkpoint(broken, { optional_usage = { kind = "completed_response", total_tokens = -1 } }))
-  eq({ last().kind, last().error.code, last().error.message },
-    { "context_compaction_failed", "compaction_commit_rejected", "invalid_response_usage" })
-  eq({ context().policy_state.epoch_id, pending() }, { "first" })
+  local fails = request("fails")
+  command("compact.request", fails)
+  fails.error = { code = "failed", message = "no" }
+  command("compact.failed", fails)
+  eq({ last().kind, last().error.code, context().policy_state.epoch_id, pending() }, { "context_compaction_failed", "failed", "first" })
 
   -- Nefor stops during a compaction. The reopened session goes on without it.
   command("compact.request", request("abandoned"))

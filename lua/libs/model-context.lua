@@ -168,7 +168,7 @@ M.is_image_reference = image.is_image_reference
 function M.project_tool_contents_with_budgets(contents)
   local projected, budgets, entries, positions = {}, {}, {}, {}
   for i, entry in ipairs(contents) do
-    if M.is_image_media(entry.value) or M.is_image_reference(entry.value) then
+    if image.is_image(entry.value) then
       projected[i] = entry.value
     else
       entries[#entries + 1] = entry

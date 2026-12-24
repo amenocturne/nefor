@@ -49,7 +49,7 @@ for _, body in ipairs(said(2, 'legacy', 'from an old file')) do seed[#seed + 1] 
 assert(runtime.validate_import(seed))
 local manager = runtime.build({ emit = function() end })
 local owned = actor(require('libs.provider-history').new())
-local shared = actor(manager._internals.reader())
+local shared = actor(manager._internals.store)
 manager.read_old(seed, #seed)
 owned.read_old(seed, #seed)
 for _, body in ipairs(said(5, 'not-accepted', 'live, and from nobody')) do owned.receive_msg(row(body)) end
