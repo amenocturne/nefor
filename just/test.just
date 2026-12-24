@@ -129,10 +129,10 @@ session-inspector:
 mag target="mag_plugin_default" *args:
     target="$1"; shift; $test_guard cargo test -p mag-plugin --features full-tests --test "$target" -- "$@"
 
-# One basic-tools integration target; the arguments after it go to the test program.
+# The tests of plugins/basic-tools, or those whose names contain one of the arguments.
 [positional-arguments]
-basic-tools target="basic_tools_default" *args:
-    target="$1"; shift; $test_guard cargo test -p basic-tools-plugin --features full-tests --test "$target" -- "$@"
+basic-tools *args:
+    $test_guard cargo test -p basic-tools-plugin --test program -- "$@"
 
 # Separate-process canonical compaction acceptance, with deterministic native mock only.
 compaction: _build-headless
