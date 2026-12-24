@@ -2,10 +2,11 @@
 
 use std::time::Duration;
 
+use nefor_provider_toolkit::refusal::snippet;
 use serde_json::{json, Value};
 
 use crate::error::ChatgptError;
-use crate::responses::{is_transient, snippet};
+use crate::responses::is_transient;
 
 #[derive(Debug)]
 pub(crate) struct StreamFailure {

@@ -9,7 +9,6 @@ use crate::responses::headers;
 
 use super::request::{SearchEndpointResponse, SearchRequest, SearchResponse};
 
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
 const MAX_ERROR_BODY_CHARS: usize = 4_096;
 
@@ -52,16 +51,7 @@ impl WebClient {
         installation_id: String,
         originator: String,
     ) -> Result<Self, WebError> {
-        let (builder, roots) = nefor_provider_toolkit::http::client_builder()?;
-        tracing::info!(
-            native_roots = roots.loaded,
-            rejected_native_roots = roots.rejected,
-            "web HTTPS trust initialized"
-        );
-        let http = builder
-            .connect_timeout(CONNECT_TIMEOUT)
-            .build()
-            .map_err(WebError::Transport)?;
+        let http = nefor_provider_toolkit::http::client()?;
         Ok(Self::with_http(http, base_url, installation_id, originator))
     }
 

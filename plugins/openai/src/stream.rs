@@ -12,6 +12,9 @@
 //! sees a clean list of finished tool calls in `StreamOutcome`.
 
 use nefor_provider_toolkit::http::reqwest_error_detail;
+use nefor_provider_toolkit::refusal::{
+    is_transient_status, signals_terminal_quota_denial, snippet,
+};
 use std::collections::BTreeMap;
 use std::time::Duration;
 
@@ -99,27 +102,6 @@ pub enum StreamError {
 /// break the detection. Case-insensitive on the keyword phrase.
 pub(crate) fn body_signals_tools_unsupported(body: &str) -> bool {
     body.to_ascii_lowercase().contains("does not support tools")
-}
-
-/// Quota and billing denials carried by HTTP 429 are terminal rather than
-/// transient rate limits. Replaying them cannot succeed without an external
-/// account change and may multiply billed or budget-capped requests.
-fn response_signals_terminal_quota_denial(status: u16, body: &str) -> bool {
-    if status != 429 {
-        return false;
-    }
-    let normalized = body.to_ascii_lowercase();
-    let names_account_resource = ["quota", "credit", "balance", "budget"]
-        .iter()
-        .any(|resource| normalized.contains(resource));
-    let names_terminal_state = ["exhausted", "depleted", "insufficient"]
-        .iter()
-        .any(|state| normalized.contains(state));
-
-    (names_account_resource && names_terminal_state)
-        || normalized.contains("billing_hard_limit")
-        || normalized.contains("billing hard limit")
-        || normalized.contains("payment required")
 }
 
 /// The reasoning callback receives each chunk as a `Delta` and a synthetic
@@ -621,7 +603,7 @@ where
                         if success {
                             let error = StreamError::Malformed(format!(
                                 "expected streaming SSE response with Content-Type text/event-stream, got {content_type:?}: {}",
-                                response_snippet(&body)
+                                snippet(&body)
                             ));
                             wire.error(Some(total_attempts), error.to_string());
                             return Err(error);
@@ -635,8 +617,8 @@ where
                             wire.error(Some(total_attempts), "HTTP 400 tools unsupported".into());
                             return Err(StreamError::ToolsUnsupported { body });
                         }
-                        if response_signals_terminal_quota_denial(status, &body)
-                            || !(status == 429 || (500..600).contains(&status))
+                        if signals_terminal_quota_denial(status, &body)
+                            || !is_transient_status(status)
                         {
                             wire.error(Some(total_attempts), format!("HTTP {status}"));
                             return Err(StreamError::Http { status, body });
@@ -946,15 +928,6 @@ where
 
 fn stream_semantically_complete(outcome: &StreamOutcome) -> bool {
     outcome.finish_reason.is_some()
-}
-
-fn response_snippet(body: &str) -> String {
-    const LIMIT: usize = 240;
-    let mut snippet = body.chars().take(LIMIT).collect::<String>();
-    if body.chars().count() > LIMIT {
-        snippet.push('…');
-    }
-    snippet
 }
 
 fn retry_after_delay(
@@ -1528,31 +1501,6 @@ mod tests {
             r#"{"error":{"message":"model not found"}}"#
         ));
         assert!(!body_signals_tools_unsupported("invalid api key"));
-    }
-
-    #[test]
-    fn terminal_quota_denial_is_distinct_from_transient_retries() {
-        for body in [
-            r#"{"error":{"type":"insufficient_quota"}}"#,
-            r#"{"error":"Your budget has been exhausted"}"#,
-            r#"{"error":"Credit balance depleted"}"#,
-            r#"{"error":"Insufficient balance"}"#,
-            r#"{"error":"Billing hard limit reached"}"#,
-            r#"{"error":"Payment required"}"#,
-        ] {
-            assert!(
-                response_signals_terminal_quota_denial(429, body),
-                "expected terminal denial for {body}"
-            );
-            assert!(
-                !response_signals_terminal_quota_denial(500, body),
-                "5xx must remain retriable for {body}"
-            );
-        }
-        assert!(!response_signals_terminal_quota_denial(
-            429,
-            r#"{"error":"rate limited"}"#
-        ));
     }
 
     #[test]

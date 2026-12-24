@@ -12,6 +12,7 @@ fn every_provider_client_is_built_through_shared_trust() {
         production(include_str!(
             "../../../plugins/chatgpt/src/responses/mod.rs"
         )),
+        production(include_str!("../../../plugins/chatgpt/src/web/client.rs")),
     ];
     let combined = production_sources.join("\n");
 
@@ -23,8 +24,8 @@ fn every_provider_client_is_built_through_shared_trust() {
     );
     assert!(
         combined
-            .matches("nefor_provider_toolkit::http::client_builder()")
+            .matches("nefor_provider_toolkit::http::client")
             .count()
-            >= 3
+            >= 4
     );
 }

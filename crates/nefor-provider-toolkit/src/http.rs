@@ -1,6 +1,10 @@
+use std::time::Duration;
+
 use reqwest::{Certificate, Client, ClientBuilder};
 use rustls_native_certs::CertificateResult;
 use rustls_pki_types::CertificateDer;
+
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Debug, thiserror::Error)]
 pub enum ProviderHttpError {
@@ -57,9 +61,18 @@ pub fn client_builder() -> Result<(ClientBuilder, NativeRootReport), ProviderHtt
     builder_from_native_roots(rustls_native_certs::load_native_certs())
 }
 
+/// The HTTP client a provider asks its service with.
 pub fn client() -> Result<Client, ProviderHttpError> {
-    let (builder, _) = client_builder()?;
-    builder.build().map_err(ProviderHttpError::ClientBuild)
+    let (builder, roots) = client_builder()?;
+    tracing::info!(
+        native_roots = roots.loaded,
+        rejected_native_roots = roots.rejected,
+        "provider HTTPS trust initialized"
+    );
+    builder
+        .connect_timeout(CONNECT_TIMEOUT)
+        .build()
+        .map_err(ProviderHttpError::ClientBuild)
 }
 
 fn builder_from_native_roots(

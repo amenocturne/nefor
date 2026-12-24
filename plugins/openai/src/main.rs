@@ -14,6 +14,8 @@ use transport::{
     ready_line, send_line, spawn_stdin_reader, spawn_stdout_writer, Incoming, Line, TransportError,
 };
 
+use nefor_provider_toolkit::refusal::snippet;
+
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -57,15 +59,7 @@ async fn main() {
 
 async fn run() -> Result<(), LlmError> {
     let config = Config::parse();
-    let (client_builder, roots) = nefor_provider_toolkit::http::client_builder()?;
-    tracing::info!(
-        native_roots = roots.loaded,
-        rejected_native_roots = roots.rejected,
-        "provider HTTPS trust initialized"
-    );
-    let client = client_builder
-        .connect_timeout(Duration::from_secs(10))
-        .build()?;
+    let client = nefor_provider_toolkit::http::client()?;
 
     let (out_tx, mut writer_handle) = spawn_stdout_writer(CHANNEL_CAP);
     let (in_tx, mut in_rx) = mpsc::channel::<std::io::Result<Incoming>>(CHANNEL_CAP);
@@ -606,13 +600,6 @@ fn completion_error_body(request_id: &str, message: &str) -> Map<String, Value> 
         "failed",
         [("message", Value::String(message.to_owned()))],
     )
-}
-
-/// The start of what the service sent, for a message.
-fn snippet(text: &str) -> String {
-    let end = text.floor_char_boundary(200);
-    let more = if end < text.len() { "…" } else { "" };
-    format!("{}{more}", &text[..end])
 }
 
 fn valid_tool_call_arguments(call: &ToolCall) -> bool {

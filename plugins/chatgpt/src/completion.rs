@@ -14,6 +14,7 @@ mod request;
 
 use std::time::{Duration, Instant};
 
+use nefor_provider_toolkit::refusal::snippet;
 use rand::Rng;
 use serde_json::{json, Value};
 
@@ -21,9 +22,7 @@ use crate::account;
 use crate::dispatcher::Events;
 use crate::error::{ChatgptError, Stop};
 use crate::provider_tool_names::map_input_to_provider;
-use crate::responses::{
-    is_transient, snippet, AskedReasoning, ResponseStream, ResponsesTurnContext,
-};
+use crate::responses::{is_transient, AskedReasoning, ResponseStream, ResponsesTurnContext};
 
 use attempt::{Answer, Attempt};
 use billing::Billing;

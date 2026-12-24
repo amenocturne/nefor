@@ -4,6 +4,7 @@
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
+use nefor_provider_toolkit::refusal::is_transient_status;
 use rand::Rng;
 use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
@@ -213,10 +214,6 @@ async fn post_refresh_with_retry(
     }
 }
 
-fn is_transient_status(status: u16) -> bool {
-    status == 429 || (500..=599).contains(&status)
-}
-
 fn is_terminal_refresh_failure(status: u16, body: &str) -> bool {
     if status == 401 {
         return true;
@@ -340,18 +337,6 @@ mod tests {
         let mut h = reqwest::header::HeaderMap::new();
         h.insert(reqwest::header::RETRY_AFTER, "soon".parse().unwrap());
         assert_eq!(retry_after_seconds(&h), None);
-    }
-
-    #[test]
-    fn transient_status_includes_rate_limit_and_gateway_failures() {
-        assert!(is_transient_status(429));
-        assert!(is_transient_status(502));
-        assert!(is_transient_status(503));
-        assert!(is_transient_status(504));
-        assert!(is_transient_status(500));
-        assert!(is_transient_status(599));
-        assert!(!is_transient_status(401));
-        assert!(!is_transient_status(400));
     }
 
     #[test]

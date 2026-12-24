@@ -11,6 +11,7 @@
 //! variants. JSON parse failures are logged and skipped.
 
 use futures::stream::BoxStream;
+use nefor_provider_toolkit::refusal::snippet;
 use serde::Deserialize;
 
 use crate::error::ChatgptError;
@@ -192,13 +193,6 @@ pub fn parse_sse_frame(payload: &str) -> Option<Result<ResponseEvent, ChatgptErr
             ))))
         }
     }
-}
-
-/// The start of what the service sent, for a message or the log.
-pub(crate) fn snippet(text: &str) -> String {
-    let end = text.floor_char_boundary(200);
-    let more = if end < text.len() { "…" } else { "" };
-    format!("{}{more}", &text[..end])
 }
 
 #[cfg(test)]

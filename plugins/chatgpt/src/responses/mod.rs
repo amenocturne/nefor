@@ -6,6 +6,7 @@ pub mod stream;
 pub mod usage;
 
 use nefor_provider_toolkit::http::reqwest_error_detail;
+use nefor_provider_toolkit::refusal::{is_transient_status, signals_terminal_quota_denial};
 use std::pin::Pin;
 use std::time::{Duration, Instant};
 
@@ -19,7 +20,6 @@ pub use request::{
     MessageContent, Reasoning, ReasoningEffort, ReasoningSummary, ReasoningSummaryPart,
     ResponseItem, ResponsesApiRequest, TextControls, Verbosity, WebSearchAction,
 };
-pub(crate) use stream::snippet;
 pub use stream::{parse_sse_frame, ResponseEvent, ResponseStream};
 pub use usage::{UsageCredits, UsageRateLimit, UsageSnapshot, UsageWindow};
 
@@ -155,7 +155,6 @@ const RETRY_BASE_DELAY_MS: u64 = 1_000;
 const RETRY_MAX_DELAY_MS: u64 = 30_000;
 const RETRY_JITTER_MS: i64 = 500;
 
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// Limit for the short non-streaming requests (usage, model list).
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
 
@@ -199,15 +198,8 @@ impl ResponsesClient {
         originator: String,
         limits: StreamLimits,
     ) -> Result<Self, ChatgptError> {
-        let (builder, roots) = nefor_provider_toolkit::http::client_builder()?;
-        tracing::info!(
-            native_roots = roots.loaded,
-            rejected_native_roots = roots.rejected,
-            "provider HTTPS trust initialized"
-        );
-        let http = builder.connect_timeout(CONNECT_TIMEOUT).build()?;
         Ok(Self {
-            http,
+            http: nefor_provider_toolkit::http::client()?,
             base_url,
             installation_id,
             originator,
@@ -366,7 +358,7 @@ impl ResponsesClient {
                     let endpoint_error = http_error_from_response(resp, REQUEST_TIMEOUT).await;
                     let terminal_quota = match &endpoint_error {
                         ChatgptError::ResponsesEndpoint { body, .. } => {
-                            response_signals_terminal_quota_denial(status, body)
+                            signals_terminal_quota_denial(status, body)
                         }
                         _ => false,
                     };
@@ -489,31 +481,6 @@ fn usage_url(base_url: &str) -> String {
     }
 }
 
-/// Retry rate limiting and server-side failures. Request/schema failures use
-/// 4xx responses and remain terminal; quota-shaped 429 bodies are separated
-/// below because they require an external account change.
-pub(crate) fn is_transient_status(status: u16) -> bool {
-    status == 429 || (500..600).contains(&status)
-}
-
-pub(crate) fn response_signals_terminal_quota_denial(status: u16, body: &str) -> bool {
-    if status != 429 {
-        return false;
-    }
-    let normalized = body.to_ascii_lowercase();
-    let names_resource = ["quota", "credit", "balance", "budget"]
-        .iter()
-        .any(|resource| normalized.contains(resource));
-    let names_terminal_state = ["exhausted", "depleted", "insufficient"]
-        .iter()
-        .any(|state| normalized.contains(state));
-
-    (names_resource && names_terminal_state)
-        || normalized.contains("billing_hard_limit")
-        || normalized.contains("billing hard limit")
-        || normalized.contains("payment required")
-}
-
 /// Whether a `reqwest::Error` reflects a transient transport-level
 /// failure worth retrying. `is_connect()` alone misses the broader
 /// "couldn't even get the request out" cases (DNS, TLS handshake,
@@ -558,7 +525,7 @@ async fn http_error_from_response(resp: reqwest::Response, limit: Duration) -> C
 pub(crate) fn is_transient(error: &ChatgptError) -> bool {
     match error {
         ChatgptError::ResponsesEndpoint { status, body, .. } => {
-            is_transient_status(*status) && !response_signals_terminal_quota_denial(*status, body)
+            is_transient_status(*status) && !signals_terminal_quota_denial(*status, body)
         }
         ChatgptError::Http(error) => is_transient_transport(error),
         ChatgptError::ResponsesHeadersTimeout { .. }
@@ -675,36 +642,6 @@ fn pop_pending(
 mod retry_tests {
     use super::*;
     use reqwest::header::{HeaderMap, HeaderValue, RETRY_AFTER};
-
-    #[test]
-    fn transient_statuses_cover_rate_limits_and_server_failures() {
-        assert!(is_transient_status(429));
-        assert!(is_transient_status(500));
-        assert!(is_transient_status(502));
-        assert!(is_transient_status(503));
-        assert!(is_transient_status(504));
-        assert!(!is_transient_status(400));
-        assert!(!is_transient_status(200));
-    }
-
-    #[test]
-    fn terminal_quota_denials_are_not_transient_rate_limits() {
-        for body in [
-            r#"{"error":{"type":"insufficient_quota"}}"#,
-            r#"{"message":"Credit balance depleted"}"#,
-            r#"{"code":"billing_hard_limit"}"#,
-        ] {
-            assert!(response_signals_terminal_quota_denial(429, body));
-        }
-        assert!(!response_signals_terminal_quota_denial(
-            429,
-            r#"{"message":"rate limit exceeded; try again"}"#,
-        ));
-        assert!(!response_signals_terminal_quota_denial(
-            500,
-            r#"{"error":{"type":"insufficient_quota"}}"#,
-        ));
-    }
 
     #[test]
     fn retry_after_seconds_parses_numeric_header() {

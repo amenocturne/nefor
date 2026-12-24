@@ -3,6 +3,7 @@
 
 use std::time::Instant;
 
+use nefor_provider_toolkit::refusal::snippet;
 use serde_json::{json, Value};
 
 use crate::account;
@@ -13,7 +14,7 @@ use crate::error::{ChatgptError, Stop};
 use crate::provider_tool_names::{map_input_to_provider, request_tools};
 use crate::responses::request::{ResponseItem, ResponsesApiRequest};
 use crate::responses::{
-    budget_allows, is_transient, retry_delay, snippet, AskedReasoning, ResponsesTurnContext,
+    budget_allows, is_transient, retry_delay, AskedReasoning, ResponsesTurnContext,
 };
 
 pub(crate) async fn answer(events: Events, body: Value) -> Result<Value, Stop> {
