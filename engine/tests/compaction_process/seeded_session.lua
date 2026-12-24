@@ -28,11 +28,11 @@ function M.observe(payload, send)
   return send(payload)
 end
 
-function M.start(reader, resumed_sessions, opening)
+function M.start(reader, resumed_sessions, opening, saved_session_id)
   local example = ROOT .. "/examples/nefor-agent"
   local sessions = resumed_sessions or assert(require("libs.sessions").new { root = DIR .. "/sessions" })
   local loop = assert(require("libs.agentic-loop").new {
-    saved_session = opening ~= nil,
+    saved_session = saved_session_id,
     current_session_id = sessions.current_id, sessions_root = DIR .. "/sessions",
     login_message = "Sign in to the configured provider before retrying.",
     provider = "gpt", model = "gpt-test", system = "Synthetic lead",

@@ -3,10 +3,11 @@ local example = ROOT .. "/examples/nefor-agent"
 package.path = example .. "/?.lua;" .. example .. "/?/init.lua;" .. package.path
 local actor=require("core.actor")
 local resume_phase = CASE:match("^resume%-") and os.getenv("COMPACTION_TEST_PHASE") == "resume"
-local opening, resume_sessions
+local opening, resume_sessions, saved_session_id
 if resume_phase then
   local f = assert(io.open(DIR .. "/result.json", "r"))
   local saved = nefor.json.decode(f:read("*a")); f:close()
+  saved_session_id = saved.session_id
   resume_sessions = assert(require("libs.sessions").new { root = DIR .. "/sessions" })
   opening = assert(resume_sessions.open_saved(saved.session_id,
     require("libs.conversation-manager.runtime").validate_import))
@@ -111,7 +112,12 @@ if admission_case then
 end
 if seeded_session then return seeded_session.start(service:reader()) end
 if CASE:match("^resume%-") then
-  return dofile(ROOT .. "/engine/tests/compaction_process/seeded_session.lua").start(service:reader(), resume_sessions, opening)
+  return dofile(ROOT .. "/engine/tests/compaction_process/seeded_session.lua").start(
+    service:reader(),
+    resume_sessions,
+    opening,
+    saved_session_id
+  )
 end
 local events={}
 local kill_sent=false
