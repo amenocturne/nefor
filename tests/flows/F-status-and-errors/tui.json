@@ -35,6 +35,7 @@
     {"kind":"paste","text":"/quit"},
     {"kind":"key","key":"Enter"},
     {"kind":"wait_text","text":"Overload session exited cleanly.","timeout_ms":10000},
+    {"kind":"wait_text","text":"nefor: mock-plugin stopped with exit code 77","timeout_ms":10000},
     {"kind":"wait_exit","timeout_ms":10000},
     {"kind":"assert_exit_code","expected":1}
   ]

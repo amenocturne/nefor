@@ -128,16 +128,15 @@ function M.new(opts)
       on_ready = ready,
     }
   end
-  local function process_exit(peer, fail)
+  local function process_exit(peer, reason, fail)
     local required = peer == opts.selected_provider()
     for _, name in ipairs(opts.required_plugins) do
       if peer == name then required = true end
     end
     if not required or phase == "closed" then return end
-    local message = "Required runtime process terminated: " .. peer
-    if not next(pending) then return fail(message) end
+    if not next(pending) then return fail(reason) end
     phase = "failed"
-    stop_pending { code = "plugin_terminated", message = message }
+    stop_pending { code = "plugin_terminated", message = reason }
   end
   return { interrupt = interrupt, receive = receive, observe = observe, bind = bind, opened = opened,
     flushed = flushed, listen = listen, process_exit = process_exit }

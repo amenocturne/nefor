@@ -72,7 +72,7 @@ local composition_result, composition_err = run_fixture("composition-start", cho
 if composition_err then return stop(composition_err) end
 if composition_result == "stop-before-actors" then return nefor.engine.exit(0) end
 ]])
-before([[local instructions = agent.find_project]], [[
+before([[local frontend = require("frontend.startup")]], [[
 local _, actor_err = run_fixture("actor-start", agent.all)
 if actor_err then return stop(actor_err) end
 ]])

@@ -36,7 +36,8 @@ specified in [`view_protocol.rs`](src/view_protocol.rs).
 
 The terminal sends `{"input": { ... }}` frames without waiting for a response.
 A `frontend_error` command displays its `message` independently of the view;
-omit `message` to clear it. Keys, text editing, mouse
+omit `message` to clear it. A `close` command ends the terminal; its optional
+`message` is printed to stderr once the screen is restored. Keys, text editing, mouse
 click/release, scrolling, and resize messages are defined in
 [`input_protocol.rs`](src/input_protocol.rs). Pointer events include the
 terminal cell position and the widget key when hit testing finds one. A

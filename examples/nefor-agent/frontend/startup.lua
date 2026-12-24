@@ -38,9 +38,7 @@ end
 --   settings         what is chosen (runtime/settings.lua)
 --   launch           what was asked for (runtime/launch_arguments.lua)
 --   saved_sessions   those a person can choose from
---   instructions     the start waits for Git, if this folder can have skills
 --   shutdown         how nefor ends (runtime/shutdown.lua)
---   fail(message)    says why nefor can't go on, and ends it
 function M.prepare(opts)
   local agent, settings, launch = opts.agent, opts.settings, opts.launch
   local resuming = launch.session_id ~= nil
@@ -80,9 +78,17 @@ function M.prepare(opts)
     shutdown = opts.shutdown.stop,
   }
 
+  -- Say why nefor can't go on, and end it. The chat says it once the screen is gone.
+  local function fail(message)
+    if not exec then return frontend.fail(message) end
+    io.stderr:write("nefor: ", message, "\n")
+    io.stderr:flush()
+    opts.shutdown.stop(1)
+  end
+
   local function admit_first_input(session_id)
     -- Why a session that was asked for couldn't be opened is said in the chat.
-    if not session_id and not request_id then return opts.fail("Could not open a new session") end
+    if not session_id and not request_id then return fail("Could not open a new session") end
     if session_id then
       require("core.envelope").emit_as("nefor-tui", nil, require("nefor.chat_protocol").surface_ready {})
     end
@@ -104,11 +110,12 @@ function M.prepare(opts)
   return {
     request_id = request_id,
     -- Whether the frontend has decided what follows.
-    process_exit = function(name)
+    process_exit = function(name, reason)
       if not exec then return starting.forget(name) end
-      exec.process_exit(name, opts.fail)
+      exec.process_exit(name, reason, fail)
       return true
     end,
+    fail = fail,
     listen = listen,
     prepare_import = frontend.prepare_import,
     admit_first_input = admit_first_input,

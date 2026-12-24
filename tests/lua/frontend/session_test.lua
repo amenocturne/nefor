@@ -3,7 +3,7 @@ package.path = root .. '/examples/nefor-agent/?.lua;' .. root .. '/lua/?.lua;' .
 
 local payloads, outputs, bus, shutdowns, errors = {}, {}, {}, {}, {}
 local fold, on_flush, on_stdout, connector_exit, write_error
-local views
+local views, last_words
 local function encode(value)
   payloads[#payloads + 1] = value
   return tostring(#payloads)
@@ -27,6 +27,8 @@ nefor = {
       local frame = decode(line:sub(1, -2))
       if frame.next_session then
         outputs[#outputs + 1] = frame
+      elseif frame.kind == 'close' then
+        last_words = frame.message
       else
         assert(frame.kind == 'view')
         views[#views + 1] = frame.root
@@ -83,7 +85,7 @@ local function install(resuming, current_id)
     shutdown = function(code) shutdowns[#shutdowns + 1] = { code = code } end,
   }
   frontend.start()
-  return frontend.prepare_import, frontend.waiting_for
+  return frontend.prepare_import, frontend.waiting_for, frontend.fail
 end
 local function row(body, from, flags)
   local entry = flags or {}
@@ -241,6 +243,15 @@ do
   assert(#views == 0)
   waiting_for { 'git-worktree', 'mag' }
   assert(#views == 1 and outputs[1].body.kind == messages.waiting_for and outputs[1].body.names[2] == 'mag')
+end
+
+-- Why nefor can't go on is left for the terminal to say once the screen is gone.
+do
+  local _, _, fail = install()
+  fail('mag stopped')
+  assert(last_words == 'mag stopped' and #shutdowns == 1 and shutdowns[1].code == 1)
+  input { frontend_quit = true }
+  assert(#shutdowns == 1, 'the closed terminal changes nothing')
 end
 
 -- Once the session is open, what the recorder says while opening one changes

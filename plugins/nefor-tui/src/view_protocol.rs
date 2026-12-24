@@ -74,7 +74,10 @@ pub enum DisplayCommand {
     Copy {
         text: String,
     },
-    Close,
+    /// `message` is printed to stderr once the terminal is restored.
+    Close {
+        message: Option<String>,
+    },
 }
 
 #[derive(Debug, Deserialize)]

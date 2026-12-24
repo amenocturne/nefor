@@ -25,6 +25,7 @@ impl Terminal {
             frame,
         )
         .unwrap()
+        .is_continue()
     }
 
     fn view(&mut self, root: Value) {

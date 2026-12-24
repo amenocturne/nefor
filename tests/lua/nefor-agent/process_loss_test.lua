@@ -22,16 +22,16 @@ local function popups()
 end
 
 do
-  report("basic-tools", 3, false)
+  report("basic-tools", "basic-tools stopped with exit code 3", false)
   local rows = popups()
   assert(#rows == 1, "an unexpected exit publishes one popup")
   assert(rows[1].from == "example-agent", "the frontend accepts popups from example-agent")
   assert(rows[1].body.level == "error" and rows[1].body.title == "plugin stopped")
-  assert(rows[1].body.message == "basic-tools stopped (3)", rows[1].body.message)
+  assert(rows[1].body.message == "basic-tools stopped with exit code 3", rows[1].body.message)
 end
 
 do
   sent = {}
-  report("basic-tools", 0, true)
+  report("basic-tools", "basic-tools stopped with exit code 0", true)
   assert(#popups() == 0, "a plugin exiting during shutdown shows no popup")
 end

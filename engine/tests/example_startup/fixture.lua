@@ -111,7 +111,7 @@ local function mag_clean_exit(loop)
     },
     providers = {},
   }
-  report_loss("mag", 0, true)
+  report_loss("mag", "mag stopped", true)
   deliver_loss(loop)
   local result = assert(completions[request[1]], "clean exit without a transport fault must settle the request")
   assert(result.status == "error" and result.error.code == "mag_authority_lost"

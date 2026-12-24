@@ -23,6 +23,7 @@ nefor = {
     stdout, connector_exit = receive, closed
     return function(line)
       local update = decode(line:sub(1, -2))
+      if update.kind == 'close' then return true end
       assert(update.kind == 'view')
       if reject_write == update.root.content then return nil, 'broken pipe' end
       return true

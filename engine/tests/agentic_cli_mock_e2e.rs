@@ -477,10 +477,12 @@ fn assert_plugin_loss(dir: &Path, output: &Output, plugin: &str) {
                 process_terminated,
                 "exit diagnostic requires the killed peer's OS exit before completion"
             );
-            assert_eq!(
-                result["error"]["message"],
-                format!("Required runtime process terminated: {plugin}")
+            let message = result["error"]["message"].as_str().unwrap();
+            assert!(
+                message.starts_with(&format!("{plugin} stopped with exit code 143")),
+                "{message}"
             );
+            assert!(!message.contains('['), "no color codes: {message}");
         }
         Some("capability_lost") => {
             // The lead-workflow capability observer owns gate delivery loss;
@@ -4404,7 +4406,9 @@ return function(phase, value)
       local opening = prepare(opts)
       local exit = opening.process_exit
       local expected = {case:?} == "verdict-first" and "tool-gate" or "basic-tools"
-      opening.process_exit = function(peer) if peer ~= expected then exit(peer) end end
+      opening.process_exit = function(peer, reason)
+        if peer ~= expected then return exit(peer, reason) end
+      end
       return opening
     end
     FIXTURE_ROUTING = {{}}

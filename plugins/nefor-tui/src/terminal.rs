@@ -1,4 +1,5 @@
 use std::io::Write as _;
+use std::ops::ControlFlow;
 use std::time::{Duration, Instant};
 
 use crossterm::event::{Event, EventStream};
@@ -24,7 +25,7 @@ pub async fn run(
     mut incoming: mpsc::UnboundedReceiver<serde_json::Value>,
 ) -> Result<(), TuiError> {
     let mut tty = open_tty()?;
-    let _guard = RawModeGuard::enter(open_tty()?)?;
+    let guard = RawModeGuard::enter(open_tty()?)?;
     let (width, height) = crossterm::terminal::size().unwrap_or((80, 24));
     let mut engine = Engine::new(width, height);
     let mut events = EventStream::new();
@@ -32,6 +33,7 @@ pub async fn run(
     tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let mut last_render = Instant::now();
     send_input(&mut engine, &out)?;
+    let mut last_words = None;
     loop {
         tokio::select! {
             frame = incoming.recv() => {
@@ -39,7 +41,10 @@ pub async fn run(
                     paint(&mut engine, &mut tty, &mut last_render)?;
                     break;
                 };
-                if !apply_frame(&mut engine, &mut tty, &mut last_render, frame)? {
+                if let ControlFlow::Break(message) =
+                    apply_frame(&mut engine, &mut tty, &mut last_render, frame)?
+                {
+                    last_words = message;
                     break;
                 }
             }
@@ -61,6 +66,10 @@ pub async fn run(
     }
     let _ = tty.write_all(b"\x1b[0m");
     let _ = tty.flush();
+    drop(guard);
+    if let Some(message) = last_words {
+        eprintln!("nefor: {message}");
+    }
     Ok(())
 }
 
@@ -77,7 +86,7 @@ fn apply_frame(
     tty: &mut impl std::io::Write,
     last_render: &mut Instant,
     frame: serde_json::Value,
-) -> Result<bool, TuiError> {
+) -> Result<ControlFlow<Option<String>>, TuiError> {
     // A view holds only what changed, so after a rejected one the screen stays
     // wrong until the next session. Say so on it.
     let frame = match serde_json::from_value(frame) {
@@ -85,7 +94,7 @@ fn apply_frame(
         Err(error) => {
             tracing::warn!(%error, "invalid display frame");
             engine.set_frontend_error(Some(format!("invalid display frame: {error}")));
-            return Ok(true);
+            return Ok(ControlFlow::Continue(()));
         }
     };
     let result = match frame {
@@ -110,7 +119,9 @@ fn apply_frame(
             value,
             expected,
         }) => engine.set_value(&key.0, &value, expected.as_deref()),
-        DisplayFrame::Command(DisplayCommand::Close) => return Ok(false),
+        DisplayFrame::Command(DisplayCommand::Close { message }) => {
+            return Ok(ControlFlow::Break(message))
+        }
         DisplayFrame::Command(DisplayCommand::Copy { text }) => {
             if let Err(error) =
                 arboard::Clipboard::new().and_then(|mut clipboard| clipboard.set_text(text))
@@ -123,7 +134,7 @@ fn apply_frame(
     if let Err(error) = result {
         tracing::warn!(%error, "display update rejected");
     }
-    Ok(true)
+    Ok(ControlFlow::Continue(()))
 }
 
 fn pump_terminal_events(

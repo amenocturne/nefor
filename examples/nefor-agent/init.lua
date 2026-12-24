@@ -38,7 +38,8 @@
 --     prompts.lua, tools.lua, providers.lua               made for actors.lua
 --     model_snapshot.lua    which models a workflow can use
 --     write_folders.lua     where files may be written
---     process_loss.lua, shutdown.lua    what happens when a program stops, and how to quit
+--     process_loss.lua, program_output.lua, shutdown.lua
+--                           what happens when a program stops, and how to quit
 
 local ROOT = NEFOR_CONFIG_DIR
 local launch_arguments = dofile(ROOT .. "/runtime/launch_arguments.lua")
@@ -117,51 +118,37 @@ local shutdown = require("runtime.shutdown").new(mag.name, function()
   require("core.envelope").emit_as("example-agent", nil, require("nefor.chat_protocol").interrupt_all {})
 end, sessions.finish_after_flush)
 
-local function fail(message)
-  io.stderr:write("nefor: " .. message:gsub("%c", " ") .. "\n")
-  io.stderr:flush()
-  shutdown.stop(1)
-end
+local frontend = require("frontend.startup").prepare {
+  agent = agent, settings = settings, launch = launch, saved_sessions = saved_sessions,
+  shutdown = shutdown,
+}
 
 -- A project can have instructions and skills of its own. Git knows where it begins, and
 -- the first prompt waits until that is known.
 local instructions = agent.find_project and require("frontend.instruction_startup").new {
   peer = tools.git.name, prepare = agent.find_project, resolve = tools.gate.resolve_instruction_scope,
-  failed = fail,
+  failed = frontend.fail,
 } or nil
-
-local frontend = require("frontend.startup").prepare {
-  agent = agent, settings = settings, launch = launch, saved_sessions = saved_sessions,
-  instructions = instructions, shutdown = shutdown, fail = fail,
-}
 
 -- === Starting ===
 
 local actor = require("core.actor")
-local report_loss = require("runtime.process_loss") {
-  tools = tools, providers = agent.providers, mag = mag, instructions = instructions,
-}
+local report_loss = require("runtime.process_loss") { tools = tools, providers = agent.providers, mag = mag }
+local output, output_err = require("runtime.program_output").open(nefor.fs.data_root() .. "/logs")
+if output_err then return stop(output_err) end
 
 -- Only a clean exit after our own EOF is expected. Without the gate or the file tools
--- the chat can go on. `nefor exec` fails what it was asked and ends by itself.
+-- the chat can go on. Without any other program it can't, and says why. `nefor exec` fails
+-- what it was asked and ends by itself.
 local function exited(name, code)
+  local reason = output.why(name, code)
   if code ~= 0 or not shutdown.input_closed(name) then
-    report_loss(name, code, shutdown.stopping())
+    report_loss(name, reason, shutdown.stopping())
   end
   shutdown.exited(name)
-  if shutdown.stopping() or frontend.process_exit(name) then return end
-  if name ~= tools.files.name and name ~= tools.gate.name then
-    shutdown.stop(code == 0 and 0 or 1)
-  end
+  if shutdown.stopping() or frontend.process_exit(name, reason) then return end
+  if name ~= tools.files.name and name ~= tools.gate.name then frontend.fail(reason) end
 end
-
--- What the programs write on the side, warnings and the like, goes to a file and never to
--- the terminal.
-local log_folder = nefor.fs.data_root() .. "/logs"
-nefor.fs.mkdir_p(log_folder)
-local program_log, log_err = io.open(log_folder .. "/programs.log", "a")
-if not program_log then return stop { code = "program_log", message = log_err } end
-program_log:setvbuf("line")
 
 -- First everybody listens, and then something is said. So nobody misses the beginning,
 -- and it doesn't matter in which order they start.
@@ -170,7 +157,7 @@ if instructions then instructions.listen() end
 actor.install(saved and saved.rows)
 for _, each in ipairs(agent.all) do
   if each.command or each.connect then -- it runs a program itself, or through a plugin
-    each.on_stderr = function(line) program_log:write(each.name, ": ", line, "\n") end
+    each.on_stderr = function(line) output.write(each.name, line) end
     each.on_exit = function(code) exited(each.name, code) end
   end
   actor.spawn(each)

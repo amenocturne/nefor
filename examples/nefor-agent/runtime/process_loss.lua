@@ -11,11 +11,11 @@ local envelope = require("core.envelope")
 -- `opts`:
 --
 --   tools (runtime/tools.lua), providers, mag    who may wait
---   instructions   the start waits for Git, if this folder has skills
 return function(opts)
   local tools = opts.tools
 
-  return function(name, code, stopping)
+  -- `reason` says it to the person (program_output.lua).
+  return function(name, reason, stopping)
     tools.files.dependency_lost(name)
     tools.actions.process_lost(name)
     if name == "mag" then
@@ -32,12 +32,10 @@ return function(opts)
       tools.gate.deliver("nefor-agent", { kind = "tool.file_source_lost", dependency = name })
     end
     if stopping then return end
-    if opts.instructions then opts.instructions.process_lost(name, code) end
 
     -- The chat shows popups from this sender.
     envelope.emit_as("example-agent", nil, chat_protocol.popup {
-      level = "error", title = "plugin stopped", source = "nefor-agent",
-      message = ("%s stopped (%s)"):format(name, code),
+      level = "error", title = "plugin stopped", source = "nefor-agent", message = reason,
     })
   end
 end

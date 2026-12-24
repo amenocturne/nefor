@@ -81,7 +81,11 @@ function M.new(options)
     closed, phase = true, "over"
     stop_awaiting_runs()
     if inspector then inspector.disconnect() end
-    if code ~= 0 and reason then log_error(reason) end
+    if code ~= 0 and reason then
+      log_error(reason)
+      -- The terminal prints it once the screen is gone.
+      if not exec then connection.send { kind = "close", message = reason } end
+    end
     options.shutdown(code)
   end
 
@@ -294,6 +298,7 @@ function M.new(options)
       prepared = saved_session.prepare(rows, id, gate)
     end,
     start = start,
+    fail = function(message) close(1, message) end,
     -- The programs that have not started yet, by name. None ends it.
     waiting_for = function(names)
       waited_for = names

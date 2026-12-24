@@ -7,7 +7,7 @@ local replay = require("libs.sessions.replay")
 local M = {}
 
 function M.new(opts)
-  local state = "waiting for live " .. opts.peer .. ".hello"
+  local state = "waiting for the Git process"
   local hello = opts.peer .. ".hello"
   local reply = "waiting for the Git worktree root reply"
   local activate, discard, pending
@@ -66,10 +66,6 @@ function M.new(opts)
         pending = nil
         if action == "open" then open() elseif action == "discard" and abort then abort() end
       end
-    end,
-    process_lost = function(name, code)
-      if not state or name ~= opts.peer then return end
-      finish(name .. " exit (" .. code .. ") " .. state)
     end,
   }
 end
