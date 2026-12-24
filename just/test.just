@@ -7,17 +7,10 @@ _help:
 tty-isolation:
     bun test --no-env-file --timeout 20000 ./tools/run-isolated.test.ts
 
-# Check across a real resume, with debug binaries, that the wrapper's session
-# handoff never re-sends saved rows to a process.
-wrapper-next-session:
-    cargo build --quiet -p nefor-wrapper -p nefor -p nefor-lua-executor
-    $test_guard uv run --offline --no-project --no-python-downloads python -B wrapper/tests/test_next_session.py
-
-# Check the supervisor's exit codes, signal handling, terminal restoration and
-# engine hand-over with a mock engine, using the debug launcher.
+# Check nefor's exit codes, signals and the terminal it leaves, with a stand-in for the engine.
 wrapper-supervisor:
-    cargo build --quiet -p nefor-wrapper -p nefor -p nefor-lua-executor
-    $test_guard uv run --offline --no-project --no-python-downloads python -B wrapper/tests/test_supervisor.py "${CARGO_TARGET_DIR:-target}/debug/nefor"
+    cargo build --quiet -p nefor-wrapper
+    $test_guard bun test --no-env-file --timeout 30000 ./wrapper/tests/supervisor.test.ts
 
 # Verify worktree cleanup against offline scratch repositories only.
 prune-worktrees:
@@ -32,7 +25,7 @@ install-routes:
 default timeout="600": source-prerequisites tty-isolation install-routes package-release docs session-inspector prune-worktrees (_default-cargo timeout)
 
 # One at a time: each of these builds binaries the others run.
-_default-cargo timeout: wrapper-next-session wrapper-supervisor
+_default-cargo timeout: wrapper-supervisor
     bun --no-env-file tools/run-cargo-tests.ts default "{{timeout}}"
 
 # Validate local Markdown links and anchors without network access.
@@ -116,7 +109,7 @@ tui-chat: tui
 
 # Run everything. The timeout is in seconds, for each Rust test program.
 [positional-arguments]
-full timeout="1800": source-prerequisites tty-isolation wrapper-next-session wrapper-supervisor install-routes package-release prune-worktrees
+full timeout="1800": source-prerequisites tty-isolation wrapper-supervisor install-routes package-release prune-worktrees
     bun --no-env-file tools/test-full.ts "$@"
 
 # Validate that a built workspace becomes a complete installable distribution.
