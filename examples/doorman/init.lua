@@ -1,0 +1,54 @@
+-- A door with a doorman, who decides who comes in. What the doorman thinks with is up to you:
+--
+--   just run-example doorman password    knows one word
+--   just run-example doorman you         asks you
+--   just run-example doorman model       asks a model
+--
+-- They are in doormen/. Nothing in this file knows the difference.
+
+local json = nefor.json
+
+local who = nefor.runtime.argv[1] or "password"
+local doorman = require("doormen." .. who)
+
+local function say(from, text)
+  local message = { from = from, text = text }
+  nefor.engine.send(json.encode(message))
+end
+
+-- The doorman hears what was said and answers when ready: at once, or in a minute.
+local function ask_the_doorman(said)
+  local function decide(let_in, words)
+    say("doorman", words)
+    say("door", let_in and "opens" or "stays closed")
+  end
+  doorman(said, decide)
+end
+
+local door = assert(nefor.spawn {
+  command = { "uv", "run", "--no-project", "python", NEFOR_CONFIG_DIR .. "/door.py", "/tmp/door.sock" },
+  on_stdout = function(line) say("visitor", line) end,
+})
+
+local function on_message(entry)
+  local message = json.decode(entry.payload)
+  local line = message.from .. ": " .. message.text
+  print(line)
+
+  if message.from == "visitor" then
+    ask_the_doorman(message.text)
+  else
+    door:write(line)
+  end
+end
+
+nefor.bus.on_entry(on_message)
+
+print("The door is closed. The doorman today: " .. who .. ".")
+print [[
+Knock from another terminal, and say something:
+
+  nc -U /tmp/door.sock
+
+Ctrl+C sends everybody home.
+]]
