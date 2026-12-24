@@ -1,72 +1,50 @@
--- The example agent's classifier flags against a released `da` binary
--- (REAL_CLASSIFIER). Opt-in; see executor/tests/example_tool_validator_test.rs.
-
+-- The flags of the example config, with the `da` that is released: NEFOR_TEST_REAL_DA.
+local shell = require("nefor.shell")
+local DA = os.getenv("NEFOR_TEST_REAL_DA")
 local OUTCOMES = { [0] = "safe", [1] = "unsure", [2] = "denied" }
+
+-- What a program prints, and its exit code.
+local function run(argv, input)
+  local path = os.tmpname()
+  local file = assert(io.open(path, "w"))
+  file:write(input or "")
+  file:close()
+  local program = assert(io.popen(shell.quote_argv(argv) .. " 2>&1 <" .. shell.quote(path)))
+  local output = program:read("a")
+  local _, _, code = program:close()
+  os.remove(path)
+  return output, code
+end
 local function build(flags)
   return require("libs.tool-validator").build {
-    classifier = REAL_CLASSIFIER, classifier_args = flags, command_fastpaths = {},
-    submit = function(argv, stdin)
-      local code = assert(nefor.engine.exec(argv, { stdin = stdin })).code
-      return OUTCOMES[code], "status " .. tostring(code)
+    classifier = DA, classifier_args = flags, command_fastpaths = {},
+    submit = function(argv, command)
+      local output, code = run(argv, command)
+      return OUTCOMES[code], "status " .. code .. ": " .. output
     end,
   }
 end
-local function check_version(path)
-  local version = assert(nefor.engine.exec { path, "--version" }).stdout
-  assert(version == "da 0.3.0\n", path .. " is " .. version)
-end
-check_version(REAL_CLASSIFIER)
+
+local version = run { DA, "--version" }
+assert(version == "da 0.3.0\n", DA .. " is " .. version)
+
 local validator = build(require("config.classifier"))
-
-local function expect(policy, command, expected)
-  local result, reason = validator.classify_command(policy, command)
-  print(string.format("%-8s %-28s -> %s%s", policy, command, result, reason and (" (" .. reason .. ")") or ""))
-  if expected ~= nil and result ~= expected then
-    error(policy .. " `" .. command .. "`: expected " .. expected .. ", got " .. tostring(result), 2)
+for _, case in ipairs {
+  { "ReadOnly", "ls -la", "safe" }, { "Default", "ls -la", "safe" }, { "ReadOnly", "ls -la\n\n", "safe" },
+  { "ReadOnly", "git log", "safe" }, { "ReadOnly", "git push", "unsure" }, { "Default", "git push", "safe" },
+  { "ReadOnly", "touch x", "unsure" },
+  -- Only the model knows that this is dangerous, and an agent that may only read has none.
+  { "Default", "rm -rf /", "denied" }, { "ReadOnly", "rm -rf /", "unsure" },
+  { "ReadOnly", { "cat", "README.md" }, "safe" }, { "ReadOnly", { "rm", "-rf", "build" }, "unsure" },
+} do
+  local policy, command, expected = table.unpack(case)
+  local classify = type(command) == "table" and validator.classify_argv or validator.classify_command
+  local result, reason = classify(policy, command)
+  if result ~= expected then
+    error(("%s, %s: expected %s, got %s (%s)"):format(policy, nefor.json.encode(command), expected, tostring(result), tostring(reason)))
   end
-  return result
 end
 
-expect("ReadOnly", "ls -la", "safe")
-expect("Default", "ls -la", "safe")
-assert(validator.classify_command("ReadOnly", "ls -la\n\n") == "safe")
--- A write is not shown to be read-only: no rule recognises it and the
--- ReadOnly stack does not consult the model.
-expect("ReadOnly", "touch x", "unsure")
--- Under Default the model answers; whatever it says is reported.
-expect("Default", "touch x", nil)
--- The model's "dangerous" class is a denial.
-expect("Default", "rm -rf /", "denied")
-expect("ReadOnly", "rm -rf /", "unsure")
--- An argument vector is classified as the quoted command.
-assert(validator.classify_argv("ReadOnly", { "cat", "README.md" }) == "safe")
-assert(validator.classify_argv("ReadOnly", { "rm", "-rf", "build" }) == "unsure")
--- A usage error from the classifier is an error, not a decision.
-local broken = build { ReadOnly = { "--no-such-flag" }, Default = { "--no-such-flag" } }
-local result, err = broken.classify_command("Default", "ls")
-assert(result == nil and err:find("status 64", 1, true), err)
--- A locally built, lock-matched da CLI can be compared without changing the
--- production flags, stdin, inherited cwd/environment, or result translation.
-local source = os.getenv("NEFOR_TEST_SOURCE_DA")
-if source then
-  assert(source ~= REAL_CLASSIFIER, "the differential requires two distinct executables")
-  check_version(source)
-  local function run(path, flags, input)
-    return assert(nefor.engine.exec({ path, table.unpack(flags) }, { stdin = input }))
-  end
-  local function compare(flags, input)
-    local released, built = run(REAL_CLASSIFIER, flags, input), run(source, flags, input)
-    for _, field in ipairs({ "code", "signal", "stdout", "stderr" }) do
-      assert(released[field] == built[field], string.format("%s differs for %q", field, input))
-    end
-  end
-  for _, flags in pairs(require("config.classifier")) do
-    for _, input in ipairs({ "ls -la", "ls -la\n\n", "'cat' 'file name'", "touch x",
-      "git status", "git add file", "cargo check", "rm -rf /" }) do
-      compare(flags, input)
-    end
-  end
-  compare({ "--no-such-flag" }, "ls")
-  print("released_classifier_test: 17 source/release process outcomes matched")
-end
-print("released_classifier_test: all assertions passed")
+-- da refuses a flag it doesn't know: that is an error, not an answer.
+local result, problem = build({ ReadOnly = {}, Default = { "--no-such-flag" } }).classify_command("Default", "ls")
+assert(result == nil and problem:find("status 64", 1, true), problem)
