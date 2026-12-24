@@ -45,13 +45,19 @@ pub(crate) fn styled_spans(spans: &[Span]) -> Vec<StyledChar> {
 }
 
 /// Columns a character takes: two for most emoji and East Asian characters,
-/// none for a combining mark.
+/// none for a combining mark. One without columns is not sent to the terminal,
+/// so neither is U+FE0F, which asks for the emoji form of `⚠`: behind it some
+/// terminals move on by two columns and others by one, without it all by one.
 pub(crate) fn char_width(ch: char) -> usize {
     ch.width().unwrap_or(0)
 }
 
 pub(crate) fn text_width(text: &str) -> usize {
     text.chars().map(char_width).sum()
+}
+
+pub(crate) fn styled_width(text: &[StyledChar]) -> usize {
+    text.iter().map(|styled| char_width(styled.ch)).sum()
 }
 
 /// The characters of a row of the screen, each with the columns it takes. The

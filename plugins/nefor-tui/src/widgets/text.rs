@@ -1,7 +1,7 @@
 //! Plain text and styled text, wrapped to the width there is.
 
 use crate::desc::{Style, WrapMode};
-use crate::frame::{char_width, text_width, FrameBuffer, StyledChar};
+use crate::frame::{styled_width, text_width, FrameBuffer, StyledChar};
 use crate::layout::{Constraints, Rect, Size};
 use crate::wrap::{wrap_styled, wrap_text};
 
@@ -29,11 +29,7 @@ pub(crate) fn paint(
 
 pub(crate) fn measure_styled(chars: &[StyledChar], wrap: WrapMode, c: Constraints) -> Size {
     let rows = wrap_styled(chars, c.max.width, wrap);
-    size_of(
-        rows.iter()
-            .map(|row| row.iter().map(|styled| char_width(styled.ch)).sum()),
-        c,
-    )
+    size_of(rows.iter().map(|row| styled_width(row)), c)
 }
 
 pub(crate) fn paint_styled(

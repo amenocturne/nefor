@@ -1,7 +1,7 @@
 //! A Markdown table, drawn once all its cells are known.
 
 use crate::desc::Style;
-use crate::frame::{char_width, styled, StyledChar};
+use crate::frame::{styled, styled_width, StyledChar};
 use crate::wrap::word_rows;
 
 type Cell = Vec<StyledChar>;
@@ -51,7 +51,7 @@ impl Table {
                 out.extend(plain("│"));
                 for (cell, &width) in cells.iter().zip(&columns) {
                     let text = cell.get(line).copied().unwrap_or_default();
-                    let pad = width.saturating_sub(visual_width(text));
+                    let pad = width.saturating_sub(styled_width(text));
                     out.extend(plain(" "));
                     out.extend_from_slice(text);
                     out.extend(std::iter::repeat_n(StyledChar::blank(), pad));
@@ -73,7 +73,7 @@ impl Table {
         let mut columns: Vec<usize> = (0..count)
             .map(|at| {
                 let cells = self.rows.iter().filter_map(|row| row.get(at));
-                let widest = cells.map(|cell| visual_width(cell)).max();
+                let widest = cells.map(|cell| styled_width(cell)).max();
                 widest.unwrap_or(0).clamp(1, MAX_COLUMN)
             })
             .collect();
@@ -126,26 +126,6 @@ fn plain(text: &str) -> impl Iterator<Item = StyledChar> + '_ {
 }
 
 fn wrap_cell(cell: &[StyledChar], width: usize) -> Vec<&[StyledChar]> {
-    let rows = word_rows(cell, width, |word| visual_width(&cell[word]));
+    let rows = word_rows(cell, width, |word| styled_width(&cell[word]));
     rows.into_iter().map(|row| &cell[row]).collect()
-}
-
-/// Columns a terminal gives to `text`. A character that takes one column takes
-/// two when U+FE0F after it asks for its emoji form, as in `⚠️`.
-fn visual_width(text: &[StyledChar]) -> usize {
-    let mut total = 0;
-    let mut last = 0;
-    for styled in text {
-        let width = match styled.ch {
-            '\u{FE0F}' if last == 1 => 1,
-            ch => char_width(ch),
-        };
-        total += width;
-        last = if styled.ch == '\u{FE0F}' {
-            last + width
-        } else {
-            width
-        };
-    }
-    total
 }

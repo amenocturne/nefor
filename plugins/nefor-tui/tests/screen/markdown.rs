@@ -141,4 +141,12 @@ fn a_wide_table_is_made_to_fit() {
 │ two  │      │
 │ six  │      │";
     assert_eq!(shown(15, 9, markdown(source)), expected);
+
+    let source = "| a | b |\n| --- | --- |\n| ⚠️ x | 1 |\n| ✅ | 2 |";
+    let expected = "\
+│ a   │ b │
+├─────┼───┤
+│ ⚠ x │ 1 │
+│ ✅  │ 2 │";
+    assert_eq!(shown(15, 9, markdown(source)), expected);
 }
