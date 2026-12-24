@@ -352,7 +352,13 @@ do -- the program: nobody knows what its calls did
   actions.process_lost("basic-tools")
   act("mag", "next", "read_file", { path = "x" })
   eq({ #sent, #losses }, { before + 2, 1 })
-  eq(last("action.result", "next").error, "Action backend is not ready")
+  eq({ last("action.result", "next").error, last("action.result", "next").error_code }, { "Action backend is not ready" })
+  -- Who asked for a repository can tell that git is gone from a folder that has none.
+  act("mag", "waiting", "git_worktree_root", { directory = "/r" })
+  actions.process_lost("git-worktree")
+  run()
+  act("mag", "later", "git_worktree_root", { directory = "/r" })
+  for _, asked in ipairs { "waiting", "later" } do eq(last("action.result", asked).error_code, "backend_unavailable") end
 end
 
 do -- the caller: its commands stop, and those of others go on
@@ -633,6 +639,7 @@ local function lead_with_gate(options)
   local actor = assert(tools.gate_spec("tool-gate", {}, options))
   actor.read_old(options.saved or {})
   local program = start(actor)
+  if options.starts then says("sessions", { kind = "sessions.session_start", session_id = "s", producer_id = "p" }) end
   says("mag", { kind = "mag.run_started", run_id = "lead", run_name = "lead", session_id = "s", scope = "probe", principal = "lead" })
   says("reader", { kind = "tool-gate.tools.advertise", source = "reader", tools = { { name = "read_file",
     context = { folders = { { from = "file_path", arg = "path" } } }, display = require("nefor.tool_display").generic("read") } } })
@@ -647,7 +654,7 @@ end
 do -- an agent hears once in a session which instructions a folder has, also when the session is opened again
   local function hears(saved)
     empty_bus()
-    local program, reads = lead_with_gate { session_id = "s", saved = saved }
+    local program, reads = lead_with_gate { session_id = saved and "s", saved = saved, starts = not saved }
     reads("one")
     reads("two")
     eq({ program.lines[2].body.id, program.lines[3].body.id }, { "probe/one", "probe/two" })
