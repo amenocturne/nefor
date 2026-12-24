@@ -41,7 +41,7 @@ local function provider(dev, profile)
   local model = openai.start { base_url = "http://localhost:11434/v1", model = "gemma3" }
   local replies = {}
   local function ask(text)
-    model:ask({ system = "decide", text = text }, function(answer, err)
+    model:ask({ system = "decide", messages = { { role = "user", content = text } } }, function(answer, err)
       assert(not replies[text], "duplicate reply for " .. text)
       assert((answer == nil) ~= (err == nil))
       replies[text] = { answer = answer, err = err }

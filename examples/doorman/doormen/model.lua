@@ -17,12 +17,24 @@ Start with "no" for insults, rude demands or lies. Start with "yes" for polite g
 Give your verdict and a witty reason in one short line.
 ]]
 
-return function(said, decide)
-  model:ask({ system = instruction, text = said }, function(answer, err)
-    if err then
-      decide(false, "The doorman has fallen asleep: " .. err)
-      return
-    end
-    decide(answer:lower():match("^yes") ~= nil, answer)
-  end)
+local function take_the_post()
+  local conversation = {} -- a model remembers nothing by itself, so it gets all of it each time
+
+  local function remember(role, text)
+    table.insert(conversation, { role = role, content = text })
+  end
+
+  return function(said, decide)
+    remember("user", said)
+    model:ask({ system = instruction, messages = conversation }, function(answer, err)
+      if err then
+        decide(false, "The doorman has fallen asleep: " .. err)
+        return
+      end
+      remember("assistant", answer)
+      decide(answer:lower():match("^yes") ~= nil, answer)
+    end)
+  end
 end
+
+return take_the_post()

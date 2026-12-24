@@ -27,16 +27,15 @@ local function command(base_url)
 end
 
 local function request(id, model, question)
+  local messages = { { role = "system", content = question.system } }
+  table.move(question.messages, 1, #question.messages, 2, messages)
   return json.encode {
     from = "openai",
     body = {
       kind = "openai.completion.request",
       request_id = id,
       model = model,
-      messages = {
-        { role = "system", content = question.system },
-        { role = "user", content = question.text },
-      },
+      messages = messages,
     },
   }
 end
@@ -49,7 +48,7 @@ local function receive(waiting, line)
 
   if body.event == "completed" then
     waiting[body.request_id] = nil
-    reply(body.text, nil)
+    reply(body.text:match("^%s*(.-)%s*$"), nil)
   elseif body.event == "error" then
     waiting[body.request_id] = nil
     reply(nil, body.message)
