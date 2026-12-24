@@ -2421,9 +2421,6 @@ fn mag_apply_keeps_the_file_name_the_model_gave() {
         let kind = body["kind"].as_str().unwrap_or_default();
         let file = match kind {
             "conversation.fact.recorded" => match body["event"]["kind"].as_str() {
-                Some("tool_call_fragment_appended") => {
-                    &body["event"]["fragment"]["arguments"]["file"]
-                }
                 Some("tool_call_completed") => &body["event"]["call"]["arguments"]["file"],
                 _ => continue,
             },
@@ -2450,10 +2447,7 @@ fn mag_apply_keeps_the_file_name_the_model_gave() {
             assert!(
                 matches!(
                     stage,
-                    "tool_call_fragment_appended"
-                        | "tool_call_completed"
-                        | "tool-gate.tool.invoke"
-                        | "lead-workflow.tool.prepare"
+                    "tool_call_completed" | "tool-gate.tool.invoke" | "lead-workflow.tool.prepare"
                 ),
                 "{stage} never sees a file without a name: {body}"
             );
@@ -2462,7 +2456,6 @@ fn mag_apply_keeps_the_file_name_the_model_gave() {
         stages.push(stage.to_owned());
     }
     for stage in [
-        "tool_call_fragment_appended",
         "tool_call_completed",
         "tool-gate.tool.invoke",
         "lead-workflow.tool.prepare",

@@ -738,7 +738,6 @@ nefor.artifact.compile(topology)
             .count()
     };
     assert_eq!(count("tool_exchange_started"), 1);
-    assert_eq!(count("tool_call_fragment_appended"), 1);
     assert_eq!(count("tool_call_completed"), 1);
     assert_eq!(count("tool_result_recorded"), 1);
     let tool_facts: Vec<_> = facts

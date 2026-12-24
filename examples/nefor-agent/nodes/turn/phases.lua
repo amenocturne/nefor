@@ -173,7 +173,7 @@ function M.ask(node, firing, selection, messages)
   if #messages > 0 then turn.last_input = nil end
   stream.reset(turn)
   for _, message in ipairs(messages) do
-    turn.recorder:message(message, nil, message.role == "tool" and "continuation" or nil)
+    turn.recorder:message(message)
   end
   -- The person switched models since the last request. It goes after the results of
   -- that request, which belong to the model before.
@@ -242,7 +242,7 @@ local function finish(node, reason, ending, detail)
     -- Every call must have a result before the conversation can go on.
     for _, call in ipairs(turn.calls or {}) do
       turn.recorder:message({ role = "tool", tool_call_id = call.id, name = call.name,
-        error = "Tool result unavailable: " .. reason }, nil, "continuation")
+        error = "Tool result unavailable: " .. reason })
     end
     turn.calls = nil
     if ending == "interrupted" then turn.recorder:interrupt_turn(detail) else turn.recorder:fail_turn(detail) end

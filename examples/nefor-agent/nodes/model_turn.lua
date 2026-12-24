@@ -195,7 +195,7 @@ function M.new(publish, registered, max_invalid_answers)
   -- The draft was handed in and has the type. `receipt` is the reply to that call.
   local function take_answer(turn, receipt, result)
     turn.recorder:message({ role = "tool", name = receipt.name, tool_call_id = receipt.id,
-      content = nefor.json.encode(receipt.output) }, nil, "continuation")
+      content = nefor.json.encode(receipt.output) })
     turn.calls, turn.phase, turn.result = nil, "answer", result
   end
 
@@ -351,7 +351,7 @@ function M.new(publish, registered, max_invalid_answers)
     -- compaction. What the nudges say waits for it.
     turn.held_nudges = {}
     for _, message in ipairs(told) do
-      if message.role == "tool" then turn.recorder:message(message, nil, "continuation")
+      if message.role == "tool" then turn.recorder:message(message)
       else turn.held_nudges[#turn.held_nudges + 1] = message end
     end
     turn.calls = nil

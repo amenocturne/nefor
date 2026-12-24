@@ -26,7 +26,6 @@ local MAX_ERROR = 160 -- what the conversation keeps of a failed tool's error
 local function settle(recorder, call, result, err)
   if call.settled then return end
   call.settled = true
-  recorder:append_tool_arguments(call.exchange, call.args)
   recorder:complete_tool_call(call.exchange, call.id, call.name, call.args)
   if err == nil then return recorder:record_tool_result(call.exchange, result) end
   local text, cut = utf8_prefix.take(tostring(err), MAX_ERROR)

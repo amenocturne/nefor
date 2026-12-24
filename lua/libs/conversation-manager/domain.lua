@@ -73,8 +73,8 @@ end
 local handlers = {}
 
 -- Facts that change nothing here. The chat shows a retry, and the manager remembers
--- which conversation is the active one. The pieces of a call's arguments come again as a
--- whole with tool_call_completed.
+-- which conversation is the active one. Older sessions have the arguments of a call twice;
+-- tool_call_completed brings them.
 local function unchanged(c) return c end
 handlers.active_selected = unchanged
 handlers.retry_started = unchanged

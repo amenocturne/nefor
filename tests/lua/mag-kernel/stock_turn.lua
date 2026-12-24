@@ -65,7 +65,6 @@ return function(settlements, specs, kind, canonical_test_handle)
     engine.try_send = try_send
     queue = nil
     assert(not next(private), "missing private settlement observation")
-    assert(settlements.pending_count() == 0, "unconsumed private settlement")
     return rows
   end
 end

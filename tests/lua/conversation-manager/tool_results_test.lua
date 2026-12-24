@@ -49,8 +49,10 @@ do
   local share = (model_context.TURN_LIMIT - 1) // 4
   assert((model_context.TURN_LIMIT - 1) % 4 ~= 0, "one of them gets a byte more")
   local first, last = bus.look("first"), bus.look("last")
-  eq(last, model_context._render(cut, share, "full-output", size))
-  eq(first, model_context._render(cut, share + 1, "full-output", size))
+  local function room(bytes)
+    return model_context.render_tool_text_at_budget({ value = cut, output_path = "full-output", original_size = size }, bytes)
+  end
+  eq({ first, last }, { room(share + 1), room(share) })
   assert(last:find("Full output: full-output", 1, true))
   eq(bus.look("small"), "s")
   local context = bus.store:context("c")

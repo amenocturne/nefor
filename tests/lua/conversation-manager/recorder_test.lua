@@ -12,9 +12,9 @@ do
     { id = "call_1", name = "read", args = { path = "a" } },
     { id = "call_2", ["function"] = { name = "read", arguments = '{"path":"b"}' } }, -- as OpenAI writes it
     { id = "call_3", name = "read", args = { path = "c" } } } }
-  turn:message({ role = "tool", tool_call_id = "call_2", content = "text of b" }, nil, "continuation")
-  turn:message({ role = "tool", tool_call_id = "call_1", error = "no such file" }, nil, "continuation")
-  turn:message({ role = "tool", tool_call_id = "call_3", content = "" }, nil, "continuation")
+  turn:message { role = "tool", tool_call_id = "call_2", content = "text of b" }
+  turn:message { role = "tool", tool_call_id = "call_1", error = "no such file" }
+  turn:message { role = "tool", tool_call_id = "call_3", content = "" }
   turn:complete_turn()
 
   local read = chat.context { provider = "p", model = "m" }.messages

@@ -100,8 +100,8 @@ function M.build(options)
 
   local on = {}
 
-  on[protocol.tool_settlement_pending.kind] = function(body, entry, from)
-    local fact = options.settlement_ingress and options.settlement_ingress.take(entry, from, body)
+  on[protocol.tool_settlement_pending.kind] = function(body)
+    local fact = options.settlement_ingress and options.settlement_ingress.take(body.token)
     if fact then append(fact) end
   end
 
@@ -169,7 +169,7 @@ function M.build(options)
     if body.kind == protocol.fact_append.kind then
       append(json_decode.owned(entry.payload).body.fact or {}, attempt, refused)
     elseif on[body.kind] then
-      on[body.kind](json_decode.owned(entry.payload).body, entry, message.from)
+      on[body.kind](json_decode.owned(entry.payload).body)
     end
   end
 

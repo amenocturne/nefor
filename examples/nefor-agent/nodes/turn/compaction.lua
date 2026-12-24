@@ -82,7 +82,7 @@ local function answer_self_calls(round, compacted, err)
   for _, call in ipairs(own) do
     local problem = next(call.args) and "invalid_arguments" or err
     round.turn.recorder:message({ role = "tool", name = call.name, tool_call_id = call.id, error = problem,
-      content = problem and ("[tool error] " .. problem) or nefor.json.encode(compacted) }, nil, "continuation")
+      content = not problem and nefor.json.encode(compacted) or nil })
   end
 end
 

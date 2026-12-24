@@ -1,199 +1,149 @@
--- Bounded textual projections for values entering a provider continuation.
--- Canonical typed values and persisted node outputs stay untouched.
+-- Gives long texts the room that a request to a model has for them.
+--
+-- Of a text that is too long, such as the output of a tool, the model reads the first three
+-- quarters and the last quarter of its room, and between them how much is left out and where
+-- all of it is. A text gets ITEM_LIMIT bytes at most, and all texts that go into one request
+-- share TURN_LIMIT.
+--
+-- An entry is { value, original_size, output_path }. A `value` that isn't text is read as
+-- JSON. When only the two ends of a long text were kept (`prepare_text`), `original_size` is
+-- how many bytes it had. `output_path` is the file with all of it, if there is one.
 
+local image = require("nefor.image_media")
 local policy = require("libs.model-context-policy")
+local utf8_prefix = require("nefor.utf8_prefix")
+
 local M = {}
 
 M.ITEM_LIMIT = policy.item_limit
 M.TURN_LIMIT = policy.continuation_limit
-M.HEAD_TARGET = math.floor(M.ITEM_LIMIT * 3 / 4)
-M.TAIL_TARGET = M.ITEM_LIMIT - M.HEAD_TARGET
-
-local function utf8_head(value, limit)
-  if #value <= limit then return value end
-  local start = limit
-  while start > 0 do
-    local byte = value:byte(start)
-    if byte < 128 then return value:sub(1, start) end
-    if byte >= 192 then
-      local width = byte < 224 and 2 or (byte < 240 and 3 or 4)
-      local finish = start + width - 1
-      return value:sub(1, finish <= limit and finish or start - 1)
-    end
-    start = start - 1
-  end
-  return ""
-end
-
-local function utf8_tail(value, limit)
-  if #value <= limit then return value end
-  local start = #value - limit + 1
-  while start <= #value do
-    local byte = value:byte(start)
-    if byte < 128 or byte >= 192 then break end
-    start = start + 1
-  end
-  return value:sub(start)
-end
-
-local function location(path)
-  if type(path) == "string" and path ~= "" then
-    return "Full output: " .. path
-  end
-  return "Full output is unavailable (no persisted output path)."
-end
-
-local function marker(original, omitted_start, omitted_end, path)
-  return string.format(
-    "\n\n[output truncated: original %d bytes; omitted %d bytes at zero-based half-open range [%d, %d). %s]\n\n",
-    original, omitted_end - omitted_start, omitted_start, omitted_end, location(path))
-end
-
-local function render(value, budget, path, original_size)
-  local original = original_size or #value
-  if original <= budget then return value end
-  if budget <= 0 then return "" end
-
-  local retained = math.min(original, budget)
-  local text
-  -- Marker digits depend on the actual UTF-8-safe boundaries. Recompute until
-  -- the rendered byte count and stated omitted range agree.
-  for _ = 1, 8 do
-    local nominal_start = math.min(original, retained)
-    local nominal_end = original
-    local note = marker(original, nominal_start, nominal_end, path)
-    local room = math.max(0, budget - #note)
-    local head_room = math.min(M.HEAD_TARGET, math.floor(room * 3 / 4))
-    local tail_room = math.min(M.TAIL_TARGET, room - head_room)
-    local spare = room - head_room - tail_room
-    head_room = head_room + spare
-    local head = utf8_head(value, head_room)
-    local tail = utf8_tail(value, tail_room)
-    local omitted_start = #head
-    local omitted_end = original - #tail
-    retained = #head + #tail
-    text = head .. marker(original, omitted_start, omitted_end, path) .. tail
-    if #text <= budget then return text end
-  end
-  -- Defensive convergence fallback for unusually long paths: preserve a
-  -- UTF-8-safe marker prefix rather than exceeding the hard byte ceiling.
-  return utf8_head(text or marker(original, 0, original, path), budget)
-end
-
-local function textual(value)
-  if type(value) == "string" then return value end
-  if type(nefor) == "table" and type(nefor.json) == "table"
-      and type(nefor.json.encode) == "function" then
-    local encoded = nefor.json.encode(value)
-    if encoded then return encoded end
-  end
-  return tostring(value or "")
-end
-
-function M.prepare_text(value)
-  local text = textual(value)
-  if #text <= M.ITEM_LIMIT then return text end
-  -- The marker always leaves room for less than these two UTF-8-safe ends,
-  -- even after a later batch allocation. Retain the original byte offsets.
-  return utf8_head(text, M.HEAD_TARGET) .. utf8_tail(text, M.TAIL_TARGET), #text
-end
-
--- Deterministic max-min allocation. Every entry first receives the same share;
--- entries smaller than that share are satisfied and their unused bytes are
--- redistributed among the remaining entries. Thus small siblings survive a
--- huge result intact and no result is silently omitted (subject only to the
--- pathological case of more entries than bytes in the aggregate ceiling).
-local function allocations(sizes, total)
-  local result, pending, remaining = {}, {}, total
-  for index = 1, #sizes do pending[index] = true end
-  local count = #sizes
-  while count > 0 do
-    local share = math.floor(remaining / count)
-    local satisfied = false
-    for index = 1, #sizes do
-      if pending[index] and sizes[index] <= share then
-        result[index] = sizes[index]
-        remaining = remaining - sizes[index]
-        pending[index] = nil
-        count = count - 1
-        satisfied = true
-      end
-    end
-    if not satisfied then
-      local extra = remaining - share * count
-      for index = 1, #sizes do
-        if pending[index] then
-          result[index] = share + (extra > 0 and 1 or 0)
-          if extra > 0 then extra = extra - 1 end
-        end
-      end
-      break
-    end
-  end
-  return result
-end
-
-local function project(entries, preserve_under_limit)
-  local texts, sizes, total = {}, {}, 0
-  for index, entry in ipairs(entries or {}) do
-    local text = textual(entry.value)
-    texts[index] = text
-    sizes[index] = math.min(entry.original_size or #text, M.ITEM_LIMIT)
-    total = total + sizes[index]
-  end
-  local budgets = total <= M.TURN_LIMIT and sizes or allocations(sizes, M.TURN_LIMIT)
-  local projected = {}
-  for index, entry in ipairs(entries or {}) do
-    if preserve_under_limit and (entry.original_size or #texts[index]) <= budgets[index] then
-      projected[index] = entry.value
-    else
-      projected[index] = render(texts[index], budgets[index], entry.output_path, entry.original_size)
-    end
-  end
-  return projected, budgets
-end
-
-function M.project(entries, preserve_under_limit)
-  local projected = project(entries, preserve_under_limit)
-  return projected
-end
-
-local image = require("nefor.image_media")
 M.is_image_media = image.is_image_media
 M.is_image_reference = image.is_image_reference
 
--- Images retain their structured representation and do not share the text budget.
--- The sparse receipt is keyed by original entry position; image entries have
--- no budget. A stored byte share can reproduce the render without its peers.
-function M.project_tool_contents_with_budgets(contents)
-  local projected, budgets, entries, positions = {}, {}, {}, {}
-  for i, entry in ipairs(contents) do
+local HEAD = M.ITEM_LIMIT * 3 // 4
+local TAIL = M.ITEM_LIMIT - HEAD
+
+local function as_text(value)
+  if type(value) == "string" then return value end
+  return nefor.json.encode(value) or ""
+end
+
+-- The first bytes and the last ones, without a part of a character.
+local function head_of(text, bytes)
+  return (utf8_prefix.take(text, bytes))
+end
+
+local function tail_of(text, bytes)
+  if #text <= bytes then return text end
+  local start = #text - bytes + 1
+  while start <= #text and text:byte(start) >= 0x80 and text:byte(start) < 0xC0 do start = start + 1 end
+  return text:sub(start)
+end
+
+-- === One text ===
+
+-- The two ends of a long text and how long it was, or a short text as it is. The ends are
+-- as much as any room would show of it, so nobody has to keep more.
+function M.prepare_text(value)
+  local text = as_text(value)
+  if #text <= M.ITEM_LIMIT then return text end
+  return head_of(text, HEAD) .. tail_of(text, TAIL), #text
+end
+
+local function note(size, first, last, path)
+  local where = path and "Full output: " .. path or "Full output is unavailable (no persisted output path)."
+  return ("\n\n[output truncated: original %d bytes; omitted %d bytes at zero-based half-open range [%d, %d). %s]\n\n")
+    :format(size, last - first, first, last, where)
+end
+
+-- `text` in `budget` bytes. `size` is how long it was, if these are only its ends.
+local function render(text, budget, path, size)
+  size = size or #text
+  if size <= budget then return text end
+  if budget <= 0 then return "" end
+  local kept, shown = budget, nil
+  -- The note says which bytes are left out. How many digits that takes depends on how many
+  -- are left out, and that depends on how long the note is; so try until it fits.
+  for _ = 1, 8 do
+    local room = math.max(0, budget - #note(size, kept, size, path))
+    local for_tail = math.min(TAIL, room - math.min(HEAD, room * 3 // 4))
+    local head, tail = head_of(text, room - for_tail), tail_of(text, for_tail)
+    kept = #head + #tail
+    shown = head .. note(size, #head, size - #tail, path) .. tail
+    if #shown <= budget then return shown end
+  end
+  -- Not even the note fits, because of a very long path.
+  return head_of(shown, budget)
+end
+
+-- One text in the room that was given to it before (`project_tool_contents_with_budgets`).
+function M.render_tool_text_at_budget(entry, budget)
+  return render(as_text(entry.value), budget, entry.output_path, entry.original_size)
+end
+
+-- === Several texts in one request ===
+
+-- How many of the `total` bytes each text gets. All get the same, and what a short one
+-- doesn't need goes to the others.
+local function share_out(sizes, total)
+  local budgets, long = {}, {}
+  for i in ipairs(sizes) do long[i] = i end
+  repeat
+    local before, share, longer = #long, total // math.max(1, #long), {}
+    for _, i in ipairs(long) do
+      if sizes[i] <= share then
+        budgets[i], total = sizes[i], total - sizes[i]
+      else
+        longer[#longer + 1] = i
+      end
+    end
+    long = longer
+  until #long == before or #long == 0
+  for n, i in ipairs(long) do
+    budgets[i] = total // #long + (n <= total % #long and 1 or 0)
+  end
+  return budgets
+end
+
+local function fit(entries, keep_values)
+  local texts, sizes, shown = {}, {}, {}
+  for i, entry in ipairs(entries) do
+    texts[i] = as_text(entry.value)
+    sizes[i] = entry.original_size or #texts[i]
+  end
+  local wanted = {}
+  for i, size in ipairs(sizes) do wanted[i] = math.min(size, M.ITEM_LIMIT) end
+  local budgets = share_out(wanted, M.TURN_LIMIT)
+  for i, entry in ipairs(entries) do
+    if keep_values and sizes[i] <= budgets[i] then shown[i] = entry.value
+    else shown[i] = render(texts[i], budgets[i], entry.output_path, sizes[i]) end
+  end
+  return shown, budgets
+end
+
+-- What the model reads of each entry. With `keep_values`, a value that fits stays a value.
+function M.project(entries, keep_values)
+  return (fit(entries, keep_values))
+end
+
+-- The same for results of tools, some of which can be images: those stay as they are, and
+-- take no room. Returns also how much each got, so that one can be made again alone.
+function M.project_tool_contents_with_budgets(entries)
+  local shown, budgets, texts, place = {}, {}, {}, {}
+  for i, entry in ipairs(entries) do
     if image.is_image(entry.value) then
-      projected[i] = entry.value
+      shown[i] = entry.value
     else
-      entries[#entries + 1] = entry
-      positions[#positions + 1] = i
+      texts[#texts + 1], place[#place + 1] = entry, i
     end
   end
-  local rendered, shares = project(entries)
-  for i, content in ipairs(rendered) do
-    projected[positions[i]], budgets[positions[i]] = content, shares[i]
-  end
-  return projected, budgets
+  local contents, shares = fit(texts)
+  for n, i in ipairs(place) do shown[i], budgets[i] = contents[n], shares[n] end
+  return shown, budgets
 end
 
-function M.project_tool_contents(contents)
-  local projected = M.project_tool_contents_with_budgets(contents)
-  return projected
+function M.project_tool_contents(entries)
+  return (M.project_tool_contents_with_budgets(entries))
 end
-
-function M.render_tool_text_at_budget(entry, budget)
-  return render(textual(entry.value), budget, entry.output_path, entry.original_size)
-end
-
-M._utf8_head = utf8_head
-M._utf8_tail = utf8_tail
-M._render = render
-M._allocations = allocations
 
 return M

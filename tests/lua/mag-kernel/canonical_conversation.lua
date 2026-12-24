@@ -8,10 +8,7 @@ local store = require("libs.conversation-manager").new()
 local emitted, delivered, providers = {}, {}, {}
 local function capture(payload) emitted[#emitted+1] = nefor.json.decode(payload) end
 local function now() return "test" end
-local settlements = require("libs.conversation-manager.settlement-ingress").new {
-  now = now, encode = nefor.json.encode, mint = require("core.envelope").uuid_lite,
-  try_send = function(payload) return nefor.engine.try_send(payload) end,
-}
+local settlements = require("libs.conversation-manager.settlement-ingress").new()
 local manager = require("libs.conversation-manager.runtime").build{
   store=store, emit=capture, now=now, settlement_ingress=settlements,
 }
