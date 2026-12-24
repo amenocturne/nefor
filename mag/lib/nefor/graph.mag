@@ -424,7 +424,10 @@ let outside_fed: fn(Actor) -> Bool = |actor| =>
 // An outside-fed input is covered by the host, so nothing in the graph may feed it.
 let input_coverage_valid: fn(Actor, List<TypeDescriptor>) -> Bool = |actor, sources| =>
   if outside_fed(actor) then (=)(count(sources), 0) else {
-    descriptor_input_covered_by(actor.input.type, sources)
+    // Without a source there is no missing slot to find in a pair either.
+    if (=)(count(sources), 0) then false else {
+      descriptor_input_covered_by(actor.input.type, sources)
+    }
   }
 let with_stock_toolset: fn(Actor, nefor.contracts.Toolset) -> Actor = |actor, scope| =>
   assoc(actor, "stock_toolset", StockToolset.Configured(scope))
@@ -831,13 +834,19 @@ let into_pack: fn(TypeDescriptor, String) -> Transform = |owner, constructor| =>
     constructor: constructor,
   },
 )
+// A map has two component types as well, but only a pair accepts one of its own.
+let is_pair: fn(TypeDescriptor) -> Bool = |descriptor| => {
+  let slot_types = type_components(descriptor)
+  if not((=)(type_constructor(descriptor), "")) then false else {
+    if (=)(count(slot_types), 2) then descriptor_accepts(descriptor, first(slot_types)) else false
+  }
+}
 // An authored slot gets a separate structural path at lowering.
 let explicit_slot_marker = [-1]
 let into_slot: fn(TypeDescriptor, Int, String) -> Transform = |product, slot, context| => {
   let slot_types = type_components(product)
   let valid_slot = if (=)(slot, 0) then true else (=)(slot, 1)
-  let pair = if (=)(type_constructor(product), "") then (=)(count(slot_types), 2) else false
-  if not(pair) then {
+  if not(is_pair(product)) then {
     fail([str(context, ": RightSlot requires a pair")])
   } else if not(valid_slot) then {
     fail([str(context, ": RightSlot index must be 0 or 1")])
@@ -2766,11 +2775,7 @@ let assembly_shape_valid: fn(Assembly) -> Bool = |spec| => {
   let slot_types = spec.inputs
   let output = spec.output
   if (=)(spec.kind, "product") then {
-    if (=)(count(slot_types), 2) then {
-      if (=)(type_constructor(output), "") then {
-        serialized_equal(type_components(output), slot_types)
-      } else false
-    } else false
+    if is_pair(output) then serialized_equal(type_components(output), slot_types) else false
   } else if (=)(spec.kind, "list") then {
     if (=)(count(slot_types), 0) then false else {
       if serialized_equal(output, list_type(first(slot_types))) then {

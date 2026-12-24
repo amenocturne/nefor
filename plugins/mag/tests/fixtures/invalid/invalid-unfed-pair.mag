@@ -1,0 +1,23 @@
+import nefor.artifact.{}
+import nefor.graph.{}
+
+// Nothing in the node or in the graph feeds the second actor's pair.
+let start = nefor.graph.source("start", true)
+let input = nefor.graph.port("relay", type_tag<Bool>(), "test.Value")
+let output = nefor.graph.port("relay", type_tag<Bool>(), "test.Value")
+let pair = nefor.graph.port("waiting", type_tag<(String, Int)>(), "test.Value")
+let relay = nefor.graph.actor(
+  "relay",
+  "test.relay",
+  [],
+  nil,
+  nefor.graph.store_port(input),
+  [nefor.graph.store_port(output)],
+)
+let waiting = nefor.graph.actor("waiting", "test.wait", [], nil, nefor.graph.store_port(pair), [])
+let worker = nefor.graph.node("worker", "ordinary", [relay, waiting], [], [], input, output)
+let result = nefor.graph.output<Bool>("result")
+nefor.artifact.compile(|base| => nefor.graph.add_edges(base, [
+  nefor.graph.edge(start, worker),
+  nefor.graph.edge(worker, result),
+]))

@@ -1,0 +1,17 @@
+import core.map.{}
+import nefor.artifact.{}
+import nefor.graph.{}
+
+// A map has a key type and a value type, but it is no pair to fill slot by slot.
+let key = nefor.graph.source("key", "count")
+let value = nefor.graph.source("value", 1)
+let port = nefor.graph.port("receiver", type_tag<Map<String, Int>>(), "test.Value")
+let stored = nefor.graph.store_port(port)
+let actor = nefor.graph.actor("receiver", "test.receive", [], nil, stored, [stored])
+let receiver = nefor.graph.node("receiver", "ordinary", [actor], [], [], port, port)
+let result = nefor.graph.output<Map<String, Int>>("result")
+nefor.artifact.compile(|base| => nefor.graph.add_edges(base, [
+  nefor.graph.edge_into(key, receiver, nefor.graph.Into.RightSlot(0)),
+  nefor.graph.edge_into(value, receiver, nefor.graph.Into.RightSlot(1)),
+  nefor.graph.edge(receiver, result),
+]))
