@@ -16,6 +16,7 @@ const tests = [
   "nefor_pm_test",
   "newtypes_test",
   "read_only_tools_test",
+  "screen",
   "sse",
   "tool_constructor_test",
 ];
