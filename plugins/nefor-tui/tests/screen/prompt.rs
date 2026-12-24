@@ -209,9 +209,25 @@ fn a_long_draft_wraps_and_scrolls_with_the_cursor() {
 }
 
 #[test]
+fn the_cursor_is_seen_wherever_it_stands() {
+    for (width, value, keys, expected) in [
+        (6, "hello", "", "hello▮"),
+        (6, "one\ntwo", "home", "one\n[t]wo"),
+        // A row wraps at a space: before it, behind it and between two.
+        (6, "hello world", "alt+left left", "hello▮\nworld"),
+        (6, "hello world", "alt+left", "hello\n[w]orld"),
+        (6, "hello   world", "alt+left left", "hello▮\nworld"),
+        (6, "hello ", "", "hello\n▮"),
+    ] {
+        let seen = with_cursor(width, prompt(value, 4), keys);
+        assert_eq!(seen, expected, "{value:?} {keys}");
+    }
+}
+
+#[test]
 fn a_prompt_grows_to_its_limit() {
     let rows = |value| {
-        let shown = shown(9, 9, column([prompt(value, 3), text("below")]));
+        let shown = shown(10, 9, column([prompt(value, 3), text("below")]));
         shown.lines().position(|row| row == "below").unwrap()
     };
     assert_eq!(rows(""), 1);

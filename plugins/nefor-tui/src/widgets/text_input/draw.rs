@@ -1,6 +1,8 @@
 //! The size of a text input, the part of the draft it shows, and its looks.
 
-use super::rows::{place_of, wrap, Row};
+use std::ops::Range;
+
+use super::rows::{place_of, wrap};
 use super::TextInputState;
 use crate::desc::{Style, TextInputStyle};
 use crate::frame::{char_width, styled, FrameBuffer};
@@ -16,11 +18,11 @@ pub(crate) struct Lines {
 
 impl Lines {
     /// The rows of a draft. An input of a single line doesn't wrap it.
-    fn wrap(self, text: &str, width: u16) -> Vec<Row> {
+    fn wrap(self, text: &str, width: u16) -> Vec<Range<usize>> {
         wrap(text, if self.max > 1 { width } else { u16::MAX })
     }
 
-    fn shown(self, rows: &[Row]) -> u16 {
+    fn shown(self, rows: &[Range<usize>]) -> u16 {
         let rows = rows.len().min(u16::MAX.into()) as u16;
         rows.max(self.min).min(self.max)
     }
@@ -92,7 +94,7 @@ pub(crate) fn paint_text_input(
     let rows = lines.wrap(text, rect.width);
     let shown = rows.iter().skip(state.scroll_y.into());
     for (row, shown) in rect.rows().zip(shown) {
-        let shown = from_column(&text[shown.range.clone()], state.scroll_x.into());
+        let shown = from_column(&text[shown.clone()], state.scroll_x.into());
         out.write(row, rect.cols(), styled(&shown, looks));
     }
 
@@ -106,7 +108,9 @@ pub(crate) fn paint_text_input(
     let (Some(row), Some(col)) = (row, col) else {
         return;
     };
-    if focused && row < rect.height.into() && col < rect.width.into() {
+    // Of the spaces a row wraps at, only the first may fit.
+    let col = col.min(usize::from(rect.width) - 1);
+    if focused && row < rect.height.into() {
         let line = out.line_mut(rect.row + row as u16);
         if let Some(cell) = line.and_then(|line| line.get_mut(usize::from(rect.col) + col)) {
             cell.style.reverse = true;
