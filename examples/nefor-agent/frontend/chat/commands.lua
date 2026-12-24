@@ -22,6 +22,11 @@ local with = common.with
 local NONE = common.NONE
 local publish = common.publish
 
+-- What a person sends has an id, and what comes of it names it.
+local function next_submission_id()
+  return "chat-local-entry-" .. require("core.envelope").uuid_lite()
+end
+
 -- The line was taken: empty the prompt and change what else the command does.
 local function taken(state, changes)
   return with(with(state, { input_value = "", completion = NONE }), changes or {})
@@ -124,8 +129,8 @@ end
 -- Its entry shows at once. If the lead loop refuses the request, it names it by
 -- this submission id.
 function commands.compact(state)
-  local submission_id = Entry.next_submission_id()
-  return transcript.push_entry(taken(state), Entry.compaction("pending", { trigger = "manual" }, submission_id)), {
+  local submission_id = next_submission_id()
+  return transcript.push(taken(state), Entry.compaction("pending", { trigger = "manual" }, submission_id)), {
     publish(chat_protocol.compaction_requested { trigger = "manual", submission_id = submission_id }),
   }
 end
@@ -147,10 +152,10 @@ end
 -- The prompt shows at once, before the conversation records it. While the lead
 -- works, what is sent waits together in one entry above the input.
 local function send(state, text)
-  local submission_id = Entry.next_submission_id()
+  local submission_id = next_submission_id()
   local prompt = at_path.expand(text)
   local busy = state.awaiting_answer or state.in_flight ~= nil
-  local next_state = taken(queued_input.submit(state, prompt, busy, submission_id), {
+  local next_state = taken(queued_input.submit(state, { id = submission_id, text = prompt }, busy), {
     prompt_history = remember(state.prompt_history, text),
     history_cursor = NONE,
   })
@@ -173,7 +178,7 @@ function M.build(options)
     local list = state.completion
     local chosen = list and list.source.trigger == "/" and list.matches[list.cursor]
     if chosen then text = "/" .. chosen.name end
-    if text == "" or state.rewind_request then return state, {} end
+    if text == "" or state.rewind_request_id then return state, {} end
 
     local name, args = slash.parse(text)
     if not name then return send(state, text) end

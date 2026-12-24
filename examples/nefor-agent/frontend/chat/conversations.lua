@@ -299,7 +299,7 @@ function M.replay_saved_fact(state, body)
   draw(act, conversation, true)
   for i = #conversation.turns, 1, -1 do
     local turn = conversation.turns[i]
-    if turn.status == "open" then act("restore_open_boundary", { turn_id = turn.id }); break end
+    if turn.status == "open" then act("turn_reopened", { turn_id = turn.id }); break end
   end
   return actions
 end

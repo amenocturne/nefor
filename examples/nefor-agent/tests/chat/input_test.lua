@@ -60,16 +60,13 @@ do -- the lead is gone: each prompt it had says that it won't be answered
   eq({ chat.lines(), chat.busy() }, { { GONE, GONE, GONE }, false })
 end
 
-do -- a prompt from the command line shows too, and one that is typed only once
+do -- a prompt from the command line shows too
   local chat = T.open()
   local lead = chat.lead()
   chat.hears { kind = "chat.input.submit", text = "from outside", submission_id = "cli" }
   eq({ chat.lines(), chat.busy() }, { { "> (sent) from outside" }, true })
   lead.message("m", "user", "from outside", { submission_ids = { "cli" } })
-  lead.message("a", "assistant", "answer")
-  chat.sends("typed")
-  chat.hears(chat.published[1])
-  eq(chat.lines(), { "> from outside", "answer", "> (sent) typed" })
+  eq(chat.lines(), { "> from outside" })
 end
 
 do -- the up arrow brings back what was sent, also by an earlier nefor

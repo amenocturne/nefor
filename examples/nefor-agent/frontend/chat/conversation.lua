@@ -1,66 +1,60 @@
--- What a change of the conversation does to the screen: to the transcript, and to
--- what the state says about the turn.
+-- What a change of the conversation does to the screen: to the transcript, and to what the
+-- state says about the turn.
 --
 --   conversation-manager ──> conversations.lua ──> `on` here ──> transcript.lua
---     says each fact it        keeps them, and        carry out     change the
---     recorded                 says what they do      each one      entries
+--     says each fact it        keeps them, and        carries out   changes the
+--     recorded                 says what they do      each action   entries
 --
 -- A saved session goes the same way, from its rows (opening.lua).
-
 local chat_protocol = require("nefor.chat_protocol")
 local context_usage = require("nefor.context_usage")
 local common = require("frontend.chat.common")
 local conversations = require("frontend.chat.conversations")
 local Entry = require("frontend.chat.entry")
-local transcript = require("frontend.chat.transcript")
-local queued_input = require("frontend.chat.queued_input")
 local prompt = require("frontend.chat.prompt")
+local queued_input = require("frontend.chat.queued_input")
 local toasts = require("frontend.chat.toasts")
-local raw_selector = require("frontend.chat.raw_selector")
+local transcript = require("frontend.chat.transcript")
 local retry_notice = require("frontend.retry_notice")
 local with = common.with
 local NONE = common.NONE
 
 local M = {}
 
--- One function for each action of conversations.lua. `restoring` is set
--- while the rows of a saved session are read one by one.
+-- One function for each action of conversations.lua. `restoring` is set while the
+-- rows of a saved session are read one by one.
 local on = {}
 
 -- === Which conversation is shown ===
 
--- What was sent but not recorded yet, and compactions still running, stay when
--- the conversation they belong to appears.
-local function unrecorded_entries(state)
-  local kept = {}
-  for _, entry in ipairs(state.entries) do
-    local sent = entry.local_id and (entry.local_id == state.sent_entry_id or entry.local_id == state.queued_entry_id)
-    if sent or (entry.kind == "compaction" and entry.status == "pending") then kept[#kept + 1] = entry end
-  end
-  return kept
+-- What was sent but not recorded yet, and compactions still running, stay when the
+-- conversation they belong to appears.
+local function belongs_to_next(entry)
+  return entry.unrecorded or entry.kind == "compaction" and entry.status == "pending"
 end
 
-function on.active_changed(state, action)
+function on.active_changed(state)
+  local kept = {}
+  for _, entry in ipairs(state.entries) do
+    if belongs_to_next(entry) then kept[#kept + 1] = entry end
+  end
   return with(state, {
-    conversation_id = action.conversation_id,
-    current_context_tokens = NONE,
-    entries = unrecorded_entries(state),
+    entries = kept,
     in_flight = NONE,
     active_turn_id = NONE,
-    active_turn_entry_start = NONE,
-    raw_selector = raw_selector.initial(),
+    current_context_tokens = NONE,
     raw_tool_id = NONE,
-    rewind_request = NONE,
+    rewind_request_id = NONE,
     rewind_notice = NONE,
   })
 end
 
 -- The actions that follow draw the whole conversation again.
 function on.snapshot_reset(state)
-  return with(transcript.flush_graph_results(transcript.close_lead_unit(state)), {
+  return with(transcript.stop_running(state), {
     entries = {},
+    held_graph_results = {},
     current_context_tokens = NONE,
-    raw_selector = raw_selector.initial(),
     raw_tool_id = NONE,
   })
 end
@@ -68,128 +62,115 @@ end
 function on.rewind_restored(state, action)
   return with(state, {
     input_value = action.pending_edit.text or "",
-    rewind_request = NONE,
+    rewind_request_id = NONE,
     rewind_notice = "Rewound to before this prompt — edit and send to continue",
     awaiting_answer = false,
     in_flight = NONE,
     active_turn_id = NONE,
-    active_turn_entry_start = NONE,
-    queued_entry_id = NONE,
-    sent_entry_id = NONE,
   })
 end
 
 -- A prompt was recorded. After a rewind, that is the edited one.
 function on.rewind_cleared(state)
   if not state.rewind_notice then return state end
+  return with(state, { input_value = "", rewind_request_id = NONE, rewind_notice = NONE })
+end
+
+function M.rewind_rejected(msg, state)
+  if msg.request_id ~= state.rewind_request_id then return state, {} end
+  local reason = msg.code == "stale_rewind_target" and "The conversation changed before this rewind could be applied."
+    or "The selected prompt can no longer be rewound."
   return with(state, {
-    input_value = "",
+    rewind_request_id = NONE,
     rewind_notice = NONE,
-    rewind_request = NONE,
-  })
+    popup = { variant = "warning", title = "Rewind unavailable", body = msg.message or reason },
+  }), {}
 end
 
 -- === How much of its context the model uses ===
 
-local function measures_shown_model(state, usage)
-  return usage.provider == state.provider and (usage.model == nil or usage.model == state.model)
+-- How much the last answer used, if it is of the model that is shown.
+local function used_tokens(state, usage)
+  local of_shown = usage and usage.provider == state.provider
+    and (usage.model == nil or usage.model == state.model)
+  return of_shown and context_usage.total(usage.latest_response_usage) or nil
 end
 
 function on.response_usage_updated(state, action)
-  local usage = action.response_usage or {}
-  if not measures_shown_model(state, usage) then return state end
-  return with(state, {
-    current_context_tokens = context_usage.total(usage.latest_response_usage) or NONE,
-  })
+  return with(state, { current_context_tokens = used_tokens(state, action.response_usage) })
 end
 
 function on.response_usage_restored(state, action)
-  local usage = action.response_usage or {}
-  local tokens = measures_shown_model(state, usage) and context_usage.total(usage.latest_response_usage)
-  return with(state, { current_context_tokens = tokens or NONE })
+  return with(state, { current_context_tokens = used_tokens(state, action.response_usage) or NONE })
 end
 
 -- === Messages and tool calls ===
 
--- A message of the person's. Usually it is already on screen, put there when
--- it was sent.
+-- A message of the person's. Usually it is already on screen, put there when it was sent.
 function on.message(state, action)
   if action.text == "" then return state end
-  local reconciled, matched = queued_input.reconcile_echo(
-    state, action.submission_ids, action.message_id, action.turn_id)
-  if matched then return reconciled end
-  return transcript.push_entry(state,
-    Entry.bind_canonical(Entry.user(action.text), action.message_id, action.turn_id))
+  local recorded = queued_input.recorded(state, action.submission_ids or {}, action.message_id, action.turn_id)
+  if recorded then return recorded end
+  return transcript.push(state,
+    with(Entry.user(action.text), { message_id = action.message_id, turn_id = action.turn_id }))
 end
 
 function on.text_delta(state, action)
-  return transcript.append_assistant_delta(state, action.text, action.message_id, action.turn_id)
+  return transcript.extend_answer(state, action.message_id, action.turn_id, function(answer)
+    return { text = answer.text .. action.text }
+  end)
 end
 
 function on.reasoning_delta(state, action)
-  return transcript.append_reasoning_delta(state, action.text, action.message_id, action.turn_id)
+  return transcript.extend_answer(state, action.message_id, action.turn_id, function(answer)
+    local before = answer.reasoning and answer.reasoning.text or ""
+    return { reasoning = { text = before .. action.text, streaming = true } }
+  end)
 end
 
 function on.assistant_completed(state, action)
   local terminal = action.terminal or {}
-  state = transcript.finalize_assistant(state, action.text, terminal.model, terminal.duration_ms,
-    action.message_id, action.turn_id)
-  if type(terminal.usage) == "table" then
-    state = transcript.attach_latest_assistant_stats(state,
-      terminal.usage.output_tokens or terminal.usage.completion_tokens, terminal.duration_ms)
-  end
-  local tokens = context_usage.total(terminal.latest_response_usage)
-  if tokens and measures_shown_model(state, terminal) then
-    state = with(state, { current_context_tokens = tokens })
-  end
-  return state
+  local text = action.text ~= "" and action.text or nil
+  state = transcript.finish_answer(state, action.message_id, action.turn_id, with(Entry.stats(terminal), { text = text }))
+  return with(state, { current_context_tokens = used_tokens(state, terminal) })
 end
 
--- What streamed for this message is taken back, if anything did. The turn may end
--- without any answer, which must then not get an empty one.
+-- What streamed for this message is taken back, if anything did. The turn may end without any
+-- answer, which must then not get an empty one.
 function on.message_discarded(state, action)
   local without = transcript.discard_message(state, action.message_id)
   if without == state then return state end
   return with(without, { turn_discarded_assistant = true })
 end
 
--- While a saved session is read back, a tool call the message made can still
--- find its result in a later row, so it stays open.
+-- While a saved session is read back, a tool call the message made can still find its result
+-- in a later row, so it stays open.
 function on.message_interrupted(state, _action, restoring)
-  return transcript.close_lead_unit(state, restoring)
+  return transcript.stop_running(state, restoring)
 end
 
 function on.tool_started(state, action)
-  state = transcript.upsert_tool_call(state, action.exchange_id, action.name, action.arguments,
-    state.tool_displays[action.name], action.turn_id)
-  return prompt.refresh_completion(state)
+  return prompt.refresh_completion(transcript.show_tool_call(state, action.exchange_id, {
+    name = action.name, arguments = action.arguments, display = state.tool_displays[action.name],
+    turn_id = action.turn_id,
+  }))
 end
 
 function on.tool_completed(state, action)
-  state = transcript.attach_tool_end(state, action.exchange_id, action.output, action.error == true,
-    action.completion_delivery)
-  return prompt.refresh_completion(transcript.flush_graph_results_if_stable(state))
+  state = transcript.finish_tool_call(state, action.exchange_id, action)
+  return prompt.refresh_completion(transcript.show_held_results_if_idle(state))
 end
 
 -- === The turn ===
 
--- A saved session can end in the middle of a turn. Find where it began.
-function on.restore_open_boundary(state, action)
-  local first = #state.entries + 1
-  for index, entry in ipairs(state.entries) do
-    if entry.turn_id == action.turn_id then first = index; break end
-  end
-  return with(state, { active_turn_id = action.turn_id, active_turn_entry_start = first })
+-- A saved session can end in the middle of a turn.
+function on.turn_reopened(state, action)
+  return with(state, { active_turn_id = action.turn_id })
 end
 
 function on.turn_started(state, action)
   if state.active_turn_id == action.turn_id then return with(state, { awaiting_answer = true }) end
-  return with(state, {
-    active_turn_id = action.turn_id,
-    active_turn_entry_start = #state.entries + 1,
-    awaiting_answer = true,
-    turn_discarded_assistant = NONE,
-  })
+  return with(state, { active_turn_id = action.turn_id, awaiting_answer = true, turn_discarded_assistant = NONE })
 end
 
 function on.retry_started(state, action, restoring)
@@ -205,75 +186,61 @@ function on.retry_started(state, action, restoring)
   })
 end
 
-local function display_value(value)
-  if type(value) == "string" then return value end
-  if value == nil then return "" end
-  return nefor.json.encode(value) or tostring(value)
+local function as_text(value)
+  return type(value) == "string" and value or nefor.json.encode(value)
 end
 
-local function interrupted_entry(terminal)
-  return Entry.system(display_value(terminal.reason or "interrupted"))
+local function interruption(terminal)
+  return Entry.system(as_text(terminal.reason or "interrupted"))
 end
 
-local function failed_entry(message)
-  return Entry.error("Conversation failed", display_value(message or "The conversation failed."), true)
+local function failure(terminal)
+  local reason = terminal.error or terminal.message or "The conversation failed."
+  return Entry.error("Conversation failed", as_text(reason), true)
 end
 
+-- Put the turn's model and time under its last answer.
+local function set_stats(state, turn_id, terminal)
+  local index, answer = transcript.answer_of_turn(state, turn_id)
+  return index and transcript.replace(state, index, with(answer, Entry.stats(terminal))) or state
+end
+
+-- A turn of a saved session.
 function on.turn_restored(state, action)
   local terminal = action.terminal or {}
-  state = transcript.attach_turn_terminal(state, action.turn_id, terminal)
-  if action.status == "interrupted" then return transcript.push_entry(state, interrupted_entry(terminal)) end
-  if action.status == "failed" then return transcript.push_entry(state, failed_entry(terminal.error or terminal.message)) end
+  state = set_stats(state, action.turn_id, terminal)
+  if action.status == "interrupted" then return transcript.push(state, interruption(terminal)) end
+  if action.status == "failed" then return transcript.push(state, failure(terminal)) end
   return state
 end
 
--- Put the turn's model and time under its last answer. A turn that never
--- answered gets an empty answer to carry them, unless its answer was taken back:
--- the reason that follows says enough.
-local function settle_answer(state, terminal)
-  terminal = terminal or {}
-  local first = state.active_turn_entry_start or #state.entries + 1
-  local function answered(entries)
-    for index = first, #entries do
-      if entries[index].role == "assistant" then return true end
-    end
-    return false
-  end
-  local measured = terminal.model ~= nil or terminal.duration_ms ~= nil
-  if state.in_flight or (measured and not answered(state.entries) and not state.turn_discarded_assistant) then
-    state = transcript.finalize_assistant(state, nil, terminal.model, terminal.duration_ms)
-  end
-  if answered(state.entries) then state = transcript.attach_latest_assistant_terminal(state, terminal) end
-  return transcript.close_lead_unit(state)
-end
-
-local function end_turn(state, action)
-  state = toasts.drop(state, "turn_id", action.turn_id)
-  return with(settle_answer(state, action.terminal), {
-    active_turn_id = NONE,
-    active_turn_entry_start = NONE,
-    turn_discarded_assistant = NONE,
-  })
+local function end_turn(state, turn_id, terminal)
+  state = toasts.drop(state, "turn_id", turn_id)
+  local stats = Entry.stats(terminal)
+  -- A turn that never answered gets an empty answer to carry them, unless its answer was
+  -- taken back: the reason that follows says enough.
+  local needs_answer = (stats.model or stats.duration_ms) and not state.turn_discarded_assistant
+    and not transcript.answer_of_turn(state, turn_id)
+  if state.in_flight or needs_answer then state = transcript.finish_answer(state, nil, turn_id, stats) end
+  state = transcript.stop_running(set_stats(state, turn_id, terminal))
+  return with(state, { active_turn_id = NONE, turn_discarded_assistant = NONE })
 end
 
 function on.turn_completed(state, action)
-  local model = (action.terminal or {}).model
-  return transcript.flush_graph_results_if_stable(
-    with(end_turn(state, action), { last_turn_model = model }))
+  local terminal = action.terminal or {}
+  state = with(end_turn(state, action.turn_id, terminal), { last_turn_model = terminal.model })
+  return transcript.show_held_results_if_idle(state)
 end
 
--- End a turn that gave no answer, and say why.
-local function end_turn_with(state, action, entry)
-  return transcript.push_entry(transcript.flush_graph_results(end_turn(state, action)), entry)
-end
-
+-- It gave no answer, so say why.
 function on.turn_interrupted(state, action)
-  return end_turn_with(state, action, interrupted_entry(action.terminal or {}))
+  local terminal = action.terminal or {}
+  return transcript.push(transcript.show_held_results(end_turn(state, action.turn_id, terminal)), interruption(terminal))
 end
 
 function on.turn_failed(state, action)
   local terminal = action.terminal or {}
-  return end_turn_with(state, action, failed_entry(terminal.error or terminal.message))
+  return transcript.push(transcript.show_held_results(end_turn(state, action.turn_id, terminal)), failure(terminal))
 end
 
 -- === Compactions ===
@@ -286,50 +253,46 @@ local function pending_compaction(state, is_it)
 end
 
 -- An entry from /compact shows no request until the conversation records one.
-local function of_request(request_id)
-  return function(entry) return entry.request_id == nil or entry.request_id == request_id end
+local function pending_request(state, request_id)
+  return pending_compaction(state, function(entry)
+    return entry.request_id == nil or entry.request_id == request_id
+  end)
 end
 
-local function compaction_started(state, compaction)
-  local request = { request_id = compaction.request_id }
-  local index, entry = pending_compaction(state, of_request(compaction.request_id))
-  if not index then return transcript.push_entry(state, Entry.compaction("pending", request)) end
-  if entry.request_id == compaction.request_id then return state end
-  return transcript.replace_entry(state, index, Entry.compaction("pending", request, entry.submission_id))
+function on.compaction_pending(state, action)
+  local request = { request_id = action.compaction.request_id }
+  local index, entry = pending_request(state, request.request_id)
+  if not index then return transcript.push(state, Entry.compaction("pending", request)) end
+  if entry.request_id == request.request_id then return state end
+  return transcript.replace(state, index, Entry.compaction("pending", request, entry.submission_id))
 end
 
 local function compaction_ended(state, compaction, status)
   -- A retry notice carries the compaction's id and ends with it.
   state = toasts.drop(state, "id", compaction.request_id)
-  local index, entry = pending_compaction(state, of_request(compaction.request_id))
-  if not index then return transcript.push_entry(state, Entry.compaction(status, compaction)) end
-  return transcript.replace_entry(state, index, Entry.compaction(status, compaction, entry.submission_id))
-end
-
-function on.compaction_pending(state, action)
-  return compaction_started(state, action.compaction)
+  local index, entry = pending_request(state, compaction.request_id)
+  if not index then return transcript.push(state, Entry.compaction(status, compaction)) end
+  return transcript.replace(state, index, Entry.compaction(status, compaction, entry.submission_id))
 end
 
 function on.compaction_completed(state, action)
-  return with(compaction_ended(state, action.compaction, "complete"), {
-    current_context_tokens = NONE,
-  })
+  return with(compaction_ended(state, action.compaction, "complete"), { current_context_tokens = NONE })
 end
 
 function on.compaction_failed(state, action)
-  local failure = action.compaction.error
-  local interrupted = type(failure) == "table" and failure.code == "compaction_interrupted"
+  local reason = action.compaction.error
+  local interrupted = type(reason) == "table" and reason.code == "compaction_interrupted"
   return compaction_ended(state, action.compaction, interrupted and "interrupted" or "failed")
 end
 
--- The lead loop refused a /compact before any conversation recorded it, so
--- only the submission id tells which entry it was.
+-- The lead loop refused a /compact before any conversation recorded it, so only the
+-- submission id tells which entry it was.
 function M.compaction_rejected(msg, state)
   local index, entry = pending_compaction(state, function(pending)
     return msg.submission_id ~= nil and pending.submission_id == msg.submission_id
   end)
   if not index then return state, {} end
-  return transcript.replace_entry(state, index, Entry.compaction("failed", {
+  return transcript.replace(state, index, Entry.compaction("failed", {
     provider = msg.provider,
     model = msg.model,
     trigger = msg.trigger or entry.trigger,
@@ -340,9 +303,7 @@ end
 -- === Every change ===
 
 local function carry_out(state, actions, restoring)
-  for _, action in ipairs(actions) do
-    state = on[action.kind](state, action, restoring)
-  end
+  for _, action in ipairs(actions) do state = on[action.kind](state, action, restoring) end
   return state
 end
 
@@ -351,57 +312,35 @@ function M.recorded(msg, state)
   return carry_out(state, conversations.recorded(state.conversations, msg)), {}
 end
 
-function M.rewind_rejected(msg, state)
-  if not state.rewind_request or msg.request_id ~= state.rewind_request.request_id then return state, {} end
-  return with(state, {
-    rewind_request = NONE,
-    rewind_notice = NONE,
-    popup = {
-      variant = "warning",
-      title = "Rewind unavailable",
-      body = msg.message or (msg.code == "stale_rewind_target"
-          and "The conversation changed before this rewind could be applied."
-        or "The selected prompt can no longer be rewound."),
-    },
-  }), {}
-end
-
 -- === Saved sessions ===
+--
+-- A saved session is shown at once (opening.lua), in one of two ways: the conversation it
+-- ended with, or its rows one by one with workflow results between them.
 
--- A saved session is shown at once (opening.lua), in one of two ways: the
--- conversation it ended with, or its rows one by one with workflow results
--- between them.
 function M.show_saved(state, saved)
-  state = with(state, { conversations = saved })
-  return carry_out(state, conversations.saved_conversation(saved))
+  return carry_out(with(state, { conversations = saved }), conversations.saved_conversation(saved))
 end
 
 -- One row of a saved session, on a state of its own: nothing shows yet.
 function M.replay_saved_row(state, msg)
   if msg.kind == chat_protocol.graph_result_appended.kind then
-    return transcript.append_graph_result(state, Entry.graph_result(msg))
+    return transcript.add_graph_result(state, Entry.graph_result(msg))
   end
   return carry_out(state, conversations.replay_saved_fact(state.conversations, msg), true)
 end
 
--- Show what the replayed rows add up to. They can end in the middle of a turn,
--- which is not made active again.
+-- Show what the replayed rows add up to. They can end in the middle of a turn, which is not
+-- made active again.
 function M.show_replayed_rows(state, staged)
-  staged = transcript.flush_graph_results(staged)
-  local entries = {}
-  for i, entry in ipairs(staged.entries) do
-    if entry.reasoning and entry.reasoning.streaming then entry = Entry.finalize_reasoning(entry) end
-    if entry.kind == "tool_call" and entry.output == nil then entry = Entry.mark_historical_unsettled(entry) end
-    entries[i] = entry.streaming and Entry.finalize(entry) or entry
-  end
+  staged = transcript.show_held_results(staged)
   return with(state, {
-    entries = entries,
-    conversation_id = staged.conversation_id or NONE,
+    entries = transcript.nothing_running(staged.entries),
     conversations = staged.conversations,
-    raw_selector = staged.raw_selector,
     current_context_tokens = staged.current_context_tokens or NONE,
-    awaiting_answer = false, in_flight = NONE, active_turn_id = NONE,
-    active_turn_entry_start = NONE, turn_started_at = NONE,
+    awaiting_answer = false,
+    in_flight = NONE,
+    active_turn_id = NONE,
+    turn_started_at = NONE,
   })
 end
 

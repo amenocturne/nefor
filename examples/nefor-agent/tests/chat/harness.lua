@@ -15,9 +15,9 @@ local function merged(base, fields)
 end
 
 -- An entry of the transcript as one line of text.
-local function line(state, entry)
+local function line(entry)
   if entry.role == "user" then
-    local where = entry.message_id and "" or entry.local_id == state.queued_entry_id and "(queued) " or "(sent) "
+    local where = entry.message_id and "" or entry.unrecorded == "queued" and "(queued) " or "(sent) "
     return "> " .. where .. entry.text
   elseif entry.role == "assistant" then
     local why = entry.reasoning and "[" .. entry.reasoning.text .. "] " or ""
@@ -179,7 +179,7 @@ function T.open(opening, given)
 
   function chat.lines()
     local out = {}
-    for _, entry in ipairs(chat.state.entries) do out[#out + 1] = line(chat.state, entry) end
+    for _, entry in ipairs(chat.state.entries) do out[#out + 1] = line(entry) end
     return out
   end
 

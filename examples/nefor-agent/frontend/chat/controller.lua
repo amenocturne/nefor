@@ -59,30 +59,30 @@ end
 -- A prompt given on the command line. What is typed goes through commands.lua.
 local function prompt_submitted(msg, state)
   if msg.text == "" then return state, {} end
-  state = with(state, { rewind_notice = NONE, rewind_request = NONE, awaiting_answer = true })
-  return queued_input.observe_external_submit(state, msg.text, msg.submission_id), {}
+  state = with(state, { rewind_notice = NONE, rewind_request_id = NONE, awaiting_answer = true })
+  return queued_input.submit(state, { id = msg.submission_id, text = msg.text }, false), {}
 end
 
 -- An error ends the turn it stopped, unless it says otherwise.
 local function error_came(msg, state)
   local entry = Entry.error(message_text(msg.title) or "Something went wrong",
     message_text(msg.message) or "The operation failed.", msg.retryable)
-  if msg.non_terminal then return transcript.push_entry(state, entry), {} end
+  if msg.non_terminal then return transcript.push(state, entry), {} end
   state = with(state, { awaiting_answer = false, turn_started_at = NONE })
-  return transcript.flush_graph_results(transcript.push_entry(state, entry)), {}
+  return transcript.show_held_results(transcript.push(state, entry)), {}
 end
 
 -- The lead is gone, so what was sent to it will never be answered.
 local function request_completed(msg, state)
   if type(msg.error) ~= "table" or msg.error.code ~= "lead_run_ended" then return state, {} end
-  local next_state, was_sent = queued_input.reject(state, msg.request_id)
-  if not was_sent then return state, {} end
-  return transcript.push_entry(next_state,
+  local without = queued_input.reject(state, msg.request_id)
+  if not without then return state, {} end
+  return transcript.push(without,
     Entry.error("Lead unavailable", "Lead host has ended; open a new session", false)), {}
 end
 
 local function workflow_ended(msg, state)
-  return transcript.append_graph_result(state, Entry.graph_result(msg)), {}
+  return transcript.add_graph_result(state, Entry.graph_result(msg)), {}
 end
 
 -- A toast's level is called "warn".
@@ -300,7 +300,7 @@ function M.build(submit)
 
     local next_state, effects = handle(msg, state, submit)
     next_state = sidebar.follow(state, next_state, effects, msg.kind)
-    return transcript.flush_graph_results_if_stable(next_state), effects
+    return transcript.show_held_results_if_idle(next_state), effects
   end
 end
 

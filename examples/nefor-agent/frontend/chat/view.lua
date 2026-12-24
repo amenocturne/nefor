@@ -47,16 +47,14 @@ end
 local function visible_entries(state)
   local visible = {}
   for _, entry in ipairs(state.entries) do
-    if not entries.is_hidden(entry) and not queued_input.is_queued_entry(state, entry) then
-      visible[#visible + 1] = entry
-    end
+    if not entries.is_hidden(entry) and entry.unrecorded ~= "queued" then visible[#visible + 1] = entry end
   end
   return visible
 end
 
 -- `failed` hears why an entry could not be drawn, and a line says so in its place.
 local function draw_entry(state, entry, place, failed)
-  local drawn, result = pcall(entries.render, entry, place, state.expanded_details, false, state.raw_tool_id)
+  local drawn, result = pcall(entries.render, entry, place, state.expanded_details, state.raw_tool_id)
   if drawn then return result end
   result = tostring(result)
   failed(result)
@@ -83,14 +81,8 @@ end
 
 -- What the person sent and the lead hasn't taken yet.
 local function queued_message(state)
-  for _, entry in ipairs(state.entries) do
-    if queued_input.is_queued_entry(state, entry) then
-      return tui.column {
-        key = "queued-message",
-        children = { entries.render(entry, 0, false, true, state.raw_tool_id) },
-      }
-    end
-  end
+  local entry = queued_input.queued(state)
+  return entry and tui.column { key = "queued-message", children = { entries.render(entry) } } or nil
 end
 
 -- === The input ===

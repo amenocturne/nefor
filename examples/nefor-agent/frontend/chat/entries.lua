@@ -34,9 +34,8 @@ end
 
 -- === Messages ===
 
--- `queued` is set for a prompt that waits for the lead (queued_input.lua).
-local function user_entry(entry, queued)
-  return box.around(text(entry.text, nil, "word"), queued and STYLE.user_queued or STYLE.user)
+local function user_entry(entry)
+  return box.around(text(entry.text, nil, "word"), entry.unrecorded == "queued" and STYLE.user_queued or STYLE.user)
 end
 
 -- Reasoning opens by itself while it is all there is of the answer.
@@ -234,7 +233,7 @@ end
 
 -- `place` is the entry's place in the transcript. `raw_tool_id` is the call that
 -- shows its raw arguments and result.
-function M.render(entry, place, expanded, queued, raw_tool_id)
+function M.render(entry, place, expanded, raw_tool_id)
   if entry.kind == "tool_call" then
     if expanded then return tool_expanded(entry, raw_tool_id == entry.id) end
     return tool_collapsed(entry)
@@ -250,7 +249,7 @@ function M.render(entry, place, expanded, queued, raw_tool_id)
   elseif entry.role == "assistant" then
     return assistant_entry(entry, expanded, place)
   elseif entry.role == "user" then
-    return user_entry(entry, queued)
+    return user_entry(entry)
   end
   return text("[" .. entry.text .. "]", STYLE.system, "word")
 end

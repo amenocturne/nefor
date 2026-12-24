@@ -35,8 +35,8 @@ end
 
 -- `turn_id` is given when the person was asked about that turn.
 local function stop_lead(state, turn_id)
-  state = transcript.close_lead_unit(M.forget_presses((queued_input.restore(state))))
-  return transcript.flush_graph_results(state), {
+  state = transcript.stop_running(M.forget_presses(queued_input.restore(state)))
+  return transcript.show_held_results(state), {
     publish(chat_protocol.cancel_requested { drop_queued = true, turn_id = turn_id }),
   }
 end
@@ -85,7 +85,7 @@ end
 function M.timeout(msg, state)
   local escapes = state.escapes
   if not escapes or escapes.count ~= 1 or escapes.last_ms ~= msg.pressed_ms then return state, {} end
-  local steer = state.queued_entry_id ~= nil
+  local steer = queued_input.queued(state) ~= nil
   return M.forget_presses(state), steer and { publish(chat_protocol.nudged {}) } or {}
 end
 
@@ -109,7 +109,7 @@ local function closed_something(state, before)
   end
 
   -- The rewind was asked for and can't be taken back; wait for the answer.
-  if state.rewind_request then return state, {} end
+  if state.rewind_request_id then return state, {} end
   if state.focus == "sidebar" then return with(state, { focus = "prompt" }), {} end
   if state.completion then return with(state, { completion = NONE }), {} end
   if state.history_cursor then

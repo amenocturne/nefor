@@ -153,12 +153,12 @@ function keys.rewind_picker(kind, state)
 
   local request_id = "chat-rewind-" .. envelope.uuid_lite()
   return with(escape.forget_presses(closed(state)), {
-    rewind_request = { request_id = request_id, conversation_id = state.conversation_id },
+    rewind_request_id = request_id,
     rewind_notice = "Rewinding…",
   }), {
     common.publish(conversation_protocol.rewind_request {
       request_id = request_id,
-      conversation_id = state.conversation_id,
+      conversation_id = state.conversations.shown,
       message_id = prompt.message_id,
       expected_head = popup.expected_head,
     }),

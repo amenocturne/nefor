@@ -16,7 +16,7 @@ return function(state)
     path = 'restored-state.json'
   end
   local out = assert(io.open(path, 'w'))
-  assert(out:write(nefor.json.encode({ session_id = state.session_id, conversation_id = state.conversation_id,
+  assert(out:write(nefor.json.encode({ session_id = state.session_id, conversation_id = state.conversations.shown,
     provider = state.provider, model = state.model, reasoning_effort = state.reasoning_effort,
     entries = entries }), '\n'))
   assert(out:close())

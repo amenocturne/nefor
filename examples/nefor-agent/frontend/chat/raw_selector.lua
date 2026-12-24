@@ -1,30 +1,17 @@
--- Every tool call in the transcript has a number, so that `/raw 3` can show its
--- arguments and result as they were.
-
+-- Every tool call in the transcript has a number, so that `/raw 3` can show its arguments and
+-- result as they were.
 local tool_presentation = require("frontend.chat.tool_presentation")
 
 local M = {}
 
-function M.initial()
-  return { next_number = 1 }
-end
-
-function M.assign(numbers)
-  local number = (numbers or M.initial()).next_number
-  return { next_number = number + 1 }, number
-end
-
 -- The call with this number, or with this id.
 function M.resolve(entries, asked)
-  local number = asked:match("^[1-9]%d*$") and tonumber(asked)
-  local by_id
+  local with_id
   for _, entry in ipairs(entries) do
-    if entry.kind == "tool_call" then
-      if number and entry.raw_number == number then return entry end
-      if entry.id == asked then by_id = by_id or entry end
-    end
+    if entry.raw_number and tostring(entry.raw_number) == asked then return entry end
+    if entry.kind == "tool_call" and entry.id == asked then with_id = with_id or entry end
   end
-  return by_id
+  return with_id
 end
 
 -- What `/raw ` completes to, the last call first.
@@ -41,7 +28,8 @@ function M.candidates(entries, typed)
 end
 
 function M.hint(entry, shown)
-  return ("  raw: %s (/raw %d to %s)"):format(shown and "visible" or "hidden", entry.raw_number, shown and "hide" or "reveal")
+  return ("  raw: %s (/raw %d to %s)"):format(shown and "visible" or "hidden", entry.raw_number,
+    shown and "hide" or "reveal")
 end
 
 return M

@@ -5,7 +5,6 @@
 -- stands for is, and `NONE` in a change clears it.
 
 local conversations = require("frontend.chat.conversations")
-local raw_selector = require("frontend.chat.raw_selector")
 
 local M = {}
 
@@ -24,28 +23,19 @@ function M.new(fields)
     -- === The transcript (entry.lua, transcript.lua) ===
     entries = {},
     in_flight = nil,             -- the place of the entry an answer streams into
-    held_graph_results = nil,    -- results of workflows that wait for the turn to end
+    held_graph_results = {},     -- results of workflows that wait for the turn to end
     expanded_details = false,    -- Ctrl+O: tool calls and reasoning in full
-    raw_selector = raw_selector.initial(), -- numbers the tool calls for /raw
     raw_tool_id = nil,           -- the call shown raw
     tool_displays = {},          -- how each tool's calls are shown, by tool name
-    instruction_notice_ids = {}, -- the instruction files already shown
 
     -- === The conversation ===
-    conversation_id = nil,
     conversations = conversations.new(), -- the chat's own copy of them all
     active_turn_id = nil,
-    active_turn_entry_start = nil,  -- where the turn's entries begin
     turn_discarded_assistant = nil, -- an answer of the turn was taken back
     awaiting_answer = false,     -- something was sent and nothing has come back yet
     turn_started_at = nil,       -- when it was sent, for the time beside [thinking...]
-    rewind_request = nil,        -- asked to go back to an earlier prompt: { request_id, conversation_id }
+    rewind_request_id = nil,     -- asked to go back to an earlier prompt, and not answered yet
     rewind_notice = nil,         -- the line under the input about it
-
-    -- === Sent and not recorded yet (queued_input.lua) ===
-    sent_entry_id = nil,         -- the entry of what was sent, by its local_id
-    sent_submission_ids = nil,   -- what of it is still to be recorded
-    queued_entry_id = nil,       -- the entry of what waits for the lead
 
     -- === The input ===
     input_value = "",

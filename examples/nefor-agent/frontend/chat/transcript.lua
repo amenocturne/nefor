@@ -1,204 +1,183 @@
 -- Changes to the transcript: the list of entries (entry.lua) in `state.entries`.
 --
--- An answer streams into the entry `state.in_flight` points at. The result of a
--- workflow can come at any moment; while the lead is in the middle of something
--- it waits in `held_graph_results`, so that it doesn't split a turn.
-
-local Entry = require("frontend.chat.entry")
+-- An answer streams into the entry `state.in_flight` points at. The result of a workflow can
+-- come at any moment; while the lead is in the middle of something it waits in
+-- `held_graph_results`, so that it doesn't split a turn.
 local common = require("frontend.chat.common")
-local raw_selector = require("frontend.chat.raw_selector")
+local Entry = require("frontend.chat.entry")
 local with = common.with
 local NONE = common.NONE
 
 local M = {}
 
--- === Entries ===
+-- === The list ===
 
-function M.push_entry(state, entry)
-  local entries = { table.unpack(state.entries) }
-  entries[#entries + 1] = entry
-  return with(state, { entries = entries })
+function M.push(state, entry)
+  return with(state, { entries = common.appended(state.entries, entry) })
 end
 
-function M.replace_entry(state, index, entry)
+function M.replace(state, index, entry)
   local entries = { table.unpack(state.entries) }
   entries[index] = entry
   return with(state, { entries = entries })
 end
 
--- The last entry `is_it` accepts, and its place.
-local function find_last(state, is_it)
+-- The entry goes away, and those after it move up.
+function M.remove(state, index)
+  local entries, in_flight = { table.unpack(state.entries) }, state.in_flight
+  table.remove(entries, index)
+  if in_flight == index then in_flight = NONE
+  elseif in_flight and in_flight > index then in_flight = in_flight - 1 end
+  return with(state, { entries = entries, in_flight = in_flight })
+end
+
+-- The place of the last entry that `is_it` accepts, and the entry.
+function M.find_last(state, is_it)
   for index = #state.entries, 1, -1 do
     if is_it(state.entries[index]) then return index, state.entries[index] end
   end
 end
 
-local function is_answering(entry)
-  return entry.role == "assistant" and (entry.streaming or (entry.reasoning and entry.reasoning.streaming))
-end
-
-local function answering_index(state)
-  return find_last(state, is_answering) or NONE
-end
-
 -- An instruction file the lead read. Each shows once.
 function M.add_instruction_file(state, notice)
-  local seen = state.instruction_notice_ids
-  if seen[notice.notice_id] then return state end
-  return M.push_entry(
-    with(state, { instruction_notice_ids = with(seen, { [notice.notice_id] = true }) }),
-    Entry.agents_md(notice.path, notice.dir or notice.path, notice.text, notice.notice_id))
+  local shown = M.find_last(state, function(entry) return entry.notice_id == notice.notice_id end)
+  return shown and state or M.push(state, Entry.agents_md(notice))
 end
 
 -- === Answers ===
 
--- The entry of this message, or the one being streamed when it has no id.
-local function answer_entry(state, message_id)
-  if message_id then return find_last(state, function(entry) return entry.message_id == message_id end) end
-  return state.in_flight, state.entries[state.in_flight]
+local function is_streaming(entry)
+  return entry.role == "assistant" and (entry.streaming or entry.reasoning ~= nil and entry.reasoning.streaming)
 end
 
-local function append_delta(state, message_id, turn_id, extend)
-  local index, entry = answer_entry(state, message_id)
-  if entry then
-    state = M.replace_entry(state, index, extend(entry))
-    return with(state, { in_flight = answering_index(state), awaiting_answer = false })
+local function find_message(state, message_id)
+  return M.find_last(state, function(entry) return entry.message_id == message_id end)
+end
+
+-- The last answer of this turn, and its place.
+function M.answer_of_turn(state, turn_id)
+  return M.find_last(state, function(entry) return entry.role == "assistant" and entry.turn_id == turn_id end)
+end
+
+-- More of the answer in this message came. `change` returns what is new of its entry.
+function M.extend_answer(state, message_id, turn_id, change)
+  local index, entry = find_message(state, message_id)
+  if index then
+    state = M.replace(state, index, with(entry, change(entry)))
+  else
+    entry = Entry.answer(message_id, turn_id)
+    state = M.push(state, with(entry, change(entry)))
   end
-  state = M.push_entry(state, extend(Entry.bind_canonical(Entry.assistant_stream(), message_id, turn_id)))
-  return with(state, { in_flight = #state.entries, awaiting_answer = false })
+  return with(state, { in_flight = M.find_last(state, is_streaming) or NONE, awaiting_answer = false })
 end
 
-function M.append_assistant_delta(state, delta, message_id, turn_id)
-  return append_delta(state, message_id, turn_id, function(entry) return Entry.append_text(entry, delta) end)
-end
-
-function M.append_reasoning_delta(state, delta, message_id, turn_id)
-  return append_delta(state, message_id, turn_id, function(entry) return Entry.append_reasoning(entry, delta) end)
-end
-
--- An answer is complete. One that never streamed gets its entry here.
-function M.finalize_assistant(state, text, model, duration_ms, message_id, turn_id)
-  if text == "" then text = nil end
-  local index, entry = answer_entry(state, message_id)
-  if entry then
-    if entry.reasoning and entry.reasoning.streaming then entry = Entry.finalize_reasoning(entry) end
-    if message_id then entry = Entry.bind_canonical(entry, message_id, turn_id) end
-    state = M.replace_entry(state, index, Entry.finalize(entry, { text = text, model = model, duration_ms = duration_ms }))
-    state = with(state, { in_flight = answering_index(state) })
-  elseif text or model or duration_ms then
-    entry = Entry.bind_canonical(Entry.assistant_stream(), message_id, turn_id)
-    state = M.push_entry(state, Entry.finalize(entry, { text = text, model = model, duration_ms = duration_ms }))
+-- The answer in this message is whole, or the one that streams when no message is given. One
+-- that never streamed gets its entry here, if there is anything to show in it.
+function M.finish_answer(state, message_id, turn_id, changes)
+  local index, entry = state.in_flight, state.entries[state.in_flight]
+  if message_id then index, entry = find_message(state, message_id) end
+  if index then
+    state = M.replace(state, index, Entry.finished(entry, changes))
+    state = with(state, { in_flight = M.find_last(state, is_streaming) or NONE })
+  elseif changes.text or changes.model or changes.duration_ms then
+    state = M.push(state, Entry.finished(Entry.answer(message_id, turn_id), changes))
   end
   return with(state, { awaiting_answer = false, turn_started_at = NONE })
 end
 
 -- Take back what streamed for a message that is no part of the transcript.
 function M.discard_message(state, message_id)
-  local entries, in_flight = {}, state.in_flight
-  for index, entry in ipairs(state.entries) do
-    if entry.message_id ~= message_id then
-      entries[#entries + 1] = entry
-      if index == state.in_flight then in_flight = #entries end
-    elseif index == state.in_flight then
-      in_flight = NONE
-    end
-  end
-  if #entries == #state.entries then return state end
-  return with(state, { entries = entries, in_flight = in_flight })
-end
-
-local function change_answer(state, is_it, change)
-  local index, entry = find_last(state, function(e) return e.role == "assistant" and is_it(e) end)
-  return index and M.replace_entry(state, index, change(entry)) or state
-end
-
-local function any() return true end
-
-function M.attach_latest_assistant_stats(state, output_tokens, duration_ms)
-  return change_answer(state, any, function(entry) return Entry.set_turn_stats(entry, output_tokens, duration_ms) end)
-end
-
-function M.attach_latest_assistant_terminal(state, terminal)
-  return change_answer(state, any, function(entry) return Entry.set_turn_terminal(entry, terminal) end)
-end
-
-function M.attach_turn_terminal(state, turn_id, terminal)
-  if not turn_id then return state end
-  return change_answer(state, function(entry) return entry.turn_id == turn_id end,
-    function(entry) return Entry.set_turn_terminal(entry, terminal) end)
+  local index = find_message(state, message_id)
+  return index and M.remove(state, index) or state
 end
 
 -- === Tool calls ===
 
-local function tool_call(state, id)
-  return find_last(state, function(entry) return entry.kind == "tool_call" and entry.id == id end)
+local function is_tool_call(entry) return entry.kind == "tool_call" end
+
+local function find_tool_call(state, id)
+  return M.find_last(state, function(entry) return is_tool_call(entry) and entry.id == id end)
 end
 
-function M.upsert_tool_call(state, id, name, arguments, display, turn_id)
-  local index, entry = tool_call(state, id)
-  if index then
-    return M.replace_entry(state, index, Entry.set_tool_call(entry, name, arguments, display, turn_id))
-  end
-  local selector, raw_number = raw_selector.assign(state.raw_selector)
-  return with(M.push_entry(state, Entry.tool_call(id, name, arguments, display, turn_id, raw_number)),
-    { raw_selector = selector })
+-- A tool is called, or more is known about its call: its name, its arguments and so on.
+function M.show_tool_call(state, id, changes)
+  local index, entry = find_tool_call(state, id)
+  if index then return M.replace(state, index, with(entry, changes)) end
+  local _, last = M.find_last(state, is_tool_call)
+  local number = last and last.raw_number + 1 or 1
+  return M.push(state, with(Entry.tool_call(id, number), changes))
 end
 
-function M.attach_tool_end(state, id, output, failed, completion_delivery)
-  local index, entry = tool_call(state, id)
+-- `ended` has its `output`, whether that is an `error`, and its `completion_delivery`.
+function M.finish_tool_call(state, id, ended)
+  local index, entry = find_tool_call(state, id)
   if not index then return state end
-  return M.replace_entry(state, index, Entry.set_output(entry, output or "", failed, completion_delivery))
+  return M.replace(state, index, with(entry, {
+    output = ended.output or "", error = ended.error,
+    completion_delivery = ended.completion_delivery or NONE, abandoned = NONE,
+  }))
 end
 
-local function is_open_tool(entry)
-  return entry.kind == "tool_call" and entry.output == nil and not entry.historical_unsettled
+-- Whether its result can still come. A session can end before a tool did; its call is then
+-- `abandoned`.
+local function is_running_tool(entry)
+  return is_tool_call(entry) and entry.output == nil and not entry.abandoned
 end
 
 -- === The end of what the lead was doing ===
 
--- Stop everything still running in the transcript. Tool calls without a result
--- are shown as interrupted, unless one can still come.
-function M.close_lead_unit(state, keep_open_tools)
+-- Stop everything still running in the transcript. Tool calls without a result are shown as
+-- interrupted, unless one can still come.
+function M.stop_running(state, keep_tools)
   local entries = {}
   for index, entry in ipairs(state.entries) do
     if index == state.in_flight then
-      if entry.reasoning and entry.reasoning.streaming then entry = Entry.finalize_reasoning(entry) end
-      if entry.streaming then entry = Entry.finalize(entry) end
-    elseif is_open_tool(entry) and not keep_open_tools then
-      entry = Entry.set_output(entry, "interrupted", true)
+      entry = Entry.finished(entry)
+    elseif is_running_tool(entry) and not keep_tools then
+      entry = with(entry, { output = "interrupted", error = true })
     end
     entries[index] = entry
   end
-  return with(state, {
-    entries = entries, in_flight = NONE, awaiting_answer = false, turn_started_at = NONE,
-  })
+  return with(state, { entries = entries, in_flight = NONE, awaiting_answer = false, turn_started_at = NONE })
 end
 
--- Whether the lead is in the middle of something. A tool call counts until the
--- next message, which would mean its result never comes.
+-- The entries of a saved session. Its answers are as whole as they get, and tools that were
+-- running will never say how they ended.
+function M.nothing_running(entries)
+  local settled = {}
+  for index, entry in ipairs(entries) do
+    if is_streaming(entry) then entry = Entry.finished(entry) end
+    if is_running_tool(entry) then entry = with(entry, { abandoned = true }) end
+    settled[index] = entry
+  end
+  return settled
+end
+
+-- === Results of workflows ===
+
+-- Whether the lead is in the middle of something. A tool call counts until the next message,
+-- which would mean its result never comes.
 local function is_busy(state)
   if state.active_turn_id or state.awaiting_answer or state.in_flight then return true end
-  local _, last = find_last(state, function(entry)
-    return is_open_tool(entry) or entry.role == "assistant" or entry.role == "user"
+  local _, last = M.find_last(state, function(entry)
+    return is_running_tool(entry) or entry.role == "assistant" or entry.role == "user"
   end)
-  return last ~= nil and is_open_tool(last)
+  return last ~= nil and is_running_tool(last)
 end
 
-function M.append_graph_result(state, entry)
-  if not is_busy(state) then return M.push_entry(state, entry) end
-  local waiting = { table.unpack(state.held_graph_results or {}) }
-  waiting[#waiting + 1] = entry
-  return with(state, { held_graph_results = waiting })
+function M.show_held_results(state)
+  if #state.held_graph_results == 0 then return state end
+  for _, entry in ipairs(state.held_graph_results) do state = M.push(state, entry) end
+  return with(state, { held_graph_results = {} })
 end
 
-function M.flush_graph_results(state)
-  if not state.held_graph_results then return state end
-  for _, entry in ipairs(state.held_graph_results) do state = M.push_entry(state, entry) end
-  return with(state, { held_graph_results = NONE })
+function M.show_held_results_if_idle(state)
+  return is_busy(state) and state or M.show_held_results(state)
 end
 
-function M.flush_graph_results_if_stable(state)
-  return is_busy(state) and state or M.flush_graph_results(state)
+function M.add_graph_result(state, entry)
+  if not is_busy(state) then return M.push(state, entry) end
+  return with(state, { held_graph_results = common.appended(state.held_graph_results, entry) })
 end
 
 return M

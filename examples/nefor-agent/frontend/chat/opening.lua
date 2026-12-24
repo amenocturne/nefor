@@ -41,7 +41,7 @@ end
 
 -- The session could not be opened, or could not be left for another one.
 local function failed(state, reason)
-  return transcript.push_entry(with(state, { opening = NONE }),
+  return transcript.push(with(state, { opening = NONE }),
     Entry.error("Session switch failed", reason, true)), {}
 end
 

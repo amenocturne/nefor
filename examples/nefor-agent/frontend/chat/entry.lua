@@ -1,8 +1,7 @@
--- One row of the transcript: how each kind is made and changed. An entry is
--- never changed in place; every change returns a new one, so the drawing of an
--- entry can be kept until another takes its place.
+-- One row of the transcript: how each kind is made. An entry is never changed in place;
+-- another takes its place, so that the drawing of an entry can be kept until then.
 --
---   role "user"       a prompt. `local_id` and `submission_ids` belong to one the
+--   role "user"       a prompt. `unrecorded` and `submissions` belong to one the
 --                     conversation has not recorded yet (queued_input.lua)
 --   role "assistant"  an answer, with `reasoning`; `streaming` until it is whole
 --   role "tool"       a tool call and, once it ended, its `output`
@@ -10,33 +9,13 @@
 --   role "system"     a line of text, an error, an instruction file or a compaction
 --
 -- `message_id` and `turn_id` say which recorded message an entry shows.
-
 local error_value = require("nefor.error")
+local with = require("frontend.chat.common").with
 
 local M = {}
 
-local function next_local_id()
-  return "chat-local-entry-" .. require("core.envelope").uuid_lite()
-end
-
-local function copy(entry)
-  local new = {}
-  for key, value in pairs(entry) do new[key] = value end
-  return new
-end
-
--- === New entries ===
-
-function M.next_submission_id()
-  return next_local_id()
-end
-
-function M.user(text, submission_id)
-  local local_id = next_local_id()
-  return {
-    role = "user", kind = "text", text = text,
-    local_id = local_id, submission_ids = { submission_id or local_id },
-  }
+function M.user(text)
+  return { role = "user", kind = "text", text = text }
 end
 
 function M.system(text)
@@ -44,26 +23,40 @@ function M.system(text)
 end
 
 function M.error(title, message, retryable)
+  return { role = "system", kind = "error", title = title, message = message, retryable = retryable == true }
+end
+
+-- === Answers ===
+
+-- One that begins to stream.
+function M.answer(message_id, turn_id)
   return {
-    role = "system",
-    kind = "error",
-    title = title,
-    message = message,
-    retryable = retryable == true,
+    role = "assistant", kind = "stream", text = "", streaming = true,
+    message_id = message_id, turn_id = turn_id,
   }
 end
 
-function M.assistant_stream()
-  return { role = "assistant", kind = "stream", text = "", streaming = true }
+-- The answer when it is whole. `changes` can bring its text, and what `stats` returns.
+function M.finished(answer, changes)
+  local reasoning = answer.reasoning and with(answer.reasoning, { streaming = false })
+  return with(with(answer, { streaming = false, reasoning = reasoning }), changes or {})
 end
 
-function M.tool_call(id, name, arguments, display, turn_id, raw_number)
+-- What the end of a message or of a turn tells about its answer, as far as it is known.
+function M.stats(terminal)
+  local usage = terminal.usage or {}
   return {
-    role = "tool", kind = "tool_call",
-    id = id, turn_id = turn_id,
-    name = name, arguments = arguments, display = display,
-    raw_number = raw_number,
+    model = terminal.model,
+    duration_ms = terminal.duration_ms,
+    output_tokens = usage.output_tokens or usage.completion_tokens,
   }
+end
+
+-- === Everything else ===
+
+-- `raw_number` is what `/raw` finds it by.
+function M.tool_call(id, raw_number)
+  return { role = "tool", kind = "tool_call", id = id, raw_number = raw_number }
 end
 
 function M.graph_result(result)
@@ -76,123 +69,29 @@ function M.graph_result(result)
 end
 
 -- An instruction file the lead read, AGENTS.md or another.
-function M.agents_md(path, dir, text, notice_id)
-  return {
-    kind = "agents_md", role = "system",
-    path = path, dir = dir, text = text, notice_id = notice_id,
-  }
+function M.agents_md(notice)
+  return { role = "system", kind = "agents_md", path = notice.path, text = notice.text, notice_id = notice.notice_id }
 end
 
--- Failures carry structured errors ({code, message, detail}) or plain text.
-local function compaction_error_text(value)
-  if type(value) == "string" then return value end
-  if type(value) ~= "table" then return "Context compaction failed." end
-  local err = error_value.normalize(value, "context_compaction_failed", "Context compaction failed.")
-  local detail = err.detail
-  if type(detail) == "table" and next(detail) == nil then detail = nil end
-  return error_value.display({ code = err.code, message = err.message, detail = detail })
+-- Why a compaction failed: a line of text, or { code, message, detail }.
+local function failure_text(failure)
+  if type(failure) == "string" then return failure end
+  if not failure then return "Context compaction failed." end
+  return error_value.display(failure, "context_compaction_failed", "Context compaction failed.")
 end
 
--- `status` is "pending", "complete", "failed" or "interrupted". The id of the
--- /compact that asked for it is known only when the person asked.
+-- `status` is "pending", "complete", "failed" or "interrupted". The id of the /compact that
+-- asked for it is known only when the person asked.
 function M.compaction(status, compaction, submission_id)
   local summary
   if status == "complete" then summary = "Context compacted."
-  elseif status ~= "pending" then summary = compaction_error_text(compaction.error) end
+  elseif status ~= "pending" then summary = failure_text(compaction.error) end
   return {
-    kind = "compaction", role = "system",
-    submission_id = submission_id,
-    request_id = compaction.request_id,
-    provider = compaction.provider,
-    model = compaction.model,
-    trigger = compaction.trigger,
-    status = status,
+    role = "system", kind = "compaction", status = status,
+    submission_id = submission_id, request_id = compaction.request_id,
+    provider = compaction.provider, model = compaction.model, trigger = compaction.trigger,
     display_summary = summary,
   }
-end
-
--- === Changes ===
-
-function M.append_text(entry, delta)
-  local new = copy(entry)
-  new.text = (entry.text or "") .. delta
-  return new
-end
-
-function M.set_text(entry, text)
-  local new = copy(entry)
-  new.text = text
-  return new
-end
-
-function M.set_turn_stats(entry, output_tokens, duration_ms)
-  local new = copy(entry)
-  if output_tokens ~= nil then new.output_tokens = output_tokens end
-  if duration_ms ~= nil then new.duration_ms = duration_ms end
-  return new
-end
-
-function M.set_turn_terminal(entry, terminal)
-  terminal = terminal or {}
-  local usage = type(terminal.usage) == "table" and terminal.usage or {}
-  local new = M.set_turn_stats(entry,
-    usage.output_tokens or usage.completion_tokens,
-    terminal.duration_ms)
-  if terminal.model ~= nil then new.model = terminal.model end
-  return new
-end
-
--- A saved session can end before a tool did. Its result will never come, so the
--- call must not count as one that is running.
-function M.mark_historical_unsettled(entry)
-  local new = copy(entry)
-  new.historical_unsettled = true
-  return new
-end
-
-function M.set_output(entry, output, err_flag, completion_delivery)
-  local new = copy(entry)
-  new.historical_unsettled = nil
-  new.output = output
-  new.error = err_flag
-  new.completion_delivery = completion_delivery
-  return new
-end
-
-function M.set_tool_call(entry, name, arguments, display, turn_id)
-  local new = copy(entry)
-  new.name = name
-  new.arguments = arguments
-  new.display = display
-  if turn_id ~= nil then new.turn_id = turn_id end
-  return new
-end
-
-function M.bind_canonical(entry, message_id, turn_id)
-  local new = copy(entry)
-  new.message_id = message_id
-  new.turn_id = turn_id
-  return new
-end
-
-function M.append_reasoning(entry, delta)
-  local new = copy(entry)
-  new.reasoning = { text = (entry.reasoning and entry.reasoning.text or "") .. delta, streaming = true }
-  return new
-end
-
-function M.finalize_reasoning(entry)
-  local new = copy(entry)
-  new.reasoning = { text = entry.reasoning.text, streaming = false }
-  return new
-end
-
--- The answer is complete. `opts` can bring its `text`, `model` and `duration_ms`.
-function M.finalize(entry, opts)
-  local new = copy(entry)
-  new.streaming = false
-  for key, value in pairs(opts or {}) do new[key] = value end
-  return new
 end
 
 return M
