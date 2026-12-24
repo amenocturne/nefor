@@ -219,15 +219,11 @@ fn set_package_path(lua: &Lua) -> mlua::Result<()> {
     let example_str = example.display().to_string();
     let lua_root = lua_dir();
     let lua_root_str = lua_root.display().to_string();
-    let tg_plugin_lua = repo_root().join("plugins").join("tool-gate").join("lua");
-    let tg_plugin_lua_str = tg_plugin_lua.display().to_string();
     let script = format!(
         r#"
         package.path = table.concat({{
           "{example}/?.lua",
           "{example}/?/init.lua",
-          "{tg_plugin_lua}/?.lua",
-          "{tg_plugin_lua}/?/init.lua",
           "{lua_root}/?.lua",
           "{lua_root}/?/init.lua",
           package.path,
@@ -239,7 +235,6 @@ fn set_package_path(lua: &Lua) -> mlua::Result<()> {
         "#,
         example = example_str,
         lua_root = lua_root_str,
-        tg_plugin_lua = tg_plugin_lua_str,
     );
     lua.load(&script).exec()
 }

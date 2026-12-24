@@ -25,7 +25,7 @@ local function assert_eq(actual, expected, msg)
 end
 
 local function test_gate_invocation_is_bound_to_call_and_session()
-  local emitter = require("libs.chat-emitter")
+  local invocations = require("libs.invocation")
   local body = {
     id = "gate-1", caller_id = "scope/cap-1", from = "worker", approval_policy = "Default",
     invocation = {
@@ -33,12 +33,12 @@ local function test_gate_invocation_is_bound_to_call_and_session()
       capability_id = "scope/cap-1", principal = "subagent", creator_policy = "ReadOnly",
     },
   }
-  local accepted = assert(emitter.validate_gate_invocation(body, "session"))
+  local accepted = assert(invocations.validate_gate_call(body, "session"))
   assert_eq(accepted.creator_policy, "ReadOnly")
   assert_eq(accepted.run_id, "parent")
-  assert_eq(emitter.validate_gate_invocation(body, "stale"), nil)
+  assert_eq(invocations.validate_gate_call(body, "stale"), nil)
   body.caller_id = "scope/cap-2"
-  assert_eq(emitter.validate_gate_invocation(body, "session"), nil)
+  assert_eq(invocations.validate_gate_call(body, "session"), nil)
 end
 
 -- The MAG actor speaks JSON lines to its process: `{ from, body }` in, bare
@@ -46,7 +46,7 @@ end
 local function mag_owner()
   reset()
   local mag = require("nodes.mag_process")({ "mag-plugin" }, { publish = function() return false end },
-    { wire_open = function() return true end, close_wire = function() end })
+    require("libs.private-bodies").new())
   mag.child = { write = function(_, line) return nefor.engine.record_write(mag.name, line) end }
   return mag
 end

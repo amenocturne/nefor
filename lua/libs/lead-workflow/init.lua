@@ -26,14 +26,13 @@
 --   review.lua            whether a workflow may start
 --   run-registry.lua      the workflows started since the session was opened
 --   terminal-history.lua  those that ended before that
---   role.lua              the prompts of the lead and the workers
 
 local protocol = require("nefor.agentic_loop_protocol")
 local chat_protocol = require("nefor.chat_protocol")
 local graph = require("nefor.graph_protocol")
 local session_protocol = require("nefor.session_protocol")
 local tool_protocol = require("nefor.tool_protocol")
-local chat_emitter = require("libs.chat-emitter")
+local invocations = require("libs.invocation")
 local envelope = require("core.envelope")
 local event = require("core.event")
 local mag = require("libs.mag-workspace")
@@ -164,16 +163,6 @@ local function new(opts)
   local function show(body) publish("nefor-tui", body) end
   local function after(seconds, callback) nefor.process.after(seconds * 1000, callback) end
 
-  -- A reply that can't be encoded, such as one quoting a file that isn't UTF-8,
-  -- must still end the call: an agent waits for it.
-  local function reply(body)
-    if envelope.checked_emit_as(SOURCE, nil, body) then return end
-    if envelope.checked_emit_as(SOURCE, nil, tool_protocol.result { id = body.id, error_code = "output_rejected",
-      error = "lead-workflow: response could not be published; prior effects are unknown" }) then return end
-    publish(nil, protocol.capability_lost { authority = SOURCE,
-      message = "Lead-workflow response authority unavailable; accepted effects are unknown" })
-  end
-
   -- === Who calls, and its folder ===
 
   -- MAG stamps the call of an agent with its workflow and its node. The lead's
@@ -184,7 +173,7 @@ local function new(opts)
       if not session_id() then return nil, "no active session" end
       return { principal = "config", request_ids = {} }
     end
-    local stamp, reason = chat_emitter.validate_invocation(request.invocation)
+    local stamp, reason = invocations.validate(request.invocation)
     if not stamp then return nil, "invalid invocation provenance: " .. reason end
     local caller = { principal = stamp.principal, run_id = stamp.run_id, actor_id = stamp.actor_id,
       call_id = stamp.capability_id, conversation_id = stamp.conversation_id }
@@ -301,7 +290,7 @@ local function new(opts)
     if request.invocation == nil then
       return nil, "only an agent can start a workflow, and this call has no `invocation` that names one"
     end
-    local stamp, reason = chat_emitter.validate_gate_invocation(request, session_id())
+    local stamp, reason = invocations.validate_gate_call(request, session_id())
     if not stamp then return nil, reason end
     if request.approval_policy ~= stamp.creator_policy then
       return nil, "gate policy contradicts the creator's declaration"
@@ -396,8 +385,6 @@ local function new(opts)
         .. "operation when it must continue within one workflow." }
   end
 
-  local refused -- MAG would not start it; below, with the other ways a workflow ends
-
   local function start(call, judged)
     local model, reason = current_model()
     if not model then return call.err("mag apply: " .. reason) end
@@ -414,13 +401,12 @@ local function new(opts)
     call.run = run
     publish(nil, protocol.workflow_started { run_id = run.run_id, request_ids = run.request_ids })
 
-    local sent, unsent = envelope.checked_emit_as(SOURCE, "mag", graph.execute {
+    publish("mag", graph.execute {
       id = run.run_id, run_id = run.run_id, run_name = run.run_name, session_id = session_id(),
       parent_run_id = caller.run_id, conversation_id = caller.conversation_id,
       principal = "subagent", invocation_kind = "apply", invocation_label = file,
       artifact = judged.artifact, model_snapshot = model, params_overlay = agent_prompts(program, run),
     })
-    if not sent then return refused(run, "Execute not published: " .. tostring(unsent)) end
     local started = receipt(run, judged.hash)
     after(QUICK_S, function()
       if call.settled() then return end
@@ -481,8 +467,8 @@ local function new(opts)
   -- A model reads at most so much at once. A longer result is written to a file,
   -- whole, and what the model reads names it.
   local function long_result_file(run, text)
-    if not text or not output_file.should_dump(text) then return nil end
-    local _, path, reason = output_file.dump(session_id(), run.run_id, text)
+    if not text or not output_file.too_long(text) then return nil end
+    local path, reason = output_file.save(session_id(), run.run_id, text)
     if not path then
       nefor.log.warn("lead-workflow: could not write the full workflow result", { run_id = run.run_id, error = reason })
     end
@@ -608,7 +594,7 @@ local function new(opts)
 
   -- MAG would not start it, maybe after someone had asked it to stop. Its nodes
   -- never ran, so there is no tree.
-  refused = function(run, reason)
+  local function refused(run, reason)
     registry:close(run, "rejected", reason)
     finish(run, { error = reason, explained = "Execute rejected before starting: " .. reason,
       code = "execute_rejected", not_stopped = reason,
@@ -726,7 +712,7 @@ local function new(opts)
     call.ok { active = false, run_id = run_id, status = no.code, error_code = no.code, notice = no.message }
   end
 
-  source = tool.source { name = SOURCE, emit = reply, tools = tools({
+  source = tool.source { name = SOURCE, tools = tools({
     status = status, terminate = terminate, write = write, preview = preview,
     prepare = prepare_apply, judge = judge_apply, apply = apply,
   }, { quick = QUICK_S, stop = STOP_S }) }
@@ -840,7 +826,6 @@ local function new(opts)
     receive_msg = receive_msg,
     read_old = read_old,
     when_terminal_projection_ready = saved.when_ready,
-    _internals = { registry = registry },
   }
 end
 

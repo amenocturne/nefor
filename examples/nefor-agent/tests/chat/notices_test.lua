@@ -9,6 +9,10 @@ do -- an actor of the config can write these by hand, with anything in them, and
   chat.sends("go")
   chat.hears { kind = "chat.error.append", title = "Backup", message = failure, non_terminal = true }
   eq({ chat.lines()[2], chat.busy() }, { "error: Backup: no_space: disk full", true })
+  local for_chat = require("frontend.routes").live_routes({}, "tool-gate")
+  chat.hears(for_chat { kind = "tool-gate.advertise_error", decoded = { from = "tool-gate" },
+    body = { source = "own-tools", message = "Invalid display for echo" } })
+  eq({ chat.lines()[3], chat.busy() }, { "error: Tool advertisement rejected: own-tools: Invalid display for echo", true })
   chat.hears { kind = "chat.error.append" }
   eq(chat.busy(), false, "an error ends the turn, unless it says otherwise")
   chat.hears { kind = "chat.toast", text = failure }

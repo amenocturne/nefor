@@ -60,7 +60,7 @@ function M.deferred_project_notice(folders, startup_cwd)
   end
 
   local function prepare(resolve, done)
-    resolve(startup_cwd, nil, startup_cwd, function(scope, err)
+    resolve(startup_cwd, function(scope, err)
       if err then return done(nil, err) end
       here = scope.root
       done(true)

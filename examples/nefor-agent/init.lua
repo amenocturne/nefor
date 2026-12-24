@@ -126,7 +126,7 @@ local frontend = require("frontend.startup").prepare {
 -- A project can have instructions and skills of its own. Git knows where it begins, and
 -- the first prompt waits until that is known.
 local instructions = agent.find_project and require("frontend.instruction_startup").new {
-  peer = tools.git.name, prepare = agent.find_project, resolve = tools.gate.resolve_instruction_scope,
+  peer = tools.git.name, prepare = agent.find_project, resolve = tools.gate.resolve_scope,
   failed = frontend.fail,
 } or nil
 

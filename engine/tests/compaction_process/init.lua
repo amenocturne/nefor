@@ -99,7 +99,7 @@ actor.spawn(gate_actor({ BIN .. "/tool-gate" }))
 local mag = require("nodes.mag_process")({
   BIN .. "/mag-plugin", "--nodes", example .. "/nodes/declarations.json",
   "--tool-gate", "tool-gate",
-}, settlements, require("libs.compositors.private-tool-replies").new { source = source.name })
+}, settlements, require("libs.private-bodies").new())
 local pressure_exit
 if compile_pressure then mag.on_exit = function(code) pressure_exit(code) end end
 actor.spawn(mag)

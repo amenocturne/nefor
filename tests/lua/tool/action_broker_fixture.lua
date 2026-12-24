@@ -1,6 +1,6 @@
 local root = assert(os.getenv("FIXTURE_ROOT"))
 package.path = root .. "/lua/?.lua;" .. root .. "/lua/?/init.lua;"
-  .. root .. "/plugins/tool-gate/lua/?.lua;" .. root .. "/plugins/tool-gate/lua/?/init.lua;" .. package.path
+  .. package.path
 local runtime = require("core.actor")
 local sessions = assert(require("libs.sessions").new { root = nefor.fs.data_root() .. "/sessions" })
 -- Read the saved session before actors attach. Activate it when the backend is ready.
@@ -16,11 +16,9 @@ local actions = require("libs.actions.actor").new {
     losses = losses + 1
   end,
 }
-local adapter = assert(require("libs.compositors.tools").basic_actor_spec {
-  binary = "/bin/sh", actions = actions, gate = "gate", max_read_bytes = 1024,
-  classify_command = function() return "safe" end, classify_argv = function() return "safe" end,
-  decide_write = "safe", on_capability_lost = function() error("unexpected adapter loss") end,
-})
+local adapter = require("libs.compositors.tools").basic_actor_spec {
+  binary = "/bin/sh", actions = actions, gate = "gate", max_read_bytes = 1024, decide_write = "safe",
+}
 adapter.command = { "/bin/sh", "-c", [=[
   printf '%s\n' '{"ready":true}'
   for n in 1 2; do

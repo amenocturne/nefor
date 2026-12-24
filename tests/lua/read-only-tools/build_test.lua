@@ -21,8 +21,7 @@ nefor.engine.send = function(payload) sent[#sent + 1] = json.decode(payload).bod
 local function start(options)
   options.gate, options.skills_dir, options.instruction_cwd = "gate", ROOT .. "/skills", ROOT .. "/project"
   sent = {}
-  local actor, err = build(options)
-  if not actor then return nil, err end
+  local actor = build(options)
   local self = {}
   function self.hears(from, body)
     actor.receive_msg { origin = "step", payload = json.encode { type = "event", from = from, body = body } }
@@ -48,16 +47,14 @@ do -- a config gets the tools that it names, and its own
   eq(tools.offers, { "skill", "echo" })
   eq(tools.call("echo", { value = "x" }).output, "x")
   for problem, options in pairs {
-    ["unknown base tool 'gone'"] = { include = { "gone" } },
-    ["'skill' listed twice"] = { include = { "skill", "skill" } },
-    ["skill"] = { include = { "skill" }, extra_tools = { custom("skill") } },
+    ["there is no tool 'gone' to include"] = { gate = "gate", include = { "gone" } },
+    ["tool `skill` defined twice"] = { gate = "gate", include = { "skill" }, skills_dir = "/skills", extra_tools = { custom("skill") } },
+    ["skill needs skills_dir"] = { gate = "gate", include = { "skill" } },
+    ["discover_instruction_files needs instruction_cwd"] = { gate = "gate", include = { "discover_instruction_files" } },
+    ["discover_instruction_files needs instruction_actions"] = { gate = "gate", include = { "discover_instruction_files" }, instruction_cwd = "/" },
   } do
-    local ok, err = pcall(start, options)
+    local ok, err = pcall(build, options)
     assert(not ok and tostring(err):find(problem, 1, true), tostring(err))
-  end
-  for _, case in ipairs { { "skill", "skills_dir" }, { "discover_instruction_files", "instruction_cwd" } } do
-    local none, err = build { gate = "gate", include = { case[1] } }
-    assert(none == nil and err.message:find(case[2], 1, true))
   end
 end
 

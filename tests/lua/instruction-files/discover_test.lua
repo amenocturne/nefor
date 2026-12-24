@@ -21,10 +21,23 @@ local function found(result)
   for i, file in ipairs(result.files) do out[i] = file.relative_path end
   return out
 end
-local function discover(path, options)
+
+-- Git, which knows one repository.
+local git = { root = nil, fails = nil, asked = {} }
+local function git_root(folder, done)
+  git.asked[#git.asked + 1] = folder
+  if git.fails then return done(nil, { kind = "git_query", message = git.fails }) end
+  done(git.root)
+end
+local function new() return library.new { git_root = git_root } end
+
+-- What is found for a path. `instructions` can remember what was read.
+local function discover(path, options, instructions)
   options = options or {}
   options.cwd = ROOT
-  return assert(library.new().discover(path, options))
+  local result
+  ;(instructions or new()).discover(path, options, function(answer, err) result = assert(answer, err) end)
+  return result
 end
 
 files("AGENTS.md", "README.md", "sub/CLAUDE.md", "sub/deep/x", "node_modules/pkg/AGENTS.md", "a/b/c/AGENTS.md", "a/b/c/d/AGENTS.md")
@@ -32,24 +45,26 @@ files("AGENTS.md", "README.md", "sub/CLAUDE.md", "sub/deep/x", "node_modules/pkg
 -- === Where it looks ===
 
 do -- the folder and what is in it, four levels deep, without the folders of tools
-  local result = discover(".", { scope = "subfolders" })
+  local result = discover(".", { only_below = true })
   eq({ result.total, found(result) }, { 3, { "AGENTS.md", "a/b/c/AGENTS.md", "sub/CLAUDE.md" } })
-  eq(found(discover("sub", { scope = "subfolders" })), { "CLAUDE.md" })
-  eq(discover("node_modules", { scope = "subfolders" }).total, 0)
+  eq(found(discover("sub", { only_below = true })), { "CLAUDE.md" })
+  eq(discover("node_modules", { only_below = true }).total, 0)
 end
 
 do -- outside Git: from the nearest folder above that has one
   for path, root in pairs { ["sub/CLAUDE.md"] = "/sub", ["sub/deep"] = "/sub", ["sub/not there yet"] = "/sub", ["a/b"] = "" } do
     local result = discover(path)
-    eq({ result.root, result.resolved_scope }, { ROOT .. root, "nearest_ancestor" }, path)
+    eq({ result.root, result.scope }, { ROOT .. root, "nearest_ancestor" }, path)
   end
 end
 
 do -- in Git: the whole repository, however deep
   files("repo/AGENTS.md", "repo/1/2/3/4/5/6/CLAUDE.md")
-  assert(os.execute("git init --quiet " .. quote(ROOT .. "/repo")))
-  local result = discover("repo/1/2")
-  eq({ result.resolved_scope, found(result) }, { "git_repo", { "1/2/3/4/5/6/CLAUDE.md", "AGENTS.md" } })
+  git.root = ROOT .. "/repo"
+  local result = discover("repo/1/not there yet")
+  git.root = nil
+  eq(git.asked[#git.asked], ROOT .. "/repo/1")
+  eq({ result.scope, found(result) }, { "git_repo", { "1/2/3/4/5/6/CLAUDE.md", "AGENTS.md" } })
 end
 
 do -- links aren't followed, and a folder that can't be read doesn't hide the others
@@ -57,14 +72,14 @@ do -- links aren't followed, and a folder that can't be read doesn't hide the ot
   assert(os.execute("ln -s ../sub " .. quote(ROOT .. "/odd/linked")))
   assert(os.execute("ln -s open/AGENTS.md " .. quote(ROOT .. "/odd/CLAUDE.md")))
   assert(os.execute("chmod 000 " .. quote(ROOT .. "/odd/closed")))
-  local result = discover("odd", { scope = "subfolders" })
+  local result = discover("odd", { only_below = true })
   assert(os.execute("chmod 700 " .. quote(ROOT .. "/odd/closed")))
   eq(found(result), { "open/AGENTS.md" })
 end
 
 do -- the first fifty, and how to see the rest
   for i = 1, 55 do files(("many/%02d/AGENTS.md"):format(i)) end
-  local result = discover("many", { scope = "subfolders" })
+  local result = discover("many", { only_below = true })
   eq({ #result.files, result.files[50].relative_path }, { 50, "50/AGENTS.md" })
   local text = display.format_discovery(result)
   assert(text:find("status: truncated results, shown first 50 out of 55", 1, true) and text:find("on a narrower path", 1, true))
@@ -73,61 +88,73 @@ end
 -- === What the agent reads ===
 
 do
-  local instructions = library.new()
+  local instructions = new()
   local function text(options)
-    options.cwd, options.scope, options.principal = ROOT, "subfolders", "lead"
-    return display.format_discovery(instructions.discover("sub", options))
+    options.only_below, options.principal = true, "lead"
+    return display.format_discovery(discover("sub", options, instructions))
   end
   local head = "Instruction files for " .. ROOT .. "/sub\nstatus: all files shown\n\n"
   eq(text {}, head .. "unread\n- CLAUDE.md")
-  instructions.mark_read_for_tool_call("lead", "read_file", { path = "CLAUDE.md", cwd = "sub" }, ROOT)
+instructions.remind("lead", { tool = "read_file", args = { path = "CLAUDE.md", cwd = "sub" } }, ROOT, error, function() end)
   eq(text {}, head .. "read\n- CLAUDE.md")
   eq(text { unread_only = true }, "No instruction files found for " .. ROOT .. "/sub.")
 end
 
 -- === Reminders ===
 
--- An agent, and the reminders that it got. `fails` is why it gets none now.
-local function agent(name)
-  local self = { got = {} }
-  function self.valid() return name ~= nil end
-  function self.principal_key() return name end
-  function self.notice(text, options)
-    if self.fails then return nil, { message = self.fails } end
-    self.got[#self.got + 1] = options.path
-    self.text = text
-    return true
-  end
-  return self
+local function learn_read_file(instructions)
+  instructions.learn_tools { { name = "read_file", context = { folders = { { from = "file_path", arg = "path" } } } }, { name = "calculate" } }
 end
 
-do -- each agent hears once of a folder, the first time that it uses it
-  local instructions = library.new()
-  instructions.record_tool_contexts_from_advertise { tools = { { name = "read_file", context = { folders = { { from = "file_path", arg = "path" } } } },
-    { name = "calculate" } } }
-  local function uses(who, path) return instructions.emit_reminders_for_tool_call("read_file", { path = path }, who, ROOT) end
-  local lead, worker = agent("lead"), agent("worker")
-  lead.fails = "refused"
-  eq(select(2, uses(lead, "sub/x")).message, "refused")
-  lead.fails = nil
-  eq({ uses(lead, "sub/x"), uses(lead, "sub/y"), uses(lead, "a/x"), uses(worker, "sub/x") }, { 1, 0, 1, 1 })
-  eq({ lead.got, worker.got }, { { ROOT .. "/sub", ROOT }, { ROOT .. "/sub" } })
-  eq(lead.text:match("^[^\n]*"), "Local instruction files available for " .. ROOT)
-  assert(lead.text:find("- AGENTS.md", 1, true) and lead.text:find("Contents are not loaded automatically", 1, true))
-  eq({ uses(agent(nil), "sub/x"), (instructions.emit_reminders_for_tool_call("calculate", {}, lead, ROOT)) }, { 0, 0 })
-  eq(uses(lead, "/bin/x"), 0, "nothing to say of a folder without any")
+do -- each agent hears once of a folder, the first time that it uses it, and what it knows can be saved
+  local saved = {}
+  local instructions = library.new { git_root = git_root, on_learned = function(...) saved[#saved + 1] = table.pack(...) end }
+  learn_read_file(instructions)
+  local text
+  local function uses(who, path, tool)
+    local folders = {}
+    instructions.remind(who, { tool = tool or "read_file", args = { path = path } }, ROOT, function(notice, root)
+      text = notice
+      folders[#folders + 1] = root
+    end, function(err) folders.failed = err and err.message end)
+    return folders
+  end
+  git.fails = "cannot start Git"
+  eq(uses("lead", "sub/x"), { failed = "cannot start Git" })
+  git.fails = nil
+  eq({ uses("lead", "sub/x"), uses("lead", "sub/y"), uses("lead", "a/x"), uses("worker", "sub/x") },
+    { { ROOT .. "/sub" }, {}, { ROOT }, { ROOT .. "/sub" } })
+  eq(text, "Local instruction files available for " .. ROOT .. "/sub\nstatus: all files shown\n\nunread\n- CLAUDE.md\n\n"
+    .. "Contents are not loaded automatically. Read any that seem relevant.")
+  eq({ uses("lead", nil), uses("lead", 7), uses("lead", "sub/x", "calculate"), uses("lead", "sub/x", "unknown") }, { {}, {}, {}, {} })
 
-  local popen = io.popen
-  io.popen = function() return nil, "cannot start Git" end
-  local count, err = uses(agent("another"), "sub/x")
-  io.popen = popen
-  eq({ count, err.message }, { 0, "cannot start Git" })
+  eq(uses("lead", "/bin/later"), {}, "nothing to say of a folder without any")
+  files("later/x")
+  git.root = ROOT .. "/later"
+  eq(uses("lead", "later/x"), {})
+  files("later/AGENTS.md")
+  eq(uses("lead", "later/x"), { ROOT .. "/later" }, "it has some now")
+  git.root = nil
+  uses("lead", "sub/CLAUDE.md")
+  uses("lead", "sub/CLAUDE.md")
+
+  local reopened = new()
+  learn_read_file(reopened)
+  for i, row in ipairs(saved) do
+    if row[1] == "lead" then reopened.restore_memory(table.unpack(row, 1, 4)) end
+    saved[i] = table.concat(row, " ", 1, 3):gsub(ROOT, "")
+  end
+  eq(saved, { "lead reminder /sub", "lead reminder ", "worker reminder /sub", "lead reminder /later", "lead read /sub/CLAUDE.md" })
+  reopened.remind("lead", { tool = "read_file", args = { path = "sub/x" } }, ROOT, error, function() end)
+  eq(discover("sub", { principal = "lead" }, reopened).files, { { relative_path = "CLAUDE.md", read = true } })
 end
 
 do -- which folders a call uses is up to the tool
-  local instructions = library.new()
+  local instructions = new()
   for from, case in pairs { directory = { "sub", "/sub" }, file_path = { "sub/deep", "/sub" }, path_or_file = { "sub/deep", "/sub/deep" }, cwd = { "a/./b/", "/a/b" } } do
-    instructions.record_tool_contexts_from_advertise { tools = { { name = from, context = { folders = { { from = from, arg = "path" }, { from = from, arg = "path" } } } } } }
-    eq(instructions.folders_for_tool_call(from, { path = case[1] }, ROOT), { ROOT .. case[2] }, from)
+    instructions.learn_tools { { name = from, context = { folders = { { from = from, arg = "path" }, { from = from, arg = "path" } } } } }
+    eq(instructions.folders_of_call(from, { path = case[1] }, ROOT), { ROOT .. case[2] }, from)
   end
+  instructions.learn_tools { { name = "edit", context = { folders = { { from = "file_path" }, { from = "directory", arg = "out", default = "build" } } } } }
+  eq(instructions.folders_of_call("edit", { path = "x/y", cwd = "a" }, ROOT), { ROOT .. "/a/x", ROOT .. "/a/build" })
 end

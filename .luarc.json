@@ -10,8 +10,7 @@
       "examples/nefor-agent/?.lua",
       "examples/nefor-agent/?/init.lua",
       "plugins/chatgpt/lua/?.lua",
-      "plugins/openai/lua/?.lua",
-      "plugins/tool-gate/lua/?.lua"
+      "plugins/openai/lua/?.lua"
     ]
   },
   "workspace": {

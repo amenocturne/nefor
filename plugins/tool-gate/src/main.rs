@@ -3,7 +3,7 @@
 //! A JSON-lines program between the agents that call tools and the sources
 //! that run them. It reads one bus message per line, `{"from", "body"}`, and
 //! writes one message body per line. Its actor
-//! (`libs.compositors.tools.gate_spec`) carries both to and from the bus.
+//! (`libs.compositors.gate`) carries both to and from the bus.
 //!
 //! ```text
 //! source  tools.advertise ─▶ [registry] ─▶ tool.register           what can be called

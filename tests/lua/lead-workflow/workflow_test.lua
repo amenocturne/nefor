@@ -569,6 +569,5 @@ do -- an answer that can't be sent, such as one with half a character, still end
   T.compiled()
   json.encode = encode
   eq(call.result().error_code, "output_rejected")
-  has(call.result().error, "prior effects are unknown")
   eq(type(T.ask("mag-status", {}).active), "table", "the next call works")
 end

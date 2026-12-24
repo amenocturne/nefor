@@ -5,8 +5,8 @@ runs. It does not know what any tool does: the tool judges the call, and the gat
 an answer according to the caller's policy and the permission mode.
 
 It is a plain program with JSON lines. It writes `{"ready":true}`, reads bus messages as
-`{"from", "body"}` and writes bodies. Its actor, `gate_spec` in
-[`lua/libs/compositors/tools.lua`](../../lua/libs/compositors/tools.lua), carries both to
+`{"from", "body"}` and writes bodies. Its actor,
+[`lua/libs/compositors/gate.lua`](../../lua/libs/compositors/gate.lua), carries both to
 and from the bus, and announces it as `tool-gate.hello`.
 
 ## What happens to a call

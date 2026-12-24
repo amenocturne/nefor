@@ -1,217 +1,181 @@
+-- The actor that does things for others: it reads and writes files, runs commands and asks
+-- git, each through a program attached to it.
+--
+--   caller ── action.request ──> this actor ── invoke ──> program
+--   caller <── action.stream ─── this actor <── stream ── program
+--   caller <── action.result ─── this actor <── result ── program
+--
+-- It doesn't decide whether something may be done: who sends a request has asked before.
+-- contracts.lua says which operations there are, and which program does each.
 local action = require("nefor.action_protocol")
-local native = require("nefor.tool_protocol")
 local contracts = require("libs.actions.contracts")
 local envelope = require("core.envelope")
 local event = require("core.event")
 local model_context = require("libs.model-context")
-local private_replies = require("libs.actions.private-replies")
+local private_bodies = require("libs.private-bodies")
+
+local PROGRAM_LOST = "Capability backend lost; accepted outcomes are unknown"
+
 local M = {}
 
+-- `opts`:
+--
+--   name                            of the actor
+--   on_loss(program, message)       a program ended, and what was open has its error
+--   before_dispatch(request, go_on) optional: something to do before a request is carried
+--                                   out. `go_on()` carries it out
 function M.new(opts)
-  local name, on_loss = assert(opts.name), assert(opts.on_loss)
-  local peers, callers, private = {}, {}, {}
-  local function publish(entry, message, fields)
-    fields.id, fields.caller = entry.id, entry.caller
-    return envelope.checked_emit_as(name, nil, message(fields))
+  local name = opts.name
+  local actor = { name = name }
+  local programs = {} -- by name: { client, state = "starting" | "live" | "lost", asked }
+  local open = {}     -- the requests without an answer, by their caller and its id
+  local private = {}  -- how the callers of private_answers get theirs
+
+  local function key(caller, id) return caller .. "\n" .. id end
+
+  local function answer(request, fields)
+    fields.id, fields.caller = request.id, request.caller
+    local result = action.result(fields)
+    local leave = private[request.caller]
+    if leave then return leave(result) end
+    envelope.emit_as(name, nil, result)
   end
 
-  local function remove(entry)
-    entry.backend.pending[entry.native_id] = nil
-    local active = callers[entry.caller]
-    active[entry.id] = nil
-    if not next(active) then callers[entry.caller] = nil end
+  local function close(request)
+    open[key(request.caller, request.id)] = nil
+    request.program.asked[request.native_id] = nil
   end
 
-  local function reply(entry, fields)
-    if entry.private then
-      fields.id, fields.caller = entry.id, entry.caller
-      fields = action.result(fields)
-      if entry.private.finish(entry.slot, fields) or entry.private.finish(entry.slot, action.result {
-        id = entry.id, caller = entry.caller,
-        error = "Capability response publication failed; prior effects are unknown",
-        error_code = "output_rejected",
-      }) then return true end
-      entry.private.fail(entry.slot)
-      return false
+  -- Who asks for a repository can tell that git is gone from a folder that has none.
+  local function code_of_loss(operation)
+    return operation == "git_worktree_root" and "backend_unavailable" or nil
+  end
+
+  local function lose(program_name)
+    local program = programs[program_name]
+    if not program or program.state == "lost" then return end
+    program.state = "lost"
+    for _, request in pairs(program.asked) do
+      close(request)
+      answer(request, { error = PROGRAM_LOST, error_code = code_of_loss(request.operation) })
     end
-    if publish(entry, action.result, fields) then return true end
-    return publish(entry, action.result, {
-      error = "Capability response publication failed; prior effects are unknown",
-      error_code = "output_rejected",
-    })
+    opts.on_loss(program_name, PROGRAM_LOST)
   end
 
-  local function terminal(entry, fields)
-    if entry.native_id then remove(entry) end
-    return reply(entry, fields)
+  -- Dropping a request undoes nothing: a file stays written. Only a command is stopped, and
+  -- when it has, nobody hears of it.
+  local function drop(request)
+    close(request)
+    if request.cancellable then request.program.client.cancel(request.native_id) end
   end
 
-  local function response_lost(entry)
-    on_loss(entry.peer, "Capability response authority unavailable; accepted outcomes are unknown")
+  local function carry_out(request, args)
+    -- While it waited, it can have been dropped, or have failed with its program.
+    if open[key(request.caller, request.id)] ~= request then return end
+    local sent, problem = request.program.client.invoke(request.native_id, request.operation, args)
+    if sent then return end
+    close(request)
+    answer(request, { error = "Capability invocation refused: " .. problem.message,
+      error_code = problem.code == "unavailable" and code_of_loss(request.operation) or nil })
   end
 
-  local function settle(entry, fields)
-    if not terminal(entry, fields) then response_lost(entry) end
-  end
-
-  local function lose(peer, backend, message)
-    if backend.state == "lost" then return end
-    backend.state = "lost"
-    local unpublished = false
-    for _, entry in pairs(backend.pending) do
-      remove(entry)
-      if not reply(entry, { error = message, error_code = entry.root_query and "backend_unavailable" or nil }) then
-        unpublished = true
-      end
+  local function take_request(caller, body)
+    local operation = body.operation
+    local request = { id = body.id, caller = caller, operation = operation }
+    if open[key(caller, body.id)] then return end
+    local contract, problem = contracts.validate(operation, body.args)
+    if not contract then return answer(request, { error = problem }) end
+    local program = programs[contract.peer]
+    if not program or program.state ~= "live" then
+      return answer(request, { error = "Action backend is not ready", error_code = code_of_loss(operation) })
     end
-    if unpublished or not (opts.settle_loss and opts.settle_loss(peer)) then
-      on_loss(peer, message)
+    request.program, request.cancellable = program, contract.cancellable
+    -- An id of its own: two callers can use the same one, and a caller can use one again
+    -- while a late answer to the first is on its way.
+    request.native_id = envelope.next_id("native-action")
+    request.shows_image = operation == "read_image" and body.image_reference == true
+    open[key(caller, body.id)] = request
+    program.asked[request.native_id] = request
+    -- Asking for a repository is part of what is done before other requests.
+    if opts.before_dispatch and operation ~= "git_worktree_root" then
+      return opts.before_dispatch(body, function() carry_out(request, body.args) end)
     end
+    carry_out(request, body.args)
   end
 
-  local function cancel_native(entry)
-    if not entry.cancellable then return end
-    local ok, fault = entry.backend.client.cancel(entry.native_id)
-    if not ok then
-      nefor.log.warn("Action cancellation refused; prior effects are unknown", {
-        peer = entry.peer, caller = entry.caller, id = entry.id, code = fault.code, error = fault.message,
-      })
-    end
-  end
-
-  local function detach_caller(caller)
-    local active = callers[caller]
-    if not active then return end
-    for _, entry in pairs(active) do
-      remove(entry)
-      if entry.peer ~= caller and entry.backend.state == "live" then cancel_native(entry) end
-    end
-  end
-
-  local function process_lost(peer)
-    detach_caller(peer)
-    local backend = peers[peer]
-    if backend then lose(peer, backend, "Capability backend lost; accepted outcomes are unknown") end
-  end
-
-  local function receive(raw)
-    local ev = event.decode(raw)
-    if not ev or ev.decoded.type ~= "event" or (raw.target ~= nil and raw.target ~= name) then return end
-    local env, body = ev.decoded, ev.body
-    if raw.origin ~= "step" or body.executor ~= name then return end
-    local id, caller = body.id, env.from
-    if type(id) ~= "string" or id == "" or type(caller) ~= "string" or caller == "" then return end
-    local active = callers[caller]
-    local existing = active and active[id]
-    if body.kind == action.request.kind then
-      -- A producer can reuse an id after settlement or cancellation, but
-      -- cannot replace an outstanding request. Native replies use a fresh id.
-      if existing then return end
-      local entry = { id = id, caller = caller }
-      if private[caller] then
-        entry.private = private[caller]
-        if body.operation ~= "read_file" then return end
-        entry.slot = entry.private.claim(raw, id)
-        if not entry.slot then return end
-      end
-      local spec, err = contracts.validate(body.operation, body.args)
-      if not spec then return settle(entry, { error = err }) end
-      local backend = peers[spec.peer]
-      entry.peer, entry.backend, entry.cancellable = spec.peer, backend, spec.cancellable
-      entry.root_query = body.operation == "git_worktree_root"
-      if not backend or backend.state ~= "live" then
-        return settle(entry, { error = "Action backend is not ready",
-          error_code = entry.root_query and "backend_unavailable" or nil })
-      end
-      entry.native_id = envelope.next_id("native-action")
-      entry.image_reference = body.operation == "read_image" and body.image_reference == true
-      if not active then active = {}; callers[caller] = active end
-      active[id] = entry
-      backend.pending[entry.native_id] = entry
-      local function invoke()
-        -- A held request can be cancelled or lose its backend while it waits.
-        local waiting = callers[caller]
-        if not waiting or waiting[id] ~= entry or backend.state ~= "live" then return end
-        local ok, fault = backend.client.invoke(entry.native_id, body.operation, body.args)
-        if ok then
-          if opts.on_dispatch then opts.on_dispatch(env) end
-        else
-          local unavailable = fault.code == "unavailable"
-          settle(entry, { error = "Capability invocation refused: " .. fault.message,
-            error_code = entry.root_query and unavailable and "backend_unavailable" or nil })
-        end
-      end
-      -- Composition may finish work that must precede the effect (instruction
-      -- scope) before the native call. Root queries serve that work and never wait.
-      if opts.before_dispatch and not entry.root_query then
-        local proceeded = false
-        opts.before_dispatch(env, function()
-          if proceeded then return end
-          proceeded = true
-          invoke()
-        end)
-      else
-        invoke()
-      end
-    elseif body.kind == action.cancel.kind and existing and not existing.private then
-      -- Dropping the waiter neither rolls back file/Git effects nor confirms
-      -- that a running process stopped. Late replies have no waiter.
-      remove(existing)
-      cancel_native(existing)
+  function actor.receive_msg(entry)
+    if entry.origin ~= "step" or (entry.target ~= nil and entry.target ~= name) then return end
+    local row = event.decode(entry)
+    if not row or row.decoded.type ~= "event" or row.body.executor ~= name then return end
+    if row.kind == action.request.kind then
+      take_request(row.decoded.from, row.body)
+    elseif row.kind == action.cancel.kind then
+      local request = open[key(row.decoded.from, row.body.id)]
+      if request then drop(request) end
     end
   end
 
-  local function result_fields(entry, body)
-    local fields = { output = body.output, error = body.error }
-    if entry.image_reference and not native.has_error(body) and model_context.is_image_media(body.output) then
+  local function report(request, reply)
+    close(request)
+    local fields = { output = reply.output, error = reply.error }
+    if request.shows_image and reply.error == nil and model_context.is_image_media(reply.output) then
       fields.image_occurrence = envelope.uuid_lite()
     end
-    return fields
+    answer(request, fields)
   end
 
-  -- Attach a backend process through `client`, whose `invoke(id, operation,
-  -- args)` and `cancel(id)` return `ok, fault` for queue admission. The
-  -- process's owner reports back through the returned handle.
-  local function attach_peer(peer, client)
-    assert(not peers[peer], "Action backend already bound: " .. peer)
-    local backend = { client = client, state = "starting", pending = {} }
-    peers[peer] = backend
+  -- Lets a program do its operations. `client.invoke(id, operation, args)` and
+  -- `client.cancel(id)` pass them on; `invoke` returns true, or nil and why not, with a
+  -- `code` and a `message`. What the program says comes back through what this returns.
+  function actor.attach_peer(program_name, client)
+    local program = { client = client, state = "starting", asked = {} }
+    programs[program_name] = program
     return {
-      -- True when the peer is now live, so its owner can announce it.
+      -- It takes requests now. False when it has already ended.
       ready = function()
-        if backend.state == "lost" then return false end
-        backend.state = "live"
+        if program.state == "lost" then return false end
+        program.state = "live"
         return true
       end,
-      result = function(id, body)
-        local entry = backend.pending[id]
-        if entry then settle(entry, result_fields(entry, body)) end
+      result = function(native_id, reply)
+        local request = program.asked[native_id]
+        if request then report(request, reply) end
       end,
-      stream = function(id, body)
-        local entry = backend.pending[id]
-        if entry and entry.private then
-          settle(entry, { error_code = "output_rejected", error = "Unexpected stream from read capability" })
-        elseif entry and not publish(entry, action.stream, {
-          stream = body.stream, text = body.text, skipped_bytes = body.skipped_bytes,
-        }) then
-          local replied = terminal(entry, { error_code = "output_rejected",
-            error = "Capability stream publication failed; prior effects are unknown" })
-          cancel_native(entry)
-          if not replied then response_lost(entry) end
-        end
+      stream = function(native_id, piece)
+        local request = program.asked[native_id]
+        if not request then return end
+        envelope.emit_as(name, nil, action.stream { id = request.id, caller = request.caller,
+          stream = piece.stream, text = piece.text, skipped_bytes = piece.skipped_bytes })
       end,
     }
   end
 
-  local function private_reply_binding(requester)
-    assert(not private[requester], "Action private requester already bound")
-    local binding = private_replies.new(name, requester)
-    private[requester] = binding
-    return { request = binding.request, detach = binding.detach, take = binding.take }
+  -- The answers to this caller stay off the bus, which gets a receipt of each. The caller
+  -- gets those whose ids it `expects`, in exchange for the receipt.
+  function actor.private_answers(caller)
+    local bodies, expected = private_bodies.new(), {}
+    private[caller] = function(result)
+      if not expected[result.id] then return end
+      expected[result.id] = nil
+      bodies.leave(name, { kind = action.pending_result_kind }, result)
+    end
+    return {
+      expect = function(id) expected[id] = true end,
+      forget = function(id) expected[id] = nil end,
+      take = bodies.take,
+    }
   end
 
-  return { name = name, receive_msg = receive, attach_peer = attach_peer,
-    private_reply_binding = private_reply_binding, process_lost = process_lost }
+  -- A program or a caller ended. What it asked for is dropped, and what was asked of it
+  -- fails.
+  function actor.process_lost(peer)
+    for _, request in pairs(open) do
+      if request.caller == peer then drop(request) end
+    end
+    lose(peer)
+  end
+
+  return actor
 end
 
 return M

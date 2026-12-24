@@ -79,7 +79,7 @@ local function setup(empty)
     local id = 'mag-run-terminal'
     rows[2] = frame(graph.execute { run_id = id, id = id, session_id = 'session',
       run_name = 'terminal', principal = 'subagent' }, 'lead-workflow', { target = 'mag' })
-    rows[3] = frame(graph.run_started { run_id = id, session_id = 'session',
+    rows[3] = frame(graph.run_started { run_id = id, session_id = 'session', scope = 'r1',
       run_name = 'terminal', principal = 'subagent' }, 'mag')
     rows[4] = frame(graph.run_result { run_id = id, in_reply_to = id, status = 'completed',
       output = 'must not cross' }, 'mag')

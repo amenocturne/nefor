@@ -1,7 +1,8 @@
 -- The way of a call to a file or a command: from the gate or from MAG, through
 -- the actions, to a line for the program that does it, and back.
-package.path = _repo_root .. "/plugins/tool-gate/lua/?/init.lua;" .. _repo_root .. "/plugins/tool-gate/lua/?.lua;" .. package.path
 local tools = require("libs.compositors.tools")
+local new_gate = require("libs.compositors.gate").new
+local private_bodies = require("libs.private-bodies")
 local action = require("nefor.action_protocol")
 local new_actions = require("libs.actions.actor").new
 local eq, json = dofile(_repo_root .. "/tests/lua/conversation-manager/harness.lua").eq, nefor.json
@@ -9,7 +10,6 @@ local eq, json = dofile(_repo_root .. "/tests/lua/conversation-manager/harness.l
 -- === One bus, with what is on it ===
 
 local sent, waiting, actors, losses, running
-local refused = {} -- the kinds that can't be encoded, as if they had half a character in them
 
 -- Everyone reads what is published, in order.
 local function run()
@@ -28,16 +28,6 @@ nefor.engine.send = function(payload, target)
   sent[#sent + 1] = message
   waiting[#waiting + 1] = { origin = "step", target = target, payload = payload }
 end
-nefor.engine.try_send = function(payload)
-  nefor.engine.send(payload)
-  return true
-end
-local encode = json.encode
-json.encode = function(value)
-  if type(value) == "table" and value.body and refused[value.body.kind] then return nil, "not UTF-8" end
-  return encode(value)
-end
-
 local function says(from, body)
   nefor.engine.send(json.encode { type = "event", from = from, body = body })
   run()
@@ -84,7 +74,7 @@ local function fresh(options, action_options)
   action_options = action_options or {}
   action_options.name, action_options.on_loss = "actions", lost
   actions = new_actions(action_options)
-  local settings = { gate = "tool-gate", binary = "/bin/basic-tools", actions = actions, on_capability_lost = lost, max_read_bytes = 12345,
+  local settings = { gate = "tool-gate", binary = "/bin/basic-tools", actions = actions, max_read_bytes = 12345,
     decide_write = function(args)
       if args.path == "scratch.txt" then return "safe" end
       return "denied", "the destination is not scratch.txt"
@@ -112,18 +102,11 @@ local SLEEP = { script = "sleep 9", cwd = ".", timeout = NO_TIMEOUT }
 
 -- === Settings, and what is offered ===
 
-for problem, change in pairs {
-  ["basic_actor_spec binary"] = function(s) s.binary = nil end,
-  ["on_capability_lost must be a function"] = function(s) s.on_capability_lost = "no" end,
-  ["max_read_bytes must be a positive integer"] = function(s) s.max_read_bytes = 0 end,
-  ["decide_write is not defined"] = function(s) s.decide_write = nil end,
-} do
-  local settings = { gate = "tool-gate", binary = "/bin/basic-tools", actions = new_actions { name = "actions", on_loss = error },
-    max_read_bytes = 1, on_capability_lost = error, decide_write = "safe" }
-  change(settings)
-  local ok, spec, err = pcall(tools.basic_actor_spec, settings)
-  assert(not ok or spec == nil, problem)
-  has(ok and err.message or spec, problem)
+do -- a config has to say what a write means
+  local ok, problem = pcall(tools.basic_actor_spec, { gate = "tool-gate", binary = "/bin/basic-tools", max_read_bytes = 1,
+    actions = new_actions { name = "actions" } })
+  assert(not ok)
+  has(problem, "decide_write is not defined")
 end
 
 do -- the gate and everyone else hear of the tools once the program is ready
@@ -285,7 +268,6 @@ do -- the folder's instructions come first, now or later, and the action runs on
   act("mag", "read", "read_file", { path = "x" })
   eq(#files.lines, 0)
   go()
-  go()
   eq(#files.lines, 1)
   files.answers("text")
   eq(last("action.result", "read").output, "text")
@@ -293,43 +275,6 @@ do -- the folder's instructions come first, now or later, and the action runs on
   stop("mag", "stopped")
   go()
   eq(#files.lines, 1)
-end
-
--- === What can't be published ===
-
-do -- a decision that the bus doesn't take is an error, and nothing runs
-  fresh()
-  refused = { ["tool.prepared"] = true }
-  gate("prepare", "read", "read_file", { path = "x" }, "ReadOnly")
-  eq({ answer("read").error_code, files.lines, losses }, { "output_rejected", {}, {} })
-  refused = { ["tool.prepared"] = true, ["tool.result"] = true }
-  gate("prepare", "again", "read_file", { path = "x" }, "ReadOnly")
-  refused = {}
-  eq({ files.lines, #losses }, { {}, 1 }, "when not even that can be said, the tools are lost")
-end
-
-do -- a command whose output the bus doesn't take is stopped, and its caller hears it
-  fresh()
-  act("mag", "command", "shell.script", SLEEP)
-  local id = files.last().id
-  refused = { ["action.stream"] = true }
-  files.says { id = id, stream = "stdout", text = "\u{fffd}" }
-  refused = {}
-  eq(files.last(), { id = id, operation = "capability.cancel" })
-  eq({ last("action.result").error_code, losses }, { "output_rejected", {} })
-  local before = #sent
-  files.says { id = id, output = "late" }
-  stop("mag", "command")
-  eq({ #sent - 1, #files.lines }, { before, 2 })
-
-  -- With no way left to answer or to stop it, the program is lost. That is said once.
-  act("mag", "command", "shell.script", SLEEP)
-  id = files.last().id
-  refused, files.refuse = { ["action.stream"] = true, ["action.result"] = true }, { code = "invalid_framing", message = "bad line" }
-  files.says { id = id, stream = "stdout", text = "x" }
-  refused = {}
-  files.says { id = id, output = "late" }
-  eq({ #losses, losses[1][1] }, { 1, "basic-tools" })
 end
 
 do -- a line that nefor can't handle fails its own call, not those around it
@@ -396,7 +341,7 @@ end
 
 do -- they run in MAG's order, also when the folder of a later one is known first
   local known = {}
-  fresh { observe_file_dispatch = function(call, done) known[call.body.id] = done end }
+  fresh { before_dispatch = function(request, go_on) known[request.id] = go_on end }
   execute("one", "read_image", { path = "one" })
   execute("two", "read_image", { path = "two" })
   known.two()
@@ -431,29 +376,29 @@ do -- what is read goes to MAG without being saved twice; the bus carries only a
   eq(#sent, before)
 end
 
-do -- too many at once, or too much, is an error for that one alone
-  fresh()
-  for i = 1, 128 do execute("read" .. i, "read_file", { path = "x" }) end
-  execute("too many", "read_file", { path = "x" })
-  has(answer("too many").error, "publication failed")
-  execute("nobody", "read_file", { path = "x" }, { subscribed = false })
-  eq(#files.lines, 129, "one that nobody waits for takes no place")
-  says("mag", { kind = "basic-tools.file.detach", id = "read1" })
-  execute("a place", "read_file", { path = "x" })
-  eq(#files.lines, 130)
+do -- with a place to leave it, MAG gets what was read there
+  local replies = private_bodies.new()
+  fresh { file_replies = replies }
+  execute("read", "read_file", { path = "x" })
+  files.answers("the text")
+  local receipt = last("tool.result.pending", "read")
+  eq({ receipt.failed, answer("read") }, { false, {} })
+  local reply = replies.take(receipt)
+  eq({ reply.id, reply.name, reply.output, replies.take(receipt) }, { "read", "read_file", "the text" })
 
-  running = true -- the marks wait on the bus
-  files.says { id = files.lines[2].id, output = ("a"):rep(4 * 1024 * 1024 - 140 * 1024) }
-  files.says { id = files.lines[3].id, output = ("b"):rep(64 * 1024) }
-  running = false
-  run()
-  assert(answer("read2").output)
-  eq({ answer("read3").output, answer("read3").error_code }, { nil, "output_rejected" })
+  execute("left", "read_file", { path = "x" })
+  says("mag", { kind = "basic-tools.file.detach", id = "left" })
+  local before = #sent
+  files.answers("the text")
+  eq(#sent, before, "MAG doesn't wait for it any more")
+
+  execute("gone", "read_file", { path = "x" })
+  files.says { id = files.last().id, error = "no such file" }
+  eq(last("tool.result.pending", "gone").failed, true)
 end
 
 do -- MAG is gone: a read is forgotten, a write that waited is given up, and that is no loss of the tools
-  local replies = require("libs.compositors.private-tool-replies").new { source = "basic-tools" }
-  fresh { private_file_result_transport = replies, prepared_writes = { cwd = "/tree", decide = function() return "safe" end } }
+  fresh { file_replies = private_bodies.new(), prepared_writes = { cwd = "/tree", decide = function() return "safe" end } }
   execute("read", "read_file", { path = "x" })
   local read = files.last().id
   says("tool-gate", { kind = "basic-tools.tool.prepare", id = "write", file_approval_id = "outer", name = "write_file",
@@ -465,58 +410,6 @@ do -- MAG is gone: a read is forgotten, a write that waited is given up, and tha
   files.says { id = "write", output = { handle = "h", resolved = "/tree/y" } }
   for i = before + 1, #sent do assert(sent[i].body.kind:find("^action")) end
   eq({ #files.lines, files.last(), losses }, { 3, { id = "write", operation = "write.discard" }, {} })
-end
-
-do -- a read whose answer couldn't reach MAG
-  local disconnected, told = 0, 0
-  fresh { private_file_result_transport = { bind_source = function() end, reserve = function() end,
-    disconnect = function() disconnected = disconnected + 1 end }, on_private_file_reply_lost = function() told = told + 1 end }
-  execute("read", "read_file", { path = "x" })
-  eq({ disconnected, told, losses, files.lines }, { 1, 1, {}, {} })
-end
-
-do -- what MAG is told stays in order, and stops at the first line that it doesn't take
-  local module = require("libs.compositors.private-tool-replies")
-  local function deliver(refuses, code, ...)
-    local marks, told, retired = {}, {}, 0
-    local replies = module.new { source = "basic-tools", try_send = function(payload)
-      local mark = json.decode(payload)
-      mark.private_tool_marker_payload = payload
-      marks[mark.body.id] = mark
-      return true
-    end }
-    replies.bind_source(function() retired = retired + 1 end)
-    for _, id in ipairs { "a", "b" } do
-      assert(replies.publish(replies.reserve(id, "read_file"), { kind = "tool.result", id = id, name = "read_file", output = id }))
-    end
-    local function tells(name)
-      if name == refuses then return nil, { code = code, message = "refused" } end
-      told[#told + 1] = name
-      return true
-    end
-    local egress = module.mag_egress { transport = replies,
-      ordinary = function(messages)
-        for _, message in ipairs(messages) do
-          local ok, err = tells(message.body.kind)
-          if not ok then return ok, err end
-        end
-        return true
-      end,
-      deliver = function(_, line) return tells(json.decode(line).body.output or "an error") end }
-    local messages = {}
-    for i, name in ipairs { ... } do messages[i] = marks[name] or { body = { kind = name } } end
-    local ok = egress(messages)
-    assert(replies.reserve("later", "read_file"), "until its process is lost, MAG may still be told")
-    eq(retired, 0)
-    replies.disconnect()
-    replies.disconnect()
-    eq(retired, 1)
-    return { ok or false, table.concat(told, " ") }
-  end
-  eq(deliver(nil, nil, "x", "a", "y", "b"), { true, "x a y b" })
-  eq(deliver("x", "unavailable", "x", "a"), { false, "" })
-  eq(deliver("a", "unavailable", "x", "a", "b"), { false, "x" })
-  eq(deliver("a", "invalid_framing", "a", "b"), { true, "an error b" })
 end
 
 -- === Writes that a person or a rule allows ===
@@ -614,7 +507,7 @@ end
 
 do -- it reads what concerns it, in order, with who said it; its lines are published under its name
   empty_bus()
-  local program = start(assert(tools.gate_spec("tool-gate", {}, { instruction_cwd = "/repo", instruction_actions = "actions" })))
+  local program = start(new_gate("tool-gate", {}, { cwd = "/repo", actions = "actions" }))
   program.says { ready = true }
   program.says { kind = "tool-gate.mode_changed", mode = "safe" }
   for i, kind in ipairs { "tool-gate.hello", "tool-gate.mode_changed" } do
@@ -629,13 +522,13 @@ do -- it reads what concerns it, in order, with who said it; its lines are publi
   says("nefor-tui", { kind = "tool.permission_response", id = "one", decision = "deny" })
   says("tool-gate", { kind = "tool.permission_response", id = "own", decision = "approve" })
   says("mag", { kind = "basic-tools.file.detach", id = "none of its business" })
-  program.refuse = { code = "invalid_framing", message = "bad line" }
-  says("basic-tools", { kind = "tool.prepared", id = "lost" })
-  eq(warnings, { "tool-gate: delivery refused" })
-  nefor.log.warn = warn
+  eq(#warnings, 0)
+  program.refuse = { code = "unavailable", message = "it is gone" }
   says("mag", { kind = "tool-gate.tool.invoke", id = "refused", name = "read_file", args = { path = "x" } })
   program.refuse = nil
-  eq(answer("refused").error, "Tool gate invocation refused: bad line")
+  eq(answer("refused").error, "Tool gate invocation refused: it is gone")
+  eq(#warnings, 1, "of a call that says nothing about its caller")
+  nefor.log.warn = warn
   says("mag", { kind = "tool-gate.tool.invoke", id = "two", name = "read_file", args = { path = "x" } })
   eq(answer("two"), {})
   eq({ #program.lines, program.lines[1], program.lines[2].body.id },
@@ -643,67 +536,146 @@ do -- it reads what concerns it, in order, with who said it; its lines are publi
 end
 
 -- A gate that reads this folder, an MAG run of the lead's, and a tool that takes a path.
+local FOLDER = nefor.fs.data_root() .. "/repo"
 local function lead_with_gate(options)
-  options.instruction_cwd = nefor.fs.data_root() .. "/repo"
-  assert(nefor.fs.mkdir_p(options.instruction_cwd).ok)
-  local file <close> = assert(io.open(options.instruction_cwd .. "/AGENTS.md", "w"))
+  options.cwd, options.actions = FOLDER, "actions"
+  assert(nefor.fs.mkdir_p(FOLDER).ok)
+  local file <close> = assert(io.open(FOLDER .. "/AGENTS.md", "w"))
   file:write("Write tests.")
-  local actor = assert(tools.gate_spec("tool-gate", {}, options))
+  fresh()
+  local actor = new_gate("tool-gate", {}, options)
   actor.read_old(options.saved or {})
   local program = start(actor)
   if options.starts then says("sessions", { kind = "sessions.session_start", session_id = "s", producer_id = "p" }) end
   says("mag", { kind = "mag.run_started", run_id = "lead", run_name = "lead", session_id = "s", scope = "probe", principal = "lead" })
   says("reader", { kind = "tool-gate.tools.advertise", source = "reader", tools = { { name = "read_file",
     context = { folders = { { from = "file_path", arg = "path" } } }, display = require("nefor.tool_display").generic("read") } } })
-  local function reads(id)
-    says("mag", { kind = "tool-gate.tool.invoke", id = "probe/" .. id, from = "lead.run-tool", name = "read_file",
-      args = { path = options.instruction_cwd .. "/a.lua" }, invocation = { session_id = "s", run_id = "lead", run_scope = "probe",
-        actor_id = "lead.run-tool", capability_id = "probe/" .. id, principal = "lead" } })
+  program.lines = {}
+  local function reads(id, fields, scope)
+    id = (scope or "probe") .. "/" .. id
+    local body = { kind = "tool-gate.tool.invoke", id = id, from = "lead.run-tool", name = "read_file",
+      args = { path = FOLDER .. "/a.lua" }, invocation = { session_id = "s", run_id = "lead", run_scope = "probe",
+        actor_id = "lead.run-tool", capability_id = id, principal = "lead" } }
+    for key, value in pairs(fields or {}) do body.invocation[key] = value end
+    says("mag", body)
   end
-  return program, reads, actor
-end
-
-do -- an agent hears once in a session which instructions a folder has, also when the session is opened again
-  local function hears(saved)
-    empty_bus()
-    local program, reads = lead_with_gate { session_id = saved and "s", saved = saved, starts = not saved }
-    reads("one")
-    reads("two")
-    eq({ program.lines[2].body.id, program.lines[3].body.id }, { "probe/one", "probe/two" })
-    local notices, rows = {}, {}
-    for i, message in ipairs(sent) do
-      rows[i] = { origin = "step", payload = message.payload }
-      if message.body.kind == "chat.instruction.notice" then notices[#notices + 1] = message.body.text end
-    end
-    return notices, rows
-  end
-  local notices, rows = hears()
-  eq(#notices, 1)
-  has(notices[1], "- AGENTS.md")
-  eq((hears(rows)), {})
-end
-
-do -- a call waits until git says which repository its folder is in, and what comes after it waits too
-  fresh()
-  local program, reads, actor = lead_with_gate { session_id = "s", instruction_actions = "actions" }
+  -- What the gate was told, by kind.
   local function forwarded()
     local out = {}
     for i, line in ipairs(program.lines) do out[i] = line.body.kind:gsub("^tool%-gate%.", "") end
     return out
   end
-  program.lines = {}
+  return reads, forwarded, actor, program
+end
+-- Git finds the folder in this repository.
+local function git_answers(root) git.answers { ok = true, root = root } end
+local function notices()
+  local texts = {}
+  for _, message in ipairs(sent) do
+    if message.body.kind == "chat.instruction.notice" then texts[#texts + 1] = message.body.text end
+  end
+  return texts
+end
+
+do -- an agent hears once in a session which instructions a folder has, also when the session is opened again
+  local function hears(saved)
+    local reads, forwarded = lead_with_gate { session_id = saved and "s", saved = saved, starts = not saved }
+    for _, id in ipairs { "one", "two" } do
+      reads(id)
+      git_answers(FOLDER)
+    end
+    eq(forwarded(), { "tool.invoke", "tool.invoke" })
+    local rows = {}
+    for i, message in ipairs(sent) do rows[i] = { origin = "step", payload = message.payload } end
+    return notices(), rows
+  end
+  local heard, rows = hears()
+  eq(#heard, 1)
+  has(heard[1], "- AGENTS.md")
+  eq((hears(rows)), {})
+end
+
+do -- a call waits until git says which repository its folder is in, and what comes after it waits too
+  local reads, forwarded, actor = lead_with_gate { session_id = "s" }
   reads("one")
   says("nefor-tui", { kind = "tool-gate.set_mode", mode = "safe" })
-  eq({ forwarded(), last("chat.instruction.notice") }, { {}, {} })
-  local folder = nefor.fs.data_root() .. "/repo"
-  eq({ git.last().operation, git.last().args.directory }, { "git_worktree_root", folder })
-  git.answers { ok = true, root = folder }
+  eq({ forwarded(), notices() }, { {}, {} })
+  eq({ git.last().operation, git.last().args.directory }, { "git_worktree_root", FOLDER })
+  git_answers(FOLDER)
   eq(forwarded(), { "tool.invoke", "set_mode" })
-  has(last("chat.instruction.notice").text, "- AGENTS.md")
+  eq(#notices(), 1)
 
   local scope
-  actor.resolve_instruction_scope(folder, nil, folder, function(found) scope = found end)
+  actor.resolve_scope(FOLDER, function(found) scope = found end)
   run()
-  git.answers { ok = true, root = "/elsewhere" }
+  git_answers("/elsewhere")
   eq({ scope.root, scope.scope }, { "/elsewhere", "git_repo" })
+end
+
+do -- a notice says who it is for, and nobody hears one for a call that MAG doesn't confirm
+  local reads, forwarded = lead_with_gate { session_id = "s" }
+  for _, claim in ipairs { { run_id = "another" }, { session_id = "another" }, { principal = "subagent" }, { run_scope = "another" },
+    { actor_id = "another" }, { capability_id = "probe/another" } } do
+    reads("forged", claim)
+  end
+  says("mag", { kind = "mag.run_started", run_id = "direct", run_name = "x", session_id = "s", scope = "direct", principal = "untrusted" })
+  reads("untrusted", { run_id = "direct", run_scope = "direct", principal = "untrusted" }, "direct")
+  eq({ #git.lines, #forwarded(), notices() }, { 0, 7, {} }, "the gate still decides about these calls")
+  reads("one")
+  git_answers(FOLDER)
+  local notice = last("chat.instruction.notice")
+  eq({ notice.notice_id, notice.path, notice.invocation.capability_id }, { "lead:s:git_repo:" .. FOLDER, FOLDER, "probe/one" })
+end
+
+do -- the bus hears in which project a conversation works, for a call that runs and for an action
+  local _, _, actor, program = lead_with_gate { session_id = "s", publish_action_scope = true,
+    action_contexts = { { name = "shell.script", context = { folders = { { from = "cwd", arg = "cwd" } } } } } }
+  local caller = { session_id = "s", run_id = "lead", run_scope = "probe", actor_id = "lead.run-tool",
+    capability_id = "probe/one", principal = "lead", conversation_id = "talk" }
+  program.says { kind = "reader.tool.invoke", id = "gate-1", name = "read_file", args = { path = FOLDER .. "/a.lua" }, invocation = caller }
+  eq(last("reader.tool.invoke").id, "gate-1")
+  git_answers("/project")
+  eq({ last("tool.action_scope_entered").root, last("tool.action_scope_entered").invocation.conversation_id }, { "/project", "talk" })
+
+  local went_on = false
+  actor.announce_folders({ id = "probe/one", from = "lead.run-tool", operation = "shell.script", args = { cwd = FOLDER }, invocation = caller },
+    function() went_on = true end)
+  run()
+  git_answers(FOLDER)
+  eq({ went_on, #notices() }, { false, 1 }, "its instruction files come first")
+  git_answers("/project2")
+  eq({ went_on, last("tool.action_scope_entered").root }, { true, "/project2" })
+end
+
+do -- without an answer of git, the call goes on
+  local reads, forwarded = lead_with_gate { session_id = "s" }
+  reads("one")
+  git.answers { ok = false, error = { operation = "root", kind = "git-failed", message = "Cannot change directory" } }
+  eq({ forwarded(), notices() }, { { "tool.invoke" }, {} })
+end
+
+do -- a result that is too long for a model goes to a file; a second one of the same id to another
+  local _, _, _, program = lead_with_gate { session_id = "s" }
+  program.says { kind = "tool.result", id = "small", output = "text" }
+  eq(answer("small"), { kind = "tool.result", id = "small", output = "text" })
+  local paths = {}
+  for i, letter in ipairs { "a", "b" } do
+    program.says { kind = "tool.result", id = "long/../1", name = "read_file", output = letter:rep(40 * 1024) }
+    local result = answer("long/../1")
+    paths[i] = result.output_path
+    eq({ result.name, result.full_tool_output_path }, { "read_file", paths[i] })
+    has(result.output, "[Output written to " .. paths[i] .. "; 40960 bytes; truncated preview below]\n\n" .. letter:rep(4096) .. "\n\n")
+    has(paths[i], nefor.fs.data_root() .. "/tool-results/_unscoped/")
+    local file <close> = assert(io.open(paths[i]))
+    eq(file:read("a"), letter:rep(40 * 1024))
+  end
+  assert(paths[1] ~= paths[2])
+  program.says { kind = "tool.result", id = "text", output = ("a"):rep(4095) .. ("é"):rep(20000) }
+  has(answer("text").output, ("a"):rep(4095) .. "\n\n... [output continues")
+  program.says { kind = "tool.result", id = "table", output = { rows = { ("x"):rep(40 * 1024) } } }
+  local file <close> = assert(io.open(answer("table").output_path))
+  eq(json.decode(file:read("a")), { rows = { ("x"):rep(40 * 1024) } })
+  local image = { type = "media", media_type = "image/png", data = ("a"):rep(64 * 1024) }
+  program.says { kind = "tool.result", id = "image", output = image }
+  eq(answer("image").output, image)
 end

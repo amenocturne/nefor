@@ -189,7 +189,7 @@ async fn run_example(fixture: &str, args: &[&str]) -> std::process::Output {
         .env("NEFOR_DATA_DIR", &data);
     // Exec reads controls only once ready. Queue stop so session-open probes
     // finish through the real shutdown and flush handshake without a turn.
-    if matches!(fixture, "capability-loss" | "mag-clean-exit") {
+    if fixture.starts_with("lost ") {
         let controls = scratch.path().join("controls");
         std::fs::write(&controls, "{\"type\":\"stop\"}\n").unwrap();
         command.stdin(std::fs::File::open(controls).unwrap());
@@ -200,14 +200,16 @@ async fn run_example(fixture: &str, args: &[&str]) -> std::process::Output {
 }
 
 #[tokio::test]
-async fn example_reports_mag_and_git_worktree_capability_losses() {
-    let output = run_example("capability-loss", &["exec"]).await;
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert_eq!(output.stdout, b"fixture: both capability losses reported\n");
+async fn a_request_that_waits_for_a_program_that_ends_fails() {
+    for fixture in ["lost git-worktree", "lost mag"] {
+        let output = run_example(fixture, &["exec"]).await;
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(output.stdout, b"fixture: the request heard of the loss\n");
+    }
 }
 
 #[tokio::test]
@@ -262,17 +264,6 @@ async fn bad_config_prevents_composition() {
             "{output:?}"
         );
     }
-}
-
-#[tokio::test]
-async fn clean_mag_exit_without_transport_failure_settles_outstanding_request() {
-    let output = run_example("mag-clean-exit", &["exec"]).await;
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert_eq!(output.stdout, b"fixture: clean MAG exit settled\n");
 }
 
 #[path = "../../../tests/mag_checkout.rs"]

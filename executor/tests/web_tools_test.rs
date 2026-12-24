@@ -44,16 +44,13 @@ fn lua_with_tools() -> Lua {
 
     let root = repo_root();
     let shared = root.join("lua");
-    let tool_gate = root.join("plugins/tool-gate/lua");
     lua.load(format!(
         r#"
         package.path = table.concat({{
-          "{tool_gate}/?.lua", "{tool_gate}/?/init.lua",
           "{shared}/?.lua", "{shared}/?/init.lua",
           package.path,
         }}, ";")
         "#,
-        tool_gate = tool_gate.display(),
         shared = shared.display(),
     ))
     .exec()
@@ -273,16 +270,14 @@ fn large_web_result_uses_generic_gate_persistence_with_retrievable_full_payload(
             } }
             local result = assert(last_result("gate-large"))
             result.name = "web_search"
-            local persisted, path = require("tool-gate").maybe_dump_output(result, "conversation")
-            return { summary = persisted.output, output_path = persisted.output_path, path = path }
+            local persisted = require("libs.tool.output-dump").shorten(result)
+            return { summary = persisted.output, path = persisted.output_path }
             "#,
         )
         .eval()
         .expect("persist web output");
     let path: String = rewritten.get("path").expect("dump path");
-    let output_path: String = rewritten.get("output_path").expect("output path");
     let summary: String = rewritten.get("summary").expect("summary");
-    assert_eq!(path, output_path);
     assert!(summary.contains("Output written to"));
     assert!(summary.contains(&path));
 

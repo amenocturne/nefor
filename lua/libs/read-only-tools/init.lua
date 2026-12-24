@@ -1,211 +1,144 @@
--- Config-selected instruction discovery and skill tools.
+-- Two tools that only read, and a source to offer them with those of a config:
 --
--- Advertised through tool-gate as source `read-only-tools`. Base tools are
--- opt-in through `build{ include = {...} }`: discover_instruction_files finds
--- repository AGENTS.md/CLAUDE.md paths, while skill loads an ordinary workflow
--- skill from the config. Neither is enabled by default.
+--   discover_instruction_files   which AGENTS.md and CLAUDE.md files a folder has
+--   skill                        loads a skill, a text about one kind of work
 --
--- Config-specific tools use `extra_tools = { tool.define { ... } }`, built with
--- `libs.tool`; their `execute` receives validated arguments and settles with
--- call.ok(text) or call.err(message). Included tools and extras share
--- advertisement and dispatch on every live gate hello.
-
+--   actor.spawn(require("libs.read-only-tools").build {
+--     gate = "tool-gate",
+--     include = { "skill" },       -- which of the two. Without it, neither
+--     extra_tools = { ... },       -- optional: made with libs.tool
+--     skills_dir = "...",          -- for `skill`: the folder with <name>/skill.md
+--     instruction_cwd = "...",     -- for `discover_instruction_files`: where a relative path
+--     instruction_actions = "...", --   starts, and the name of the actions actor, to ask Git
+--   })
 local tool = require("libs.tool")
+local display = require("nefor.tool_display")
 local instruction_display = require("nefor.instruction_display")
 local instruction_files = require("libs.instruction-files")
-local tool_display = require("nefor.tool_display")
-local field = tool_display.field
+local field, fields = display.field, display.fields
 
-local function display(label, primary, fields, result_kind, result_text, result_fields, lifecycle)
-  return {
-    compact = { label = label, primary = primary },
-    expanded = { label = label, fields = tool_display.fields(fields) },
-    result = { kind = result_kind, text = result_text, fields = tool_display.fields(result_fields) },
-    lifecycle = lifecycle,
+local NAME = "read-only-tools"
+
+local ALWAYS_SAFE = {
+  ReadOnly = { decide = "safe", describe = tool.nothing },
+  Default = { decide = "safe", describe = tool.nothing },
+}
+
+-- === discover_instruction_files ===
+
+local function discover_tool(cwd, instructions)
+  return tool.define {
+    name = "discover_instruction_files",
+    description = "List AGENTS.md and CLAUDE.md instruction files available near a path. "
+      .. "Does not read file contents. Use ordinary read_file on any file that seems relevant.",
+    parameters = { type = "object", properties = {
+      path = { type = "string", description = "Directory or file path to inspect. Defaults to '.'." },
+      scope = { type = "string", enum = { "auto", "subfolders" },
+        description = "auto: git repo when inside one, otherwise subfolders. subfolders: only below path." },
+      unread_only = { type = "boolean", description = "Only show instruction files not read this session." },
+    } },
+    display = {
+      compact = { label = "discover instructions", primary = field("path", "args", "path", "path", { omit = "missing" }) },
+      expanded = { label = "discover instructions", fields = fields {
+        field("scope", "args", "scope", "scalar", { omit = "missing" }),
+        field("unread only", "args", "unread_only", "scalar", { omit = "missing" }),
+      } },
+      result = { kind = "content", fields = fields {
+        field("status", "result", "$", "text", { max_lines = 80, max_bytes = 6400 }),
+      } },
+    },
+    permission = "ReadOnly", approval = ALWAYS_SAFE,
+    prepare = tool.nothing,
+    execute = function(args, call)
+      local options = { cwd = cwd, only_below = args.scope == "subfolders", unread_only = args.unread_only }
+      instructions.discover(args.path or ".", options, function(found, err)
+        if err then return call.err(err.message, { error_code = err.kind }) end
+        call.ok(instruction_display.format_discovery(found))
+      end)
+    end,
   }
 end
 
-local required_string = require("core.settings").required_string
-local SOURCE_NAME = "read-only-tools"
+-- === skill ===
 
-local function discover_instruction_files(instructions, cwd, args, call)
-  instructions.discover_deferred(args.path or ".", {
-    cwd = cwd,
-    scope = args.scope or "auto",
-    unread_only = args.unread_only == true,
-  }, function(result, err)
-    if err then return call.err(err.message, { error_code = err.kind }) end
-    call.ok(instruction_display.format_discovery(result))
-  end)
-  return tool.deferred
+local function read_skill(folder, name)
+  local path = folder .. "/" .. name:gsub("/skill%.md$", ""):gsub("%.md$", "") .. "/skill.md"
+  local file, problem = io.open(path, "r")
+  if not file then return nil, problem end
+  local text = file:read("a")
+  file:close()
+  if not text or text == "" then return nil, "empty skill at " .. path end
+  return text
 end
 
-local function read_one_skill(skills_dir, raw_name)
-  local name = raw_name:gsub("/skill%.md$", ""):gsub("%.md$", "")
-  local path = skills_dir .. "/" .. name .. "/skill.md"
-  local f, err = io.open(path, "r")
-  if not f then
-    return nil, tostring(err or ("no skill at " .. path))
-  end
-  local content = f:read("*a")
-  f:close()
-  if not content or #content == 0 then
-    return nil, "empty skill at " .. path
-  end
-  return content, nil
-end
-
-local function skill(skills_dir, args, call)
-  local name = args.name
-  if type(name) == "string" then
-    local content, err = read_one_skill(skills_dir, name)
-    if not content then call.err("skill: " .. err); return end
-    call.ok(content)
-    return
-  end
-  if #name == 0 then
-    call.err("skill: name must list at least one skill")
-    return
-  end
+local function read_skills(folder, names)
   local parts = {}
-  for _, n in ipairs(name) do
-    local content, err = read_one_skill(skills_dir, n)
-    parts[#parts + 1] = "--- skill: " .. n .. " ---\n" ..
-      (content or ("[error: " .. tostring(err) .. "]"))
+  for index, name in ipairs(names) do
+    local text, problem = read_skill(folder, name)
+    parts[index] = "--- skill: " .. name .. " ---\n" .. (text or "[error: " .. problem .. "]")
   end
-  call.ok(table.concat(parts, "\n\n"))
+  return table.concat(parts, "\n\n")
 end
 
-local function base_tools(skills_dir, cwd, instructions)
-  return {
-    tool.define {
-      name = "discover_instruction_files",
-      display = display("discover instructions", field("path", "args", "path", "path", { omit = "missing" }), { field("scope", "args", "scope", "scalar", { omit = "missing" }), field("unread only", "args", "unread_only", "scalar", { omit = "missing" }) }, "content", nil, { field("status", "result", "$", "text", { max_lines = 80, max_bytes = 6400 }) }),
-      description =
-        "List AGENTS.md and CLAUDE.md instruction files available near " ..
-        "a path. Does not read file contents. Use ordinary read_file on " ..
-        "any file that seems relevant.",
-      parameters = {
-        type = "object",
-        properties = {
-          path = {
-            type = "string",
-            description = "Directory or file path to inspect. Defaults to '.'.",
-          },
-          scope = {
-            type = "string",
-            enum = { "auto", "subfolders" },
-            description =
-              "auto: git repo when inside one, otherwise subfolders. " ..
-              "subfolders: only below path.",
-          },
-          unread_only = {
-            type = "boolean",
-            description = "Only show instruction files not read this session.",
-          },
-        },
-      },
-      permission = "ReadOnly",
-      approval = {
-        ReadOnly = { decide = "safe", describe = tool.nothing },
-        Default = { decide = "safe", describe = tool.nothing },
-      },
-      prepare = tool.nothing,
-      execute = function(args, call) return discover_instruction_files(instructions, cwd, args, call) end,
+local function skill_tool(folder)
+  return tool.define {
+    name = "skill",
+    description = "Load a workflow skill by name from the config's skills directory "
+      .. "(" .. folder .. "/<name>/skill.md). Read the skill BEFORE acting on a "
+      .. "task that matches its description — it carries the workflow, CLI "
+      .. "usage, and conventions. Pass an array to load several at once.",
+    parameters = { type = "object", required = { "name" }, properties = {
+      name = { oneOf = { { type = "string" }, { type = "array", items = { type = "string" } } },
+        description = "Skill name or array of skill names." },
+    } },
+    display = {
+      compact = { label = "load skill", primary = field("source", "args", "name", "list") },
+      expanded = { label = "load skill", fields = fields {} },
+      result = { kind = "receipt", text = "skill loaded", fields = fields {
+        field("status", "result", "$", "status", { sensitive = "omit" }),
+      } },
     },
-    skills_dir and tool.define {
-      name = "skill",
-      display = display("load skill", field("source", "args", "name", "list"), {}, "receipt", "skill loaded", { field("status", "result", "$", "status", { sensitive = "omit" }) }),
-      description =
-        "Load a workflow skill by name from the config's skills directory " ..
-        "(" .. skills_dir .. "/<name>/skill.md). Read the skill BEFORE acting on a " ..
-        "task that matches its description — it carries the workflow, CLI " ..
-        "usage, and conventions. Pass an array to load several at once.",
-      parameters = {
-        type = "object",
-        properties = {
-          name = {
-            oneOf = {
-              { type = "string" },
-              { type = "array", items = { type = "string" } },
-            },
-            description = "Skill name or array of skill names.",
-          },
-        },
-        required = { "name" },
-      },
-      permission = "ReadOnly",
-      approval = {
-        ReadOnly = { decide = "safe", describe = tool.nothing },
-        Default = { decide = "safe", describe = tool.nothing },
-      },
-      prepare = tool.nothing,
-      execute = function(args, call) skill(skills_dir, args, call) end,
-    },
+    permission = "ReadOnly", approval = ALWAYS_SAFE,
+    prepare = tool.nothing,
+    execute = function(args, call)
+      local name = args.name
+      if #name == 0 then return call.err("skill: name must list at least one skill") end
+      if type(name) == "table" then return call.ok(read_skills(folder, name)) end
+      local text, problem = read_skill(folder, name)
+      if not text then return call.err("skill: " .. problem) end
+      call.ok(text)
+    end,
   }
 end
 
--- build{ include = { "skill", ... }, extra_tools = { tool.define { ... } } }
---   -> actor spec. Supply instruction_cwd for omitted or relative discovery paths.
---
--- Base tools are OPT-IN: only the names listed in `include` are registered and
--- advertised. Adding a new base tool to this lib therefore cannot leak into any
--- config until that config lists it — no silent contamination. `extra_tools`
--- registers config-specific tools through the same source.
+-- === The source ===
+
 local function build(opts)
-  opts = opts or {}
-  local include = opts.include or {}
-  local extra_tools = opts.extra_tools or {}
-  local gate, gate_err = required_string(opts.gate, "read-only-tools gate")
-  if gate_err then return nil, gate_err end
-
-  local skills_dir
-  for _, name in ipairs(include) do
-    if name == "skill" then
-      local err
-      skills_dir, err = required_string(opts.skills_dir, "read-only-tools skills_dir")
-      if err then return nil, err end
-    elseif name == "discover_instruction_files" then
-      local _, err = required_string(opts.instruction_cwd, "read-only-tools instruction_cwd")
-      if err then return nil, err end
+  local tools = {}
+  local git
+  for _, name in ipairs(opts.include or {}) do
+    if name == "discover_instruction_files" then
+      local cwd = assert(opts.instruction_cwd, "read-only-tools: discover_instruction_files needs instruction_cwd")
+      local actions = assert(opts.instruction_actions, "read-only-tools: discover_instruction_files needs instruction_actions")
+      git = require("libs.instruction-files.git-root").new(NAME, actions)
+      tools[#tools + 1] = discover_tool(cwd, instruction_files.new { git_root = git.root })
+    elseif name == "skill" then
+      tools[#tools + 1] = skill_tool(assert(opts.skills_dir, "read-only-tools: skill needs skills_dir"))
+    else
+      error("read-only-tools: there is no tool '" .. tostring(name) .. "' to include")
     end
   end
-  local git = opts.instruction_actions and require("libs.instruction-files.git-root").new {
-    caller = SOURCE_NAME, actions = opts.instruction_actions,
-  }
-  local instructions = instruction_files.new { git_root_query = git and git.query }
-  local base_by_name = {}
-  for _, definition in ipairs(base_tools(skills_dir, opts.instruction_cwd, instructions)) do
-    base_by_name[definition.name] = definition
-  end
+  for _, extra in ipairs(opts.extra_tools or {}) do tools[#tools + 1] = extra end
 
-  local tools, included = {}, {}
-  for _, name in ipairs(include) do
-    local definition = base_by_name[name]
-    if not definition then
-      error("read-only-tools.build: unknown base tool '" .. tostring(name) ..
-        "' in include (known: discover_instruction_files, skill)")
-    end
-    if included[name] then
-      error("read-only-tools.build: base tool '" .. name .. "' listed twice in include")
-    end
-    included[name] = true
-    tools[#tools + 1] = definition
-  end
-  for _, definition in ipairs(extra_tools) do
-    tools[#tools + 1] = definition
-  end
-
-  local source = tool.source { name = SOURCE_NAME, tools = tools }
-  local spec = tool.actor { source = source, gate = gate }
+  local actor = tool.actor { source = tool.source { name = NAME, tools = tools }, gate = opts.gate }
   if git then
-    local receive_tool = spec.receive_msg
-    spec.receive_msg = function(entry)
+    local receive_call = actor.receive_msg
+    function actor.receive_msg(entry)
       git.receive_msg(entry)
-      receive_tool(entry)
+      receive_call(entry)
     end
   end
-  return spec
+  return actor
 end
 
 return { build = build }

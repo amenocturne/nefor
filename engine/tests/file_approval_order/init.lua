@@ -1,6 +1,5 @@
 package.path = table.concat({ ROOT .. "/examples/nefor-agent/?.lua",
-  ROOT .. "/examples/nefor-agent/?/init.lua", ROOT .. "/lua/?.lua", ROOT .. "/lua/?/init.lua",
-  ROOT .. "/plugins/tool-gate/lua/?.lua", ROOT .. "/plugins/tool-gate/lua/?/init.lua", package.path }, ";")
+  ROOT .. "/examples/nefor-agent/?/init.lua", ROOT .. "/lua/?.lua", ROOT .. "/lua/?/init.lua", package.path }, ";")
 local actor = require("core.actor")
 actor.install()
 
@@ -52,7 +51,7 @@ end
 local mag = require("nodes.mag_process")({
   BIN .. "/mag-plugin", "--nodes", ROOT .. "/examples/nefor-agent/nodes/declarations.json",
   "--tool-gate", "tool-gate", "--file-tool-source", "basic-tools",
-}, settlements, require("libs.compositors.private-tool-replies").new { source = "basic-tools" })
+}, settlements, require("libs.private-bodies").new())
 local delayed_approvals = {}
 local canceled, detached = false, false
 local holds_verdict = CASE == "approval-first" or CASE == "interrupt-first"
@@ -60,11 +59,11 @@ actor.spawn(mag)
 local actions = require("libs.actions.actor").new { name = "actions", on_loss = function() end }
 actor.spawn(actions)
 local prepared = CASE ~= 'mixed' and CASE ~= 'read-only' and CASE ~= 'alternate-owner'
-local basic = assert(require("libs.compositors.tools").basic_actor_spec {
+local basic = require("libs.compositors.tools").basic_actor_spec {
   binary = BIN .. "/basic-tools", actions = actions, gate = "tool-gate", max_read_bytes = 1024,
-  decide_write = { 'unsure', 'fixture review' }, on_capability_lost = function() end,
+  decide_write = { 'unsure', 'fixture review' },
   prepared_writes = prepared and { cwd = nefor.engine.cwd(), decide = function() return 'unsure', 'fixture review' end } or nil,
-})
+}
 -- basic-tools speaks JSON lines. The trace keeps one row per native write
 -- request and per native result, named as below.
 local operations = {}

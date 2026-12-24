@@ -24,8 +24,8 @@ fn gate_specs(lua: &mlua::Lua) -> Vec<Value> {
         local files = require('libs.basic-tools').tools {
           max_read_bytes = 32768, decide_write = 'safe', invoke = unused,
         }
-        local discovery = assert(require('libs.read-only-tools').build { gate = gate, instruction_cwd = example,
-          include = { 'discover_instruction_files' } })
+        local discovery = require('libs.read-only-tools').build { gate = gate, instruction_cwd = example,
+          instruction_actions = 'actions', include = { 'discover_instruction_files' } }
         local own = { name = 'own-tools', tools = require('tools')({ skills_folders = {} }, 32768) }
         local workflow, err = require('libs.lead-workflow').new {
           tool_gate = gate, sessions_root = example, current_session_id = unused,

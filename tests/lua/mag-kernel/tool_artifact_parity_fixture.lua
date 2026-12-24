@@ -1,4 +1,3 @@
-local root = _repo_root
 local runtime = require("libs.conversation-manager.runtime")
 local model_context = require("libs.model-context")
 
@@ -11,22 +10,27 @@ return function(continuation_request, batch)
     return out
   end
   local tmp = command("mktemp -d " .. quote((os.getenv("TMPDIR") or "/tmp") .. "/nefor-artifact.XXXXXX")):gsub("\n$", "")
-  local saved_fs, saved_engine, saved_path, saved_log = nefor.fs, nefor.engine, package.path, nefor.log
+  local saved_fs, saved_engine, saved_log = nefor.fs, nefor.engine, nefor.log
   local open = io.open
   local function exercise()
     nefor.fs = {
       data_root = function() return tmp end,
       mkdir_p = function(path) return { ok = os.execute("mkdir -p " .. quote(path)) } end,
+      create_file = function(path, text)
+        local file <close> = assert(io.open(path, "wb"))
+        file:write(text)
+        return { ok = true }
+      end,
       temp_dir = function(parent)
         return (command("mktemp -d " .. quote(parent .. "/.tmp-XXXXXX")):gsub("\n$", ""))
       end,
     }
     nefor.engine = { now = function() return "fixture" end }
     nefor.log = { info = function() end, warn = function() end }
-    package.path = root .. "/plugins/tool-gate/lua/?/init.lua;" .. root .. "/plugins/tool-gate/lua/?.lua;" .. package.path
     local input = batch[1]
-    local advertised, path = require("tool-gate").maybe_dump_output({ kind = "tool.result", id = input.id,
-      name = input.name, output = input.output }, "artifact-parity")
+    local advertised = require("libs.tool.output-dump").shorten { kind = "tool.result", id = input.id,
+      name = input.name, output = input.output }
+    local path = advertised.output_path
     assert(path and advertised.full_tool_output_path == path and #advertised.output < #input.output)
     local dump = assert(io.open(path, "rb"))
     assert(dump:read("*a") == input.output)
@@ -73,7 +77,7 @@ return function(continuation_request, batch)
   end
   local ok, err = pcall(exercise)
   io.open = open
-  nefor.fs, nefor.engine, package.path, nefor.log = saved_fs, saved_engine, saved_path, saved_log
+  nefor.fs, nefor.engine, nefor.log = saved_fs, saved_engine, saved_log
   assert(os.execute("rm -rf " .. quote(tmp)))
   assert(ok, err)
 end

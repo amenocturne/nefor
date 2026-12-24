@@ -46,7 +46,7 @@ do
   assert(invocation.run_id == 'a' and invocation.run_scope == 'scope-a' and first.id:sub(1, 8) == 'scope-a/')
   assert(invocation.session_id == 'session' and invocation.principal == 'subagent')
   assert(invocation.conversation_id == 'root')
-  assert(require('libs.chat-emitter').validate_invocation(invocation))
+  assert(require('libs.invocation').validate(invocation))
   receive(fire('b', '1'))
   assert(#sent == 2 and sent[2].id ~= first.id)
   receive { kind = 'action.result', caller = 'other', id = first.id, error = 'foreign' }

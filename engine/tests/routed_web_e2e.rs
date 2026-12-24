@@ -52,8 +52,6 @@ package.path = table.concat({{
   ROOT .. "/lua/?.lua", ROOT .. "/lua/?/init.lua",
   ROOT .. "/plugins/chatgpt/lua/?.lua",
   ROOT .. "/plugins/chatgpt/lua/?/init.lua",
-  ROOT .. "/plugins/tool-gate/lua/?.lua",
-  ROOT .. "/plugins/tool-gate/lua/?/init.lua",
   package.path,
 }}, ";")
 

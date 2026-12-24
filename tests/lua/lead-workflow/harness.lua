@@ -4,8 +4,6 @@
 --   local call = T.apply("inspect.mag")      the gate prepares the call, MAG compiles it, the gate runs it
 --   T.ended(call.run_id, "completed", ...)   MAG says how it ended
 --   call.result()                            what the agent got
-package.path = _repo_root .. "/plugins/tool-gate/lua/?.lua;"
-  .. package.path
 local json = nefor.json
 
 local T = { session_id = "session", sessions_root = nefor.fs.data_root() .. "/sessions" }
