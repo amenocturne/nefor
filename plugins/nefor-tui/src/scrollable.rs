@@ -17,37 +17,14 @@
 //! `scroll_y_max`. Once the user scrolls away from the bottom, the sticky
 //! flag clears and content growth no longer drags them along.
 
-/// Per-item geometry cache for virtual-scroll widgets. Holds heights,
-/// cumulative y positions (including gaps), and total content height.
-/// Updated incrementally by `tui.virtual_scroll_prepare`. Heights
-/// come from Lua's `tui.measure()` — exact layout-pass values, not
-/// estimates.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct GeoCache {
-    pub heights: Vec<u16>,
-    pub cumul: Vec<u32>,
-    pub total: u32,
-}
-
 /// Per-instance state preserved across `view` rebuilds via the reconciler.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ScrollableState {
     /// Vertical scroll offset, in cells, into the child's content. `0` =
     /// top of content visible at top of viewport.
     pub scroll_y: u16,
-    /// Horizontal scroll offset. Plumbed through for forward compatibility
-    /// — phase 5a only honors vertical scrolling, but the field is here so
-    /// the public API (`scroll_to`, `scroll_position`) does not need a
-    /// future signature break.
-    pub scroll_x: u16,
-    /// Content height used for scroll math (max scroll, scrollbar).
-    /// When virtual_content_height is set, this holds the virtual value
-    /// (stable, estimate-based). Otherwise holds the measured child height.
+    /// Child height from the last layout pass.
     pub content_height: u16,
-    /// Actual measured child height from the layout pass. Used by the
-    /// paint pass for the child rect so content isn't clipped when actual
-    /// height exceeds the virtual content_height.
-    pub measured_content_height: u16,
     /// Most recent viewport height (the scrollable's own measured size).
     pub viewport_height: u16,
     /// Whether the prior render had `scroll_y == scroll_y_max` (i.e. the
@@ -63,10 +40,6 @@ pub struct ScrollableState {
     /// to detect first-paint so `stick_to = "end"` lands at the bottom on
     /// initial mount even before the user scrolls.
     pub seeded: bool,
-    /// Inner content width from the most recent layout pass (post-scrollbar
-    /// gutter subtraction). Exposed to Lua via `tui.scrollable_inner_width`
-    /// so height measurement uses the exact same width as real layout.
-    pub inner_width: u16,
     /// Passive reveal anchor maintained across geometry changes. Keyboard
     /// navigation sets it; direct scrolling clears it so wheel input owns the
     /// viewport until navigation chooses another row.

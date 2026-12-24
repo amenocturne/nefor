@@ -170,13 +170,6 @@ impl Renderer {
         self.needs_full = true;
     }
 
-    pub fn width(&self) -> u16 {
-        self.width
-    }
-    pub fn height(&self) -> u16 {
-        self.height
-    }
-
     /// The last frame buffer painted via [`Renderer::render`]. After
     /// `render()` swaps `prev` and `next`, the just-painted frame lives
     /// in `prev`. Used by `Engine::snapshot()` for integration testing
@@ -200,7 +193,7 @@ impl Renderer {
 
     /// Render `root` and return the ANSI byte stream that brings the
     /// terminal up to date. Subsequent calls diff against the prior
-    /// frame's contents; force a full redraw with [`Renderer::mark_full`].
+    /// frame's contents.
     pub fn render(&mut self, root: &mut WidgetInstance) -> Vec<u8> {
         self.render_with_selection(root, None)
     }
@@ -265,11 +258,6 @@ impl Renderer {
         std::mem::swap(&mut self.prev, &mut self.next);
         self.needs_full = false;
         bytes
-    }
-
-    /// Force the next render to emit the full buffer.
-    pub fn mark_full(&mut self) {
-        self.needs_full = true;
     }
 
     fn emit_full(&self) -> Vec<u8> {
@@ -456,54 +444,6 @@ fn apply_selection_highlight_in_content_coords(
     }
 }
 
-/// Legacy screen-coord highlight kept for the existing render.rs unit
-/// tests of the highlight primitive in isolation. Production code uses
-/// [`apply_selection_highlight_in_content_coords`] via
-/// [`Renderer::render_with_selection`].
-#[cfg(test)]
-fn apply_selection_highlight(
-    buf: &mut FrameBuffer,
-    range: SelectionRange,
-    clip: Option<layout::Rect>,
-) {
-    let height = buf.lines.len() as u16;
-    if height == 0 {
-        return;
-    }
-    let width = buf.lines.first().map(|l| l.cells.len() as u16).unwrap_or(0);
-    for row in range.start_row..=range.end_row {
-        if row >= height {
-            break;
-        }
-        let Some((c0, c1)) = range.row_span(row, width) else {
-            continue;
-        };
-        let (c0, c1) = match clip {
-            Some(rect) => {
-                let row_in = row >= rect.row && row < rect.row.saturating_add(rect.height);
-                if !row_in {
-                    continue;
-                }
-                let rect_c0 = rect.col;
-                let rect_c1 = rect.col.saturating_add(rect.width).saturating_sub(1);
-                let lo = c0.max(rect_c0);
-                let hi = c1.min(rect_c1);
-                if lo > hi {
-                    continue;
-                }
-                (lo, hi)
-            }
-            None => (c0, c1),
-        };
-        let line = &mut buf.lines[row as usize];
-        for col in c0..=c1 {
-            if let Some(cell) = line.cells.get_mut(col as usize) {
-                cell.style.reverse = !cell.style.reverse;
-            }
-        }
-    }
-}
-
 /// Extract plain-text from the framebuffer's cells covered by `range`.
 /// Each row's cells are joined into a string, trailing whitespace is
 /// trimmed per row, and rows are joined with `\n`. Empty selections
@@ -682,70 +622,45 @@ mod tests {
         );
     }
 
-    #[test]
-    fn apply_selection_highlight_toggles_reverse() {
-        let mut buf = make_buf(&["abcdef"], 6);
-        apply_selection_highlight(&mut buf, SelectionRange::normalised((1, 0), (3, 0)), None);
-        assert!(!buf.lines[0].cells[0].style.reverse);
-        assert!(buf.lines[0].cells[1].style.reverse);
-        assert!(buf.lines[0].cells[2].style.reverse);
-        assert!(buf.lines[0].cells[3].style.reverse);
-        assert!(!buf.lines[0].cells[4].style.reverse);
-    }
-
-    #[test]
-    fn apply_selection_highlight_clips_to_rect_columns() {
-        // 6-cell row "abcdef" — geometric range covers cols 1..=5 but
-        // the clip rect is cols 0..=2 wide. Only cells 1..=2 should
-        // flip; cells 3..=5 stay un-reversed.
-        let mut buf = make_buf(&["abcdef"], 6);
+    fn highlight(buf: &mut FrameBuffer, anchor: (u16, u16), drag: (u16, u16), clip: (u16, u16)) {
         let clip = layout::Rect {
             row: 0,
             col: 0,
-            width: 3, // cols 0..=2
-            height: 1,
+            width: clip.0,
+            height: clip.1,
         };
-        apply_selection_highlight(
-            &mut buf,
-            SelectionRange::normalised((1, 0), (5, 0)),
-            Some(clip),
+        apply_selection_highlight_in_content_coords(
+            buf,
+            SelectionHighlight {
+                anchor,
+                drag,
+                clip,
+                scroll_y: 0,
+            },
         );
-        assert!(!buf.lines[0].cells[0].style.reverse);
-        assert!(buf.lines[0].cells[1].style.reverse);
-        assert!(buf.lines[0].cells[2].style.reverse);
-        assert!(
-            !buf.lines[0].cells[3].style.reverse,
-            "col 3 is past clip rect right edge — must stay unreversed"
-        );
-        assert!(!buf.lines[0].cells[4].style.reverse);
-        assert!(!buf.lines[0].cells[5].style.reverse);
+    }
+
+    /// The highlighted cells of every row, as `#`.
+    fn highlighted(buf: &FrameBuffer) -> Vec<String> {
+        let mark = |cell: &Cell| if cell.style.reverse { '#' } else { '.' };
+        let lines = buf.lines.iter();
+        lines
+            .map(|line| line.cells.iter().map(mark).collect())
+            .collect()
     }
 
     #[test]
-    fn apply_selection_highlight_clips_to_rect_rows() {
-        // Two rows: row 0 inside clip, row 1 outside.
+    fn selection_highlight_stays_inside_the_selected_widget() {
+        let mut buf = make_buf(&["abcdef"], 6);
+        highlight(&mut buf, (1, 0), (3, 0), (6, 1));
+        assert_eq!(highlighted(&buf), [".###.."]);
+
+        let mut buf = make_buf(&["abcdef"], 6);
+        highlight(&mut buf, (1, 0), (5, 0), (3, 1));
+        assert_eq!(highlighted(&buf), [".##..."]);
+
         let mut buf = make_buf(&["abcdef", "ghijkl"], 6);
-        let clip = layout::Rect {
-            row: 0,
-            col: 0,
-            width: 6,
-            height: 1, // rows 0..=0
-        };
-        apply_selection_highlight(
-            &mut buf,
-            SelectionRange::normalised((0, 0), (5, 1)),
-            Some(clip),
-        );
-        // Row 0 cells should be reversed (range covers full row 0).
-        for (col, cell) in buf.lines[0].cells.iter().enumerate().take(6) {
-            assert!(cell.style.reverse, "row 0 col {col} should be reversed");
-        }
-        // Row 1 outside clip — must stay un-reversed.
-        for (col, cell) in buf.lines[1].cells.iter().enumerate().take(6) {
-            assert!(
-                !cell.style.reverse,
-                "row 1 col {col} is past clip rect — must stay unreversed"
-            );
-        }
+        highlight(&mut buf, (0, 0), (5, 1), (6, 1));
+        assert_eq!(highlighted(&buf), ["######", "......"]);
     }
 }

@@ -45,7 +45,6 @@ pub fn render_to_styled_chars(
 struct InlineStyleStack {
     bold: u32,
     italic: u32,
-    code: u32,
     links: Vec<Option<crate::link::LinkTarget>>,
     strikethrough: u32,
 }
@@ -66,8 +65,6 @@ struct Walker<'a> {
     list_stack: Vec<ListContext>,
     /// `true` while the next text run is the body of a code-block.
     in_code_block: bool,
-    /// `true` while inside a blockquote (any nesting level).
-    blockquote_depth: u32,
     /// `true` if any visible block has been emitted; used to decide
     /// whether a leading newline is needed before the next block.
     started: bool,
@@ -118,7 +115,6 @@ impl<'a> Walker<'a> {
             heading_level: None,
             list_stack: Vec::new(),
             in_code_block: false,
-            blockquote_depth: 0,
             started: false,
             at_line_start: true,
             suppress_next_paragraph_break: false,
@@ -227,7 +223,6 @@ impl<'a> Walker<'a> {
             }
             Tag::BlockQuote(_) => {
                 self.ensure_block_separator();
-                self.blockquote_depth += 1;
                 // Emit a `▎ ` left-rail prefix at the start; the heavier
                 // glyph reads more clearly as a quote indicator than a
                 // bare `>`. For multiline quotes we don't try to prefix
@@ -320,7 +315,6 @@ impl<'a> Walker<'a> {
                 self.at_line_start = true;
             }
             TagEnd::BlockQuote(_) => {
-                self.blockquote_depth = self.blockquote_depth.saturating_sub(1);
                 // The inner paragraph already emitted its terminating
                 // `\n`; emitting another here would push a blank line
                 // between this block and the next, fighting the
@@ -388,8 +382,7 @@ impl<'a> Walker<'a> {
         }
     }
 
-    /// Style for the current inline context. Layered: heading > code >
-    /// link > strong > emphasis. Last-wins semantics keep the output
+    /// Style for the current inline context. Last-wins semantics keep the output
     /// minimal and predictable; no theme produces neutral styling.
     fn current_inline_style(&self) -> Style {
         if self.in_code_block {
@@ -411,11 +404,6 @@ impl<'a> Walker<'a> {
         }
         if !self.inline.links.is_empty() {
             if let Some(s) = self.theme.and_then(|t| t.link) {
-                style = merge_style(style, s);
-            }
-        }
-        if self.inline.code > 0 {
-            if let Some(s) = self.theme.and_then(|t| t.code) {
                 style = merge_style(style, s);
             }
         }

@@ -66,11 +66,6 @@ pub struct Engine {
     /// Cell coordinates where the user pressed left-mouse-button down,
     /// initiating a selection drag. `None` when no drag is in progress.
     selection_start: Option<(u16, u16)>,
-    /// Most recent cell the cursor passed over while the button is held.
-    /// Updated on every `Drag` event. Identical to `selection_start` on
-    /// the initial `Down` so a click without movement still produces a
-    /// (degenerate) one-cell selection range.
-    selection_end: Option<(u16, u16)>,
     /// `true` between `Down(left)` and the matching `Up(left)`. Drives
     /// the renderer's highlight pass and gates `Drag` updates.
     selecting: bool,
@@ -147,7 +142,6 @@ impl Engine {
             clock_offset_ms: 0,
             inputs: Vec::new(),
             selection_start: None,
-            selection_end: None,
             selecting: false,
             selection_scroll_key: None,
             selection_scroll_rect: None,
@@ -428,7 +422,6 @@ impl Engine {
                 // captured cell, rect, and content anchors must drop so
                 // the next render paints a clean frame.
                 self.selection_start = None;
-                self.selection_end = None;
                 self.selecting = false;
                 self.selection_scroll_key = None;
                 self.selection_scroll_rect = None;
@@ -448,7 +441,6 @@ impl Engine {
                 }
             }
             MouseKind::Drag if self.selection_start.is_some() => {
-                self.selection_end = Some((evt.x, evt.y));
                 self.selecting = true;
                 // Memorise the cursor's screen position so the
                 // continuous-tick latch can re-resolve content-coord
@@ -558,7 +550,6 @@ impl Engine {
         let drag_content_opt = self.selection_drag_in_content;
 
         self.selection_start = None;
-        self.selection_end = None;
         self.selecting = false;
         self.selection_scroll_key = None;
         self.selection_scroll_rect = None;
@@ -812,7 +803,7 @@ impl Engine {
     /// when the latch is clear, when no scrollable is captured, or when
     /// the cached tree has already gone away mid-drag (rare). Returns
     /// `true` when state mutated so the caller can mark dirty.
-    fn tick_drag_auto_scroll(&mut self) -> bool {
+    pub fn drive_drag_auto_scroll_tick(&mut self) -> bool {
         let Some(direction) = self.selection_auto_scroll_latch else {
             return false;
         };
@@ -864,18 +855,10 @@ impl Engine {
 
     /// `true` while the continuous-tick auto-scroll latch is armed. The
     /// binary's animation tick reads this to decide whether to call
-    /// [`Engine::tick_drag_auto_scroll`]; tests inspect it as a
+    /// [`Engine::drive_drag_auto_scroll_tick`]; tests inspect it as a
     /// black-box assertion that a `Drag` past the edge armed the latch.
     pub fn has_drag_auto_scroll_latch(&self) -> bool {
         self.selection_auto_scroll_latch.is_some()
-    }
-
-    /// Advance one frame of latched auto-scroll if the gate has elapsed
-    /// since the previous tick. Called by the binary on every animation
-    /// tick (no-op when the latch is clear). Returns `true` when state
-    /// mutated.
-    pub fn drive_drag_auto_scroll_tick(&mut self) -> bool {
-        self.tick_drag_auto_scroll()
     }
 
     fn try_wheel_scroll(&mut self, evt: &MouseMessage) -> Option<WheelScroll> {
@@ -981,15 +964,11 @@ impl Engine {
     /// Each row's cells concatenated, rows joined by `\n`. Empty cells
     /// render as a single space; trailing whitespace is preserved (so
     /// rows are exactly `width` columns wide). Style information is
-    /// dropped — see [`Engine::snapshot_ansi`] for a styled variant.
+    /// dropped.
     ///
     /// **Pre-condition:** at least one [`Engine::render_if_dirty`] call
     /// must have produced a frame. Before any render, the buffer is
     /// all-blank and you'll get a `width × height` rectangle of spaces.
-    ///
-    /// Used by integration tests to assert exact visual output against a
-    /// known terminal size — see `plugins/nefor-tui/tests/snapshot_test.rs`
-    /// for the canonical pattern.
     pub fn snapshot(&self) -> String {
         let frame = self.renderer.last_frame();
         let mut out = String::new();
@@ -999,104 +978,6 @@ impl Engine {
             }
             for cell in &line.cells {
                 out.push_str(&cell.text);
-            }
-        }
-        out
-    }
-
-    /// Styled snapshot — text with inline ANSI SGR codes preserved.
-    /// Style transitions emit a fresh SGR sequence; each row ends with a
-    /// reset. Useful when a test wants to assert "this region is bold"
-    /// without parsing the framebuffer directly.
-    ///
-    /// Pre-conditions match [`Engine::snapshot`].
-    pub fn snapshot_ansi(&self) -> String {
-        use crate::ansi::{write_style, SGR_RESET};
-        let frame = self.renderer.last_frame();
-        let mut out = String::new();
-        for (i, line) in frame.lines.iter().enumerate() {
-            if i > 0 {
-                out.push('\n');
-            }
-            let mut cur: Option<crate::desc::Style> = None;
-            for cell in &line.cells {
-                if Some(cell.style) != cur {
-                    write_style(&mut out, &cell.style);
-                    cur = Some(cell.style);
-                }
-                out.push_str(&cell.text);
-            }
-            out.push_str(SGR_RESET);
-        }
-        out
-    }
-
-    /// Styled snapshot with human-readable markers — `[bold]...[/bold]`,
-    /// `[italic]...[/italic]`, `[underline]...[/underline]`. Colors are
-    /// not annotated. Designed for golden-file tests where the diff
-    /// stays readable across visual changes.
-    ///
-    /// Pre-conditions match [`Engine::snapshot`].
-    pub fn snapshot_styled(&self) -> String {
-        let frame = self.renderer.last_frame();
-        let mut out = String::new();
-        for (i, line) in frame.lines.iter().enumerate() {
-            if i > 0 {
-                out.push('\n');
-            }
-            let mut bold = false;
-            let mut italic = false;
-            let mut underline = false;
-            let mut strike = false;
-            for cell in &line.cells {
-                let s = cell.style;
-                // Close in reverse order before opening new ones.
-                if strike && !s.strikethrough {
-                    out.push_str("[/strike]");
-                    strike = false;
-                }
-                if underline && !s.underline {
-                    out.push_str("[/underline]");
-                    underline = false;
-                }
-                if italic && !s.italic {
-                    out.push_str("[/italic]");
-                    italic = false;
-                }
-                if bold && !s.bold {
-                    out.push_str("[/bold]");
-                    bold = false;
-                }
-                if !bold && s.bold {
-                    out.push_str("[bold]");
-                    bold = true;
-                }
-                if !italic && s.italic {
-                    out.push_str("[italic]");
-                    italic = true;
-                }
-                if !underline && s.underline {
-                    out.push_str("[underline]");
-                    underline = true;
-                }
-                if !strike && s.strikethrough {
-                    out.push_str("[strike]");
-                    strike = true;
-                }
-                out.push_str(&cell.text);
-            }
-            // Close any still-open markers at row end.
-            if strike {
-                out.push_str("[/strike]");
-            }
-            if underline {
-                out.push_str("[/underline]");
-            }
-            if italic {
-                out.push_str("[/italic]");
-            }
-            if bold {
-                out.push_str("[/bold]");
             }
         }
         out

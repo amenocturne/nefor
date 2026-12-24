@@ -2,7 +2,7 @@
 //!
 //! Browser-style controlled-component model: Lua holds the value source
 //! of truth; the engine maintains the cursor, selection, scroll offset,
-//! IME composition, and undo stack across re-renders. The reconciler
+//! and undo stack across re-renders. The reconciler
 //! preserves this state by matching `(type_tag, key)`; here we expose the
 //! editing operations the input router invokes when a focused text_input
 //! receives an editing key.
@@ -57,10 +57,6 @@ pub struct TextInputState {
     /// without re-deriving it each call. Zero until the first paint —
     /// fall back to whole-line semantics until the layout pass runs.
     pub viewport_width: u16,
-    /// Active IME composition, if any. While composing, the engine
-    /// inserts a placeholder run at the cursor; `commit_ime` splices the
-    /// committed text in and clears this slot.
-    pub composing: Option<ImeComposition>,
     /// Undo stack — most recent edit at the back.
     pub undo: VecDeque<Snapshot>,
     /// Redo stack — most recent undone edit at the back.
@@ -75,13 +71,6 @@ pub struct TextInputState {
     /// purpose: a one-bit user-intent latch that the auto-pin checks
     /// before stealing the viewport back.
     pub manual_scroll: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ImeComposition {
-    pub text: String,
-    /// Offset (byte) where the composition is anchored in `last_value`.
-    pub anchor: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -152,19 +141,6 @@ impl TextInputState {
     pub fn clear_selection(&mut self) {
         self.selection_anchor = None;
     }
-}
-
-/// Clamp a byte offset to the nearest valid char boundary, capped at
-/// `s.len()`.
-pub fn clamp_to_char_boundary(s: &str, idx: usize) -> usize {
-    if idx >= s.len() {
-        return s.len();
-    }
-    let mut i = idx;
-    while i > 0 && !s.is_char_boundary(i) {
-        i -= 1;
-    }
-    i
 }
 
 /// Step left by one char from `idx`. Returns `idx` itself when already
@@ -892,39 +868,6 @@ impl TextInputState {
         Some(self.last_value.clone())
     }
 
-    /// Begin or commit an IME composition. The composition string is
-    /// not yet part of `last_value`; the engine paints it as a hint at
-    /// the cursor. `commit_ime` splices the committed text in.
-    pub fn begin_ime(&mut self, text: &str) {
-        self.composing = Some(ImeComposition {
-            text: text.into(),
-            anchor: self.cursor,
-        });
-    }
-
-    pub fn update_ime(&mut self, text: &str) {
-        if let Some(c) = self.composing.as_mut() {
-            c.text = text.into();
-        } else {
-            self.begin_ime(text);
-        }
-    }
-
-    pub fn commit_ime(&mut self) -> Option<String> {
-        let c = self.composing.take()?;
-        if c.text.is_empty() {
-            return None;
-        }
-        // Restore cursor to anchor before splicing so the inserted text
-        // lands at the original composition start.
-        self.cursor = c.anchor.min(self.last_value.len());
-        self.insert_str(&c.text)
-    }
-
-    pub fn cancel_ime(&mut self) {
-        self.composing = None;
-    }
-
     /// Anchor the selection on the current cursor when `extend` is true
     /// and there is no anchor yet.
     fn update_selection_anchor(&mut self, extend: bool) {
@@ -1348,25 +1291,6 @@ mod tests {
             s.insert_char('x');
         }
         assert!(s.undo.len() <= HISTORY_CAP);
-    }
-
-    #[test]
-    fn ime_compose_then_commit_inserts_text() {
-        let mut s = st("ab", 1);
-        s.begin_ime("XYZ");
-        let out = s.commit_ime();
-        assert_eq!(out.as_deref(), Some("aXYZb"));
-        assert!(s.composing.is_none());
-        assert_eq!(s.cursor, 4);
-    }
-
-    #[test]
-    fn ime_cancel_drops_composition() {
-        let mut s = st("ab", 1);
-        s.begin_ime("X");
-        s.cancel_ime();
-        assert!(s.composing.is_none());
-        assert_eq!(s.last_value, "ab");
     }
 
     #[test]

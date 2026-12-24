@@ -75,7 +75,7 @@ pub enum InstanceState {
     Anchored,
     /// Per-instance editing state for `text_input`. Survives across
     /// re-renders via the reconciler key (per spec: cursor, selection,
-    /// scroll offset, IME composition, undo stack).
+    /// scroll offset, undo stack).
     TextInput(TextInputState),
     /// Per-instance scroll state for `scrollable`. Survives across
     /// re-renders via the reconciler key — `scroll_y` and the

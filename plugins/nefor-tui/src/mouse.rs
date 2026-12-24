@@ -274,19 +274,6 @@ pub fn instance_at_path<'a>(
     Some(cur)
 }
 
-/// Convenience helper: build the kind string Lua sees for this event.
-/// `Drag` and `Up` deliberately have no Lua-visible counterpart — the
-/// engine consumes them internally to drive the selection mechanism and
-/// surfaces only the finalised `mouse.selection` event to Lua.
-pub fn kind_string(kind: MouseKind) -> &'static str {
-    match kind {
-        MouseKind::Click => "mouse.click",
-        MouseKind::Wheel => "mouse.wheel",
-        MouseKind::Drag => "mouse.drag",
-        MouseKind::Up => "mouse.release",
-    }
-}
-
 /// Cell range produced by a finished drag. Coordinates are absolute
 /// terminal cells; the engine extracts text from the framebuffer using
 /// `(start_col, start_row) -> (end_col, end_row)` in line-flow order
@@ -572,12 +559,6 @@ mod tests {
         assert_eq!(hit_test(root, 5, 1), Some("popup".into()));
     }
 
-    #[test]
-    fn kind_string_matches_spec() {
-        assert_eq!(kind_string(MouseKind::Click), "mouse.click");
-        assert_eq!(kind_string(MouseKind::Wheel), "mouse.wheel");
-    }
-
     fn scrollable_desc(child: WidgetDescription, key: &str) -> WidgetDescription {
         WidgetDescription::Scrollable {
             key: Some(key.into()),
@@ -587,7 +568,6 @@ mod tests {
             scrollbar: crate::scrollable::ScrollbarMode::Auto,
             style: None,
             selectable: false,
-            virtual_content_height: None,
         }
     }
 

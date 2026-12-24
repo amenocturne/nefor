@@ -49,16 +49,6 @@ impl Constraints {
         }
     }
 
-    /// "Tight" constraints — child is forced to exactly `(width, height)`.
-    pub fn tight(width: u16, height: u16) -> Self {
-        Constraints {
-            min_width: width,
-            max_width: width,
-            min_height: height,
-            max_height: height,
-        }
-    }
-
     /// Clamp `size` so each axis sits within `[min, max]`.
     pub fn constrain(&self, size: Size) -> Size {
         Size {
@@ -82,17 +72,6 @@ pub struct Rect {
     pub col: u16,
     pub width: u16,
     pub height: u16,
-}
-
-impl Rect {
-    pub fn from_origin_size(origin: (u16, u16), size: Size) -> Self {
-        Rect {
-            row: origin.0,
-            col: origin.1,
-            width: size.width,
-            height: size.height,
-        }
-    }
 }
 
 /// Measure pass — returns the size `inst` would take inside `c`.
@@ -679,10 +658,6 @@ fn paint_flex(inst: &mut WidgetInstance, rect: Rect, out: &mut FrameBuffer, axis
             continue;
         }
         let child_main = main_size.min(main_total.saturating_sub(cursor));
-        let cross_size = match axis {
-            Axis::Vertical => child.layout.size.width.min(rect.width),
-            Axis::Horizontal => child.layout.size.height.min(rect.height),
-        };
         let child_rect = match axis {
             Axis::Vertical => Rect {
                 row: rect.row.saturating_add(cursor),
@@ -697,7 +672,6 @@ fn paint_flex(inst: &mut WidgetInstance, rect: Rect, out: &mut FrameBuffer, axis
                 height: rect.height,
             },
         };
-        let _ = cross_size; // currently only used to inform measure
         paint(child, child_rect, out);
         cursor = cursor.saturating_add(child_main);
         if i + 1 < n {
@@ -1521,13 +1495,8 @@ fn scrollbar_visible(mode: ScrollbarMode, content_height: u16, viewport_height: 
 }
 
 fn layout_scrollable(inst: &mut WidgetInstance, c: Constraints) -> Size {
-    let (mode, _stick_to, vch) = match &inst.last_desc {
-        WidgetDescription::Scrollable {
-            scrollbar,
-            stick_to,
-            virtual_content_height,
-            ..
-        } => (*scrollbar, *stick_to, *virtual_content_height),
+    let mode = match &inst.last_desc {
+        WidgetDescription::Scrollable { scrollbar, .. } => *scrollbar,
         _ => {
             tracing::warn!("layout_scrollable: kind/desc mismatch");
             return c.constrain(Size::default());
@@ -1557,9 +1526,7 @@ fn layout_scrollable(inst: &mut WidgetInstance, c: Constraints) -> Size {
         Some(child) => layout(child, prelim_constraints),
         None => Size::default(),
     };
-    let content_height_for_bar = vch.unwrap_or(prelim_size.height);
-
-    let show_bar = scrollbar_visible(mode, content_height_for_bar, viewport_h);
+    let show_bar = scrollbar_visible(mode, prelim_size.height, viewport_h);
 
     // Pass 2 — when the gutter is visible, re-measure the child with the
     // reduced inner width so wrapping reflects the post-gutter geometry.
@@ -1584,17 +1551,9 @@ fn layout_scrollable(inst: &mut WidgetInstance, c: Constraints) -> Size {
         prelim_size
     };
 
-    // Stash the geometry for the paint pass + Lua-visible scroll APIs.
-    // When virtual_content_height is set, use it instead of the measured
-    // child height. This breaks the feedback loop in virtual-scroll
-    // scenarios where estimated heights ≠ actual rendered heights cause
-    // content_height oscillation.
-    let effective_content_height = vch.unwrap_or(final_size.height);
     if let InstanceState::Scrollable(s) = &mut inst.state {
-        s.content_height = effective_content_height;
-        s.measured_content_height = final_size.height;
+        s.content_height = final_size.height;
         s.viewport_height = viewport_h;
-        s.inner_width = inner_w;
     }
 
     c.constrain(Size {
@@ -1620,7 +1579,7 @@ fn paint_scrollable(inst: &mut WidgetInstance, rect: Rect, out: &mut FrameBuffer
     // Read the geometry the layout pass cached, then settle the final
     // scroll_y (apply stick_to, clamp to max). We mutate state through a
     // small scope so the borrow doesn't fight the child paint below.
-    let (scroll_y, content_height, paint_height, show_bar, inner_w) = {
+    let (scroll_y, content_height, show_bar, inner_w) = {
         let st = match &mut inst.state {
             InstanceState::Scrollable(s) => s,
             _ => return,
@@ -1628,7 +1587,6 @@ fn paint_scrollable(inst: &mut WidgetInstance, rect: Rect, out: &mut FrameBuffer
         let viewport_h = rect.height;
         st.viewport_height = viewport_h;
         let content_height = st.content_height;
-        let paint_height = st.measured_content_height.max(content_height);
         let show_bar = scrollbar_visible(mode, content_height, viewport_h);
         let inner_w = if show_bar {
             rect.width.saturating_sub(1)
@@ -1657,20 +1615,20 @@ fn paint_scrollable(inst: &mut WidgetInstance, rect: Rect, out: &mut FrameBuffer
         st.was_at_end = max.saturating_sub(scroll_y) <= 1;
         st.was_at_start = scroll_y <= 1;
         st.seeded = true;
-        (scroll_y, content_height, paint_height, show_bar, inner_w)
+        (scroll_y, content_height, show_bar, inner_w)
     };
 
     let content_w = inner_w;
     let viewport_h = rect.height;
     let scratch_w = content_w.max(1);
-    let scratch_h = viewport_h.min(paint_height).max(1);
+    let scratch_h = viewport_h.min(content_height).max(1);
     let mut scratch = FrameBuffer::with_offset(scratch_w, scratch_h, scroll_y as usize);
     if let Some(child) = inst.children.first_mut() {
         let child_rect = Rect {
             row: 0,
             col: 0,
             width: content_w,
-            height: paint_height,
+            height: content_height,
         };
         paint(child, child_rect, &mut scratch);
     }
@@ -3652,7 +3610,6 @@ mod tests {
             scrollbar: ScrollbarMode::Auto,
             style: None,
             selectable: false,
-            virtual_content_height: None,
         }
     }
 
@@ -3670,7 +3627,6 @@ mod tests {
             scrollbar,
             style: None,
             selectable: false,
-            virtual_content_height: None,
         }
     }
 

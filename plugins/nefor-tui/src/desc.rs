@@ -161,11 +161,6 @@ pub enum WidgetDescription {
         /// always scoped to the captured widget; cross-panel highlight
         /// bleed and cross-widget copy are both eliminated by clamping.
         selectable: bool,
-        /// When set, `layout_scrollable` uses this value instead of the
-        /// measured child height for `content_height`. This breaks the
-        /// feedback loop in virtual-scroll scenarios where estimated
-        /// heights ≠ actual rendered heights cause oscillation.
-        virtual_content_height: Option<u16>,
     },
     TextInput {
         /// User key — required for text_input so Lua can reference it
