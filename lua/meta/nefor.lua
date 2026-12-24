@@ -116,10 +116,9 @@
 
 ---@class nefor.json
 ---@field encode fun(value: any): string?, string? the text, or nil and why the value is not JSON
----@field decode fun(text: string): any, string? the value, or nil and an error; JSON null is not nil
+---@field decode fun(text: string): any, string? the value, or nil and an error. JSON null is a value of its own: compare with `nefor.json.decode("null")`
 ---@field is_array fun(value: any): boolean
 ---@field mark_array fun(table: table): table so that an empty table becomes `[]` and not `{}`
----@field null any
 
 ---@class nefor.log
 ---@field debug fun(message: string, fields?: table)
