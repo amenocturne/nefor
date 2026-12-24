@@ -98,8 +98,8 @@ pub(crate) fn supervise(
         // Install handlers before binding the control socket so a stop removes it.
         let mut stops = Stops::from_signals()?;
         if let Frontend::Exec(opts) = frontend {
-            // A bind failure is a usage error, before any engine starts.
-            let input = match exec::Input::new(opts) {
+            // Usage errors, before any engine starts.
+            let input = match exec::check_output_file(opts).and_then(|()| exec::Input::new(opts)) {
                 Ok(input) => input,
                 Err(err) => {
                     eprintln!("nefor: {err:#}");

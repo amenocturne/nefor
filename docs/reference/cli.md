@@ -43,7 +43,8 @@ session stay in that session.
 
 By default stdout prints each completed lead answer once, even when the
 provider does not stream. `-o FILE` or `--output-last-message FILE` replaces
-that file with the latest answer. Diagnostics go to stderr.
+that file with the latest answer. If the file cannot be written, `nefor` says so
+before starting the engine and exits with status 2. Diagnostics go to stderr.
 
 `--json` writes the events forwarded by the config as JSON lines, not a
 single result object or the raw session log. Add `--screen` to also get what a

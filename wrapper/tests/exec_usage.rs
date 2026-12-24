@@ -62,3 +62,39 @@ fn unusable_control_socket_is_a_usage_error_before_any_engine() {
     assert!(root.path().join("started").exists(), "{output:?}");
     assert!(!free.exists(), "nefor removes the socket it bound");
 }
+
+#[test]
+fn unwritable_output_file_is_a_usage_error_before_any_engine() {
+    let root = tempfile::tempdir().unwrap();
+    let exec = |file: &Path| {
+        staged(root.path())
+            .args(["exec", "--one-shot", "-o"])
+            .arg(file)
+            .arg("hello")
+            .output()
+            .unwrap()
+    };
+    for file in [
+        root.path().to_path_buf(),
+        root.path().join("missing/answer"),
+    ] {
+        let output = exec(&file);
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("output file"),
+            "{output:?}"
+        );
+        assert!(!root.path().join("started").exists());
+    }
+
+    let old = root.path().join("old");
+    fs::write(&old, "last answer").unwrap();
+    let new = root.path().join("new");
+    for file in [&old, &new] {
+        exec(file);
+        assert!(root.path().join("started").exists());
+        fs::remove_file(root.path().join("started")).unwrap();
+    }
+    assert_eq!(fs::read_to_string(&old).unwrap(), "last answer");
+    assert!(!new.exists(), "a run without an answer leaves no file");
+}

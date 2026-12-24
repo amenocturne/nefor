@@ -5,6 +5,7 @@ use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
+    fs::File,
     io::{self, BufRead, Write},
     path::PathBuf,
     process::ExitStatus,
@@ -54,6 +55,21 @@ pub(crate) enum Input {
     Listening(Socket),
     Attached(Socket, Lines<BufReader<UnixStream>>),
     Closed,
+}
+/// Try the `-o` file before a model is paid for the answer. An old answer in
+/// it stays until the new one is there, and no empty file appears.
+pub(crate) fn check_output_file(opts: &Exec) -> Result<()> {
+    let Some(path) = &opts.output_last_message else {
+        return Ok(());
+    };
+    match File::options().write(true).create_new(true).open(path) {
+        Ok(_) => std::fs::remove_file(path),
+        Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
+            File::options().append(true).open(path).map(drop)
+        }
+        Err(err) => Err(err),
+    }
+    .with_context(|| format!("output file {}", path.display()))
 }
 enum Action {
     Attach,

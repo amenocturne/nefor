@@ -227,8 +227,14 @@ fn server_output_failure_still_flushes() {
         return;
     }
     let dir = isolated_example("server-output-");
-    let mut child = start(&dir, &["exec", "--json", "--one-shot", "-o", ".", "hello"]);
+    fs::create_dir(dir.join("answers")).unwrap();
+    let mut child = start(&dir, &["exec", "--json", "-o", "answers/last"]);
+    let mut input = child.stdin.take().unwrap();
     let mut output = BufReader::new(child.stdout.take().unwrap());
+    deadline::waiting_for("ready");
+    assert_eq!(frame(&mut output)["type"], "ready");
+    fs::remove_dir(dir.join("answers")).unwrap();
+    writeln!(input, "{}", json!({"type":"prompt","text":"hello"})).unwrap();
     let answer = turn(&mut output);
     assert_eq!(answer["answer"], "hello");
     let tail: Vec<Value> = output

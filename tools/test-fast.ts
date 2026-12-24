@@ -3,10 +3,10 @@
 const tests = [
   "capability_tools_lua_test",
   "capability_tools_test",
-  "control_socket",
   "conversation_manager_test",
   "eof",
   "example_tool_gate_test",
+  "exec_usage",
   "frontend_lua_test",
   "lines",
   "message_type_test",
