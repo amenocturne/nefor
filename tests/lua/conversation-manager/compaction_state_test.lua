@@ -183,12 +183,4 @@ do
   fails.error = { code = "failed", message = "no" }
   command("compact.failed", fails)
   eq({ last().kind, last().error.code, context().policy_state.epoch_id, pending() }, { "context_compaction_failed", "failed", "first" })
-
-  -- Nefor stops during a compaction. The reopened session goes on without it.
-  command("compact.request", request("abandoned"))
-  local reopened = T.bus()
-  reopened.actor.read_old(bus.rows, #bus.rows)
-  reopened.send({ kind = "sessions.session_start", session_id = "s", producer_id = "next" }, "sessions")
-  eq(reopened.said[1].event.error.code, "compaction_interrupted")
-  eq(reopened.send(invoke).kind, "conversation.provider.invoke")
 end

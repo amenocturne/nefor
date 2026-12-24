@@ -27,7 +27,7 @@ end
 local binding = { "conversation_id", "provider", "model", "epoch_id", "history_id" }
 
 -- `record` and `send` are the manager's (runtime.lua). Returns the handlers, by the kind of
--- their message, and `give_up(op, why)` for a compaction that nobody will finish.
+-- their message.
 function M.handlers(store, record, send)
   local on = {}
 
@@ -67,10 +67,6 @@ function M.handlers(store, record, send)
     return record(fields)
   end
 
-  local function give_up(op, message)
-    compaction(op, "failed", { error = { code = "compaction_interrupted", message = message } })
-  end
-
   local function reply(message, body, fields)
     fields.request_id, fields.conversation_id = body.request_id, body.conversation_id
     send(message(fields))
@@ -98,11 +94,11 @@ function M.handlers(store, record, send)
     if not op or op.status ~= "pending" then
       return reply(protocol.context_compact_rejected, body, { code = "compaction_request_not_pending" })
     end
-    give_up(op, body.reason or "Compaction interrupted")
+    compaction(op, "failed", { error = { code = "compaction_interrupted", message = body.reason or "Compaction interrupted" } })
     reply(protocol.context_compact_cancelled, body, {})
   end
 
-  return on, give_up
+  return on
 end
 
 return M

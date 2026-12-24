@@ -138,6 +138,31 @@ do
   eq(chat.lines(), { "workflow idle", "> go", "read failed: interrupted", "workflow first", "workflow second" })
 end
 
+-- Nefor was killed in the middle of a turn. When the session opens again, the manager
+-- ends what was left open, and the chat goes on.
+for _, workflow in ipairs { false, true } do
+  local chat = T.open()
+  local lead = chat.lead()
+  if workflow then chat.workflow_ends("early") end
+  lead.add("turn_started", { turn_id = "turn", run_id = "run" })
+  lead.message("go", "user", "go", { turn_id = "turn" })
+  lead.add("message_started", { message_id = "calls", role = "assistant", turn_id = "turn" })
+  lead.call("calls", "tool")
+  lead.add("message_completed", { message_id = "calls" })
+  local again, count = T.reopen(chat.rows), #chat.rows
+  require("libs.conversation-manager.left-open").close(lead.state(), function(fact) lead.add(fact.kind, fact) end)
+  for i = count + 1, #chat.rows do
+    local message = nefor.json.decode(chat.rows[i].payload)
+    again.hears(message.body, message.from)
+  end
+  local lines = { "> go", "read failed: Nefor stopped before this tool returned", "Nefor stopped before this turn ended" }
+  if workflow then table.insert(lines, 1, "workflow early") end
+  eq({ again.lines(), again.busy() }, { lines, false })
+  eq(T.reopen(chat.rows).lines(), lines)
+  eq(again.press("escape"), {})
+  eq(again.sends("next"), { "chat.input.submit" })
+end
+
 -- Going back to a prompt.
 do
   local chat = T.open()

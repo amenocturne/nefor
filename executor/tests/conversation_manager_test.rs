@@ -24,6 +24,11 @@ fn compaction_request_to_the_provider() {
 }
 
 #[test]
+fn what_a_killed_nefor_left_open() {
+    lua_file::run("conversation-manager/left_open_test.lua");
+}
+
+#[test]
 fn tool_results() {
     lua_file::run("conversation-manager/tool_results_test.lua");
 }

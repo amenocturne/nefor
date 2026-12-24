@@ -140,11 +140,12 @@ function T.bus(options)
 
   function bus.state(id) return store:peek(id) end
 
-  -- What everybody hears of a recorded fact.
+  -- What everybody hears of a recorded fact. A second manager of the same session needs
+  -- `bus.ids`, or its facts would have the ids of the first one's.
   function bus.add(id, kind, fields, image_append_id)
     local count = #bus.said + 1
     bus.send { kind = "conversation.fact.append", image_append_id = image_append_id, fact = merged({
-      kind = kind, conversation_id = id, event_id = id .. ":" .. count }, domain.copy(fields or {})) }
+      kind = kind, conversation_id = id, event_id = (bus.ids or id) .. ":" .. count }, domain.copy(fields or {})) }
     local recorded = bus.said[count]
     if recorded.kind ~= "conversation.fact.recorded" then error(kind .. " was refused: " .. tostring(recorded.code), 2) end
     T.eq(#bus.said, count, "a fact is told once")

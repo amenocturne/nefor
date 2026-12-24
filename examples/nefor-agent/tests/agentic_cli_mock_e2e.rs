@@ -3474,12 +3474,11 @@ end
     assert_eq!(result["session_id"], session);
     assert!(String::from_utf8_lossy(&resumed.stdout)
         .contains("Resumed with the interrupted prompt in history."));
-    let after_resume = std::fs::read_to_string(file).unwrap();
-    let new = wire_bodies(
-        after_resume
-            .strip_prefix(&saved)
-            .expect("session append-only"),
-    );
+    let new_rows = |saved: &str| {
+        let whole = std::fs::read_to_string(&file).unwrap();
+        wire_bodies(whole.strip_prefix(saved).expect("session append-only"))
+    };
+    let new = new_rows(&saved);
     let begins: Vec<_> = new
         .iter()
         .filter(|row| {
@@ -3500,6 +3499,24 @@ end
         !new.iter().any(|row| row["kind"] == "tool.invoke"),
         "replay must not reissue old tool calls"
     );
+
+    // A nefor that is killed doesn't write down that its turn was over. The next one does.
+    let killed: String = saved
+        .split_inclusive('\n')
+        .take_while(|line| !line.contains("turn_interrupted"))
+        .collect();
+    assert!(killed.len() < saved.len());
+    std::fs::write(&file, &killed).unwrap();
+    successful_turn(&run(
+        &dir,
+        &["exec", "--one-shot", "--json", "resume", session, prompt],
+    ));
+    let endings: Vec<_> = new_rows(&killed)
+        .iter()
+        .filter(|row| row["event"]["kind"] == "turn_interrupted")
+        .map(|row| row["event"]["detail"]["reason"].clone())
+        .collect();
+    assert_eq!(endings, ["Nefor stopped before this turn ended"]);
 }
 
 #[test]

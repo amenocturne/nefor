@@ -10,7 +10,7 @@
 --   this file        the store: facts in, conversations out
 --   runtime.lua      the actor that has the store of the session. A config starts it, and
 --                    everything that is recorded goes through it; with
---                    context-commands.lua and provider-requests.lua
+--                    context-commands.lua, provider-requests.lua and left-open.lua
 --   rows.lua         reads facts from the rows of a session; the images are in
 --                    image-occurrences.lua and image-evidence.lua
 --   settlement-ingress.lua   how the results of tools get here without the bus

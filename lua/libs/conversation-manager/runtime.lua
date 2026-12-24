@@ -17,9 +17,10 @@ local protocol = require("nefor.conversation_protocol")
 local session_protocol = require("nefor.session_protocol")
 local json_decode = require("core.json_decode")
 local manager = require("libs.conversation-manager")
-local domain = require("libs.conversation-manager.domain")
 local projection = require("libs.conversation-manager.projection")
+local domain = require("libs.conversation-manager.domain")
 local images = require("libs.conversation-manager.image-occurrences")
+local left_open = require("libs.conversation-manager.left-open")
 local rows = require("libs.conversation-manager.rows")
 local context_commands = require("libs.conversation-manager.context-commands")
 local provider_requests = require("libs.conversation-manager.provider-requests")
@@ -60,7 +61,7 @@ function M.build(options)
   options = options or {}
   local store = options.store or manager.new()
   local now, emit = options.now or nefor.engine.now, options.emit or nefor.engine.send
-  local session_id, started = options.session_id, false
+  local session_id = options.session_id
   local active_id -- the conversation of the session
   local reader = rows.reader(store)
 
@@ -135,18 +136,12 @@ function M.build(options)
       context = context, last_generation = last })
   end
 
-  local about_context, give_up = context_commands.handlers(store, record, send)
-  for kind, handle in pairs(about_context) do on[kind] = handle end
+  for kind, handle in pairs(context_commands.handlers(store, record, send)) do on[kind] = handle end
   for kind, handle in pairs(provider_requests.handlers(store, record, send)) do on[kind] = handle end
 
   on[session_protocol.session_start.kind] = function(body)
-    if started then return end
-    started, session_id = true, session_id or body.session_id
-    -- The nefor that ran these is gone. Until they end, no model can be asked.
-    for _, conversation in pairs(store:all()) do
-      local pending = domain.pending_compaction(conversation)
-      if pending then give_up(pending, "Nefor stopped before this compaction finished. The full conversation is kept.") end
-    end
+    session_id = session_id or body.session_id
+    for _, conversation in pairs(store:all()) do left_open.close(conversation, record) end
   end
 
   local actor = { name = "conversation-manager" }
