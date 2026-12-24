@@ -8,12 +8,13 @@ local openai = require("openai")
 
 local model = openai.start {
   base_url = "http://localhost:11434/v1", -- Ollama; any service that speaks OpenAI's protocol will do
-  model = "gemma3",
+  model = nefor.runtime.argv[2] or "gemma3",
 }
 
 local instruction = [[
-You are a doorman. You like polite people and good stories, and you can't stand lies.
-Answer with one line. Begin it with "yes" to let the person in, or with "no".
+You're the doorman at the Last Laugh. Manners are the price of admission.
+Start with "no" for insults, rude demands or lies. Start with "yes" for polite guests.
+Give your verdict and a witty reason in one short line.
 ]]
 
 return function(said, decide)

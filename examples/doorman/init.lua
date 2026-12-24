@@ -2,7 +2,8 @@
 --
 --   just run-example doorman password    knows one word
 --   just run-example doorman you         asks you
---   just run-example doorman model       asks a model
+--   just run-example doorman model       asks gemma3
+--   just run-example doorman model lfm3  asks lfm3 instead
 --
 -- They are in doormen/. Nothing in this file knows the difference.
 
