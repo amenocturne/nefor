@@ -136,7 +136,11 @@ let compose<A, B, C>: fn(
     id,
     sequential_role(left, right),
     concat(left.actors, right.actors),
-    concat(concat(left.routes, right.routes), nefor.graph.connect(left.output, right.input)),
+    nefor.graph.concat_all([
+      left.routes,
+      right.routes,
+      nefor.graph.connect(left.output, right.input),
+    ]),
     concat(left.messages, right.messages),
     concat(left.operations, right.operations),
     concat(left.nodes, right.nodes),

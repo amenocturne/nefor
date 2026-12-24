@@ -739,7 +739,7 @@ let traverse<I, O>: fn(
       ],
     )),
     actors: concat(template_actors, [result_actor]),
-    routes: concat(worker_routes, concat(result_routes, [collect_route])),
+    routes: nefor.graph.concat_all([worker_routes, result_routes, [collect_route]]),
     messages: concat(input_messages, anonymous_messages),
     nodes: nodes,
     actor_reference_relocations: relocations,

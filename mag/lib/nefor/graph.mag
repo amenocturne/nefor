@@ -345,6 +345,8 @@ let closed_actor<P>: fn(
   outputs: outputs,
 }
 
+let concat_all<T>: fn(List<List<T>>) -> List<T> = |lists| => flat_map(|list| => list, lists)
+
 let actor_ids: fn(List<Actor>) -> List<String> = |actors| =>
   map(|candidate| => candidate.id, actors)
 
@@ -509,10 +511,7 @@ let definition_occurrences: fn(
       },
       nodes,
     )
-    concat(
-      actor_occurrences,
-      concat(route_occurrences, concat(operation_occurrences, logical_occurrences)),
-    )
+    concat_all([actor_occurrences, route_occurrences, operation_occurrences, logical_occurrences])
   }
 
 let attach_logical_occurrences: fn(
@@ -583,145 +582,70 @@ let unique_occurrences: fn(List<DefinitionOccurrence>) -> List<DefinitionOccurre
 
 let with_occurrence_provenance: fn(
   DefinitionOccurrence, DefinitionProvenance,
-) -> DefinitionOccurrence = |value, provenance| => DefinitionOccurrence {
-  kind: value.kind,
-  identity: value.identity,
-  fields: value.fields,
-  provenance: provenance,
-}
+) -> DefinitionOccurrence = |value, provenance| => assoc(value, "provenance", provenance)
 
-let place_occurrence: fn(
-  String, Int, DefinitionOccurrence,
-) -> DefinitionOccurrence = |parent, position, value| => {
-  let provenance = value.provenance
-  with_occurrence_provenance(
-    value,
-    DefinitionProvenance {
-      containing_node: provenance.containing_node,
-      logical_paths: provenance.logical_paths,
-      composition_path: concat(
-        [CompositionPosition {node: parent, position: position}],
-        provenance.composition_path,
-      ),
-      node_occurrence: provenance.node_occurrence,
-      entity_occurrence: provenance.entity_occurrence,
-    },
-  )
-}
+let place_occurrence: fn(String, Int, DefinitionOccurrence) -> DefinitionOccurrence =
+  |parent, position, value| =>
+    with_occurrence_provenance(value, placed(parent, position, value.provenance))
 
 let place_occurrences: fn(String, Int, List<DefinitionOccurrence>) -> List<DefinitionOccurrence> =
   |parent, position, values| => map(|value| => place_occurrence(parent, position, value), values)
 
-let prefix_occurrence_paths: fn(
-  String, DefinitionOccurrence,
-) -> DefinitionOccurrence = |name, value| => {
-  let provenance = value.provenance
-  let paths = map(|path| => concat([name], path), provenance.logical_paths)
-  with_occurrence_provenance(
-    if (=)(value.kind, "logical node") then {
+let with_occurrence_paths: fn(DefinitionOccurrence, List<List<String>>) -> DefinitionOccurrence =
+  |value, paths| => {
+    // A logical node is identified by its path.
+    let moved = if (=)(value.kind, "logical node") then {
       assoc(value, "identity", canonical(first(paths)))
-    } else value,
-    DefinitionProvenance {
-      containing_node: provenance.containing_node,
-      logical_paths: paths,
-      composition_path: provenance.composition_path,
-      node_occurrence: provenance.node_occurrence,
-      entity_occurrence: provenance.entity_occurrence,
-    },
-  )
-}
+    } else value
+    with_occurrence_provenance(moved, assoc(value.provenance, "logical_paths", paths))
+  }
+
+let prefix_occurrence_paths: fn(String, DefinitionOccurrence) -> DefinitionOccurrence =
+  |name, value| => with_occurrence_paths(value, prefixed_paths(name, value.provenance))
 
 let prefix_occurrences: fn(String, List<DefinitionOccurrence>) -> List<DefinitionOccurrence> =
   |name, values| => map(|value| => prefix_occurrence_paths(name, value), values)
 
-let rename_occurrence_paths: fn(
-  String, DefinitionOccurrence,
-) -> DefinitionOccurrence = |name, value| => {
-  let provenance = value.provenance
-  let paths = map(|path| => concat([name], remove_at(path, 0)), provenance.logical_paths)
-  with_occurrence_provenance(
-    if (=)(value.kind, "logical node") then {
-      assoc(value, "identity", canonical(first(paths)))
-    } else value,
-    DefinitionProvenance {
-      containing_node: provenance.containing_node,
-      logical_paths: paths,
-      composition_path: provenance.composition_path,
-      node_occurrence: provenance.node_occurrence,
-      entity_occurrence: provenance.entity_occurrence,
-    },
-  )
-}
+let rename_occurrence_paths: fn(String, DefinitionOccurrence) -> DefinitionOccurrence =
+  |name, value| => with_occurrence_paths(value, renamed_paths(name, value.provenance))
 
 let rename_occurrences: fn(String, List<DefinitionOccurrence>) -> List<DefinitionOccurrence> =
   |name, values| => map(|value| => rename_occurrence_paths(name, value), values)
 
 let with_execution_provenance: fn(
   ExecutionOccurrence, DefinitionProvenance,
-) -> ExecutionOccurrence = |value, provenance| => ExecutionOccurrence {
-  identity: value.identity,
-  definition: value.definition,
-  provenance: provenance,
-}
+) -> ExecutionOccurrence = |value, provenance| => assoc(value, "provenance", provenance)
 
-let place_execution: fn(
-  String, Int, ExecutionOccurrence,
-) -> ExecutionOccurrence = |parent, position, value| => {
-  let provenance = value.provenance
-  with_execution_provenance(
-    value,
-    DefinitionProvenance {
-      containing_node: provenance.containing_node,
-      logical_paths: provenance.logical_paths,
-      composition_path: concat(
-        [CompositionPosition {node: parent, position: position}],
-        provenance.composition_path,
-      ),
-      node_occurrence: provenance.node_occurrence,
-      entity_occurrence: provenance.entity_occurrence,
-    },
-  )
-}
+// The same definition, seen as the child of a composition.
+let placed: fn(String, Int, DefinitionProvenance) -> DefinitionProvenance =
+  |parent, position, provenance| => {
+    let place = CompositionPosition {node: parent, position: position}
+    assoc(provenance, "composition_path", concat([place], provenance.composition_path))
+  }
+let prefixed_paths: fn(String, DefinitionProvenance) -> List<List<String>> = |name, provenance| =>
+  map(|path| => concat([name], path), provenance.logical_paths)
+let renamed_paths: fn(String, DefinitionProvenance) -> List<List<String>> = |name, provenance| =>
+  map(|path| => concat([name], remove_at(path, 0)), provenance.logical_paths)
+
+let place_execution: fn(String, Int, ExecutionOccurrence) -> ExecutionOccurrence =
+  |parent, position, value| =>
+    with_execution_provenance(value, placed(parent, position, value.provenance))
 
 let place_executions: fn(String, Int, List<ExecutionOccurrence>) -> List<ExecutionOccurrence> =
   |parent, position, values| => map(|value| => place_execution(parent, position, value), values)
 
-let prefix_execution_paths: fn(
-  String, ExecutionOccurrence,
-) -> ExecutionOccurrence = |name, value| => {
-  let provenance = value.provenance
-  let paths = map(|path| => concat([name], path), provenance.logical_paths)
-  with_execution_provenance(
-    value,
-    DefinitionProvenance {
-      containing_node: provenance.containing_node,
-      logical_paths: paths,
-      composition_path: provenance.composition_path,
-      node_occurrence: provenance.node_occurrence,
-      entity_occurrence: provenance.entity_occurrence,
-    },
-  )
-}
+let with_execution_paths: fn(ExecutionOccurrence, List<List<String>>) -> ExecutionOccurrence =
+  |value, paths| =>
+    with_execution_provenance(value, assoc(value.provenance, "logical_paths", paths))
+
+let prefix_execution_paths: fn(String, ExecutionOccurrence) -> ExecutionOccurrence =
+  |name, value| => with_execution_paths(value, prefixed_paths(name, value.provenance))
 
 let prefix_executions: fn(String, List<ExecutionOccurrence>) -> List<ExecutionOccurrence> =
   |name, values| => map(|value| => prefix_execution_paths(name, value), values)
 
-let rename_execution_paths: fn(
-  String, ExecutionOccurrence,
-) -> ExecutionOccurrence = |name, value| => {
-  let provenance = value.provenance
-  let paths = map(|path| => concat([name], remove_at(path, 0)), provenance.logical_paths)
-  with_execution_provenance(
-    value,
-    DefinitionProvenance {
-      containing_node: provenance.containing_node,
-      logical_paths: paths,
-      composition_path: provenance.composition_path,
-      node_occurrence: provenance.node_occurrence,
-      entity_occurrence: provenance.entity_occurrence,
-    },
-  )
-}
+let rename_execution_paths: fn(String, ExecutionOccurrence) -> ExecutionOccurrence =
+  |name, value| => with_execution_paths(value, renamed_paths(name, value.provenance))
 
 let rename_executions: fn(String, List<ExecutionOccurrence>) -> List<ExecutionOccurrence> =
   |name, values| => map(|value| => rename_execution_paths(name, value), values)
@@ -1004,17 +928,8 @@ let output<T>: fn(String) -> Node<T, T> = |id| => pass_node<T>(id, "output")
 let identity<T>: fn(String) -> Node<T, T> = |id| => pass_node<T>(id, "ordinary")
 let output_for<I, T>: fn(String, Node<I, T>) -> Node<T, T> = |id, from| => output<T>(id)
 
-let same_edge: fn(Edge, Edge) -> Bool = |left, right| => if (=)(left.from.id, right.from.id) then {
-  if (=)(left.to.id, right.to.id) then {
-    if serialized_equal(left.steps, right.steps) then {
-      if serialized_equal(left.routes, right.routes) then {
-        if serialized_equal(left.source, right.source) then {
-          serialized_equal(left.destination, right.destination)
-        } else false
-      } else false
-    } else false
-  } else false
-} else false
+let same_edge: fn(Edge, Edge) -> Bool = |left, right| =>
+  if (=)(left.from.id, right.from.id) then (=)(edge_key(left), edge_key(right)) else false
 
 let edge_key: fn(Edge) -> String = |value| => canonical(EdgeIdentity {
   from_node: value.from.id,
@@ -1159,28 +1074,24 @@ let field_difference: fn(String, String, String) -> List<String> =
     if (=)(first_value, conflicting_value) then [] else [field]
 let operation_differences: fn(
   nefor.mag.ProgramOperation, nefor.mag.ProgramOperation,
-) -> List<String> = |first_value, conflicting_value| => concat(
+) -> List<String> = |first_value, conflicting_value| => concat_all([
   field_difference("on", canonical(first_value.on), canonical(conflicting_value.on)),
-  concat(
-    field_difference(
-      "captures",
-      canonical(first_value.captures),
-      canonical(conflicting_value.captures),
-    ),
-    concat(
-      field_difference(
-        "expressions",
-        canonical(first_value.expressions),
-        canonical(conflicting_value.expressions),
-      ),
-      field_difference(
-        "template",
-        canonical(first_value.template),
-        canonical(conflicting_value.template),
-      ),
-    ),
+  field_difference(
+    "captures",
+    canonical(first_value.captures),
+    canonical(conflicting_value.captures),
   ),
-)
+  field_difference(
+    "expressions",
+    canonical(first_value.expressions),
+    canonical(conflicting_value.expressions),
+  ),
+  field_difference(
+    "template",
+    canonical(first_value.template),
+    canonical(conflicting_value.template),
+  ),
+])
 let join_diagnostic_parts: fn(String, List<String>) -> String = |separator, parts| =>
   fold(|joined, part| => str(joined, separator, part), first(parts), remove_at(parts, 0))
 
@@ -1274,59 +1185,35 @@ let definition_conflict_errors: fn(List<DefinitionOccurrence>) -> List<String> =
 let definition_set_equal<T>: fn(List<T>, List<T>) -> Bool = |left, right| =>
   (=)(canonical_definition_set(left), canonical_definition_set(right))
 let execution_equal: fn(ExecutionDefinition, ExecutionDefinition) -> Bool = |left, right| =>
-  if serialized_equal(left, right) then true else if not((=)(left.role, right.role)) then {
-    false
-  } else if not(serialized_equal(left.input, right.input)) then false else {
-    if not(serialized_equal(left.output, right.output)) then false else {
-      if not(definition_set_equal(left.actors, right.actors)) then false else {
-        if not(definition_set_equal(left.routes, right.routes)) then false else {
-          if not(definition_set_equal(left.messages, right.messages)) then false else {
-            definition_set_equal(left.operations, right.operations)
-          }
-        }
-      }
-    }
+  if serialized_equal(left, right) then true else {
+    (=)(count(execution_differences(left, right)), 0)
   }
 let execution_differences: fn(ExecutionDefinition, ExecutionDefinition) -> List<String> =
-  |first_value, conflicting_value| => concat(
+  |first_value, conflicting_value| => concat_all([
     field_difference("role", canonical(first_value.role), canonical(conflicting_value.role)),
-    concat(
-      field_difference("input", canonical(first_value.input), canonical(conflicting_value.input)),
-      concat(
-        field_difference(
-          "output",
-          canonical(first_value.output),
-          canonical(conflicting_value.output),
-        ),
-        concat(
-          field_difference(
-            "actors",
-            canonical_definition_set(first_value.actors),
-            canonical_definition_set(conflicting_value.actors),
-          ),
-          concat(
-            field_difference(
-              "routes",
-              canonical_definition_set(first_value.routes),
-              canonical_definition_set(conflicting_value.routes),
-            ),
-            concat(
-              field_difference(
-                "messages",
-                canonical_definition_set(first_value.messages),
-                canonical_definition_set(conflicting_value.messages),
-              ),
-              field_difference(
-                "operations",
-                canonical_definition_set(first_value.operations),
-                canonical_definition_set(conflicting_value.operations),
-              ),
-            ),
-          ),
-        ),
-      ),
+    field_difference("input", canonical(first_value.input), canonical(conflicting_value.input)),
+    field_difference("output", canonical(first_value.output), canonical(conflicting_value.output)),
+    field_difference(
+      "actors",
+      canonical_definition_set(first_value.actors),
+      canonical_definition_set(conflicting_value.actors),
     ),
-  )
+    field_difference(
+      "routes",
+      canonical_definition_set(first_value.routes),
+      canonical_definition_set(conflicting_value.routes),
+    ),
+    field_difference(
+      "messages",
+      canonical_definition_set(first_value.messages),
+      canonical_definition_set(conflicting_value.messages),
+    ),
+    field_difference(
+      "operations",
+      canonical_definition_set(first_value.operations),
+      canonical_definition_set(conflicting_value.operations),
+    ),
+  ])
 let execution_conflict_errors: fn(List<ExecutionOccurrence>) -> List<String> = |occurrences| => {
   let by_identity = group_by(|candidate| => candidate.identity, occurrences)
   unique_definitions(flat_map(
@@ -1691,10 +1578,14 @@ let actor_contract_errors: fn(
   let matching = __map_get_or(contracts_by_id, identity, [])
   if (=)(count(matching), 0) then {
     [str(
-      str(str("actor ", canonical(value.id)), ": factory identity "),
-      str(canonical(identity), " is not present in the runtime inventory"),
+      "actor ",
+      canonical(value.id),
+      ": factory identity ",
+      canonical(identity),
+      " is not present in the runtime inventory",
     )]
   } else {
+    let subject = str("actor ", canonical(value.id), ": factory ", canonical(identity))
     let scheme = first(matching).type_scheme
     let input_wire = value.input.wire
     let accepted_inputs = scheme.input_tags
@@ -1702,20 +1593,20 @@ let actor_contract_errors: fn(
     let accepted_outputs = scheme.outputs
     let input_errors = if contains_string(accepted_inputs, input_wire) then [] else {
       [str(
-        str(
-          str(str(str("actor ", canonical(value.id)), ": factory "), canonical(identity)),
-          str(" rejects input wire ", canonical(input_wire)),
-        ),
-        str("; accepted input wires: ", canonical(accepted_inputs)),
+        subject,
+        " rejects input wire ",
+        canonical(input_wire),
+        "; accepted input wires: ",
+        canonical(accepted_inputs),
       )]
     }
     let output_errors = if all_strings_in(output_wires, accepted_outputs) then [] else {
       [str(
-        str(
-          str(str(str("actor ", canonical(value.id)), ": factory "), canonical(identity)),
-          str(" exposes output wires ", canonical(output_wires)),
-        ),
-        str("; accepted output wires: ", canonical(accepted_outputs)),
+        subject,
+        " exposes output wires ",
+        canonical(output_wires),
+        "; accepted output wires: ",
+        canonical(accepted_outputs),
       )]
     }
     concat(input_errors, output_errors)
@@ -1759,7 +1650,7 @@ let port_is_input: fn(GraphAnalysis, StoredPort) -> Bool = |analysis, value| => 
 }
 
 let port_address: fn(StoredPort) -> String = |value| =>
-  str(endpoint_id(value.endpoint), str(".", value.wire))
+  str(endpoint_id(value.endpoint), ".", value.wire)
 
 let describe_route_source: fn(StoredRoute) -> String = |route| => {
   let source = route.from
@@ -2095,17 +1986,14 @@ let model_feedback_errors: fn(GraphAnalysis) -> List<String> = |analysis| => {
       )]
     } else []
   }
-  ordered_strings(flat_map(
-    |errors| => errors,
-    [
-      flat_map(check_missing, actors),
-      flat_map(check, feedback),
-      flat_map(check_stock_return, feedback),
-      flat_map(check_staged_answer, model_routes),
-      flat_map(check_stock_calls, routes),
-      flat_map(check_stock_cardinality, actors),
-    ],
-  ))
+  ordered_strings(concat_all([
+    flat_map(check_missing, actors),
+    flat_map(check, feedback),
+    flat_map(check_stock_return, feedback),
+    flat_map(check_staged_answer, model_routes),
+    flat_map(check_stock_calls, routes),
+    flat_map(check_stock_cardinality, actors),
+  ]))
 }
 
 let validate_routes_stage: fn(
@@ -2417,23 +2305,18 @@ let operation_descriptors: fn(List<nefor.mag.ProgramOperation>) -> List<TypeDesc
   |operations| => map(|candidate| => operation_port(candidate).type, operations)
 let program_descriptors: fn(
   LoweringAnalysis, List<nefor.mag.ProgramOperation>,
-) -> List<TypeDescriptor> = |analysis, operations| => concat(
+) -> List<TypeDescriptor> = |analysis, operations| => concat_all([
   actor_descriptors(analysis.actors),
-  concat(
-    route_descriptors(analysis.routes),
-    concat(
-      message_descriptors(analysis.messages),
-      concat(
-        operation_descriptors(operations),
-        boundary_descriptors(first(analysis.outputs).output),
-      ),
-    ),
-  ),
-)
-let delta_descriptors: fn(Delta) -> List<TypeDescriptor> = |value| => concat(
+  route_descriptors(analysis.routes),
+  message_descriptors(analysis.messages),
+  operation_descriptors(operations),
+  boundary_descriptors(first(analysis.outputs).output),
+])
+let delta_descriptors: fn(Delta) -> List<TypeDescriptor> = |value| => concat_all([
   actor_descriptors(value.actors),
-  concat(route_descriptors(value.routes), message_descriptors(value.messages)),
-)
+  route_descriptors(value.routes),
+  message_descriptors(value.messages),
+])
 let lower_program: fn(Graph) -> Modification = |topology| => {
   let projection = graph_projection(topology)
   let conflicts = projection.identity_conflicts
@@ -2929,7 +2812,7 @@ let assembly_errors: fn(GraphAnalysis) -> List<String> = |analysis| => {
     },
     analysis.outputs,
   )
-  let all = concat(routes, concat(messages, results))
+  let all = concat_all([routes, messages, results])
   let grouped = group_by(assembly_key, all)
   let invalid = filter(
     |key| => not(assembly_group_valid(core.map.get(grouped, key))),
@@ -2946,31 +2829,17 @@ let transform_descriptors: fn(Transform) -> List<TypeDescriptor> = |step| => mat
   case EmptyList(item) => [item, list_type(item)],
   case EmptyNudgeRound(spec) => [spec.feedback, spec.round],
 }
-let boundary_descriptors: fn(StoredBoundary) -> List<TypeDescriptor> = |value| => concat(
+let boundary_descriptors: fn(StoredBoundary) -> List<TypeDescriptor> = |value| => concat_all([
   [value.type],
-  concat(
-    flat_map(
-      |leaf| => concat([leaf.port.type], flat_map(transform_descriptors, leaf.steps)),
-      value.leaves,
-    ),
-    flat_map(|flow| => flat_map(transform_descriptors, flow.steps), value.through),
+  flat_map(
+    |leaf| => concat([leaf.port.type], flat_map(transform_descriptors, leaf.steps)),
+    value.leaves,
   ),
-)
+  flat_map(|flow| => flat_map(transform_descriptors, flow.steps), value.through),
+])
 
 let stored_node_output: fn(StoredNode, StoredBoundary) -> StoredNode = |value, output| =>
-  StoredNode {
-    id: value.id,
-    role: value.role,
-    actors: value.actors,
-    routes: value.routes,
-    messages: value.messages,
-    operations: value.operations,
-    nodes: value.nodes,
-    occurrences: value.occurrences,
-    executions: value.executions,
-    input: value.input,
-    output: output,
-  }
+  assoc(value, "output", output)
 let message_valid: fn(GraphAnalysis, Message) -> Bool = |analysis, value| =>
   if port_is_input(analysis, value.to) then {
     if serialized_equal(value.semantic_type_id, type_id(value.semantic_type)) then {

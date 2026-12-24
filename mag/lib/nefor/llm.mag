@@ -277,16 +277,18 @@ let model_with_contract<I, O>: fn(
   )
   let toolset = config.toolset
   let has_tools = not((=)(count(toolset.tools), 0))
+  let has_named_ports = if ports.options then true else {
+    if ports.completed then true else ports.cancelled
+  }
+  let compacts = match config.compaction_policy {
+    case Disabled(_) => false,
+    case Thresholds(_) => true,
+  }
+  let has_model = if (=)(config.provider, "") then false else not((=)(config.model, ""))
   // Profiles carry a placeholder Disabled policy until the run resolves them.
   // Projected products still carry their ordered messages on the adapter envelope.
   let direct = if not(literal) then false else if config.model_profile.present then false else {
-    if (=)(config.provider, "") then false else if (=)(config.model, "") then false else {
-      if ports.options then false else if ports.completed then false else if ports.cancelled then {
-        false
-      } else {
-        match config.compaction_policy { case Disabled(_) => true, case Thresholds(_) => false }
-      }
-    }
+    if not(has_model) then false else if has_named_ports then false else not(compacts)
   }
   let feedback = if has_tools then true else if text then not(direct) else false
   let input = nefor.graph.port(
@@ -325,16 +327,12 @@ let model_with_contract<I, O>: fn(
   let completion = ports.completed
   let cancellation = ports.cancelled
   let outputs = if stock_turn then [nefor.graph.store_port(event)] else {
-    concat(
+    nefor.graph.concat_all([
       [nefor.graph.store_port(answer)],
-      concat(
-        if cancellation then [nefor.graph.store_port(cancelled)] else [],
-        concat(
-          if completion then [nefor.graph.store_port(completed)] else [],
-          if feedback then [nefor.graph.store_port(calls)] else [],
-        ),
-      ),
-    )
+      if cancellation then [nefor.graph.store_port(cancelled)] else [],
+      if completion then [nefor.graph.store_port(completed)] else [],
+      if feedback then [nefor.graph.store_port(calls)] else [],
+    ])
   }
   let factory = if text then {
     (if feedback then "nefor.factory.model-turn" else "nefor.factory.model-prompt")
@@ -433,34 +431,24 @@ let model_with_contract<I, O>: fn(
     )
     compose(id, projection, entry)
   }
-  let inputs = concat(
+  let inputs = nefor.graph.concat_all([
     [
       named.whole_input("prompt", scope),
       named.input_alternative("begin", turn, "Begin"),
       named.input_alternative("projected", turn, "Messages"),
       named.input_alternative("followup", turn, "Followup"),
     ],
-    concat(
-      if cancellation then [named.input_alternative("cancel", turn, "Cancel")] else [],
-      concat(
-        if selected then [named.input_alternative("options", turn, "Options")] else [],
-        if has_tools then [named.input_alternative("tool_results", turn, "Right")] else [],
-      ),
-    ),
-  )
-  let out_ports = concat(
+    if cancellation then [named.input_alternative("cancel", turn, "Cancel")] else [],
+    if selected then [named.input_alternative("options", turn, "Options")] else [],
+    if has_tools then [named.input_alternative("tool_results", turn, "Right")] else [],
+  ])
+  let out_ports = nefor.graph.concat_all([
     [named.whole_output("answer", scope)],
-    concat(
-      if cancellation then [named.wire_output("cancelled", cancelled)] else [],
-      concat(
-        if acknowledged then [named.wire_output("options_applied", applied)] else [],
-        concat(
-          if completion then [named.wire_output("completed", completed)] else [],
-          if has_tools then [named.wire_output("tool_calls", calls)] else [],
-        ),
-      ),
-    ),
-  )
+    if cancellation then [named.wire_output("cancelled", cancelled)] else [],
+    if acknowledged then [named.wire_output("options_applied", applied)] else [],
+    if completion then [named.wire_output("completed", completed)] else [],
+    if has_tools then [named.wire_output("tool_calls", calls)] else [],
+  ])
   named.subgraph(scope, inputs, out_ports)
 }
 

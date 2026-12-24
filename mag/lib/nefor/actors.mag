@@ -187,37 +187,31 @@ let assemble_worker<M, I, O>: fn(
       )
     },
   }
-  let edges = concat(
+  let edges = g.concat_all([
     if streaming then [named.edge(inbox, "answer", publication, "draft")] else [],
-    concat(
+    [
+      named.edge(entry, "projected", inbox, "projected"),
+      named.edge_case(inbox, "out", "Projected", model, "projected"),
+      named.edge_case(inbox, "out", "Followup", model, "followup"),
+      named.edge(model, "answer", inbox, "answer"),
+      named.edge(model, "cancelled", inbox, "cancelled"),
+    ],
+    if has_executor then {
       [
-        named.edge(entry, "projected", inbox, "projected"),
-        named.edge_case(inbox, "out", "Projected", model, "projected"),
-        named.edge_case(inbox, "out", "Followup", model, "followup"),
-        named.edge(model, "answer", inbox, "answer"),
-        named.edge(model, "cancelled", inbox, "cancelled"),
-      ],
-      concat(
-        if has_executor then {
-          [
-            named.edge(model, "tool_calls", executor, "calls"),
-            named.edge(executor, "handle", inbox, "results"),
-            named.edge_case(inbox, "out", "Resume", model, "tool_results"),
-          ]
-        } else [],
-        if deferred then {
-          [named.edge(executor, "workflow_result", inbox, "workflow_result")]
-        } else [],
-      ),
-    ),
-  )
-  let members = concat(
+        named.edge(model, "tool_calls", executor, "calls"),
+        named.edge(executor, "handle", inbox, "results"),
+        named.edge_case(inbox, "out", "Resume", model, "tool_results"),
+      ]
+    } else [],
+    if deferred then {
+      [named.edge(executor, "workflow_result", inbox, "workflow_result")]
+    } else [],
+  ])
+  let members = g.concat_all([
     [entry.backing, model.backing, inbox.backing],
-    concat(
-      if streaming then [publication.backing] else [],
-      if has_executor then [executor.backing] else [],
-    ),
-  )
+    if streaming then [publication.backing] else [],
+    if has_executor then [executor.backing] else [],
+  ])
   let actors = flat_map(|member| => member.actors, members)
   let nodes = [
     g.logical_node([id], []),
