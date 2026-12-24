@@ -44,6 +44,20 @@ fn a_list_that_becomes_shorter_shows_its_end() {
 }
 
 #[test]
+fn a_list_stays_one_row_from_its_start() {
+    let sticky = |edge| with(list("list", lines(20)), json!({"stick_to": edge}));
+    // One row from its end it goes back to the end, to show what comes.
+    for (edge, y, expected) in [("start", 1, [1, 2, 3]), ("end", 16, [17, 18, 19])] {
+        let mut screen = Screen::with(10, 3, sticky(edge));
+        screen.send(json!({"kind": "scroll_to", "key": "list", "y": y}));
+        for _ in 0..2 {
+            screen.view(sticky(edge));
+        }
+        assert_eq!(numbers(&screen), expected, "{edge}");
+    }
+}
+
+#[test]
 fn a_transcript_follows_its_end_until_a_person_scrolls_up() {
     let transcript = |count| with(list("list", lines(count)), json!({"stick_to": "end"}));
     let mut screen = Screen::with(10, 3, transcript(10));

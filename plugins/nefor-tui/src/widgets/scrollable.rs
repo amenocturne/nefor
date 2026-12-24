@@ -15,10 +15,9 @@ pub(crate) struct ScrollableState {
     /// Both heights are from when the list was last drawn.
     pub(crate) content_height: u16,
     pub(crate) viewport_height: u16,
-    /// Whether the list was at its end or start, so that a sticky one stays
-    /// there when the content grows.
+    /// Whether the list was at its end, so that a sticky one stays there when
+    /// the content grows.
     at_end: bool,
-    at_start: bool,
     /// Rows to keep in sight until a person or the config scrolls.
     revealed: Option<(u16, u16)>,
 }
@@ -30,7 +29,6 @@ impl Default for ScrollableState {
             content_height: 0,
             viewport_height: 0,
             at_end: true,
-            at_start: true,
             revealed: None,
         }
     }
@@ -66,7 +64,6 @@ impl ScrollableState {
     fn move_to(&mut self, y: u16) {
         self.scroll_y = y.min(self.scroll_y_max());
         self.at_end = self.scroll_y == self.scroll_y_max();
-        self.at_start = self.scroll_y == 0;
     }
 
     /// Find the place for this drawing: the content and the window may have
@@ -76,14 +73,14 @@ impl ScrollableState {
         let max = self.scroll_y_max();
         self.scroll_y = match stick_to {
             Some(StickTo::End) if self.at_end => max,
-            Some(StickTo::Start) if self.at_start => 0,
             _ => self.scroll_y.min(max),
         };
         if let Some((start, end)) = self.revealed {
             self.reveal(start, end);
         }
+        // Close to the end counts as the end: a row more or less, as when text
+        // wraps anew, must not stop a transcript from following what comes.
         self.at_end = max - self.scroll_y <= 1;
-        self.at_start = self.scroll_y <= 1;
     }
 
     /// Columns for the content: a scrollbar takes one of `width`.

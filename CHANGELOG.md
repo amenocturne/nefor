@@ -15,7 +15,8 @@
 - Text that you copy with the mouse has no extra spaces any more behind emoji and Chinese, Japanese or Korean characters.
 - Plain text that wraps keeps its blank lines, for example in a message you sent or in the output of a command.
 - In a list that is scrolled, a click, the wheel and a drag of the mouse find the widget that is seen under the pointer.
-- The columns of a table with `⚠️` or another sign with an emoji form are straight again.
+- The columns of a table with `⚠️` or another sign with an emoji form are straight.
+- A list with `stick_to = "start"`, such as the workflow sidebar, no longer jumps back to its start when it is scrolled by one row.
 
 - **Breaking:** Session restoration no longer enters the engine bus. Optional actor callback `read_old(rows, saved_count)` rebuilds local state before live delivery; `receive_msg` sees entries appended after the subscription cut. `nefor.bus.on_event` sees only new matching entries. `nefor.bus.on_entry(handler, start_position?)` reads raw entries from an inclusive one-based position when supplied, gives each handler its position, and returns the log end captured at registration. `set_resumed_predicate`, `on_fold`, `entry.historical`, and `before_attachment` are removed. Fresh and saved-session openings use the same `sessions.session_start`; refused openings use `sessions.transition_failed`.
 
