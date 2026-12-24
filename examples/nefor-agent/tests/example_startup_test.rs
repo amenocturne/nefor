@@ -4,9 +4,9 @@ use std::path::PathBuf;
 
 use mlua::Lua;
 
-#[path = "support/example_wrapper.rs"]
+#[path = "../../../engine/tests/support/example_wrapper.rs"]
 mod example_wrapper;
-#[path = "support/nefor_process.rs"]
+#[path = "../../../engine/tests/support/nefor_process.rs"]
 mod nefor_process;
 
 fn repo_root() -> PathBuf {
@@ -392,5 +392,5 @@ async fn missing_cli_resume_preserves_acquisition_error_without_submit_or_flush(
     assert!(!stderr.contains("unexpected startup event"), "{stderr}");
 }
 
-#[path = "../../tests/mag_checkout.rs"]
+#[path = "../../../tests/mag_checkout.rs"]
 mod mag_checkout;

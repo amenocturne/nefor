@@ -1,6 +1,6 @@
 //! The chat of the example config: what the person sees and what the keys do.
 
-#[path = "support/lua_file.rs"]
+#[path = "../../../executor/tests/support/lua_file.rs"]
 mod lua_file;
 
 #[test]

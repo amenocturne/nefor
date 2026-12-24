@@ -54,7 +54,7 @@ required-features = ["full-tests"]
 
 [[test]]
 name = "example_startup_test"
-path = "../engine/tests/example_startup_test.rs"
+path = "../examples/nefor-agent/tests/example_startup_test.rs"
 
 [[test]]
 name = "example_sessions_test"
@@ -63,5 +63,25 @@ required-features = ["full-tests"]
 
 [[test]]
 name = "agentic_cli_mock_e2e"
-path = "../engine/tests/agentic_cli_mock_e2e.rs"
+path = "../examples/nefor-agent/tests/agentic_cli_mock_e2e.rs"
 required-features = ["full-tests"]
+
+[[test]]
+name = "chat_workflow_controls_test"
+path = "../examples/nefor-agent/tests/chat_workflow_controls_test.rs"
+
+[[test]]
+name = "example_agentic_cli_test"
+path = "../examples/nefor-agent/tests/example_agentic_cli_test.rs"
+
+[[test]]
+name = "example_lead_role_test"
+path = "../examples/nefor-agent/tests/example_lead_role_test.rs"
+
+[[test]]
+name = "example_provider_test"
+path = "../examples/nefor-agent/tests/example_provider_test.rs"
+
+[[test]]
+name = "frontend_lua_test"
+path = "../examples/nefor-agent/tests/frontend_lua_test.rs"

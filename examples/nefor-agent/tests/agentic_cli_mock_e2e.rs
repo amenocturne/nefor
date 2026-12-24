@@ -9,9 +9,9 @@ use std::time::{Duration, Instant};
 
 #[path = "agentic_cli_mock_e2e/deadline.rs"]
 mod deadline;
-#[path = "support/example_wrapper.rs"]
+#[path = "../../../engine/tests/support/example_wrapper.rs"]
 mod example_wrapper;
-#[path = "../../executor/tests/agentic_cli_mock_e2e/stock_mag.rs"]
+#[path = "agentic_cli_mock_e2e/stock_mag.rs"]
 mod stock_mag;
 
 fn root() -> PathBuf {
@@ -7529,5 +7529,5 @@ fn terminal_mag_file_only_witness() {
     }
 }
 
-#[path = "../../tests/mag_checkout.rs"]
+#[path = "../../../tests/mag_checkout.rs"]
 mod mag_checkout;
