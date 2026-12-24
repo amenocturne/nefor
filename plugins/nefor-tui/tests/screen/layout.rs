@@ -159,6 +159,8 @@ fn text_wraps_or_is_cut_by_its_mode() {
     for (mode, width, content, expected) in [
         ("word", 6, "hello world", "hello\nworld"),
         ("word", 10, "a\nb", "a\nb"),
+        ("word", 10, "a\n\nb", "a\n\nb"),
+        ("char", 3, "abcd\n\n\ne", "abc\nd\n\n\ne"),
         // A word that fits in no row is cut.
         ("word", 6, "hi superlongword", "hi\nsuperl\nongwor\nd"),
         (
@@ -199,6 +201,12 @@ fn text_wraps_or_is_cut_by_its_mode() {
             "{mode} {content} in spans"
         );
     }
+}
+
+#[test]
+fn an_empty_text_and_a_last_line_break_take_no_row() {
+    let view = column([text(""), text("a\n"), text("b\n\n"), text("c")]);
+    assert_eq!(shown(5, 5, view), "a\nb\n\nc");
 }
 
 #[test]

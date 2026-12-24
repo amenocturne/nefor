@@ -38,13 +38,23 @@ impl Line for [StyledChar] {
     }
 }
 
-/// Rows of plain text.
+/// Rows of plain text. One that wraps has none while it is empty, and a line
+/// break at its end, as commands print it, doesn't begin another.
 pub(crate) fn wrap_text(text: &str, width: u16, wrap: WrapMode) -> Vec<Cow<'_, str>> {
     if width == 0 {
         return Vec::new();
     }
+    let text = match wrap {
+        WrapMode::Word | WrapMode::Char if text.is_empty() => return Vec::new(),
+        WrapMode::Word | WrapMode::Char => text.strip_suffix('\n').unwrap_or(text),
+        _ => text,
+    };
     let mut out = Vec::new();
     for line in text.split('\n') {
+        if line.is_empty() {
+            out.push(Cow::Borrowed(line));
+            continue;
+        }
         out.extend(rows(line, width.into(), wrap).into_iter().map(|row| {
             let text = &line[row.range];
             match row.cut {
@@ -57,8 +67,7 @@ pub(crate) fn wrap_text(text: &str, width: u16, wrap: WrapMode) -> Vec<Cow<'_, s
     out
 }
 
-/// Rows of styled text. Unlike in plain text, an empty line is a row in every
-/// mode: Markdown separates its blocks by them.
+/// Rows of styled text.
 pub(crate) fn wrap_styled(
     chars: &[StyledChar],
     width: u16,
