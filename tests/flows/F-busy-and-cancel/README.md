@@ -108,7 +108,7 @@ looping graphs. The stock lead handles it as follows:
 Existing coverage includes model interruption, continued use of the same host
 on the next human turn, and survival of an independently detached workflow
 in the still-open session. The cold CLI integration test
-\`cold_resume_of_interrupted_lead_does_not_readmit_old_turn\` proves a new lead
+`cold_resume_of_interrupted_lead_does_not_readmit_old_turn` proves a new lead
 run and a single fresh admission with interrupted history **when an explicit
 prompt is supplied on launch**. It is not proof of an idle cold TUI opening
 or of non-restart of a workflow that was active when the old session closed.
@@ -121,4 +121,4 @@ Authored-input witnesses beyond the gesture flows:
 - **22**: an addressed stop while the safe gate has a pending approval closes its popup without granting it. A stale approval cannot dispatch; the next human prompt makes one new generation. Escape is still the separate denial action.
 - **23**: a worker answers and waits for the workflow it started. Cancelling the lead's turn leaves it waiting. Stopping its run, stopping everything, and quitting each end it at once. The workflow of the stopped worker ends later without an error in the chat. The launcher checks that no worker's model was asked again afterwards.
 - **24**: a real native read response withheld before cancel arrives ahead of the next native read response. The old bytes cannot settle the fresh turn, reach its provider, or appear in the session.
-- Automatic hard compaction: \`addressed_cancel_during_hard_compaction_does_not_commit_or_strand_next_turn\` runs the real hosted lead and manager with a native mock that attempts a late commit after cancellation; no old checkpoint is installed and the subsequent human turn reaches the provider. The narrower typed factory case also verifies exact turn addressing.
+- Automatic hard compaction: `addressed_cancel_during_hard_compaction_does_not_commit_or_strand_next_turn` runs the real hosted lead and manager with a native mock that attempts a late commit after cancellation; no old checkpoint is installed and the subsequent human turn reaches the provider. The narrower typed factory case also verifies exact turn addressing.

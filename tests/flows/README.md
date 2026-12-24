@@ -110,7 +110,7 @@ implemented. Real providers, login, terminal colors, and behavior the mock
 cannot produce need separate checks.
 
 For multi-Esc gestures, put consecutive `type` steps with text
-`"\\u001b[27u"` (one CSI-u Escape per step) after a bounded wait for the
+`"\u001b[27u"` (one CSI-u Escape per step) after a bounded wait for the
 relevant screen state. Wait for the outcome only after all presses. Do not
 use screen idleness to separate keys inside the 600 ms gesture window. Do
 not map an attempted triple press to a product assertion until its outcome
@@ -130,8 +130,8 @@ in that same disposable HOME, skip the preparation line.
 mkdir -p tmp
 home=$(mktemp -d "$PWD/tmp/startup-home.XXXXXX")
 run_example() {
-    env -i PATH="$PATH" HOME="$home" \\
-        CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}" \\
+    env -i PATH="$PATH" HOME="$home" \
+        CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}" \
         CARGO_NET_OFFLINE=true just run-example nefor-agent "$@"
 }
 run_example --prepare-packages

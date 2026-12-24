@@ -33,11 +33,11 @@ nefor exec --one-shot --json resume --last 'What changed since then?'
   waiting for a person. The refusal is visible to the agent.
 - `--config DIR`, `--data-dir DIR`, `--log-file PATH`: see below.
 - `--prepare-packages`: install missing packages without starting a session.
+- `-h`, `--help` and `-V`, `--version`: print and exit without loading Lua.
 
 `-m`, `--effort` and `--permission-mode` apply to every session the process
 opens, including ones started with `/new` and `/resume`. Changes made inside a
 session stay in that session.
-- `-h`, `--help` and `-V`, `--version`: print and exit without loading Lua.
 
 ## Exec output and controls
 
@@ -53,7 +53,7 @@ larger than the events. The example agent reports a
 successful turn as, for example:
 
 ```json
-{"type":"turn_finished","request_id":"opening-1","status":"success","answer":"Hello"}
+{"type":"turn_finished","request_id":"exec-4211-1766600000000000000-1","session_id":"…","status":"success","answer":"Hello"}
 ```
 
 A non-successful completion carries an error. Treat request IDs as opaque.
@@ -155,20 +155,9 @@ If the engine fails while logging to a file, the wrapper prints the log path
 on stderr. If the TUI has not started yet, it also copies the bytes appended
 to the log during that launch to stderr so you can see the startup error.
 
-Plugin executable and immutable runtime roots are selected by Lua distribution
-helpers, not by the engine. The engine has no plugin-directory flag, discovery,
-inventory, or installation-provenance concept; it executes the exact command
-arrays registered by Lua. The wrapper exports resolved `NEFOR_CONFIG_DIR` and
-`NEFOR_DATA_DIR` before composition and subprocess spawn.
-
 ## Version output
 
-`nefor --version` reports the build version without starting the composition.
-With a full revision from Git or from the installer,
-` commit-g<full commit>` is appended to the version label unless the label
-already ends in `-g<full commit>` or is the exact full hash. Builds without a
-full revision use the existing version label.
-In Lua, `nefor.engine.version()` returns the same full version without the
-`nefor ` prefix; `nefor.version` is the version label alone.
-`nefor.engine.release_version` is the workspace release version without build
-metadata, for configs that declare engine compatibility.
+`nefor --version` prints the version, followed by ` commit-g<full commit>` when the build
+knows its commit and the version doesn't name it already. In Lua, `nefor.engine.version()`
+is the same without `nefor `, `nefor.version` lacks this last part, and
+`nefor.engine.release_version` is only the number, for a config that checks what it runs on.

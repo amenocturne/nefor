@@ -1,86 +1,59 @@
-# Source-install prerequisites
+# Building and packaging
 
-`just check source-install` is the local, zero-argument prerequisite API.
-It exits nonzero with the missing program or unusable Rust toolchain on stderr.
-It neither installs packages nor downloads anything. Both source installers run
-it before building Rust or pruning existing installed binaries. Network failures
-can still occur afterwards.
+How to build nefor and make an archive to give to others. To install it for yourself, see
+[Installation](../examples/nefor-agent/docs/installation.md).
 
-## Installed prerequisites
+## What has to be there
 
-Supported native hosts are Linux and macOS. Install these before source installation:
+- Linux or macOS with Bash, Git and a C compiler (`cc`): on Debian `build-essential git jq`, on
+  macOS Apple's command-line developer tools. Debian's own Rust can be too old.
+- Current [Rust](https://rustup.rs), [Just](https://just.systems) and [Bun](https://bun.sh), and
+  jq, with which the installers list nefor's programs.
 
-- Git, current Just and Bun, jq (the source installer enumerates plugin binaries from Cargo metadata),
-  current Rust stable with Cargo, and a C compiler (`cc`).
-- Bash and ordinary Unix file utilities.
+`just check source-install` says what is missing. It installs and downloads nothing, and both
+installers run it first. CMake isn't needed: aws-lc-sys, which has the cryptography, is
+built with the C compiler alone on these systems. When compiling for another system, or
+with other options of that library, it may want more.
 
-On Debian trixie that is `build-essential git jq` plus current Just, Bun and Rust
-stable installed separately (Debian's Rust may lag locked crate requirements).
-On macOS the compiler comes with Apple's command-line developer tools.
+A build downloads crates from `index.crates.io` and `static.crates.io`; Rust itself comes from
+`static.rust-lang.org`. The first start of the example agent gets nefor, MAG and `da` from
+`github.com`, with Git, curl, tar and `sha256sum` or `shasum`.
 
-The locked aws-lc-sys 0.44.0 uses its C compiler builder on native Linux/macOS
-with shipped bindings and default static crypto features. Its Cargo `cmake`
-dependency alone does not require the CMake executable. Non-default AWS-LC
-settings (FIPS, no-asm, dynamic libraries, bindgen, explicit CMake builder) or
-cross-compilation may require additional tools; this native-host lane does not
-validate those configurations. Build/test-lane tools (bun, ripgrep, managed
-TUI driver, etc.) are separate; see [testing](testing.md).
+## An archive
 
-The example agent's first start installs its packages with `nefor-pm`: Git for
-the pinned checkouts, and curl, tar and `sha256sum` or `shasum` for the prebuilt
-`da` release its build step downloads.
+```sh
+just build package aarch64-apple-darwin tmp/package
+```
 
-## Declared network inputs
+makes `nefor-<target>/`, `nefor-<target>.tar.gz` and its `.sha256` in a new folder. A revision
+as third argument packs that one instead of `HEAD`. The checkout has to be clean. It is
+built in a checkout of its own, so nothing uncommitted gets in, and the target has
+to be the system it runs on, because the program is asked for its version:
+`aarch64-apple-darwin`, `x86_64-unknown-linux-gnu` or `aarch64-unknown-linux-gnu`.
 
-A fresh complete source build needs the locked Cargo crates
-(**index.crates.io**, **static.crates.io**). Acquiring source uses **github.com**;
-provisioning Rust uses **static.rust-lang.org** (and rustup distribution endpoints).
-Those inputs are not covered by local preflight. First-start package installs
-(nefor, MAG and da from **github.com**) and providers have independent network inputs.
-Corporate egress/TLS policy can reject any of these; no certificate verification
-is disabled and no undocumented mirror fallback is attempted.
+`CARGO_TARGET_DIR` names a folder for the build, otherwise it is `target/package`. After a failure
+remove the output folder before the next try.
 
-The deterministic `just test source-prerequisites` covers simulated discovery
-and failure paths.
+What is in it:
 
-## Pinned native runtime packaging
+```text
+bin/nefor                       a link to share/nefor/plugins/nefor
+share/nefor/plugins/            all programs: nefor, nefor-engine, nefor-lua-executor and the plugins'
+share/nefor/plugins.manifest    their names
+share/nefor/runtime/            lua/, mag/ and the Lua of the plugins
+share/nefor/examples/nefor-agent/    the example agent, with the commit written into config/packages.lua
+RUNTIME.json, SHA256SUMS        what was built from what, and a checksum of every file
+```
 
-`just build package TARGET OUTPUT [REVISION]` builds the complete runtime and creates
-`OUTPUT/nefor-TARGET/`, `nefor-TARGET.tar.gz` and its `.sha256` sidecar. The
-output directory must be absent; relative paths resolve against the producer
-checkout. Revision defaults to committed HEAD and may be a tag, branch or commit.
-No prepared inventory, binary directory or manually managed worktree is needed.
+The programs find each other beside their real path, so the folder can be anywhere and `bin/nefor` can be
+linked to. On macOS they are signed ad hoc: that shows that they are unchanged, not
+who made them. `da` and MAG aren't in the archive, so the first start needs the network.
 
-The producer must be clean and committed. It resolves the source to an immutable
-commit, creates and removes its own detached checkout, always runs the locked
-release workspace Cargo build, signs Darwin executables, and packs what
-`tools/bundle-release.sh` lays out. Source payload bytes come only from the
-selected revision.
-`RUNTIME.json` records separate source and producer commits, target,
-plugin list, exact engine stamp and native minimum OS on macOS. `SHA256SUMS`
-lists every file including the metadata. The only symlink is `bin/nefor`.
-Ad-hoc signatures prove integrity, not publisher authentication.
+`just test package-release` checks the metadata, the checksums and that programs with
+libraries other Macs don't have are refused. `tools/test-release-bundle.sh` checks
+the folders.
 
-Supported targets are native-only: `aarch64-apple-darwin`,
-`x86_64-unknown-linux-gnu`, and `aarch64-unknown-linux-gnu`. Host mismatch fails
-before building: packaging runs the built `nefor` to ask for its version.
-Install the prerequisites listed above; on macOS, `otool` and `codesign` come with
-Apple's command-line developer tools. Packaging never installs host
-tools. The normal Rust build environment remains supported. Caller-provided
-`NEFOR_VERSION_OVERRIDE` is rejected; the producer derives a full-commit Git
-description for the build stamp itself, including when building historical
-source or an exact tag.
-`CARGO_TARGET_DIR` selects an optional build cache (relative to the producer);
-otherwise `target/package` is used. Cached binaries never bypass Cargo.
-A failed command can leave a partial output directory, which cannot be reused.
+## A release
 
-This is runtime-only packaging. It does not extend the canonical payload with
-composition-selected packages such as da; fresh offline work startup still
-requires that separate distribution decision. No hidden cache seed is supplied.
-Runtime packaging includes no WORK configuration, classifier package, provider
-credentials, user overlays, or destination activation logic. Those belong to
-the consuming distribution. Execution on the build host does not prove
-execution on the oldest OS described by load commands.
-
-`just test package-release` checks the metadata, the checksums and the refusal of
-programs that need libraries other Macs don't have, without building nefor.
+A pushed tag `v0.x.y` makes `.github/workflows/release.yml` build the three archives, publish them on
+GitHub and update the Homebrew formula. `nightly` is built from `main` every day.
