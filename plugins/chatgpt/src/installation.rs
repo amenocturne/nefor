@@ -2,27 +2,17 @@
 //!
 //! Codex generates a UUID once per machine and re-uses it across runs so
 //! server-side analytics can attribute usage to a single seat. We follow
-//! the same pattern. The file lives next to `chatgpt-auth.json` under
-//! `$NEFOR_DATA_DIR/nefor/chatgpt-installation-id`; first run creates
-//! it, subsequent runs read it.
+//! the same pattern. The file lives next to `chatgpt-auth.json`; first
+//! run creates it, subsequent runs read it.
 
 use std::path::{Path, PathBuf};
 
+use crate::auth::store::data_folder;
 use crate::error::ChatgptError;
 
 /// Resolve the path the installation id is persisted to.
-///
-/// Priority: `$NEFOR_DATA_DIR/nefor/chatgpt-installation-id` →
-/// `dirs::data_dir()/nefor/chatgpt-installation-id`. Same shape as
-/// `auth::store::default_auth_path` so both files live together.
 pub fn default_installation_path() -> Result<PathBuf, ChatgptError> {
-    if let Ok(dir) = std::env::var("NEFOR_DATA_DIR") {
-        return Ok(PathBuf::from(dir)
-            .join("nefor")
-            .join("chatgpt-installation-id"));
-    }
-    let base = dirs::data_dir().ok_or(ChatgptError::DataDirUnavailable)?;
-    Ok(base.join("nefor").join("chatgpt-installation-id"))
+    Ok(data_folder()?.join("chatgpt-installation-id"))
 }
 
 /// Read the existing installation id, or generate-and-persist a fresh

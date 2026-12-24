@@ -75,16 +75,19 @@ pub struct IdTokenInfo {
     pub chatgpt_account_id: Option<ChatgptAccountId>,
 }
 
-/// Resolve the on-disk path for the auth file.
-///
-/// Priority: `$NEFOR_DATA_DIR/chatgpt-auth.json` →
-/// `dirs::data_dir()/nefor/chatgpt-auth.json`.
-pub fn default_auth_path() -> Result<PathBuf, ChatgptError> {
-    if let Ok(dir) = std::env::var("NEFOR_DATA_DIR") {
-        return Ok(PathBuf::from(dir).join("chatgpt-auth.json"));
+/// The folder of everything this program keeps: `$NEFOR_DATA_DIR`, or else `nefor` in the
+/// platform's data folder.
+pub(crate) fn data_folder() -> Result<PathBuf, ChatgptError> {
+    if let Ok(folder) = std::env::var("NEFOR_DATA_DIR") {
+        return Ok(PathBuf::from(folder));
     }
     let base = dirs::data_dir().ok_or(ChatgptError::DataDirUnavailable)?;
-    Ok(base.join("nefor").join("chatgpt-auth.json"))
+    Ok(base.join("nefor"))
+}
+
+/// Resolve the on-disk path for the auth file.
+pub fn default_auth_path() -> Result<PathBuf, ChatgptError> {
+    Ok(data_folder()?.join("chatgpt-auth.json"))
 }
 
 /// Read and deserialize the auth file. `None` if the file does not

@@ -1001,3 +1001,19 @@ async fn the_process_ends_when_its_output_is_lost() {
     assert!(!status.success());
     drop(input);
 }
+
+#[tokio::test]
+async fn the_installation_id_is_in_the_data_folder_itself() {
+    let folder = tempfile::tempdir().unwrap();
+    let ended = tokio::process::Command::new(env!("CARGO_BIN_EXE_chatgpt-provider"))
+        .args(["--base-url", "http://127.0.0.1:1"])
+        .env("NEFOR_DATA_DIR", folder.path())
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .status();
+    soon("the process to end", ended).await.unwrap();
+    assert!(folder.path().join("chatgpt-installation-id").is_file());
+    assert!(!folder.path().join("nefor").exists());
+}

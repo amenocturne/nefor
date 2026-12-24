@@ -35,6 +35,7 @@
 - `plugins/chatgpt` can make images: `generate_image({ prompt = ..., file = ... }, reply)`. The example agent has no tool for it.
 - The web tools of the example agent are in `libs.web-tools`, and come from the source `chatgpt-web` instead of `chatgpt`. A web call that runs when the ChatGPT program dies now gets an error; the agent waited for it.
 - `chatgpt-provider` logs only warnings and errors unless `RUST_LOG` says otherwise.
+- With `NEFOR_DATA_DIR` set, `chatgpt-provider` keeps its installation id beside the sign-in file, in that folder itself. It was in a folder `nefor` inside it, so the id is made anew once; the old file, `$NEFOR_DATA_DIR/nefor/chatgpt-installation-id`, can be deleted.
 - `openai-provider` no longer crashes when a service refuses with a long error text whose cut falls inside a character, as in Russian or Chinese.
 - `mock-plugin --name <name>` runs more than one mock provider in a config.
 - A tool source of `libs.tool` that has no `emit` of its own now answers a call with an error when its result can't be sent. The caller waited for ever.
