@@ -106,8 +106,8 @@ fn render_to_buf(desc: WidgetDescription, w: u16, h: u16) -> FrameBuffer {
 fn dump(buf: &FrameBuffer) -> String {
     let mut out = String::new();
     for line in &buf.lines {
-        for c in &line.cells {
-            out.push_str(&c.text);
+        for c in line {
+            out.push(c.ch);
         }
         out.push('\n');
     }
@@ -249,7 +249,7 @@ fn anchored_with_percent_width_inside_stack() {
     // Actually anchored at TopLeft with intrinsic h=2 lays the child over
     // rows 0..2 cols 0..10. Background "----------" only appears at cols 10..20.
     // Wrap at 10: "hello " (6) on row 0; "world!!" (7) on row 1.
-    let row0_chars: String = buf.lines[0].cells.iter().map(|c| c.text.clone()).collect();
+    let row0_chars: String = buf.lines[0].iter().map(|c| c.ch).collect();
     assert!(
         row0_chars.starts_with("hello"),
         "row 0 starts with popup: {row0_chars:?}"

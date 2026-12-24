@@ -103,7 +103,7 @@ impl Engine {
                 self.inputs.push(
                     WidgetInput::Release {
                         mouse: MouseInput::new(evt, hit.map(Into::into)),
-                        link: link.map(|link| link.as_str().to_owned()),
+                        link: link.map(|link| link.to_string()),
                         selected_text,
                     }
                     .into(),

@@ -11,16 +11,17 @@
 //! Output is wrapped in DEC mode 2026 (synchronized output) so partial
 //! frames never make it to the screen.
 
+use std::sync::Arc;
+
 use crate::ansi::{
     write_move_to, write_style, CLEAR_LINE, CLEAR_SCREEN, HIDE_CURSOR, SGR_RESET, SYNC_BEGIN,
     SYNC_END,
 };
 use crate::desc::Style;
 use crate::engine::selection::{apply_selection_highlight_in_content_coords, SelectionHighlight};
-use crate::frame::{FrameBuffer, Line};
+use crate::frame::{char_width, FrameBuffer, StyledChar};
 use crate::instance::WidgetInstance;
 use crate::layout::{self, Constraints, Rect};
-use unicode_width::UnicodeWidthStr;
 
 #[derive(Debug)]
 pub struct Renderer {
@@ -64,11 +65,10 @@ impl Renderer {
         &self.prev
     }
 
-    pub fn link_at(&self, x: u16, y: u16) -> Option<crate::link::LinkTarget> {
+    pub fn link_at(&self, x: u16, y: u16) -> Option<Arc<str>> {
         self.prev
             .lines
             .get(y as usize)?
-            .cells
             .get(x as usize)?
             .link
             .clone()
@@ -112,7 +112,7 @@ impl Renderer {
         highlight: Option<SelectionHighlight>,
         overlay: Option<&mut WidgetInstance>,
     ) -> Vec<u8> {
-        self.next.reset(self.width, self.height);
+        self.next.clear();
         if let Some(root) = root {
             reset_layout_state(root);
             layout::layout_and_paint(root, self.width, self.height, &mut self.next);
@@ -191,16 +191,16 @@ fn reset_layout_state(inst: &mut WidgetInstance) {
     }
 }
 
-fn push_line(out: &mut String, line: &Line) {
+fn push_line(out: &mut String, line: &[StyledChar]) {
     let mut current_style: Option<Style> = None;
     let mut i = 0;
-    while i < line.cells.len() {
-        let cell = &line.cells[i];
+    while i < line.len() {
+        let cell = &line[i];
         if Some(cell.style) != current_style {
             write_style(out, &cell.style);
             current_style = Some(cell.style);
         }
-        out.push_str(&cell.text);
+        out.push(cell.ch);
         // Wide chars (East-Asian Wide / Fullwidth / most emoji) advance
         // the terminal cursor by their display width, not by 1. The
         // painter records a wide char as one model cell with the glyph
@@ -213,7 +213,7 @@ fn push_line(out: &mut String, line: &Line) {
         // divider shifting right one cell per emoji on the rows that
         // contain emoji. Skip the spillover cells in the byte stream;
         // their model state is purely a paint-side bookkeeping device.
-        let w = UnicodeWidthStr::width(cell.text.as_str()).max(1);
+        let w = char_width(cell.ch).max(1);
         i += w;
     }
     out.push_str(SGR_RESET);

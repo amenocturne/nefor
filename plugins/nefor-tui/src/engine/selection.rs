@@ -179,7 +179,7 @@ impl Engine {
         let rows = height
             .min(range.end_row.saturating_add(1))
             .saturating_sub(first);
-        let mut scratch = FrameBuffer::with_offset(width, rows, first as usize);
+        let mut scratch = FrameBuffer::part(width, rows, first);
         if let Some(painted) = painted {
             let content = Rect {
                 row: 0,
@@ -605,7 +605,7 @@ pub(crate) fn apply_selection_highlight_in_content_coords(
     if height == 0 {
         return;
     }
-    let width = buf.lines.first().map(|l| l.cells.len() as u16).unwrap_or(0);
+    let width = buf.lines.first().map(|l| l.len() as u16).unwrap_or(0);
     if width == 0 {
         return;
     }
@@ -681,7 +681,7 @@ pub(crate) fn apply_selection_highlight_in_content_coords(
         }
         let line = &mut buf.lines[screen_row as usize];
         for col in screen_lo..=screen_hi {
-            if let Some(cell) = line.cells.get_mut(col as usize) {
+            if let Some(cell) = line.get_mut(col as usize) {
                 cell.style.reverse = !cell.style.reverse;
             }
         }
@@ -697,7 +697,7 @@ pub fn extract_selection_text(buf: &FrameBuffer, range: SelectionRange) -> Strin
     if height == 0 {
         return String::new();
     }
-    let width = buf.lines.first().map(|l| l.cells.len() as u16).unwrap_or(0);
+    let width = buf.lines.first().map(|l| l.len() as u16).unwrap_or(0);
     let mut rows: Vec<String> = Vec::new();
     for row in range.start_row..=range.end_row {
         if row >= height {
@@ -710,8 +710,8 @@ pub fn extract_selection_text(buf: &FrameBuffer, range: SelectionRange) -> Strin
         let mut piece = String::new();
         let line = &buf.lines[row as usize];
         for col in c0..=c1 {
-            if let Some(cell) = line.cells.get(col as usize) {
-                piece.push_str(&cell.text);
+            if let Some(cell) = line.get(col as usize) {
+                piece.push(cell.ch);
             }
         }
         // Trim only trailing whitespace; leading spaces may be intentional

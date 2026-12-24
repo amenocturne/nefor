@@ -6,84 +6,61 @@
 
 mod table;
 
-use pulldown_cmark::{Event, HeadingLevel, Options, Parser, Tag, TagEnd};
-use unicode_width::UnicodeWidthChar;
+use std::sync::Arc;
 
-use crate::desc::{HeadingStyle, MarkdownTheme, Style, WidgetDescription, WrapMode};
-use crate::frame::{FrameBuffer, StyledChar};
+use pulldown_cmark::{Event, HeadingLevel, Options, Parser, Tag, TagEnd};
+
+use crate::desc::{HeadingStyle, MarkdownTheme, Style, WidgetDescription};
+use crate::frame::{styled, text_width, FrameBuffer, StyledChar};
 use crate::instance::WidgetInstance;
 use crate::layout::{Constraints, Rect, Size};
 use crate::widgets::text::{measure_styled_rows, paint_styled_rows};
 use crate::wrap::wrap_styled;
-use table::TableState;
+use table::Table;
 
 pub(crate) fn layout_markdown(inst: &mut WidgetInstance, c: Constraints) -> Size {
-    let chars = render_markdown_chars(inst, c.max_width);
-    let wrap = match &inst.last_desc {
-        WidgetDescription::Markdown { wrap, .. } => *wrap,
-        _ => WrapMode::Word,
+    let WidgetDescription::Markdown {
+        source,
+        theme,
+        wrap,
+        ..
+    } = &inst.last_desc
+    else {
+        return Size::default();
     };
-    let rows = wrap_styled(&chars, c.max_width, wrap);
-    measure_styled_rows(&rows, c)
+    let chars = render(source, theme.as_ref(), c.max_width.into());
+    measure_styled_rows(&wrap_styled(&chars, c.max_width, *wrap), c)
 }
 
 pub(crate) fn paint_markdown(inst: &mut WidgetInstance, rect: Rect, out: &mut FrameBuffer) {
-    let chars = render_markdown_chars(inst, rect.width);
-    let wrap = match &inst.last_desc {
-        WidgetDescription::Markdown { wrap, .. } => *wrap,
-        _ => WrapMode::Word,
+    let WidgetDescription::Markdown {
+        source,
+        theme,
+        wrap,
+        ..
+    } = &inst.last_desc
+    else {
+        return;
     };
-    let rows = wrap_styled(&chars, rect.width, wrap);
-    paint_styled_rows(&rows, rect, out);
+    let chars = render(source, theme.as_ref(), rect.width.into());
+    paint_styled_rows(&wrap_styled(&chars, rect.width, *wrap), rect, out);
 }
 
-pub(crate) fn render_markdown_chars(
-    inst: &WidgetInstance,
-    available_width: u16,
-) -> Vec<StyledChar> {
-    match &inst.last_desc {
-        WidgetDescription::Markdown { source, theme, .. } => {
-            // 0 = unconstrained (loose constraints with no parent budget);
-            // pass `None` so the table renderer falls back to natural widths
-            // rather than collapsing every column to the floor.
-            let aw = if available_width == 0 {
-                None
-            } else {
-                Some(available_width as usize)
-            };
-            render_to_styled_chars(source, theme.as_ref(), aw)
-        }
-        _ => Vec::new(),
+/// The text of `source` with a line break after every block. Tables, rules and
+/// the background of code are made to fit `width`; the rest is left to wrap.
+fn render(source: &str, theme: Option<&MarkdownTheme>, width: usize) -> Vec<StyledChar> {
+    let mut walker = Walker::new(theme, width);
+    for event in Parser::new_ext(source, Options::all()) {
+        walker.handle(event);
     }
-}
-
-/// Render markdown `source` to a flat styled-char run, applying the
-/// caller's `theme`. `theme = None` produces neutral output (no styles
-/// applied anywhere). The result includes embedded `\n` characters
-/// between blocks; the layout pass then wraps each line.
-///
-/// `available_width` is the column budget the caller has for table
-/// rendering. When `Some(w)`, tables proportionally shrink columns so
-/// the assembled grid fits within `w` visual columns. When `None`, the
-/// table renderer falls back to its natural per-column widths (no cap).
-pub fn render_to_styled_chars(
-    source: &str,
-    theme: Option<&MarkdownTheme>,
-    available_width: Option<usize>,
-) -> Vec<StyledChar> {
-    let mut walker = Walker::new(theme, available_width);
-    let parser = Parser::new_ext(source, Options::all());
-    for ev in parser {
-        walker.handle(ev);
-    }
-    walker.finish()
+    walker.out
 }
 
 #[derive(Default)]
 pub(crate) struct InlineStyleStack {
     bold: u32,
     italic: u32,
-    links: Vec<Option<crate::link::LinkTarget>>,
+    links: Vec<Arc<str>>,
     strikethrough: u32,
 }
 
@@ -91,9 +68,7 @@ pub(crate) struct InlineStyleStack {
 /// can be emitted at block boundaries.
 pub(crate) struct Walker<'a> {
     theme: Option<&'a MarkdownTheme>,
-    /// Column budget for tables. `None` = render at natural width;
-    /// `Some(w)` = proportionally shrink to fit `w` columns.
-    available_width: Option<usize>,
+    width: usize,
     out: Vec<StyledChar>,
     inline: InlineStyleStack,
     /// Current heading level if inside a heading start..end pair.
@@ -117,7 +92,7 @@ pub(crate) struct Walker<'a> {
     /// Set while processing a GFM table. Cell text is accumulated here
     /// rather than emitted into `out` so the whole grid can be measured
     /// and aligned at end-of-table.
-    table: Option<TableState>,
+    table: Option<Table>,
 }
 
 pub(crate) struct ListContext {
@@ -127,10 +102,10 @@ pub(crate) struct ListContext {
 }
 
 impl<'a> Walker<'a> {
-    fn new(theme: Option<&'a MarkdownTheme>, available_width: Option<usize>) -> Self {
+    fn new(theme: Option<&'a MarkdownTheme>, width: usize) -> Self {
         Walker {
             theme,
-            available_width,
+            width,
             out: Vec::new(),
             inline: InlineStyleStack::default(),
             heading_level: None,
@@ -143,28 +118,13 @@ impl<'a> Walker<'a> {
         }
     }
 
-    fn finish(self) -> Vec<StyledChar> {
-        self.out
-    }
-
     fn handle(&mut self, ev: Event<'_>) {
         match ev {
             Event::Start(tag) => self.start_tag(tag),
             Event::End(tag) => self.end_tag(tag),
             Event::Text(t) => {
                 let s = self.current_inline_style();
-                // Code-block lines get the full-rectangle treatment: pad
-                // every line out to `available_width` with code_block-
-                // styled spaces so the dark-grey background fills the
-                // whole row of cells, not just the cells the source
-                // text happened to occupy. Without this the painted
-                // bg only shows behind the chars themselves and the
-                // trailing whitespace of every line carries default
-                // (terminal-bg) styling — visually a brownish patch
-                // (terminal default bg blended with the dim glyph fg)
-                // that ends mid-row, instead of a clean rectangle
-                // (Bug A3 code block background).
-                if self.in_code_block && self.available_width.is_some() {
+                if self.in_code_block {
                     self.emit_code_block_text(&t, s);
                 } else {
                     self.emit_str(&t, s);
@@ -190,17 +150,9 @@ impl<'a> Walker<'a> {
                 self.at_line_start = true;
             }
             Event::Rule => {
-                // Render `---` as a real horizontal rule across the pane
-                // using `─` (U+2500). Falls back to a 60-cell rule when
-                // available_width is unset (None or 0) so the rule still
-                // looks like a divider rather than three literal dashes.
                 self.ensure_block_separator();
-                let width = self.available_width.filter(|w| *w > 0).unwrap_or(60);
-                let line: String = "─".repeat(width);
-                self.emit_str(&line, Style::default());
+                self.emit_str(&"─".repeat(self.width), Style::default());
                 self.emit_str("\n", Style::default());
-                self.at_line_start = true;
-                self.started = true;
             }
             // Inline HTML, footnote refs, task-list markers, etc. are
             // surfaced as raw text — keep behaviour simple.
@@ -289,33 +241,16 @@ impl<'a> Walker<'a> {
             Tag::Strong => self.inline.bold += 1,
             Tag::Emphasis => self.inline.italic += 1,
             Tag::Strikethrough => self.inline.strikethrough += 1,
-            Tag::Link { dest_url, .. } => self
-                .inline
-                .links
-                .push(Some(crate::link::LinkTarget::new(&dest_url))),
+            Tag::Link { dest_url, .. } => self.inline.links.push((&*dest_url).into()),
             Tag::Image { .. } => { /* skip image alt; inline-text events still fire */ }
-            // GFM tables: accumulate cell content into a per-table grid,
-            // then render the whole table at TagEnd::Table with padded
-            // columns, a header divider, and per-cell smart wrapping.
-            // We can't emit cells inline because column widths aren't
-            // known until every cell is in.
+            // How wide the columns are is known only after the last cell.
             Tag::Table(_) => {
                 self.ensure_block_separator();
-                self.table = Some(TableState::default());
-            }
-            Tag::TableHead => {
-                if let Some(t) = self.table.as_mut() {
-                    t.current_row.clear();
-                }
-            }
-            Tag::TableRow => {
-                if let Some(t) = self.table.as_mut() {
-                    t.current_row.clear();
-                }
+                self.table = Some(Table::default());
             }
             Tag::TableCell => {
-                if let Some(t) = self.table.as_mut() {
-                    t.current_cell = Some(Vec::new());
+                if let Some(table) = self.table.as_mut() {
+                    table.start_cell();
                 }
             }
             // Footnotes / metadata blocks fall through — text events still
@@ -335,18 +270,8 @@ impl<'a> Walker<'a> {
                 self.emit_str("\n", Style::default());
                 self.at_line_start = true;
             }
-            TagEnd::BlockQuote(_) => {
-                // The inner paragraph already emitted its terminating
-                // `\n`; emitting another here would push a blank line
-                // between this block and the next, fighting the
-                // "lead with separator, never follow" rule that
-                // `ensure_block_separator` enforces. Only finish the
-                // line if for some reason we're mid-line.
-                if !self.at_line_start {
-                    self.emit_str("\n", Style::default());
-                    self.at_line_start = true;
-                }
-            }
+            // The paragraph in it has mostly ended the line already.
+            TagEnd::BlockQuote(_) => self.ensure_at_line_start(),
             TagEnd::CodeBlock => {
                 self.in_code_block = false;
                 if !self.at_line_start {
@@ -371,32 +296,19 @@ impl<'a> Walker<'a> {
                 self.inline.links.pop();
             }
             TagEnd::TableCell => {
-                if let Some(t) = self.table.as_mut() {
-                    if let Some(cell) = t.current_cell.take() {
-                        t.current_row.push(cell);
-                    }
+                if let Some(table) = self.table.as_mut() {
+                    table.end_cell();
                 }
             }
-            TagEnd::TableHead => {
-                if let Some(t) = self.table.as_mut() {
-                    let row = std::mem::take(&mut t.current_row);
-                    if !row.is_empty() {
-                        t.rows.push(row);
-                        t.header_rows = t.rows.len();
-                    }
-                }
-            }
-            TagEnd::TableRow => {
-                if let Some(t) = self.table.as_mut() {
-                    let row = std::mem::take(&mut t.current_row);
-                    if !row.is_empty() {
-                        t.rows.push(row);
-                    }
+            TagEnd::TableHead | TagEnd::TableRow => {
+                if let Some(table) = self.table.as_mut() {
+                    table.end_row();
                 }
             }
             TagEnd::Table => {
-                if let Some(state) = self.table.take() {
-                    self.flush_table(state);
+                if let Some(table) = self.table.take() {
+                    self.ensure_at_line_start();
+                    self.out.extend(table.draw(self.width));
                 }
             }
             _ => {}
@@ -452,89 +364,36 @@ impl<'a> Walker<'a> {
         self.heading_at(level).map(|hs| hs.style)
     }
 
-    /// Emit text inside a fenced/indented code block, padding each line
-    /// to the caller's column budget with code_block-styled spaces so
-    /// the bg fills the full rectangle (Bug A3). Splits `s` on `\n`,
-    /// emits each line's chars verbatim with `style`, then emits enough
-    /// trailing spaces with the same style to reach `available_width`,
-    /// then the `\n` (also with the code_block style so any cell-level
-    /// behaviour that depends on the newline's style stays consistent
-    /// with the surrounding row).
-    fn emit_code_block_text(&mut self, s: &str, style: Style) {
-        let budget = self.available_width.unwrap_or(0);
-        if budget == 0 {
-            // Fallback: no column budget known, behave like the
-            // non-code-block path.
-            self.emit_str(s, style);
-            return;
-        }
-        let lines: Vec<&str> = s.split('\n').collect();
-        let last_idx = lines.len().saturating_sub(1);
-        for (i, line) in lines.iter().enumerate() {
-            // Count visual width of the line so the padding hits the
-            // right column count for wide chars (CJK / emoji); using
-            // `chars().count()` would under-pad when the line carries
-            // any width-2 glyph.
-            let mut w = 0usize;
-            for ch in line.chars() {
-                self.out.push(StyledChar {
-                    ch,
-                    style,
-                    link: None,
-                });
-                w += UnicodeWidthChar::width(ch).unwrap_or(0);
+    /// The background of code fills whole rows, so each line is padded to the
+    /// full width.
+    fn emit_code_block_text(&mut self, text: &str, style: Style) {
+        for (at, line) in text.split('\n').enumerate() {
+            if at > 0 {
+                self.out.push(StyledChar::new('\n', Style::default()));
             }
-            if w < budget {
-                for _ in 0..(budget - w) {
-                    self.out.push(StyledChar {
-                        ch: ' ',
-                        style,
-                        link: None,
-                    });
-                }
-            }
-            // Emit a `\n` between lines; pulldown_cmark closes the
-            // block with a trailing newline already, so the last
-            // segment is typically empty — don't add an extra `\n`.
-            if i < last_idx {
-                self.out.push(StyledChar {
-                    ch: '\n',
-                    style: Style::default(),
-                    link: None,
-                });
-                self.at_line_start = true;
-            } else {
-                // Track whether we landed at a line boundary so the
-                // surrounding block-separator logic keeps working.
-                self.at_line_start = line.is_empty();
-            }
+            let pad = self.width.saturating_sub(text_width(line));
+            self.out.extend(styled(line, style));
+            let blank = StyledChar::new(' ', style);
+            self.out.extend(std::iter::repeat_n(blank, pad));
+            self.at_line_start = line.is_empty();
         }
     }
 
-    fn emit_str(&mut self, s: &str, style: Style) {
-        // Inside a table cell: redirect chars into the cell buffer and
-        // skip block-state tracking — at_line_start / started apply to
-        // the main output stream, not to cell-internal text. Cell content
-        // is only inline (text, code, soft-breaks-as-spaces) so the
-        // newline-tracking flags don't need to follow.
-        if let Some(cell) = self.table.as_mut().and_then(|t| t.current_cell.as_mut()) {
-            for ch in s.chars() {
-                cell.push(StyledChar {
-                    ch,
-                    style,
-                    link: self.inline.links.last().cloned().flatten(),
-                });
+    fn emit_str(&mut self, text: &str, style: Style) {
+        let link = self.inline.links.last().cloned();
+        let chars = text.chars().map(|ch| StyledChar {
+            ch,
+            style,
+            link: link.clone(),
+        });
+        match self.table.as_mut().and_then(|table| table.cell.as_mut()) {
+            Some(cell) => cell.extend(chars),
+            None => {
+                self.out.extend(chars);
+                if let Some(last) = text.chars().last() {
+                    self.at_line_start = last == '\n';
+                }
             }
-            return;
-        }
-        let link = self.inline.links.last().cloned().flatten();
-        for ch in s.chars() {
-            self.out.push(StyledChar {
-                ch,
-                style,
-                link: link.clone(),
-            });
-            self.at_line_start = ch == '\n';
         }
     }
 

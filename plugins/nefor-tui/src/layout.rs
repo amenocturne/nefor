@@ -6,6 +6,8 @@
 //! 2. **Draw** ([`paint`]): a parent gives each child its [`Rect`]. No widget
 //!    draws past the columns it was given.
 
+use std::ops::Range;
+
 use crate::frame::FrameBuffer;
 use crate::instance::{InstanceKind, WidgetInstance};
 use crate::widgets::animation::{layout_animation, paint_animation};
@@ -68,6 +70,16 @@ pub struct Rect {
     pub height: u16,
 }
 
+impl Rect {
+    pub fn rows(&self) -> Range<u16> {
+        self.row..self.row.saturating_add(self.height)
+    }
+
+    pub fn cols(&self) -> Range<u16> {
+        self.col..self.col.saturating_add(self.width)
+    }
+}
+
 /// Measure pass — returns the size `inst` would take inside `c`.
 ///
 /// Side-effect: stores the measured size and any per-primitive layout
@@ -115,7 +127,7 @@ pub fn layout(inst: &mut WidgetInstance, c: Constraints) -> Size {
 /// mouse hit-test (and any other post-paint walk) can map a screen
 /// coord to the deepest enclosing instance.
 pub fn paint(inst: &mut WidgetInstance, rect: Rect, out: &mut FrameBuffer) {
-    let window = out.row_offset..out.row_offset + out.lines.len();
+    let window = out.rows();
     let (top, bottom) = (rect.row as usize, rect.row as usize + rect.height as usize);
     if rect.width == 0 || rect.height == 0 || bottom <= window.start || top >= window.end {
         // Clipped or scrolled away: clear any prior rect so the hit-test

@@ -5,6 +5,7 @@
 mod pointer;
 pub mod selection;
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::desc::WidgetDescription;
@@ -24,7 +25,7 @@ use crate::widgets::text_input::keys::{route_key, route_paste, RouteDecision};
 use selection::AutoScrollDirection;
 
 pub struct Engine {
-    pending_link: Option<crate::link::LinkTarget>,
+    pending_link: Option<Arc<str>>,
     reconciler: Reconciler,
     frontend_error: Reconciler,
     renderer: Renderer,
@@ -391,8 +392,8 @@ impl Engine {
             if i > 0 {
                 out.push('\n');
             }
-            for cell in &line.cells {
-                out.push_str(&cell.text);
+            for cell in line {
+                out.push(cell.ch);
             }
         }
         out

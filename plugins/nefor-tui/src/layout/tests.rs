@@ -17,8 +17,8 @@ fn text(content: &str) -> WidgetDescription {
     }
 }
 
-fn cell_at(buf: &FrameBuffer, row: usize, col: usize) -> &str {
-    buf.lines[row].cells[col].text.as_str()
+fn cell_at(buf: &FrameBuffer, row: usize, col: usize) -> char {
+    buf.lines[row][col].ch
 }
 
 fn paint_root(desc: WidgetDescription, w: u16, h: u16) -> FrameBuffer {
@@ -56,12 +56,12 @@ fn column_padding_text_positions_correctly() {
         }],
     };
     let buf = paint_root(desc, 8, 3);
-    assert_eq!(cell_at(&buf, 0, 0), " ", "top-left should be padding");
-    assert_eq!(cell_at(&buf, 1, 0), " ", "left padding column is blank");
-    assert_eq!(cell_at(&buf, 1, 1), " ", "left padding column is blank");
-    assert_eq!(cell_at(&buf, 1, 2), "h", "h at offset (1, 2)");
-    assert_eq!(cell_at(&buf, 1, 3), "i", "i follows");
-    assert_eq!(cell_at(&buf, 1, 4), " ", "remaining row blank");
+    assert_eq!(cell_at(&buf, 0, 0), ' ', "top-left should be padding");
+    assert_eq!(cell_at(&buf, 1, 0), ' ', "left padding column is blank");
+    assert_eq!(cell_at(&buf, 1, 1), ' ', "left padding column is blank");
+    assert_eq!(cell_at(&buf, 1, 2), 'h', "h at offset (1, 2)");
+    assert_eq!(cell_at(&buf, 1, 3), 'i', "i follows");
+    assert_eq!(cell_at(&buf, 1, 4), ' ', "remaining row blank");
 }
 
 #[test]
@@ -73,9 +73,9 @@ fn column_with_gap_inserts_blank_row() {
         children: vec![text("a"), text("b")],
     };
     let buf = paint_root(desc, 4, 4);
-    assert_eq!(cell_at(&buf, 0, 0), "a");
-    assert_eq!(cell_at(&buf, 1, 0), " ", "gap row");
-    assert_eq!(cell_at(&buf, 2, 0), "b");
+    assert_eq!(cell_at(&buf, 0, 0), 'a');
+    assert_eq!(cell_at(&buf, 1, 0), ' ', "gap row");
+    assert_eq!(cell_at(&buf, 2, 0), 'b');
 }
 
 #[test]
@@ -110,11 +110,11 @@ fn row_lays_children_horizontally_with_gap() {
         children: vec![text("ab"), text("cd")],
     };
     let buf = paint_root(desc, 8, 1);
-    assert_eq!(cell_at(&buf, 0, 0), "a");
-    assert_eq!(cell_at(&buf, 0, 1), "b");
-    assert_eq!(cell_at(&buf, 0, 2), " ", "gap column");
-    assert_eq!(cell_at(&buf, 0, 3), "c");
-    assert_eq!(cell_at(&buf, 0, 4), "d");
+    assert_eq!(cell_at(&buf, 0, 0), 'a');
+    assert_eq!(cell_at(&buf, 0, 1), 'b');
+    assert_eq!(cell_at(&buf, 0, 2), ' ', "gap column");
+    assert_eq!(cell_at(&buf, 0, 3), 'c');
+    assert_eq!(cell_at(&buf, 0, 4), 'd');
 }
 
 #[test]
@@ -142,9 +142,9 @@ fn stack_overlays_children_with_later_on_top() {
     let buf = paint_root(desc, 5, 1);
     // First child paints "aaa" at col 0..3; second paints "b" at col 0,
     // overwriting the first cell. The remainder of "aaa" stays.
-    assert_eq!(cell_at(&buf, 0, 0), "b", "later child wins position 0");
-    assert_eq!(cell_at(&buf, 0, 1), "a");
-    assert_eq!(cell_at(&buf, 0, 2), "a");
+    assert_eq!(cell_at(&buf, 0, 0), 'b', "later child wins position 0");
+    assert_eq!(cell_at(&buf, 0, 1), 'a');
+    assert_eq!(cell_at(&buf, 0, 2), 'a');
 }
 
 #[test]
@@ -303,11 +303,11 @@ fn spacer_pushes_following_text_to_end() {
         children: vec![text("L"), spacer(1), text("R")],
     };
     let buf = paint_root(desc, 5, 1);
-    assert_eq!(cell_at(&buf, 0, 0), "L");
-    assert_eq!(cell_at(&buf, 0, 1), " ");
-    assert_eq!(cell_at(&buf, 0, 2), " ");
-    assert_eq!(cell_at(&buf, 0, 3), " ");
-    assert_eq!(cell_at(&buf, 0, 4), "R");
+    assert_eq!(cell_at(&buf, 0, 0), 'L');
+    assert_eq!(cell_at(&buf, 0, 1), ' ');
+    assert_eq!(cell_at(&buf, 0, 2), ' ');
+    assert_eq!(cell_at(&buf, 0, 3), ' ');
+    assert_eq!(cell_at(&buf, 0, 4), 'R');
 }
 
 fn fill(ch: &str, style: Option<Style>) -> WidgetDescription {
@@ -344,7 +344,7 @@ fn fill_paints_char_across_assigned_rect() {
     // fill claims max → 6×1 rect filled with `─`.
     let buf = paint_root(fill("─", None), 6, 1);
     for col in 0..6 {
-        assert_eq!(cell_at(&buf, 0, col), "─", "col {col} should be filled");
+        assert_eq!(cell_at(&buf, 0, col), '─', "col {col} should be filled");
     }
 }
 
@@ -356,7 +356,7 @@ fn fill_repeats_across_multiple_rows() {
         for col in 0..4 {
             assert_eq!(
                 cell_at(&buf, row, col),
-                "─",
+                '─',
                 "({row},{col}) should be filled"
             );
         }
@@ -371,9 +371,9 @@ fn fill_propagates_style_to_painted_cells() {
         ..Style::default()
     };
     let buf = paint_root(fill("─", Some(red)), 3, 1);
-    for cell in &buf.lines[0].cells[..3] {
+    for cell in &buf.lines[0][..3] {
         assert_eq!(cell.style, red);
-        assert_eq!(cell.text.as_str(), "─");
+        assert_eq!(cell.ch, '─');
     }
 }
 
@@ -417,16 +417,16 @@ fn fill_inside_bordered_box_composition() {
         children: vec![top, mid, bot],
     };
     let buf = paint_root(desc, 5, 3);
-    assert_eq!(cell_at(&buf, 0, 0), "╭");
-    assert_eq!(cell_at(&buf, 0, 1), "─");
-    assert_eq!(cell_at(&buf, 0, 2), "─");
-    assert_eq!(cell_at(&buf, 0, 3), "─");
-    assert_eq!(cell_at(&buf, 0, 4), "╮");
-    assert_eq!(cell_at(&buf, 1, 0), "│");
-    assert_eq!(cell_at(&buf, 1, 4), "│");
-    assert_eq!(cell_at(&buf, 2, 0), "╰");
-    assert_eq!(cell_at(&buf, 2, 1), "─");
-    assert_eq!(cell_at(&buf, 2, 4), "╯");
+    assert_eq!(cell_at(&buf, 0, 0), '╭');
+    assert_eq!(cell_at(&buf, 0, 1), '─');
+    assert_eq!(cell_at(&buf, 0, 2), '─');
+    assert_eq!(cell_at(&buf, 0, 3), '─');
+    assert_eq!(cell_at(&buf, 0, 4), '╮');
+    assert_eq!(cell_at(&buf, 1, 0), '│');
+    assert_eq!(cell_at(&buf, 1, 4), '│');
+    assert_eq!(cell_at(&buf, 2, 0), '╰');
+    assert_eq!(cell_at(&buf, 2, 1), '─');
+    assert_eq!(cell_at(&buf, 2, 4), '╯');
 }
 
 #[test]
@@ -447,12 +447,12 @@ fn row_with_fill_side_and_multiline_content_stretches_fill() {
     for row in 0..4 {
         assert_eq!(
             cell_at(&buf, row, 0),
-            "│",
+            '│',
             "left side bar must paint row {row}",
         );
         assert_eq!(
             cell_at(&buf, row, 4),
-            "│",
+            '│',
             "right side bar must paint row {row}",
         );
     }
@@ -472,10 +472,10 @@ fn column_with_fill_top_and_multiline_content_stretches_fill_horizontally() {
     };
     let buf = paint_root(desc, 5, 3);
     for col in 0..5 {
-        assert_eq!(cell_at(&buf, 0, col), "─", "top fill must paint col {col}",);
+        assert_eq!(cell_at(&buf, 0, col), '─', "top fill must paint col {col}",);
         assert_eq!(
             cell_at(&buf, 2, col),
-            "─",
+            '─',
             "bottom fill must paint col {col}",
         );
     }
@@ -494,8 +494,8 @@ fn row_with_only_greedy_children_uses_parent_max_cross() {
     };
     let buf = paint_root(desc, 6, 4);
     for row in 0..4 {
-        assert_eq!(cell_at(&buf, row, 0), "a", "row {row} col 0");
-        assert_eq!(cell_at(&buf, row, 5), "b", "row {row} col 5");
+        assert_eq!(cell_at(&buf, row, 0), 'a', "row {row} col 0");
+        assert_eq!(cell_at(&buf, row, 5), 'b', "row {row} col 5");
     }
 }
 
@@ -622,18 +622,18 @@ fn align_center_positions_text_in_middle() {
     // v_extra = 2, /2 = 1 → at row 1.
     let desc = align(text("hi"), Alignment::Center);
     let buf = paint_root(desc, 11, 3);
-    assert_eq!(cell_at(&buf, 1, 4), "h");
-    assert_eq!(cell_at(&buf, 1, 5), "i");
-    assert_eq!(cell_at(&buf, 0, 0), " ", "top-left blank");
-    assert_eq!(cell_at(&buf, 2, 10), " ", "bottom-right blank");
+    assert_eq!(cell_at(&buf, 1, 4), 'h');
+    assert_eq!(cell_at(&buf, 1, 5), 'i');
+    assert_eq!(cell_at(&buf, 0, 0), ' ', "top-left blank");
+    assert_eq!(cell_at(&buf, 2, 10), ' ', "bottom-right blank");
 }
 
 #[test]
 fn align_top_left_paints_at_origin() {
     let desc = align(text("AB"), Alignment::TopLeft);
     let buf = paint_root(desc, 10, 3);
-    assert_eq!(cell_at(&buf, 0, 0), "A");
-    assert_eq!(cell_at(&buf, 0, 1), "B");
+    assert_eq!(cell_at(&buf, 0, 0), 'A');
+    assert_eq!(cell_at(&buf, 0, 1), 'B');
 }
 
 #[test]
@@ -641,8 +641,8 @@ fn align_bottom_right_paints_at_far_corner() {
     let desc = align(text("XY"), Alignment::BottomRight);
     let buf = paint_root(desc, 10, 3);
     // h_extra = 8, v_extra = 2 → starts at (2, 8)
-    assert_eq!(cell_at(&buf, 2, 8), "X");
-    assert_eq!(cell_at(&buf, 2, 9), "Y");
+    assert_eq!(cell_at(&buf, 2, 8), 'X');
+    assert_eq!(cell_at(&buf, 2, 9), 'Y');
 }
 
 fn anchored(
@@ -676,12 +676,12 @@ fn anchored_center_paints_at_middle() {
         0,
     );
     let buf = paint_root(desc, 12, 4);
-    assert_eq!(cell_at(&buf, 1, 5), "A");
-    assert_eq!(cell_at(&buf, 1, 6), "B");
+    assert_eq!(cell_at(&buf, 1, 5), 'A');
+    assert_eq!(cell_at(&buf, 1, 6), 'B');
     // Surrounding cells are blank — anchored doesn't paint outside the
     // child rect, leaving the parent framebuffer untouched.
-    assert_eq!(cell_at(&buf, 0, 0), " ");
-    assert_eq!(cell_at(&buf, 3, 11), " ");
+    assert_eq!(cell_at(&buf, 0, 0), ' ');
+    assert_eq!(cell_at(&buf, 3, 11), ' ');
 }
 
 #[test]
@@ -695,8 +695,8 @@ fn anchored_top_left_paints_at_origin() {
         0,
     );
     let buf = paint_root(desc, 8, 3);
-    assert_eq!(cell_at(&buf, 0, 0), "X");
-    assert_eq!(cell_at(&buf, 0, 1), "Y");
+    assert_eq!(cell_at(&buf, 0, 0), 'X');
+    assert_eq!(cell_at(&buf, 0, 1), 'Y');
 }
 
 #[test]
@@ -711,8 +711,8 @@ fn anchored_bottom_right_paints_at_far_corner() {
     );
     let buf = paint_root(desc, 10, 4);
     // h_extra = 10-2 = 8, v_extra = 4-1 = 3 → starts at (3, 8)
-    assert_eq!(cell_at(&buf, 3, 8), "M");
-    assert_eq!(cell_at(&buf, 3, 9), "N");
+    assert_eq!(cell_at(&buf, 3, 8), 'M');
+    assert_eq!(cell_at(&buf, 3, 9), 'N');
 }
 
 #[test]
@@ -746,8 +746,8 @@ fn anchored_offset_shifts_position() {
         1,
     );
     let buf = paint_root(desc, 10, 4);
-    assert_eq!(cell_at(&buf, 2, 5), "A");
-    assert_eq!(cell_at(&buf, 2, 6), "B");
+    assert_eq!(cell_at(&buf, 2, 5), 'A');
+    assert_eq!(cell_at(&buf, 2, 6), 'B');
 }
 
 #[test]
@@ -762,8 +762,8 @@ fn anchored_negative_offset_shifts_toward_origin() {
         -1,
     );
     let buf = paint_root(desc, 10, 4);
-    assert_eq!(cell_at(&buf, 0, 3), "A");
-    assert_eq!(cell_at(&buf, 0, 4), "B");
+    assert_eq!(cell_at(&buf, 0, 3), 'A');
+    assert_eq!(cell_at(&buf, 0, 4), 'B');
 }
 
 #[test]
@@ -778,8 +778,8 @@ fn anchored_negative_offset_saturates_at_zero() {
         -10,
     );
     let buf = paint_root(desc, 8, 3);
-    assert_eq!(cell_at(&buf, 0, 0), "A");
-    assert_eq!(cell_at(&buf, 0, 1), "B");
+    assert_eq!(cell_at(&buf, 0, 0), 'A');
+    assert_eq!(cell_at(&buf, 0, 1), 'B');
 }
 
 #[test]
@@ -867,11 +867,11 @@ fn anchored_inside_stack_overlays_centered() {
         ],
     };
     let buf = paint_root(desc, 11, 3);
-    assert_eq!(cell_at(&buf, 1, 5), "X", "popup centered over background");
-    assert_eq!(cell_at(&buf, 0, 0), "a", "background preserved at top-left");
+    assert_eq!(cell_at(&buf, 1, 5), 'X', "popup centered over background");
+    assert_eq!(cell_at(&buf, 0, 0), 'a', "background preserved at top-left");
     assert_eq!(
         cell_at(&buf, 0, 10),
-        "a",
+        'a',
         "background preserved at top-right"
     );
 }
@@ -919,14 +919,14 @@ fn styled_text_occludes_full_rect_in_stack_overlay() {
     let buf = paint_root(desc, 12, 1);
 
     // The text glyphs land in cols 0-1.
-    assert_eq!(cell_at(&buf, 0, 0), "h");
-    assert_eq!(cell_at(&buf, 0, 1), "i");
+    assert_eq!(cell_at(&buf, 0, 0), 'h');
+    assert_eq!(cell_at(&buf, 0, 1), 'i');
     // Cols 2..8 are the trailing blanks of the overlay rect — they
     // must carry the toast style (bg occludes), and the underlying
     // 'X' chars must be gone.
-    for (col, cell) in buf.lines[0].cells.iter().enumerate().take(8).skip(2) {
+    for (col, cell) in buf.lines[0].iter().enumerate().take(8).skip(2) {
         assert_eq!(
-            cell.text, " ",
+            cell.ch, ' ',
             "col {col} should be a blank, not bg-text leak"
         );
         assert_eq!(
@@ -940,7 +940,7 @@ fn styled_text_occludes_full_rect_in_stack_overlay() {
     for col in 8..12 {
         assert_eq!(
             cell_at(&buf, 0, col),
-            "X",
+            'X',
             "col {col} (outside overlay rect) keeps background"
         );
     }
@@ -977,9 +977,9 @@ fn spans_layout_concatenates_widths() {
     ];
     let desc = spans_desc(s, WrapMode::Word);
     let buf = paint_root(desc, 20, 1);
-    assert_eq!(cell_at(&buf, 0, 0), "h");
-    assert_eq!(cell_at(&buf, 0, 6), "w");
-    assert_eq!(cell_at(&buf, 0, 10), "d");
+    assert_eq!(cell_at(&buf, 0, 0), 'h');
+    assert_eq!(cell_at(&buf, 0, 6), 'w');
+    assert_eq!(cell_at(&buf, 0, 10), 'd');
 }
 
 #[test]
@@ -996,10 +996,10 @@ fn spans_per_segment_styles_land_on_cells() {
     let s = vec![span("ab", red), span("cd", bold)];
     let desc = spans_desc(s, WrapMode::None);
     let buf = paint_root(desc, 10, 1);
-    assert_eq!(buf.lines[0].cells[0].style, red);
-    assert_eq!(buf.lines[0].cells[1].style, red);
-    assert_eq!(buf.lines[0].cells[2].style, bold);
-    assert_eq!(buf.lines[0].cells[3].style, bold);
+    assert_eq!(buf.lines[0][0].style, red);
+    assert_eq!(buf.lines[0][1].style, red);
+    assert_eq!(buf.lines[0][2].style, bold);
+    assert_eq!(buf.lines[0][3].style, bold);
 }
 
 #[test]
@@ -1019,10 +1019,10 @@ fn spans_wrap_word_splits_across_span_boundary() {
     let desc = spans_desc(s, WrapMode::Word);
     let buf = paint_root(desc, 6, 2);
     // First row: "hello " (6 cells), second row: "world".
-    assert_eq!(cell_at(&buf, 0, 0), "h");
-    assert_eq!(cell_at(&buf, 0, 4), "o");
-    assert_eq!(cell_at(&buf, 1, 0), "w");
-    assert_eq!(cell_at(&buf, 1, 4), "d");
+    assert_eq!(cell_at(&buf, 0, 0), 'h');
+    assert_eq!(cell_at(&buf, 0, 4), 'o');
+    assert_eq!(cell_at(&buf, 1, 0), 'w');
+    assert_eq!(cell_at(&buf, 1, 4), 'd');
 }
 
 #[test]
@@ -1033,12 +1033,12 @@ fn spans_wrap_char_treats_styled_chars_uniformly() {
     ];
     let desc = spans_desc(s, WrapMode::Char);
     let buf = paint_root(desc, 3, 3);
-    assert_eq!(cell_at(&buf, 0, 0), "a");
-    assert_eq!(cell_at(&buf, 0, 2), "c");
-    assert_eq!(cell_at(&buf, 1, 0), "d");
-    assert_eq!(cell_at(&buf, 1, 2), "f");
-    assert_eq!(cell_at(&buf, 2, 0), "g");
-    assert_eq!(cell_at(&buf, 2, 1), "h");
+    assert_eq!(cell_at(&buf, 0, 0), 'a');
+    assert_eq!(cell_at(&buf, 0, 2), 'c');
+    assert_eq!(cell_at(&buf, 1, 0), 'd');
+    assert_eq!(cell_at(&buf, 1, 2), 'f');
+    assert_eq!(cell_at(&buf, 2, 0), 'g');
+    assert_eq!(cell_at(&buf, 2, 1), 'h');
 }
 
 #[test]
@@ -1046,8 +1046,8 @@ fn spans_wrap_none_truncates_to_width() {
     let s = vec![span("abcdefghij", Style::default())];
     let desc = spans_desc(s, WrapMode::None);
     let buf = paint_root(desc, 4, 1);
-    assert_eq!(cell_at(&buf, 0, 0), "a");
-    assert_eq!(cell_at(&buf, 0, 3), "d");
+    assert_eq!(cell_at(&buf, 0, 0), 'a');
+    assert_eq!(cell_at(&buf, 0, 3), 'd');
 }
 
 #[test]
@@ -1055,8 +1055,8 @@ fn spans_explicit_newline_breaks_line() {
     let s = vec![span("a\nb", Style::default())];
     let desc = spans_desc(s, WrapMode::Word);
     let buf = paint_root(desc, 10, 2);
-    assert_eq!(cell_at(&buf, 0, 0), "a");
-    assert_eq!(cell_at(&buf, 1, 0), "b");
+    assert_eq!(cell_at(&buf, 0, 0), 'a');
+    assert_eq!(cell_at(&buf, 1, 0), 'b');
 }
 
 // ── Markdown ─────────────────────────────────────────────────────
@@ -1074,8 +1074,8 @@ fn markdown_desc(source: &str, theme: Option<MarkdownTheme>) -> WidgetDescriptio
 fn markdown_renders_paragraph_through_engine() {
     let desc = markdown_desc("hello", None);
     let buf = paint_root(desc, 20, 2);
-    assert_eq!(cell_at(&buf, 0, 0), "h");
-    assert_eq!(cell_at(&buf, 0, 4), "o");
+    assert_eq!(cell_at(&buf, 0, 0), 'h');
+    assert_eq!(cell_at(&buf, 0, 4), 'o');
 }
 
 #[test]
@@ -1095,8 +1095,8 @@ fn markdown_with_theme_paints_styled_chars() {
     };
     let desc = markdown_desc("# Title", Some(theme));
     let buf = paint_root(desc, 20, 2);
-    let cell_t = &buf.lines[0].cells[0];
-    assert_eq!(cell_t.text, "T");
+    let cell_t = &buf.lines[0][0];
+    assert_eq!(cell_t.ch, 'T');
     assert_eq!(cell_t.style, h1);
 }
 
@@ -1104,8 +1104,8 @@ fn markdown_with_theme_paints_styled_chars() {
 fn markdown_neutral_theme_keeps_default_style() {
     let desc = markdown_desc("**bold**", None);
     let buf = paint_root(desc, 20, 2);
-    let b = &buf.lines[0].cells[0];
-    assert_eq!(b.text, "b");
+    let b = &buf.lines[0][0];
+    assert_eq!(b.ch, 'b');
     assert_eq!(b.style, Style::default());
 }
 
@@ -1185,7 +1185,7 @@ fn scrollable_no_overflow_does_not_show_scrollbar() {
     layout_and_paint(rec.root.as_mut().unwrap(), 10, 5, &mut buf);
     // Last column should be blank (no track painted).
     for r in 0..5 {
-        assert_eq!(cell_at(&buf, r, 9), " ", "row {r} last col is blank");
+        assert_eq!(cell_at(&buf, r, 9), ' ', "row {r} last col is blank");
     }
 }
 
@@ -1200,11 +1200,11 @@ fn scrollable_overflow_paints_track_and_thumb() {
     // remaining rows show the track glyph.
     let bar_col = 9;
     let r0 = cell_at(&buf, 0, bar_col);
-    assert_eq!(r0, "█", "thumb at top of track");
+    assert_eq!(r0, '█', "thumb at top of track");
     // Some row below has a track glyph.
     let mut found_track = false;
     for r in 1..5 {
-        if cell_at(&buf, r, bar_col) == "│" {
+        if cell_at(&buf, r, bar_col) == '│' {
             found_track = true;
             break;
         }
@@ -1230,7 +1230,7 @@ fn scrollbar_thumb_lands_at_exact_top_middle_and_bottom() {
         let mut buf = FrameBuffer::new(10, 5);
         layout_and_paint(rec.root.as_mut().unwrap(), 10, 5, &mut buf);
         let thumb_rows: Vec<_> = (0..5)
-            .filter(|row| cell_at(&buf, *row, bar_col) == "█")
+            .filter(|row| cell_at(&buf, *row, bar_col) == '█')
             .collect();
         assert_eq!(thumb_rows, vec![expected_top], "offset {offset}");
     }
@@ -1252,12 +1252,12 @@ fn scrollable_resize_fit_clamps_hides_bar_then_restores_overflow() {
     let mut large = FrameBuffer::new(10, 10);
     layout_and_paint(rec.root.as_mut().unwrap(), 10, 10, &mut large);
     assert_eq!(scrollable_state(&rec).scroll_y, 0);
-    assert!((0..10).all(|row| cell_at(&large, row, 9) == " "));
+    assert!((0..10).all(|row| cell_at(&large, row, 9) == ' '));
 
     let mut small_again = FrameBuffer::new(10, 5);
     layout_and_paint(rec.root.as_mut().unwrap(), 10, 5, &mut small_again);
     assert_eq!(scrollable_state(&rec).scroll_y_max(), 3);
-    assert!((0..5).any(|row| cell_at(&small_again, row, 9) == "█"));
+    assert!((0..5).any(|row| cell_at(&small_again, row, 9) == '█'));
 }
 
 #[test]
@@ -1272,7 +1272,7 @@ fn scrollable_always_mode_paints_bar_even_without_overflow() {
     // == viewport_h).
     for r in 0..5 {
         let g = cell_at(&buf, r, 9);
-        assert!(g == "█" || g == "│", "row {r} gutter glyph = {g:?}");
+        assert!(g == '█' || g == '│', "row {r} gutter glyph = {g:?}");
     }
 }
 
@@ -1286,8 +1286,8 @@ fn scrollable_never_mode_suppresses_bar_even_with_overflow() {
     // No bar painted on the last column.
     for r in 0..5 {
         let g = cell_at(&buf, r, 9);
-        assert_ne!(g, "█", "row {r} should not show thumb");
-        assert_ne!(g, "│", "row {r} should not show track");
+        assert_ne!(g, '█', "row {r} should not show thumb");
+        assert_ne!(g, '│', "row {r} should not show track");
     }
 }
 
@@ -1411,13 +1411,13 @@ fn wide_char_writes_one_glyph_plus_one_blank_no_double_advance() {
     // `你好` is two East-Asian Wide chars (width 2 each = 4 cells
     // total). After the run, an ASCII `x` should land at col 4.
     let buf = paint_root(text("你好x"), 8, 1);
-    assert_eq!(cell_at(&buf, 0, 0), "你", "glyph at col 0");
-    assert_eq!(cell_at(&buf, 0, 1), " ", "spillover blank for `你`");
-    assert_eq!(cell_at(&buf, 0, 2), "好", "next glyph at col 2");
-    assert_eq!(cell_at(&buf, 0, 3), " ", "spillover blank for `好`");
+    assert_eq!(cell_at(&buf, 0, 0), '你', "glyph at col 0");
+    assert_eq!(cell_at(&buf, 0, 1), ' ', "spillover blank for `你`");
+    assert_eq!(cell_at(&buf, 0, 2), '好', "next glyph at col 2");
+    assert_eq!(cell_at(&buf, 0, 3), ' ', "spillover blank for `好`");
     assert_eq!(
         cell_at(&buf, 0, 4),
-        "x",
+        'x',
         "ASCII follows immediately, no extra gap"
     );
 }
@@ -1440,13 +1440,13 @@ fn wide_char_writes_through_styled_painter_without_double_advance() {
         key: None,
     };
     let buf = paint_root(desc, 8, 1);
-    assert_eq!(cell_at(&buf, 0, 0), "你");
-    assert_eq!(cell_at(&buf, 0, 1), " ", "spillover blank for `你`");
-    assert_eq!(cell_at(&buf, 0, 2), "好");
-    assert_eq!(cell_at(&buf, 0, 3), " ", "spillover blank for `好`");
+    assert_eq!(cell_at(&buf, 0, 0), '你');
+    assert_eq!(cell_at(&buf, 0, 1), ' ', "spillover blank for `你`");
+    assert_eq!(cell_at(&buf, 0, 2), '好');
+    assert_eq!(cell_at(&buf, 0, 3), ' ', "spillover blank for `好`");
     assert_eq!(
         cell_at(&buf, 0, 4),
-        "x",
+        'x',
         "ASCII follows at col 4 with no extra cell gap"
     );
 }
@@ -1460,7 +1460,7 @@ fn scrollable_paints_window_at_scroll_y() {
     let mut buf = FrameBuffer::new(10, 3);
     layout_and_paint(rec.root.as_mut().unwrap(), 10, 3, &mut buf);
     // First paint at scroll_y = 0.
-    assert_eq!(cell_at(&buf, 0, 0), "l", "top of content shows line-0");
+    assert_eq!(cell_at(&buf, 0, 0), 'l', "top of content shows line-0");
 
     if let Some(root) = rec.root.as_mut() {
         if let InstanceState::Scrollable(s) = &mut root.state {
@@ -1470,7 +1470,7 @@ fn scrollable_paints_window_at_scroll_y() {
     let mut buf = FrameBuffer::new(10, 3);
     layout_and_paint(rec.root.as_mut().unwrap(), 10, 3, &mut buf);
     // Row 0 should now show line-5 ("line-5").
-    let row0: String = buf.lines[0].cells.iter().map(|c| c.text.clone()).collect();
+    let row0: String = buf.lines[0].iter().map(|c| c.ch).collect();
     assert!(
         row0.starts_with("line-5"),
         "expected line-5 at row 0, got {row0:?}"

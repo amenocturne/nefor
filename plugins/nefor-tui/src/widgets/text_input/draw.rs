@@ -1,13 +1,9 @@
 //! The size, the scroll offset and the drawing of a text input.
 
-use unicode_width::UnicodeWidthChar;
-
 use crate::desc::{Style, TextInputStyle, WidgetDescription};
-use crate::frame::FrameBuffer;
-use crate::frame::{char_width, string_width, write_run};
+use crate::frame::{char_width, styled, text_width, FrameBuffer};
 use crate::instance::{InstanceState, WidgetInstance};
 use crate::layout::{Constraints, Rect, Size};
-use crate::widgets::text::enforce_width_contract;
 
 pub(crate) fn layout_text_input(inst: &mut WidgetInstance, c: Constraints) -> Size {
     let WidgetDescription::TextInput {
@@ -78,7 +74,7 @@ pub(crate) fn sync_single_line_scroll_x(
     // Width of the value up to the cursor — that's the cursor's logical
     // column on a single-line input.
     let prefix = &st.last_value[..st.cursor.min(st.last_value.len())];
-    let cursor_col: usize = prefix.chars().map(unicode_col_width).sum();
+    let cursor_col: usize = prefix.chars().map(char_width).sum();
     let scroll_x = st.scroll_x as usize;
     let viewport = viewport_w as usize;
     let new_scroll = if cursor_col < scroll_x {
@@ -90,10 +86,6 @@ pub(crate) fn sync_single_line_scroll_x(
         st.scroll_x
     };
     st.scroll_x = new_scroll;
-}
-
-pub(crate) fn unicode_col_width(c: char) -> usize {
-    UnicodeWidthChar::width(c).unwrap_or(0)
 }
 
 /// Multi-line cursor-tracking vertical scroll. Bumps `scroll_y` so the
@@ -191,13 +183,12 @@ pub(crate) fn paint_text_input(inst: &mut WidgetInstance, rect: Rect, out: &mut 
                 }
                 None => "",
             };
-            let safe = enforce_width_contract(slice, rect.width);
             let run_style = if is_placeholder_run {
                 placeholder_style
             } else {
                 body_style
             };
-            write_run(out, row_y, rect.col, &safe, &run_style);
+            out.write(row_y, rect.cols(), styled(slice, run_style));
         }
         if focused && !is_placeholder_run {
             paint_cursor_wrapped(rect, out, st, value, &rows, &style);
@@ -222,13 +213,12 @@ pub(crate) fn paint_text_input(inst: &mut WidgetInstance, rect: Rect, out: &mut 
         let line_idx = scroll_y + r;
         let line = lines.get(line_idx).copied().unwrap_or("");
         let visible: String = take_columns_from(line, scroll_x, rect.width as usize);
-        let safe = enforce_width_contract(&visible, rect.width);
         let run_style = if is_placeholder_run {
             placeholder_style
         } else {
             body_style
         };
-        write_run(out, row, rect.col, &safe, &run_style);
+        out.write(row, rect.cols(), styled(&visible, run_style));
     }
 
     // Cursor: only paint a visible cursor when focused. The painter draws
@@ -264,21 +254,18 @@ pub(crate) fn paint_cursor_wrapped(
     if col >= rect.width as usize {
         return;
     }
-    let row_idx = (rect.row as usize).saturating_add(row_within);
-    let col_idx = (rect.col as usize).saturating_add(col);
-    if row_idx >= out.lines.len() {
-        return;
+    let row = rect.row.saturating_add(row_within as u16);
+    mark_cursor(out, row, rect.col.saturating_add(col as u16), style);
+}
+
+fn mark_cursor(out: &mut FrameBuffer, row: u16, col: u16, style: &TextInputStyle) {
+    let cell = out
+        .line_mut(row)
+        .and_then(|line| line.get_mut(col as usize));
+    if let Some(cell) = cell {
+        cell.style.reverse = true;
+        cell.style.bg = style.cursor.or(cell.style.bg);
     }
-    let line = &mut out.lines[row_idx];
-    if col_idx >= line.cells.len() {
-        return;
-    }
-    let mut cell = line.cells[col_idx].clone();
-    cell.style.reverse = true;
-    if let Some(c) = style.cursor {
-        cell.style.bg = Some(c);
-    }
-    line.cells[col_idx] = cell;
 }
 
 pub(crate) fn paint_cursor(
@@ -309,24 +296,7 @@ pub(crate) fn paint_cursor(
     let row = rect.row.saturating_add(row_within as u16);
     let col_abs = rect.col.saturating_add(col_within as u16);
 
-    // The cursor is rendered as reverse video over whichever cell lies
-    // there. If the user supplied `style.cursor`, treat that as the cell
-    // bg.
-    let row_idx = row as usize;
-    if row_idx >= out.lines.len() {
-        return;
-    }
-    let line = &mut out.lines[row_idx];
-    let col_idx = col_abs as usize;
-    if col_idx >= line.cells.len() {
-        return;
-    }
-    let mut cell = line.cells[col_idx].clone();
-    cell.style.reverse = true;
-    if let Some(c) = style.cursor {
-        cell.style.bg = Some(c);
-    }
-    line.cells[col_idx] = cell;
+    mark_cursor(out, row, col_abs, style);
 }
 
 pub(crate) fn body_style_for(style: &TextInputStyle) -> Style {
@@ -362,7 +332,7 @@ pub(crate) fn cursor_visual_position(value: &str, cursor: usize) -> (usize, usiz
     let line_idx = before.bytes().filter(|b| *b == b'\n').count();
     let last_nl = before.rfind('\n').map(|i| i + 1).unwrap_or(0);
     let line_prefix = &before[last_nl..];
-    let col = string_width(line_prefix);
+    let col = text_width(line_prefix);
     (line_idx, col)
 }
 

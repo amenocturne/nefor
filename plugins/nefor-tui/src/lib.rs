@@ -11,7 +11,6 @@ pub mod input_protocol;
 pub mod instance;
 pub mod key;
 pub mod layout;
-pub mod link;
 pub mod mouse;
 pub mod reconciler;
 pub mod render;

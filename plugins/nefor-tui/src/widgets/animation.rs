@@ -3,8 +3,7 @@
 use std::cell::Cell;
 
 use crate::desc::{AnimationDirection, AnimationFrame, Style, WidgetDescription, WrapMode};
-use crate::frame::FrameBuffer;
-use crate::frame::{styled_chars_from_spans, styled_chars_from_str, StyledChar};
+use crate::frame::{styled, styled_spans, FrameBuffer, StyledChar};
 use crate::instance::{InstanceState, WidgetInstance};
 use crate::layout::{Constraints, Rect, Size};
 use crate::widgets::text::{measure_styled_rows, paint_styled_rows};
@@ -181,8 +180,8 @@ pub(crate) fn sampled_animation_chars(inst: &mut WidgetInstance) -> Vec<StyledCh
     let s = sample(frames.len(), duration_ms, iterations, direction, mount, now);
     state.drawn_frame = Some(s.frame_index);
     match &frames[s.frame_index] {
-        AnimationFrame::Text(t) => styled_chars_from_str(t, Style::default()),
-        AnimationFrame::Spans(spans) => styled_chars_from_spans(spans),
+        AnimationFrame::Text(t) => styled(t, Style::default()).collect(),
+        AnimationFrame::Spans(spans) => styled_spans(spans),
     }
 }
 

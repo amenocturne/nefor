@@ -1,8 +1,7 @@
 //! A window over a child taller than itself, with a scrollbar.
 
 use crate::desc::{ScrollableStyle, ScrollbarMode, StickTo, Style, WidgetDescription};
-use crate::frame::write_run;
-use crate::frame::{Cell, FrameBuffer};
+use crate::frame::{FrameBuffer, StyledChar};
 use crate::instance::{InstanceState, WidgetInstance};
 use crate::layout::{layout, paint, Constraints, Rect, Size};
 
@@ -234,7 +233,7 @@ pub(crate) fn paint_scrollable(inst: &mut WidgetInstance, rect: Rect, out: &mut 
     let viewport_h = rect.height;
     let scratch_w = content_w.max(1);
     let scratch_h = viewport_h.min(content_height).max(1);
-    let mut scratch = FrameBuffer::with_offset(scratch_w, scratch_h, scroll_y as usize);
+    let mut scratch = FrameBuffer::part(scratch_w, scratch_h, scroll_y);
     if let Some(child) = inst.children.first_mut() {
         let child_rect = Rect {
             row: 0,
@@ -245,23 +244,13 @@ pub(crate) fn paint_scrollable(inst: &mut WidgetInstance, rect: Rect, out: &mut 
         paint(child, child_rect, &mut scratch);
     }
 
-    // Copy the scratch buffer (which contains only the visible window)
-    // directly into the output framebuffer.
-    for r in 0..viewport_h as usize {
-        let Some(dst_row) = out.resolve_row(rect.row as usize + r) else {
-            continue;
-        };
-        let dst_line = &mut out.lines[dst_row];
-        let src_line = scratch.lines.get(r);
-        for col in 0..content_w as usize {
-            let dst_col = rect.col as usize + col;
-            if dst_col >= dst_line.cells.len() {
-                break;
-            }
-            dst_line.cells[dst_col] = src_line
-                .and_then(|l| l.cells.get(col))
-                .cloned()
-                .unwrap_or_else(Cell::blank);
+    // Below a short child the window is blank.
+    let blank = vec![StyledChar::blank(); content_w.into()];
+    let cols = usize::from(rect.col)..usize::from(rect.col) + usize::from(content_w);
+    for (at, row) in rect.rows().enumerate() {
+        if let Some(line) = out.line_mut(row) {
+            let shown = scratch.lines.get(at).unwrap_or(&blank);
+            line[cols.clone()].clone_from_slice(&shown[..content_w.into()]);
         }
     }
 
@@ -288,7 +277,7 @@ pub(crate) fn paint_scrollbar(
     // Track first — fill every row in the gutter so the thumb overdraws.
     for r in 0..rect.height as usize {
         let row = rect.row.saturating_add(r as u16);
-        write_run(out, row, col, "│", &track_style);
+        out.write(row, col..col + 1, [StyledChar::new('│', track_style)]);
     }
 
     if content_height == 0 || viewport_height == 0 {
@@ -308,7 +297,7 @@ pub(crate) fn paint_scrollbar(
 
     for r in 0..thumb_h as usize {
         let row = rect.row.saturating_add(thumb_top + r as u16);
-        write_run(out, row, col, "█", &thumb_style);
+        out.write(row, col..col + 1, [StyledChar::new('█', thumb_style)]);
     }
 }
 

@@ -1,28 +1,17 @@
-use super::table::char_display_width;
 use super::*;
 use crate::desc::Color;
 
-/// Test shim: keeps the historical 2-arg call shape working. Most
-/// tests don't care about the table-fit budget — pass `None` so the
-/// renderer falls back to natural widths.
 fn render_to_styled_chars(source: &str, theme: Option<&MarkdownTheme>) -> Vec<StyledChar> {
-    super::render_to_styled_chars(source, theme, None)
-}
-
-fn neutral_text(s: &str) -> Vec<StyledChar> {
-    s.chars()
-        .map(|ch| StyledChar {
-            ch,
-            style: Style::default(),
-            link: None,
-        })
-        .collect()
+    render(source, theme, 80)
 }
 
 #[test]
 fn neutral_theme_renders_plain_text() {
     let r = render_to_styled_chars("hello world", None);
-    assert_eq!(r, neutral_text("hello world\n"));
+    assert_eq!(
+        r,
+        styled("hello world\n", Style::default()).collect::<Vec<_>>()
+    );
 }
 
 #[test]
@@ -121,7 +110,7 @@ fn code_block_pads_each_line_to_available_width_with_themed_bg() {
     };
     // Width budget = 20; 'x = 1' is 5 cells, expect 15 trailing
     // padding cells with the same code_block bg style.
-    let r = super::render_to_styled_chars("```\nx = 1\n```", Some(&theme), Some(20));
+    let r = render("```\nx = 1\n```", Some(&theme), 20);
     // Find the row of 'x = 1' chars; everything from `x` until the
     // next `\n` should carry code_block bg, including the pad.
     let mut started = false;
@@ -279,14 +268,16 @@ fn link_targets_follow_rendered_text_through_wrapping() {
     let rows = crate::wrap::wrap_styled(&chars, 10, crate::desc::WrapMode::Word);
     let linked: String = rows
         .iter()
-        .flatten()
+        .flat_map(|row| row.iter())
         .filter(|c| c.link.is_some())
         .map(|c| c.ch)
         .collect();
     assert_eq!(linked, "click here");
-    assert!(rows.iter().flatten().filter(|c| c.link.is_some()).all(|c| {
-        c.link.as_ref().map(|target| target.as_str()) == Some("https://example.com/path")
-    }));
+    assert!(rows
+        .iter()
+        .flat_map(|row| row.iter())
+        .filter(|c| c.link.is_some())
+        .all(|c| { c.link.as_deref() == Some("https://example.com/path") }));
 }
 
 #[test]
@@ -296,7 +287,7 @@ fn relative_link_targets_preserve_metadata() {
     assert!(chars
         .iter()
         .filter(|c| c.ch != '\n')
-        .all(|c| c.link.as_ref().map(|t| t.as_str()) == Some("docs/readme.md")));
+        .all(|c| c.link.as_deref() == Some("docs/readme.md")));
 }
 
 #[test]
@@ -393,7 +384,7 @@ fn gfm_table_wraps_cells_when_constrained_to_available_width() {
     // the table stays aligned. No row exceeds the 80-col budget.
     let long = "the quick brown fox jumps over the lazy dog and then keeps on running for several more lines worth of words";
     let src = format!("| short | long |\n| --- | --- |\n| a | {long} |\n");
-    let r = super::render_to_styled_chars(&src, None, Some(80));
+    let r = render(&src, None, 80);
     let s: String = r.iter().map(|c| c.ch).collect();
     // Body row spans more than one visual line: at least one row
     // must have its short-cell column padded blank as a
@@ -418,7 +409,7 @@ fn gfm_table_wraps_cells_when_constrained_to_available_width() {
     );
     for line in s.lines() {
         if line.starts_with('│') || line.starts_with('├') {
-            let w: usize = line.chars().map(char_display_width).sum();
+            let w: usize = text_width(line);
             assert!(w <= 80, "row {line:?} exceeded budget 80, was {w}");
         }
     }
@@ -437,11 +428,11 @@ fn table_shrinks_proportionally_to_fit_available_width() {
 | write_file | writes contents to disk path | mutating side effects | platform | stable |
 | run_shell | runs a shell command on host | dangerous, sandboxed only | infra | beta |
 ";
-    let r = super::render_to_styled_chars(src, None, Some(80));
+    let r = render(src, None, 80);
     let s: String = r.iter().map(|c| c.ch).collect();
     for line in s.lines() {
         if line.starts_with('│') || line.starts_with('├') {
-            let w: usize = line.chars().map(char_display_width).sum();
+            let w: usize = text_width(line);
             assert!(
                 w <= 80,
                 "row exceeded available_width 80: width={w} line={line:?}"
@@ -451,20 +442,6 @@ fn table_shrinks_proportionally_to_fit_available_width() {
     // And the table must actually appear (not collapse to nothing).
     assert!(s.contains("│"), "table renderer produced no border glyphs");
     assert!(s.contains("├"), "table renderer produced no header divider");
-}
-
-#[test]
-fn table_falls_back_to_natural_width_when_unconstrained() {
-    // No available_width → no proportional shrink; columns sit at
-    // their natural width. The header row should match the historical
-    // tight-padding output, confirming the no-cap behaviour.
-    let src = "| Tool | Purpose |\n| --- | --- |\n| read_file | reads files |\n";
-    let r = super::render_to_styled_chars(src, None, None);
-    let s: String = r.iter().map(|c| c.ch).collect();
-    assert!(
-        s.contains("│ Tool      │ Purpose     │\n"),
-        "unconstrained header should keep natural widths, got: {s:?}"
-    );
 }
 
 #[test]
@@ -493,8 +470,12 @@ code
 
 ---
 ";
-    let r = super::render_to_styled_chars(src, None, None);
+    let r = render(src, None, 80);
     let s: String = r.iter().map(|c| c.ch).collect();
+    let s: String = s
+        .lines()
+        .map(|line| format!("{}\n", line.trim_end()))
+        .collect();
     // Boundary phrase pairs: the prefix (last few chars of preceding
     // block) and the start glyph of the next block. Each pair must
     // appear with `\n\n` (not more) somewhere between them.

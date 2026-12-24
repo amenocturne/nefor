@@ -8,7 +8,6 @@ fn wrap_value_short_line_emits_one_row() {
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].start_byte, 0);
     assert_eq!(rows[0].end_byte, 2);
-    assert_eq!(rows[0].width, 2);
 }
 
 #[test]

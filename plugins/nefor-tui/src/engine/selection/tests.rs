@@ -1,5 +1,6 @@
 use super::*;
-use crate::frame::Cell;
+use crate::desc::Style;
+use crate::frame::{styled, StyledChar};
 
 #[test]
 fn selection_range_row_span_single_row() {
@@ -37,13 +38,8 @@ fn selection_range_normalises_reverse_drag() {
 
 fn make_buf(rows: &[&str], width: u16) -> FrameBuffer {
     let mut buf = FrameBuffer::new(width, rows.len() as u16);
-    for (i, row) in rows.iter().enumerate() {
-        for (j, ch) in row.chars().enumerate() {
-            if j as u16 >= width {
-                break;
-            }
-            buf.lines[i].cells[j].text = ch.to_string();
-        }
+    for (row, text) in (0..).zip(rows) {
+        buf.write(row, 0..width, styled(text, Style::default()));
     }
     buf
 }
@@ -94,11 +90,9 @@ fn highlight(buf: &mut FrameBuffer, anchor: (u16, u16), drag: (u16, u16), clip: 
 
 /// The highlighted cells of every row, as `#`.
 fn highlighted(buf: &FrameBuffer) -> Vec<String> {
-    let mark = |cell: &Cell| if cell.style.reverse { '#' } else { '.' };
+    let mark = |cell: &StyledChar| if cell.style.reverse { '#' } else { '.' };
     let lines = buf.lines.iter();
-    lines
-        .map(|line| line.cells.iter().map(mark).collect())
-        .collect()
+    lines.map(|line| line.iter().map(mark).collect()).collect()
 }
 
 #[test]
