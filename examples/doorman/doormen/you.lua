@@ -1,5 +1,12 @@
--- This doorman is you. Take your post in one more terminal: nc -U /tmp/doorman.sock
--- Say yes or no, and anything you like after it.
+-- This doorman is you.
+
+print [[
+You are the doorman, and you answer from one more terminal. Open it before anybody knocks:
+
+  nc -U /tmp/doorman.sock
+
+You will see there what they say. Answer yes or no, and anything you like after it.
+]]
 
 local function take_your_post()
   local waiting = {} -- those who have no answer yet, the first one first

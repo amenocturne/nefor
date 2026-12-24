@@ -10,6 +10,15 @@
 local json = nefor.json
 
 local who = nefor.runtime.argv[1] or "password"
+print("The door is closed. The doorman today: " .. who .. ".")
+print [[
+Knock from another terminal, and say something:
+
+  nc -U /tmp/door.sock
+
+Ctrl+C sends everybody home.
+]]
+
 local doorman = require("doormen." .. who)
 
 local function say(from, text)
@@ -44,12 +53,3 @@ local function on_message(entry)
 end
 
 nefor.bus.on_entry(on_message)
-
-print("The door is closed. The doorman today: " .. who .. ".")
-print [[
-Knock from another terminal, and say something:
-
-  nc -U /tmp/door.sock
-
-Ctrl+C sends everybody home.
-]]
