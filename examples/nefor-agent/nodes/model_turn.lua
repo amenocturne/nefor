@@ -66,8 +66,9 @@ local function read_calls(turn, result)
   return calls
 end
 
--- `registered` holds the names of the tools there are (tools.lua).
-function M.new(publish, registered)
+-- `registered` holds the names of the tools there are (tools.lua), and
+-- `max_invalid_answers` is from config/settings.lua.
+function M.new(publish, registered, max_invalid_answers)
   local spec = { name = M.name, kinds = M.kinds, read_calls = read_calls, compaction = compaction.new(publish) }
 
   -- === Answers ===
@@ -128,10 +129,16 @@ function M.new(publish, registered)
     start_next(node)
   end
 
-  -- The model wrote arguments that aren't JSON. None of its calls was made.
+  -- The model wrote arguments that aren't JSON. None of its calls was made. It may try
+  -- again, but not for ever.
   function spec.correct(node, turn, err)
+    turn.invalid_answers = turn.invalid_answers + 1
     if turn.message then turn.recorder:interrupt_message(turn.message, { reason = err }, "diagnostic") end
     turn.message = nil
+    if turn.invalid_answers >= max_invalid_answers then
+      return turns.fail(node, ("The model's tool calls had invalid arguments %d times in a row, so the turn has ended. The last time: %s")
+        :format(turn.invalid_answers, err))
+    end
     turn.recorder:retry("invalid_tool_call_arguments")
     ask_again(node, turn.firing, { { role = "system", visibility = "diagnostic",
       content = err .. ". No calls were executed. Retry the batch with valid JSON object arguments." } })
@@ -140,6 +147,7 @@ function M.new(publish, registered)
   -- === Tool calls ===
 
   function spec.calls(node, turn)
+    turn.invalid_answers = 0
     -- A call to compact the conversation is done here, after the others.
     local others = spec.compaction.split(node, turn.calls)
     turn.compacts = #others < #turn.calls

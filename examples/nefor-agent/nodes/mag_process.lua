@@ -101,7 +101,7 @@ return function(command, settlements, file_replies)
   }
 
   -- The actor of a node module.
-  function mag.node(module, deps)
+  function mag.node(module, ...)
     local function publish(body)
       if body.kind == "graph.node.done" and bodies.keeps(next(module.kinds)) then
         return bodies.leave(module.name, private_firings.done, body)
@@ -109,7 +109,7 @@ return function(command, settlements, file_replies)
       if body.kind == conversation.fact_append.kind and settlements.publish { from = NAME, body = body } then return end
       envelope.emit_as(module.name, nil, body)
     end
-    local receive = module.new(publish, deps)
+    local receive = module.new(publish, ...)
     nodes[#nodes + 1] = receive
     return { name = module.name, receive_msg = function(entry)
       if (entry.target and entry.target ~= module.name) then return end

@@ -39,6 +39,10 @@ return {
   -- at 90% it happens. Only ChatGPT can do it. With another provider every request would
   -- fail, so nefor doesn't start with one, and /model shouldn't switch to one.
   compaction_policy = { kind = "Disabled" },
+  -- A model can write a tool call whose arguments aren't valid JSON. It is told so and
+  -- tries again. After this many such answers in a row, the turn ends with an error. An
+  -- agent that answers with a value of a type doesn't have this limit.
+  max_invalid_answers = 5,
 
   -- === Skills and sessions ===
 

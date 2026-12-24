@@ -91,6 +91,11 @@ fn discarded_attempt_drops_provisional_output_and_records_retry_and_usage_once()
 }
 
 #[test]
+fn unreadable_tool_calls_end_the_turn_when_there_are_too_many_in_a_row() {
+    check("unreadable_calls");
+}
+
+#[test]
 fn stop_turn_can_target_a_queued_begin_without_interrupting_the_current_turn() {
     check("stop_queued");
 }

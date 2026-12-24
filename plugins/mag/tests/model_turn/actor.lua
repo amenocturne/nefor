@@ -1,8 +1,9 @@
 local conversation = require("nefor.conversation_protocol")
 local provider = require("nefor.provider_protocol")
 local published = {}
+local MAX_INVALID_ANSWERS = 3
 local function new_actor()
-  return require("nodes.model_turn").new(function(body) published[#published + 1] = body end, { echo = true })
+  return require("nodes.model_turn").new(function(body) published[#published + 1] = body end, { echo = true }, MAX_INVALID_ANSWERS)
 end
 local receive = new_actor()
 local cases = {}
@@ -432,6 +433,37 @@ function cases.stream()
     end
     assert(completed == 1 and table.concat(chunks) == (i == 2 and text or "preview"))
   end
+end
+
+function cases.unreadable_calls()
+  receive = new_actor()
+  local disabled = { constructor = "Disabled" }
+  local conversation_id
+  local function answer(arguments)
+    local request = only(provider.invoke_requested.kind)
+    conversation_id = request.conversation_id
+    published, cursor = {}, 0
+    complete(request, { finish_reason = "tool_calls",
+      tool_calls = { { id = "call", name = "echo", arguments = arguments } } })
+    receipts()
+  end
+  prompt("A", nil, nil, disabled)
+  receipts()
+  for _ = 1, MAX_INVALID_ANSWERS - 1 do answer('{"text": ') end
+  -- One that can be read starts the count again.
+  answer("{}")
+  assert(#terminal("A", nil, "ToolCalls").calls == 1)
+  published, cursor = {}, 0
+  prompt("B", nil, { constructor = "Right", value = { following = {}, feedback = { executor = "tools", firing_id = "batch",
+    results = { { id = "call", name = "echo", origin = { constructor = "Conversation", value = conversation_id },
+      settlement = { constructor = "Unanswered", value = "nobody was there" } } } } } }, disabled)
+  receipts()
+  for _ = 1, MAX_INVALID_ANSWERS do answer('{"text": ') end
+  local result = terminal("B", nil, "Finished")
+  assert(result.constructor == "Error")
+  local message = result.value.reason.value.message
+  assert(message:find(MAX_INVALID_ANSWERS .. " times in a row", 1, true) and message:find("invalid JSON arguments for echo", 1, true), message)
+  for _, body in ipairs(published) do assert(body.kind ~= provider.invoke_requested.kind) end
 end
 
 function cases.retry()

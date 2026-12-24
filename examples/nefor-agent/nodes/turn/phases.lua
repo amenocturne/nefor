@@ -127,6 +127,7 @@ function M.open(node, firing, selection, opening)
     stopping = nil,                  -- why the turn will stop when the tools have ended
     compacts = nil,                  -- one of the calls is the model's own compaction …
     held_nudges = nil,               -- … and these wait for it
+    invalid_answers = 0,             -- how many in a row had tool calls that can't be read
     reported = nil,                  -- the lead's host knows already that it was stopped
   }
   node.turn = turn

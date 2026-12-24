@@ -21,6 +21,10 @@ local function milliseconds(value)
   if type(value) ~= "number" or not (value > 0 and value < math.huge) then return "must be a number above 0" end
 end
 
+local function whole_number(value)
+  if math.type(value) ~= "integer" or value < 1 then return "must be a whole number above 0" end
+end
+
 local function list_of(what, right)
   return function(value)
     local problem = "must be a list of " .. what
@@ -83,6 +87,7 @@ local CHECKS = {
   models = models,
   reasoning_effort = effort,
   compaction_policy = compaction_policy,
+  max_invalid_answers = whole_number,
   skills_folders = list_of("folders", is_text),
   sessions_folder = text,
   write_folders = existing_folders,

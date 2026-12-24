@@ -57,10 +57,10 @@
 -- that makes it, for the graphs that use it.
 
 -- `actions` is the name of the actions actor, `tools` the names of the tools a model
--- may be offered (turn/tools.lua).
-return function(mag, actions, tools)
+-- may be offered (turn/tools.lua), and `max_invalid_answers` is from config/settings.lua.
+return function(mag, actions, tools, max_invalid_answers)
   return {
-    mag.node(require("nodes.model_turn"), tools),
+    mag.node(require("nodes.model_turn"), tools, max_invalid_answers),
     mag.node(require("nodes.model_prompt")),
     mag.node(require("nodes.nudges")),
     mag.node(require("nodes.options")),

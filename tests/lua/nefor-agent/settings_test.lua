@@ -50,6 +50,7 @@ end
 local WRONG = {
   provider = { 3, "" }, models = { "gpt-5.5", { chatgpt = 5 }, { "gpt-5.5" } }, reasoning_effort = { "max", 3 },
   compaction_policy = { "Disabled", { kind = "Off" }, { soft_percent = 90, step_percent = 10, hard_percent = 60 } },
+  max_invalid_answers = { "5", 0, 2.5 },
   skills_folders = { ".claude", { 3 }, { a = "x" } }, sessions_folder = { false, {} },
   write_folders = { "~/notes", { "notes" }, { 3 }, { "/no-such-folder" } },
   create_worktree = { "yes", { "unsure" } }, open_worktree = { true, { "maybe", "why" } },
