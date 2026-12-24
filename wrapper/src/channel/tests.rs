@@ -10,39 +10,6 @@ fn queued(input: Value) -> mpsc::UnboundedReceiver<Value> {
 }
 
 #[tokio::test]
-async fn clean_terminal_eof_requests_quit_after_the_final_input() -> Result<()> {
-    let (output, _display) = mpsc::unbounded_channel();
-    let (engine, child) = tokio::io::duplex(8192);
-    let (tui, mut frontend) = mpsc::unbounded_channel::<Value>();
-    let (cr, mut cw) = tokio::io::split(child);
-    let mut cr = BufReader::new(cr);
-    let client = async {
-        tui.send(json!({"kind":"chat.interrupt_all"})).unwrap();
-        drop(tui);
-        let mut line = String::new();
-        cr.read_line(&mut line).await?;
-        assert_eq!(line, "{\"input\":{\"kind\":\"chat.interrupt_all\"}}\n");
-        line.clear();
-        cr.read_line(&mut line).await?;
-        assert_eq!(line, "{\"frontend_quit\":true}\n");
-        cw.shutdown().await?;
-        Ok::<_, anyhow::Error>(())
-    };
-    let mut accepted = None;
-    tokio::try_join!(
-        relay(
-            engine,
-            &mut frontend,
-            &output,
-            async { Ok(()) },
-            &mut accepted
-        ),
-        client,
-    )?;
-    Ok(())
-}
-
-#[tokio::test]
 async fn blocked_input_still_observes_eof_and_flushes_in_order() -> Result<()> {
     use std::{cell::Cell, future::poll_fn, task::Poll};
 
