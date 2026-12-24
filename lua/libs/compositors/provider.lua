@@ -388,7 +388,7 @@ function M.agent_side(name, client, opts)
   function side.read_old(rows, file_count)
     for i, entry in ipairs(rows) do
       if replay.broadcast_step(entry) then
-        if conversations.observe then conversations.observe(entry, i <= file_count) end
+        if conversations.observe then conversations.observe(entry) end
         local env = json_decode.shared(entry.payload)
         if type(env) == "table" and type(env.body) == "table" then
           if opts.usage and env.from == name then accounts.restore(env.body) end

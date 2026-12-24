@@ -57,13 +57,11 @@
 --   signal, compaction         only model_turn.lua has these
 local conversation = require("nefor.conversation_protocol")
 local facts = require("libs.conversation-facts")
-local image = require("nefor.image_media")
 local nodes = require("nodes.node")
 local provider = require("nefor.provider_protocol")
 local stream = require("nodes.turn.stream")
 local tool_replies = require("nodes.turn.tool_replies")
 local usage = require("nefor.context_usage")
-local uuid = require("core.envelope").uuid_lite
 
 local M = {}
 
@@ -148,10 +146,7 @@ function M.open(node, firing, selection, opening)
       if fact.kind == "message_completed" or fact.kind == "generation_pair_selected" then
         turn.last_input = fact.event_id
       end
-      -- An image a tool returned is stored once, under this id.
-      local result = fact.kind == "tool_result_recorded" and fact.result
-      local new_image = result and image.is_image_media(result) and not result.occurrence
-      node.publish(conversation.fact_append { fact = fact, image_append_id = new_image and uuid() or nil })
+      node.publish(conversation.fact_append { fact = fact })
     end,
   }
   if node.turns == 1 then

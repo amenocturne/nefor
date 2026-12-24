@@ -126,11 +126,8 @@ function T.open(opening, given)
   -- and the session file as it is written.
   function chat.conversation(id)
     return CM.chat(id, nil, function(event)
-      local wire = event
-      if event.kind == "tool_result_recorded" and require("libs.model-context").is_image_media(event.result) then
-        wire = require("libs.conversation-manager.image-occurrences").recorded_event(event)
-      end
-      local recorded = { kind = "conversation.fact.recorded", event = wire, session_id = "s" }
+      local recorded = { kind = "conversation.fact.recorded", session_id = "s",
+        event = require("libs.conversation-manager.images").described(event) }
       chat.saves(recorded, "conversation-manager")
       chat.hears(json.decode(json.encode(recorded)), "conversation-manager")
     end)

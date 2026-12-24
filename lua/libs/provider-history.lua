@@ -11,9 +11,8 @@ function M.new()
   local fault -- why the copy can't be used: the first fact that it couldn't add
   local history = {}
 
-  -- Reads a row; `saved`, if it is from the session's file.
-  function history.observe(entry, saved)
-    local _, refused = reader.read(entry, saved)
+  function history.observe(entry)
+    local _, refused = reader.read(entry)
     fault = fault or refused
   end
 

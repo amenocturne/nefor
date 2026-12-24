@@ -18,8 +18,7 @@ local session_protocol = require("nefor.session_protocol")
 local json_decode = require("core.json_decode")
 local manager = require("libs.conversation-manager")
 local projection = require("libs.conversation-manager.projection")
-local domain = require("libs.conversation-manager.domain")
-local images = require("libs.conversation-manager.image-occurrences")
+local images = require("libs.conversation-manager.images")
 local left_open = require("libs.conversation-manager.left-open")
 local rows = require("libs.conversation-manager.rows")
 local context_commands = require("libs.conversation-manager.context-commands")
@@ -32,7 +31,7 @@ local M = {}
 function M.validate_import(saved)
   local reader = rows.reader(manager.new())
   for index, entry in ipairs(saved) do
-    local _, refused = reader.read(entry, true)
+    local _, refused = reader.read(entry)
     if refused then
       return nil, ("conversation fact rejected at line %d: %s"):format(index + 1, refused.code)
     end
@@ -69,36 +68,26 @@ function M.build(options)
   end
 
   -- Records a fact and tells everybody. Returns it, or nil and why it can't be recorded.
-  -- `attempt` is for its image, if it has one.
-  local function record(fact, attempt)
-    local conversation, refused, known, event = store:append(fact)
+  local function record(fact)
+    local whole, missing = reader.images:whole(fact)
+    if not whole then return nil, missing end
+    local conversation, refused, known, event = store:append(whole)
     if not conversation then return nil, refused end
-    local said = event
-    if attempt then
-      said = attempt.action and domain.copy(attempt.fact) or images.recorded_event(event)
-      said.sequence = event.sequence
-    end
-    send(protocol.fact_recorded { event = said, duplicate = known, session_id = session_id,
-      image_acceptance = attempt and reader.images:receipt(attempt) })
+    fact.sequence = event.sequence
+    send(protocol.fact_recorded { event = images.described(fact), duplicate = known, session_id = session_id })
     return event
   end
 
-  -- `attempt` and `refused` are what the reader said of an image in the fact.
-  local function append(fact, attempt, refused)
-    local whole = fact
-    if attempt then
-      whole, refused = reader.images:prepare(attempt)
-    elseif images.is_image_append { kind = protocol.fact_append.kind, fact = fact } then
-      refused = refused or { code = "invalid_image_occurrence" }
-    end
-    if not refused then _, refused = record(whole, attempt) end
-    if refused then
-      send(protocol.fact_rejected { event_id = fact.event_id, conversation_id = fact.conversation_id,
-        code = refused.code, context = refused.context, image_acceptance = attempt and reader.images:receipt(attempt) })
-    end
+  local function append(fact)
+    local event, refused = record(fact)
+    if event then return end
+    send(protocol.fact_rejected { event_id = fact.event_id, conversation_id = fact.conversation_id,
+      code = refused.code, context = refused.context })
   end
 
   local on = {}
+
+  on[protocol.fact_append.kind] = function(body) append(body.fact or {}) end
 
   on[protocol.tool_settlement_pending.kind] = function(body)
     local fact = options.settlement_ingress and options.settlement_ingress.take(body.token)
@@ -145,10 +134,10 @@ function M.build(options)
 
   local actor = { name = "conversation-manager" }
 
-  -- The rows of the session so far; the first `file_count` are from its file.
-  function actor.read_old(entries, file_count)
-    for i, entry in ipairs(entries) do
-      local event = reader.read(entry, i <= file_count)
+  -- The rows of the session so far.
+  function actor.read_old(entries)
+    for _, entry in ipairs(entries) do
+      local event = reader.read(entry)
       if event and event.kind == "active_selected" then active_id = event.conversation_id end
     end
   end
@@ -157,14 +146,8 @@ function M.build(options)
     local message = json_decode.shared(entry.payload)
     local body = type(message) == "table" and message.body
     if type(body) ~= "table" then return end
-    -- The manager hears itself too. Only an image is followed until its fact is recorded.
-    if body.kind == protocol.fact_recorded.kind and not images.has_acceptance(body) then return end
-    local _, refused, attempt = reader.read(entry)
-    if body.kind == protocol.fact_append.kind then
-      append(json_decode.owned(entry.payload).body.fact or {}, attempt, refused)
-    elseif on[body.kind] then
-      on[body.kind](json_decode.owned(entry.payload).body)
-    end
+    reader.images:keep(body)
+    if on[body.kind] then on[body.kind](json_decode.owned(entry.payload).body) end
   end
 
   actor._internals = { store = store, active_conversation_id = function() return active_id end }

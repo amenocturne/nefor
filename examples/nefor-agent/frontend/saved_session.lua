@@ -9,8 +9,7 @@ local graph = require("nefor.graph_protocol")
 local screen = "nefor-tui"
 local session = require("nefor.session_protocol")
 local replay = require("libs.sessions.replay")
-local images = require("libs.conversation-manager.image-occurrences")
-local image = require("nefor.image_media")
+local images = require("libs.conversation-manager.images")
 local recorded_notices = require("frontend.recorded_notices")
 local messages = require("frontend.chat.opening_messages")
 
@@ -27,16 +26,6 @@ local function frame(envelope, body)
   local payload = {}
   for key, value in pairs(body or envelope.body) do payload[key] = value end
   return { from = envelope.from, body = payload }
-end
-
--- Images are saved whole. The chat only says that there was one.
-local function display_fact(fact)
-  local chunk = fact.kind == "content_chunk_appended" and fact.chunk
-  if (chunk and chunk.kind == "structured" and image.is_image_media(chunk.data))
-      or (fact.kind == "tool_result_recorded" and image.is_image_media(fact.result)) then
-    return images.recorded_event(fact)
-  end
-  return fact
 end
 
 -- How a workflow ended, as it was told to the screen. Only what the chat draws
@@ -76,8 +65,9 @@ function M.prepare(rows, id, gate)
           if body then graph_timeline = true end
         elseif message.decoded.from == "conversation-manager" and message.kind == conversation.fact_recorded.kind
             and not message.body.duplicate then
+          -- The chat only says that there was an image. The oldest sessions have it whole here.
           body = conversation.fact_recorded {
-            session_id = message.body.session_id, event = display_fact(message.body.event),
+            session_id = message.body.session_id, event = images.described(message.body.event),
           }
         else
           body = observe_notice(row, message.decoded)

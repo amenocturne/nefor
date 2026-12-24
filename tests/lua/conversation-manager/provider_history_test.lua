@@ -42,7 +42,7 @@ local function invocation(id, target)
   return entry
 end
 
--- Old session files have facts without a sender. They count only as saved rows.
+-- Old session files have facts without a sender.
 local created = row(fact('created', 1, { provenance = { session = 's', purpose = 'lead' } }), 'conversation-manager')
 local seed = { created }
 for _, body in ipairs(said(2, 'legacy', 'from an old file')) do seed[#seed + 1] = row(body) end
@@ -52,7 +52,6 @@ local owned = actor(require('libs.provider-history').new())
 local shared = actor(manager._internals.store)
 manager.read_old(seed, #seed)
 owned.read_old(seed, #seed)
-for _, body in ipairs(said(5, 'not-accepted', 'live, and from nobody')) do owned.receive_msg(row(body)) end
 shared.receive_msg(invocation('shared'))
 owned.receive_msg(invocation('owned'))
 assert(#asked == 2 and #sent == 0, json.encode(sent))
@@ -64,10 +63,9 @@ assert(require('libs.conversation-manager.domain').equal(asked[1].request, asked
 local broken = actor(require('libs.provider-history').new())
 broken.receive_msg(control('session_start'))
 broken.receive_msg(created)
-local bad = fact('message_started', 2, { role = 'user', message_id = 'corrupt' })
-bad.image_acceptance = { occurrence = 'missing' }
-broken.receive_msg(row(bad, 'conversation-manager'))
-broken.receive_msg(invocation('unresolved-receipt'))
+broken.receive_msg(row(fact('tool_result_recorded', 2, { exchange_id = 'image',
+  result = { type = 'media', media_type = 'image/png', occurrence = 'never read' } }), 'conversation-manager'))
+broken.receive_msg(invocation('missing-image'))
 assert(#asked == 2 and sent[#sent].error.code == 'provider_history_unavailable')
 assert(sent[#sent].error.message:find('missing_image_occurrence', 1, true))
 

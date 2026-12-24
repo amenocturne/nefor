@@ -22,10 +22,10 @@ local function manager()
     bus.add("c", "message_completed", { message_id = message_id })
   end
 
-  function bus.result(id, fields, kind, image_append_id)
+  function bus.result(id, fields, kind)
     bus.add("c", "message_started", { message_id = "r:" .. id, role = "tool", tool_call_id = id })
     fields.exchange_id, fields.allocation = "x:" .. id, "continuation"
-    bus.add("c", kind or "tool_result_recorded", fields, image_append_id)
+    bus.add("c", kind or "tool_result_recorded", fields)
     bus.add("c", "message_completed", { message_id = "r:" .. id })
   end
 
@@ -75,7 +75,7 @@ end
 do
   local bus = manager()
   bus.calls("batch", { "image", "error", "empty" })
-  bus.result("image", { result = { type = "media", media_type = "image/png", data = "YQ==" } }, nil, "image")
+  bus.result("image", { result = { type = "media", media_type = "image/png", data = "YQ==" } })
   bus.result("error", { error = "failed", error_format = "prefixed" }, "tool_error_recorded")
   bus.result("empty", { result = "" })
   eq({ bus.look("image"), bus.look("error"), bus.look("empty") },
