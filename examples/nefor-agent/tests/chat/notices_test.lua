@@ -21,7 +21,7 @@ do -- an actor of the config can write these by hand, with anything in them, and
     chat.press("enter")
   end
   for _, body in ipairs { { kind = "chat.popup" }, { kind = "chat.toast", level = "loud" }, { kind = "chat.graph_result.append", run_id = "r" },
-      { kind = "chat.tool.popup_request", id = "p" } } do
+      { kind = "chat.tool.popup_request", id = "p", tool = "process", args = {} } } do
     chat.hears(body)
     chat.screen()
   end

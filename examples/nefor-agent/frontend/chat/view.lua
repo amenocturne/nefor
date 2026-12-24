@@ -20,7 +20,6 @@ local queued_input = require("frontend.chat.queued_input")
 local quit = require("frontend.chat.quit")
 local run_panel = require("frontend.chat.run_panel")
 local STYLE = common.STYLE
-local compact = common.compact
 local text = common.text
 
 local M = {}
@@ -127,7 +126,7 @@ local BLANK_ROW = tui.constrained { max_height = 1, child = tui.fill { char = " 
 
 local function chat_column(state, options, failed)
   return tui.column {
-    children = compact {
+    children = {
       BLANK_ROW,
       tui.expanded { child = transcript(state, options.banner, failed) },
       queued_message(state),
@@ -153,7 +152,7 @@ function M.build(options)
       columns[3] = run_panel.view(state)
     end
     return tui.stack {
-      children = compact {
+      children = {
         tui.row { children = columns },
         popups.view(state, options.help),
         toast_widget.view(state.toasts, clock.now_ms()),

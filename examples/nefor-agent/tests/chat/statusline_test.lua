@@ -72,10 +72,10 @@ end
 do
   local chat = T.open(nil, { usage_ids = { "plan/limits" } })
   chat.shows("Waiting for provider status…")
-  chat.hears { kind = "chat.auth.status", provider = "another", status = "connected" }
-  chat.hears { kind = "chat.auth.status", provider = "p", status = "login_required" }
+  chat.hears { kind = "chat.auth.status", provider = "another", state = "connected" }
+  chat.hears { kind = "chat.auth.status", provider = "p", state = "login_required" }
   chat.shows("Provider not connected")
-  chat.hears { kind = "chat.auth.status", provider = "p", status = "connected" }
+  chat.hears { kind = "chat.auth.status", provider = "p", state = "connected" }
   chat.hears { kind = "chat.reasoning.set_ack", provider = "p", effort = "high" }
   chat.shows("SAFE │ m · high\n")
   chat.shows("   ? · ?%")
@@ -112,7 +112,7 @@ end
 
 do -- /usage shows each account as soon as its provider answers
   local chat = T.open(nil, { usage_ids = { "plan/limits", "cost/total", "absent/total" } })
-  for _, provider in ipairs { "p", "plan", "cost" } do chat.hears { kind = "chat.auth.status", provider = provider, status = "connected" } end
+  for _, provider in ipairs { "p", "plan", "cost" } do chat.hears { kind = "chat.auth.status", provider = provider, state = "connected" } end
   local function answers(id, usage) chat.hears { kind = "account_usage.values", values = { { usage_id = id, usage = usage } } } end
   local function popup() return chat.state.popup.body end
   answers("plan/limits", { kind = "unknown" })

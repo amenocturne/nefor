@@ -1,8 +1,12 @@
--- What the frontend knows about MAG runs beyond the sidebar: what each actor
--- received, produced and called. It adds this to the node records runs.lua
--- keeps in `state.runs[run_id].nodes[actor_id]`, for the inspector to show.
--- Arrivals, firings and capability calls live on the run, so everything about
--- a run goes away with it.
+-- What is known of a workflow beyond the sidebar: what each actor received, produced and
+-- called. It is kept with the records of runs.lua, for the inspector to show:
+--
+--   run.arrivals[id]      everything that was sent from one actor to another
+--   run.firings[id]       what an actor worked on in one activation: { { arrival_id } … }
+--   run.capabilities[id]  the calls of models and tools, and who made them
+--   node.inputs, node.outputs, node.last_output    the last arrivals, by their wire
+--   node.streams          what the actor did, by where it is known from: lists of
+--                         { value = { kind, text or value }, seq, capability_id, batch_id }
 local tool_protocol = require("nefor.tool_protocol")
 local provider_protocol = require("nefor.provider_protocol")
 local common = require("frontend.chat.common")
@@ -18,32 +22,212 @@ local function update_node(state, run_id, actor_id, change)
   end)
 end
 
+-- === What the actors send each other ===
+
+function M.arrival(state, msg, now_ms)
+  local arrival = with(msg, { at_ms = now_ms })
+  state = runs.update(state, msg.run_id, function(run)
+    return { arrivals = with(run.arrivals, { [msg.arrival_id] = arrival }) }
+  end)
+  return update_node(state, msg.run_id, msg.from, function(node)
+    return {
+      outputs = with(node.outputs, { [msg.wire] = arrival }), last_output = arrival,
+      last_activity_ms = now_ms, last_activity_kind = "output",
+    }
+  end)
+end
+
+function M.firing(state, msg, now_ms)
+  state = runs.update(state, msg.run_id, function(run)
+    return { firings = with(run.firings, { [msg.firing_id] = msg.arrivals }) }
+  end)
+  return update_node(state, msg.run_id, msg.id, function(node)
+    local inputs = with(node.inputs, {})
+    for _, ref in ipairs(msg.arrivals) do
+      local arrival = state.runs[msg.run_id].arrivals[ref.arrival_id]
+      if arrival then inputs[arrival.wire] = arrival end
+    end
+    -- Results may come after a newer firing, so only this message says which is the last.
+    return {
+      inputs = inputs, latest_firing = msg.firing_id,
+      last_activity_ms = now_ms, last_activity_kind = "firing",
+    }
+  end)
+end
+
+-- Results of tools that never went to a model.
+function M.unused_results(state, msg)
+  local firing_id, reason = msg.diagnostic.firing_id, msg.diagnostic.reason
+  local unused = {}
+  for _, slot in ipairs(msg.diagnostic.slots) do
+    unused[slot.index] = { unused = true, tool_call_id = slot.id, status = slot.status, reason = reason }
+  end
+  return update_node(state, msg.run_id, msg.from, function(node)
+    return { unused_tool_results = with(node.unused_tool_results or {}, { [firing_id] = unused }) }
+  end)
+end
+
+-- === What an actor does ===
+
+-- Pieces of text that follow each other are one text.
 local JOINED = { reasoning = true, assistant = true, stdout = true, stderr = true }
 
-local function append_stream(state, run_id, actor_id, binding, value, now_ms, call)
+-- `source` is where this is known from, and `call` the tool call it belongs to, if any.
+local function did(state, run_id, actor_id, source, value, now_ms, call)
   call = call or {}
   return runs.update(state, run_id, function(run)
     local node = run.nodes[actor_id]
     if not node then return nil end
-    local items = with(node.streams[binding] or {}, {})
+    local items = { table.unpack(node.streams[source] or {}) }
     local last = items[#items]
     if last and JOINED[value.kind] and last.value.kind == value.kind
         and last.capability_id == call.id and last.batch_id == call.batch_id then
-      local text = last.value.text .. value.text
-      items[#items] = with(last, { value = with(last.value, { text = text }), at_ms = now_ms })
+      items[#items] = with(last, { value = { kind = value.kind, text = last.value.text .. value.text } })
     else
-      items[#items + 1] = { value = value, seq = run.activity_seq + 1, at_ms = now_ms, actor_id = actor_id,
-        capability_id = call.id, batch_id = call.batch_id }
+      items[#items + 1] = {
+        value = value, seq = run.activity_seq + 1, actor_id = actor_id,
+        capability_id = call.id, batch_id = call.batch_id,
+      }
     end
-    return { activity_seq = run.activity_seq + 1, nodes = with(run.nodes, {
-      [actor_id] = with(node, { streams = with(node.streams, { [binding] = items }),
-        last_activity_ms = now_ms, last_activity_kind = binding }),
-    }) }
+    local changed = with(node, {
+      streams = with(node.streams, { [source] = items }),
+      last_activity_ms = now_ms, last_activity_kind = source,
+    })
+    return { activity_seq = run.activity_seq + 1, nodes = with(run.nodes, { [actor_id] = changed }) }
   end)
 end
 
+-- An actor asks a model or calls a tool. Only calls made by the actors of a workflow come here
+-- (frontend/inspector_feed.lua).
+function M.call_started(state, msg, now_ms)
+  local id, invocation = msg.request_id or msg.id, msg.invocation
+  local run = state.runs[invocation.run_id]
+  local node = run and run.nodes[invocation.actor_id]
+  if not node then return state end
+  local slot = invocation.tool_slot
+  local call = {
+    id = id, name = msg.name, run_id = run.run_id, actor_id = invocation.actor_id,
+    tool_slot = slot, batch_id = slot and slot.firing_id or node.latest_firing,
+  }
+  state = runs.update(state, run.run_id, function()
+    return { capabilities = with(run.capabilities, { [id] = call }) }
+  end)
+  -- What a model is asked isn't shown, only what it answers.
+  if msg.kind == provider_protocol.invoke_requested.kind then return state end
+  return did(state, call.run_id, call.actor_id, "capability",
+    { kind = "tool_call", value = { id = id, name = msg.name, arguments = msg.args } }, now_ms, call)
+end
+
+local function find_call(state, id)
+  for _, run in pairs(state.runs) do
+    if run.capabilities[id] then return run.capabilities[id] end
+  end
+end
+
+function M.provider_event(state, msg, now_ms)
+  local call = find_call(state, msg.request_id)
+  if not call then return state end
+  local value
+  if msg.event == "text_delta" then value = { kind = "assistant", text = msg.text }
+  elseif msg.event == "reasoning_delta" then value = { kind = "reasoning", text = msg.text }
+  else value = { kind = "tool_call", value = { id = msg.id, name = msg.name, arguments = msg.arguments } } end
+  return did(state, call.run_id, call.actor_id, "provider", value, now_ms)
+end
+
+function M.tool_event(state, msg, now_ms)
+  local call = find_call(state, msg.id)
+  if not call then return state end
+  local value
+  if msg.kind == tool_protocol.stream.kind then
+    value = { kind = msg.stream, text = msg.text }
+  elseif msg.error ~= nil then
+    value = { kind = "error", value = { id = call.id, name = call.name, error = msg.error } }
+  else
+    value = { kind = "tool_result", value = { id = call.id, name = call.name, output = msg.output } }
+  end
+  return did(state, call.run_id, call.actor_id, "capability", value, now_ms, call)
+end
+
+-- Everything the `selected` actors did in the order it happened, and when and what the last
+-- of it was.
+function M.activity(run, selected)
+  local items, last_ms, last_kind = {}, nil, nil
+  for actor_id, node in pairs(run.nodes) do
+    if selected[actor_id] then
+      for _, stream in pairs(node.streams) do table.move(stream, 1, #stream, #items + 1, items) end
+      if not last_ms or node.last_activity_ms > last_ms then
+        last_ms, last_kind = node.last_activity_ms, node.last_activity_kind
+      end
+    end
+  end
+  table.sort(items, function(a, b) return a.seq < b.seq end)
+  return items, last_ms, last_kind
+end
+
+-- The calls of a tools node's latest firing, each followed by what it produced.
+function M.latest_tool_batch(node)
+  local items, stream = {}, node.streams.capability or {}
+  for _, call in ipairs(stream) do
+    if call.batch_id == node.latest_firing and call.value.kind == "tool_call" then
+      for _, item in ipairs(stream) do
+        if item.capability_id == call.capability_id then items[#items + 1] = item end
+      end
+    end
+  end
+  return items
+end
+
+-- === Results that a model read ===
+
+-- The calls that a model made, if it was these that arrived.
+local function calls_in(arrival)
+  local value = arrival.value.value
+  if type(value) ~= "table" then return nil end
+  if value.constructor == "ToolCalls" then value = value.value end
+  return value.calls
+end
+
+-- Where to find the result of a firing's call number `index` as a model read it: which call
+-- of which conversation, or that it is `unused`. Nothing when no model made the call.
+function M.tool_result_ref(run, actor_id, firing_id, index)
+  local node = run.nodes[actor_id]
+  local unused = node and (node.unused_tool_results or {})[firing_id]
+  if unused and unused[index] then return unused[index] end
+  for _, input in ipairs(run.firings[firing_id] or {}) do
+    local arrival = run.arrivals[input.arrival_id]
+    local call = arrival and (calls_in(arrival) or {})[index]
+    if call and call.caller.constructor == "Model" then
+      return { conversation_id = call.caller.value.conversation_id, tool_call_id = call.id }
+    end
+  end
+end
+
+-- The list of results in what arrived: a tools node sends it, and the inbox of an agent
+-- passes it on.
+local function results_in(arrival)
+  local value = arrival.value.value
+  if arrival.wire == "generic-tool.ToolHandle" then return value end
+  if arrival.wire == "nefor.nudges.Decision" then value = value[2]
+  elseif arrival.wire ~= "nefor.nudges.Dispatch" then return nil end
+  if value.constructor == "Send" and value.value.constructor == "Resume" then return value.value.value.feedback end
+end
+
+-- Those results, and by their place in the list where to find each. Nothing when no model
+-- read any of them.
+function M.model_results(run, arrival)
+  local list = results_in(arrival)
+  if not list then return nil end
+  local refs = {}
+  for index in ipairs(list.results) do
+    refs[index] = M.tool_result_ref(run, list.executor, list.firing_id, index)
+  end
+  if next(refs) then return list.results, refs end
+end
+
+-- === Nodes ===
+
 function M.factory_kind(node)
-  return (tostring(node.factory or ""):gsub("^nefor%.factory%.", ""))
+  return (node.factory:gsub("^nefor%.factory%.", ""))
 end
 
 -- What a source holds. Once it has sent it on, that is what it sent.
@@ -59,148 +243,8 @@ function M.source_content(node, actor_id)
   }
 end
 
-function M.arrival(state, msg, now_ms)
-  local arrival = with(msg, { at_ms = now_ms })
-  state = runs.update(state, msg.run_id, function(run)
-    return { arrivals = with(run.arrivals, { [msg.arrival_id] = arrival }) }
-  end)
-  return update_node(state, msg.run_id, msg.from, function(node)
-    return { outputs = with(node.outputs, { [msg.wire] = arrival }),
-      last_output = arrival, last_activity_ms = now_ms, last_activity_kind = "output" }
-  end)
-end
-
-function M.firing(state, msg, now_ms)
-  state = runs.update(state, msg.run_id, function(run)
-    return { firings = with(run.firings, { [msg.firing_id] = msg.arrivals }) }
-  end)
-  return update_node(state, msg.run_id, msg.id, function(node)
-    local inputs = with(node.inputs, {})
-    for _, ref in ipairs(msg.arrivals) do
-      local arrival = state.runs[msg.run_id].arrivals[ref.arrival_id]
-      if arrival then inputs[arrival.wire] = arrival end
-    end
-    -- Results may arrive after a newer firing, so only this event selects a batch.
-    return { inputs = inputs, latest_firing = msg.firing_id,
-      last_activity_ms = now_ms, last_activity_kind = "firing" }
-  end)
-end
-
-function M.diagnostic(state, msg, now_ms)
-  local d = msg.diagnostic
-  -- The producer or rejecting consumer records this only for slots known not to have
-  -- entered model context. The reason explains the disposition, not its meaning.
-  if d.kind == "unused_tool_results" then
-    return update_node(state, msg.run_id, msg.from, function(node)
-      local unused = node.unused_tool_results or {}
-      local slots = with(unused[d.firing_id] or {}, {})
-      for _, slot in ipairs(d.slots or {}) do
-        slots[slot.index] = { disposition = "never_model_facing", tool_call_id = slot.id,
-          status = slot.status, reason = d.reason }
-      end
-      return { unused_tool_results = with(unused, { [d.firing_id] = slots }) }
-    end)
-  end
-  return append_stream(state, msg.run_id, msg.from, "diagnostic",
-    { kind = "diagnostic", value = d }, now_ms)
-end
-
-function M.tool_result_ref(state, run_id, firing_id, index, actor_id)
-  local node = M.node(state, run_id, actor_id)
-  local unused = node and (node.unused_tool_results or {})[firing_id]
-  local slot = unused and unused[index]
-  if slot then return slot end
-  local run = state.runs[run_id]
-  for _, input in ipairs(run and run.firings[firing_id] or {}) do
-    local arrival = run.arrivals[input.arrival_id]
-    local output = arrival and type(arrival.value) == "table" and arrival.value.value
-    -- A model's calls are one of the things it can answer (nefor.llm.TurnOutput).
-    local batch = type(output) == "table" and (output.constructor == "ToolCalls" and output.value or output)
-    local call = batch and batch.calls and batch.calls[index]
-    if call and call.caller.constructor == "Model" then
-      return { conversation_id = call.caller.value.conversation_id, tool_call_id = call.id }
-    end
-  end
-end
-
--- The slots of a tool batch, wherever its handle travels.
-function M.result_slots(state, run_id, arrival_id)
-  local run = state.runs[run_id]
-  local arrival = run.arrivals[arrival_id]
-  if not arrival or type(arrival.value) ~= "table" then return nil end
-  local payload = type(arrival.value.value) == "table" and arrival.value.value or arrival.value
-  local firing_id, slots, executor
-  if arrival.wire == "nefor.nudges.Decision" then payload = payload[2] end
-  if arrival.wire == "nefor.nudges.Decision" or arrival.wire == "nefor.nudges.Dispatch" then
-    if not payload or payload.constructor ~= "Send" or payload.value.constructor ~= "Resume" then return nil end
-    payload = payload.value.value.feedback
-    firing_id, slots, executor = payload.firing_id, payload.results, payload.executor
-  elseif arrival.wire == "generic-tool.ToolHandle" then
-    firing_id, slots, executor = payload.firing_id, payload.results, payload.executor
-  end
-  if not firing_id or type(slots) ~= "table" then return nil end
-  local refs = {}
-  for index in ipairs(slots) do refs[index] = M.tool_result_ref(state, run_id, firing_id, index, executor) end
-  if next(refs) then return slots, refs end
-end
-
-function M.capability(state, id)
-  for _, run in pairs(state.runs) do
-    local call = id and run.capabilities[id]
-    if call then return call end
-  end
-end
-
--- inspector_feed admits only calls a run's own actors make: each starts once,
--- streams, and settles at most once.
-function M.call_started(state, msg, now_ms)
-  local id, invocation = msg.request_id or msg.id, msg.invocation
-  local node = M.node(state, invocation.run_id, invocation.actor_id)
-  if not node then return state end
-  local slot = invocation.tool_slot
-  local call = { id = id, run_id = invocation.run_id, actor_id = invocation.actor_id,
-    name = msg.name, tool_slot = slot, batch_id = slot and slot.firing_id or node.latest_firing }
-  state = runs.update(state, call.run_id, function(run)
-    return { capabilities = with(run.capabilities, { [id] = call }) }
-  end)
-  -- A provider call shows its deltas, not the request.
-  if msg.kind == provider_protocol.invoke_requested.kind then return state end
-  return append_stream(state, call.run_id, call.actor_id, "capability",
-    { kind = "tool_call", value = { id = id, name = msg.name, arguments = msg.args } }, now_ms, call)
-end
-
-function M.provider_event(state, msg, now_ms)
-  local call = M.capability(state, msg.request_id)
-  if not call then return state end
-  local value
-  if msg.event == "text_delta" then value = { kind = "assistant", text = msg.text }
-  elseif msg.event == "reasoning_delta" then value = { kind = "reasoning", text = msg.text }
-  else value = { kind = "tool_call", value = { id = msg.id, name = msg.name, arguments = msg.arguments } } end
-  return append_stream(state, call.run_id, call.actor_id, "provider", value, now_ms)
-end
-
-function M.tool_event(state, msg, now_ms)
-  local call = M.capability(state, msg.id)
-  if not call then return state end
-  local value
-  if msg.kind == tool_protocol.stream.kind then value = { kind = msg.stream, text = msg.text }
-  elseif msg.error ~= nil then value = { kind = "error", value = { id = call.id, name = call.name, error = msg.error } }
-  else
-    local output = msg.result
-    if output == nil then output = msg.output end
-    value = { kind = "tool_result", value = { id = call.id, name = call.name, output = output } }
-  end
-  return append_stream(state, call.run_id, call.actor_id, "capability", value, now_ms, call)
-end
-
-function M.node(state, run_id, actor_id)
-  local run = state.runs[run_id]
-  return run and run.nodes[actor_id]
-end
-
--- Whether an agent among these actors has answered but isn't done, because a
--- workflow it started still runs: its inbox passed on neither the answer nor
--- more work.
+-- Whether an agent among these actors has answered but isn't done, because a workflow it
+-- started still runs: its inbox passed on neither the answer nor more work.
 function M.waits(run, actor_ids)
   local waits = false
   for _, actor_id in ipairs(actor_ids) do
@@ -229,24 +273,14 @@ function M.started_runs(state, run, actor_ids)
   return started
 end
 
--- The calls of a tool node's latest firing, each followed by what it produced.
-function M.latest_tool_batch(node)
-  local items, stream = {}, node.streams.capability or {}
-  for _, call in ipairs(stream) do
-    if call.batch_id == node.latest_firing and call.value.kind == "tool_call" then
-      for _, item in ipairs(stream) do
-        if item.capability_id == call.capability_id then items[#items + 1] = item end
-      end
-    end
-  end
-  return items
-end
+-- === Agents ===
+--
+-- An agent is several actors whose names begin with its own (`group`): agent.entry gives the
+-- task to agent.llm, and so on.
 
--- What a logical agent answered, or the failure that ended its run first.
-function M.agent_result(state, run_id, group)
-  local run = state.runs[run_id]
-  local node = run.nodes[group .. ".llm"]
-  local output = node and node.last_output
+-- What the agent answered, or why the workflow ended before it did.
+function M.agent_result(run, group)
+  local output = run.nodes[group .. ".llm"].last_output
   if output and output.wire == "nefor.llm.TurnOutput" and output.value.value.constructor == "Finished" then
     return with(output, { value = output.value.value.value })
   end
@@ -254,80 +288,24 @@ function M.agent_result(state, run_id, group)
   if failure and (failure.from == group or failure.from:sub(1, #group + 1) == group .. ".") then return failure end
 end
 
-local function prompt_from_value(value)
-  if type(value) ~= "table" then return nil end
-  for _, candidate in ipairs(value.messages or {}) do
-    if type(candidate) == "table" and candidate.role == "user" then
-      local content = candidate.content
-      if type(content) == "table" then
-        local nested = content.value
-        if type(nested) == "table" and type(nested.prompt) == "string"
-            and nested.prompt ~= "" then return nested.prompt end
-        if type(content.prompt) == "string" and content.prompt ~= "" then
-          return content.prompt
-        end
-      end
-    end
-  end
-  local nested = value.value
-  if type(nested) == "table" then
-    local content = nested.content
-    if type(content) == "table" and type(content.prompt) == "string"
-        and content.prompt ~= "" then return content.prompt end
-    if type(nested.prompt) == "string" and nested.prompt ~= "" then
-      return nested.prompt
-    end
-  end
-  return nil
+local function assignment_in_prompt(system)
+  local last_section = type(system) == "string" and system:match(".*\n\n%-%-%-\n\n%s*(.-)%s*$")
+  if not last_section or last_section == "" or last_section:match("^# Runtime Context") then return nil end
+  return last_section
 end
 
-local function assignment_from_system(system)
-  if type(system) ~= "string" then return nil end
-  local divider, cursor, boundary = "\n\n---\n\n", 1, nil
-  while true do
-    local found = system:find(divider, cursor, true)
-    if not found then break end
-    boundary, cursor = found, found + #divider
+local function assignment_in_task(messages)
+  for _, message in ipairs(messages or {}) do
+    local value = type(message.content) == "table" and message.content.value
+    if type(value) == "table" and type(value.prompt) == "string" then return value.prompt end
   end
-  if not boundary then return nil end
-  local assignment = system:sub(boundary + #divider):match("^%s*(.-)%s*$")
-  if assignment == "" or assignment:match("^# Runtime Context") then return nil end
-  return assignment
 end
 
--- Logical standard-library agents expand into entry/llm/inbox/run-tool
--- actors. Return their original delegated task without treating arbitrary MAG
--- nodes as agents.
-function M.agent_assignment(state, run_id, group)
-  local llm = M.node(state, run_id, group .. ".llm")
-  if not llm then return false, nil end
-  local assignment = assignment_from_system(llm.params.system)
-  if assignment then return true, assignment end
-  local entry = M.node(state, run_id, group .. ".entry")
-  for _, output in pairs(entry and entry.outputs or {}) do
-    local prompt = prompt_from_value(output.value)
-    if prompt then return true, prompt end
-  end
-  return true, nil
-end
-
--- The activity of the `selected` actors (all of them when nil) in the order it
--- happened, and when and what the last of it was.
-function M.merged(state, run_id, selected)
-  local items, last_ms, last_kind = {}, nil, nil
-  local run = state.runs[run_id]
-  for actor_id, node in pairs(run and run.nodes or {}) do
-    if not selected or selected[actor_id] then
-      for _, stream in pairs(node.streams) do
-        for _, item in ipairs(stream) do items[#items + 1] = item end
-      end
-      if not last_ms or node.last_activity_ms > last_ms then
-        last_ms, last_kind = node.last_activity_ms, node.last_activity_kind
-      end
-    end
-  end
-  table.sort(items, function(a, b) return a.seq < b.seq end)
-  return items, last_ms, last_kind
+-- What the agent was asked, if that is known.
+function M.agent_assignment(run, group)
+  local entry = run.nodes[group .. ".entry"]
+  local task = entry and entry.last_output
+  return assignment_in_prompt(run.nodes[group .. ".llm"].params.system) or task and assignment_in_task(task.value.messages)
 end
 
 return M

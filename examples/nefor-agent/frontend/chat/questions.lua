@@ -1,9 +1,7 @@
--- The tool gate's questions: may this call run? One is on screen at a time, as a
--- popup, and the others wait in `state.popup_queue`.
-
+-- The tool gate's questions: may this call run? One is on screen at a time, as a popup, and the
+-- others wait in `state.popup_queue`.
 local approval_protocol = require("nefor.approval_protocol")
 local common = require("frontend.chat.common")
-local chat_format = require("frontend.chat.chat_format")
 local with = common.with
 local NONE = common.NONE
 
@@ -13,28 +11,32 @@ local function is_question(popup)
   return popup ~= nil and popup.variant == "tool_permission"
 end
 
-local function call_text(msg)
-  if msg.input_pretty ~= nil then return tostring(msg.input_pretty) end
-  if type(msg.args) == "table" then return chat_format.format_args(msg.args) end
-  return msg.args ~= nil and tostring(msg.args) or ""
+-- One per line. Nested tables are left out; most tools have none, and they would fill the
+-- popup.
+local function arguments_text(arguments)
+  local lines = {}
+  for _, name in ipairs(common.sorted_keys(arguments)) do
+    local value = arguments[name]
+    if type(value) == "table" then value = "{...}"
+    elseif type(value) == "string" then value = ("%q"):format(value) end
+    lines[#lines + 1] = name .. " = " .. tostring(value)
+  end
+  return #lines > 0 and table.concat(lines, "\n") or "{}"
 end
 
 function M.asked(msg, state)
-  local body = call_text(msg)
-  -- The gate says why it is asking (for example which nodes of a workflow
-  -- could not be shown to be safe).
-  if msg.reason and msg.reason ~= "" then body = msg.reason .. (body ~= "" and "\n\n" .. body or "") end
-  local question = { variant = "tool_permission", id = msg.id, tool = msg.tool or msg.name or "?", body = body }
+  local body = arguments_text(msg.args)
+  -- Why the gate asks, for example which nodes of a workflow could not be shown to be safe.
+  if msg.reason then body = msg.reason .. "\n\n" .. body end
+  local question = { variant = "tool_permission", id = msg.id, tool = msg.tool, body = body }
   if not is_question(state.popup) then return with(state, { popup = question }), {} end
-  local queue = { table.unpack(state.popup_queue) }
-  queue[#queue + 1] = question
-  return with(state, { popup_queue = queue }), {}
+  return with(state, { popup_queue = common.appended(state.popup_queue, question) }), {}
 end
 
 local function next_question(state)
   local queue = { table.unpack(state.popup_queue) }
-  local popup = table.remove(queue, 1)
-  return with(state, { popup = popup or NONE, popup_queue = queue })
+  local question = table.remove(queue, 1)
+  return with(state, { popup = question or NONE, popup_queue = queue })
 end
 
 -- Answer the question on screen.

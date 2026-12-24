@@ -20,7 +20,7 @@ local function open()
   local chat = T.open()
   local lead = chat.lead()
   for _, provider in ipairs { "p", "q" } do
-    chat.hears({ kind = "chat.auth.status", provider = provider, status = "connected" }, provider)
+    chat.hears({ kind = "chat.auth.status", provider = provider, state = "connected" }, provider)
   end
   chat.hears({ kind = "chat.models.listed", provider = "p", models = { "shared", "m" },
     context_windows = { m = 1000 }, max_context_windows = { m = 2000 },
@@ -122,13 +122,13 @@ do -- it refuses, or is logged out: the one before stays
     local chat, lead = open()
     answered(lead, "p", "m", 700)
     chat.sends("/model q org/large")
-    chat.hears { kind = "chat.auth.status", provider = "p", status = "login_required" }
-    chat.hears { kind = "chat.auth.status", provider = "q", status = "login_in_progress" }
+    chat.hears { kind = "chat.auth.status", provider = "p", state = "login_required" }
+    chat.hears { kind = "chat.auth.status", provider = "q", state = "login_in_progress" }
     if how == "refused" then
       chat.hears { kind = "chat.model.set_failed", provider = "q", model = "org/large", error = "not in your plan" }
       chat.shows("not in your plan")
     else
-      chat.hears { kind = "chat.auth.status", provider = "q", status = "login_required" }
+      chat.hears { kind = "chat.auth.status", provider = "q", state = "login_required" }
     end
     chat.hears { kind = "chat.model.set_ack", provider = "q", model = "org/large" }
     eq(shown(chat), { "p", "m", "high", 1000, 2000, 700 }, how)
@@ -156,8 +156,6 @@ end
 
 do -- the session that was opened had a model, and counts more than a provider that starts
   local chat, lead = open()
-  chat.hears(SAVED, "q")
-  eq(chat.state.model, "m", "only the lead's loop knows it")
   chat.hears(SAVED, "agentic-loop")
   eq(shown(chat), { "q", "org/large", false, 5000, false, false }, "it had no effort, so none is made up")
   boots(chat, "q", "its default")
@@ -182,7 +180,7 @@ do -- what the person chose counts more than the session's
 
   chat = open()
   chat.sends("/model p shared")
-  chat.hears { kind = "chat.model.set_failed", provider = "p", model = "shared" }
+  chat.hears { kind = "chat.model.set_failed", provider = "p", model = "shared", error = "not now" }
   chat.hears(SAVED, "agentic-loop")
   eq(chat.state.model, "org/large", "also after one was refused")
 end

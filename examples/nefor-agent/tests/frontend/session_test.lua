@@ -447,7 +447,7 @@ drops(ask_model('r2/2', 'other'), model_node)
 
 local function values(run, actor, stream)
   local seen = {}
-  for i, item in ipairs(preview.node(state, run, actor).streams[stream]) do
+  for i, item in ipairs(state.runs[run].nodes[actor].streams[stream]) do
     local value = item.value
     seen[i] = value.kind .. ' ' .. (value.text or value.value.output or value.value.name)
   end
@@ -456,7 +456,7 @@ end
 assert(values('run', 'model', 'provider') == 'reasoning thinking, assistant answer, tool_call check')
 assert(values('run', 'tools', 'capability') == 'tool_call check, stdout live, tool_result done')
 assert(values('other', 'model', 'provider') == 'assistant elsewhere')
-for _, item in ipairs(preview.node(state, 'run', 'tools').streams.capability) do
+for _, item in ipairs(state.runs.run.nodes.tools.streams.capability) do
   assert(item.capability_id == 'r1/2' and item.batch_id == 'firing:1')
 end
 print('example_agent: opening, leaving and live agent output passed')

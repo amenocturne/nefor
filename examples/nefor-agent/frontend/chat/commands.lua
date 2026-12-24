@@ -93,7 +93,7 @@ local function login_command(name, request)
       return taken(state), { publish(request { provider = args }) }
     end
     local providers = {}
-    for _, provider_name in ipairs(model_selection.provider_names(state.providers)) do
+    for _, provider_name in ipairs(common.sorted_keys(state.providers)) do
       local provider = state.providers[provider_name]
       if provider.supports_login and (name == "login" or provider.status == "connected") then
         providers[#providers + 1] = { name = provider_name, state = provider.status }
@@ -112,7 +112,7 @@ function commands.model(state, args)
   if asked.kind == "unresolved" then return warn(state, "/model", model_selection.unresolved_message(asked)) end
   -- Ask every provider again; the picker waits for each before listing it.
   local awaiting, effects = {}, {}
-  for _, name in ipairs(model_selection.provider_names(state.providers)) do
+  for _, name in ipairs(common.sorted_keys(state.providers)) do
     awaiting[name] = true
     effects[#effects + 1] = publish(chat_protocol.model_list_requested { provider = name })
   end

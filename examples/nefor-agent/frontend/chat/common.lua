@@ -28,15 +28,6 @@ function M.appended(list, item)
   return new
 end
 
--- `{ a, b and c or nil, d }` has a gap when the middle one is nil, and `ipairs` stops
--- there. This closes such gaps in a list of widgets.
-function M.compact(list)
-  local last, out = 0, {}
-  for index in pairs(list) do last = math.max(last, index) end
-  for index = 1, last do out[#out + 1] = list[index] end
-  return out
-end
-
 -- The keys of a table in order.
 function M.sorted_keys(map)
   local keys = {}

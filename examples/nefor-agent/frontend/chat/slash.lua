@@ -45,7 +45,7 @@ end
 function M.parse(text)
   -- `/Users/a.png` starts like a command too. Pasted paths are plain text.
   if text:find("^/%S+/") then return nil end
-  local name, args = text:match("^/(%S+)%s*(.*)$")
+  local name, args = text:match("^/(%S+)%s*(.-)%s*$")
   for _, command in ipairs(COMMANDS) do
     if name and command.alias == name then name = command.name end
   end

@@ -57,7 +57,7 @@ local function message(_state, popup)
   return {
     title = (" %s %s %s "):format(popup.variant, look.glyph, popup.title), style = look.style,
     width = "60%", height = "50%",
-    children = common.compact {
+    children = {
       common.markdown(popup.body),
       popup.source and text("from: " .. popup.source, STYLE.footer, "word"),
       text("Esc / Q to close", STYLE.status_dim, "word"),

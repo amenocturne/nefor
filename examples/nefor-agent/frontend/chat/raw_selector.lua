@@ -21,7 +21,7 @@ function M.candidates(entries, typed)
     local entry = entries[index]
     local number = entry.raw_number and tostring(entry.raw_number)
     if number and number:sub(1, #typed) == typed then
-      found[#found + 1] = { name = "raw " .. number, hint = tool_presentation.title(entry) }
+      found[#found + 1] = { name = "raw " .. number, hint = tool_presentation.title(entry, tool_presentation.projection(entry)) }
     end
   end
   return found

@@ -124,7 +124,7 @@ end
 local function node_row(row, now_ms, selected)
   local node, look = row.node, LOOK[row.node.status]
   local style = selected and STYLE.cursor_row or look.style
-  local time = short_duration_ms(projection.group_elapsed_ms(node, now_ms))
+  local time = short_duration_ms(projection.group_elapsed_ms(node, now_ms) or 0)
   return tui.row { children = {
     text(("  "):rep(row.depth) .. look.glyph .. " ", style),
     text(node.status == "waiting" and "waits" or time, style),

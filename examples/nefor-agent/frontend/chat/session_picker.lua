@@ -55,19 +55,16 @@ function M.new(root)
   }
 end
 
--- `text` on one line and at most `n` bytes long, for a list.
-function M.clip_preview(text, n)
-  if text == nil then return "" end
-  text = tostring(text):gsub("\n", " "):gsub("\r", " ")
-  if #text <= n then return text end
-  return utf8_prefix.take(text, math.max(0, n - 1)) .. "…"
+-- `text` on one line and at most `length` bytes long, for a list.
+function M.clip_preview(text, length)
+  text = text:gsub("[\n\r]", " ")
+  if #text <= length then return text end
+  return utf8_prefix.take(text, length - 1) .. "…"
 end
 
--- `2026-07-10T12:30:00Z` as `07-10 12:30`. Anything else stays as it is.
-function M.format_started_at(s)
-  local mo, dy, hh, mm = s:match("^%d%d%d%d%-(%d%d)%-(%d%d)T(%d%d):(%d%d)")
-  if mo == nil then return s end
-  return string.format("%s-%s %s:%s", mo, dy, hh, mm)
+-- `2026-07-10T12:30:00Z` as `07-10 12:30`.
+function M.format_started_at(time)
+  return (time:gsub("^%d+%-(%d+%-%d+)T(%d+:%d+).*", "%1 %2"))
 end
 
 return M

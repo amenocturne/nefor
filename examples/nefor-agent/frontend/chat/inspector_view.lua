@@ -1,6 +1,6 @@
--- How the inspector draws one actor of a workflow and one thing it did, from the
--- records inspector_state.lua keeps. A node type can have a profile that says what
--- to leave out; anything else is shown as plain data.
+-- How the inspector draws one actor of a workflow and one thing it did, from the records of
+-- inspector_state.lua. For some kinds of node `OPTIONS` says what to leave out; anything else
+-- is shown as plain data.
 local tool_display = require("nefor.tool_display")
 local utf8_prefix = require("nefor.utf8_prefix")
 local tui = require("libs.tui.primitives")
@@ -8,254 +8,235 @@ local common = require("frontend.chat.common")
 local conversations = require("frontend.chat.conversations")
 local inspector_state = require("frontend.chat.inspector_state")
 local STYLE = common.STYLE
+local text = common.text
 
 local M = {}
 
+-- === Values ===
+
 -- Any value as text, to read rather than to parse.
-local function encode(value, depth, seen)
-  if type(value) == "string" then return value end
-  if type(value) ~= "table" then return tostring(value == nil and "—" or value) end
-  depth, seen = depth or 0, seen or {}
-  if seen[value] then return "<cycle>" end
-  seen[value] = true
-  local keys, array = {}, true
-  for k in pairs(value) do keys[#keys + 1] = k; if type(k) ~= "number" then array = false end end
-  table.sort(keys, function(a, b) return tostring(a) < tostring(b) end)
+local function encode(value, level)
+  if value == nil then return "—" end
+  if type(value) ~= "table" then return tostring(value) end
+  level = level or 0
   local parts = {}
-  for _, k in ipairs(keys) do
-    local rendered = encode(value[k], depth + 1, seen)
-    parts[#parts + 1] = array and rendered or (tostring(k) .. ": " .. rendered)
+  if #value > 0 or next(value) == nil then
+    for i, item in ipairs(value) do parts[i] = encode(item, level + 1) end
+    return "[" .. table.concat(parts, ", ") .. "]"
   end
-  seen[value] = nil
-  if array then return "[" .. table.concat(parts, ", ") .. "]" end
-  if #parts == 0 then return "{}" end
-  local indent = string.rep("  ", depth + 1)
-  return "{\n" .. indent .. table.concat(parts, ",\n" .. indent)
-    .. "\n" .. string.rep("  ", depth) .. "}"
+  for i, key in ipairs(common.sorted_keys(value)) do parts[i] = key .. ": " .. encode(value[key], level + 1) end
+  local indent = ("  "):rep(level + 1)
+  return "{\n" .. indent .. table.concat(parts, ",\n" .. indent) .. "\n" .. ("  "):rep(level) .. "}"
 end
 
-local function value_size(value)
-  if value == nil then return 0 end
-  return #(type(value) == "string" and value or nefor.json.encode(value) or encode(value))
+local function size_text(value)
+  local bytes = #(type(value) == "string" and value or nefor.json.encode(value))
+  if bytes < 1024 then return bytes .. " B" end
+  return ("%.1f KiB"):format(bytes / 1024)
 end
 
-local function size_text(bytes)
-  if bytes < 1024 then return tostring(bytes) .. " B" end
-  return string.format("%.1f KiB", bytes / 1024)
+local function in_one_line(value)
+  local line, clipped = utf8_prefix.take((encode(value):gsub("%s+", " ")), 160)
+  return clipped and line .. "…" or line
 end
 
-local function concise_error(value)
-  local text = encode(value):gsub("%s+", " ")
-  local prefix, clipped = utf8_prefix.take(text, 160)
-  return clipped and (prefix .. "…") or prefix
-end
-
--- The text of a tool call or its result, and whether a call's text is a path.
-local function tool_value(value, result, state, options)
-  local expanded = options.force_details or state.expanded_details
-  local name = tostring(value.name or "tool")
-  local id = value.id and " · " .. tostring(value.id) or ""
-  if result then
-    local failed = value.error ~= nil
-    local output = failed and value.error or value.output
-    local label = (failed and "✗ " or "✓ ") .. name
-    if expanded then return label .. id .. "\n" .. encode(output) end
-    if failed then return label .. " · failed · " .. concise_error(output) end
-    return label .. " · completed · " .. size_text(value_size(output)) .. " hidden"
-  end
-  if expanded then return "▼ " .. name .. id .. "\n" .. encode(value.arguments) end
-  local contract = state.tool_displays[value.name]
-  if not contract then return "▸ " .. name end
-  local projection = tool_display.project(contract, value.arguments, nil, false)
-  local parts = { "▸ " .. tostring(projection.label or name) }
-  if projection.primary and projection.primary ~= "" then parts[2] = projection.primary end
-  for _, field in ipairs(projection.arguments or {}) do parts[#parts + 1] = field.label .. ": " .. field.value end
-  return table.concat(parts, " · "), projection.primary_is_path == true
-end
-
-local function reasoning_value(text, state, live)
-  if not state.expanded_details and not live then return "▸ reasoning" end
-  return (live and "▼ thinking…" or "▼ reasoning") .. "\n  " .. text:gsub("\n", "\n  ")
-end
-
-local function semantic_name(semantic_type, semantic_type_id)
-  if type(semantic_type) == "table" then
-    return semantic_type.name or encode(semantic_type)
-  end
-  return semantic_type_id
-end
-
--- Values that carry text for a person are shown as that text.
-local function readable_value(value)
+-- A value that has a text for a person is shown as that text.
+local function readable(value)
   for _, field in ipairs { "prompt", "content", "text" } do
     if type(value) == "table" and type(value[field]) == "string" then return value[field] end
   end
   return encode(value)
 end
 
--- Something an actor was given or produced, with where it came from when
--- `expanded`.
-local function fact_widget(title, fact, expanded)
-  if type(fact) ~= "table" then return nil end
-  local children = {
-    tui.text { content = title, style = STYLE.popup, wrap = "none" },
-    tui.text { content = readable_value(fact.value), style = STYLE.status, wrap = "word" },
-  }
-  if expanded then
-    local details = {}
-    local function add(label, value)
-      if value ~= nil and value ~= "" then details[#details + 1] = label .. ": " .. encode(value) end
-    end
-    add("Semantic type", semantic_name(fact.semantic_type, fact.semantic_type_id))
-    add("Type id", fact.semantic_type_id)
-    add("Constructor", fact.constructor_id)
-    add("Wire", fact.wire)
-    add("Actor", fact.from)
-    add("Arrival", fact.arrival_id)
-    add("Observed at", fact.at_ms and (tostring(fact.at_ms) .. " ms") or nil)
-    add("Provenance", fact.provenance)
-    if #details > 0 then children[#children + 1] = tui.text {
-      content = table.concat(details, "\n"), style = STYLE.status_dim, wrap = "word" }
+-- === What an actor was given or produced ===
+
+local function type_name(arrival)
+  local semantic_type = arrival.semantic_type
+  if type(semantic_type) == "table" then return semantic_type.name or encode(semantic_type) end
+  return arrival.semantic_type_id
+end
+
+local function origin(arrival)
+  local lines = {}
+  local function add(label, value)
+    if value ~= nil and value ~= "" then lines[#lines + 1] = label .. ": " .. encode(value) end
+  end
+  add("Semantic type", type_name(arrival))
+  add("Type id", arrival.semantic_type_id)
+  add("Constructor", arrival.constructor_id)
+  add("Wire", arrival.wire)
+  add("Actor", arrival.from)
+  add("Arrival", arrival.arrival_id)
+  add("Observed at", arrival.at_ms and arrival.at_ms .. " ms")
+  add("Provenance", arrival.provenance)
+  return table.concat(lines, "\n")
+end
+
+-- With where it came from when `expanded`. Nothing when there is no arrival.
+function M.arrival(title, arrival, expanded)
+  if not arrival then return nil end
+  return tui.column { gap = 1, children = {
+    text(title, STYLE.popup),
+    text(readable(arrival.value), STYLE.status, "word"),
+    expanded and text(origin(arrival), STYLE.status_dim, "word") or nil,
+  } }
+end
+
+-- === Results of tools ===
+
+-- One as the model read it. The workflow only says which call it was; the text is in the
+-- conversation.
+local function model_result(state, ref, name)
+  local rows = { text(name .. " · " .. ref.tool_call_id, STYLE.system, "word") }
+  if ref.unused then
+    rows[2] = text(("Not sent to the model (%s): %s"):format(ref.status, ref.reason), STYLE.status, "word")
+  else
+    local content, missing, output_path = conversations.tool_result_text(
+      state.conversations, ref.conversation_id, ref.tool_call_id)
+    rows[2] = text(content or "Model-facing tool result unavailable: " .. missing, STYLE.status, "word")
+    if output_path and not nefor.fs.exists(output_path) then
+      rows[3] = text("Full tool output unavailable", STYLE.status, "word")
     end
   end
-  return tui.column { gap = 1, children = children }
+  return tui.column { children = rows }
 end
 
-M.fact = fact_widget
-
-local function value_widget(key, value)
-  return tui.text { content = tostring(key) .. "\n" .. encode(value), style = STYLE.status, wrap = "word" }
+local function model_results(state, title, list, refs)
+  local rows = { text(title, STYLE.status_dim, "word") }
+  for index, result in ipairs(list) do
+    rows[index + 1] = refs[index] and model_result(state, refs[index], result.name)
+      or text(encode(result), STYLE.status, "word")
+  end
+  return tui.column { children = rows }
 end
 
-local function section(title, values, render)
-  local keys = {}
-  for key in pairs(values) do keys[#keys + 1] = key end
-  if #keys == 0 then return nil end
-  table.sort(keys)
-  local children = { tui.text { content = title, style = STYLE.popup, wrap = "none" } }
-  for _, key in ipairs(keys) do children[#children + 1] = render(key, values[key]) end
-  return tui.column { gap = 1, children = children }
+-- === One thing an actor did ===
+
+local function reasoning(content, live, expanded)
+  if not expanded and not live then return "▸ reasoning" end
+  return (live and "▼ thinking…" or "▼ reasoning") .. "\n  " .. content:gsub("\n", "\n  ")
 end
 
--- What differs from the plain drawing, by node type: `source` shows only what the
--- node holds, `terminal` shows output as a terminal would, `force_details` shows
--- calls in full, `hide_tool_streams` leaves their output out.
-local RENDER_PROFILES = {
-  source = { source = true },
-  llm = { hide_tool_streams = true },
-  ["run-tool"] = { force_details = true, terminal = true },
+-- A call in one line, and whether that line is mostly a path.
+local function call_line(state, call)
+  local display = state.tool_displays[call.name]
+  if not display then return "▸ " .. call.name end
+  local projection = tool_display.project(display, call.arguments, nil, false)
+  local parts = { "▸ " .. projection.label }
+  if (projection.primary or "") ~= "" then parts[2] = projection.primary end
+  for _, field in ipairs(projection.arguments) do parts[#parts + 1] = field.label .. ": " .. field.value end
+  return table.concat(parts, " · "), projection.primary_is_path
+end
+
+local function call_widget(state, call, expanded)
+  if expanded then
+    return text("▼ " .. call.name .. " · " .. call.id .. "\n" .. encode(call.arguments), STYLE.system, "word")
+  end
+  local line, is_path = call_line(state, call)
+  return text(line, STYLE.system, is_path and "tail" or "word")
+end
+
+local function tool_result(result, failed, expanded)
+  local output, label = result.output, "✓ " .. result.name
+  if failed then output, label = result.error, "✗ " .. result.name end
+  if expanded then label = label .. " · " .. result.id .. "\n" .. encode(output)
+  elseif failed then label = label .. " · failed · " .. in_one_line(output)
+  else label = label .. " · completed · " .. size_text(output) .. " hidden" end
+  return text(label, failed and STYLE.status_danger or STYLE.status_ok, "word")
+end
+
+-- The output of a call that answers a model. The model may have read less than that, so what
+-- it read is shown instead.
+local function answer_to_model(state, run, call, item)
+  if item.value.text then return nil end
+  local ref = inspector_state.tool_result_ref(run, call.actor_id, call.tool_slot.firing_id, call.tool_slot.index)
+  if ref then return model_result(state, ref, call.name) end
+  return text("Called by the workflow itself, not by a model. "
+    .. "The result went to the next node or the workflow's output.", STYLE.status_dim, "word")
+end
+
+-- Nothing for output that is left out. `options` are those of the node's kind, and `is_last`
+-- marks the newest thing shown.
+function M.activity(state, run, item, is_last, options)
+  local value, kind, expanded = item.value, item.value.kind, state.expanded_details
+  if kind == "reasoning" then
+    local live = is_last and run.nodes[item.actor_id].status == "working"
+    return text(reasoning(value.text, live, expanded), STYLE.reasoning, "word")
+  end
+  if kind == "tool_call" then return call_widget(state, value.value, expanded or options.whole_calls) end
+  if kind == "assistant" then
+    return tui.column { children = { text(kind, STYLE.footer), text(value.text, nil, "word") } }
+  end
+
+  -- What a tool printed or returned.
+  local call = run.capabilities[item.capability_id]
+  if call.tool_slot then return answer_to_model(state, run, call, item) end
+  if kind == "tool_result" or kind == "error" then
+    return tool_result(value.value, kind == "error", expanded or options.whole_calls)
+  end
+  if options.hide_printed then return nil end
+  if options.terminal then return text(value.text, kind == "stderr" and STYLE.status_warn or STYLE.status, "word") end
+  return tui.column { children = { text(kind, STYLE.footer), text(value.text, nil, "word") } }
+end
+
+-- === One actor ===
+
+-- What differs from the plain drawing, by the kind of node: `terminal` shows what a program
+-- prints as a terminal would, `hide_printed` leaves it out, and `whole_calls` shows calls in
+-- full.
+local OPTIONS = {
+  llm = { hide_printed = true },
+  ["run-tool"] = { whole_calls = true, terminal = true },
   ["process-exec"] = { terminal = true },
   ["shell-script"] = { terminal = true },
 }
 
--- A tool's result as the model read it. A run's records only say which one it was;
--- the text is in the conversation.
-local function result_widget(state, ref, name)
-  local children = { tui.text { content = tostring(name or "tool") .. " · " .. ref.tool_call_id, style = STYLE.system } }
-  local function add(text, wrap) children[#children + 1] = tui.text { content = text, style = STYLE.status, wrap = wrap } end
-  if ref.disposition == "never_model_facing" then
-    add("Not sent to the model (" .. ref.status .. "): " .. ref.reason, "word")
-  else
-    local text, missing, output_path = conversations.tool_result_text(
-      state.conversations, ref.conversation_id, ref.tool_call_id)
-    add(text or "Model-facing tool result unavailable: " .. missing, "word")
-    if output_path and not nefor.fs.exists(output_path) then add("Full tool output unavailable") end
-  end
-  return tui.column { gap = 0, children = children }
+local function section(title, values, draw)
+  local rows = { text(title, STYLE.popup) }
+  for _, name in ipairs(common.sorted_keys(values)) do rows[#rows + 1] = draw(name, values[name]) end
+  return #rows > 1 and tui.column { gap = 1, children = rows } or nil
 end
 
-local function arrival_renderer(state, run_id)
-  return function(key, arrival)
-    local slots, slot_refs = inspector_state.result_slots(state, run_id, arrival.arrival_id)
-    if not slots then return value_widget(key, arrival.value) end
-    local children = { tui.text { content = key, style = STYLE.status_dim } }
-    for index, result in ipairs(slots) do
-      local ref = slot_refs[index]
-      children[#children + 1] = ref and result_widget(state, ref, result.name)
-        or tui.text { content = encode(result), style = STYLE.status, wrap = "word" }
-    end
-    return tui.column { gap = 0, children = children }
+local function activities(state, run, actor_id, kind)
+  local items = kind == "run-tool" and inspector_state.latest_tool_batch(run.nodes[actor_id])
+    or inspector_state.activity(run, { [actor_id] = true })
+  local rows = {}
+  for index, item in ipairs(items) do
+    rows[#rows + 1] = M.activity(state, run, item, index == #items, OPTIONS[kind] or {})
   end
+  return rows
 end
 
 -- All about one actor: what it was made with, received, produced and did.
-function M.node(state, run_id, actor_id)
-  local node = inspector_state.node(state, run_id, actor_id)
+function M.actor(state, run, actor_id)
+  local node = run.nodes[actor_id]
   local kind = inspector_state.factory_kind(node)
-  local profile = RENDER_PROFILES[kind] or {}
-  local children = { tui.text { content = tostring(node.factory or "actor") .. " · " .. node.status,
-    style = STYLE.status, wrap = "word" } }
-  local function add(widget) children[#children + 1] = widget end
-  local render_arrival = arrival_renderer(state, run_id)
-  if profile.source then
-    add(fact_widget("Content", inspector_state.source_content(node, actor_id), state.expanded_details))
-    add(section("Input", node.inputs, render_arrival))
+  local rows = { text(node.factory .. " · " .. node.status, STYLE.status, "word") }
+  local function add(widget) rows[#rows + 1] = widget end
+
+  local function draw_value(name, value) return text(name .. "\n" .. encode(value), STYLE.status, "word") end
+  local function draw_arrival(wire, arrival)
+    local list, refs = inspector_state.model_results(run, arrival)
+    if list then return model_results(state, wire, list, refs) end
+    return draw_value(wire, arrival.value)
+  end
+
+  if kind == "source" then
+    add(M.arrival("Content", inspector_state.source_content(node, actor_id), state.expanded_details))
   else
-    add(section("Params", node.params, value_widget))
-    add(section("Input", node.inputs, render_arrival))
-    add(section("Output", node.outputs, render_arrival))
+    add(section("Params", node.params, draw_value))
   end
-  local items = kind == "run-tool" and inspector_state.latest_tool_batch(node)
-    or inspector_state.merged(state, run_id, { [actor_id] = true })
-  local activity = {}
-  for index, item in ipairs(items) do
-    activity[#activity + 1] = M.activity(item, state, node, index == #items, profile)
-  end
+  add(section("Input", node.inputs, draw_arrival))
+  if kind ~= "source" then add(section("Output", node.outputs, draw_arrival)) end
+
+  local activity = activities(state, run, actor_id, kind)
   if #activity > 0 then
-    add(tui.text { content = "Activity", style = STYLE.popup, wrap = "none" })
-    for _, widget in ipairs(activity) do add(widget) end
+    add(text("Activity", STYLE.popup))
+    table.move(activity, 1, #activity, #rows + 1, rows)
   elseif kind == "run-tool" then
-    add(tui.text { content = "No tools run", style = STYLE.status_dim, wrap = "none" })
+    add(text("No tools run", STYLE.status_dim))
   end
-  return tui.column { gap = 1, children = children }
-end
-
--- One thing an actor did, or nil for output the view leaves out. `options` is
--- a render profile; `is_last` marks the newest activity shown.
-function M.activity(item, state, node, is_last, options)
-  local value, kind = item.value, item.value.kind
-  local result = kind == "tool_result" or kind == "error"
-  local stream = kind == "stdout" or kind == "stderr"
-  if result or stream then
-    local call = inspector_state.capability(state, item.capability_id)
-    if call and call.tool_slot then
-      -- Such a call answers the model. Show the text the model read, never the
-      -- raw output or stream it was cut from.
-      if stream then return nil end
-      local ref = inspector_state.tool_result_ref(state, call.run_id, call.tool_slot.firing_id,
-        call.tool_slot.index, call.actor_id)
-      if ref then return result_widget(state, ref, value.value.name) end
-      return tui.text { content = "Called by the workflow itself, not by a model. The result went to the next node or the workflow's output.",
-        style = STYLE.status_dim, wrap = "word" }
-    end
-  end
-  if stream and options.hide_tool_streams then return nil end
-
-  if kind == "reasoning" then
-    return tui.text { content = reasoning_value(value.text, state, node.status == "working" and is_last),
-      style = STYLE.reasoning, wrap = "word" }
-  elseif kind == "tool_call" or result then
-    local content, primary_is_path = tool_value(value.value, result, state, options)
-    local wrap = "word"
-    if primary_is_path then wrap = state.expanded_details and "char" or "tail" end
-    local style = STYLE.system
-    if result then style = kind == "error" and STYLE.status_danger or STYLE.status_ok end
-    return tui.text { content = content, style = style, wrap = wrap }
-  elseif stream and options.terminal then
-    return tui.text { content = value.text,
-      style = kind == "stderr" and STYLE.status_warn or STYLE.status, wrap = "word" }
-  elseif kind == "diagnostic" and value.value.kind == "validation" then
-    local diagnostic = value.value
-    return tui.text { content = "validation attempt " .. tostring(diagnostic.attempt or "?")
-      .. (state.expanded_details and "\nviolations:\n" .. encode(diagnostic.violations) or " · details hidden"),
-      style = STYLE.status_danger, wrap = "word" }
-  elseif kind == "diagnostic" then
-    return tui.text { content = encode(value.value), style = STYLE.status_dim, wrap = "word" }
-  end
-  return tui.column { gap = 0, children = {
-    tui.text { content = kind, style = STYLE.footer, wrap = "none" },
-    tui.text { content = value.text, wrap = "word" },
-  } }
+  return tui.column { gap = 1, children = rows }
 end
 
 return M

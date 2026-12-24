@@ -17,7 +17,7 @@ local M = {}
 -- === Pieces ===
 
 local function stack(rows)
-  return tui.column { gap = 0, children = rows }
+  return tui.column { children = rows }
 end
 
 local function indent(value)
@@ -66,7 +66,7 @@ local function assistant_entry(entry, expanded, place)
   local key = "transcript-assistant:" .. place
   local body = entry.text ~= "" and common.markdown(entry.text) or nil
   if body then body.key = key .. ":body" end
-  local function slot(name, row) return tui.column { key = name, gap = 0, children = { row } } end
+  local function slot(name, row) return tui.column { key = name, children = { row } } end
   return stack {
     slot("reason", reasoning_row(entry, expanded, key .. ":reason")),
     slot("body", body),
@@ -88,55 +88,59 @@ local function tool_style(entry) return entry.error and STYLE.status_danger or S
 
 -- A path that is too long loses its beginning, not the file's name.
 local function path_header(entry, projection)
-  local style, running = tool_style(entry), entry.output == nil and not entry.error
-  return tui.row { gap = 0, children = {
+  local style = tool_style(entry)
+  return tui.row { children = {
     text("▸ " .. projection.label .. " · ", style),
     tui.expanded { child = text(projection.primary, style, "tail-ellipsis") },
-    running and text(" …", style) or nil,
+    entry.output == nil and text(" …", style) or nil,
   } }
 end
 
 local function tool_collapsed(entry)
   local projection = tool_presentation.projection(entry)
-  local has_path = projection.primary_is_path and (projection.primary or "") ~= ""
-  local rows = {}
-  if has_path and entry.name ~= "mag-apply" then
-    rows[1] = path_header(entry, projection)
+  local is_path = projection.primary_is_path
+  local rows
+  if is_path and projection.primary ~= "" and entry.name ~= "mag-apply" then
+    rows = { path_header(entry, projection) }
   else
-    rows[1] = text("▸ " .. tool_presentation.title(entry), tool_style(entry), projection.primary_is_path and "tail" or "none")
+    rows = { text("▸ " .. tool_presentation.title(entry, projection), tool_style(entry), is_path and "tail" or "none") }
   end
   if entry.error then
     rows[2] = text("  error:", STYLE.status_danger)
-    local message = as_text(entry.output)
-    if message ~= "" then rows[3] = text(indent(message), STYLE.status_danger, "word") end
+    if entry.output ~= "" then rows[3] = text(indent(as_text(entry.output)), STYLE.status_danger, "word") end
   end
   return stack(rows)
 end
 
+-- The arguments and the result as they are.
 local function tool_raw(entry)
-  local rows = { text("▼ " .. entry.name, tool_style(entry)), text("  input:", STYLE.footer) }
-  local arguments = as_text(entry.arguments)
-  if arguments ~= "" then rows[#rows + 1] = code_block(arguments) end
-  if entry.output == nil and not entry.error then
-    rows[#rows + 1] = text("  running...", STYLE.footer)
-    return stack(rows)
+  local arguments, output = as_text(entry.arguments), entry.output and as_text(entry.output)
+  local rows = {
+    text("▼ " .. entry.name, tool_style(entry)),
+    text("  input:", STYLE.footer),
+    arguments ~= "" and code_block(arguments) or nil,
+  }
+  local function add(row) rows[#rows + 1] = row end
+  if not output then
+    add(text("  running...", STYLE.footer))
+  else
+    add(entry.error and text("  error:", STYLE.status_danger) or text("  output:", STYLE.footer))
+    if output ~= "" then add(code_block(output)) end
   end
-  rows[#rows + 1] = entry.error and text("  error:", STYLE.status_danger) or text("  output:", STYLE.footer)
-  local output = as_text(entry.output)
-  if output ~= "" then rows[#rows + 1] = code_block(output) end
   return stack(rows)
 end
 
 local function tool_expanded(entry, raw)
   local projection = tool_presentation.projection(entry)
   local result = projection.result
-  local rows = {
-    text("▼ " .. tool_presentation.title(entry), tool_style(entry), projection.primary_is_path and "char" or "word"),
-  }
+  local rows = {}
   local function add(row) rows[#rows + 1] = row end
   local function add_fields(fields)
-    for _, field in ipairs(fields or {}) do add(text("  " .. field.label .. ": " .. field.value, STYLE.footer, "word")) end
+    for _, field in ipairs(fields) do add(text("  " .. field.label .. ": " .. field.value, STYLE.footer, "word")) end
   end
+
+  add(text("▼ " .. tool_presentation.title(entry, projection), tool_style(entry),
+    projection.primary_is_path and "char" or "word"))
   add_fields(projection.arguments)
   if result.kind == "running" then
     add(text("  running...", STYLE.footer))
@@ -164,9 +168,8 @@ local function graph_result_header(entry, glyph)
 end
 
 local function node_table(nodes)
-  local width = 0
+  local width, lines = 0, { "nodes:" }
   for _, node in ipairs(nodes) do width = math.max(width, #node.id) end
-  local lines = { "nodes:" }
   for _, node in ipairs(nodes) do
     lines[#lines + 1] = "  " .. node.id .. (" "):rep(width - #node.id) .. "  " .. (node.role or "")
   end
@@ -182,7 +185,7 @@ local function graph_result_expanded(entry)
   if count > 0 then rows[#rows + 1] = code_block(node_table(entry.nodes)) end
   if entry.status == "failed" then
     rows[#rows + 1] = text("  error:", STYLE.status_danger)
-    if type(entry.error) == "string" and entry.error ~= "" then rows[#rows + 1] = code_block(entry.error) end
+    if (entry.error or "") ~= "" then rows[#rows + 1] = code_block(entry.error) end
   end
   return stack(rows)
 end

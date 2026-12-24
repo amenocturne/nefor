@@ -116,12 +116,8 @@ local function usage_answered(msg, state)
 end
 
 local function auth_changed(msg, state)
-  -- Providers differ in what they call it.
-  local status = msg.status or msg.state or "unknown"
-  state = model_selection.update_provider(state, msg.provider, { status = status, supports_login = msg.supports_login })
-  -- Only its own provider can confirm a model that was asked for. Once that is out of
-  -- reach, go back to the last model instead of waiting for good.
-  return model_selection.provider_unavailable(state, msg.provider, status), {}
+  state = model_selection.update_provider(state, msg.provider, { status = msg.state, supports_login = msg.supports_login })
+  return model_selection.login_changed(state, msg.provider, msg.state), {}
 end
 
 -- A provider asked for its models has answered, so the picker lists them again.
@@ -140,25 +136,21 @@ local function models_list_failed(msg, state)
   return picker_answered(state, msg.provider), {}
 end
 
-local function model_accepted(msg, state)
-  return model_selection.acknowledge(state, msg), {}
+local function model_named(msg, state)
+  return model_selection.named(state, msg), {}
 end
 
 local function model_refused(msg, state)
-  local next_state, was_asked = model_selection.reject(state, msg)
-  if not was_asked then return state, {} end
-  local model = ("%s %s"):format(msg.provider or "?", msg.model or "?")
-  local reason = tostring(msg.error or msg.message or "The provider rejected the model.")
+  local next_state = model_selection.reject(state, msg)
+  if not next_state then return state, {} end
   return with(next_state, { popup = {
-    variant = "warning", title = "/model", body = "`" .. model .. "` was not accepted.\n" .. reason,
+    variant = "warning", title = "/model",
+    body = ("`%s %s` was not accepted.\n%s"):format(msg.provider, msg.model, msg.error),
   } }), {}
 end
 
 local function reasoning_accepted(msg, state)
-  return with(state, {
-    provider = msg.provider or state.provider,
-    reasoning_effort = msg.effort or msg.reasoning_effort or state.reasoning_effort,
-  }), {}
+  return with(state, { reasoning_effort = msg.effort }), {}
 end
 
 -- How each tool's calls are shown. The tool says so itself. One that a config offers without
@@ -231,7 +223,7 @@ local on = {
   [chat_protocol.auth_status.kind] = auth_changed,
   [chat_protocol.models_listed.kind] = models_listed,
   [chat_protocol.models_list_failed.kind] = models_list_failed,
-  [session_protocol.model_selection_ack.kind] = model_accepted,
+  [session_protocol.model_selection_ack.kind] = model_named,
   [session_protocol.model_selection_failed.kind] = model_refused,
   [session_protocol.reasoning_selection_ack.kind] = reasoning_accepted,
   [tool_protocol.registered.kind] = tools_registered,
@@ -257,7 +249,7 @@ local on = {
 
   [graph_protocol.arrival.kind] = of_actor(inspector_state.arrival),
   [graph_protocol.firing.kind] = of_actor(inspector_state.firing),
-  [graph_protocol.diagnostic.kind] = of_actor(inspector_state.diagnostic),
+  [graph_protocol.diagnostic.kind] = of_actor(inspector_state.unused_results),
   [provider_protocol.invoke_requested.kind] = of_actor(inspector_state.call_started),
   [provider_protocol.event.kind] = of_actor(inspector_state.provider_event),
   [tool_protocol.invoke.kind] = of_actor(inspector_state.call_started),

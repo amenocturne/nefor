@@ -47,9 +47,10 @@ end
 
 -- A list may have gaps: `{ a, b and c or nil }`.
 local function array(items, convert)
-  local result = {}
-  for i = 1, rawlen(items) do
-    if items[i] ~= nil then result[#result + 1] = convert(items[i]) end
+  local last, result = 0, {}
+  for index in pairs(items) do last = math.max(last, index) end
+  for index = 1, last do
+    if items[index] ~= nil then result[#result + 1] = convert(items[index]) end
   end
   return nefor.json.mark_array(result)
 end

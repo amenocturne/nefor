@@ -28,16 +28,16 @@ local function agent_of(actor_id)
   return actor_id:match("^(.*)%.llm$")
 end
 
-local function assignment(state, run_id, group)
-  local _, asked = inspector_state.agent_assignment(state, run_id, group)
+local function assignment(run, group)
+  local asked = inspector_state.agent_assignment(run, group)
   return tui.column { children = {
     text("Initial assignment", STYLE.popup),
     text(asked or "Not observed.", asked and STYLE.status or STYLE.status_dim, "word"),
   } }
 end
 
-local function result(state, run_id, group, expanded)
-  return inspector_view.fact("Result", inspector_state.agent_result(state, run_id, group), expanded)
+local function result(run, group, expanded)
+  return inspector_view.arrival("Result", inspector_state.agent_result(run, group), expanded)
 end
 
 -- === A finished run ===
@@ -51,12 +51,12 @@ local function digest(state, run)
   for _, actor_id in ipairs(common.sorted_keys(run.nodes)) do
     if IN_DIGEST[inspector_state.factory_kind(run.nodes[actor_id])] then
       nodes[#nodes + 1] = actor_heading(actor_id)
-      nodes[#nodes + 1] = inspector_view.node(state, run.run_id, actor_id)
+      nodes[#nodes + 1] = inspector_view.actor(state, run, actor_id)
     end
     local group = agent_of(actor_id)
     if group then
-      agents[#agents + 1] = assignment(state, run.run_id, group)
-      agents[#agents + 1] = result(state, run.run_id, group, false)
+      agents[#agents + 1] = assignment(run, group)
+      agents[#agents + 1] = result(run, group, false)
     end
   end
   table.move(agents, 1, #agents, #nodes + 1, nodes)
@@ -68,7 +68,7 @@ local function details(state, run)
   local children, ids = {}, common.sorted_keys(run.nodes)
   for _, actor_id in ipairs(ids) do
     children[#children + 1] = actor_heading(actor_id)
-    children[#children + 1] = inspector_view.node(state, run.run_id, actor_id)
+    children[#children + 1] = inspector_view.actor(state, run, actor_id)
   end
   if #ids == 0 then children[1] = text("No node details were captured.", STYLE.status_dim, "word") end
   return { run_line(run, "completed node details"), text(#ids .. " nodes", STYLE.status, "word") }, children
@@ -92,11 +92,10 @@ local function waits_for(state, run, actor_ids)
 end
 
 -- What was done, with a heading where another actor goes on.
-local function chronology(state, run, items, hide_tool_streams)
+local function chronology(state, run, items, hide_printed)
   local children, last_actor = {}, nil
   for index, item in ipairs(items) do
-    local widget = inspector_view.activity(item, state, run.nodes[item.actor_id], index == #items,
-      { hide_tool_streams = hide_tool_streams })
+    local widget = inspector_view.activity(state, run, item, index == #items, { hide_printed = hide_printed })
     if widget then
       if item.actor_id ~= last_actor then children[#children + 1] = actor_heading(item.actor_id) end
       last_actor = item.actor_id
@@ -119,7 +118,7 @@ local function activity(state, run, popup)
   for _, actor_id in ipairs(common.sorted_keys(run.nodes)) do
     if selected[actor_id] then members[#members + 1] = actor_id .. "=" .. run.nodes[actor_id].status end
   end
-  local items, last_ms, last_kind = inspector_state.merged(state, run.run_id, selected)
+  local items, last_ms, last_kind = inspector_state.activity(run, selected)
   local header = {
     run_line(run, "chronological activity"),
     text(#members .. " members · " .. table.concat(members, " · "), STYLE.status, "word"),
@@ -128,12 +127,12 @@ local function activity(state, run, popup)
   }
 
   if popup.actor_ids and #actor_ids == 1 and not agent and run.nodes[actor_ids[1]] then
-    return header, { inspector_view.node(state, run.run_id, actor_ids[1]) }
+    return header, { inspector_view.actor(state, run, actor_ids[1]) }
   end
   local children = chronology(state, run, items, agent ~= nil)
   if agent then
-    table.insert(children, 1, assignment(state, run.run_id, agent))
-    children[#children + 1] = result(state, run.run_id, agent, state.expanded_details)
+    table.insert(children, 1, assignment(run, agent))
+    children[#children + 1] = result(run, agent, state.expanded_details)
   end
   if #children == 0 then children[1] = text("No observed activity yet.", STYLE.status_dim, "word") end
   return header, children
