@@ -11,7 +11,6 @@ Process-isolated plugins. Each plugin is its own crate with a binary entry point
 - `tool-gate/` — tool advertisement + permission gate.
 - `basic-tools/` — file/image/edit/process capabilities behind the Lua-defined `read_file`, `read_image`, `write_file`, `process.exec`, `shell.script` tools.
 - `git-worktree/` — explicit Git worktree creation and reuse validation for MAG workflows.
-- `mock-plugin/` — Lua-scripted JSON-lines process for integration tests.
 
 ## Authoring
 

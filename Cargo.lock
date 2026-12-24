@@ -1436,19 +1436,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "mock-plugin"
-version = "0.4.0"
-dependencies = [
- "clap",
- "mlua",
- "serde_json",
- "thiserror 2.0.18",
- "tokio",
- "tracing",
- "tracing-subscriber",
-]
-
-[[package]]
 name = "moxcms"
 version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

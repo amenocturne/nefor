@@ -36,6 +36,7 @@
 - With `NEFOR_DATA_DIR` set, `chatgpt-provider` keeps its installation id beside the sign-in file, in that folder itself. It was in a folder `nefor` inside it, so the id is made anew once; the old file, `$NEFOR_DATA_DIR/nefor/chatgpt-installation-id`, can be deleted.
 - `openai-provider` no longer crashes when a service refuses with a long error text whose cut falls inside a character, as in Russian or Chinese.
 - **Breaking:** `libs.mock-provider` is a client like that of `plugins/openai`, whose answers come from a function: `mock.start { respond = ... }`. It starts no program. A script for `mock_script` returns those options instead of calling `mock.serve`, runs in nefor's own Lua, and waits with `mock.sleep` instead of `nefor.sleep`.
+- **Breaking:** The program `mock-plugin` is gone, since nothing used it any more. The provider `mock-plugin` of the example agent keeps its name.
 - A tool source of `libs.tool` that has no `emit` of its own now answers a call with an error when its result can't be sent. The caller waited for ever.
 - **Breaking:** `libs.compositors.private-tool-replies`, `libs.conversation-manager.settlement-ingress` and `inspector-transport` use the engine's clock, bus and JSON unless they are given others. nefor-pm brings the host functions for a nefor config with it (`lua/nefor-pm/host.lua`).
 - A workflow agent with a fixed model and no tools answers with the provider's final text also when that differs from the text it streamed, like every other text agent. It used to fail.
