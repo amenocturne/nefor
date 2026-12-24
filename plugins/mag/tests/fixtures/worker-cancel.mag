@@ -9,9 +9,9 @@ let task = source("task", "Start")
 let stop = script("deliver-cancel", ShellScriptParams {script: "true", cwd: ".", timeout: Timeout.Seconds(30)}) *> source("cancel", "user cancelled")
 let done = output<Either<Cancelled, Result<AgentError, TextAnswer>>>("done")
 let terminal = subgraph(done, [input_alternative("cancelled", done, "Left"), input_alternative("answer", done, "Right")], [])
-compile_topology((|graph| => add_edges(graph, [
+compile_topology(|graph| => add_edges(graph, [
   edge(subgraph(task, [], [whole_output("out", task)]), "out", worker_node, "task"),
   edge(subgraph(stop, [], [whole_output("out", stop)]), "out", worker_node, "cancel"),
   edge(worker_node, "cancelled", terminal, "cancelled"),
   edge(worker_node, "answer", terminal, "answer"),
-])) : fn(Graph) -> Graph)
+]))

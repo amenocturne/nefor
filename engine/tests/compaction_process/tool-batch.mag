@@ -21,7 +21,7 @@ let next = identity<GenerationSelection>("applied-trigger") *> source("next", "a
 let prompt = subgraph(next, [whole_input("trigger", next)], [whole_output("out", next)])
 let handle = output<ToolHandle>("handle")
 let terminal = subgraph(handle, [whole_input("in", handle)], [])
-compile_topology((|graph| => add_edges(graph, [
+compile_topology(|graph| => add_edges(graph, [
   edge(initial, "out", model, "prompt"),
   edge(model, "answer", settings, "trigger"),
   edge(settings, "out", chooser, "selection"),
@@ -31,4 +31,4 @@ compile_topology((|graph| => add_edges(graph, [
   edge(model, "tool_calls", executor, "calls"),
   round_edge(executor, "results", model, "tool_results"),
   edge(executor, "results", terminal, "in"),
-])) : fn(nefor.Graph) -> nefor.Graph)
+]))

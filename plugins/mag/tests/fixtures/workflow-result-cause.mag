@@ -17,7 +17,7 @@ let note_source = subgraph(note, [whole_input("trigger", note)], [whole_output("
 let done = identity<Result<AgentError, TextAnswer>>("done-trigger") *> script("done", ShellScriptParams {script: "true", cwd: ".", timeout: Timeout.Seconds(30)})
 let barrier = subgraph(done, [whole_input("in", done)], [whole_output("out", done)])
 let result = output<ProcessResult>("result")
-compile_topology((|graph| => add_edges(graph, [
+compile_topology(|graph| => add_edges(graph, [
   edge(subgraph(start, [], [whole_output("out", start)]), "out", inbox, "projected"),
   edge_case(inbox, "out", "Projected", model, "projected"),
   edge_case(inbox, "out", "Resume", model, "tool_results"),
@@ -30,4 +30,4 @@ compile_topology((|graph| => add_edges(graph, [
   edge(model, "completed", inbox, "completed"),
   edge(model, "answer", barrier, "in"),
   edge(barrier, "out", subgraph(result, [whole_input("in", result)], []), "in"),
-])) : fn(Graph) -> Graph)
+]))

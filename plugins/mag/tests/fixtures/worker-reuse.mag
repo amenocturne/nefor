@@ -11,7 +11,7 @@ let after_cancel = identity<Cancelled>("start-after-cancel") *> source("task-b-a
 let observe = identity<Result<AgentError, TextAnswer>>("answer-trigger") *> script("observe-answer", ShellScriptParams {script: "true", cwd: ".", timeout: Timeout.Seconds(30)})
 let done = output<ProcessResult>("done")
 let waiter = subgraph(observe, [whole_input("answer", observe)], [whole_output("out", observe)])
-compile_topology((|graph| => add_edges(graph, [
+compile_topology(|graph| => add_edges(graph, [
   edge(subgraph(stop, [], [whole_output("out", stop)]), "out", worker_node, "cancel"),
   edge(subgraph(first_task, [], [whole_output("out", first_task)]), "out", worker_node, "task"),
   edge(subgraph(second, [], [whole_output("out", second)]), "out", worker_node, "task"),
@@ -19,4 +19,4 @@ compile_topology((|graph| => add_edges(graph, [
   edge(subgraph(after_cancel, [whole_input("in", after_cancel)], [whole_output("out", after_cancel)]), "out", worker_node, "task"),
   edge(worker_node, "answer", waiter, "answer"),
   edge(waiter, "out", subgraph(done, [whole_input("in", done)], []), "in"),
-])) : fn(Graph) -> Graph)
+]))

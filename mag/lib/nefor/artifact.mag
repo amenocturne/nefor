@@ -18,7 +18,7 @@ let compile: fn(fn(nefor.graph.Graph) -> nefor.graph.Graph) -> Artifact = |trans
   compile_graph_value(transform(nefor.graph.empty_graph))
 
 let output_id_taken<O>: fn(nefor.graph.Node<Unit, O>, String) -> Bool = |terminal, candidate| =>
-  not((=)(count(filter(((|node| => nefor.graph.serialized_equal(node.path, [candidate])) : fn(nefor.graph.LogicalNode) -> Bool), terminal.nodes)), 0))
+  not((=)(count(filter(|node| => nefor.graph.serialized_equal(node.path, [candidate]), terminal.nodes)), 0))
 
 let fresh_output_id<O>: fn(nefor.graph.Node<Unit, O>, String) -> String = |terminal, candidate| =>
   if output_id_taken(terminal, candidate) then fresh_output_id(terminal, str(candidate, "-")) else candidate

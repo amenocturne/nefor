@@ -11,11 +11,11 @@ let calls = source("mock-calls", ToolCalls {calls: [
 ]})
 let runner = tool_nodes.tools_with_workflow_results("tools", Toolset {tools: ["mag-apply"], policy: ToolApprovalPolicy.ReadOnly}, "mag-apply")
 let sink = output<(NudgeRelease, ModelAnswer)>("sink")
-compile_topology((|graph| => add_edges(graph, [
+compile_topology(|graph| => add_edges(graph, [
   edge(subgraph(start, [], [whole_output("out", start)]), "out", inbox, "in"),
   edge(subgraph(calls, [], [whole_output("out", calls)]), "out", runner, "calls"),
   edge(runner, "handle", inbox, "results"),
   edge(runner, "workflow_result", inbox, "workflow_result"),
   edge_into(inbox, "out", subgraph(sink, [whole_input("in", sink)], []), "in", Into.RightSlot(0)),
   edge_into(inbox, "answer", subgraph(sink, [whole_input("in", sink)], []), "in", Into.RightSlot(1)),
-])) : fn(Graph) -> Graph)
+]))

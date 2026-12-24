@@ -17,16 +17,16 @@ let compound_child_executions<I, O>: fn(String, Int, nefor.graph.Node<I, O>) -> 
 let named_node<I, O>: fn(String, nefor.graph.Node<I, O>) -> nefor.graph.Node<I, O> = |name, value| => nefor.graph.node_with_occurrences_and_nodes(value.id, value.role, value.actors, value.routes, value.messages, value.operations, compound_nodes(name, [], value.nodes), nefor.graph.prefix_occurrences(name, value.occurrences), nefor.graph.prefix_executions(name, nefor.graph.node_execution_occurrences(value)), value.input, value.output)
 let named<I, O>: fn(String, nefor.graph.Node<I, O>) -> nefor.graph.Node<I, O> = |name, value| => named_node<I, O>(name, value)
 let rename_path_root: fn(String, nefor.graph.LogicalNode) -> nefor.graph.LogicalNode = |name, value| => nefor.graph.logical_node(concat([name], remove_at(value.path, 0)), value.members)
-let rename<I, O>: fn(String, nefor.graph.Node<I, O>) -> nefor.graph.Node<I, O> = |name, value| => nefor.graph.node_with_occurrences_and_nodes(value.id, value.role, value.actors, value.routes, value.messages, value.operations, map(((|candidate| => rename_path_root(name, candidate)) : fn(nefor.graph.LogicalNode) -> nefor.graph.LogicalNode), value.nodes), nefor.graph.rename_occurrences(name, value.occurrences), nefor.graph.rename_executions(name, value.executions), value.input, value.output)
+let rename<I, O>: fn(String, nefor.graph.Node<I, O>) -> nefor.graph.Node<I, O> = |name, value| => nefor.graph.node_with_occurrences_and_nodes(value.id, value.role, value.actors, value.routes, value.messages, value.operations, map(|candidate| => rename_path_root(name, candidate), value.nodes), nefor.graph.rename_occurrences(name, value.occurrences), nefor.graph.rename_executions(name, value.executions), value.input, value.output)
 
 let append_leaf_steps: fn(nefor.graph.BoundaryLeaf, List<nefor.graph.Transform>) -> nefor.graph.BoundaryLeaf = |leaf, steps| => nefor.graph.BoundaryLeaf {port: leaf.port, steps: concat(leaf.steps, steps)}
 let append_flow_steps: fn(nefor.graph.Flow, List<nefor.graph.Transform>) -> nefor.graph.Flow = |flow, steps| => nefor.graph.Flow {steps: concat(flow.steps, steps)}
 let flow_leaf: fn(nefor.graph.Flow, nefor.graph.BoundaryLeaf) -> nefor.graph.BoundaryLeaf = |flow, leaf| => nefor.graph.BoundaryLeaf {port: leaf.port, steps: concat(flow.steps, leaf.steps)}
 let leaf_flow: fn(nefor.graph.BoundaryLeaf, nefor.graph.Flow) -> nefor.graph.BoundaryLeaf = |leaf, flow| => append_leaf_steps(leaf, flow.steps)
 let flow_flow: fn(nefor.graph.Flow, nefor.graph.Flow) -> nefor.graph.Flow = |left, right| => nefor.graph.Flow {steps: concat(left.steps, right.steps)}
-let flow_leaves: fn(List<nefor.graph.Flow>, List<nefor.graph.BoundaryLeaf>) -> List<nefor.graph.BoundaryLeaf> = |flows, leaves| => flat_map(((|flow| => map(((|leaf| => flow_leaf(flow, leaf)) : fn(nefor.graph.BoundaryLeaf) -> nefor.graph.BoundaryLeaf), leaves)) : fn(nefor.graph.Flow) -> List<nefor.graph.BoundaryLeaf>), flows)
-let leaf_flows: fn(List<nefor.graph.BoundaryLeaf>, List<nefor.graph.Flow>) -> List<nefor.graph.BoundaryLeaf> = |leaves, flows| => flat_map(((|leaf| => map(((|flow| => leaf_flow(leaf, flow)) : fn(nefor.graph.Flow) -> nefor.graph.BoundaryLeaf), flows)) : fn(nefor.graph.BoundaryLeaf) -> List<nefor.graph.BoundaryLeaf>), leaves)
-let compose_flows: fn(List<nefor.graph.Flow>, List<nefor.graph.Flow>) -> List<nefor.graph.Flow> = |left, right| => flat_map(((|first_flow| => map(((|second_flow| => flow_flow(first_flow, second_flow)) : fn(nefor.graph.Flow) -> nefor.graph.Flow), right)) : fn(nefor.graph.Flow) -> List<nefor.graph.Flow>), left)
+let flow_leaves: fn(List<nefor.graph.Flow>, List<nefor.graph.BoundaryLeaf>) -> List<nefor.graph.BoundaryLeaf> = |flows, leaves| => flat_map(|flow| => map(|leaf| => flow_leaf(flow, leaf), leaves), flows)
+let leaf_flows: fn(List<nefor.graph.BoundaryLeaf>, List<nefor.graph.Flow>) -> List<nefor.graph.BoundaryLeaf> = |leaves, flows| => flat_map(|leaf| => map(|flow| => leaf_flow(leaf, flow), flows), leaves)
+let compose_flows: fn(List<nefor.graph.Flow>, List<nefor.graph.Flow>) -> List<nefor.graph.Flow> = |left, right| => flat_map(|first_flow| => map(|second_flow| => flow_flow(first_flow, second_flow), right), left)
 
 let pure_transform<I, O>: fn(String, List<nefor.graph.Transform>) -> nefor.graph.Node<I, O> = |id, steps| => nefor.graph.node_with_occurrences_and_nodes(id, "ordinary", [], [], [], [], [], [], [], nefor.graph.transparent_port<I>(), nefor.graph.boundary(type_tag<O>(), [], [nefor.graph.Flow {steps: steps}]))
 
@@ -66,8 +66,8 @@ let fanout_anonymous<I, A, B>: fn(String, nefor.graph.Node<I, A>, nefor.graph.No
   let left_output = nefor.graph.store_boundary(left.output)
   let right_output = nefor.graph.store_boundary(right.output)
   let inputs = [type_evidence(type_tag<A>()), type_evidence(type_tag<B>())]
-  let output_leaves = concat(map(((|leaf| => assemble_leaf<A, (A, B)>(inputs, 0, "product", leaf)) : fn(nefor.graph.BoundaryLeaf) -> nefor.graph.BoundaryLeaf), left_output.leaves), map(((|leaf| => assemble_leaf<B, (A, B)>(inputs, 1, "product", leaf)) : fn(nefor.graph.BoundaryLeaf) -> nefor.graph.BoundaryLeaf), right_output.leaves))
-  let output_flows = concat(map(((|flow| => assemble_flow<A, (A, B)>(inputs, 0, "product", flow)) : fn(nefor.graph.Flow) -> nefor.graph.Flow), left_output.through), map(((|flow| => assemble_flow<B, (A, B)>(inputs, 1, "product", flow)) : fn(nefor.graph.Flow) -> nefor.graph.Flow), right_output.through))
+  let output_leaves = concat(map(|leaf| => assemble_leaf<A, (A, B)>(inputs, 0, "product", leaf), left_output.leaves), map(|leaf| => assemble_leaf<B, (A, B)>(inputs, 1, "product", leaf), right_output.leaves))
+  let output_flows = concat(map(|flow| => assemble_flow<A, (A, B)>(inputs, 0, "product", flow), left_output.through), map(|flow| => assemble_flow<B, (A, B)>(inputs, 1, "product", flow), right_output.through))
   let input = nefor.graph.boundary(type_tag<I>(), concat(left_input.leaves, right_input.leaves), concat(left_input.through, right_input.through))
   let output = nefor.graph.boundary(type_tag<(A, B)>(), output_leaves, output_flows)
   merged_node(id, "ordinary", concat(left.actors, right.actors), concat(left.routes, right.routes), concat(left.messages, right.messages), concat(left.operations, right.operations), concat(left.nodes, right.nodes), concat(left.occurrences, right.occurrences), concat(left.executions, right.executions), input, output)
@@ -96,23 +96,23 @@ let choose<A, B, C, D>: fn(String, nefor.graph.Node<A, C>, nefor.graph.Node<B, D
 let (+++)<A, B, C, D>: fn(nefor.graph.Node<A, C>, nefor.graph.Node<B, D>) -> nefor.graph.Node<core.types.Either<A, B>, core.types.Either<C, D>> = |left, right| => choose_anonymous(left.id, left, right)
 
 type IndexedNode<I, O> {index: Int, value: nefor.graph.Node<I, O>}
-let index_nodes<I, O>: fn(List<nefor.graph.Node<I, O>>) -> List<IndexedNode<I, O>> = |nodes| => indexed_map(((|index, value| => IndexedNode<I, O> {index: index, value: value}) : fn(Int, nefor.graph.Node<I, O>) -> IndexedNode<I, O>), nodes)
+let index_nodes<I, O>: fn(List<nefor.graph.Node<I, O>>) -> List<IndexedNode<I, O>> = |nodes| => indexed_map(|index, value| => IndexedNode<I, O> {index: index, value: value}, nodes)
 let sequence_nonempty<I, O>: fn(String, List<nefor.graph.Node<I, O>>) -> nefor.graph.Node<I, List<O>> = |id, nodes| => {
   let first_node = first(nodes)
-  let input_descriptors = map(((|candidate| => type_evidence(type_tag<O>())) : fn(nefor.graph.Node<I, O>) -> TypeDescriptor), nodes)
-  let actors = flat_map(((|candidate| => candidate.actors) : fn(nefor.graph.Node<I, O>) -> List<nefor.graph.Actor>), nodes)
-  let routes = flat_map(((|candidate| => candidate.routes) : fn(nefor.graph.Node<I, O>) -> List<nefor.graph.StoredRoute>), nodes)
-  let messages = flat_map(((|candidate| => candidate.messages) : fn(nefor.graph.Node<I, O>) -> List<nefor.graph.Message>), nodes)
-  let operations = flat_map(((|candidate| => candidate.operations) : fn(nefor.graph.Node<I, O>) -> List<nefor.mag.ProgramOperation>), nodes)
-  let logical_nodes = flat_map(((|candidate| => candidate.nodes) : fn(nefor.graph.Node<I, O>) -> List<nefor.graph.LogicalNode>), nodes)
-  let occurrences = flat_map(((|candidate| => candidate.occurrences) : fn(nefor.graph.Node<I, O>) -> List<nefor.graph.DefinitionOccurrence>), nodes)
-  let executions = flat_map(((|candidate| => candidate.executions) : fn(nefor.graph.Node<I, O>) -> List<nefor.graph.ExecutionOccurrence>), nodes)
-  let input_leaves = flat_map(((|candidate| => nefor.graph.store_boundary(candidate.input).leaves) : fn(nefor.graph.Node<I, O>) -> List<nefor.graph.BoundaryLeaf>), nodes)
-  let input_flows = flat_map(((|candidate| => nefor.graph.store_boundary(candidate.input).through) : fn(nefor.graph.Node<I, O>) -> List<nefor.graph.Flow>), nodes)
-  let output_leaves = flat_map(((|indexed| => { let candidate = indexed.value
-    map(((|leaf| => assemble_leaf<O, List<O>>(input_descriptors, indexed.index, "list", leaf)) : fn(nefor.graph.BoundaryLeaf) -> nefor.graph.BoundaryLeaf), nefor.graph.store_boundary(candidate.output).leaves) }) : fn(IndexedNode<I, O>) -> List<nefor.graph.BoundaryLeaf>), index_nodes(nodes))
-  let output_flows = flat_map(((|indexed| => { let candidate = indexed.value
-    map(((|flow| => assemble_flow<O, List<O>>(input_descriptors, indexed.index, "list", flow)) : fn(nefor.graph.Flow) -> nefor.graph.Flow), nefor.graph.store_boundary(candidate.output).through) }) : fn(IndexedNode<I, O>) -> List<nefor.graph.Flow>), index_nodes(nodes))
+  let input_descriptors = map(|candidate| => type_evidence(type_tag<O>()), nodes)
+  let actors = flat_map(|candidate| => candidate.actors, nodes)
+  let routes = flat_map(|candidate| => candidate.routes, nodes)
+  let messages = flat_map(|candidate| => candidate.messages, nodes)
+  let operations = flat_map(|candidate| => candidate.operations, nodes)
+  let logical_nodes = flat_map(|candidate| => candidate.nodes, nodes)
+  let occurrences = flat_map(|candidate| => candidate.occurrences, nodes)
+  let executions = flat_map(|candidate| => candidate.executions, nodes)
+  let input_leaves = flat_map(|candidate| => nefor.graph.store_boundary(candidate.input).leaves, nodes)
+  let input_flows = flat_map(|candidate| => nefor.graph.store_boundary(candidate.input).through, nodes)
+  let output_leaves = flat_map(|indexed| => { let candidate = indexed.value
+    map(|leaf| => assemble_leaf<O, List<O>>(input_descriptors, indexed.index, "list", leaf), nefor.graph.store_boundary(candidate.output).leaves) }, index_nodes(nodes))
+  let output_flows = flat_map(|indexed| => { let candidate = indexed.value
+    map(|flow| => assemble_flow<O, List<O>>(input_descriptors, indexed.index, "list", flow), nefor.graph.store_boundary(candidate.output).through) }, index_nodes(nodes))
   merged_node(id, "ordinary", actors, routes, messages, operations, logical_nodes, occurrences, executions, nefor.graph.boundary(type_tag<I>(), input_leaves, input_flows), nefor.graph.boundary(type_tag<List<O>>(), output_leaves, output_flows))
 }
 let sequence<I, O>: fn(List<nefor.graph.Node<I, O>>) -> nefor.graph.Node<I, List<O>> = |nodes| => if (=)(count(nodes), 0) then pure_transform<I, List<O>>("", [nefor.graph.Transform.EmptyList(type_evidence(type_tag<O>()))]) else sequence_nonempty(first(nodes).id, nodes)

@@ -26,7 +26,7 @@ let notices = named.subgraph(reports, [named.whole_input("packet", reports)], [n
 let report = project<host.Packet<Report>, Report>("report", 1)
 let stop = unpack_adt<Report, Unit>("stop", "Stop")
 let result = graph.output<Unit>("result")
-artifacts.compile((|g| => graph.add_edges(g, [
+artifacts.compile(|g| => graph.add_edges(g, [
   graph.edge(boot, commands), graph.edge(commands, payload),
   named.edge_case(entry, "command", "Begin", model, "begin"),
   named.edge_case(entry, "command", "Steer", model, "steer"),
@@ -35,4 +35,4 @@ artifacts.compile((|g| => graph.add_edges(g, [
   llm.round_edge(calls, "results", model, "tool_results"),
   named.edge(model, "report", notices, "packet"),
   graph.edge(reports, report), graph.edge(report, stop), graph.edge(stop, result),
-])) : fn(graph.Graph) -> graph.Graph)
+]))

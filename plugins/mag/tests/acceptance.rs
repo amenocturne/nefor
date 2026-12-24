@@ -1056,10 +1056,10 @@ let start = nefor.graph.source("start", nil)
 let workspace = {constructor}
 let result = nefor.graph.output_for("result", workspace)
 
-nefor.artifact.compile((|graph| => nefor.graph.add_edges(graph, [
+nefor.artifact.compile(|graph| => nefor.graph.add_edges(graph, [
   nefor.graph.edge(start, workspace),
   nefor.graph.edge(workspace, result),
-])): fn(nefor.graph.Graph) -> nefor.graph.Graph)"#
+]))"#
     )
 }
 

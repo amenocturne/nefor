@@ -12,9 +12,9 @@ let message = source("person", PersonNudge {text: "N"})
 let person = subgraph(message, [], [whole_output("out", message)])
 let sink = output<Either<NudgeRelease, ModelAnswer>>("sink")
 let result = subgraph(sink, [whole_input("in", sink)], [])
-compile_topology((|graph| => add_edges(graph, [
+compile_topology(|graph| => add_edges(graph, [
   edge(prompt, "out", gate, "in"),
   edge(person, "out", gate, "nudge"),
   edge_into(gate, "out", result, "in", Into.Left),
   edge_into(gate, "answer", result, "in", Into.Right),
-])) : fn(Graph) -> Graph)
+]))

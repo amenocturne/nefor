@@ -18,7 +18,7 @@ let cancel = (*>)(stop, source("cancel", "user cancelled"))
 let next = identity<Cancelled>("next-trigger") *> script("next", ShellScriptParams {script: "next input", cwd: ".", timeout: Timeout.Seconds(30)})
 let fresh = (*>)(next, source("fresh", "Explicit new turn"))
 let result = output<Result<AgentError, TextAnswer>>("result")
-compile_topology((|graph| => add_edges(graph, [
+compile_topology(|graph| => add_edges(graph, [
   edge(subgraph(start, [], [whole_output("out", start)]), "out", inbox, "in"),
   edge(subgraph(held, [whole_input("trigger", held)], [whole_output("out", held)]), "out", inbox, "in"),
   edge(subgraph(nudge, [whole_input("trigger", nudge)], [whole_output("out", nudge)]), "out", inbox, "nudge"),
@@ -36,4 +36,4 @@ compile_topology((|graph| => add_edges(graph, [
   edge(executor, "results", inbox, "results"),
   edge(model, "completed", inbox, "completed"),
   edge(model, "answer", subgraph(result, [whole_input("in", result)], []), "in"),
-])) : fn(Graph) -> Graph)
+]))

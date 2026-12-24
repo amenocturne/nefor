@@ -14,11 +14,11 @@ let executor: fn(String) -> NamedNode = |id| => {
 }
 let a = executor("a")
 let b = executor("b")
-compile_topology((|graph| => add_edges(graph, [
+compile_topology(|graph| => add_edges(graph, [
   edge(subgraph(prompt, [], [whole_output("out", prompt)]), "out", model, "prompt"),
   edge(model, "tool_calls", a, "calls"),
   round_edge(a, "results", model, "tool_results"),
   edge(model, "tool_calls", b, "calls"),
   round_edge(b, "results", model, "tool_results"),
   edge(model, "answer", subgraph(result, [whole_input("in", result)], []), "in"),
-])) : fn(Graph) -> Graph)
+]))

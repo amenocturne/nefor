@@ -13,7 +13,7 @@ let node_type<C>: fn(String, List<PortSpec>, List<PortSpec>) -> NodeType<C> = |n
   let valid = unique_names(map(spec_name, in_ports))
   if (if valid then unique_names(map(spec_name, out_ports)) else false) then NodeType<C> {name: name, config: type_tag<C>(), in_ports: in_ports, out_ports: out_ports} else fail([str("invalid or duplicate port on node type ", name)])
 }
-let unique_names: fn(List<String>) -> Bool = |names| => (=)(count(names), count(g.unique_definitions(filter(((|name| => not((=)(name, ""))) : fn(String) -> Bool), names))))
+let unique_names: fn(List<String>) -> Bool = |names| => (=)(count(names), count(g.unique_definitions(filter(|name| => not((=)(name, "")), names))))
 let spec_name: fn(PortSpec) -> String = |value| => value.name
 let input_name: fn(InputPort) -> String = |value| => value.name
 let output_name: fn(OutputPort) -> String = |value| => value.name
@@ -31,11 +31,11 @@ let input_alternative<I, O>: fn(String, g.Node<I, O>, String) -> InputPort = |na
 }
 
 let lookup_input: fn(NamedNode, String) -> InputPort = |node, name| => {
-  let found = filter(((|value| => (=)(input_name(value), name)) : fn(InputPort) -> Bool), node.in_ports)
+  let found = filter(|value| => (=)(input_name(value), name), node.in_ports)
   if (=)(count(found), 1) then first(found) else fail([str("unknown input port ", address(id(node), name))])
 }
 let lookup_output: fn(NamedNode, String) -> OutputPort = |node, name| => {
-  let found = filter(((|value| => (=)(output_name(value), name)) : fn(OutputPort) -> Bool), node.out_ports)
+  let found = filter(|value| => (=)(output_name(value), name), node.out_ports)
   if (=)(count(found), 1) then first(found) else fail([str("unknown output port ", address(id(node), name))])
 }
 let input_port: fn(String, NamedNode, String) -> InputPort = |name, node, existing| => assoc(lookup_input(node, existing), "name", name)
@@ -46,8 +46,8 @@ let output_type: fn(OutputPort) -> TypeDescriptor = |bound| => bound.boundary.ty
 let validate_declaration<C>: fn(NodeType<C>, NamedNode) -> NamedNode = |declaration, node| => {
   let in_ports = declaration.in_ports
   let out_ports = declaration.out_ports
-  let bad_inputs = filter(((|spec| => not(g.serialized_equal(spec.descriptor, input_type(lookup_input(node, spec_name(spec)))))) : fn(PortSpec) -> Bool), in_ports)
-  let bad_outputs = filter(((|spec| => not(g.serialized_equal(spec.descriptor, output_type(lookup_output(node, spec_name(spec)))))) : fn(PortSpec) -> Bool), out_ports)
+  let bad_inputs = filter(|spec| => not(g.serialized_equal(spec.descriptor, input_type(lookup_input(node, spec_name(spec))))), in_ports)
+  let bad_outputs = filter(|spec| => not(g.serialized_equal(spec.descriptor, output_type(lookup_output(node, spec_name(spec))))), out_ports)
   if not((=)(count(bad_inputs), 0)) then fail([str("wrong type for input port ", address(id(node), spec_name(first(bad_inputs))))]) else
   if not((=)(count(bad_outputs), 0)) then fail([str("wrong type for output port ", address(id(node), spec_name(first(bad_outputs))))]) else
   if (if (=)(count(in_ports), count(node.in_ports)) then (=)(count(out_ports), count(node.out_ports)) else false) then node else fail([str("undeclared port on node ", id(node))])
@@ -56,15 +56,15 @@ let validate_declaration<C>: fn(NodeType<C>, NamedNode) -> NamedNode = |declarat
 // A re-export must resolve inside its parent, not to an unrelated node
 // elsewhere in the enclosing graph.
 let owns_leaves: fn(g.StoredBoundary, List<g.StoredPort>) -> Bool = |bound, ports| => {
-  let foreign = filter(((|leaf| => not(((not((=)(count(filter(((|port| => g.serialized_equal(port, leaf.port)) : fn(g.StoredPort) -> Bool), ports)), 0)))))) : fn(g.BoundaryLeaf) -> Bool), bound.leaves)
+  let foreign = filter(|leaf| => not(((not((=)(count(filter(|port| => g.serialized_equal(port, leaf.port), ports)), 0))))), bound.leaves)
   (=)(count(foreign), 0)
 }
 let check_input: fn(g.StoredNode, InputPort) -> InputPort = |node, bound| => {
-  let ports = map(((|actor| => actor.input) : fn(g.Actor) -> g.StoredPort), node.actors)
+  let ports = map(|actor| => actor.input, node.actors)
   if owns_leaves(bound.boundary, ports) then bound else fail([str("input port ", address(node.id, input_name(bound)), " binds outside its node")])
 }
 let check_output: fn(g.StoredNode, OutputPort) -> OutputPort = |node, bound| => {
-  let ports = flat_map(((|actor| => actor.outputs) : fn(g.Actor) -> List<g.StoredPort>), node.actors)
+  let ports = flat_map(|actor| => actor.outputs, node.actors)
   if owns_leaves(bound.boundary, ports) then bound else fail([str("output port ", address(node.id, output_name(bound)), " binds outside its node")])
 }
 
@@ -76,8 +76,8 @@ let subgraph<I, O>: fn(g.Node<I, O>, List<InputPort>, List<OutputPort>) -> Named
     let backing = g.store_node(node)
     NamedNode {
       backing: backing,
-      in_ports: map(((|bound| => check_input(backing, bound)) : fn(InputPort) -> InputPort), in_ports),
-      out_ports: map(((|bound| => check_output(backing, bound)) : fn(OutputPort) -> OutputPort), out_ports),
+      in_ports: map(|bound| => check_input(backing, bound), in_ports),
+      out_ports: map(|bound| => check_output(backing, bound), out_ports),
     }
   } else fail([str("invalid or duplicate port on node ", name)])
 }

@@ -28,7 +28,7 @@ type RetryGateParams {max_retries: Int}
 let command<P, R>: fn(String, String, P, String, String) -> nefor.graph.Node<Unit, R> = |name, factory, params, input_wire, output_wire| => {
   let input = nefor.graph.port(name, type_tag<Unit>(), input_wire)
   let output = nefor.graph.port(name, type_tag<R>(), output_wire)
-  nefor.graph.node_with_operations_and_nodes(name, "ordinary", [nefor.graph.closed_actor(name, factory, [], params, nefor.graph.store_port(input), [nefor.graph.store_port(output)], [])], ([]: List<nefor.graph.StoredRoute>), [], [], [nefor.graph.logical_node([name], [name])], input, output)
+  nefor.graph.node_with_operations_and_nodes(name, "ordinary", [nefor.graph.closed_actor(name, factory, [], params, nefor.graph.store_port(input), [nefor.graph.store_port(output)], [])], [], [], [], [nefor.graph.logical_node([name], [name])], input, output)
 }
 
 let shell_script<R>: fn(String, String, String, nefor.contracts.Timeout) -> nefor.graph.Node<Unit, R> = |name, script, cwd, timeout| =>

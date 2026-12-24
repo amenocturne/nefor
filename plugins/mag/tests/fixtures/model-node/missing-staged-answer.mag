@@ -15,7 +15,7 @@ type Answer = Result<AgentError, TextAnswer>
 let result = output<(Answer, Answer)>("result")
 let terminal = subgraph(result, [whole_input("in", result)], [])
 
-compile_topology((|topology| => add_edges(topology, [
+compile_topology(|topology| => add_edges(topology, [
   edge(start, "out", inbox, "in"),
   edge_case(inbox, "out", "Start", model, "prompt"),
   edge(model, "tool_calls", execute, "calls"),
@@ -25,4 +25,4 @@ compile_topology((|topology| => add_edges(topology, [
   // Both outputs have routes, but neither supplies the inbox's Answer input.
   edge_into(model, "answer", terminal, "in", Into.RightSlot(0)),
   edge_into(inbox, "answer", terminal, "in", Into.RightSlot(1)),
-])) : fn(Graph) -> Graph)
+]))

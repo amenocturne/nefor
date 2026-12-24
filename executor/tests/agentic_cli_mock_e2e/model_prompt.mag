@@ -12,4 +12,4 @@ let model = llm<Unit, String, TextAnswer>("probe", resolve, AgentConfig<Unit> {
 }, ModelPorts {options: false, completed: false, cancelled: false})
 let result = output<Result<AgentError, TextAnswer>>("result")
 let finish = subgraph(result, [whole_input("value", result)], [])
-compile_topology((|g| => add_edges(g, [edge(start, "text", model, "prompt"), edge(model, "answer", finish, "value")])): fn(Graph) -> Graph)
+compile_topology(|g| => add_edges(g, [edge(start, "text", model, "prompt"), edge(model, "answer", finish, "value")]))

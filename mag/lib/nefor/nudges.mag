@@ -41,7 +41,7 @@ let inbox_with_cancellation<A>: fn(String, Lifetime, Bool) -> named.NamedNode = 
   let base = if publish_cancelled then g.actor(id, "nefor.factory.nudges", [type_evidence(type_tag<A>())], CancellationParams {one_shot: one_shot, publish_cancelled: true}, g.store_port(input), wires) else g.actor(id, "nefor.factory.nudges", [type_evidence(type_tag<A>())], Params {one_shot: one_shot}, g.store_port(input), wires)
   let actor = g.with_templateability(base, if one_shot then g.Templateability.Closed([]) else g.Templateability.Unsupported("nudges retains state across turns"))
   let node = g.node(id, "ordinary", [actor], [], [], input, out)
-  let outputs: List<named.OutputPort> = concat([named.whole_output("out", node), named.wire_output("answer", answer)], if publish_cancelled then [named.wire_output("cancelled", cancelled)] else ([]: List<named.OutputPort>))
+  let outputs: List<named.OutputPort> = concat([named.whole_output("out", node), named.wire_output("answer", answer)], if publish_cancelled then [named.wire_output("cancelled", cancelled)] else [])
   named.subgraph(node, [named.input_alternative("cancelled", node, "Cancelled"), named.input_alternative("in", node, "Prompt"), named.input_alternative("projected", node, "Projected"), named.input_alternative("nudge", node, "Nudge"), named.input_alternative("results", node, "Results"), named.input_alternative("answer", node, "Answer"), named.input_alternative("workflow_result", node, "WorkflowResult")], outputs)
 }
 

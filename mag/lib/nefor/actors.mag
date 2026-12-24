@@ -111,7 +111,7 @@ let assemble_worker<M, I, O>: fn(String, fn(M) -> AuthoredModel, AgentConfig<M>,
       named.subgraph(tool_node, [named.whole_input("calls", tool_node)], [named.whole_output("handle", tool_node)])
     },
   }
-  let edges = concat(if streaming then [named.edge(inbox, "answer", publication, "draft")] else ([]: List<g.Edge>), concat([
+  let edges = concat(if streaming then [named.edge(inbox, "answer", publication, "draft")] else [], concat([
     named.edge(entry, "projected", inbox, "projected"),
     named.edge_case(inbox, "out", "Projected", model, "projected"),
     named.edge_case(inbox, "out", "Followup", model, "followup"),
@@ -121,14 +121,14 @@ let assemble_worker<M, I, O>: fn(String, fn(M) -> AuthoredModel, AgentConfig<M>,
     named.edge(model, "tool_calls", executor, "calls"),
     named.edge(executor, "handle", inbox, "results"),
     named.edge_case(inbox, "out", "Resume", model, "tool_results"),
-  ] else ([]: List<g.Edge>), if deferred then [named.edge(executor, "workflow_result", inbox, "workflow_result")] else ([]: List<g.Edge>))))
-  let members = concat([entry.backing, model.backing, inbox.backing], concat(if streaming then [publication.backing] else ([]: List<g.StoredNode>), if has_executor then [executor.backing] else ([]: List<g.StoredNode>)))
-  let actors = flat_map(((|member| => member.actors): fn(g.StoredNode) -> List<g.Actor>), members)
+  ] else [], if deferred then [named.edge(executor, "workflow_result", inbox, "workflow_result")] else [])))
+  let members = concat([entry.backing, model.backing, inbox.backing], concat(if streaming then [publication.backing] else [], if has_executor then [executor.backing] else []))
+  let actors = flat_map(|member| => member.actors, members)
   let nodes = [g.logical_node([id], []), g.logical_node([id, "entry"], [str(id, ".entry")]), g.logical_node([id, "llm"], g.actor_ids(model.backing.actors)), g.logical_node([id, "inbox"], if streaming then [str(id, ".decision"), str(id, ".inbox")] else [str(id, ".inbox")])]
   let answer = g.Port<core.types.Result<nefor.contracts.AgentError, O>> {`type`: type_tag<core.types.Result<nefor.contracts.AgentError, O>>(), boundary: named.lookup_output(publication, "answer").boundary}
   // A full text turn without advertised tools closes its own feedback loop.
-  let internal_routes = flat_map(((|member| => member.routes): fn(g.StoredNode) -> List<g.StoredRoute>), members)
-  let assembled = g.node_with_operations_and_nodes(id, "ordinary", actors, concat(internal_routes, flat_map(named.routes, edges)), [], [], concat(nodes, if has_executor then [g.logical_node([id, "tools"], g.actor_ids(executor.backing.actors))] else ([]: List<g.LogicalNode>)), task.input, answer)
+  let internal_routes = flat_map(|member| => member.routes, members)
+  let assembled = g.node_with_operations_and_nodes(id, "ordinary", actors, concat(internal_routes, flat_map(named.routes, edges)), [], [], concat(nodes, if has_executor then [g.logical_node([id, "tools"], g.actor_ids(executor.backing.actors))] else []), task.input, answer)
   Worker<I, O> {node: assembled, inbox: inbox, model: model}
 }
 
@@ -137,8 +137,8 @@ let worker_with_ports<M, I, O>: fn(String, fn(M) -> AuthoredModel, AgentConfig<M
   let assembled = wiring.node
   let base_in: List<named.InputPort> = [named.whole_input("task", assembled), named.input_port("nudge", wiring.inbox, "nudge")]
   let outputs: List<named.OutputPort> = [named.whole_output("answer", assembled)]
-  let in_ports: List<named.InputPort> = concat(base_in, if cancellation then [named.input_port("cancel", wiring.model, "cancel")] else ([]: List<named.InputPort>))
-  let out_ports: List<named.OutputPort> = concat(outputs, if cancellation then [named.output_port("cancelled", wiring.inbox, "cancelled")] else ([]: List<named.OutputPort>))
+  let in_ports: List<named.InputPort> = concat(base_in, if cancellation then [named.input_port("cancel", wiring.model, "cancel")] else [])
+  let out_ports: List<named.OutputPort> = concat(outputs, if cancellation then [named.output_port("cancelled", wiring.inbox, "cancelled")] else [])
   named.subgraph(assembled, in_ports, out_ports)
 }
 

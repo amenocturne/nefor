@@ -13,8 +13,8 @@ let collected = traverse("traversal", worker) >>> context<Result<AgentError, Ans
 let fan = subgraph(collected, [whole_input("items", collected)], [whole_output("result", collected)])
 let seed = source("seed", "mock tasks")
 let result = output<nefor.ProviderInput>("result")
-compile_topology((|graph| => add_edges(graph, [
+compile_topology(|graph| => add_edges(graph, [
   edge(subgraph(seed, [], [whole_output("out", seed)]), "out", subgraph(planner, [whole_input("prompt", planner)], [whole_output("answer", planner)]), "prompt"),
   edge_case(subgraph(planner, [whole_input("prompt", planner)], [whole_output("answer", planner)]), "answer", "Ok", fan, "items"),
   edge(fan, "result", subgraph(result, [whole_input("in", result)], []), "in"),
-])) : fn(Graph) -> Graph)
+]))

@@ -96,7 +96,7 @@ let test_operation<T>: fn(String, nefor.graph.Port<T>) -> nefor.mag.ProgramOpera
     id,
     on,
     (core.map.empty<String, nefor.mag.TypedCapture>(): Map<String, nefor.mag.TypedCapture>),
-    ([]: List<nefor.mag.Expression>),
+    [],
     nefor.mag.DeltaTemplate {
       types: (core.map.empty<String, TypeDescriptor>(): Map<String, TypeDescriptor>),
       actors: [], routes: [], messages: [], nodes: [], actor_reference_relocations: []
@@ -207,7 +207,7 @@ let analysis = nefor.graph.analyze_graph(topology)
 let actor_id: fn(nefor.graph.Actor) -> String = |candidate| => candidate.id
 artifact {
   actor_ids: map(actor_id, analysis.actors),
-  shared_actor_count: count(filter(((|candidate| => (=)(candidate.id, "shared")) : fn(nefor.graph.Actor) -> Bool), analysis.actors)),
+  shared_actor_count: count(filter(|candidate| => (=)(candidate.id, "shared"), analysis.actors)),
   messages: count(analysis.messages),
   conflicts: analysis.identity_conflicts
 }
@@ -415,7 +415,7 @@ let emitter = nefor.graph.actor("emitter", "test.actor", [type_evidence(type_tag
 let join = nefor.graph.actor("join", "test.actor", [type_evidence(type_tag<MessageContent>())], (), nefor.graph.store_port(join_input), [nefor.graph.store_port(join_output)])
 let route_z = nefor.graph.StoredRoute {id: "z-route", from: nefor.graph.store_port(emitter_output), to: nefor.graph.store_port(join_input), transforms: []}
 let route_a = nefor.graph.StoredRoute {id: "a-route", from: nefor.graph.store_port(emitter_output), to: nefor.graph.store_port(join_input), transforms: []}
-let composite = nefor.graph.node("composite", "ordinary", [emitter, join], [route_z, route_a], ([]: List<nefor.graph.Message>), emitter_input, join_output)
+let composite = nefor.graph.node("composite", "ordinary", [emitter, join], [route_z, route_a], [], emitter_input, join_output)
 let result = nefor.graph.output<MessageContent>("result")
 let topology = nefor.graph.graph([nefor.graph.edge(start, composite), nefor.graph.edge(composite, result)])
 let analysis = nefor.graph.analyze_graph(topology)
@@ -429,7 +429,7 @@ let destination_id: fn(nefor.graph.LowerRoute) -> String = |candidate| => candid
 artifact {
   bucket_ids: map(route_id, sorted_bucket),
   lowered_edge_ids: map(destination_id, destinations),
-  transforms: map(((|candidate| => candidate.transforms) : fn(nefor.graph.LowerRoute) -> List<nefor.mag.Transform>), destinations)
+  transforms: map(|candidate| => candidate.transforms, destinations)
 }
 "#,
         json!({}),
@@ -470,10 +470,10 @@ let component_route = nefor.graph.StoredRoute {{
   transforms: []
 }}
 artifact(nefor.graph.lower_delta(nefor.graph.delta(
-  ([]: List<nefor.graph.Actor>),
+  [],
   [product_route, component_route],
-  ([]: List<nefor.graph.Message>),
-  ([]: List<String>),
+  [],
+  [],
 )))
 "#
         );
@@ -506,7 +506,7 @@ import nefor.mag.{}
 let test_operation<T>: fn(String, nefor.graph.Port<T>) -> nefor.mag.ProgramOperation = |id, on| =>
   nefor.graph.instantiate_delta_template(id, on,
     (core.map.empty<String, nefor.mag.TypedCapture>(): Map<String, nefor.mag.TypedCapture>),
-    ([]: List<nefor.mag.Expression>),
+    [],
     nefor.mag.DeltaTemplate {
       types: (core.map.empty<String, TypeDescriptor>(): Map<String, TypeDescriptor>),
       actors: [], routes: [], messages: [], nodes: [], actor_reference_relocations: []
@@ -521,7 +521,7 @@ let start = nefor.graph.source("start", (MessageContent {content: "start"}, Mess
 let cycle_input = nefor.graph.port("cycle-a", type_tag<(MessageContent, MessageContent)>(), "test.Value")
 let cycle_output = nefor.graph.port("cycle-a", type_tag<(MessageContent, MessageContent)>(), "test.Value")
 let cycle_actor = nefor.graph.actor("cycle-a", "test.cycle", [type_evidence(type_tag<(MessageContent, MessageContent)>())], (), nefor.graph.store_port(cycle_input), [nefor.graph.store_port(cycle_output)])
-let cycle_a = nefor.graph.node("cycle-a", "ordinary", [cycle_actor], ([]: List<nefor.graph.StoredRoute>), ([]: List<nefor.graph.Message>), cycle_input, cycle_output)
+let cycle_a = nefor.graph.node("cycle-a", "ordinary", [cycle_actor], [], [], cycle_input, cycle_output)
 let cycle_b_input = nefor.graph.port("cycle-b", type_tag<(MessageContent, MessageContent)>(), "test.Value")
 let cycle_b_output = nefor.graph.port("cycle-b", type_tag<(MessageContent, MessageContent)>(), "test.Value")
 let cycle_b_actor = nefor.graph.actor("cycle-b", "test.cycle", [type_evidence(type_tag<(MessageContent, MessageContent)>())], (), nefor.graph.store_port(cycle_b_input), [nefor.graph.store_port(cycle_b_output)])
@@ -822,7 +822,7 @@ fn empty_sequence_is_an_anonymous_empty_list_transformation() {
         r#"
 import nefor.graph.{}
 import nefor.node.{}
-let empty = nefor.node.sequence(([]: List<nefor.graph.Node<String, Int>>))
+let empty = nefor.node.sequence<String, Int>([])
 artifact(empty)
 "#,
         json!({}),
@@ -1031,7 +1031,7 @@ let route_id: fn(nefor.graph.StoredRoute) -> String = |r| => r.id
 artifact {
   sources: nefor.graph.actor_input_sources(with_message, actor),
   covered: nefor.graph.actor_input_coverage_valid(with_message, actor),
-  assignment_order: map(route_id, core.map.get_or(analysis.routes_by_input, nefor.graph.port_address_key(input), ([]: List<nefor.graph.StoredRoute>)))
+  assignment_order: map(route_id, core.map.get_or(analysis.routes_by_input, nefor.graph.port_address_key(input), []))
 }
 "#,
         json!({}),
@@ -1116,7 +1116,7 @@ let agent = nefor.actors.agent<String, Input, Output>("agent", resolve_model, ne
 let dynamic_agent = nefor.actors.agent<String, Input, nefor.dynamic.DynamicList<Output>>("dynamic-agent", resolve_model, nefor.actors.AgentConfig<String> {model: "mock", system: "test", toolset: nefor.contracts.Toolset {policy: no_policy, tools: []}})
 let retry = nefor.retry.retry_gate<Input>("retry", nefor.retry.RetryGateConfig {max_retries: 2})
 let agent_actors: List<nefor.graph.Actor> = agent.actors
-let run_tool_actor = first(filter(((|candidate| => (=)(candidate.id, "agent.tools")): fn(nefor.graph.Actor) -> Bool), agent_actors))
+let run_tool_actor = first(filter(|candidate| => (=)(candidate.id, "agent.tools"), agent_actors))
 
 artifact {
   source_type_matches: (=)(canonical(type_id(type_evidence(source.output.type))), canonical(type_id(type_evidence(type_tag<Input>())))),
@@ -1225,11 +1225,11 @@ let dynamic = nefor.actors.agent<String, Unit, nefor.dynamic.DynamicList<RecordA
 let lookalike = nefor.actors.agent<String, Unit, DynamicList<Record>>("lookalike", resolve, config)
 let ordinary = nefor.actors.agent<String, Unit, Record>("ordinary", resolve, config)
 let text = nefor.actors.agent<String, Unit, nefor.contracts.TextAnswer>("text", resolve, config)
-let actor_for: fn(nefor.graph.Node<Unit, core.types.Result<nefor.contracts.AgentError, nefor.dynamic.DynamicList<RecordAlias>>>, String) -> nefor.graph.Actor = |node, id| => first(filter(((|actor| => (=)(actor.id, id)): fn(nefor.graph.Actor) -> Bool), node.actors))
+let actor_for: fn(nefor.graph.Node<Unit, core.types.Result<nefor.contracts.AgentError, nefor.dynamic.DynamicList<RecordAlias>>>, String) -> nefor.graph.Actor = |node, id| => first(filter(|actor| => (=)(actor.id, id), node.actors))
 let dynamic_actor = actor_for(dynamic, "dynamic.llm")
-let lookalike_actor = first(filter(((|actor| => (=)(actor.id, "lookalike.llm")): fn(nefor.graph.Actor) -> Bool), lookalike.actors))
-let ordinary_actor = first(filter(((|actor| => (=)(actor.id, "ordinary.llm")): fn(nefor.graph.Actor) -> Bool), ordinary.actors))
-let text_actor = first(filter(((|actor| => (=)(actor.id, "text.llm")): fn(nefor.graph.Actor) -> Bool), text.actors))
+let lookalike_actor = first(filter(|actor| => (=)(actor.id, "lookalike.llm"), lookalike.actors))
+let ordinary_actor = first(filter(|actor| => (=)(actor.id, "ordinary.llm"), ordinary.actors))
+let text_actor = first(filter(|actor| => (=)(actor.id, "text.llm"), text.actors))
 artifact {
   dynamic_factory: dynamic_actor.factory,
   dynamic_params: dynamic_actor.params,
@@ -1751,8 +1751,8 @@ let resolver: fn(String) -> AuthoredModel = |model| => AuthoredModel.ResolvedMod
 let policies = [ToolApprovalPolicy.ReadOnly, ToolApprovalPolicy.Default]
 let config: fn(ToolApprovalPolicy) -> AgentConfig<String> = |policy| => AgentConfig<String> {model: "test", system: "", toolset: Toolset {policy: policy, tools: ["lookup"]}}
 let configs = map(config, policies)
-let nodes = map(((|settings| => agent<String, String, TextAnswer>("worker", resolver, settings)): fn(AgentConfig<String>) -> Node<String, core.types.Result<AgentError, TextAnswer>>), configs)
-artifact {configs: configs, actors: map(((|node| => node.actors): fn(Node<String, core.types.Result<AgentError, TextAnswer>>) -> List<nefor.graph.Actor>), nodes)}
+let nodes = map(|settings| => agent<String, String, TextAnswer>("worker", resolver, settings), configs)
+artifact {configs: configs, actors: map(|node| => node.actors, nodes)}
 "#.replace("import core.map.{}", "import core.map.{}\nimport core.types.{}\nimport nefor.graph.{}").as_str(), json!({}));
     // The policy is one value from authoring to the actor that makes the
     // agent's tool calls: nothing normalizes or reinterprets it on the way.

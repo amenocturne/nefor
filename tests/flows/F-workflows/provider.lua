@@ -17,9 +17,9 @@ let result = output<Either<Bool, ProcessResult>>("result")
 let sender = subgraph(listing, [], [whole_output("listing", listing)])
 let receiver = subgraph(result, [whole_input("report", result)], [])
 
-compile_topology((|graph| => add_edges(graph, [
+compile_topology(|graph| => add_edges(graph, [
   edge_into(sender, "listing", receiver, "report", Into.Right),
-])): fn(Graph) -> Graph)
+]))
 ]=]
 local function decoded(text)
   if type(text) == 'table' then return text end

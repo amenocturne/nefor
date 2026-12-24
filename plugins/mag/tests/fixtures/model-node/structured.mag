@@ -10,7 +10,7 @@ let model = llm<_, String, Review>("model", pick, AgentConfig<Unit> {
 }, ModelPorts {options: false, completed: false, cancelled: false})
 let prompt = source("prompt", "Review this change.")
 let result = output<Result<AgentError, Review>>("result")
-compile_topology((|graph| => add_edges(graph, [
+compile_topology(|graph| => add_edges(graph, [
   edge(subgraph(prompt, [], [whole_output("out", prompt)]), "out", model, "prompt"),
   edge(model, "answer", subgraph(result, [whole_input("in", result)], []), "in"),
-])) : fn(Graph) -> Graph)
+]))

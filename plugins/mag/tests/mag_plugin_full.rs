@@ -109,7 +109,10 @@ pub mod kernel {
                     source: include_str!("fixtures/idle-typed-run.mag"),
                     source_dir: &root,
                     inputs: json!({"factory_contracts": host.registry_contracts().unwrap()}),
-                    module_roots: &[crate::mag_checkout::root().join("lib")],
+                    module_roots: &[
+                        crate::mag_checkout::root().join("lib"),
+                        root.join("mag/lib"),
+                    ],
                     options: mag::CompilerOptions::default(),
                 },
                 None,
@@ -191,7 +194,11 @@ pub mod kernel {
                         source,
                         source_dir: &example_root,
                         inputs: contracts.clone(),
-                        module_roots: &[crate::mag_checkout::root().join("lib")],
+                        module_roots: &[
+                            crate::mag_checkout::root().join("lib"),
+                            root.join("mag/lib"),
+                            example_root.join("mag/lib"),
+                        ],
                         options: mag::CompilerOptions::default(),
                     },
                     None,
@@ -267,10 +274,10 @@ pub mod kernel {
         let receiver = nefor.graph.node("receiver", "ordinary", [actor], [], [], port, port)
         let result = nefor.graph.output<Input>("result")
         {named_bindings}
-        nefor.artifact.compile((|g| => nefor.graph.add_edges(g, [
+        nefor.artifact.compile(|g| => nefor.graph.add_edges(g, [
           {edges}
           nefor.graph.edge(receiver, result),
-        ])): fn(nefor.graph.Graph) -> nefor.graph.Graph)
+        ]))
         "#
                 )
             };
@@ -2895,10 +2902,10 @@ compile_graph(source("task", "Test") >>> agent<Unit, String, TextAnswer>("worker
     let start = nefor.graph.source("start", nil)
     let operation = {expression}
     let result = nefor.graph.output_for("result", operation)
-    nefor.artifact.compile((|graph| => nefor.graph.add_edges(graph, [
+    nefor.artifact.compile(|graph| => nefor.graph.add_edges(graph, [
       nefor.graph.edge(start, operation),
       nefor.graph.edge(operation, result),
-    ])): fn(nefor.graph.Graph) -> nefor.graph.Graph)
+    ]))
     "#
             );
             compile_mag_source(host, name, &source)
@@ -2966,7 +2973,11 @@ compile_graph(source("task", "Test") >>> agent<Unit, String, TextAnswer>("worker
                     source,
                     source_dir: &example,
                     inputs: serde_json::json!({ "factory_contracts": host.registry_contracts().expect("runtime contracts") }),
-                    module_roots: &[crate::mag_checkout::root().join("lib")],
+                    module_roots: &[
+                        crate::mag_checkout::root().join("lib"),
+                        repository.join("mag/lib"),
+                        example.clone(),
+                    ],
                     options: mag::CompilerOptions::default(),
                 },
                 None,
@@ -3359,7 +3370,7 @@ let probe<T>: fn(String) -> nefor.graph.Node<DynamicList<T>, Unit> = |id| => {
   let input = nefor.graph.port(id, type_tag<DynamicList<T>>(), "probe.In")
   let output = nefor.graph.port(id, type_tag<Unit>(), "probe.Out")
   let actor = nefor.graph.actor(id, "nefor.factory.collection-probe", [], core.map.empty<String, String>(), nefor.graph.store_port(input), [nefor.graph.store_port(output)])
-  nefor.graph.node(id, "ordinary", [actor], ([]: List<nefor.graph.StoredRoute>), ([]: List<nefor.graph.Message>), input, output)
+  nefor.graph.node(id, "ordinary", [actor], [], [], input, output)
 }
 let pick: fn(Unit) -> AuthoredModel = |_| => AuthoredModel.ResolvedModel(ResolvedModel {model: "mock-model", provider: "mock-provider", reasoning_effort: no_reasoning_effort, compaction_policy: disabled_compaction})
 let scope = Toolset {tools: ["lookup"], policy: ToolApprovalPolicy.ReadOnly}
@@ -3372,13 +3383,13 @@ let before = probe<Task>("before")
 let planned = subgraph(before, [whole_input("items", before)], [whole_output("done", before)])
 let seed = source("seed", "mock tasks")
 let plan = subgraph(planner, [whole_input("prompt", planner)], [whole_output("answer", planner)])
-compile_topology((|graph| => add_edges(graph, [
+compile_topology(|graph| => add_edges(graph, [
   edge(subgraph(seed, [], [whole_output("out", seed)]), "out", plan, "prompt"),
   edge_case(plan, "answer", "Ok", fan, "items"),
   edge_case(plan, "answer", "Ok", planned, "items"),
   edge(fan, "done", subgraph(result, [whole_input("in", result)], []), "in"),
   edge(planned, "done", subgraph(result, [whole_input("in", result)], []), "in"),
-])) : fn(Graph) -> Graph)
+]))
 "#;
             let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
             let data = tempfile::tempdir().unwrap();
@@ -3645,7 +3656,7 @@ compile_topology((|graph| => add_edges(graph, [
     let start = nefor.graph.source("task", InvestigationInput {prompt: "answer"})
     let worker = nefor.actors.agent<nefor.actors.ResolvedModel, InvestigationInput, nefor.contracts.TextAnswer>("worker", exact_model, nefor.actors.AgentConfig<nefor.actors.ResolvedModel> {model: resolved, system: "", toolset: nefor.contracts.Toolset {policy: nefor.contracts.ToolApprovalPolicy.Default, tools: []}})
     let result = nefor.graph.output<core.types.Result<nefor.contracts.AgentError, nefor.contracts.TextAnswer>>("result")
-    nefor.artifact.compile((|graph| => nefor.graph.add_edges(graph, [nefor.graph.edge(start, worker), nefor.graph.edge(worker, result)])): fn(nefor.graph.Graph) -> nefor.graph.Graph)
+    nefor.artifact.compile(|graph| => nefor.graph.add_edges(graph, [nefor.graph.edge(start, worker), nefor.graph.edge(worker, result)]))
     "#;
             let structured = direct
                 .replace(
@@ -3797,7 +3808,7 @@ compile_topology((|graph| => add_edges(graph, [
     let start = nefor.graph.source("task", InvestigationInput {prompt: "answer"})
     let worker = nefor.actors.agent<Model, InvestigationInput, nefor.contracts.TextAnswer>("worker", resolve_model, nefor.actors.AgentConfig<Model> {model: fast, system: "", toolset: nefor.contracts.Toolset {policy: nefor.contracts.ToolApprovalPolicy.Default, tools: []}})
     let result = nefor.graph.output<core.types.Result<nefor.contracts.AgentError, nefor.contracts.TextAnswer>>("result")
-    nefor.artifact.compile((|graph| => nefor.graph.add_edges(graph, [nefor.graph.edge(start, worker), nefor.graph.edge(worker, result)])): fn(nefor.graph.Graph) -> nefor.graph.Graph)
+    nefor.artifact.compile(|graph| => nefor.graph.add_edges(graph, [nefor.graph.edge(start, worker), nefor.graph.edge(worker, result)]))
     "#;
             let structured = direct
                 .replace(
@@ -4014,7 +4025,7 @@ compile_topology((|graph| => add_edges(graph, [
     type InvestigationInput {prompt: String}
     let start = nefor.graph.source("task-input", InvestigationInput {prompt: "runtime prompt"})
     let result = nefor.graph.output<InvestigationInput>("result")
-    nefor.artifact.compile((|graph| => nefor.graph.add_edges(graph, [nefor.graph.edge(start, result)])): fn(nefor.graph.Graph) -> nefor.graph.Graph)
+    nefor.artifact.compile(|graph| => nefor.graph.add_edges(graph, [nefor.graph.edge(start, result)]))
     "#;
             let modification = compile_mag_source(&host, "task-source-runtime", source);
             let begun = host
@@ -4139,7 +4150,7 @@ type MessageContent {{content: String}}
 let params = nefor.shell.ShellScriptParams {{script: "printf root-ok", cwd: ".", timeout: nefor.contracts.Timeout.Unlimited}}
 {definitions}
 let result = nefor.graph.output_for("result", operation)
-nefor.artifact.compile((|graph| => nefor.graph.add_edges(graph, [nefor.graph.edge(operation, result)])): fn(nefor.graph.Graph) -> nefor.graph.Graph)"#
+nefor.artifact.compile(|graph| => nefor.graph.add_edges(graph, [nefor.graph.edge(operation, result)]))"#
             )
         }
 
@@ -4444,11 +4455,11 @@ let result = nefor.graph.output<String>("result")
 let branch: fn(String) -> List<nefor.graph.Transform> = |name| => [nefor.graph.Transform.Unpack(nefor.graph.AdtTransform {
   owner: type_evidence(type_tag<nefor.retry.RetryDecision<String>>()), payload: type_evidence(type_tag<String>()), constructor: name
 })]
-nefor.artifact.compile((|graph| => nefor.graph.add_edges(graph, [
+nefor.artifact.compile(|graph| => nefor.graph.add_edges(graph, [
   nefor.graph.edge(start, gate),
   nefor.graph.edge_with_steps(gate, gate, branch("Continue")),
   nefor.graph.edge_with_steps(gate, result, branch("Exhausted")),
-])): fn(nefor.graph.Graph) -> nefor.graph.Graph)
+]))
 "#,
             );
             assert!(host.begin_run("loop", "loop", None).unwrap().ok);
@@ -4600,7 +4611,7 @@ nefor.artifact.compile_graph(operation)"#
             }
 
             let run_id = "process-empty";
-            let expression = r#"nefor.process.exec("invalid", nefor.process.ProcessExecParams {argv: ([]: List<String>), cwd: ".", timeout: nefor.contracts.Timeout.Unlimited})"#;
+            let expression = r#"nefor.process.exec("invalid", nefor.process.ProcessExecParams {argv: [], cwd: ".", timeout: nefor.contracts.Timeout.Unlimited})"#;
             let emits = start_shell_expression(&host, run_id, expression);
             assert!(emits.iter().all(|event| {
                 event.get("kind").and_then(JsonValue::as_str) != Some("tool.invoke")
@@ -4636,9 +4647,9 @@ nefor.artifact.compile_graph(operation)"#
     let input = nefor.graph.port("echo", type_tag<MessageContent>(), "stub.In")
     let output = nefor.graph.port("echo", type_tag<MessageContent>(), "stub.Out")
     let actor = nefor.graph.actor("echo", "nefor.factory.stub", [], core.map.empty<String, String>(), nefor.graph.store_port(input), [nefor.graph.store_port(output)])
-    let echo = nefor.graph.node("echo", "ordinary", [actor], ([]: List<nefor.graph.StoredRoute>), ([]: List<nefor.graph.Message>), input, output)
+    let echo = nefor.graph.node("echo", "ordinary", [actor], [], [], input, output)
     let result = nefor.graph.output_for("result", echo)
-    nefor.artifact.compile((|graph| => nefor.graph.add_edges(graph, [nefor.graph.edge(start, echo), nefor.graph.edge(echo, result)])): fn(nefor.graph.Graph) -> nefor.graph.Graph)
+    nefor.artifact.compile(|graph| => nefor.graph.add_edges(graph, [nefor.graph.edge(start, echo), nefor.graph.edge(echo, result)]))
                 "#,
             );
 
@@ -4685,9 +4696,9 @@ nefor.artifact.compile_graph(operation)"#
     let input = nefor.graph.port("broken", type_tag<MessageContent>(), "stub.In")
     let output = nefor.graph.port("broken", type_tag<MessageContent>(), "stub.Out")
     let actor = nefor.graph.actor("broken", "nefor.factory.stub", [], core.map.insert(core.map.empty<String, String>(), "value", "not-a-Text-record"), nefor.graph.store_port(input), [nefor.graph.store_port(output)])
-    let broken = nefor.graph.node("broken", "ordinary", [actor], ([]: List<nefor.graph.StoredRoute>), ([]: List<nefor.graph.Message>), input, output)
+    let broken = nefor.graph.node("broken", "ordinary", [actor], [], [], input, output)
     let result = nefor.graph.output_for("result", broken)
-    nefor.artifact.compile((|graph| => nefor.graph.add_edges(graph, [nefor.graph.edge(start, broken), nefor.graph.edge(broken, result)])): fn(nefor.graph.Graph) -> nefor.graph.Graph)
+    nefor.artifact.compile(|graph| => nefor.graph.add_edges(graph, [nefor.graph.edge(start, broken), nefor.graph.edge(broken, result)]))
                 "#,
             );
             let run_id = "malformed-typed-output";
@@ -4724,7 +4735,7 @@ nefor.artifact.compile_graph(operation)"#
 
     let start = nefor.graph.source("start", (MessageContent {content: "left"}, MessageContent {content: "right"}))
     let result = nefor.graph.output<(MessageContent, MessageContent)>("result")
-    nefor.artifact.compile((|graph| => nefor.graph.add_edges(graph, [nefor.graph.edge(start, result)])): fn(nefor.graph.Graph) -> nefor.graph.Graph)
+    nefor.artifact.compile(|graph| => nefor.graph.add_edges(graph, [nefor.graph.edge(start, result)]))
                 "#,
             );
 
@@ -4769,7 +4780,7 @@ nefor.artifact.compile_graph(operation)"#
       let input = nefor.graph.port(id, `type`, "stub.In")
       let output = nefor.graph.port(id, `type`, "stub.Out")
       let actor = nefor.graph.actor(id, "nefor.factory.stub", [], core.map.empty<String, String>(), nefor.graph.store_port(input), [nefor.graph.store_port(output)])
-      nefor.graph.node(id, "ordinary", [actor], ([]: List<nefor.graph.StoredRoute>), ([]: List<nefor.graph.Message>), input, output)
+      nefor.graph.node(id, "ordinary", [actor], [], [], input, output)
     }
 
     let start = nefor.graph.source("start", core.types.Either<Left, Right>.Left(Left {value: "chosen"}))
@@ -4777,7 +4788,7 @@ nefor.artifact.compile_graph(operation)"#
     let right = branch("right", type_tag<Right>())
     let selected = nefor.node.choose("selected", left, right)
     let result = nefor.graph.output<core.types.Either<Left, Right>>("result")
-    nefor.artifact.compile((|graph| => nefor.graph.add_edges(graph, [nefor.graph.edge(start, selected), nefor.graph.edge(selected, result)])): fn(nefor.graph.Graph) -> nefor.graph.Graph)
+    nefor.artifact.compile(|graph| => nefor.graph.add_edges(graph, [nefor.graph.edge(start, selected), nefor.graph.edge(selected, result)]))
                 "#,
             );
             let begun = host
@@ -4853,7 +4864,7 @@ let start = nefor.graph.source("start", core.types.Result<Failure, String>.{cons
 let continuation = nefor.result.lift<String, Failure, String>("continued", nefor.graph.identity<String>("right"))
 let bound = nefor.result.`>=>`(start, continuation)
 let result = nefor.graph.output_for("result", bound)
-nefor.artifact.compile((|graph| => nefor.graph.add_edges(graph, [nefor.graph.edge(bound, result)])): fn(nefor.graph.Graph) -> nefor.graph.Graph)
+nefor.artifact.compile(|graph| => nefor.graph.add_edges(graph, [nefor.graph.edge(bound, result)]))
 "#
                 );
                 let modification = compile_mag_source(&host, run_id, &source);
@@ -4902,10 +4913,10 @@ let start = nefor.graph.source("start", core.types.Result<Failure, String>.{cons
 let mapper_input = nefor.graph.port("map-error", type_tag<Failure>(), "stub.In")
 let mapper_output = nefor.graph.port("map-error", type_tag<String>(), "stub.Out")
 let mapper_actor = nefor.graph.actor("map-error", "nefor.factory.stub", [], core.map.insert(core.map.empty<String, String>(), "value", "mapped"), nefor.graph.store_port(mapper_input), [nefor.graph.store_port(mapper_output)])
-let mapper = nefor.graph.node("map-error", "ordinary", [mapper_actor], ([]: List<nefor.graph.StoredRoute>), ([]: List<nefor.graph.Message>), mapper_input, mapper_output)
+let mapper = nefor.graph.node("map-error", "ordinary", [mapper_actor], [], [], mapper_input, mapper_output)
 let mapped = nefor.result.map_error(start, mapper)
 let result = nefor.graph.output_for("result", mapped)
-nefor.artifact.compile((|graph| => nefor.graph.add_edges(graph, [nefor.graph.edge(mapped, result)])): fn(nefor.graph.Graph) -> nefor.graph.Graph)
+nefor.artifact.compile(|graph| => nefor.graph.add_edges(graph, [nefor.graph.edge(mapped, result)]))
 "#
                 );
                 let modification = compile_mag_source(&host, run_id, &source);
@@ -4981,9 +4992,9 @@ type InvestigationInput {prompt: String}
 let exact_model: fn(nefor.actors.ResolvedModel) -> nefor.actors.AuthoredModel = |selected| => nefor.actors.AuthoredModel.ResolvedModel(selected)
 let configured_model = nefor.actors.ResolvedModel {compaction_policy: nefor.actors.disabled_compaction, provider: "mock-provider", model: "mock-model", reasoning_effort: nefor.actors.reasoning_effort("medium")}
 let start = nefor.graph.source("task", InvestigationInput {prompt: "test"})
-let worker = nefor.actors.agent<nefor.actors.ResolvedModel, InvestigationInput, core.types.Result<nefor.contracts.AgentError, nefor.contracts.TextAnswer>>("worker", exact_model, nefor.actors.AgentConfig<nefor.actors.ResolvedModel> {model: configured_model, system: "Answer.", toolset: nefor.contracts.Toolset {policy: nefor.contracts.ToolApprovalPolicy.Default, tools: ([]: List<String>)}})
+let worker = nefor.actors.agent<nefor.actors.ResolvedModel, InvestigationInput, core.types.Result<nefor.contracts.AgentError, nefor.contracts.TextAnswer>>("worker", exact_model, nefor.actors.AgentConfig<nefor.actors.ResolvedModel> {model: configured_model, system: "Answer.", toolset: nefor.contracts.Toolset {policy: nefor.contracts.ToolApprovalPolicy.Default, tools: []}})
 let result = nefor.graph.output<core.types.Result<nefor.contracts.AgentError, core.types.Result<nefor.contracts.AgentError, nefor.contracts.TextAnswer>> >("result")
-nefor.artifact.compile((|graph| => nefor.graph.add_edges(graph, [nefor.graph.edge(start, worker), nefor.graph.edge(worker, result)])): fn(nefor.graph.Graph) -> nefor.graph.Graph)
+nefor.artifact.compile(|graph| => nefor.graph.add_edges(graph, [nefor.graph.edge(start, worker), nefor.graph.edge(worker, result)]))
 "#,
         )
         .expect("program");

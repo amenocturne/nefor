@@ -149,9 +149,9 @@ let model_with_contract<I, O>: fn(String, AgentSpec, ModelPorts, OutputContract)
   let acknowledged = if selected then stock_turn else false
   let completion = ports.completed
   let cancellation = ports.cancelled
-  let outputs = if stock_turn then [nefor.graph.store_port(event)] else concat([nefor.graph.store_port(answer)], concat(if cancellation then [nefor.graph.store_port(cancelled)] else ([]: List<nefor.graph.StoredPort>), concat(
-    if completion then [nefor.graph.store_port(completed)] else ([]: List<nefor.graph.StoredPort>),
-    if feedback then [nefor.graph.store_port(calls)] else ([]: List<nefor.graph.StoredPort>))))
+  let outputs = if stock_turn then [nefor.graph.store_port(event)] else concat([nefor.graph.store_port(answer)], concat(if cancellation then [nefor.graph.store_port(cancelled)] else [], concat(
+    if completion then [nefor.graph.store_port(completed)] else [],
+    if feedback then [nefor.graph.store_port(calls)] else [])))
   let factory = if text then (if feedback then "nefor.factory.model-turn" else "nefor.factory.model-prompt") else
     (if has_tools then "nefor.factory.structured-turn" else "nefor.factory.structured-prompt")
   let raw = if text then nefor.graph.actor(id, factory, [type_evidence(outcome)], llm_params(config, output), nefor.graph.store_port(input), outputs) else
@@ -179,13 +179,13 @@ let model_with_contract<I, O>: fn(String, AgentSpec, ModelPorts, OutputContract)
     let entry = nefor.graph.node(id, "ordinary", body.actors, body.routes, [], nefor.graph.input_with_steps(type_tag<nefor.contracts.ProviderInput>(), [step], input), answer)
     compose(id, projection, entry)
   }
-  let inputs = concat([named.whole_input("prompt", scope), named.input_alternative("begin", turn, "Begin"), named.input_alternative("projected", turn, "Messages"), named.input_alternative("followup", turn, "Followup")], concat(if cancellation then [named.input_alternative("cancel", turn, "Cancel")] else ([]: List<named.InputPort>), concat(
-    if selected then [named.input_alternative("options", turn, "Options")] else ([]: List<named.InputPort>),
-    if has_tools then [named.input_alternative("tool_results", turn, "Right")] else ([]: List<named.InputPort>))))
-  let out_ports = concat([named.whole_output("answer", scope)], concat(if cancellation then [named.wire_output("cancelled", cancelled)] else ([]: List<named.OutputPort>), concat(
-    if acknowledged then [named.wire_output("options_applied", applied)] else ([]: List<named.OutputPort>), concat(
-    if completion then [named.wire_output("completed", completed)] else ([]: List<named.OutputPort>),
-    if has_tools then [named.wire_output("tool_calls", calls)] else ([]: List<named.OutputPort>)))))
+  let inputs = concat([named.whole_input("prompt", scope), named.input_alternative("begin", turn, "Begin"), named.input_alternative("projected", turn, "Messages"), named.input_alternative("followup", turn, "Followup")], concat(if cancellation then [named.input_alternative("cancel", turn, "Cancel")] else [], concat(
+    if selected then [named.input_alternative("options", turn, "Options")] else [],
+    if has_tools then [named.input_alternative("tool_results", turn, "Right")] else [])))
+  let out_ports = concat([named.whole_output("answer", scope)], concat(if cancellation then [named.wire_output("cancelled", cancelled)] else [], concat(
+    if acknowledged then [named.wire_output("options_applied", applied)] else [], concat(
+    if completion then [named.wire_output("completed", completed)] else [],
+    if has_tools then [named.wire_output("tool_calls", calls)] else []))))
   named.subgraph(scope, inputs, out_ports)
 }
 

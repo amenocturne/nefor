@@ -18,7 +18,7 @@ let follow_task = subgraph(follow, [whole_input("in", follow)], [whole_output("o
 let cancel_task = subgraph(stop, [whole_input("in", stop)], [whole_output("out", stop)])
 let cancelled = subgraph(observe_cancel, [whole_input("in", observe_cancel)], [whole_output("out", observe_cancel)])
 let terminal = subgraph(done, [whole_input("in", done)], [])
-compile_topology((|graph| => add_edges(graph, [
+compile_topology(|graph| => add_edges(graph, [
   edge(subgraph(task, [], [whole_output("out", task)]), "out", parent, "task"),
   edge(subgraph(queued, [], [whole_output("out", queued)]), "out", parent, "task"),
 edge(parent, "answer", callbacks, "in"),
@@ -31,4 +31,4 @@ edge(parent, "cancelled", cancelled, "in"),
 edge(cancelled, "out", terminal, "in"),
 edge(callbacks, "out", subgraph(keep_alive, [whole_input("in", keep_alive)], [whole_output("out", keep_alive)]), "in"),
 edge(subgraph(keep_alive, [whole_input("in", keep_alive)], [whole_output("out", keep_alive)]), "out", terminal, "in"),
-])) : fn(Graph) -> Graph)
+]))

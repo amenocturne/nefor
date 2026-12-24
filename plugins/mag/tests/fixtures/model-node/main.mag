@@ -18,7 +18,7 @@ let done = identity<Result<AgentError, TextAnswer>>("done-trigger") *> script("d
 let barrier = subgraph(done, [whole_input("in", done)], [whole_output("out", done)])
 let result = output<ProcessResult>("result")
 let terminal = subgraph(result, [whole_input("in", result)], [])
-compile_topology((|topology| => add_edges(topology, [
+compile_topology(|topology| => add_edges(topology, [
   edge(prompt("A"), "out", model, "prompt"),
   edge(prompt("B"), "out", model, "prompt"),
   edge(prompt("C"), "out", model, "prompt"),
@@ -26,4 +26,4 @@ compile_topology((|topology| => add_edges(topology, [
   round_edge(execute, "results", model, "tool_results"),
   edge(model, "answer", barrier, "in"),
   edge(barrier, "out", terminal, "in"),
-])) : fn(Graph) -> Graph)
+]))
