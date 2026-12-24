@@ -17,7 +17,20 @@ pub async fn run_composition(
 ) -> anyhow::Result<()> {
     let stdin = io::stdin();
     let endpoint = UnixStream::from(stdin.as_fd().try_clone_to_owned()?);
-    if !endpoint.peer_addr()?.is_unnamed() || !endpoint.local_addr()?.is_unnamed() {
+    let peer = match endpoint.peer_addr() {
+        // Stopped while starting: the engine is gone, and there is nobody to run a config for.
+        // macOS says EINVAL for it.
+        Err(error)
+            if matches!(
+                error.raw_os_error(),
+                Some(libc::EINVAL) | Some(libc::ENOTCONN)
+            ) =>
+        {
+            return Ok(())
+        }
+        peer => peer?,
+    };
+    if !peer.is_unnamed() || !endpoint.local_addr()?.is_unnamed() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "expected an anonymous Unix socket pair",
