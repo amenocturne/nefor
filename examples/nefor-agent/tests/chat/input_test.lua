@@ -1,6 +1,6 @@
 -- The input line and the keys: what is sent, what waits, and how the person stops
 -- things, quits or goes to another session.
-local T = dofile(_repo_root .. "/tests/lua/chat/harness.lua")
+local T = dofile(_repo_root .. "/examples/nefor-agent/tests/chat/harness.lua")
 local eq = T.eq
 
 -- === Prompts ===

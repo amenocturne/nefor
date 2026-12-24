@@ -1,4 +1,4 @@
-//! Runs the standalone frontend Lua checks under `tests/lua/frontend/`.
+//! Runs the standalone frontend Lua checks under `frontend/`.
 //!
 //! Each file installs its own `nefor`/`tui` stubs and resolves modules from
 //! the repository root it receives as `arg[1]`, the way `lua <file> <root>`
@@ -10,7 +10,7 @@ use mlua::Lua;
 
 #[test]
 fn example_agent_mag_pin_matches_the_locked_mag_commit() {
-    let packages = include_str!("../../examples/nefor-agent/config/packages.lua");
+    let packages = include_str!("../config/packages.lua");
     let lua = Lua::new();
     let configure = lua.load(packages).eval::<mlua::Function>().unwrap();
     let configured: mlua::Table = configure.call(lua.create_table().unwrap()).unwrap();
@@ -18,7 +18,7 @@ fn example_agent_mag_pin_matches_the_locked_mag_commit() {
     let pin: mlua::Table = mag.get("pin").unwrap();
     assert_eq!(pin.get::<String>("kind").unwrap(), "commit");
 
-    let lock = include_str!("../../Cargo.lock");
+    let lock = include_str!("../../../Cargo.lock");
     let mag_package = lock
         .split("[[package]]")
         .find(|package| package.lines().any(|line| line.trim() == "name = \"mag\""))
@@ -45,7 +45,7 @@ fn example_agent_mag_pin_matches_the_locked_mag_commit() {
 
 #[test]
 fn example_agent_declares_the_workspace_engine_version() {
-    let init = include_str!("../../examples/nefor-agent/init.lua");
+    let init = include_str!("../init.lua");
     let declaration = concat!(
         "local compatible_engine = \"",
         env!("CARGO_PKG_VERSION"),
@@ -63,7 +63,7 @@ fn repo_root() -> PathBuf {
 
 fn run_frontend_lua(name: &str) {
     let root = repo_root();
-    let path = root.join("tests/lua/frontend").join(name);
+    let path = root.join("examples/nefor-agent/tests/frontend").join(name);
     let source =
         std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
     let lua = Lua::new();
@@ -76,7 +76,7 @@ fn run_frontend_lua(name: &str) {
         .set_name(format!("@{}", path.display()))
         .exec()
     {
-        panic!("tests/lua/frontend/{name} failed:\n{error}");
+        panic!("frontend/{name} failed:\n{error}");
     }
 }
 
@@ -104,9 +104,9 @@ frontend_lua_tests! {
 
 #[test]
 fn every_frontend_lua_file_has_a_test() {
-    let dir = repo_root().join("tests/lua/frontend");
+    let dir = repo_root().join("examples/nefor-agent/tests/frontend");
     let mut files: Vec<String> = std::fs::read_dir(&dir)
-        .expect("read tests/lua/frontend")
+        .expect("read the folder")
         .map(|entry| entry.expect("dir entry").file_name().into_string().unwrap())
         .filter(|name| name.ends_with(".lua"))
         .collect();

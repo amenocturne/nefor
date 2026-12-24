@@ -1,6 +1,18 @@
 -- What a provider counts of its accounts: a plan, and the cost of a session in two currencies.
 local agent_side = require("libs.compositors.provider").agent_side
 
+local sent = {}
+nefor.engine.send = function(payload)
+  local message = nefor.json.decode(payload)
+  sent[#sent + 1] = { from = message.from, kind = message.body.kind, body = message.body }
+end
+-- What was published since the last call.
+local function published()
+  local new = sent
+  sent = {}
+  return new
+end
+
 local function options()
   return {
     conversations = { context = function() return { messages = {}, watermark = 0 } end },
@@ -50,7 +62,7 @@ local meter = new()
 
 meter.side.accounts.limits_changed { plan = "plus", windows = {} }
 assert(meter.reading("plan").plan == "plus")
-local change = _test.sent()
+local change = published()
 assert(#change == 1 and change[1].kind == "account_usage.values" and #change[1].body.values == 1)
 
 -- === Prices ===
@@ -60,7 +72,7 @@ on_event { kind = "usage", completion_id = "same", usage = { prompt_tokens = 11,
   extensions = { cost_a = 1e-7, cost_b = 2e-7, byok_b = false } } }
 assert(meter.reading("a").amount == "0.0000001" and meter.reading("b").amount == "0.0000002")
 local saw_a, saw_b = false, false
-for _, event in ipairs(_test.sent()) do
+for _, event in ipairs(published()) do
   if event.kind == "meter.usage.a.recorded" then
     saw_a = event.body.amount == "0.0000001" and event.body.currency == "USD"
   elseif event.kind == "meter.usage.b.recorded" then
@@ -71,7 +83,7 @@ for _, event in ipairs(_test.sent()) do
 end
 assert(saw_a and saw_b)
 on_event { kind = "completed", model = "one" }
-local completed = _test.sent()
+local completed = published()
 assert(#completed == 1 and completed[1].body.latest_response_usage.total_tokens == 18)
 assert(completed[1].body.model == "one")
 
@@ -84,7 +96,7 @@ for _, event in ipairs {
   { kind = "failed", message = "failed response" },
 } do
   on_event(event)
-  for _, emitted in ipairs(_test.sent()) do assert(emitted.body.latest_response_usage == nil) end
+  for _, emitted in ipairs(published()) do assert(emitted.body.latest_response_usage == nil) end
 end
 
 -- A contradiction makes only its own total unknown, for the rest of the session.
@@ -98,10 +110,10 @@ assert(meter.reading("a").kind == "unknown" and meter.reading("b").amount == "0.
 
 -- A query is answered with what is known. The limits are asked for if they never came.
 local function query(target, ...)
-  _test.sent()
+  published()
   limits_asked = {}
   target.side.handle { kind = "account_usage.query", usage_ids = { ... } }
-  return _test.sent()
+  return published()
 end
 local answers = query(meter, "meter/plan", "meter/b")
 assert(#limits_asked == 0 and #answers == 1 and #answers[1].body.values == 2)
@@ -112,13 +124,13 @@ answers = query(fresh, "meter/plan", "meter/b", "other/total")
 assert(#limits_asked == 1 and #answers == 1)
 assert(#answers[1].body.values == 1 and answers[1].body.values[1].usage_id == "meter/b")
 limits_asked[1](nil, { code = "unauthorized", message = "not connected" })
-assert(_test.sent()[1].body.values[1].usage.reason == "not connected")
+assert(published()[1].body.values[1].usage.reason == "not connected")
 query(fresh, "meter/plan")
 limits_asked[1](nil, { code = "lost", message = "it exited with 9" })
-assert(_test.sent()[1].body.values[1].usage.reason == "provider_transport_lost")
+assert(published()[1].body.values[1].usage.reason == "provider_transport_lost")
 query(fresh, "meter/plan")
 limits_asked[1] { plan = "pro" }
-assert(_test.sent()[1].body.values[1].usage.plan == "pro")
+assert(published()[1].body.values[1].usage.plan == "pro")
 
 -- === A resumed session ===
 
@@ -130,7 +142,7 @@ end
 local resumed = new()
 local charges = { saved("one", "0.1"), saved("two", "0.2"), saved("one", "0.1"), saved("elsewhere", "9", "other") }
 resumed.side.read_old(charges, #charges)
-assert(#_test.sent() == 0 and resumed.reading("a").amount == "0.3")
+assert(#published() == 0 and resumed.reading("a").amount == "0.3")
 resumed.charge("more", "three", { cost_a = 99.7000001, cost_b = 1, byok_b = false })
 assert(resumed.reading("a").amount == "100.0000001")
 
@@ -144,7 +156,7 @@ assert(damaged.reading("a").reason == "malformed_contribution_record")
 -- One that arrives after a cancel still counts, but doesn't stand for the one of B.
 local concurrent = new()
 local a, b = concurrent.ask("A"), concurrent.ask("B")
-_test.sent()
+published()
 concurrent.side.handle { kind = "conversation.provider.cancel", request_id = "A" }
 assert(#concurrent.cancelled == 1)
 a { kind = "usage", completion_id = "charge-A", usage = { extensions = { cost_a = 0.25, cost_b = 1, byok_b = false } } }
@@ -155,7 +167,7 @@ assert(concurrent.reading("a").reason == "authoritative_usage_missing")
 -- The session file says so too, so a reopened session doesn't show the 0.25.
 concurrent.charge("later", "charge-later", { cost_a = 1, cost_b = 1, byok_b = false })
 local lost, written = {}, {}
-for i, row in ipairs(_test.sent()) do
+for i, row in ipairs(published()) do
   if row.body.unknown then lost[row.body.usage_id] = row.body.request_id end
   written[i] = { origin = "step", payload = nefor.json.encode { type = "event", from = row.from, body = row.body } }
 end

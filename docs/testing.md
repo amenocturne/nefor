@@ -7,6 +7,11 @@ of the two a Rust target belongs to, so a new target needs no registration
 anywhere. A test that isn't a Cargo target gets a recipe in `just/test.just`, and
 is added to the `default` recipe there.
 
+A test that starts the agent example or loads its files belongs to
+`examples/nefor-agent/tests/`. The Rust ones there are targets of the executor's
+package, whose Cargo.toml lists them by path. The release and `just install` leave
+that folder out.
+
 `tools/run-cargo-tests.ts` builds the Rust test programs once and runs them from
 their package folders: several at a time in the default lane, one at a time in the
 full lane, where some tests measure time. It prints each program's output when the

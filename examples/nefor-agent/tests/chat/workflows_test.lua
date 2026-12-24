@@ -1,6 +1,6 @@
 -- Workflows on screen: the sidebar with their nodes, and the inspector that shows
 -- what one of them was given, did and answered.
-local T = dofile(_repo_root .. "/tests/lua/chat/harness.lua")
+local T = dofile(_repo_root .. "/examples/nefor-agent/tests/chat/harness.lua")
 local eq = T.eq
 
 local AGENT = {

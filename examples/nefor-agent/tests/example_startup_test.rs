@@ -1,4 +1,4 @@
-//! Contracts for the shared startup parser and the readiness library.
+//! How the example starts: its arguments, its settings, and what stops it.
 
 use std::path::PathBuf;
 
@@ -52,7 +52,7 @@ fn lua_with_libraries() -> Lua {
 fn a_wrong_setting_stops_the_example_and_is_named() {
     run_lua_test(
         &lua_with_libraries(),
-        &repo_root().join("tests/lua/nefor-agent/settings_test.lua"),
+        &repo_root().join("examples/nefor-agent/tests/startup/settings_test.lua"),
     );
 }
 
@@ -60,14 +60,13 @@ fn a_wrong_setting_stops_the_example_and_is_named() {
 fn example_startup_parser_and_mode_application() {
     let lua = lua_with_libraries();
     let root = repo_root();
-    run_lua_test(&lua, &root.join("tests/lua/nefor-agent/startup_test.lua"));
     run_lua_test(
         &lua,
-        &root.join("tests/lua/nefor-agent/startup_readiness_test.lua"),
+        &root.join("examples/nefor-agent/tests/startup/startup_test.lua"),
     );
     run_lua_test(
         &lua,
-        &root.join("tests/lua/nefor-agent/process_loss_test.lua"),
+        &root.join("examples/nefor-agent/tests/startup/process_loss_test.lua"),
     );
 
     // The example cannot require a library the shared tree does not ship.
@@ -162,7 +161,7 @@ async fn run_example(fixture: &str, args: &[&str]) -> std::process::Output {
             .expect("link built plugin");
     }
     let executor = std::path::Path::new(env!("CARGO_BIN_EXE_nefor-lua-executor"));
-    let config = root.join("engine/tests/example_startup");
+    let config = root.join("examples/nefor-agent/tests/example_startup");
     // These probes stop before installing actors, so there is no frontend
     // to connect or session to flush. Never start the live provider commands.
     let mut command = if matches!(
@@ -203,7 +202,7 @@ async fn run_example(fixture: &str, args: &[&str]) -> std::process::Output {
         .env("NEFOR_STARTUP_EXAMPLE", &example)
         .env(
             "NEFOR_TEST_EXAMPLE_FIXTURE",
-            root.join("engine/tests/example_startup/fixture.lua"),
+            root.join("examples/nefor-agent/tests/example_startup/fixture.lua"),
         )
         .env("NEFOR_CONFIG_DIR", &config)
         .env("NEFOR_DATA_DIR", &data);

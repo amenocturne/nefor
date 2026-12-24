@@ -1,6 +1,6 @@
 -- Choosing a model: what /model asks for, whose word counts, and what of the
 -- model the status line shows.
-local T = dofile(_repo_root .. "/tests/lua/chat/harness.lua")
+local T = dofile(_repo_root .. "/examples/nefor-agent/tests/chat/harness.lua")
 local eq = T.eq
 
 -- Asking is not choosing: the provider has to accept.

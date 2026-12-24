@@ -1,4 +1,4 @@
-//! Contracts for loading role prompts and keeping the shipped example portable.
+//! The prompts this example ships must fit everyone who copies it.
 
 use std::path::PathBuf;
 
@@ -14,44 +14,6 @@ fn repo_root() -> PathBuf {
         .parent()
         .expect("repo root is one level above engine")
         .to_path_buf()
-}
-
-fn set_package_path(lua: &Lua) -> mlua::Result<()> {
-    let example = repo_root().join("tests/lua/lead-workflow/fixtures");
-    let example_str = example.display().to_string();
-    let lua_root = lua_dir();
-    let lua_root_str = lua_root.display().to_string();
-    let script = format!(
-        r#"
-        ROLE_FIXTURE = "{example}/prompts"
-        package.path = table.concat({{
-          "{lua_root}/?.lua",
-          "{lua_root}/?/init.lua",
-          package.path,
-        }}, ";")
-        "#,
-        example = example_str,
-        lua_root = lua_root_str,
-    );
-    lua.load(&script).exec()
-}
-
-#[test]
-fn example_lead_role_smoke() {
-    let lua = Lua::new();
-    set_package_path(&lua).expect("set package.path");
-
-    let test_path = repo_root().join("tests/lua/lead-workflow/role_test.lua");
-    let src = std::fs::read_to_string(&test_path)
-        .unwrap_or_else(|e| panic!("read {}: {e}", test_path.display()));
-
-    if let Err(e) = lua
-        .load(&src)
-        .set_name(test_path.display().to_string())
-        .exec()
-    {
-        panic!("lead_role_test.lua failed:\n{e}");
-    }
 }
 
 fn personal_reference(text: &str) -> Option<&'static str> {
@@ -111,15 +73,15 @@ fn shipped_role_prompts_contain_no_personal_references() {
     for (source, text) in [
         (
             "prompt-sources/lead.md",
-            include_str!("../../examples/nefor-agent/prompt-sources/lead.md"),
+            include_str!("../prompt-sources/lead.md"),
         ),
         (
             "prompt-sources/worker.md",
-            include_str!("../../examples/nefor-agent/prompt-sources/worker.md"),
+            include_str!("../prompt-sources/worker.md"),
         ),
         (
             "prompt-sources/shared.md",
-            include_str!("../../examples/nefor-agent/prompt-sources/shared.md"),
+            include_str!("../prompt-sources/shared.md"),
         ),
     ] {
         assert_public_prompt(source, text);

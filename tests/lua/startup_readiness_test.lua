@@ -151,7 +151,6 @@ do
   assert_eq(barrier.snapshot().ready, false, "a targeted registration is not the public catalog")
   register(tool_gate)
   assert_eq(barrier.snapshot().ready, true, "the configured gate's live broadcast supplies the catalog")
-  nefor.bus = nil
 end
 
 print("startup_readiness_test: all assertions passed")

@@ -326,7 +326,7 @@ end
             {
                 dir.join("fixture-config/mock-provider/acceptance.lua")
             } else {
-                root().join("engine/tests/agentic_cli_mock_e2e/provider.lua")
+                root().join("examples/nefor-agent/tests/agentic_cli_mock_e2e/provider.lua")
             },
         )
         .env("OPENAI_PROVIDER_API_KEY", "offline-sentinel")
@@ -2520,7 +2520,7 @@ fn unusable_tool_call_answers_with_the_callers_available_tools() {
     }
     let dir = isolated_example("unknown-tool-");
     std::fs::copy(
-        root().join("engine/tests/agentic_cli_mock_e2e/unknown_tool_provider.lua"),
+        root().join("examples/nefor-agent/tests/agentic_cli_mock_e2e/unknown_tool_provider.lua"),
         dir.join("fixture-config/mock-provider/acceptance.lua"),
     )
     .unwrap();
@@ -2595,9 +2595,10 @@ fn mag_apply_keeps_the_file_name_the_model_gave() {
         return;
     }
     let dir = isolated_example("mag-file-name-");
-    let content = include_str!("../../plugins/openai/tests/fixtures/mag_apply_locate_content.mag");
+    let content =
+        include_str!("../../../plugins/openai/tests/fixtures/mag_apply_locate_content.mag");
     let provider = std::fs::read_to_string(
-        root().join("engine/tests/agentic_cli_mock_e2e/mag_file_name_provider.lua"),
+        root().join("examples/nefor-agent/tests/agentic_cli_mock_e2e/mag_file_name_provider.lua"),
     )
     .unwrap();
     assert_eq!(provider.matches("__MAG_PROGRAM__").count(), 1);
@@ -3136,7 +3137,7 @@ fn stage_containment_driver(dir: &Path, policy: Option<&str>) {
     let policy = match policy {
         Some(policy) => format!(
             "assert(loadfile({:?}))()({policy:?})",
-            root().join("engine/tests/file_approval_order/write_policy_fixture.lua"),
+            root().join("examples/nefor-agent/tests/file_approval_order/write_policy_fixture.lua"),
         ),
         None => "function(_, value) return value end".to_owned(),
     };
@@ -3192,7 +3193,7 @@ fn stage_write_policy_fixture(dir: &Path, policy: &str) {
         dir.join("fixture-config/test-fixture.lua"),
         format!(
             "return assert(loadfile({:?}))()({policy:?})\n",
-            root().join("engine/tests/file_approval_order/write_policy_fixture.lua"),
+            root().join("examples/nefor-agent/tests/file_approval_order/write_policy_fixture.lua"),
         ),
     )
     .unwrap();
@@ -3399,7 +3400,7 @@ fn a_read_only_agents_workflows_are_decided_by_its_policy_in_every_mode() {
 fn check_read_only_agents_workflows(mode: &str) {
     let dir = isolated_example("approval-policy-");
     std::fs::copy(
-        root().join("engine/tests/agentic_cli_mock_e2e/approval_policy_provider.lua"),
+        root().join("examples/nefor-agent/tests/agentic_cli_mock_e2e/approval_policy_provider.lua"),
         dir.join("fixture-config/mock-provider/acceptance.lua"),
     )
     .unwrap();
@@ -3822,7 +3823,7 @@ fn first_project_action_announces_skills_to_its_agent_only() {
     std::fs::create_dir_all(root_skill.parent().unwrap()).unwrap();
     std::fs::write(root_skill, "disposable fixture").unwrap();
     std::fs::copy(
-        root().join("engine/tests/agentic_cli_mock_e2e/project_skills_provider.lua"),
+        root().join("examples/nefor-agent/tests/agentic_cli_mock_e2e/project_skills_provider.lua"),
         dir.join("fixture-config/mock-provider/acceptance.lua"),
     )
     .unwrap();
@@ -4232,7 +4233,7 @@ fn worker_waits_for_its_workflow_before_its_answer_counts() {
     }
     let dir = isolated_example("waiting-worker-");
     std::fs::copy(
-        root().join("engine/tests/agentic_cli_mock_e2e/waiting_worker_provider.lua"),
+        root().join("examples/nefor-agent/tests/agentic_cli_mock_e2e/waiting_worker_provider.lua"),
         dir.join("fixture-config/mock-provider/acceptance.lua"),
     )
     .unwrap();
@@ -4354,7 +4355,7 @@ fn example_dispatch_preserves_file_order_across_authentic_process_exit() {
         std::fs::write(dir.join("edited.txt"), "seed").unwrap();
         std::fs::write(
             dir.join("file-loss.mag"),
-            include_str!("file_approval_order/program.mag"),
+            include_str!("../../../engine/tests/file_approval_order/program.mag"),
         )
         .unwrap();
         std::fs::write(
@@ -4463,7 +4464,7 @@ return function(phase, value)
   return value
 end
 "#,
-                policy = root().join("engine/tests/file_approval_order/write_policy_fixture.lua"),
+                policy = root().join("examples/nefor-agent/tests/file_approval_order/write_policy_fixture.lua"),
                 driver = config.join("file-loss-driver.lua"),
             ),
         )
@@ -6367,7 +6368,7 @@ fn example_containment_uses_actual_cwd_and_never_replays_native_writes() {
         let config = dir.join("fixture-config");
         fs::write(
             dir.join("file-containment.mag"),
-            include_str!("file_approval_order/program.mag"),
+            include_str!("../../../engine/tests/file_approval_order/program.mag"),
         )
         .unwrap();
         fs::write(
@@ -6552,7 +6553,7 @@ fn example_explicit_caller_roots_select_writes_without_expanding_containment() {
     let config = dir.join("fixture-config");
     std::fs::write(
         dir.join("file-containment.mag"),
-        include_str!("file_approval_order/program.mag"),
+        include_str!("../../../engine/tests/file_approval_order/program.mag"),
     )
     .unwrap();
     std::fs::write(
@@ -6662,7 +6663,7 @@ fn stage_actor_probe(dir: &Path, phase: &str) {
     let config = dir.join("fixture-config");
     fs::write(
         config.join("actor-probe.lua"),
-        include_str!("../../tests/lua/sessions/example_engine_state_probe.lua"),
+        include_str!("../../../tests/lua/sessions/example_engine_state_probe.lua"),
     )
     .unwrap();
     fs::write(
@@ -6708,7 +6709,7 @@ end
             config.join("mock-provider/acceptance.lua"),
             format!(
                 "CASE = 'resume-compacted'; DIR = '.'\n{answers}\n{}",
-                include_str!("compaction_process/provider.lua"),
+                include_str!("../../../engine/tests/compaction_process/provider.lua"),
                 answers = if phase == "compact-live" {
                     "RESUME_ANSWERS = {'mock answer', 'retained compaction tail answer'}"
                 } else {

@@ -1,6 +1,6 @@
 -- What others tell the person: errors, notices over the screen, questions about
 -- tool calls, retries, compactions and the instruction files the lead read.
-local T = dofile(_repo_root .. "/tests/lua/chat/harness.lua")
+local T = dofile(_repo_root .. "/examples/nefor-agent/tests/chat/harness.lua")
 local eq = T.eq
 
 do -- an actor of the config can write these by hand, with anything in them, and the screen goes on

@@ -1,6 +1,6 @@
 -- What the transcript shows of a conversation: while it happens, after a rewind,
 -- and when its session is opened again.
-local T = dofile(_repo_root .. "/tests/lua/chat/harness.lua")
+local T = dofile(_repo_root .. "/examples/nefor-agent/tests/chat/harness.lua")
 local eq = T.eq
 
 -- A session with a bit of everything. Its file opens to the same transcript.

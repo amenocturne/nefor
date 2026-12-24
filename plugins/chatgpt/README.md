@@ -26,7 +26,7 @@ one.
 
 The library knows nothing of a config: no bus, no conversations, no approvals. To test
 what uses it, put a table with the same functions in its place, as
-`tests/lua/nefor-agent/chatgpt_test.lua` does.
+`examples/nefor-agent/tests/providers/chatgpt_test.lua` does.
 
 It talks to the backend of ChatGPT (`https://chatgpt.com/backend-api/codex`), the way Codex
 does. For OpenAI's API with a key, use `plugins/openai`.

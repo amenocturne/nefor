@@ -31,5 +31,5 @@ if os.getenv('NEFOR_FLOW_REOPEN') == '1' then
     return mock.text('fresh private status checked')
   end }
 else
-  return dofile(os.getenv('NEFOR_DEV_DIR') .. '/engine/tests/agentic_cli_mock_e2e/terminal_mag_provider.lua')
+  return dofile(os.getenv('NEFOR_DEV_DIR') .. '/examples/nefor-agent/tests/agentic_cli_mock_e2e/terminal_mag_provider.lua')
 end

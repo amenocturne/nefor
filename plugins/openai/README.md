@@ -25,7 +25,7 @@ next one. Each `start` has a program of its own, so a config can use several ser
 
 The library knows nothing of a config: no bus, no conversations, no approvals. To test
 what uses it, put a table with the same functions in its place, as
-`tests/lua/nefor-agent/openai_test.lua` does.
+`examples/nefor-agent/tests/providers/openai_test.lua` does.
 
 A key goes to the program over its input, not as an argument, where everybody on the
 machine could read it. A service that wants the key under a header of its own gets it with

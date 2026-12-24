@@ -1,6 +1,6 @@
 -- The line under the input: the permission mode, the model, how full its context
 -- is, and what the accounts have used, with /usage.
-local T = dofile(_repo_root .. "/tests/lua/chat/harness.lua")
+local T = dofile(_repo_root .. "/examples/nefor-agent/tests/chat/harness.lua")
 local eq = T.eq
 
 -- === How full the context is ===

@@ -47,7 +47,7 @@ fn run(file: &str) {
     .exec()
     .unwrap();
     lua.load(ENGINE).exec().unwrap();
-    let path = root.join("tests/lua").join(file);
+    let path = root.join("examples/nefor-agent/tests/providers").join(file);
     lua.load(std::fs::read_to_string(&path).unwrap())
         .set_name(path.display().to_string())
         .exec()
@@ -56,20 +56,10 @@ fn run(file: &str) {
 
 #[test]
 fn an_openai_provider_of_the_agent_can_be_an_ordinary_table() {
-    run("nefor-agent/openai_test.lua");
+    run("openai_test.lua");
 }
 
 #[test]
 fn a_chatgpt_provider_of_the_agent_can_be_an_ordinary_table() {
-    run("nefor-agent/chatgpt_test.lua");
-}
-
-#[test]
-fn a_provider_counts_what_its_accounts_have_used() {
-    run("nefor-agent/provider_accounts_test.lua");
-}
-
-#[test]
-fn a_provider_request_carries_one_history_and_its_media_once_after_rewind() {
-    run("provider_wire_test.lua");
+    run("chatgpt_test.lua");
 }

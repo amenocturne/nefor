@@ -20,6 +20,11 @@ fn workflow() {
 }
 
 #[test]
+fn role() {
+    lua_file::run("lead-workflow/role_test.lua");
+}
+
+#[test]
 fn history() {
     lua_file::run("lead-workflow/history_test.lua");
 }

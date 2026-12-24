@@ -1,3 +1,5 @@
+package.path = _repo_root .. "/plugins/openai/lua/?/init.lua;" .. _repo_root .. "/plugins/chatgpt/lua/?/init.lua;"
+  .. package.path
 local manager = require("libs.conversation-manager")
 local projection = require("libs.conversation-manager.projection")
 local domain = manager.domain

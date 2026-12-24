@@ -6,7 +6,7 @@ local frames, sent, exits, flushes = {}, {}, {}, 0
 local receive, observe, deliver
 nefor.engine.defer = function(f) f() end
 nefor.process = { after = function() end }
-nefor.bus.on_event = function(_, f) observe = f end
+nefor.bus = { on_event = function(_, f) observe = f end }
 local usage = { command_ids = { "quota" } }
 local submit = require("frontend.chat.commands").build(require("frontend.chat.slash").bind(usage), usage)
 local commands = require("frontend.chat.state").new()

@@ -3,32 +3,36 @@
 #[path = "../../../executor/tests/support/lua_file.rs"]
 mod lua_file;
 
+fn run(file: &str) {
+    lua_file::run(&format!("../../examples/nefor-agent/tests/chat/{file}"));
+}
+
 #[test]
 fn transcript() {
-    lua_file::run("chat/transcript_test.lua");
+    run("transcript_test.lua");
 }
 
 #[test]
 fn input() {
-    lua_file::run("chat/input_test.lua");
+    run("input_test.lua");
 }
 
 #[test]
 fn choosing_a_model() {
-    lua_file::run("chat/model_test.lua");
+    run("model_test.lua");
 }
 
 #[test]
 fn status_line() {
-    lua_file::run("chat/statusline_test.lua");
+    run("statusline_test.lua");
 }
 
 #[test]
 fn workflows() {
-    lua_file::run("chat/workflows_test.lua");
+    run("workflows_test.lua");
 }
 
 #[test]
 fn notices() {
-    lua_file::run("chat/notices_test.lua");
+    run("notices_test.lua");
 }
