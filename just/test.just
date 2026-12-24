@@ -3,9 +3,9 @@ set working-directory := ".."
 _help:
     @"{{just_executable()}}" --list test
 
-# Exercise the test owner and recipe guards with synthetic processes only.
+# Check that tests cannot reach the terminal, hang forever or leave processes behind.
 tty-isolation:
-    $test_guard uv run --offline --no-project --no-python-downloads python -I -S tests/tui/test_session_isolation.py "{{just_executable()}}"
+    bun test --no-env-file --timeout 20000 ./tools/run-isolated.test.ts
 
 # Check across a real resume, with debug binaries, that the wrapper's session
 # handoff never re-sends saved rows to a process.
@@ -23,22 +23,17 @@ wrapper-supervisor:
 prune-worktrees:
     bun test --no-env-file --timeout 60000 ./tools/prune-worktrees.test.ts
 
-# Exercise the fail-closed checker against repository-owned negative fixtures.
-lanes-checker:
-    tools/test-test-lanes-checker.sh
-
 # Verify source, artifact, and Brew example agent routing with local stubs.
 install-routes:
     bash tools/test-install-routes.sh
 
-# Run the bounded deterministic lane.
+# Run everything that needs no feature. The timeout is in seconds, for each Rust test program.
 [parallel]
-default timeout="7200": source-prerequisites _check-lanes tty-isolation lanes-checker install-routes package-release docs session-inspector prune-worktrees (_default-cargo timeout)
+default timeout="600": source-prerequisites tty-isolation install-routes package-release docs session-inspector prune-worktrees (_default-cargo timeout)
 
 # One at a time: each of these builds binaries the others run.
 _default-cargo timeout: wrapper-next-session wrapper-supervisor
-    @echo "=== TEST LANE: default deterministic ==="
-    cargo run --quiet -p nefor-cargo-test-harness -- --lane default "{{timeout}}"
+    bun --no-env-file tools/run-cargo-tests.ts default "{{timeout}}"
 
 # Validate local Markdown links and anchors without network access.
 docs:
@@ -119,9 +114,9 @@ tui-all: tui-chat tui-scenarios
 tui-chat: tui
     $test_guard cargo test -p nefor-lua-executor --test frontend_lua_test --test chat_workflow_controls_test --test plugin_libs_test
 
-# Run all deterministic targets and operational checks.
+# Run everything. The timeout is in seconds, for each Rust test program.
 [positional-arguments]
-full timeout="7200": source-prerequisites _check-lanes tty-isolation wrapper-next-session wrapper-supervisor lanes-checker install-routes package-release prune-worktrees
+full timeout="1800": source-prerequisites tty-isolation wrapper-next-session wrapper-supervisor install-routes package-release prune-worktrees
     bun --no-env-file tools/test-full.ts "$@"
 
 # Validate that a built workspace becomes a complete installable distribution.
@@ -145,15 +140,15 @@ mag-kernel *args:
 session-inspector:
     bun test ./tools/session-inspector/server.test.ts
 
-# Focused MAG plugin target through prepared binaries and the watchdog.
+# One MAG plugin integration target; the arguments after it go to the test program.
 [positional-arguments]
 mag target="mag_plugin_default" *args:
-    bun --no-env-file tools/test-plugin.ts mag-plugin "$@"
+    target="$1"; shift; $test_guard cargo test -p mag-plugin --features full-tests --test "$target" -- "$@"
 
-# Focused basic-tools target through prepared binaries and the watchdog.
+# One basic-tools integration target; the arguments after it go to the test program.
 [positional-arguments]
 basic-tools target="basic_tools_default" *args:
-    bun --no-env-file tools/test-plugin.ts basic-tools "$@"
+    target="$1"; shift; $test_guard cargo test -p basic-tools-plugin --features full-tests --test "$target" -- "$@"
 
 # Separate-process canonical compaction acceptance, with deterministic native mock only.
 compaction: _build-headless
@@ -171,9 +166,6 @@ source-prerequisites:
 [positional-arguments]
 package-release *args:
     tools/test-package-release.sh "$@"
-
-_check-lanes:
-    "{{just_executable()}}" check test-lanes
 
 _build-headless:
     "{{just_executable()}}" build headless

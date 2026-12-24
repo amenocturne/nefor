@@ -5,7 +5,7 @@ _help:
 
 # Run pre-commit checks and fast tests.
 default: static
-    "{{just_executable()}}" test::docs test::fast check::test-lanes test::tty-isolation
+    "{{just_executable()}}" test::docs test::fast test::tty-isolation
 
 # The part of `default` that `just test default` doesn't also run.
 static: engine-boundary
@@ -14,10 +14,6 @@ static: engine-boundary
 # Keep Lua and config loading out of the engine.
 engine-boundary:
     bun --no-env-file tools/check-engine-boundary.ts
-
-# Prove that every Cargo and non-Cargo verification target has one lane.
-test-lanes:
-    $test_guard tools/check-test-lanes.sh
 
 # Run the offline black-box flow pack (see tests/flows/README.md).
 [positional-arguments]

@@ -1,5 +1,5 @@
 [workspace]
-members = ["engine", "executor", "wrapper", "crates/*", "plugins/basic-tools", "plugins/chatgpt-provider", "plugins/git-worktree", "plugins/openai", "plugins/mock-plugin", "plugins/nefor-tui", "plugins/tool-gate", "plugins/mag", "tools/test-watchdog", "tools/cargo-test-harness"]
+members = ["engine", "executor", "wrapper", "crates/*", "plugins/basic-tools", "plugins/chatgpt-provider", "plugins/git-worktree", "plugins/openai", "plugins/mock-plugin", "plugins/nefor-tui", "plugins/tool-gate", "plugins/mag"]
 resolver = "2"
 
 [workspace.package]

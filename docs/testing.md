@@ -1,40 +1,17 @@
-# Verification lanes and prepared execution
+# How the tests run
 
-`tools/test-lanes.json` and Cargo target metadata jointly own deterministic test
-membership. Ordinary targets are in the default lane; targets requiring their
-package's `full-tests` feature join the full lane. The lane checker rejects a
-target that cannot be classified from those sources.
+`just test default` runs everything that needs no feature, and is what the
+pre-push hook runs. `just test full` adds the Rust targets behind their package's
+`full-tests` feature and the checks of the built program. Cargo.toml decides which
+of the two a Rust target belongs to, so a new target needs no registration
+anywhere. A test that isn't a Cargo target gets a recipe in `just/test.just`, and
+is added to the `default` recipe there.
 
-The default and full Rust lanes use one prepared-artifact boundary:
-
-1. Cargo metadata identifies workspace targets, package working directories,
-   and lane requirements.
-2. One Cargo producer builds the selected ordinary test executables and every
-   workspace runtime binary, emitting machine-readable artifact paths.
-3. Stable doctests run through a separately labelled Cargo/rustdoc exception.
-   Stable rustdoc cannot persist its executable artifacts for later direct
-   execution.
-4. The harness proves the producer inventory against metadata and writes a
-   read-only manifest. It leaves the executables as the linker signed them: macOS
-   checks a changed executable again before its next start, and parallel steps
-   use the same files.
-5. The harness executes the exact manifest test paths from their package working
-   directories. Default runs several binaries concurrently under one lane
-   deadline. Full runs them serially in manifest order. Each binary has its own
-   watchdog, which streams and captures output, enforces the remaining lane
-   deadline, and terminates process descendants. Full-lane serialized-package
-   arguments come from the same lane registry.
-   Failures are aggregated instead of stopping later executables.
-
-Once the manifest is written, the harness itself starts only the prepared
-watchdog and test executables. Full-lane operational checks that consume runtime
-binaries reuse the prepared target directory and a Cargo metadata snapshot taken
-before it; they must not add a Cargo freshness pass.
-
-Each run preserves its immutable manifest, Cargo JSON, phase logs and
-watchdog output beneath `tmp/prepared-tests/`. These artifacts are the
-evidence boundary for inventory, phase timing, process kind, failures, and
-timeouts.
+`tools/run-cargo-tests.ts` builds the Rust test programs once and runs them from
+their package folders: several at a time in the default lane, one at a time in the
+full lane, where some tests measure time. It prints each program's output when the
+program ends, runs the rest after a failure, and names the failed ones at the end.
+The recipes' `timeout` is the limit in seconds for one test program.
 
 Tests never download anything. The full lane's example scenarios and the
 classifier check run against the released `da` that `packages.lua` pins, so
@@ -42,69 +19,28 @@ classifier check run against the released `da` that `packages.lua` pins, so
 checksum, cached under `~/.cache/nefor-test`) and exports it as
 `NEFOR_TEST_REAL_DA`. A caller-provided `NEFOR_TEST_REAL_DA` is used as it is.
 
-## Controlling-terminal isolation
+## Away from the terminal
 
-Piped stdio alone does not hide `/dev/tty`: direct TUI startup can still change
-that terminal's foreground process group. The guarded Just recipes check both
-stdio and `/dev/tty`. From a terminal they start a checked session; in an
-already isolated environment they exec in place. `check default` invokes formatting and fast tests through a nested
-Just process. Do not repeat those recipes on the same command line.
-`check flows` and `test tui-scenarios` guard the actual runner, not the private
-PTY that `tui-driver` gives each scenario. Prepared targets run in the session
-created and managed by the existing watchdog (its child is still PID = PGID).
+A test that starts a screen can take over the terminal the tests were started
+from, even with its input and output redirected: any program can open `/dev/tty`.
+So the recipes start tests through `tools/run-isolated.ts` (`$test_guard` in the
+recipes), and `run-cargo-tests.ts` starts each test program the same way:
 
-### Launching an isolated campaign
+- the command gets a session of its own, which has no terminal to open;
+- past its time limit it is stopped, with a message that lists the processes that
+  were still running, and the exit code is 124;
+- whatever it left running in its session is stopped when it ends, and when the
+  tests are stopped with Ctrl+C or a signal.
 
-Resolve an installed interpreter with `uv` before starting the campaign and
-use an absolute launcher from the candidate for **both** checkouts. Run the
-launcher before your existing sandbox and `nice` wrapper. Have the campaign
-supervisor start or `exec` the owner itself and signal that PID directly; do not
-put a timeout only around a child of the owner. For example, an A/B record
-subshell migrates `timeout -k 30s 1200s` as follows (`enter` is the absolute
-path to the existing sandbox/nice entry script):
+Time during which the machine sleeps doesn't count towards the limit. A process
+that moves to a session of its own, such as the terminals `tui-driver` opens, is
+its parent's to stop.
+
+For a test command that has no recipe:
 
 ```sh
-py=$(uv run --offline --no-project --no-python-downloads python -I -S -c 'import sys; print(sys.executable)')
-launcher=/absolute/candidate/tools/run-test-detached.py
-(
-  exec "$py" -I -S "$launcher" own --timeout 1200 --kill-after 30 -- \
-    /bin/bash "$enter" "$root" "$checkout" env NEFOR_FLOW_GATE_FIRST="$order" \
-    bun --no-env-file tests/flows/run.ts "$@"
-) </dev/null >"$lane.stdout" 2>"$lane.stderr"
+bun tools/run-isolated.ts --limit 600 cargo test -p nefor-tui
 ```
-
-Keep the original runner arguments, capture taps, and policies when migrating
-an existing lane. For the 90-second preflight with a 5-second kill grace use
-`own --timeout 90 --kill-after 5`; leave both options off for the previously
-uncapped whole flow. Do not copy the A/B deadline onto the whole flow or
-substitute the inner watchdog/test deadlines. When the campaign invokes
-candidate Just recipes, pass `just --no-dotenv test_isolation=require-isolated
-check default` (or `check flows`, including inside any observation shell). This makes
-nested detachment impossible on that route: the recipe either verifies the
-current state and execs in the same session/group, or fails. This Just setting
-is not proof of isolation and requires no environment marker to survive an
-`env -i`. A baseline without the setting just runs its original command under
-the outer owner. `just test tty-isolation` exercises the launcher without
-starting the product.
-
-The owner streams separate stdout and stderr, signals its own test group with
-TERM then KILL, and reaps its exact direct child. On Darwin it repeats KILL
-and checks exact group membership before reaping the leader, within the
-existing one-second post-KILL wait budget (including on supervisor error).
-`group cleanup incomplete` means that the group could not be verified before
-cutoff; a would-be success then returns 125. This check covers forks that stay
-in the owned group, not processes moving between groups during fork or joining
-from a separate group after the observation. It preserves ordinary child
-status; owner cancellation returns `128 + signal`, and a deadline returns 124
-(137 if the direct command needed KILL). On exit, output drain is bounded even
-if an independent writer still holds a capture pipe. The owner reports
-`capture incomplete` on stderr if it could not finish either stream; if it
-cannot report this and the command succeeded, it returns 125 instead. Treat
-that diagnostic as incomplete evidence regardless of the command's status.
-The launcher is not a network sandbox, cannot clean up if it receives SIGKILL,
-and does not take ownership of separate groups such as the driver's private
-PTY session or a watchdog's child session. Their existing lifecycles still
-apply.
 
 ## Compaction consumer and process coverage
 
@@ -178,7 +114,7 @@ assertions on durable records and non-reexecution on reopen.
 
 Retired: the copied Rust/Lua host and its in-process engine/transport, the
 frozen pre-extraction reducer and alternate Lua-terminal composition, and the
-Python witness for the removed terminal stdin/stdout chat protocol. Counter
+witness for the removed terminal stdin/stdout chat protocol. Counter
 fixtures that assert Lua callback dispatch, embedded filesystem/global APIs,
 height-cache/measurement and virtual-window internals, and snapshots coupled
 to the old harness do not define native frontend contracts. Pure drawing,

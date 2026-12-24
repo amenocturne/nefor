@@ -75,10 +75,10 @@ code already does.
 - For an ordinary scoped code commit, run the relevant targeted tests and then `just check default` once. This is the repository-defined completion lane; do not add broader suites merely because the work is being committed. Documentation-only changes need only their relevant documentation checks.
 - Run subsystem recipes such as `just test example`, `just test tui-chat`, only when the affected behavior requires them. Run `just test integration` only for changes crossing the process-level integration boundaries it covers. Reserve `just test full` for changes with an actual cross-workspace blast radius, release validation, or an explicit assignment naming that breadth. Reaching the end of a work unit, verification phase, or commit is not itself a trigger for any broader check. Do not run multiple broad recipes as cumulative reassurance.
 - `just run-example <example>` — build this checkout and run `examples/<example>` with it (debug build), for example `room` or `nefor-agent`. Sets `NEFOR_DEV_DIR`, so the example agent installs nefor from this checkout.
-- `just check default` — formatting, clippy with warnings as errors (as in CI), selene Lua lint, documentation, the focused fast confidence set, and verification-lane completeness; the ordinary scoped pre-commit check.
+- `just check default` — formatting, clippy with warnings as errors (as in CI), selene Lua lint, documentation, and the focused fast confidence set; the ordinary scoped pre-commit check.
 - `just check static` — only the formatting, lints and engine boundary of `just check default`; together with `just test default` it covers all of it.
-- `just test default` — every bounded default deterministic target, including the registered non-Cargo default checks. Bare workspace Cargo exposes the same Rust target membership.
-- `just test full` — every deterministic default and full target plus the registered non-Cargo full checks. Full Cargo targets require their package's `full-tests` feature and remain absent from bare Cargo. Rust targets and runtime helpers are produced once, captured in an immutable manifest, and executed directly through the watchdog; stable doctests are the explicit conventional Cargo/rustdoc exception. See `docs/testing.md`.
+- `just test default` — every Rust target that needs no feature, the same ones as bare `cargo test --workspace`, plus the checks that are not Cargo targets. The pre-push hook runs it.
+- `just test full` — the default ones, the Rust targets behind their package's `full-tests` feature, and the checks of the built program. See `docs/testing.md`.
 - `just lint rust` — workspace-wide Clippy with `-D warnings`, as CI runs it; `just check default` already includes it.
 - `just lint lua` — selene over every tracked Lua file, and our own ast-grep rules from `lint/rules/` (also part of `just check default`); `just lint deps` — cargo-machete for unused Cargo dependencies (CI).
 - `just diagnostics lua [paths]` / `just diagnostics rust` — editor diagnostics (lua-language-server per `.luarc.json`, rust-analyzer); informational, not in CI or any gate. Run `just diagnostics lua <path>` on Lua files you touch and fix what you introduce. `nefor.*` and test-harness globals are declared in `lua/meta/`; a new injected global needs a declaration there. Rust results carry known false positives (inactive code, generated modules).
@@ -95,7 +95,7 @@ for full debugger information, use `CARGO_PROFILE_DEV_DEBUG=2`.
 
 ## Docs
 
-[`docs/architecture.md`](docs/architecture.md) is the current architecture and ownership guide; [`docs/principles.md`](docs/principles.md) the design principles; [`docs/testing.md`](docs/testing.md) the test lanes.
+[`docs/architecture.md`](docs/architecture.md) is the current architecture and ownership guide; [`docs/principles.md`](docs/principles.md) the design principles; [`docs/testing.md`](docs/testing.md) how the tests run.
 
 ## Compatibility policy (pre-public)
 

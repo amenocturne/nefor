@@ -57,7 +57,6 @@ for scenario in "${scenarios[@]}"; do
     --env "NEFOR_CONFIG_DIR=$config_dir" \
     --env "NEFOR_DATA_DIR=$data_dir" \
     --env "CARGO_TARGET_DIR=$target" \
-    --env "NEFOR_PREPARED_TESTS=${prepared}" \
     --env "NEFOR_SESSIONS_DIR=$data_dir/sessions" \
     --env NEFOR_DEFAULT_PROVIDER=mock-plugin \
     --env NEFOR_DEFAULT_MODEL=mock-model \

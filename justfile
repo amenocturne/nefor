@@ -1,6 +1,5 @@
-test_isolation := env("NEFOR_TEST_ISOLATION", "guard")
-export NEFOR_TEST_ISOLATION := test_isolation
-export test_guard := "uv run --offline --no-project --no-python-downloads python -I -S tools/run-test-detached.py " + test_isolation + " --"
+# Away from the terminal, with a time limit, and with nothing left running afterwards.
+export test_guard := "bun --no-env-file tools/run-isolated.ts"
 
 _help:
     @"{{just_executable()}}" --list
