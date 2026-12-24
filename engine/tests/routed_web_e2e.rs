@@ -560,11 +560,7 @@ fn private_histories_keep_same_model_provider_alias_invocations_distinct() {
         "two native request bodies and physical recipients"
     );
     assert_eq!(owned_events, shared_events, "identity and terminal deltas");
-    assert_eq!(
-        owned.len(),
-        2,
-        "no physical request for historical invocation"
-    );
+    assert_eq!(owned.len(), 2, "one physical request per invocation");
     for (index, (authorization, raw)) in owned.iter().enumerate() {
         let alias = if index == 0 { "alias-a" } else { "alias-b" };
         assert_eq!(authorization, &format!("Bearer witness-{alias}"));

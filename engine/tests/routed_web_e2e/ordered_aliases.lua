@@ -3,7 +3,6 @@ package.path = table.concat({ ROOT .. '/lua/?.lua', ROOT .. '/lua/?/init.lua',
   ROOT .. '/plugins/chatgpt-provider/lua/?/init.lua', package.path }, ';')
 local actor = require('core.actor')
 local emit = require('core.envelope').emit_as
-local sessions = require('nefor.session_protocol')
 local protocol = require('nefor.provider_protocol')
 local agent = require('libs.compositors.provider')
 local adapter = require('chatgpt-provider')
@@ -42,10 +41,6 @@ local function generate(id)
   emit('conversation-manager', nil, protocol.generate { request_id = id, conversation_id = cid,
     model = model, provider = selected, approval_policy = 'Default', watermark = seq })
 end
-local function control(constructor, starting)
-  emit('sessions', nil, constructor { session_id = 's', producer_id = 'ordered', request_id = 'open',
-    resume_id = 'resume', from_resume = starting or nil })
-end
 local function finish(code, reason)
   io.stderr:write(reason, '\n')
   nefor.engine.exit(code)
@@ -61,8 +56,6 @@ actor.spawn { name = 'ordered-alias-driver', receive_msg = function(entry)
     ready[b.provider] = true
     if launched or not ready['alias-a'] or not ready['alias-b'] then return end
     launched = true
-    control(sessions.session_start, true)
-    control(sessions.resume_ended)
     fact('created', { provenance = { provider = selected, model = model } })
     message('before', 'before first request')
     generate('first')
