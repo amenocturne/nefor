@@ -380,7 +380,7 @@ end
 -- three hooks as options. Whoever starts the actor can set its `on_stderr` and `on_exit`.
 -- `opts` are those of `agent_side`, and `model`, the client's own, and `has_key`.
 function M.new(name, start, opts)
-  local actor = { name = name, on_stderr = function() end, on_exit = function() end }
+  local actor = { name = name, on_stderr = function(_line) end, on_exit = function(_code) end }
   local function publish(body) emit_as(name, nil, body) end
   local function in_use(model, origin)
     publish(session_protocol.model_selection_ack { provider = name, model = model, selection_origin = origin })

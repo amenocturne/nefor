@@ -1,6 +1,6 @@
 -- Translation between the shared messages and a chatgpt-provider process. It
--- speaks the messages of `libs.compositors.openai-translator`, and adds compaction, the web tools and
--- the account's limits.
+-- speaks the messages of `libs.compositors.openai-translator`, and adds
+-- compaction, the web tools and the account's limits.
 
 local tool_protocol = require("nefor.tool_protocol")
 local message_type = require("nefor.message_type").new

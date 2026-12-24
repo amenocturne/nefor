@@ -3,7 +3,6 @@ local lua_root = assert(os.getenv('FIXTURE_LUA_ROOT'))
 local config_root = './example'
 package.path = config_root .. '/?.lua;' .. config_root .. '/?/init.lua;'
   .. lua_root .. '/?.lua;' .. lua_root .. '/?/init.lua'
-local config = assert(require('runtime.settings').resolve(require('config.settings'), {}, {}))
 local phase = assert(os.getenv('FIXTURE_PHASE'))
 local restored = os.getenv('FIXTURE_SESSION_ID')
 local actor = require('core.actor')

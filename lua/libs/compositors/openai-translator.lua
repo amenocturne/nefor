@@ -1,6 +1,5 @@
--- Translation between the shared messages and a process that speaks the messages
--- ChatGPT's and the mock's programs have in common. They were those of OpenAI's too,
--- which has a plugin now (plugins/openai). See `translated-provider`.
+-- Translation between the shared messages and those that the programs of ChatGPT
+-- and the mock have in common. See `translated-provider`.
 
 local json = nefor.json
 local chat_protocol = require("nefor.chat_protocol")
