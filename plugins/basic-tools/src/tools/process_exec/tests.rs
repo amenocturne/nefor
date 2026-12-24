@@ -94,8 +94,9 @@ async fn cancellation_retains_unreaped_leader_while_descendant_holds_pipes() {
     });
     tokio::time::timeout(std::time::Duration::from_secs(20), async {
         loop {
-            if let Ok(pid) = std::fs::read_to_string(&pid_file) {
-                let pid = pid.trim().parse::<libc::pid_t>().unwrap();
+            // The shell creates the file before it writes to it.
+            let text = std::fs::read_to_string(&pid_file).unwrap_or_default();
+            if let Ok(pid) = text.trim().parse::<libc::pid_t>() {
                 let status = std::process::Command::new("/bin/ps")
                     .args(["-o", "stat=", "-p", &pid.to_string()])
                     .output()
