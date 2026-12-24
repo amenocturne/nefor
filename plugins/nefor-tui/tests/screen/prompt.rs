@@ -86,7 +86,13 @@ fn a_selection_made_with_shift_is_seen() {
         (4, "hello", "shift+left shift+left", "hel[lo]"),
         (4, "hello", "home shift+right", "[h]ello"),
         (4, "one\ntwo", "shift+up shift+home", "[one ]\n[two]"),
-        // A row that wraps, and an empty one.
+        // A row that wraps at two spaces, a row that wraps, and an empty one.
+        (
+            4,
+            "greeting  you",
+            "home end alt+left shift+left",
+            "greeting▮\nyou",
+        ),
         (
             4,
             "hello world",

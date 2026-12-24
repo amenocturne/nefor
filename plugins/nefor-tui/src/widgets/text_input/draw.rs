@@ -99,11 +99,13 @@ pub(crate) fn paint_text_input(
         ..looks
     };
     let rows = lines.wrap(text, rect.width);
-    let shown = rows.iter().skip(state.scroll_y.into());
-    for (row, shown) in rect.rows().zip(shown) {
-        // A selected space or line break behind a row is seen as a blank.
-        let behind = text[shown.end..].starts_with(char::is_whitespace);
-        let behind = (behind && selected.contains(&shown.end)).then_some((shown.end, ' '));
+    let next = rows.iter().skip(1).map(|row| row.start).chain([text.len()]);
+    let shown = rows.iter().zip(next).skip(state.scroll_y.into());
+    for (row, (shown, next)) in rect.rows().zip(shown) {
+        // Of the spaces and the line break behind a row, one blank is seen if
+        // any is selected.
+        let behind = selected.start.max(shown.end);
+        let behind = (behind < selected.end.min(next)).then_some((behind, ' '));
         let chars = (text[shown.clone()].char_indices())
             .map(|(at, ch)| (shown.start + at, ch))
             .chain(behind)
