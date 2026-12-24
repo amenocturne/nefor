@@ -1,3 +1,6 @@
+//! The loop that runs the terminal: frames from the config, keys, mouse and
+//! pastes from the person, and the clock of the animations.
+
 use std::io::Write as _;
 use std::ops::ControlFlow;
 use std::time::{Duration, Instant};
@@ -137,7 +140,7 @@ fn apply_frame(
 fn pump_terminal_events(
     engine: &mut Engine,
     tty: &mut impl std::io::Write,
-    last_render: &mut std::time::Instant,
+    last_render: &mut Instant,
     events: impl IntoIterator<Item = std::io::Result<Event>>,
 ) -> Result<(), TuiError> {
     enum Action {
@@ -156,7 +159,7 @@ fn pump_terminal_events(
                 None
             }
             Err(e) => {
-                tracing::warn!(error = %e, "crossterm event error");
+                tracing::warn!(error = %e, "terminal event failed");
                 None
             }
             _ => None,
@@ -189,12 +192,12 @@ fn pump_terminal_events(
 fn paint(
     engine: &mut Engine,
     tty: &mut impl std::io::Write,
-    last_render: &mut std::time::Instant,
+    last_render: &mut Instant,
 ) -> Result<(), TuiError> {
     if let Some(bytes) = engine.render_if_dirty() {
         tty.write_all(&bytes)?;
         tty.flush()?;
-        *last_render = std::time::Instant::now();
+        *last_render = Instant::now();
     }
     Ok(())
 }

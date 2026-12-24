@@ -1,5 +1,3 @@
-//! Domain errors for nefor-tui.
-
 #[derive(Debug, thiserror::Error)]
 pub enum TuiError {
     #[error(transparent)]

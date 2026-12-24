@@ -1,4 +1,6 @@
-//! Declarative native terminal frontend.
+//! The terminal program: draws the views a config describes, and tells it about
+//! keys, clicks and drafts. `terminal` holds the loop, `engine` what is on the
+//! screen, `widgets` how each kind of widget looks and behaves.
 
 pub mod desc;
 pub mod engine;
