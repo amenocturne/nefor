@@ -161,6 +161,14 @@ fn text_wraps_or_is_cut_by_its_mode() {
         ("word", 10, "a\nb", "a\nb"),
         // A word that fits in no row is cut.
         ("word", 6, "hi superlongword", "hi\nsuperl\nongwor\nd"),
+        (
+            "word",
+            6,
+            "superlong day by day",
+            "superl\nong\nday by\nday",
+        ),
+        ("word", 6, "superlongwor d", "superl\nongwor\nd"),
+        ("word", 6, "superlo day", "superl\no day"),
         ("char", 3, "abcdefg", "abc\ndef\ng"),
         ("none", 4, "abcdefghij", "abcd"),
         ("ellipsis", 10, "semantic-projection", "semantic-…"),

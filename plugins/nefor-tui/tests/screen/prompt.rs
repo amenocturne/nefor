@@ -209,6 +209,17 @@ fn a_long_draft_wraps_and_scrolls_with_the_cursor() {
 }
 
 #[test]
+fn a_word_wider_than_the_prompt_is_cut_into_rows() {
+    for (value, expected) in [
+        ("see abcdefghijkl on", "see\nabcdefgh\nijkl on▮"),
+        ("abcdefghijkl", "abcdefgh\nijkl▮"),
+        ("abcdefgh", "abcdefgh▮"),
+    ] {
+        assert_eq!(with_cursor(9, prompt(value, 4), ""), expected);
+    }
+}
+
+#[test]
 fn the_cursor_is_seen_wherever_it_stands() {
     for (width, value, keys, expected) in [
         (6, "hello", "", "hello▮"),

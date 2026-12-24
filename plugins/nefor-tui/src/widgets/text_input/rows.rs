@@ -3,7 +3,7 @@
 use std::ops::Range;
 
 use crate::frame::{char_width, text_width};
-use crate::wrap::{char_rows, words};
+use crate::wrap::word_rows;
 
 /// The rows of `text` in a prompt of `width` columns, as ranges of its bytes.
 /// There is always one, for the cursor to stand in, also after a final line
@@ -14,38 +14,15 @@ pub(super) fn wrap(text: &str, width: u16) -> Vec<Range<usize>> {
     let mut start = 0;
     for line in text.split('\n') {
         let end = start + line.len();
-        let shown = wrap_line(line, width).into_iter();
-        rows.extend(shown.map(|row| start + row.start..start + row.end));
+        let shown = word_rows(line, width, |word| text_width(&line[word]));
+        let next = shown.last().map_or(0, |row| row.end);
+        rows.extend((shown.into_iter()).map(|row| start + row.start..start + row.end));
+        // After a space that no row shows, typing goes on in the next one.
+        if line.is_empty() || next < line.len() {
+            rows.push(end..end);
+        }
         start = end + 1;
     }
-    rows
-}
-
-/// Unlike [`crate::wrap::word_rows`], ends with a row for what is typed next,
-/// even when a long word has just filled the one before.
-fn wrap_line(line: &str, width: usize) -> Vec<Range<usize>> {
-    let mut rows = Vec::new();
-    let mut start = 0;
-    let mut col = 0;
-    for (word, is_space) in words(line) {
-        let taken = text_width(&line[word.clone()]);
-        if col == 0 && taken > width {
-            start = word.end;
-            rows.extend(char_rows(line, word, width));
-            continue;
-        }
-        if col + taken > width {
-            rows.push(start..word.start);
-            col = 0;
-            if is_space {
-                start = word.end;
-                continue;
-            }
-            start = word.start;
-        }
-        col += taken;
-    }
-    rows.push(start..line.len());
     rows
 }
 

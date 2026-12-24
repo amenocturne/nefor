@@ -165,20 +165,23 @@ pub(crate) fn word_rows<L: Line + ?Sized>(
     let mut start = 0;
     let mut col = 0;
     for (word, is_space) in words(line) {
-        let taken = word_width(word.clone());
+        let mut taken = word_width(word.clone());
         if col > 0 && col + taken > width {
             rows.push(start..word.start);
             col = 0;
+            start = word.start;
             if is_space {
                 start = word.end;
                 continue;
             }
-            start = word.start;
         }
-        if col == 0 && taken > width {
-            start = word.end;
+        if taken > width {
             rows.extend(char_rows(line, word, width));
-            continue;
+            // What comes next goes on behind the end of the word.
+            if let Some(end) = rows.pop() {
+                start = end.start;
+                taken = word_width(end);
+            }
         }
         col += taken;
     }
@@ -189,11 +192,7 @@ pub(crate) fn word_rows<L: Line + ?Sized>(
 }
 
 /// Rows that break between any two characters.
-pub(crate) fn char_rows<L: Line + ?Sized>(
-    line: &L,
-    range: Range<usize>,
-    width: usize,
-) -> Vec<Range<usize>> {
+fn char_rows<L: Line + ?Sized>(line: &L, range: Range<usize>, width: usize) -> Vec<Range<usize>> {
     let mut rows = Vec::new();
     let mut start = range.start;
     let mut col = 0;
@@ -213,7 +212,7 @@ pub(crate) fn char_rows<L: Line + ?Sized>(
 }
 
 /// The words of a line and the spaces between them, in order.
-pub(crate) fn words<L: Line + ?Sized>(line: &L) -> Vec<(Range<usize>, bool)> {
+fn words<L: Line + ?Sized>(line: &L) -> Vec<(Range<usize>, bool)> {
     let mut words: Vec<(Range<usize>, bool)> = Vec::new();
     for (at, ch) in line.chars(0..line.end()) {
         let is_space = ch.is_whitespace();
