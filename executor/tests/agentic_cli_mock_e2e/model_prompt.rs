@@ -239,20 +239,14 @@ impl Trace {
             round.request["context_watermark"]
         );
         let delivered = one(&self.events, "test.native", |b| {
-            same(b) && b["operation"] == "generate"
+            b["conversation_id"] == round.request["conversation_id"] && b["operation"] == "generate"
         });
         assert!(round.invoke < generated && generated < delivered && delivered < round.terminal);
         let request = &self.body(delivered)["request"];
         assert_eq!(request["model"], "prompt-probe");
         assert!(request.get("tools").is_none_or(|v| v == &json!([])));
         let mut context = vec![];
-        if let Some(system) = request["system"].as_str() {
-            context.push(("system", system));
-        }
-        let messages = request
-            .pointer("/input/messages")
-            .unwrap_or(&request["messages"]);
-        for m in messages.as_array().unwrap() {
+        for m in request["messages"].as_array().unwrap() {
             context.push((m["role"].as_str().unwrap(), m["content"].as_str().unwrap()));
         }
         assert_eq!(
@@ -319,12 +313,13 @@ fn model_prompt_interrupt_then_late_terminal() {
     });
     let cancel = one(events, "conversation.provider.cancel.request", same);
     let forwarded = one(events, "conversation.provider.cancel", same);
-    let observed = one(events, "test.native", |b| {
-        same(b) && b["operation"] == "cancel"
-    });
-    let late = one(events, "test.native", |b| {
-        same(b) && b["operation"] == "completed"
-    });
+    let native_row = |operation: &str| {
+        one(events, "test.native", |b| {
+            b["conversation_id"] == first.request["conversation_id"] && b["operation"] == operation
+        })
+    };
+    let observed = native_row("cancel");
+    let late = native_row("completed");
     assert_eq!(trace.body(late)["result"]["text"], "late");
     assert!(native < delta && delta < interrupt && interrupt < cancel && cancel < first.done);
     assert!(cancel < forwarded && forwarded < observed && observed < late && first.done < late);

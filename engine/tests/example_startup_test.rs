@@ -148,7 +148,6 @@ async fn run_example(fixture: &str, args: &[&str]) -> std::process::Output {
     std::fs::create_dir_all(target.join("debug")).expect("plugin layout");
     for plugin in [
         "tool-gate",
-        "mock-plugin",
         "git-worktree",
         "basic-tools",
         "mag-plugin",

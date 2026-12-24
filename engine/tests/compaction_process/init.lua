@@ -33,9 +33,23 @@ manager.emit = function(payload)
 end
 end
 actor.spawn(require("libs.conversation-manager.runtime").build(manager))
-local provider=require("libs.compositors.translated-provider")
--- The mock speaks JSON lines whichever provider's translator it stands in for.
-actor.spawn(provider.json_lines(provider.spawn_spec("gpt",{BIN.."/mock-plugin","--script",DIR.."/provider.lua","--lua-root",ROOT.."/lua"},{selected_provider=function() return "gpt" end,translator=require(CASE=="unsupported" and "libs.compositors.openai-translator" or "libs.mock-provider.compacting").translator,conversations=service:reader()})))
+-- The provider, and a line in the file of its requests for every compaction it was told to stop.
+actor.spawn(require("libs.compositors.provider").new("gpt", function(hooks)
+  local options = dofile(ROOT .. "/engine/tests/compaction_process/provider.lua")
+  options.name, options.on_ready, options.on_exit = "gpt", hooks.on_ready, hooks.on_exit
+  local client = require("libs.mock-provider").start(options)
+  local compact = client.compact
+  client.compact = compact and function(...)
+    local running = compact(...)
+    return { cancel = function()
+      local file = assert(io.open(DIR .. "/native.jsonl", "a"))
+      file:write(nefor.json.encode { kind = "cancel" }, "\n")
+      file:close()
+      running.cancel()
+    end }
+  end
+  return client
+end, { conversations = service:reader() }))
 local tool=require("libs.tool")
 local first_call
 local function echo(_, call)

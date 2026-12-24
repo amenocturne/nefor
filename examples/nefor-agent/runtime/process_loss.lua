@@ -10,7 +10,8 @@ local envelope = require("core.envelope")
 
 -- `opts`:
 --
---   tools (runtime/tools.lua), providers, mag    who may wait
+--   tools (runtime/tools.lua), mag    who may wait. A provider's plugin tells its own
+--                                     callers.
 return function(opts)
   local tools = opts.tools
 
@@ -23,7 +24,6 @@ return function(opts)
         message = "MAG transport capability was lost; accepted outcomes are unknown",
       })
     end
-    for _, provider in ipairs(opts.providers) do provider.process_lost(name) end
     if name == tools.files.name or name == tools.gate.name then
       opts.mag.deliver { kind = "mag.tool_dependency_lost", dependency = name }
     end

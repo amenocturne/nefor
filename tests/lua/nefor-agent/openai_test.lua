@@ -6,6 +6,7 @@ local protocol = require("nefor.provider_protocol")
 local session = require("nefor.session_protocol")
 
 local given, asked, list, connected
+local context = { messages = { { id = "m1", role = "user", content = "hello" } }, watermark = 3, history_id = "m1" }
 local client = {}
 function client:stream(request, on_event)
   asked = { request = request, on_event = on_event, cancelled = 0 }
@@ -16,7 +17,7 @@ function client:models(reply) list = reply end
 function client:connect() connected = true; return self end
 package.loaded.openai = { start = function(options) given = options; return client end }
 package.loaded["libs.provider-history"] = { new = function()
-  return { context = function() return { messages = { { role = "user", content = "hello" } }, watermark = 3 } end }
+  return { context = function() return context end }
 end }
 local providers = require("runtime.providers")
 
@@ -110,6 +111,18 @@ assert(second.cancelled == 1, "a request that has ended is not cancelled again")
 ask("third").on_event { kind = "lost", message = "the program died" }
 local lost = event(said()[1], "error", "third")
 assert(lost.error.code == "provider_delivery_failed" and lost.error.outcome == "unknown")
+
+-- The notice of a full context counts as read only when the model gets it.
+context.policy_state = { notices = { full = { message_id = "m1", epoch_id = "e" } } }
+ask("told", { notice_id = "full", epoch_id = "e" })
+bodies = said()
+assert(#bodies == 1 and bodies[1].kind == protocol.context_included.kind and bodies[1].request_id == "told")
+assert(bodies[1].notice_id == "full" and bodies[1].context_watermark == 3 and bodies[1].history_id == "m1")
+for _, untold in ipairs { { notice_id = "other", epoch_id = "e" }, { notice_id = "full", epoch_id = "old" } } do
+  asked = nil
+  assert(not ask("untold", untold))
+  assert(event(said()[1], "failed", "untold").error.code == "notice_not_in_submitted_context")
+end
 
 -- === The models ===
 

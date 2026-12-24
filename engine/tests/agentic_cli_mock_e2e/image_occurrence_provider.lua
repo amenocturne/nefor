@@ -5,7 +5,7 @@ local function record(kind, messages)
   assert(file:close())
 end
 
-mock.serve {
+return {
   respond = function(request)
     local last = request.messages[#request.messages]
     local content = last and last.content or ""

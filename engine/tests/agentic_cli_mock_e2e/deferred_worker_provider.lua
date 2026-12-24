@@ -39,4 +39,4 @@ local function respond(request)
   end
   return mock.text("Lead saw the worker finish.")
 end
-mock.serve {respond = respond}
+return {respond = respond}

@@ -53,4 +53,4 @@ local function respond(request)
   return mock.text("lead verified project skills")
 end
 
-mock.serve {respond = respond}
+return {respond = respond}

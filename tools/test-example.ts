@@ -2,7 +2,7 @@ for (const command of [
   "cargo test -p nefor-lua-executor --test example_tool_gate_test",
   "cargo test -p nefor-lua-executor --features full-tests --test example_sessions_test",
   "cargo test -p nefor-lua-executor --test example_startup_test",
-  "cargo test -p nefor-lua-executor --test example_openai_provider_test",
+  "cargo test -p nefor-lua-executor --test example_provider_test",
   "cargo test -p nefor-lua-executor --test example_agentic_workflow_test",
   "cargo test -p nefor-lua-executor --test example_agentic_cli_test",
   "cargo test -p nefor-lua-executor --features full-tests --test example_lead_workflow_test",

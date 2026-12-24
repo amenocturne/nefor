@@ -2,9 +2,8 @@
 set -euo pipefail
 export NEFOR_MOCK_PROVIDER_SCRIPT="$NEFOR_FLOW_DIR/provider.lua"
 export NEFOR_DEFAULT_MODEL=gpt-test
-# Opt the disposable example agent into native compaction (the mock provider's
-# translator is swapped by example-fixture.lua). Keep its actual input, lead
-# graph, presentation, and cancellation path unchanged.
+# Let the disposable example agent shorten its conversations. Its input, lead graph,
+# presentation and cancellation stay as they are.
 settings="$NEFOR_CONFIG_DIR/config/settings.lua"
 awk '/compaction_policy = \{ kind = "Disabled" \}/ {
   sub(/kind = "Disabled"/, "soft_percent = 60, step_percent = 10, hard_percent = 90"); n++

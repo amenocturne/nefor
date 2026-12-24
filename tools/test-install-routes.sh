@@ -33,13 +33,13 @@ stub tools/preflight-source-install.sh <<'STUB'
 exit 0
 STUB
 stub tools/plugin-binaries.sh <<'STUB'
-echo mock-plugin
+echo basic-tools
 STUB
 stub "$root/bin/cargo" <<'STUB'
 set -eu
 mkdir -p target/release
 printf '#!/usr/bin/env bash\necho "nefor 0.4.0 commit-g%s"\n' "$NEFOR_BUILD_REVISION" > target/release/nefor
-for name in mock-plugin nefor-engine nefor-lua-executor; do
+for name in basic-tools nefor-engine nefor-lua-executor; do
   cp target/release/nefor "target/release/$name"
 done
 chmod +x target/release/*
@@ -51,7 +51,7 @@ echo independent > "$PREFIX/bin/mag"
 just install all source
 assert_pin "$source_pin"
 assert_layout user-install
-test -x "$HOME/.local/share/nefor/bin/mock-plugin"
+test -x "$HOME/.local/share/nefor/bin/basic-tools"
 assert_launcher() {
   grep -Fxq independent "$PREFIX/bin/mag"
   test "$(readlink "$PREFIX/bin/nefor")" = "$HOME/.local/share/nefor/bin/nefor"
@@ -74,7 +74,7 @@ cp -R examples/nefor-agent "$example"
 stub "$bundle/share/nefor/plugins/nefor" <<STUB
 echo "nefor fixture-g$artifact_pin"
 STUB
-for name in mock-plugin nefor-engine nefor-lua-executor; do
+for name in basic-tools nefor-engine nefor-lua-executor; do
   cp "$bundle/share/nefor/plugins/nefor" "$bundle/share/nefor/plugins/$name"
 done
 ln -s ../share/nefor/plugins/nefor "$bundle/bin/nefor"
@@ -99,7 +99,7 @@ assert_layout user-install
 ARTIFACT=good just install all nightly force
 assert_pin "$artifact_pin"
 assert_layout user-install
-test -x "$HOME/.local/share/nefor/bin/mock-plugin"
+test -x "$HOME/.local/share/nefor/bin/basic-tools"
 assert_launcher
 mkdir "$bundle/share/nefor/examples"
 cp -R "$example" "$bundle/share/nefor/examples/"
@@ -117,7 +117,7 @@ test -f "$XDG_CONFIG_HOME/nefor/user-file"
 just install all latest force
 assert_pin "$artifact_pin"
 assert_layout distribution
-test -x "$KEG/share/nefor/plugins/mock-plugin"
+test -x "$KEG/share/nefor/plugins/basic-tools"
 test ! -e "$XDG_CONFIG_HOME/nefor/user-file"
 if just install example force "$KEG/bin/nefor" examples/nefor-agent > "$root/out" 2>&1; then exit 1; fi
 grep -Fq 'No matching stamped example agent' "$root/out"

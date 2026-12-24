@@ -288,15 +288,13 @@ local function respond(request)
     return mock.tool_call("mag-write-file", { file = MAG_FILE, new_string = MAG_PROGRAM })
   end
   if contains(prompt, "SLOW_STREAM_REGRESSION_") then
-    -- Give the provider a descendant so the test can check that the runtime reaps it too.
-    os.execute("sleep 1.2")
+    mock.sleep(1200)
     return mock.text("slow regression payload acknowledged")
   end
   return mock.error("agentic_cli_mock_e2e has no scripted answer for: " .. prompt)
 end
 
--- Startup-readiness cases delay or withhold the provider hello.
-local hello
-if os.getenv("NEFOR_TEST_PROVIDER_HELLO") == "withhold" then hello = false end
-if os.getenv("NEFOR_TEST_PROVIDER_HELLO") == "delay" then hello = { delay_ms = 500 } end
-mock.serve { respond = respond, hello = hello }
+local starts_in_ms
+if os.getenv("NEFOR_TEST_PROVIDER_HELLO") == "withhold" then starts_in_ms = false end
+if os.getenv("NEFOR_TEST_PROVIDER_HELLO") == "delay" then starts_in_ms = 500 end
+return { respond = respond, starts_in_ms = starts_in_ms }

@@ -59,17 +59,11 @@ local function apply_results(request)
   return seen
 end
 
--- The description of mag-apply this request carries for its agent, wherever
--- the request holds its own tool definitions; nil when it carries none and
--- the provider would use the registered description.
-local function own_mag_apply_description(value, depth)
-  if type(value) ~= "table" or (depth or 0) > 8 then return nil end
-  if value.name == "mag-apply" and type(value.description) == "string" then return value.description end
-  for _, child in pairs(value) do
-    local found = own_mag_apply_description(child, (depth or 0) + 1)
-    if found then return found end
+local function mag_apply_description(request)
+  for _, tool in ipairs(request.tools) do
+    if tool.name == "mag-apply" then return tool.description end
   end
-  return nil
+  return "MISSING"
 end
 
 local noted = {}
@@ -77,7 +71,7 @@ local function note_description(who, request)
   if noted[who] then return end
   noted[who] = true
   local file = assert(io.open("approval-descriptions.txt", "a"))
-  file:write(who, "=", (own_mag_apply_description(request.body) or "REGISTERED"):gsub("\n", " "), "\n")
+  file:write(who, "=", (mag_apply_description(request):gsub("\n", " ")), "\n")
   file:close()
 end
 
@@ -102,4 +96,4 @@ local function respond(request)
   return mock.text("LEAD done")
 end
 
-mock.serve { respond = respond }
+return { respond = respond }

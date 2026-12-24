@@ -76,7 +76,7 @@ local function crash(peer, phase)
   local shutdown, trace = setup({})
   local actions, gate, graphs = {}, {}, {}
   local observe = require('runtime.process_loss') {
-    shutdown = shutdown, providers = {},
+    shutdown = shutdown,
     tools = {
       files = { name = 'basic-tools', dependency_lost = function() end },
       actions = { process_lost = function(name) actions[name] = true end },

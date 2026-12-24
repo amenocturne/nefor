@@ -19,13 +19,6 @@ end
 actor.install(opening and opening.rows)
 actor.spawn(runtime.build { service = service })
 actor.spawn(sessions)
--- The mock only announces that the session may start; its lines are published as its own.
-actor.spawn(require("libs.json-lines-plugin").new {
-  name = "fixture-mock",
-  command = { BIN .. "/mock-plugin", "--script", DIR .. "/provider.lua", "--lua-root", ROOT .. "/lua" },
-  on_ready = function() end,
-  on_line = function(body) emit_as("fixture-mock", nil, body) end,
-})
 
 local function emit(body) emit_as("rewind-fixture", nil, body) end
 local function append(id, kind, fact)
@@ -143,4 +136,4 @@ actor.spawn { name = "rewind-fixture", receive_msg = function(entry)
   local ok, err = pcall(observe, entry)
   if not ok then io.stderr:write(tostring(tostring(err)) .. "\n"); nefor.engine.exit(1); error(err) end
 end }
-
+nefor.engine.defer(function() emit { kind = "rewind-fixture.ready" } end)

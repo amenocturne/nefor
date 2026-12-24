@@ -1,7 +1,7 @@
 local mock = require("libs.mock-provider")
 local call_id = "fixture-canonical-tool"
 
-mock.serve { respond = function(request)
+return { respond = function(request)
   local last = request.messages[#request.messages]
   if last.role == "user" and last.content == "call fixture tool" then
     local calls = {}

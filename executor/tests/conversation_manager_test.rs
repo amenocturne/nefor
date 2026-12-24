@@ -44,11 +44,6 @@ fn saved_positions() {
 }
 
 #[test]
-fn provider_operation() {
-    lua_file::run("conversation-manager/provider_operation_test.lua");
-}
-
-#[test]
 fn provider_history() {
     lua_file::run("conversation-manager/provider_history_test.lua");
 }

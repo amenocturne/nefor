@@ -9,7 +9,7 @@ compile_graph(script("leave-marker", ShellScriptParams {
 }))
 ]=]
 
-mock.serve { pace_ms = 0, respond = function(request)
+return { pace_ms = 0, respond = function(request)
   local last = request.messages[#request.messages]
   if last.role == "user" and last.content == "file" then
     return mock.tool_call("write_file", { path = "uncertain-marker.txt", new_string = "ordinary write" })

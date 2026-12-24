@@ -26,7 +26,7 @@ local function answer(result)
   end
   return mock.error('Unexpected approval workflow result: ' .. nefor.json.encode(result))
 end
-mock.serve {pace_ms = 0, respond = function(request)
+return {pace_ms = 0, respond = function(request)
   local last = request.messages[#request.messages]
   if last.role == 'user' and type(last.content) == 'string' then
     local output = last.content:match('^%[mag_run%(run_name=[%a%-]+,.*\n%-%-%- output %-%-%-\n(.*)')

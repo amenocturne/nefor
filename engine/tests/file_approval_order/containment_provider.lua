@@ -1,6 +1,6 @@
 local mock = require('libs.mock-provider')
 local round = 0
-return mock.serve { model = 'mock-model', respond = function(request)
+return { model = 'mock-model', respond = function(request)
   if os.getenv('M6_REPLAY') then return mock.text('resumed') end
   if nefor.json.encode(request.messages):find('containment session seed', 1, true) then
     return mock.text('seeded')

@@ -17,73 +17,72 @@ local opening = { session_id = restored, producer_id = sessions.producer_id(), r
 local query_seen = false
 local meter, usage_id, recorded = 'meter', 'meter/session-total', 'meter.usage.cost_contribution.recorded'
 local manager = require('libs.conversation-manager.runtime')
--- The fake peer keeps its stdout open (fd 3): the broker closes a peer whose
--- stdout ends, and with an out-of-process executor that close lands before
--- the fixture's offers are routed.
-local provider = assert(require('libs.compositors.translated-provider').spawn_spec(meter, {
-  '/bin/sh', '-c', [=[
-    printf '%s\n' '{"ready":true}' '{"kind":"fixture.meter_ready"}'
-    exec /bin/cat 3>&1 >/dev/null
-  ]=],
-}, {
-  conversations = require('libs.provider-history').new(),
-  selected_provider = function() return meter end,
-  translator = function()
-    return { kinds = { ready = 'ready' }, compaction_capability = function() return { kind = 'unsupported' } end,
-      outbound = function(env) if env.body.kind == 'fixture.meter_ready' then return env.body end end,
-      inbound = function() return nil end }
-  end,
+local provider = require('libs.compositors.provider').new(meter, function(hooks)
+  local client = {}
+  function client:connect()
+    nefor.engine.defer(hooks.on_ready)
+    return self
+  end
+  function client:stream(_, on_event)
+    assert(phase == 'live', 'history must not ask the model')
+    for id, amount in pairs({ one = '0.125', two = '1.05' }) do
+      on_event { kind = 'usage', completion_id = id, usage = { extensions = { cost = amount } } }
+    end
+    on_event { kind = 'completed' }
+    return { cancel = function() end }
+  end
+  return client
+end, {
+  conversations = { context = function() return { messages = {}, watermark = 0 } end },
   usage = { exposures = {{ usage_id = usage_id, initial = { kind = 'unknown' } }},
     contributions = {{ usage_id = usage_id, event_kind = recorded, extension = 'cost', currency = 'USD' }} },
-}))
+})
 
-
+local provider_protocol = require('nefor.provider_protocol')
+local function ask()
+  emit('ledger-witness', nil, account_usage.query { usage_ids = { usage_id } })
+end
 local function advance()
   if asked or not opened or not ready then return end
   asked = true
   if phase == 'live' then
     emit('fixture', nil, { kind = 'chat.input.submit', text = 'open durable accounting witness' })
-    local function cost(id, amount)
-      provider._internals.accounts.charge({ charged = {} }, { completion_id = id,
-        request_id = 'request-' .. id, usage = { extensions = { cost = amount } } })
-    end
-    cost('one', '0.125')
-    cost('two', '1.05')
+    emit('fixture', nil, provider_protocol.generate { provider = meter, request_id = 'request',
+      conversation_id = 'c', model = 'm', approval_policy = 'Default' })
     -- Saved duplicates are idempotent and a different sender cannot contribute.
     local duplicate = { kind = recorded, usage_id = usage_id, contribution_id = 'one', amount = '0.125', currency = 'USD' }
     emit(meter, nil, duplicate)
     emit('other', nil, { kind = recorded, usage_id = usage_id, contribution_id = 'not-owner', amount = '9', currency = 'USD' })
     emit(meter, 'fixture-target', { kind = recorded, usage_id = usage_id, contribution_id = 'not-broadcast', amount = '9', currency = 'USD' })
+  else
+    ask()
   end
-  emit('ledger-witness', nil, account_usage.query { usage_ids = { usage_id } })
 end
 
 actor.spawn(sessions)
-local process = require('libs.compositors.translated-provider').json_lines(provider)
-function provider.send()
-  error('history must not invoke the native peer')
-end
-actor.spawn(process)
+actor.spawn(provider)
 actor.spawn { name = 'ledger-witness', receive_msg = function(entry)
   local decoded = event.decode(entry)
   if not decoded then return end
   if not replay.original_broadcast_step(entry) then return end
   local body = decoded.body
   local control = replay.bus_control(entry, decoded.decoded)
-  if body.kind == 'fixture.meter_ready' and decoded.decoded.from == meter then
+  if body.kind == 'meter.hello' and decoded.decoded.from == meter then
     ready = true
     advance()
   elseif control == sessions_protocol.session_start.kind
       and body.producer_id == opening.producer_id then
     opened = true
     advance()
+  elseif phase == 'live' and body.kind == provider_protocol.event_reported.kind and body.event == 'completed' then
+    ask()
   elseif asked and decoded.decoded.from == 'ledger-witness' and body.kind == account_usage.query.kind then
     assert(opened and ready)
     query_seen = true
   elseif query_seen and decoded.decoded.from == meter and body.kind == account_usage.values.kind then
     local out = assert(io.open(nefor.fs.data_root() .. '/ledger-observed.json', 'w'))
     out:write(nefor.json.encode({ session_id = sessions.current_id(), producer_id = sessions.producer_id(),
-      direct = provider._internals.accounts.reading(usage_id), reported = body.values }))
+      reported = body.values }))
     out:close()
     nefor.engine.exit(0)
   end

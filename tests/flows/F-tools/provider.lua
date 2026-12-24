@@ -55,4 +55,4 @@ local function respond(request)
   end
   return mock.error('Unexpected request in unavailable-tool fixture')
 end
-mock.serve {respond = respond, pace_ms = 0}
+return {respond = respond, pace_ms = 0}

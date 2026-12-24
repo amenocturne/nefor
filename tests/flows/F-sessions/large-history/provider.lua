@@ -1,6 +1,6 @@
 local mock = require("libs.mock-provider")
 local size = 1536 * 1024
-mock.serve {
+return {
   chunk_codepoints = size,
   respond = function(request)
     local last = request.messages[#request.messages]

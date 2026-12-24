@@ -23,8 +23,7 @@
 --   client:limits(reply)
 --
 -- What the provider's accounts have used lasts for the session and has its own
--- library, `provider-accounts`. The mock has no plugin of this kind yet:
--- `translated-provider` makes a client of it.
+-- library, `provider-accounts`.
 
 local account_usage = require("nefor.account_usage_protocol")
 local chat_protocol = require("nefor.chat_protocol")
@@ -107,7 +106,7 @@ local function model_requests(provider)
   -- arrive.
   local open = {}
   local registered_tools = {} -- the gate's, by name
-  local requests = { open = open }
+  local requests = {}
 
   local function report(id, body)
     local reported = provider_protocol.event_reported(body)
@@ -174,8 +173,6 @@ local function model_requests(provider)
       output_schema = body.output_schema,
       options = body.provider_options,
       additions = provider.request_additions,
-      -- TODO: remove with `translated-provider`; no plugin reads these.
-      invocation = body, context = context, own_tools = own_tools,
     }, function(answer) progress(request, answer) end)
     if body.notice_id and open[id] then
       provider.publish(provider_protocol.context_included { provider = name, model = body.model,
@@ -308,8 +305,6 @@ local function compactions(provider)
       -- is not known here.
       tools = provider.registered_tools,
       options = request.provider_options,
-      -- TODO: remove with `translated-provider`; no plugin reads this.
-      input = input,
     }, function(answer) progress(request, answer) end)
     if running[request.request_id] then running[request.request_id] = handle end
   end
@@ -343,7 +338,7 @@ function M.agent_side(name, client, opts)
   local side = { name = name, client = client, conversations = conversations, publish = publish,
     accounts = accounts, request_additions = opts.request_additions, registered_tools = {} }
   local requests, compaction = model_requests(side), compactions(side)
-  side.open_requests, side.compaction_capability = requests.open, compaction.capability
+  side.compaction_capability = compaction.capability
 
   -- Every list is for everybody: for the nodes that wait for it, and the picker of the chat.
   function side.models_listed(list, err)
@@ -500,8 +495,6 @@ function M.new(name, start, opts)
   actor.connect = function() return client:connect() end
   actor.read_old = side.read_old
   actor.compaction_capability = side.compaction_capability
-  -- The client has told everybody who waits.
-  actor.process_lost = function() end
   return actor
 end
 

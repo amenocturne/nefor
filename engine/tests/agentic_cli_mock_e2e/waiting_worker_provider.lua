@@ -17,7 +17,7 @@ compile_graph(script("child", ShellScriptParams {
 }))
 ]=]):format(marker)
 
-mock.serve {respond = function(request)
+return {respond = function(request)
   local message = request.messages[#request.messages]
   local text = type(message.content) == "string" and message.content or nefor.json.encode(message.content)
   if request.system:find("WAITING_CHILD_WORKER", 1, true) then

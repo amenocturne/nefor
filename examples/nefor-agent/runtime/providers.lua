@@ -4,14 +4,14 @@
 -- A provider keeps its own copy of every conversation, so a request names only the
 -- conversation. All of them stay up while the person switches between their models.
 local provider_actor = require("libs.compositors.provider")
-local translated_provider = require("libs.compositors.translated-provider")
 local provider_history = require("libs.provider-history")
 
 local M = {}
 
--- By `kind`: the program, what an entry must have, and what else it can have.
+-- By `kind`: the program, if there is one, what an entry must have, and what else it can
+-- have.
 local KINDS = {
-  mock = { binary = "mock-plugin", needs = "mock_script" },
+  mock = { needs = "mock_script" },
   chatgpt = { binary = "chatgpt-provider",
     fields = { "base_url", "response_headers_timeout_ms", "stream_idle_timeout_ms", "extra_args" } },
   openai = { binary = "openai-provider", needs = "base_url",
@@ -129,12 +129,11 @@ end
 -- The programs of the chosen providers.
 function M.binaries(chosen)
   local binaries = {}
-  for i, provider in ipairs(chosen) do binaries[i] = KINDS[provider.kind].binary end
+  for _, provider in ipairs(chosen) do binaries[#binaries + 1] = KINDS[provider.kind].binary end
   return binaries
 end
 
--- Each reader keeps its own copy. The lead also announces a model restored
--- from a saved session, after applying any command-line choices.
+-- The provider whose model is in use, also after a saved session has restored one.
 function M.follow_selection(initial)
   local provider = initial
   nefor.bus.on_event(require("nefor.agentic_loop_protocol").model_in_use.kind, function(entry)
@@ -185,22 +184,27 @@ function make.chatgpt(provider, program, agent, opts)
   return actor
 end
 
--- The mock has only a program, which runs a script written with libs.mock-provider, and a
--- translator between the messages every actor knows and those of the program.
-function make.mock(provider, program, agent, opts)
-  agent.translator = require("libs.mock-provider.translator").translator
-  agent.selected_provider = M.follow_selection(opts.settings.provider)
-  local script = provider.mock_script
-  if script:sub(1, 1) ~= "/" then script = opts.root .. "/" .. script end
-  local command = { program, "--name", provider.name, "--script", script, "--lua-root", opts.lua_root }
-  local spec, err = translated_provider.spawn_spec(provider.name, command, agent)
-  if err then return nil, err end
-  return translated_provider.json_lines(spec)
+-- libs.mock-provider, which answers what a script says and has no program. The script gets
+-- the name of the provider and returns the options of the mock.
+function make.mock(provider, _, agent, opts)
+  local path = provider.mock_script
+  if path:sub(1, 1) ~= "/" then path = opts.root .. "/" .. path end
+  local script, problem = loadfile(path)
+  if not script then return invalid(provider.name, "`mock_script`: " .. problem) end
+  local returned = script(provider.name)
+  if type(returned) ~= "table" then return invalid(provider.name, "`mock_script` must return a table: " .. path) end
+  local options = {}
+  for name, value in pairs(returned) do options[name] = value end
+  options.name, options.model = provider.name, options.model or "mock-model"
+  agent.model, agent.has_key = options.model, true
+  return provider_actor.new(provider.name, function(hooks)
+    options.on_ready, options.on_exit = hooks.on_ready, hooks.on_exit
+    return require("libs.mock-provider").start(options)
+  end, agent)
 end
 
--- `opts`: the paths of the programs by name (`binaries`), the config's folder (`root`) and
--- the one of nefor's libraries (`lua_root`), the `settings`, the `tool_gate`,
--- and `project_skills`, which says what skills a folder has
+-- `opts`: the paths of the programs by name (`binaries`), the config's folder (`root`), the
+-- `settings`, the `tool_gate`, and `project_skills`, which says what skills a folder has
 -- (skills.lua).
 function M.actors(chosen, opts)
   local actors = {}

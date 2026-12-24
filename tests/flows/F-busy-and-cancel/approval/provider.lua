@@ -5,7 +5,7 @@ compile_graph(script("pending-approval-probe", ShellScriptParams {
   script:"printf 'not approved' > approval-cancel-must-stay-absent", cwd:".", timeout:Timeout.Seconds(5),
 }))
 ]=]
-mock.serve {respond = function(request)
+return {respond = function(request)
   local last = request.messages[#request.messages]
   local f = assert(io.open('approval-provider-calls.txt', 'a'))
   assert(f:write(last.role, ':', tostring(last.content), '\n')); assert(f:close())

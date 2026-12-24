@@ -1,6 +1,6 @@
 local mock = require('libs.mock-provider')
 local call_count = 0
-mock.serve { respond = function(request)
+return { respond = function(request)
   call_count = call_count + 1
   local last = request.messages[#request.messages]
   local fresh = last.role == 'user' and last.content == 'fresh after linked image import'

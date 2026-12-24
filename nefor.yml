@@ -18,8 +18,6 @@ globals:
   # Flow provider.lua files set these for engine/tests/compaction_process/provider.lua.
   CASE:
     property: full-write
-  PROVIDER_NAME:
-    property: full-write
   DIR:
     property: full-write
   # Called from Rust (plugins/mag/tests/support/canonical_conversation.rs).

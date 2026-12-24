@@ -10,7 +10,6 @@ local function noop() end
 local report = dofile(root .. "/examples/nefor-agent/runtime/process_loss.lua") {
   tools = { files = { name = "file-source", dependency_lost = noop }, gate = { name = "tool-gate" },
     actions = { process_lost = noop } },
-  providers = {},
 }
 
 local function popups()

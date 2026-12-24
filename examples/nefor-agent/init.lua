@@ -133,7 +133,7 @@ local instructions = agent.find_project and require("frontend.instruction_startu
 -- === Starting ===
 
 local actor = require("core.actor")
-local report_loss = require("runtime.process_loss") { tools = tools, providers = agent.providers, mag = mag }
+local report_loss = require("runtime.process_loss") { tools = tools, mag = mag }
 local output, output_err = require("runtime.program_output").open(nefor.fs.data_root() .. "/logs")
 if output_err then return stop(output_err) end
 

@@ -98,4 +98,4 @@ local function respond(request)
   return mock.text('terminal witness queried')
 end
 
-mock.serve {respond = respond}
+return {respond = respond}

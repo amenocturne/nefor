@@ -1,123 +1,111 @@
-local name = PROVIDER_NAME or "gpt"
-local count = 0
-local model = "gpt-test"
-local fresh_prompt = "Human input after cancelling automatic compaction"
-local fresh_checkpoint = "fresh-authored-compaction-for-human-prompt"
+-- The options of a mock that plays a provider whose conversations can be shortened. CASE says
+-- which story it tells, and DIR is where it writes what it was asked.
+local mock = require("libs.mock-provider")
+
+local FRESH_PROMPT = "Human input after cancelling automatic compaction"
+local FRESH_CHECKPOINT = "fresh-authored-compaction-for-human-prompt"
+local FOREVER = 1000000000
 
 local function witness(kind, body)
-  local f=assert(io.open(DIR.."/native.jsonl","a")); f:write(nefor.json.encode{kind=kind,body=body},"\n"); f:close()
+  local file = assert(io.open(DIR .. "/native.jsonl", "a"))
+  file:write(nefor.json.encode { kind = kind, body = body }, "\n")
+  file:close()
 end
-local function event(id, event_name, fields)
-  fields = fields or {}
-  fields.request_id=id; fields.event=event_name; fields.provider=name; fields.model=model
-  nefor.emit_raw(name..".completion.event",fields)
+
+local function call(id, name, arguments) return { id = id, name = name, arguments = arguments } end
+
+-- A worker takes note of a notice in its context before the answer to it is over. No
+-- service answers fast enough to be first, but this one would be.
+local noticed = false
+nefor.bus.on_event("conversation.context.notice.bind", function() noticed = true end)
+local function until_noticed()
+  local deadline = os.time() + 15
+  while not noticed do
+    assert(os.time() < deadline, "nobody took note of the notice")
+    mock.sleep(5)
+  end
 end
-nefor.on_ready(function() nefor.emit_raw(name..".hello",{}) end)
-nefor.on(name..".models.list_requested",function()
-  local models, windows, limits = {"gpt-test"}, { ["gpt-test"]=100 }, { ["gpt-test"]=1000 }
-  if CASE == "tool-batch" then
-    models[2], windows["gpt-changed"], limits["gpt-changed"] = "gpt-changed", 100, 1000
-  end
-  nefor.emit_raw(name..".models.listed", {models=models,context_windows=CASE=="missing" and {} or windows,max_context_windows=limits})
-end)
-nefor.on(name..".completion.request",function(body)
-count=count+1
-  witness("request",{count=count,request=body})
-  local id=body.request_id
-  if CASE == "compile-pressure" then
-    local deadline = os.time() + 15
-    repeat
-      local release = io.open(DIR.."/stream-provider", "r")
-      if release then release:close(); break end
-      assert(os.time() < deadline, "compiler did not open the project FIFO")
-      nefor.sleep(10)
-    until false
-    local answer = {}
-    for i = 1, 300 do
-      answer[i] = string.format("%04d:", i) .. string.rep("x", 256) .. "\n"
-      event(id, "text_delta", {text=answer[i]})
+
+-- What the first notice of the graph says is `tokens` full, and what comes of it.
+local function a_worker(count)
+  if count == 1 then
+    return mock.tool_calls({ call("probe", "self_compact") }, { tokens = CASE == "hard" and 95 or 65 })
+  elseif CASE == "hard" then
+    return mock.text("done")
+  elseif count == 2 then
+    if CASE ~= "disabled" and CASE ~= "unsupported" then until_noticed() end
+    if CASE == "partial" then return mock.error("later native round failed", { tokens = 70 }) end
+    return mock.tool_calls { call("self1", "self_compact"), call("sibling", "echo"), call("self2", "self_compact") }
+  elseif CASE == "structured" or CASE == "dynamic" then
+    if count == 3 then
+      return mock.tool_call("write_output",
+        { new_string = CASE == "dynamic" and '["item"]' or '{"answer":"done"}', validate = true })
+    elseif count == 4 then
+      return mock.tool_call("submit_output")
     end
-    event(id, "completed", {result={text=table.concat(answer),finish_reason="stop"}})
-    return
   end
-  if CASE == "authored-cancel" then
-    if count == 1 then
-      event(id, "usage", {latest_response_usage={kind="completed_response",total_tokens=95,response_id="seed"}})
-      event(id, "response_completed", {response_id="seed"})
-      event(id, "text_delta", {text="seed answer"})
-      event(id, "completed", {result={text="seed answer",finish_reason="stop"}})
-    elseif count == 2 then
-      local context = body.conversation_context or {}
-      local compact = context.compaction or {}
-      local artifact = (compact.checkpoint or {}).artifact or {}
-      local item = (artifact.items or {})[1] or {}
-      if item.encrypted_content ~= fresh_checkpoint then
-        event(id, "error", {message="fresh human prompt did not reach the native provider via its new checkpoint"})
-        return
-      end
-      event(id, "text_delta", {text="Fresh answer after hard-compaction cancellation"})
-      event(id, "completed", {result={text="Fresh answer after hard-compaction cancellation",finish_reason="stop"}})
-    else
-      event(id, "error", {message="cancelled compaction unexpectedly restarted an old generation"})
-    end
-    return
+  return mock.text("done")
+end
+
+local function after_a_cancel(count, request)
+  if count == 1 then return mock.text("seed answer", { tokens = 95 }) end
+  if count > 2 then return mock.error("cancelled compaction unexpectedly restarted an old generation") end
+  local checkpoint = request.shortened and request.shortened.checkpoint
+  if not checkpoint or checkpoint.artifact.items[1].encrypted_content ~= FRESH_CHECKPOINT then
+    return mock.error("fresh human prompt did not reach the native provider via its new checkpoint")
   end
-  if CASE == "tool-batch" then
-    model = body.model
-    if count == 2 then
-      event(id, "completed", {result={finish_reason="tool_calls",tool_calls={
-        {id="first",name="echo",arguments={}},
-        {id="second",name="echo",arguments={}},
-        {id="rejected",name="not_in_scope",arguments={}},
-      }}})
-    else
-      event(id, "completed", {result={text="mock answer",finish_reason="stop"}})
-    end
-    return
-  end
+  return mock.text("Fresh answer after hard-compaction cancellation")
+end
+
+local function a_batch(count)
+  if count ~= 2 then return mock.text("mock answer") end
+  return mock.tool_calls { call("first", "echo"), call("second", "echo"), call("rejected", "not_in_scope") }
+end
+
+local function under_pressure()
+  local deadline = os.time() + 15
+  repeat
+    local release = io.open(DIR .. "/stream-provider", "r")
+    if release then release:close(); break end
+    assert(os.time() < deadline, "compiler did not open the project FIFO")
+    mock.sleep(10)
+  until false
+  local lines = {}
+  for i = 1, 300 do lines[i] = string.format("%04d:", i) .. string.rep("x", 256) .. "\n" end
+  return mock.text(table.concat(lines))
+end
+
+local requests, compactions = 0, 0
+
+local function respond(request)
+  requests = requests + 1
+  witness("request", { count = requests, request = request })
+  if CASE == "compile-pressure" then return under_pressure() end
+  if CASE == "authored-cancel" then return after_a_cancel(requests, request) end
+  if CASE == "tool-batch" then return a_batch(requests) end
   if CASE:match("^admission%-") or CASE == "seeded-session" or CASE:match("^resume%-") then
-    local answer = RESUME_ANSWERS and assert(RESUME_ANSWERS[count]) or "mock answer"
-    event(id,"completed",{result={text=answer,finish_reason="stop"}})
-    return
+    return mock.text(RESUME_ANSWERS and assert(RESUME_ANSWERS[requests]) or "mock answer")
   end
-  if count==1 then
-    event(id,"usage",{latest_response_usage={kind="completed_response",total_tokens=CASE=="hard" and 95 or 65,response_id="round1"}})
-    event(id,"response_completed",{response_id="round1"})
-    event(id,"completed",{result={text="",tool_calls={{id="probe",name="self_compact",arguments={}}},finish_reason="tool_calls"}})
-  elseif count==2 and CASE=="hard" then
-    event(id,"completed",{result={text="done",finish_reason="stop"}})
-  elseif count==2 then
-    event(id,"response_completed",{response_id="round2"})
-    if CASE=="partial" then event(id,"error",{message="later native round failed"}); return end
-    event(id,"completed",{result={text="",tool_calls={{id="self1",name="self_compact",arguments={}},{id="sibling",name="echo",arguments={}},{id="self2",name="self_compact",arguments={}}},finish_reason="tool_calls"}})
-  elseif count==3 and (CASE=="structured" or CASE=="dynamic") then
-    event(id,"completed",{result={tool_calls={{id="write",name="write_output",arguments={new_string=CASE=="dynamic" and '["item"]' or '{"answer":"done"}',validate=true}}},finish_reason="tool_calls"}})
-  elseif count==4 and (CASE=="structured" or CASE=="dynamic") then
-    event(id,"completed",{result={tool_calls={{id="submit",name="submit_output",arguments={}}},finish_reason="tool_calls"}})
-  else
-    event(id,"response_completed",{response_id="round3"})
-    event(id,"completed",{result={text="done",finish_reason="stop"}})
-  end
-end)
-local function compact_result(request_id, checkpoint)
-  nefor.emit_raw(name..".compaction.result", {
-    request_id = request_id, model = "gpt-test",
-    model_context_artifact = { items = {{ type = "compaction", encrypted_content = checkpoint }} },
-  })
+  return a_worker(requests)
 end
-local compact_count = 0
-nefor.on(name..".compaction.request",function(body)
-  witness("compact",body)
-  compact_count=compact_count+1
-  if CASE=="cancel" or (CASE=="authored-cancel" and compact_count==1) then return end
+
+local function compact(request)
+  witness("compact", request)
+  compactions = compactions + 1
+  if CASE == "cancel" or (CASE == "authored-cancel" and compactions == 1) then mock.sleep(FOREVER) end
   local latest_user
-  for _, message in ipairs(body.messages) do
+  for _, message in ipairs(request.messages) do
     if message.role == "user" then latest_user = message.content end
   end
-  compact_result(body.request_id, latest_user == fresh_prompt and fresh_checkpoint or "opaque-native-test")
-end)
+  return mock.checkpoint { items = { { type = "compaction",
+    encrypted_content = latest_user == FRESH_PROMPT and FRESH_CHECKPOINT or "opaque-native-test" } } }
+end
 
-nefor.on(name..".compaction.cancel",function(body)
-  witness("cancel",body)
-  compact_result(body.request_id, "late")
-end)
+return {
+  respond = respond,
+  compact = CASE ~= "unsupported" and compact or nil,
+  model = "gpt-test",
+  models = { "gpt-test", CASE == "tool-batch" and "gpt-changed" or nil },
+  context_windows = CASE == "missing" and {} or { ["gpt-test"] = 100, ["gpt-changed"] = 100 },
+  chunk_codepoints = CASE == "compile-pressure" and 262 or nil,
+}

@@ -6,7 +6,7 @@ local fresh = 'Human input after cold reopen'
 local interrupted = 'Interrupt just before cold reopen'
 local prefix = 'Accepted prefix before cold reopen'
 local tail = 'Unaccepted tail must never arrive'
-mock.serve {chunk_codepoints = 1000, pace_ms = 60000, respond = function(request)
+return {chunk_codepoints = 1000, pace_ms = 60000, respond = function(request)
   local messages = request.messages
   local last = messages[#messages]
   if reopened then

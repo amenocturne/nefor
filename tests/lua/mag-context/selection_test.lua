@@ -1,19 +1,13 @@
 -- What the first provider request of a worker carries with and without the
 -- MAG context: `compose { mag_context = false }` for a worker without MAG
 -- tools, the full MAG context otherwise. Real renderer, both worker
--- factories, conversation projection and the mock provider's request handler;
--- host bindings and compaction receipts are stubs. Which workers get which is
--- decided by lead-workflow from their tools (tests/lua/lead-workflow).
+-- factories and conversation projection; host bindings and compaction receipts
+-- are stubs. Which workers get which is decided by lead-workflow from their
+-- tools (tests/lua/lead-workflow).
 -- Driven by executor/tests/mag_context_test.rs, which sets `package.path` and
 -- `_repo_root`.
 
-local handlers = {}
 nefor = {
-  name = "mock-provider",
-  on = function(kind, handle) handlers[kind] = handle end,
-  on_ready = function() end,
-  emit = function(_, event) assert(event.event ~= "error", event.message) end,
-  sleep = function() end,
   log = function(message) error(message) end,
   json = {
     mark_array = function(value) return value end,
@@ -32,13 +26,6 @@ local context = require("libs.mag-context")
 local store_api = require("libs.conversation-manager")
 local projection = require("libs.conversation-manager.projection")
 local transport = dofile(_repo_root .. "/tests/lua/mag-kernel/async_compaction_fixture.lua")
-local mock = require("libs.mock-provider")
-local captured = {}
-mock.serve { duration_ms = 0, respond = function(request)
-  assert(not captured[request.id])
-  captured[request.id] = request
-  return mock.text("captured")
-end }
 
 local mag_root = _repo_root .. "/mag"
 local config = {
@@ -66,7 +53,7 @@ assert(mag:compose(authored, { mag_context = true, workspace = "/w" })
 local function first_request(id, factory, system, tools)
   local store = store_api.new()
   local compaction = transport.disabled()
-  local sent = 0
+  local request
   local actor = assert(factory.construct(id, {
     provider = "mock-provider", model = "fixture-model", tools = tools, system = system,
     schema = { type = "string" }, output_type = "ok", error_type = "error",
@@ -75,14 +62,10 @@ local function first_request(id, factory, system, tools)
   }, function(message)
     if message.kind ~= "capability.invoke" then return end
     assert(message.class == "provider")
-    sent = sent + 1
-    assert(sent == 1, "expected one first provider request")
+    assert(not request, "expected one first provider request")
     local wire = message.request
     local view = assert(projection.context(store:peek(wire.conversation_id)))
-    handlers["mock-provider.completion.request"] {
-      request_id = id, request = { input = { messages = view.messages },
-        model = wire.model, tools = wire.tools, tool_specs = wire.tool_specs },
-    }
+    request = { messages = view.messages, system = view.messages[1].content, tools = wire.tools }
   end, {
     compaction = compaction.facet,
     conversation = { id = id, turn_id = id .. ":turn",
@@ -94,10 +77,8 @@ local function first_request(id, factory, system, tools)
   compaction.wrap(actor)
   actor.deliver { messages = { { tag = "generic-provider.ProviderOut",
     message = { messages = { { role = "user", content = user } } } } } }
-  assert(sent == 1)
-  local request = assert(captured[id])
-  assert(#request.messages == 2)
-  assert(request.messages[1].role == "system" and request.messages[1].content == request.system)
+  assert(request and #request.messages == 2)
+  assert(request.messages[1].role == "system")
   assert(request.messages[2].role == "user" and request.messages[2].content == user)
   return request
 end

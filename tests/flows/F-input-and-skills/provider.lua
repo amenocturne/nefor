@@ -81,4 +81,4 @@ local function respond(request)
     'Old instruction notices absent',
   }, '\n\n'))
 end
-mock.serve {respond = respond, pace_ms = 0}
+return {respond = respond, pace_ms = 0}

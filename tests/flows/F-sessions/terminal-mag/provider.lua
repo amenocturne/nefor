@@ -2,7 +2,7 @@ if os.getenv('NEFOR_FLOW_REOPEN') == '1' then
   local mock = require('libs.mock-provider')
   local run = assert(os.getenv('NEFOR_WITNESS_RUN'))
   local sibling = assert(os.getenv('NEFOR_WITNESS_SIBLING'))
-  mock.serve { respond = function(request)
+  return { respond = function(request)
     local prompt, results, restored = nil, {}, false
     for _, message in ipairs(request.messages) do
       if message.role == 'user' then prompt, results = message.content, {} end
@@ -31,5 +31,5 @@ if os.getenv('NEFOR_FLOW_REOPEN') == '1' then
     return mock.text('fresh private status checked')
   end }
 else
-  dofile(os.getenv('NEFOR_DEV_DIR') .. '/engine/tests/agentic_cli_mock_e2e/terminal_mag_provider.lua')
+  return dofile(os.getenv('NEFOR_DEV_DIR') .. '/engine/tests/agentic_cli_mock_e2e/terminal_mag_provider.lua')
 end

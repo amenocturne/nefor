@@ -33,6 +33,7 @@ package.loaded["libs.provider-history"] = { new = function()
     context = function() return context end,
     accepted_compaction = function(_, id, request_id, sequence)
       assert(id == "talk")
+      if not accepted[sequence] then return nil, { code = "compaction_prefix_incomplete", detail = { field = "history_cutoff" } } end
       return { context = accepted[sequence], request = { request_id = request_id } }
     end,
   }
@@ -159,6 +160,8 @@ local function prepare(id, model, policy)
   tell(conversation.compaction_prepare_request { provider = "plan", request_id = id, model = model, policy = policy })
 end
 local THRESHOLDS = { kind = "Thresholds" }
+prepare("needs none", "new", { kind = "Disabled" })
+assert(only(conversation.compaction_prepared).outcome.kind == "Ready")
 prepare("known", "small", THRESHOLDS)
 local ready = only(conversation.compaction_prepared)
 assert(ready.request_id == "known" and ready.outcome.regular_window == 100 and ready.outcome.capability.kind == "supported")
@@ -166,9 +169,10 @@ prepare("unknown", "new", THRESHOLDS)
 assert(only(conversation.compaction_prepared).outcome.error.code == "compaction_capacity_missing")
 
 local sequence = 10
+local AS_IT_WAS = { { role = "user", content = "as it was" } }
 local function compact(id, messages)
   sequence = sequence + 1
-  accepted[sequence] = { messages = messages or { { role = "user", content = "as it was" } }, tail_messages = {} }
+  accepted[sequence] = messages and { messages = messages, tail_messages = {} }
   running = nil
   tell(conversation.projection_delta { conversation_id = "talk", sequence = sequence, change = {
     kind = "context_compaction_pending", request_id = id, compaction = { request_id = id, conversation_id = "talk",
@@ -180,7 +184,7 @@ local function given_up(id)
     change = { kind = "context_compaction_failed", request_id = id } })
 end
 
-local done = compact("done")
+local done = compact("done", AS_IT_WAS)
 assert(done.request.messages[1].content == "as it was" and done.request.model == "small")
 assert(done.request.conversation == "talk")
 silent()
@@ -193,14 +197,14 @@ local complete = only(conversation.context_compact_complete)
 assert(complete.request_id == "done" and complete.epoch_id == "epoch" and complete.history_id == "m1")
 assert(complete.checkpoint.artifact == "sealed" and complete.compatibility.format == "f")
 
-compact("fails").on_event { kind = "failed", code = "request_shape_invalid", message = "bad request", detail = { field = "model" } }
+compact("fails", AS_IT_WAS).on_event { kind = "failed", code = "request_shape_invalid", message = "bad request", detail = { field = "model" } }
 local failure = only(conversation.context_compact_failed)
 assert(failure.request_id == "fails" and failure.error.code == "request_shape_invalid")
 assert(failure.error.message == "bad request" and failure.error.detail.field == "model")
-compact("dies").on_event { kind = "lost", message = "it died" }
+compact("dies", AS_IT_WAS).on_event { kind = "lost", message = "it died" }
 assert(only(conversation.context_compact_failed).error.outcome == "unknown")
 
-local cancelled = compact("cancelled")
+local cancelled = compact("cancelled", AS_IT_WAS)
 given_up("another")
 assert(cancelled.cancelled == 0)
 given_up("cancelled")
@@ -208,6 +212,11 @@ given_up("cancelled")
 assert(cancelled.cancelled == 1)
 cancelled.on_event { kind = "cancelled" }
 silent() -- the conversation has already recorded the cancel
+
+assert(not compact("unreadable"), "the service is not asked")
+failure = only(conversation.context_compact_failed)
+assert(failure.request_id == "unreadable" and failure.conversation_id == "talk" and failure.epoch_id == "epoch")
+assert(failure.error.code == "compaction_prefix_incomplete" and failure.error.detail.field == "history_cutoff")
 
 -- === Another provider, that lists its models late and can't shorten anything ===
 
@@ -228,6 +237,12 @@ models_reply(listed)
 bodies = said()
 assert(#bodies == 3 and bodies[1].outcome.regular_window == 100 and bodies[2].request_id == "b")
 assert(late.compaction_capability.kind == "supported")
+prepare_late, late = other { compact = run, models = function(_, reply) models_reply = reply end }
+prepare_late("offline", THRESHOLDS)
+models_reply(nil, { message = "offline" })
+local unlisted = said()[1]
+assert(unlisted.request_id == "offline" and unlisted.outcome.error.code == "model_list_failed")
+assert(unlisted.outcome.error.message == "offline")
 
 local prepare_never, never = other {}
 prepare_never("a", THRESHOLDS)

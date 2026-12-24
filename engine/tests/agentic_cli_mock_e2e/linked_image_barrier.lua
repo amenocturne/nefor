@@ -1,5 +1,18 @@
 -- Installed through the example's fixture hook at the session opening.
 return function(fixture_phase, value)
+if fixture_phase == 'composition-start' then
+  local mock = require('libs.mock-provider')
+  local start = mock.start
+  mock.start = function(options)
+    local client = start(options)
+    local stream = client.stream
+    client.stream = function(self, request, on_event)
+      _G.FIXTURE_ASKED(options.name, request)
+      return stream(self, request, on_event)
+    end
+    return client
+  end
+end
 if fixture_phase ~= 'session-opening' then return value end
 local sessions_root = value.sessions_root
 local sessions = { current_id = value.current_session_id }
@@ -35,11 +48,16 @@ local function tap(peer, payload)
   local line = (peer == 'git-worktree' or peer == 'basic-tools') and json.decode(payload)
   local native_effect = line and line.operation ~= 'git_worktree_root'
     and line.operation ~= 'capability.cancel' and not line.operation:match('^write%.')
-  if native_effect or kind:match('%.completion%.request$') or kind:match('%.capability%.invoke$')
+  if native_effect or kind:match('%.capability%.invoke$')
       or kind:match('%.tool%.invoke$') or kind:match('%.tool%.prepare$')
       or kind:match('permission_request$') or kind == 'tool.file_allowed' then
     write('linked-ingress.jsonl', json.encode { phase = phase, peer = peer, payload = payload } .. '\n', 'ab')
   end
+end
+-- This file is loaded anew for every phase, so the wrapped mock finds it here.
+_G.FIXTURE_ASKED = function(peer, request)
+  write('linked-ingress.jsonl', json.encode { phase = phase, peer = peer,
+    payload = json.encode { messages = request.messages } } .. '\n', 'ab')
 end
 for _, spec in ipairs(value.actors) do
   if spec.command then

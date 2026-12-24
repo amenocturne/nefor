@@ -72,7 +72,7 @@ local function respond(request)
   return mock.error('Unexpected workflow exchange: ' .. nefor.json.encode(last))
 end
 local lifecycle = dofile(assert(os.getenv('NEFOR_FLOW_DIR')) .. '/lifecycle.lua')
-mock.serve {
+return {
   respond = function(request) return lifecycle.respond(request, decoded) or respond(request) end,
   pace_ms = 0,
 }

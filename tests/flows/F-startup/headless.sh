@@ -71,10 +71,10 @@ printf '%s\n' 'return { extra_providers = { [1] = { kind = "mock", name = "first
 flow_assert F-startup-06 reject_local_config
 flow_assert F-startup-06 grep -Fxq 'nefor: invalid_setting: config/local.lua: `extra_providers` must be a list of providers, each with a name and a kind (config/providers.lua)' broken.err
 
-# The normal runs above use the real example agent's wiring. Remove just the
-# mock provider's selection callback from the disposable copy and boot again.
+# A mistake that shows only when the actors are made: the script of the mock doesn't load.
 printf 'return {}\n' > "$NEFOR_CONFIG_DIR/config/local.lua"
+printf 'return {\n' > broken-mock.lua
 status=0
-NEFOR_FLOW_DROP_PROVIDER_SELECTION=1 "$NEFOR_FLOW_BIN" exec --one-shot 'Start the example' > missing-selection.out 2> missing-selection.err || status=$?
+NEFOR_MOCK_PROVIDER_SCRIPT="$PWD/broken-mock.lua" "$NEFOR_FLOW_BIN" exec --one-shot 'Start the example' > broken-mock.out 2> broken-mock.err || status=$?
 flow_assert F-startup-06 test "$status" -eq 2
-flow_assert F-startup-06 grep -Fxq 'nefor: invalid_setting: provider.spawn_spec: opts.selected_provider must be a function' missing-selection.err
+flow_assert F-startup-06 grep -Eq '^nefor: invalid_setting: mock-plugin: `mock_script`: .*broken-mock[.]lua:' broken-mock.err

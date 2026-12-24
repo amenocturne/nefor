@@ -1,6 +1,6 @@
 local mock = require("libs.mock-provider")
 local call = "native-advertised-output"
-mock.serve { respond = function(request)
+return { respond = function(request)
   local last = request.messages[#request.messages]
   if last.role == "user" and last.content == "produce advertised output" then
     return mock.tool_calls({ { id = call, name = "read_file",
@@ -27,7 +27,7 @@ mock.serve { respond = function(request)
     for _ = 1, 150 do
       local f = io.open("inspection-unlinked.ready", "rb")
       if f then assert(f:close()); return mock.text("live preview received") end
-      os.execute("sleep 0.02")
+      mock.sleep(20)
     end
     error("second native lookup did not finish")
   end

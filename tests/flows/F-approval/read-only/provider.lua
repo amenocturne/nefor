@@ -81,4 +81,4 @@ local function respond(request)
   return mock.error('Unexpected ReadOnly fixture exchange: ' .. nefor.json.encode(last):sub(1, 1000))
 end
 
-mock.serve {pace_ms = 0, respond = respond}
+return {pace_ms = 0, respond = respond}

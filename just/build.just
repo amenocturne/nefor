@@ -5,7 +5,7 @@ _help:
 
 # Build only the deterministic headless example agent's runtime processes.
 headless:
-    cargo build -p nefor -p nefor-wrapper -p nefor-lua-executor -p mag-plugin -p mock-plugin -p tool-gate-plugin -p basic-tools-plugin -p git-worktree-plugin -p chatgpt-provider
+    cargo build -p nefor -p nefor-wrapper -p nefor-lua-executor -p mag-plugin -p tool-gate-plugin -p basic-tools-plugin -p git-worktree-plugin -p chatgpt-provider -p openai-provider
 
 # Release build of the whole workspace into target/release/.
 release:

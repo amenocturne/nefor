@@ -1,6 +1,5 @@
--- nefor-agent/adapters_test.lua — unit tests for the example's process
--- adapters: the OpenAI provider compositor, the gate invocation check and
--- the MAG actor.
+-- nefor-agent/adapters_test.lua — unit tests for the gate invocation check
+-- and the example's MAG actor.
 --
 -- Loaded by `executor/tests/example_adapters_test.rs`, which installs a mock
 -- `nefor.engine` that records every `send` and `deliver` call (both into
@@ -23,144 +22,6 @@ local function assert_eq(actual, expected, msg)
       tostring(actual)
     ))
   end
-end
-
-local function assert_true(cond, msg)
-  if not cond then
-    error("assertion failed: " .. (msg or "condition was false"))
-  end
-end
-
-local agentic_loop_mod
-local function reset_loop()
-  agentic_loop_mod = assert(require("libs.agentic-loop").new({
-    current_session_id = function() return nil end,
-    sessions_root = "/unused/sessions",
-    resolve_model_snapshot = function() return nil, "no lead runs here" end,
-    provider = "ollama",
-    login_message = "Sign in to the configured provider before retrying.",
-    lead_program = { source_dir = NEFOR_CONFIG_DIR or ".", entry = "mag/lead.mag" },
-  }))
-end
-
-local openai_provider  = require("libs.compositors.translated-provider")
-
-local function build_provider_chain(name, opts)
-  opts = opts or {}
-  opts.translator = require("libs.compositors.openai-translator").translator
-  opts.selected_provider = function() return agentic_loop_mod.model_snapshot().provider end
-  opts.conversations = opts.conversations or {
-    context = function()
-      return { messages = {}, watermark = 0 }
-    end,
-    watermark = function() return 0 end,
-  }
-  local spec = openai_provider.spawn_spec(name, { "/bin/true" }, opts)
-  spec.send = function(value) return nefor.engine.record_write(name, json.encode(value)) end
-  return { from_plugin = spec.from_plugin, to_plugin = spec.to_plugin }
-end
-
-local function test_openai_adapter_static_token_injects_auth_set_on_ready()
-  reset()
-  reset_loop()
-  local ad = build_provider_chain("ollama", { static_token = "local" })
-  ad.from_plugin({ {
-    type = "event", from = "ollama",
-    body = { kind = "ollama.hello" },
-  } })
-  -- hello + default republish: 1 send (broadcast). Strip those for the
-  -- injection assertion.
-  _test.calls_clear()
-
-  ad.from_plugin({ {
-    type = "event", from = "ollama",
-    body = { kind = "ollama.ready" },
-  } })
-
-  -- The wrapper synthesizes a targeted send (auth.set to ollama) and
-  -- drops the ready (no republish). Assert the targeted send is there.
-  local injected
-  for _, c in ipairs(_test.calls()) do
-    if c.target == "ollama" then
-      local d = json.decode(c.payload)
-      if d and d.body and d.body.kind == "ollama.auth.set" then
-        injected = d
-      end
-    end
-  end
-  assert_true(injected ~= nil, "auth.set targeted at ollama")
-  assert_eq(injected.body.token, "local", "token carries static_token value")
-end
-
-local function test_openai_adapter_no_static_token_skips_injection()
-  reset()
-  reset_loop()
-  local ad = build_provider_chain("ollama")
-  ad.from_plugin({ {
-    type = "event", from = "ollama",
-    body = { kind = "ollama.ready" },
-  } })
-  for _, c in ipairs(_test.calls()) do
-    local d = json.decode(c.payload)
-    assert_true(
-      not (d and d.body and d.body.kind == "ollama.auth.set"),
-      "no static_token → no injection"
-    )
-  end
-end
-
-local function test_providerless_effort_follows_current_provider()
-  reset()
-  reset_loop()
-  local ollama = build_provider_chain("ollama")
-  local alternate = build_provider_chain("alternate")
-  local function expect_route(body, target)
-    _test.calls_clear()
-    -- Each actor decodes its own copy of a row.
-    for _, provider in ipairs({ ollama, alternate }) do
-      provider.to_plugin({ { type = "event", from = "nefor-tui", body = json.decode(json.encode(body)) } })
-    end
-    local calls = _test.calls()
-    assert_eq(#calls, target and 1 or 0, "effort delivery count")
-    if target then
-      assert_eq(calls[1].target, target, "effort recipient")
-      local delivered = json.decode(calls[1].payload).body
-      assert_eq(delivered.kind, target .. ".reasoning.set")
-      assert_eq(delivered.effort, body.effort)
-    end
-  end
-  local implicit = { kind = "chat.reasoning.set", effort = "high" }
-  expect_route(implicit, "ollama")
-  for _, kind in ipairs({ "chat.model.set", "chat.model.set_ack" }) do
-    agentic_loop_mod.receive_msg({ origin = "step", payload = json.encode { type = "event", from = "fixture",
-      body = { kind = kind, provider = "alternate", model = "new-model" } } })
-  end
-  expect_route(implicit, "alternate")
-  expect_route({ kind = "chat.reasoning.set", effort = "low", provider = "ollama" }, "ollama")
-end
-
-local function test_openai_followup_history_json_encodes_canonical_tool_arguments()
-  local translator = require("libs.compositors.openai-translator").translator("ollama")
-  local raw_arguments = '{"intent":"inspect config"}'
-  local request = translator.complete({ request_id = "followup-1" }, {
-    messages = {
-      { role = "user", content = "inspect config" },
-      {
-        role = "assistant", content = "",
-        tool_calls = { { id = "call-1", name = "mag-apply", arguments = raw_arguments } },
-      },
-      { role = "tool", tool_call_id = "call-1",
-        content = "mag-apply: file must be non-empty" },
-    },
-  })
-
-  local arguments = request.messages[2].tool_calls[1]["function"].arguments
-  local decoded = json.decode(arguments)
-  assert_true(decoded ~= nil, "provider-bound assistant tool_call.arguments must always be valid JSON")
-  assert_eq(decoded.intent, "inspect config",
-    "canonical JSON-object arguments survive provider lowering")
-  assert_eq(request.messages[3].content, "mag-apply: file must be non-empty",
-    "the follow-up request preserves tool validation feedback")
 end
 
 local function test_gate_invocation_is_bound_to_call_and_session()
@@ -264,10 +125,6 @@ local tests = {
   { name = "mag_live_inputs", fn = test_mag_live_inputs },
   { name = "mag_publications", fn = test_mag_publications },
   { name = "gate_invocation_is_bound_to_call_and_session", fn = test_gate_invocation_is_bound_to_call_and_session },
-  { name = "providerless_effort_follows_current_provider", fn = test_providerless_effort_follows_current_provider },
-  { name = "openai_adapter_static_token_injects_auth_set_on_ready", fn = test_openai_adapter_static_token_injects_auth_set_on_ready },
-  { name = "openai_adapter_no_static_token_skips_injection", fn = test_openai_adapter_no_static_token_skips_injection },
-  { name = "openai_followup_history_json_encodes_canonical_tool_arguments", fn = test_openai_followup_history_json_encodes_canonical_tool_arguments },
 }
 
 for _, t in ipairs(tests) do

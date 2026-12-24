@@ -1,7 +1,8 @@
 local mock = require('libs.mock-provider')
 local marker = os.getenv('NEFOR_FLOW_WORKSPACE') .. '/old-lead.json'
 local lead, session_id
-nefor.on('mag.run_started', function(body)
+nefor.bus.on_event('mag.run_started', function(entry)
+  local body = nefor.json.decode(entry.payload).body
   if body.principal == 'lead' then lead, session_id = body.run_id, body.session_id end
 end)
 
@@ -22,7 +23,7 @@ local function retired_lead()
   return ended
 end
 
-mock.serve {respond = function(request)
+return {respond = function(request)
   local messages = request.messages
   local prompt = messages[#messages].content
   if prompt == 'Open first host' then

@@ -1047,7 +1047,6 @@ async fn provider_monetary_ledger_reopens_from_the_session_file_alone() {
     .unwrap();
     live_root.close().unwrap();
     let expected = json!({"kind":"monetary","amount":"1.175","currency":"USD"});
-    assert_eq!(live["direct"], expected);
     assert_eq!(
         live["reported"],
         json!([{"usage_id":"meter/session-total","usage":expected}])
@@ -1064,10 +1063,6 @@ async fn provider_monetary_ledger_reopens_from_the_session_file_alone() {
         assert_eq!(
             actual["reported"], live["reported"],
             "{phase}: published ledger"
-        );
-        assert_eq!(
-            actual["direct"], live["direct"],
-            "{phase}: provider-owned ledger"
         );
         let after = fs::read(
             root.path()

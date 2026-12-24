@@ -1,6 +1,6 @@
 local mock = require("libs.mock-provider")
 local seed_prompt = "Save the copper lantern"
-mock.serve {
+return {
   respond = function(request)
     local last = request.messages[#request.messages]
     local occurrences = 0

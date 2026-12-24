@@ -14,29 +14,41 @@ return function(phase, value)
       return build(options)
     end
   elseif phase == "actor-start" then
-    local mock
-    for _, spec in ipairs(value) do
-      if spec.name == "mock-plugin" then mock = spec.command end
-    end
-    local lua_root
-    for i, arg in ipairs(mock) do if arg == "--lua-root" then lua_root = mock[i + 1] end end
     local protocol = require("nefor.conversation_protocol")
     local session_start = require("nefor.session_protocol").session_start.kind
     local event = require("core.event")
     local replay = require("libs.sessions.replay")
     local inspector = assert(_G.FIXTURE_INSPECTOR)
     -- The peer's own actor: requests go to the transport, replies come back
-    -- from it, session controls tell it which opening is live. The peer reads
-    -- `{ from, body }` lines and writes message bodies.
+    -- from it, session controls tell it which opening is live. The peer's script
+    -- sees only what a program at the end of a pipe would, and says when it was closed.
+    local handlers, ready, closed = {}, nil, function() end
+    local function said(kind, body)
+      body.kind = kind
+      if not inspector.publish_request { from = "nefor-tui", body = body } then
+        require("core.envelope").emit_as("nefor-tui", nil, body)
+      end
+    end
+    assert(loadfile(NEFOR_CONFIG_DIR .. "/private_inspector_peer.lua", "t", setmetatable({ nefor = {
+      emit_raw = said,
+      on = function(kind, handle) handlers[kind] = handle end,
+      on_ready = function(start) ready = start end,
+      on_shutdown = function(finish) closed = finish end,
+    } }, { __index = _G })))()
+    local function hear(message)
+      if handlers[message.body.kind] then handlers[message.body.kind](message.body, message) end
+    end
     local peer
-    peer = require("libs.json-lines-plugin").new {
+    peer = {
       name = "nefor-tui",
-      command = { mock[1], "--script", NEFOR_CONFIG_DIR .. "/private_inspector_peer.lua", "--lua-root", assert(lua_root) },
-      on_ready = function() end,
-      on_line = function(body)
-        if not inspector.publish_request { from = "nefor-tui", body = body } then
-          require("core.envelope").emit_as("nefor-tui", nil, body)
+      connect = function()
+        nefor.engine.defer(ready)
+        local function close()
+          closed()
+          nefor.engine.defer(function() peer.on_exit(0) end)
+          return true
         end
+        return { close = close, kill = close }
       end,
       receive_msg = function(entry)
         if entry.origin ~= "step"
@@ -46,14 +58,11 @@ return function(phase, value)
         if ev.kind == protocol.inspector_reply_pending.kind then
           local reply = inspector.take_reply { from = ev.decoded.from, body = ev.body,
             original_broadcast_step = replay.original_broadcast_step(entry) }
-          if reply then
-            local ok, err = peer.child:write(reply)
-            assert(ok, err and err.message)
-          end
+          if reply then hear(nefor.json.decode(reply)) end
         elseif ev.kind ~= protocol.inspector_request_pending.kind then
           local control = replay.bus_control(entry, ev.decoded)
           if control == session_start then inspector.open() end
-          peer.send { from = ev.decoded.from, body = ev.body }
+          hear { from = ev.decoded.from, body = ev.body }
         end
       end,
     }

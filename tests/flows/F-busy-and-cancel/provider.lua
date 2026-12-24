@@ -30,13 +30,12 @@ end
 -- condition. Poll the fixture signal, not elapsed time or app output. A
 -- timeout is an error, never a fallback successful response.
 local function held_until(columns, response)
-  local deadline = os.time() + 60
+  local deadline, width = os.time() + 60, nil
   repeat
-    local size = assert(io.popen('stty size < "$NEFOR_BUSY_TTY"', 'r'))
-    local line = size:read('*l') or ''
-    if not size:close() then return mock.error('Could not read fixture PTY size') end
-    if tonumber(line:match('%d+%s+(%d+)')) == columns then return response end
-    nefor.sleep(25)
+    nefor.spawn { command = { '/bin/sh', '-c', 'stty size < "$NEFOR_BUSY_TTY"' },
+      on_stdout = function(line) width = tonumber(line:match('%d+%s+(%d+)')) end, on_exit = function() end }
+    mock.sleep(25)
+    if width == columns then return response end
   until os.time() >= deadline
   return mock.error('Timed out waiting for fixture PTY width ' .. columns)
 end
@@ -45,7 +44,7 @@ local function read_fixture()
   return mock.tool_call('read_file', {path = 'busy-tool-fixture.txt'})
 end
 
-mock.serve {chunk_codepoints = 1000, pace_ms = 60000, respond = function(request)
+return {chunk_codepoints = 1000, pace_ms = 60000, respond = function(request)
   local messages = request.messages
   local last = messages[#messages]
   local gesture = gestures.respond(messages)

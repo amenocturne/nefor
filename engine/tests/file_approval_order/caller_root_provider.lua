@@ -1,7 +1,7 @@
 local mock = require('libs.mock-provider')
 local function root(name) return assert(os.getenv(name)) end
 local armed = false
-mock.serve { model = 'mock-model', respond = function(request)
+return { model = 'mock-model', respond = function(request)
   local last = request.messages[#request.messages]
   if nefor.json.encode(request.messages):find('containment session seed', 1, true) then return mock.text('seeded') end
   if not armed then

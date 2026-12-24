@@ -24,7 +24,6 @@ for _, compatible in ipairs({ true, false }) do
     local asked = {}
     local spec = require("libs.compositors.provider").new(provider, function()
       return { compact = function(_, question, on_event)
-        question.input = nil
         asked[#asked + 1] = { request = question, on_event = on_event }
         return { cancel = function() end }
       end }

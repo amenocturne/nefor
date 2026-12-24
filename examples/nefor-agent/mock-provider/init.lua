@@ -1,8 +1,8 @@
 -- What the mock provider answers, so that the example can be tried without an account.
 --
 -- Some inputs show a part of nefor: a tool call, a workflow, a long answer. Anything else
--- gets the help below. libs.mock-provider speaks the protocol of a provider; this file
--- only says what comes back (`respond`, near the end). It runs in the mock-plugin process.
+-- gets the help below. libs.mock-provider is the model that says it; this file
+-- only says what comes back (`respond`, near the end).
 
 local mock = require("libs.mock-provider")
 
@@ -350,7 +350,7 @@ local function respond(request)
   return mock.text(BANNER .. "\n\n[mock unmatched input: " .. user .. "]\n" .. HELP_BODY)
 end
 
-mock.serve {
+return {
   respond = respond,
   -- ~200 tok/s: 16-codepoint chunks every 20ms read as live output.
   pace_ms = fast and 0 or 20,

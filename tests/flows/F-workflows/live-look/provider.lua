@@ -14,16 +14,17 @@ compile_graph(source("task", "Write both halves.") >>> writer)
 ]=]
 
 local function until_resized()
+  local width
   for _ = 1, 2400 do
-    local size = assert(io.popen('stty size < "$NEFOR_FLOW_TTY"', 'r'))
-    local line = size:read('*l') or ''
-    if size:close() and tonumber(line:match('%d+%s+(%d+)')) == 171 then return end
-    nefor.sleep(25)
+    nefor.spawn { command = { '/bin/sh', '-c', 'stty size < "$NEFOR_FLOW_TTY"' },
+      on_stdout = function(line) width = tonumber(line:match('%d+%s+(%d+)')) end, on_exit = function() end }
+    mock.sleep(25)
+    if width == 171 then return end
   end
   error('The driver never resized the terminal')
 end
 
-mock.serve { chunk_codepoints = #first, respond = function(request)
+return { chunk_codepoints = #first, respond = function(request)
   local last = request.messages[#request.messages]
   if request.system and request.system:find('FLOW_WRITER', 1, true) then
     return mock.text(first .. rest, { hold = until_resized })

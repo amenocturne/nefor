@@ -9,8 +9,8 @@
   loader and missing runtime paths.
 - `F-startup-05` also completes a CLI turn using the packaged executables
   with a Cargo tripwire and checks the startup error for a missing binary.
-- The headless flow also removes the mock provider's selection callback from
-  the staged example agent init and checks the startup diagnostic and exit code.
+- The headless flow also starts with a mock script that doesn't load, and checks
+  the startup diagnostic and exit code.
 - `F-startup-10`–`11`: the initial positional prompt submits automatically.
   After `resume ID`, a typed follow-up depends on restored history.
 

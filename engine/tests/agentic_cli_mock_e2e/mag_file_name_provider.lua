@@ -36,4 +36,4 @@ local function respond(request)
   return mock.text(table.concat(report, "\n"))
 end
 
-mock.serve { respond = respond }
+return { respond = respond }

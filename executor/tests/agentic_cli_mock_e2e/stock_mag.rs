@@ -25,7 +25,7 @@ local mock = require("libs.mock-provider")
 local program = [=[
 __PROGRAM__
 ]=]
-mock.serve { respond = function(request)
+return { respond = function(request)
   local last = request.messages[#request.messages]
   if last.role == "user" and last.content == "probe" then
     return mock.tool_call("mag-apply", {file="probe.mag", content=program})

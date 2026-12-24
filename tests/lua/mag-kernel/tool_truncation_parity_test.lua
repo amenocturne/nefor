@@ -1,19 +1,16 @@
--- Compare the serialized private completion request, not the recorded facts:
--- the compositor or translator can drop content after it has been recorded.
+-- Compare what the provider's client is asked, not the recorded facts: the
+-- provider's actor can drop content after it has been recorded.
 local kernel = assert(package.searchpath("kinds", package.path)):match("^(.*)/")
 local root = kernel .. "/../../../.."
 local Async = dofile(root .. "/tests/lua/mag-kernel/async_compaction_fixture.lua")
 local boundary = require("factories.provider-boundary")
 local tool_result = require("factories.tool-result")
-local compositor = require("libs.compositors.translated-provider")
-local translator = require("libs.compositors.openai-translator").translator
 local service_lib = require("libs.conversation-manager.service")
 local runtime = require("libs.conversation-manager.runtime")
 local conversation_protocol = require("nefor.conversation_protocol")
 local provider_protocol = require("nefor.provider_protocol")
 local model_context = require("libs.model-context")
 local json = nefor.json
-local baseline = os.getenv("NEFOR_PARITY_BASELINE") == "1"
 
 local function turn(message)
   return { shape = "single", messages = {
@@ -25,22 +22,18 @@ local function continuation_request(results, label, history, following)
   local service = service_lib.new()
   local reader = service:reader()
   local persisted = {}
-  local provider = assert(compositor.spawn_spec("parity", { "unused" }, {
-    selected_provider = function() return "parity" end,
-    translator = translator,
-    conversations = reader,
-  }))
   local requests, errors, facts, replies = {}, {}, {}, {}
+  local provider = require("libs.compositors.provider").agent_side("parity", {
+    stream = function(_, request)
+      requests[#requests + 1] = request
+      return { cancel = function() end }
+    end,
+  }, { conversations = reader })
   local function now() return "test" end
   nefor.engine = {
     now = now,
     send = function(payload) errors[#errors + 1] = payload end,
-    record_write = function(name, payload)
-      requests[#requests + 1] = { name = name, body = json.decode(payload).body }
-      return true
-    end,
   }
-  provider.send = function(value) return nefor.engine.record_write(provider.name, json.encode(value)) end
   local manager = runtime.build {
     inspector_transport = {
       take_request = function(_, env) return env.body.request end,
@@ -54,7 +47,7 @@ local function continuation_request(results, label, history, following)
       elseif event.body.kind == conversation_protocol.tool_result_reply.kind then
         replies[#replies + 1] = event.body
       elseif event.body.kind == provider_protocol.generate.kind then
-        provider.to_plugin({ event })
+        provider.handle(event.body)
       elseif event.body.kind == conversation_protocol.fact_rejected.kind
           or event.body.kind == provider_protocol.invoke_rejected.kind then
         error(payload)
@@ -113,7 +106,7 @@ local function continuation_request(results, label, history, following)
   else instance.deliver(turn({ messages = { { role = "user", content = "read" } } })) end
   assert(#requests == 1, label .. ": no initial provider request: " .. table.concat(errors, "\n"))
 
-  if history then return requests[1].body.messages end
+  if history then return requests[1].messages end
   local calls = {}
   for i, result in ipairs(results) do
     calls[i] = { id = result.id, name = result.name, arguments = { path = result.id } }
@@ -146,15 +139,12 @@ local function continuation_request(results, label, history, following)
 
   assert(#requests == 2, label .. ": no unique continuation request: " .. table.concat(errors, "\n"))
   local request = requests[2]
-  assert(request.name == "parity" and request.body.kind == "parity.completion.request",
-    label .. ": expected native completion request")
-  assert(invocations[2] ~= invocations[1] and request.body.request_id == invocations[2],
-    label .. ": expected correlated continuation request")
-  if not baseline and (label == "batch" or label == "mixed-error") then
+  assert(invocations[2] ~= invocations[1], label .. ": expected a continuation request of its own")
+  if label == "batch" or label == "mixed-error" then
     dofile(root .. "/tests/lua/mag-kernel/inspector_parity_fixture.lua")(
-      send, replies, id .. ":run", conversation_id, calls_event, external, handle, prepared, request.body.messages)
+      send, replies, id .. ":run", conversation_id, calls_event, external, handle, prepared, request.messages)
   end
-  return request.body.messages, facts, prepared, persisted, conversation_id, observation, send, replies
+  return request.messages, facts, prepared, persisted, conversation_id, observation, send, replies
 end
 
 local function result(id, lines)
@@ -168,22 +158,9 @@ end
 
 -- Compact baseline: literal marker and the two zero-based byte offsets in
 -- the original input. Rejoin the input slices and marker for whole-string equality.
--- To verify these bytes at the same sink using only tracked 5515ef56 modules,
--- run from the repo root (requires cached Cargo dependencies):
---   mkdir -p tmp
---   baseline=$(mktemp -d tmp/truncation-5515ef56.XXXXXX)
---   git archive 5515ef56 | tar -x -C "$baseline"
---   harness=executor/tests/example_mag_kernel_test.rs
---   fixture=tests/lua/mag-kernel/tool_truncation_parity_test.lua
---   cp "$harness" "$baseline/$harness"
---   cp "$fixture" "$baseline/$fixture"
---   (cd "$baseline" && NEFOR_PARITY_BASELINE=1 CARGO_NET_OFFLINE=true CARGO_TARGET_DIR="$PWD/target" \
---     just test engine example_mag_kernel_test example_mag_kernel_tool_truncation_parity -- --exact)
 local large = result("a", 1600)
 local local_large = result("bb", 1700)
--- The old tree predates request-local result merging. Give it the same
--- ordered values as external results to establish the provider byte oracle.
-local_large.local_result = not baseline
+local_large.local_result = true
 local cases = {
   { label = "single", results = { large }, golden = {
     { 24448, 35050, "[output truncated: original 43200 bytes; omitted 10602 bytes at zero-based half-open range [24448, 35050). Full output: /sessions/parity/mag/runs/run-1/read-a.output]" },
@@ -203,7 +180,7 @@ local cases = {
 
 for _, case in ipairs(cases) do
   local messages, facts = continuation_request(case.results, case.label)
-  if not baseline and case.label == "single" then
+  if case.label == "single" then
     local exchange, message, settlement, settlements
     settlements = 0
     for _, fact in ipairs(facts) do
@@ -236,7 +213,7 @@ for _, case in ipairs(cases) do
     if actual ~= expected then
       local pos = 1
       while pos <= #expected and expected:byte(pos) == actual:byte(pos) do pos = pos + 1 end
-      error(string.format("%s differs from 5515ef56 at byte offset %d (expected %d bytes, got %d)"
+      error(string.format("%s differs from the expected text at byte offset %d (expected %d bytes, got %d)"
         .. "\n  expected bytes: %q\n  actual bytes:   %q\n  expected marker: %s\n  actual marker:   %s",
         label, pos - 1, #expected, #actual, expected:sub(pos, pos + 23), actual:sub(pos, pos + 23),
         expected:match("%[output truncated:.-%]") or "(none)",
@@ -245,7 +222,7 @@ for _, case in ipairs(cases) do
   end
 end
 
-if not baseline then
+do
   local oversized = result("error", 2200)
   oversized.error = oversized.output
   oversized.output = "not the model-facing error"
@@ -338,7 +315,7 @@ if not baseline then
   assert(authored[2].role == "tool" and authored[2].content == body and #body == 32781)
 end
 
-if not baseline then
+do
   dofile(root .. "/tests/lua/mag-kernel/tool_artifact_parity_fixture.lua")(continuation_request, cases[2].results)
   -- A real typed Right round reaches the same provider compositor with both
   -- tool settlements and ordered workflow/person nudges. Cold canonical fold

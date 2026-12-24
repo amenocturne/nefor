@@ -13,28 +13,6 @@ local function gate_first(actors)
   table.insert(actors, 1, gate)
 end
 
--- The mock provider plays one that can shorten a conversation.
-local function compaction_translator()
-  local provider = require("libs.compositors.translated-provider")
-  local spawn_spec = provider.spawn_spec
-  provider.spawn_spec = function(name, command, options)
-    if name == "mock-plugin" then
-      options.translator = require("libs.mock-provider.compacting").translator
-    end
-    return spawn_spec(name, command, options)
-  end
-end
-
--- Leave out the mock provider's selection callback.
-local function drop_provider_selection()
-  local provider = require("libs.compositors.translated-provider")
-  local spawn_spec = provider.spawn_spec
-  provider.spawn_spec = function(name, command, options)
-    if name == "mock-plugin" then options.selected_provider = nil end
-    return spawn_spec(name, command, options)
-  end
-end
-
 -- Two bugs, each raised once: an actor's handler for the first prompt, and
 -- the chat's own view while `/usage` is being typed.
 local function buggy_actor()
@@ -64,8 +42,6 @@ return function(phase, value)
     -- Install da from the flow's local directory, not its pinned release.
     value.da = assert(os.getenv("NEFOR_FLOW_LOCAL_DA"))
   elseif phase == "composition-start" then
-    if id == "F-busy-and-cancel/automatic-compaction" then compaction_translator() end
-    if os.getenv("NEFOR_FLOW_DROP_PROVIDER_SELECTION") == "1" then drop_provider_selection() end
     if id == "F-busy-and-cancel/approval" then dofile(dir .. "/cancel-hook.lua") end
     if id == "F-status-and-errors" and os.getenv("NEFOR_FLOW_BUGS") == "1" then buggy_actor() end
   elseif phase == "actor-start" then
@@ -78,7 +54,7 @@ return function(phase, value)
       local waiting = false
       nefor.bus.on_event("conversation.provider.event.reported", function(entry)
         local body = nefor.json.decode(entry.payload).body
-        local text = body.event == "completed" and body.result and body.result.text
+        local text = body.event == "completed" and body.text
         if type(text) == "string" and text:match("^Still running: .+") then waiting = true end
       end)
       nefor.bus.on_event("mag.host.outcome", function()

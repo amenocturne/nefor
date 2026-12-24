@@ -40,7 +40,7 @@ local function worker(name, last)
   return mock.error('Unexpected worker request: ' .. nefor.json.encode(last))
 end
 
-mock.serve {pace_ms = 0, respond = function(request)
+return {pace_ms = 0, respond = function(request)
   local last = request.messages[#request.messages]
   local name = (request.system or ''):match('FLOW_WAITING_WORKER (%w+)')
   if name then return worker(name, last) end

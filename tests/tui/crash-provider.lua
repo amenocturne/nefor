@@ -1,5 +1,6 @@
-require("libs.mock-provider").serve {
+local mock = require("libs.mock-provider")
+return {
   respond = function()
-    os.exit(77)
+    return mock.exit(77)
   end,
 }

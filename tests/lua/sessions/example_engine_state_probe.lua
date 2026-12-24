@@ -18,7 +18,8 @@ local loop_protocol = require('nefor.agentic_loop_protocol')
 local provider_protocol = require('nefor.provider_protocol')
 local tool_protocol = require('nefor.tool_protocol')
 local emit = require('core.envelope').emit_as
-local providers = require('libs.compositors.translated-provider')
+local providers = require('libs.compositors.provider')
+local mock = require('libs.mock-provider')
 local provider_history = require('libs.provider-history')
 local copy = require('nefor.json_copy').copy
 local actors, physical, history = {}, {}, {}
@@ -43,16 +44,22 @@ local function observe(peer, payload)
       and env.operation ~= 'capability.cancel' and not tostring(env.operation):match('^write%.') then
     native_work[peer] = (native_work[peer] or 0) + 1
   end
-  if type(kind) == 'string' and (kind:match('%.completion%.request$') or kind:match('%.compact%.request$') or kind:match('%.compaction%.request$')
-      or kind == tool_protocol.capability_invoke.kind or tool_protocol.has_addressed_kind(kind, tool_protocol.capability_invoke)
+  if type(kind) == 'string' and (kind == tool_protocol.capability_invoke.kind or tool_protocol.has_addressed_kind(kind, tool_protocol.capability_invoke)
       or tool_protocol.has_addressed_kind(kind, tool_protocol.invoke) or kind == tool_protocol.invoke.kind) then
     native_work[kind] = (native_work[kind] or 0) + 1
   end
-  if mode == 'compact-continue' and kind == 'mock-plugin.completion.request' then
-    local f = assert(io.open('actor-native-request.jsonl', 'a'))
-    assert(f:write(payload, '\n'))
-    assert(f:close())
+end
+local start_mock = mock.start
+mock.start = function(options)
+  local client = start_mock(options)
+  for _, name in ipairs({ 'stream', 'compact' }) do
+    local ask = client[name]
+    client[name] = ask and function(...)
+      native_work[name] = (native_work[name] or 0) + 1
+      return ask(...)
+    end
   end
+  return client
 end
 local spawn_actor = actor.spawn
 actor.spawn = function(spec)
@@ -85,35 +92,24 @@ provider_history.new = function(...)
   constructed_histories[reader] = true
   return reader
 end
-local spawn_provider = providers.spawn_spec
-providers.spawn_spec = function(name, command, options)
-  local spec, err = spawn_provider(name, command, options)
-  if spec then
-    local reader = options.conversations
-    assert(constructed_histories[reader], 'provider did not receive a distinct private fold')
-    constructed_histories[reader] = nil
-    history[name] = reader
-    local to_plugin = spec.to_plugin
-    spec.to_plugin = function(envs)
-      to_plugin(envs)
-      if mode == 'live' then return end
-      local saw_probe = false
-      for _, env in ipairs(envs) do
-        if probe_sent and env.from == 'fixture'
-            and type(env.body) == 'table' and env.body.kind == 'fixture.observe_provider_prefix' then
-          saw_probe = true
-        end
-      end
-      if saw_probe and not provider_at_probe[name] then
-        provider_at_probe[name] = true
-        for peer in pairs(history) do if not provider_at_probe[peer] then return end end
-        nefor.engine.defer(function()
-          query_context('fixture.context')
-        end)
-      end
-    end
+local new_provider = providers.new
+providers.new = function(name, start, options)
+  local spec = new_provider(name, start, options)
+  local reader = options.conversations
+  assert(constructed_histories[reader], 'provider did not receive a distinct private fold')
+  constructed_histories[reader] = nil
+  history[name] = reader
+  local receive = spec.receive_msg
+  spec.receive_msg = function(entry)
+    receive(entry)
+    if mode == 'live' or not probe_sent or provider_at_probe[name] then return end
+    local env = event.decode(entry)
+    if not env or env.decoded.from ~= 'fixture' or env.kind ~= 'fixture.observe_provider_prefix' then return end
+    provider_at_probe[name] = true
+    for peer in pairs(history) do if not provider_at_probe[peer] then return end end
+    nefor.engine.defer(function() query_context('fixture.context') end)
   end
-  return spec, err
+  return spec
 end
 
 local function inspect(path)

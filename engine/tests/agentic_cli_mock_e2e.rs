@@ -32,16 +32,9 @@ fn binaries() -> PathBuf {
 #[derive(Clone, Copy)]
 enum Intervention<'a> {
     None,
-    Sigint {
-        started_runs: usize,
-    },
-    KillPlugin {
-        executable: &'a str,
-        require_descendant: bool,
-    },
-    KillWrapper {
-        started_runs: usize,
-    },
+    Sigint { started_runs: usize },
+    KillPlugin { executable: &'a str },
+    KillWrapper { started_runs: usize },
 }
 
 // Every live descendant of `root`, with its command line to tell reuse apart.
@@ -159,7 +152,7 @@ fn run_inner(
                 dir.display()
             )
         }
-        Intervention::KillPlugin { executable, .. } => format!(
+        Intervention::KillPlugin { executable } => format!(
             "mag.run_started and {executable} process for {prompt:?} in {}",
             dir.display()
         ),
@@ -186,24 +179,15 @@ fn run_inner(
                     orphaned = descendants(child.id());
                     Some((child.id(), "-KILL"))
                 }
-                Intervention::KillPlugin {
-                    executable,
-                    require_descendant,
-                } if started_runs >= 1 => {
-                    plugin_process(child.id(), executable).and_then(|(pid, group)| {
+                Intervention::KillPlugin { executable } if started_runs >= 1 => {
+                    plugin_process(child.id(), executable).map(|(pid, group)| {
                         let child_groups = processes()
                             .into_iter()
                             .filter_map(|(_, ppid, pgid, _)| (ppid == pid).then_some(pgid))
                             .collect::<Vec<_>>();
-                        let same_group_descendant = processes()
-                            .into_iter()
-                            .any(|(member, _, pgid, _)| pgid == group && member != pid);
-                        if require_descendant && child_groups.is_empty() && !same_group_descendant {
-                            return None;
-                        }
                         killed_process_groups.push(group);
                         killed_process_groups.extend(child_groups);
-                        Some((pid, "-TERM"))
+                        (pid, "-TERM")
                     })
                 }
                 _ => None,
@@ -628,7 +612,7 @@ fn example_accepts_empty_tool_lists() {
     std::fs::write(
         dir.join("fixture-config/mock-provider/acceptance.lua"),
         r#"local mock = require("libs.mock-provider")
-mock.serve { respond = function() return mock.text("empty tool lists accepted") end }"#,
+return { respond = function() return mock.text("empty tool lists accepted") end }"#,
     )
     .unwrap();
     let prompt = "empty tool list probe";
@@ -723,7 +707,7 @@ fn example_validates_and_waits_for_an_aliased_provider_tool_source() {
     std::fs::write(
         dir.join("fixture-config/mock-provider/acceptance.lua"),
         r#"local mock = require("libs.mock-provider")
-mock.serve { respond = function() return mock.text("alias startup ok") end }"#,
+return { respond = function() return mock.text("alias startup ok") end }"#,
     )
     .unwrap();
     change_startup_toolsets(&dir, |sets| {
@@ -940,7 +924,7 @@ fn run_canonical_tool_result_resume(native_inspector: bool) {
     for _ = 1, 200 do
       local f = io.open("native-inspector.ready", "rb")
       if f then assert(f:close()); break end
-      nefor.sleep(20)
+      mock.sleep(20)
     end
     local f = assert(io.open("native-inspector.ready", "rb"), "native inspector did not settle")
     assert(f:close())
@@ -1472,7 +1456,7 @@ fn headless_request_resumes_with_its_history_tools_and_provider() {
         std::fs::write(
             config.join("mock-provider/other.lua"),
             r#"local mock = require("libs.mock-provider")
-mock.serve { respond = function() return mock.text("not the saved provider") end }"#,
+return { respond = function() return mock.text("not the saved provider") end }"#,
         )
         .unwrap();
         std::fs::write(
@@ -1647,7 +1631,6 @@ fn headless_failures_report_what_ended_the_turn() {
         ],
         Intervention::KillPlugin {
             executable: "mag-plugin",
-            require_descendant: false,
         },
         &[],
     );
@@ -1692,13 +1675,21 @@ fn headless_plugin_loss_settles_before_exit() {
         "plugin-loss-probe",
         include_str!("agentic_cli_mock_e2e/plugin_loss_probe.lua"),
     );
-    for (executable, marker, require_descendant) in [
-        ("tool-gate", "TOOL_GATE_DEATH", false),
-        ("mock-plugin", "SLOW_STREAM_REGRESSION_PROVIDER_DEATH", true),
+    // A service that takes a request and never answers. The mock has no program to kill.
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let service = format!(
+        r#"return {{ provider = "lab", model = "small",
+  extra_providers = {{ {{ kind = "openai", name = "lab", base_url = "http://{}" }} }} }}"#,
+        silent.local_addr().unwrap()
+    );
+    for (peer, executable, config) in [
+        ("tool-gate", "tool-gate", "return {}"),
+        ("lab", "openai-provider", service.as_str()),
     ] {
         let trace = dir.join("plugin-loss-trace.jsonl");
         fs::write(trace, "").unwrap();
-        let prompt = format!("SLOW_STREAM_REGRESSION_{marker}");
+        fs::write(dir.join("fixture-config/config/local.lua"), config).unwrap();
+        let prompt = format!("SLOW_STREAM_REGRESSION_{peer}");
         let plugin_death = run_inner(
             &dir,
             &[
@@ -1709,14 +1700,11 @@ fn headless_plugin_loss_settles_before_exit() {
                 "yolo",
                 &prompt,
             ],
-            Intervention::KillPlugin {
-                executable,
-                require_descendant,
-            },
+            Intervention::KillPlugin { executable },
             &[],
         );
         assert_eq!(plugin_death.status.code(), Some(1));
-        assert_plugin_loss(&dir, &plugin_death, executable);
+        assert_plugin_loss(&dir, &plugin_death, peer);
     }
 }
 
@@ -1776,23 +1764,13 @@ fn shipped_mock_keeps_submission_receipts_within_activation() {
     }
     let lua = mlua::Lua::new();
     let nefor = lua.create_table().unwrap();
-    nefor.set("name", "mock-plugin").unwrap();
-    for name in ["on", "on_ready"] {
-        nefor
-            .set(
-                name,
-                lua.create_function(|_, _: mlua::Variadic<mlua::Value>| Ok(()))
-                    .unwrap(),
-            )
-            .unwrap();
-    }
     nefor_lua_executor::lua::bindings::install_json(&lua, &nefor).unwrap();
     lua.globals().set("nefor", nefor).unwrap();
     let source =
         std::fs::read_to_string(root().join("examples/nefor-agent/mock-provider/init.lua"))
             .unwrap();
     let select: mlua::Function = lua
-        .load(format!("package.preload[\"libs.mock-provider\"] = function() return {{ serve = function(opts) captured_respond = opts.respond end, tool_call = function(name,args) return {{ tool_calls = {{{{name=name,arguments=args}}}} }} end, text=function(text) return {{text=text}} end, error=function(text) return {{error=text}} end }} end\n{source}\nreturn captured_respond"))
+        .load(format!("package.preload[\"libs.mock-provider\"] = function() return {{ tool_call = function(name,args) return {{ tool_calls = {{{{name=name,arguments=args}}}} }} end, text=function(text) return {{text=text}} end, error=function(text) return {{error=text}} end }} end\nreturn (function()\n{source}\nend)().respond"))
         .eval()
         .unwrap();
     lua.globals().set("select_typed", select).unwrap();
@@ -1819,7 +1797,7 @@ fn isolated_example(prefix: &str) -> PathBuf {
     }
     for name in [
         "mag-plugin",
-        "mock-plugin",
+        "openai-provider",
         "tool-gate",
         "basic-tools",
         "git-worktree",
@@ -1972,7 +1950,7 @@ end
     std::fs::write(dir.join("README.md"), "later operation").unwrap();
     std::fs::write(dir.join("fixture-config/mock-provider/acceptance.lua"), r#"
 local mock = require("libs.mock-provider")
-mock.serve { respond = function(request)
+return { respond = function(request)
   local last = request.messages[#request.messages]
   if last.role == "tool" and last.name == "mag-apply" then
     if tostring(last.content):match('"status"%s*:%s*"executing"') then return mock.text("Submitted.") end
@@ -2428,7 +2406,7 @@ fn terminating_mag_stops_a_real_action_and_settles_once() {
     let dir = isolated_example("direct-action-stop-");
     std::fs::write(dir.join("fixture-config/mock-provider/acceptance.lua"), r#"
 local mock = require("libs.mock-provider")
-mock.serve { respond = function(request)
+return { respond = function(request)
   local last = request.messages[#request.messages]
   if last.role == "user" then
     return mock.tool_call("mag-apply", {file="stop.mag",content=[=[
@@ -2443,10 +2421,10 @@ mock.serve { respond = function(request)
     -- fixture, not the script, records the started process.
     local pid
     for _ = 1, 150 do
-      local found = io.popen("/usr/bin/pgrep -f 'sleep 31[.]7'")
-      pid = found:read("*l"); found:close()
+      nefor.spawn { command = {"/usr/bin/pgrep", "-f", "sleep 31[.]7"},
+        on_stdout = function(line) pid = pid or line end, on_exit = function() end }
+      mock.sleep(20)
       if pid then break end
-      os.execute("sleep 0.02")
     end
     if not pid then return mock.error("Expected real process to have started") end
     local f = assert(io.open("action.pid", "w")); f:write(pid, "\n"); f:close()
@@ -3595,7 +3573,12 @@ fn check_read_only_agents_workflows(mode: &str) {
             .unwrap_or_else(|| panic!("{mode}: no description noted for {who}: {descriptions}"))
             .to_owned()
     };
-    assert_eq!(described("lead"), "REGISTERED", "{mode}");
+    let lead_description = described("lead");
+    assert!(
+        lead_description.starts_with("Runs MAG code.")
+            && !lead_description.contains("Your approval policy is"),
+        "{mode}: {lead_description}"
+    );
     let worker_description = described("worker");
     assert!(
             worker_description.starts_with("Runs MAG code.")
@@ -3669,7 +3652,7 @@ local mock = require('libs.mock-provider')
 local files = assert(os.getenv('NEFOR_TEST_INSTRUCTION_FILES')):gmatch('[^\n]+')
 local phase = assert(os.getenv('NEFOR_TEST_INSTRUCTION_PHASE'))
 local reads = 0
-mock.serve {respond = function(request)
+return {respond = function(request)
   if reads > 0 then
     local last = request.messages[#request.messages]
     assert(last.role == 'tool' and last.name == 'read_file')
@@ -3955,7 +3938,7 @@ fn cold_resume_of_interrupted_lead_does_not_readmit_old_turn() {
         dir.join("fixture-config/mock-provider/acceptance.lua"),
         r#"
 local mock = require("libs.mock-provider")
-mock.serve { respond = function(request)
+return { respond = function(request)
   local last = request.messages[#request.messages]
   if last.content == "INTERRUPTED_LEAD_PROBE" then
     return mock.text("Interrupted output must not complete.", { delay_ms = 30000 })
@@ -5326,7 +5309,7 @@ fn stage_image_terminal() -> PathBuf {
         dir.join("fixture-config/mock-provider/acceptance.lua"),
         r#"
 local mock = require("libs.mock-provider")
-mock.serve { respond = function(request)
+return { respond = function(request)
   local last = request.messages[#request.messages]
   if last.role == "tool" then return mock.text("standalone image finished") end
   local id = "call_first_image"
@@ -5980,12 +5963,7 @@ fn saved_image_producers_stay_distinct_on_third_opening() {
         .expect("C may only deliver its new completion request");
     assert_eq!(delivered["peer"], "mock-plugin");
     let completion = decode(&delivered);
-    assert_eq!(completion["body"]["kind"], "mock-plugin.completion.request");
-    let last = completion["body"]["messages"]
-        .as_array()
-        .unwrap()
-        .last()
-        .unwrap();
+    let last = completion["messages"].as_array().unwrap().last().unwrap();
     assert_eq!(last["role"], "user");
     assert_eq!(last["content"], FRESH);
     let lookups: Vec<Value> = rows(tail)
@@ -6360,12 +6338,7 @@ fn assert_linked_image_effects(
     assert_eq!(fresh["phase"], "cold");
     assert_eq!(fresh["peer"], "mock-plugin");
     let fresh = decode(fresh);
-    assert_eq!(fresh["body"]["kind"], "mock-plugin.completion.request");
-    let last = fresh["body"]["messages"]
-        .as_array()
-        .unwrap()
-        .last()
-        .unwrap();
+    let last = fresh["messages"].as_array().unwrap().last().unwrap();
     assert_eq!(last["role"], "user");
     assert_eq!(last["content"], "fresh after linked image import");
 }
@@ -6697,7 +6670,7 @@ fn stage_actor_probe(dir: &Path, phase: &str) {
         r#"
 local mock = require('libs.mock-provider')
 local phase = os.getenv('NEFOR_TEST_FILE_ONLY_PHASE')
-mock.serve { model = assert(os.getenv('NEFOR_DEFAULT_MODEL')), respond = function(request)
+return { model = assert(os.getenv('NEFOR_DEFAULT_MODEL')), respond = function(request)
   if phase == 'live' then return mock.text('nonempty durable actor witness') end
   local answers = {
     ['continue'] = 'continued actor witness answer',
@@ -6706,7 +6679,7 @@ mock.serve { model = assert(os.getenv('NEFOR_DEFAULT_MODEL')), respond = functio
   }
   assert(answers[phase], 'provider called during passive open')
   local f = assert(io.open('actor-continuation-request.jsonl', 'a'))
-  local receipt = phase == 'edited-continue' and request.body or { model = request.model, messages = request.messages }
+  local receipt = phase == 'edited-continue' and request or { model = request.model, messages = request.messages }
   assert(f:write(nefor.json.encode(receipt), '\n'))
   assert(f:close())
   return mock.text(answers[phase])
@@ -6731,15 +6704,10 @@ end
         ),
     );
     if phase.starts_with("compact-") {
-        add_fixture_layer(
-            dir,
-            "compact-translator",
-            include_str!("agentic_cli_mock_e2e/compact_translator.lua"),
-        );
         fs::write(
             config.join("mock-provider/acceptance.lua"),
             format!(
-                "CASE = 'resume-compacted'; DIR = '.'; PROVIDER_NAME = 'mock-plugin'\n{answers}\n{}",
+                "CASE = 'resume-compacted'; DIR = '.'\n{answers}\n{}",
                 include_str!("compaction_process/provider.lua"),
                 answers = if phase == "compact-live" {
                     "RESUME_ANSWERS = {'mock answer', 'retained compaction tail answer'}"
@@ -6858,7 +6826,7 @@ fn example_engine_owners_compare_after_a_file_only_reopen() {
         .unwrap()
         .contains_key("mock-plugin"));
     assert_eq!(live["effects"]["conversation.provider.invoke"], 1);
-    assert_eq!(live["native_work"]["mock-plugin.completion.request"], 1);
+    assert_eq!(live["native_work"]["stream"], 1);
     let prompt = "continue from the durable actor witness";
     let answer = "continued actor witness answer";
     let (dir, continued) = open_from_log(&relative_log, &seed, id, "continue", Some(prompt));
@@ -7075,14 +7043,10 @@ fn example_engine_owners_compare_after_a_file_only_reopen() {
             after[field]
         );
     }
-    assert_eq!(
-        after["native_work"],
-        serde_json::json!({"mock-plugin.completion.request": 1})
-    );
+    assert_eq!(after["native_work"], serde_json::json!({"stream": 1}));
     let wire = fs::read_to_string(dir.join("actor-continuation-request.jsonl")).unwrap();
     let received: Value = serde_json::from_str(&wire).expect("exactly one native receipt");
-    assert_eq!(received["kind"], "mock-plugin.completion.request");
-    assert_eq!(received["conversation_id"], conversation);
+    assert_eq!(received["conversation"], conversation);
     assert_eq!(received["model"], edited["loop"]["selection"]["model"]);
     let mut messages = branch.clone();
     messages.push(("user", next));
@@ -7175,8 +7139,8 @@ fn accepted_compaction_checkpoint_survives_file_only_reopen() {
     let provider = &live["provider_contexts"]["mock-plugin"][conversation];
     assert_eq!(provider["compaction"], *checkpoint);
     assert_eq!(provider["watermark"], manager["watermark"]);
-    assert_eq!(live["native_work"]["mock-plugin.compaction.request"], 1);
-    assert_eq!(live["native_work"]["mock-plugin.completion.request"], 2);
+    assert_eq!(live["native_work"]["compact"], 1);
+    assert_eq!(live["native_work"]["stream"], 2);
 
     let id = live["session_id"].as_str().unwrap();
     let relative_log = Path::new("data/nefor/sessions").join(format!("{id}.jsonl"));
@@ -7219,38 +7183,18 @@ fn accepted_compaction_checkpoint_survives_file_only_reopen() {
             after[field]
         );
     }
-    assert_eq!(
-        after["native_work"],
-        serde_json::json!({"mock-plugin.completion.request": 1})
-    );
+    assert_eq!(after["native_work"], serde_json::json!({"stream": 1}));
 
-    // Read the exact line written to the mock-plugin process, then
-    // check that the separate offline process received that request.
-    let wire = fs::read_to_string(dir.join("actor-native-request.jsonl")).unwrap();
-    let frame: Value = serde_json::from_str(&wire).expect("exactly one native completion");
     let receipts = fs::read_to_string(dir.join("native.jsonl")).unwrap();
     let receipt: Value = serde_json::from_str(&receipts).expect("exactly one native receipt");
-    let request = &frame["body"];
     assert_eq!(receipt["kind"], "request");
     assert_eq!(receipt["body"]["count"], 1);
-    let received = &receipt["body"]["request"];
-    for field in [
-        "request_id",
-        "conversation_id",
-        "model",
-        "conversation_context",
-    ] {
-        assert_eq!(received[field], request[field], "native receipt: {field}");
-    }
-    assert_eq!(request["conversation_id"], conversation);
+    let request = &receipt["body"]["request"];
+    assert_eq!(request["conversation"], conversation);
     assert_eq!(request["model"], "gpt-test");
-    assert!(request.get("messages").is_none());
-    let native_context = &request["conversation_context"];
-    assert_eq!(
-        native_context["compaction"]["checkpoint"],
-        checkpoint["checkpoint"]
-    );
-    let tail: Vec<_> = native_context["tail_messages"]
+    let shortened = &request["shortened"];
+    assert_eq!(shortened["checkpoint"], checkpoint["checkpoint"]);
+    let tail: Vec<_> = shortened["messages"]
         .as_array()
         .unwrap()
         .iter()
@@ -7265,15 +7209,10 @@ fn accepted_compaction_checkpoint_survives_file_only_reopen() {
         ]
     );
     for old in [PROMPT, "mock answer"] {
-        assert!(!wire.contains(old), "pre-checkpoint text leaked: {old}");
-    }
-    for once in [
-        "opaque-native-test",
-        TAIL,
-        "retained compaction tail answer",
-        CONTINUED,
-    ] {
-        assert_eq!(wire.matches(once).count(), 1, "native copies of {once}");
+        assert!(
+            !shortened.to_string().contains(old),
+            "pre-checkpoint text leaked: {old}"
+        );
     }
     fs::remove_dir_all(dir).unwrap();
 
@@ -7306,7 +7245,7 @@ fn accepted_compaction_checkpoint_survives_file_only_reopen() {
         .as_str()
         .unwrap()
         .starts_with("context_compaction")));
-    let wire = fs::read_to_string(dir.join("actor-native-request.jsonl")).unwrap();
+    let wire = fs::read_to_string(dir.join("native.jsonl")).unwrap();
     for once in [PROMPT, CONTINUED] {
         assert_eq!(wire.matches(once).count(), 1, "full history with {once}");
     }

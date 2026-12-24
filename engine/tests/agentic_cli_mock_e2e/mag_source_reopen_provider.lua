@@ -2,7 +2,7 @@ local mock = require("libs.mock-provider")
 local file = "authored.mag"
 local program = os.getenv("NEFOR_TEST_AUTHORED_MAG")
 
-mock.serve { respond = function(request)
+return { respond = function(request)
   local results = {}
   for _, message in ipairs(request.messages) do
     -- A finished run reports as a new user turn; it continues the same exchange.

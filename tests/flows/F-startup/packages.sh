@@ -54,7 +54,7 @@ plugins="$bundle/share/nefor/plugins"
 mkdir -p "$bundle/bin" "$plugins"
 # As tools/bundle-release.sh lays it out: nefor and its private programs sit
 # with the plugins, and bin/nefor links there.
-for name in nefor nefor-engine nefor-lua-executor tool-gate basic-tools git-worktree mag-plugin mock-plugin; do
+for name in nefor nefor-engine nefor-lua-executor tool-gate basic-tools git-worktree mag-plugin; do
   cp "$CARGO_TARGET_DIR/debug/$name" "$plugins/$name"
 done
 ln -s ../share/nefor/plugins/nefor "$bundle/bin/nefor"
@@ -111,13 +111,13 @@ flow_assert F-startup-05 flow_answer '.answer == "Startup turn answered."' "$fix
 
 # The same-named binary still exists in the user install and on PATH. Neither
 # can stand in for a missing binary in the selected distribution.
-ln -s "$HOME/.local/share/nefor/bin/mock-plugin" "$fixture/bin/mock-plugin"
-rm "$plugins/mock-plugin"
+ln -s "$HOME/.local/share/nefor/bin/basic-tools" "$fixture/bin/basic-tools"
+rm "$plugins/basic-tools"
 export NEFOR_SESSIONS_DIR="$fixture/missing-sessions"
 status=0
 turn "$bundle/bin/nefor" > "$fixture/stdout" 2> "$fixture/stderr" || status=$?
 flow_assert F-startup-05 test "$status" -eq 2
 flow_assert F-startup-05 test ! -s "$fixture/stdout"
 flow_assert F-startup-05 test ! -e "$NEFOR_SESSIONS_DIR"
-flow_assert F-startup-05 grep -Fxq "nefor: nefor_executable_missing: Missing or non-executable Nefor binary $plugins/mock-plugin. Reinstall the matching engine and its shipped plugins together." "$fixture/stderr"
+flow_assert F-startup-05 grep -Fxq "nefor: nefor_executable_missing: Missing or non-executable Nefor binary $plugins/basic-tools. Reinstall the matching engine and its shipped plugins together." "$fixture/stderr"
 flow_assert F-startup-05 test ! -e "$PACKAGE_BUILD_LOG"

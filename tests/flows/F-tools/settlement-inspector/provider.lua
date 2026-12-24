@@ -8,7 +8,7 @@ local function call_id(i) return "inspector-settlement-" .. i end
 local function head(i) return "Inspector settlement head " .. i .. " · café" end
 local function tail(i) return "Inspector settlement tail " .. i .. " · café" end
 
-mock.serve { respond = function(request)
+return { respond = function(request)
   local last = request.messages[#request.messages]
   if last.role == "user" and last.content == "Read the settlement batch" then
     local calls = {}

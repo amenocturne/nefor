@@ -82,4 +82,4 @@ local function respond(request)
   return mock.error("unexpected lead tool result from " .. tostring(last.name))
 end
 
-mock.serve { respond = respond }
+return { respond = respond }

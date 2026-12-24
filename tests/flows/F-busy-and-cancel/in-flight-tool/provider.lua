@@ -1,5 +1,5 @@
 local mock = require('libs.mock-provider')
-mock.serve {respond = function(request)
+return {respond = function(request)
   local last = request.messages[#request.messages]
   local f = assert(io.open('tool-provider-order.txt', 'a'))
   local kind = last.role == 'tool' and last.name or last.content

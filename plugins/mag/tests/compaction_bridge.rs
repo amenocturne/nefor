@@ -525,13 +525,6 @@ fn canonical_manager_async_wire_contract() {
             .join("../../tests/lua/mag-kernel/compaction_async_wire_test.lua"),
     );
 }
-#[test]
-fn live_provider_preparation_contract() {
-    runtime_tests::fixture(
-        &std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../tests/lua/mag-kernel/compaction_preparation_test.lua"),
-    );
-}
 
 #[test]
 fn context_receipts_require_the_open_matching_provider_edge() {

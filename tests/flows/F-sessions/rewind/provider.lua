@@ -1,6 +1,6 @@
 local mock = require("libs.mock-provider")
 local retained = ("p"):rep(64 * 1024) .. "\n\nFirst page saved."
-mock.serve {
+return {
   chunk_codepoints = #retained,
   respond = function(request)
     local last = request.messages[#request.messages].content

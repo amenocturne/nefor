@@ -22,7 +22,7 @@ fn run_case_with_resume(case: &str, resume: bool) -> (PathBuf, Value, Vec<Value>
         root.join(target)
     }
     .join("debug");
-    for name in ["nefor", "mag-plugin", "mock-plugin", "tool-gate"] {
+    for name in ["nefor", "mag-plugin", "tool-gate"] {
         assert!(
             bin.join(name).is_file(),
             "run just build headless first: {name}"
@@ -50,15 +50,6 @@ fn run_case_with_resume(case: &str, resume: bool) -> (PathBuf, Value, Vec<Value>
     fs::write(
         dir.join("init.lua"),
         format!("{preamble}dofile(ROOT..'/engine/tests/compaction_process/{init}.lua')\n"),
-    )
-    .unwrap();
-    fs::write(
-        dir.join("provider.lua"),
-        if case == "rewind-admission" {
-            "nefor.on_ready(function() nefor.emit_raw('rewind-fixture.ready', {}) end)\n".into()
-        } else {
-            format!("{preamble}dofile(ROOT..'/engine/tests/compaction_process/provider.lua')\n")
-        },
     )
     .unwrap();
     let mut source =
@@ -170,9 +161,8 @@ fn addressed_cancel_during_hard_compaction_does_not_commit_or_strand_next_turn()
     let cancellations: Vec<_> = native
         .iter()
         .filter(|row| row["kind"] == "cancel")
-        .map(|row| row["body"]["request_id"].as_str().unwrap())
         .collect();
-    assert_eq!(cancellations, [requested]);
+    assert_eq!(cancellations.len(), 1, "{native:?}");
     let provider_requests: Vec<_> = native
         .iter()
         .filter(|row| row["kind"] == "request")
@@ -223,13 +213,12 @@ fn resume_compacted_history_before_next_request() {
         .collect();
     assert_eq!(requests.len(), 2);
     let body = &requests[1]["body"]["request"];
-    assert!(body.get("messages").is_none());
-    let context = &body["conversation_context"];
+    let context = &body["shortened"];
     assert_eq!(
-        context["compaction"]["checkpoint"]["artifact"]["items"][0]["encrypted_content"],
+        context["checkpoint"]["artifact"]["items"][0]["encrypted_content"],
         "opaque-native-test"
     );
-    let tail = context["tail_messages"].as_array().unwrap();
+    let tail = context["messages"].as_array().unwrap();
     assert_eq!(tail.len(), 6);
     assert_eq!(tail.last().unwrap()["content"], "continued");
 }
@@ -497,12 +486,12 @@ fn check_production_compaction(case: &str) {
         } else {
             requests.len() - 1
         }]["body"]["request"];
-        let context = &last["conversation_context"];
-        assert!(context["compaction"]["checkpoint"]["artifact"]["items"].is_array());
-        if let Some(tail) = context["tail_messages"].as_array() {
+        let context = &last["shortened"];
+        assert!(context["checkpoint"]["artifact"]["items"].is_array());
+        if let Some(tail) = context["messages"].as_array() {
             assert_pairing(tail);
         } else {
-            assert_eq!(context["tail_messages"], serde_json::json!({}));
+            assert_eq!(context["messages"], serde_json::json!({}));
         }
         if case != "hard" {
             assert!(
@@ -596,7 +585,6 @@ fn continuation_image_completion_carries_metadata_only() {
     );
     assert_eq!(native.len(), 1, "one native request");
     let body = &native[0]["body"]["request"];
-    assert_eq!(body["request_id"], "seed");
     let tool = &body["messages"][1];
     assert_eq!(tool["role"], "tool");
     assert_eq!(tool["tool_call_id"], "call-image");
@@ -662,13 +650,12 @@ fn manual_compaction_sends_the_whole_history_once() {
     for (index, content) in seed_messages.iter().enumerate() {
         assert!(content.bytes().all(|byte| byte == b'1' + index as u8));
     }
-    let context = &effects[2]["body"]["request"]["conversation_context"];
-    assert!(context.get("messages").is_none());
+    let context = &effects[2]["body"]["request"]["shortened"];
     assert_eq!(
-        context["compaction"]["checkpoint"]["artifact"]["items"][0]["encrypted_content"],
+        context["checkpoint"]["artifact"]["items"][0]["encrypted_content"],
         "opaque-native-test"
     );
-    let tail = context["tail_messages"].as_array().unwrap();
+    let tail = context["messages"].as_array().unwrap();
     assert_eq!(tail.len(), 1);
     assert_eq!(tail[0]["content"], "continued");
 }

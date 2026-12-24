@@ -54,12 +54,12 @@ engine target *args:
 executor target *args:
     $test_guard cargo test -p nefor-lua-executor --features full-tests --test "$@"
 
-# Provider Lua lowering and private-wire contract, without sockets or provider calls.
+# The agent's providers in Lua, without sockets or provider calls.
 [positional-arguments]
 provider-lua *args:
-    cargo test -p nefor-lua-executor --test openai_provider_lib_test "$@"
+    cargo test -p nefor-lua-executor --test example_provider_test "$@"
 
-# Run provider translation and local socket tests.
+# Run the tests of the providers, with local sockets.
 provider:
     bun --no-env-file tools/test-provider.ts
 

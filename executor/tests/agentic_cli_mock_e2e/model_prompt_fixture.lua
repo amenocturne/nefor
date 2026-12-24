@@ -1,8 +1,41 @@
+local scenario = "__CASE__"
+local function publish(body) require("core.envelope").emit_as("prompt-observer", nil, body) end
+
+-- Says on the bus what the model is asked. When the lead goes on after it cancelled its
+-- node, the answer of the cancelled request comes after all.
+local function watch_the_mock()
+  local mock = require("libs.mock-provider")
+  local start = mock.start
+  local cancelled, late
+  mock.start = function(options)
+    local client = start(options)
+    local stream = client.stream
+    function client:stream(request, on_event)
+      local function seen(operation, fields)
+        fields.kind, fields.operation, fields.conversation_id = "test.native", operation, request.conversation
+        publish(fields)
+      end
+      if request.model == "prompt-probe" then
+        seen("generate", { request = { model = request.model, messages = request.messages,
+          tools = nefor.json.mark_array(request.tools) } })
+      elseif cancelled and not late then
+        late = true
+        cancelled("completed", { result = { text = "late", finish_reason = "stop" } })
+      end
+      local running = stream(self, request, on_event)
+      return { cancel = function()
+        seen("cancel", {})
+        cancelled = seen
+        running.cancel()
+      end }
+    end
+    return client
+  end
+end
+
 return function(phase, actors)
+  if phase == "composition-start" then watch_the_mock() end
   if phase ~= "actor-start" then return actors end
-  local scenario = "__CASE__"
-  local envelope = require("core.envelope")
-  local function publish(body) envelope.emit_as("prompt-observer", nil, body) end
   local function actor(name)
     for _, spec in ipairs(actors) do if spec.name == name then return spec end end
     error("missing " .. name)
@@ -27,19 +60,6 @@ return function(phase, actors)
     end
   end
 
-  -- Observe native replies before the compositor discards cancelled IDs.
-  local provider = actor("mock-plugin")
-  local inbound = provider.on_stdout
-  provider.on_stdout = function(line)
-      local b = nefor.json.decode(line)
-      if type(b) == "table" and (b.kind == "mock-plugin.probe"
-          or (b.kind == "mock-plugin.completion.event" and b.result and b.result.text == "late")) then
-        publish { kind = "test.native", request_id = b.request_id, operation = b.operation or b.event,
-          request = b.request, result = b.result }
-      end
-    return inbound(line)
-  end
-
   local fire, request
   actors[#actors + 1] = { name = "prompt-observer", receive_msg = function(entry)
     local ev = require("core.event").decode(entry)
@@ -57,10 +77,12 @@ return function(phase, actors)
     if kind == "conversation.provider.invoke.request" and b.model == "prompt-probe" and not request then
       request = b
     end
-    if not request or b.request_id ~= request.request_id then return end
-    if kind == "conversation.provider.event" and b.event == "text_delta" then
+    if not request then return end
+    if kind == "conversation.provider.event" and b.request_id == request.request_id
+        and b.event == "text_delta" then
       publish { kind = "graph.node.cancel", reason = "interrupt", run_id = fire.run_id, node_id = fire.node_id }
-    elseif kind == "test.native" and b.operation == "completed" then
+    elseif kind == "test.native" and b.operation == "completed"
+        and b.conversation_id == request.conversation_id then
       publish { kind = "conversation.provider.event.reported", event = "completed", result = b.result,
         provider = request.provider, conversation_id = request.conversation_id, request_id = request.request_id }
     end

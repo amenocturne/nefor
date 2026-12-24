@@ -6,7 +6,7 @@ return function(phase, value)
     assert(f:close())
   end
   for _, spec in ipairs(value.actors) do
-    if spec.command then
+    if spec.command or spec.connect then
       spec.watch_exit = function(code, exit)
         trace { kind = "exit", peer = spec.name, code = code }
         exit(code)

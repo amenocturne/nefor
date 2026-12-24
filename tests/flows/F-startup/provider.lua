@@ -1,5 +1,5 @@
 local mock = require("libs.mock-provider")
-mock.serve {
+return {
   respond = function(request)
     local last = request.messages[#request.messages]
     if last and last.content == "Request a write" then

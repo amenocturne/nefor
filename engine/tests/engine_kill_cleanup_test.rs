@@ -147,17 +147,13 @@ nefor.engine.exec { "/bin/sh", "-c", [[
 #[test]
 fn plugins_exit_when_their_output_is_gone_though_stdin_stays_open() {
     let temp = tempfile::tempdir().unwrap();
-    let script = temp.path().join("mock.lua");
-    std::fs::write(&script, "").unwrap();
-    let script = script.to_str().unwrap();
     let retry = r#"{"max_attempts":1,"max_rounds":1,"backoff_multiplier":2,"initial_delay_ms":1,"max_delay_ms":1,"round_cooldown_ms":1,"jitter_bps":0,"response_headers_timeout_ms":1000}"#;
     let url = "http://127.0.0.1:1";
-    let plugins: [(&str, &[&str]); 7] = [
+    let plugins: [(&str, &[&str]); 6] = [
         ("basic-tools", &["--read-file-max-bytes", "1024"]),
         ("chatgpt-provider", &["--base-url", url]),
         ("git-worktree", &[]),
         ("mag-plugin", &[]),
-        ("mock-plugin", &["--script", script]),
         (
             "openai-provider",
             &["--name", "p", "--base-url", url, "--retry-policy", retry],
