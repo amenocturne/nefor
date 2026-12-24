@@ -220,7 +220,7 @@ function M.gate_spec(gate_name, command, opts)
       run_bindings.bind(env.body, env.from)
     end
     if type(env.body) == "table" and env.body.kind == translator.kinds.tool_advertise then
-      gate_lib.record_tool_contexts_from_advertise(instructions, env.body)
+      instructions.record_tool_contexts_from_advertise(env.body)
     end
     local invocation = type(env.body) == "table" and env.body.invocation or nil
     if env.from ~= "mag" or (type(invocation) == "table" and (

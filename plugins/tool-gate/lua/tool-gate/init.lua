@@ -7,12 +7,6 @@ local tool_output_dump = require("libs.tool.output-dump")
 
 local M = {}
 
----@param body table|nil
----@return boolean
-local function is_tool_result(body)
-  return type(body) == "table" and body.kind == tool_protocol.result.kind
-end
-
 -- Build a translator scoped to a particular gate name.
 -- `kinds` exposes the canonical kind strings so callers don't re-derive them.
 ---@param gate_name string
@@ -33,19 +27,6 @@ function M.translator(gate_name)
     },
   }
 
-  function t.is_hello(env)
-    return type(env) == "table"
-      and env.type == "event"
-      and type(env.body) == "table"
-      and env.body.kind == hello_kind
-  end
-
-  function t.is_tool_result(env)
-    return type(env) == "table"
-      and env.type == "event"
-      and is_tool_result(env.body)
-  end
-
   function t.is_outbound_tool_invoke(env)
     return type(env) == "table"
       and env.type == "event"
@@ -57,13 +38,6 @@ function M.translator(gate_name)
   -- import envelope themselves.
   function t.publish(body, target)
     envelope.emit_as(gate_name, target, body)
-  end
-
-  -- Emit under an arbitrary `from`. Used for the closing
-  -- `tool.result { id = firing_id }` that must look like it came from
-  -- the tool-executor reasoner.
-  function t.emit_as(from, target, body)
-    envelope.emit_as(from, target, body)
   end
 
   return t
@@ -80,7 +54,7 @@ end
 ---@return table rewritten_body
 ---@return string|nil dump_path
 function M.maybe_dump_output(body, chat_id)
-  if not is_tool_result(body) then return body, nil end
+  if type(body) ~= "table" or body.kind ~= tool_protocol.result.kind then return body, nil end
   if body.name == "process.exec" or body.name == "shell.script" then
     return body, nil
   end
@@ -110,45 +84,6 @@ function M.maybe_dump_output(body, chat_id)
     tool_id = body.id, error = dump_err,
   })
   return body, nil
-end
-
--- Chat-side payload from a tool.result body. When the result carries
--- an error string we surface it as the rendered output so the chat
--- block shows WHY the call errored ("denied by gate policy", "unknown
--- tool", …) instead of an empty line.
----@param body table
----@return string payload_output
----@return boolean err_bool
-function M.tool_result_payload(body)
-  local raw_err = body.error
-  local err_bool = raw_err == true
-    or (type(raw_err) == "string" and raw_err ~= "")
-  local payload_output
-  if type(body.output) == "string" then
-    payload_output = tool_output_dump.image_media_summary(body.output) or body.output
-  elseif type(body.output) == "table" and type(body.output.text) == "string" then
-    payload_output = body.output.text
-  elseif type(body.output) == "table"
-      and body.output.type == "media"
-      and type(body.output.media_type) == "string"
-      and body.output.media_type:match("^image/") then
-    payload_output = tool_output_dump.image_media_summary(body.output)
-  elseif type(raw_err) == "string" then
-    payload_output = raw_err
-  else
-    payload_output = ""
-  end
-  return payload_output, err_bool
-end
-
--- Record internal context metadata from private tools.advertise bodies.
--- The model-facing tool.register strips this field; wrappers use it to
--- derive normalized tool-call locality without knowing per-tool args.
----@param instructions table  -- the wrapper's instruction-files instance
----@param body table|nil
----@return integer count
-function M.record_tool_contexts_from_advertise(instructions, body)
-  return instructions.record_tool_contexts_from_advertise(body)
 end
 
 -- A failed reminder does not prevent the gated invocation.

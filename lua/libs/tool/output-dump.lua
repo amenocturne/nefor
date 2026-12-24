@@ -85,18 +85,6 @@ function M.is_image_media_output(output)
   return image_media_output(output) ~= nil
 end
 
----@param output any
----@return string|nil
-function M.image_media_summary(output)
-  local media = image_media_output(output)
-  if not media then return nil end
-  local filename = media.filename
-  if type(filename) ~= "string" or filename == "" then
-    filename = "image"
-  end
-  return string.format("[image result: %s (%s)]", filename, media.media_type)
-end
-
 ---@param b integer|nil
 ---@return boolean
 local function is_continuation(b)

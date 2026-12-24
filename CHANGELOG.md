@@ -16,7 +16,7 @@ A config made from the `starter` of 0.4.0 does not start with this version: prog
 - **The tools have changed.** `mag` is `mag-apply`, `graph-status` is `mag-status` and `terminate-graph` is `mag-terminate`. `edit_file` is `write_file` with an `old_string`. `bash` is a step of a workflow, `nefor.shell` or `nefor.process`. `mag-eval`, `write-review`, `submit-plan`, `python-read`, `list_dir`, `search_text` and `instructions` are gone.
 - **Tools of your own** go into `tools.lua`, and the actor that has them is called `own-tools`.
 - **Chat commands:** `/mode`, `/approve`, `/reject` and `/debug` are gone. A workflow is approved as a whole before it starts.
-- `NEFOR_STARTER_CHAT_DIR`, `NEFOR_STARTER_CONFIG_DIR`, `NEFOR_PLUGIN_DIR` and `NEFOR_USE_REPO_PLUGIN_BINS` do nothing any more. `NEFOR_DEV_DIR` names a checkout of nefor to use.
+- `NEFOR_STARTER_CHAT_DIR`, `NEFOR_STARTER_CONFIG_DIR`, `NEFOR_PLUGIN_DIR`, `NEFOR_USE_REPO_PLUGIN_BINS` and `NEFOR_READ_IMAGE_DEBUG_DIR` do nothing any more. `NEFOR_DEV_DIR` names a checkout of nefor to use.
 
 ### What breaks: the command line
 
@@ -42,7 +42,7 @@ A config made from the `starter` of 0.4.0 does not start with this version: prog
 - **`libs.mag-workspace` has `session_dir`, `run_dir`, `node_workspace`, `lead_workspace` and `ensure_project`** instead of `workspace_dir` and `init_workspace`, because each agent has a folder of its own. Files in the old folder are not moved.
 - **nefor-pm is a function `(root, specs, host)`** instead of `pm.install`. Each package has a full commit or a tag; `lua/nefor-pm/host.lua` is the `host` for a config.
 - `libs.mock-provider` takes the place of `mock-plugin`: a model that answers from a function, `mock.start { respond }`, in nefor's own Lua. It waits with `mock.sleep` instead of `nefor.sleep`.
-- `libs.generic-provider`, `libs.generic-tool`, `libs.cli`, `libs.output-persistence` and `libs.state-tracking` are gone.
+- `libs.generic-provider`, `libs.generic-tool`, `libs.cli`, `libs.output-persistence` and `libs.state-tracking` are gone, and of `tool-gate` the functions `tool_result_payload` and `record_tool_contexts_from_advertise` and the translator's `is_hello`, `is_tool_result` and `emit_as`.
 
 ### What breaks: MAG
 
