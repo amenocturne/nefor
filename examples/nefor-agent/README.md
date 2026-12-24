@@ -1,34 +1,32 @@
-# Nefor agent example
+# The example agent
 
-This Lua configuration runs a terminal chat, a headless server or a single headless turn. It uses a scripted mock model by default, with no provider credentials. ChatGPT, OpenRouter, and Ollama are optional.
+A coding agent made with nefor: a chat in the terminal, or `nefor exec` for scripts. It is
+one config, and yours to change once you copy it.
 
-To read the configuration, start with [`init.lua`](init.lua). To change something, start with
-[`config/settings.lua`](config/settings.lua): it holds most choices and names the files for the rest.
+## Start it
 
-- [Installation](docs/installation.md) and [first run](docs/getting-started.md)
-- [Configuration](docs/customization.md) and [provider selection](docs/providers-and-tools.md)
-- [Permissions](docs/permissions.md), [sessions](docs/sessions.md), and [workflows](docs/workflows.md)
-- [Distribution paths](docs/distribution.md) and [troubleshooting](docs/troubleshooting.md)
-
-## Run from a checkout
-
-From the checkout or worktree you want to run:
+From a checkout of nefor:
 
 ```sh
 just run-example nefor-agent
+just run-example nefor-agent exec --one-shot 'Hello'
 ```
 
-Each launch incrementally builds the engine and plugins. Lua and MAG edits are picked up on
-next startup without recompiling Rust.
+This builds what has changed and keeps its data in `~/.local/share/nefor-example`, away
+from an installed agent. Changes in Lua and MAG files take effect at the next start.
 
-The launcher defaults to `~/.local/share/nefor-example`, with `sessions/` and
-`logs/` below it. Don't pass `--config`, `--data-dir`, or `--log-file` if you
-want the launcher defaults. With the default mock configuration, try:
+To install it, see [Installation](docs/installation.md).
 
-```sh
-just run-example nefor-agent exec --one-shot 'launcher smoke check'
-```
+It answers with a mock model that follows a script and needs no account.
+[Choose a real one](docs/configuration.md#models) when you have seen enough of it.
 
-You can log in with `/login` after opting into ChatGPT. An existing login can
-be linked manually via `~/.local/share/nefor-example/chatgpt-auth.json`; the
-provider saves refreshed login data to the linked file without replacing the symlink.
+## Read
+
+- [Using it](docs/using.md): the chat, sessions and workflows.
+- [Permissions](docs/permissions.md): what it may do without asking.
+- [Configuration](docs/configuration.md): models, prompts, skills, tools.
+- [CLI reference](../../docs/reference/cli.md): the options of `nefor` and `nefor exec`.
+
+To read the config itself, start with [`init.lua`](init.lua). To change something, start with
+[`config/settings.lua`](config/settings.lua): it holds most choices and names the files for
+the rest.

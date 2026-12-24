@@ -1,39 +1,14 @@
 # Installation
 
-Nefor installs two things: runtime binaries and a user-owned Lua composition.
-Installing or upgrading the runtime does not imply replacing the config.
+> 0.5.0 is not released yet. Until it is, install from a checkout.
 
-## Compatibility
+There are two things to install: nefor's programs, and a copy of the example agent as your
+config. Updating the programs never touches the config.
 
-Published release artifacts currently cover:
+## From a checkout
 
-| Platform             | Target                      |
-| -------------------- | --------------------------- |
-| macOS, Apple silicon | `aarch64-apple-darwin`      |
-| Linux, x86-64        | `x86_64-unknown-linux-gnu`  |
-| Linux, ARM64         | `aarch64-unknown-linux-gnu` |
-
-Building from source may work on other Rust-supported systems, but those systems
-are not exercised by the release artifact matrix. The example agent and source
-installer expect a Unix-like environment and Git. Building requires the stable
-Rust toolchain and Cargo; repository recipes require current Just and Bun.
-
-The example agent pins a prebuilt `da` command classifier. In ordinary direct
-runs nefor-pm obtains the pinned runtime and classifier on demand,
-verifies the classifier release archive and caches both under `<data-dir>/packages`.
-The classifier's Linux binaries require glibc 2.39 or newer; x86-64 also requires
-an x86-64-v3 CPU. Intel macOS is not a target for this classifier build.
-
-The pins in `config/packages.lua` are the whole record of what is installed;
-there is no lock file. A launch installs missing packages at startup, and stops
-with git's or the build step's output if that fails. `nefor
---prepare-packages` installs them ahead of time with the same loader; the source installer runs it before publishing the
-installation. Installed packages are used as they are, without checking that
-their files have not changed.
-
-## Source checkout
-
-This is the simplest complete install and the credential-free quick start:
+You need Linux or macOS, Git, a C compiler, jq, and current versions of
+[Rust](https://rustup.rs), [Just](https://just.systems) and [Bun](https://bun.sh).
 
 ```sh
 git clone https://github.com/amenocturne/nefor.git
@@ -41,117 +16,64 @@ cd nefor
 just install all
 ```
 
-The default `source` channel compiles the current checkout and stamps its
-exact revision into the installed example. Artifact channels use the example agent
-shipped with the selected engine, not the installer checkout:
+This builds nefor, puts the programs into `~/.local/share/nefor/bin` with a link to `nefor` in
+`~/.local/bin`, copies the example agent to `~/.config/nefor`, and downloads what the agent
+needs. If `~/.config/nefor` exists already, it stays as it is; `just install all source force`
+**deletes it** and copies the example again.
+
+Add `~/.local/bin` to `PATH` if it isn't there. Then start `nefor` in the folder you want to
+work in.
+
+## A released version
 
 ```sh
-just install all latest   # Homebrew when available, otherwise latest stable tarball
-just install all nightly  # rolling nightly tarball
+just install all latest    # with Homebrew if you have it, otherwise the archive from GitHub
+just install all nightly   # the archive of the last nightly build
 ```
 
-The second installer argument controls example agent replacement:
+Archives exist for macOS on Apple silicon (`aarch64-apple-darwin`) and for Linux
+(`x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`). You still need a checkout for these
+commands, with Just and Bun, but no Rust.
 
-```sh
-just install all source safe   # default: preserve an existing config
-just install all source force  # delete and recopy ~/.config/nefor
-```
-
-`force` is destructive. Back up or version-control your config first. Older
-artifacts without a matching full-revision example agent are rejected; use
-`just install all source` or a matching engine and example agent from `just build package`.
-
-If `${PREFIX:-$HOME/.local}/bin` is not already on `PATH`, add it in your shell
-configuration:
-
-```sh
-export PATH="${PREFIX:-$HOME/.local}/bin:$PATH"
-```
-
-## Homebrew
-
-Homebrew support is for stable artifacts only. Do not use `brew install --HEAD`
-or copy an example agent from a HEAD keg by hand. For an unreleased checkout, use
-`just install all source` for a matched engine and example agent, or `just run-example nefor-agent`
-for development without replacing your user config.
-
-Install the stable engine and bundled plugins:
+With Homebrew alone, copy the config yourself, from the same version as the programs:
 
 ```sh
 brew install amenocturne/tap/nefor
+cp -R "$(brew --prefix amenocturne/tap/nefor)/share/nefor/examples/nefor-agent" ~/.config/nefor
 ```
 
-Homebrew does not create your user config. From a checkout containing this
-installer, scaffold it from that formula's own keg:
+## What the first start downloads
 
-```sh
-keg=$(brew --prefix amenocturne/tap/nefor)
-just install example safe "$keg/bin/nefor" "$keg/share/nefor/examples/nefor-agent"
-```
+The agent names the exact commits of nefor and MAG, and the version of `da`, in
+`config/packages.lua`. What is missing is downloaded into `packages/` of the data folder; if
+that fails, the start stops and shows why. `nefor --prepare-packages` does only this.
+Nothing is updated by itself.
 
-For a versioned formula use its formula name in `brew --prefix` and run that
-keg's engine. The recipe checks the full revision before copying. If the keg
-has no matching example agent (for example, an older release), use `just install all
-source` or the matching files from `just build package` instead.
-
-## Start
-
-Launch from the working directory tools should inherit:
-
-```sh
-nefor
-```
-
-The installed example agent defaults to `mock-plugin` / `mock-model`, so first launch
-needs no credentials. The [CLI reference](../../../docs/reference/cli.md) describes the shared options:
-
-```sh
-nefor --config /path/to/config --data-dir /path/to/data \
-  --permission-mode safe
-```
-
-## Paths and precedence
-
-| Purpose                      | Override                                                                    | Default                                           |
-| ---------------------------- | --------------------------------------------------------------------------- | ------------------------------------------------- |
-| Config containing `init.lua` | `--config`, then `NEFOR_CONFIG_DIR`                                         | `$XDG_CONFIG_HOME/nefor`, or `~/.config/nefor`    |
-| Writable runtime data        | `--data-dir`, then `NEFOR_DATA_DIR`                                         | `$XDG_DATA_HOME/nefor`, or `~/.local/share/nefor` |
-| Sessions                     | `NEFOR_SESSIONS_DIR`                                                        | `<data-dir>/sessions`                             |
-| Plugin binaries              | Example agent executable helper                   | see [Distribution paths](distribution.md)    |
-| TUI diagnostics              | non-empty `NEFOR_LOG_STDERR`; otherwise `--log-file`, then `NEFOR_LOG_FILE` | `<data-dir>/logs/nefor.log`                       |
-
-`NEFOR_LOG_STDERR` takes precedence over every file choice. Explicit file paths are used as selected, including relative paths; the wrapper creates their parent directories and does not relocate them under the data directory.
-
-`NEFOR_DEV_DIR` is read at the top of the example's `init.lua`: it names a
-nefor checkout to install nefor from instead of the pinned commit, which is
-how `just run-example nefor-agent` develops against this repository. Other packages stay pinned.
-After checking `nefor.engine.release_version`, the example loads
-`lua/nefor-pm/init.lua` from that checkout without cloning Nefor.
-Leave `NEFOR_DEV_DIR` unset to use the installed distribution’s pin.
-
-Headless runs keep nefor's own diagnostics, including `nefor.log` output, on stderr.
-What the programs write to stderr goes to `<data-dir>/logs/programs.log` in every run.
-If the engine fails before the TUI starts, the wrapper also shows the startup
-diagnostics on stderr alongside the log path when logging to a file.
-
-Provider data, including ChatGPT OAuth state when that provider is used, belongs
-under the resolved data directory.
+`da` decides which commands are safe. It comes as a finished program, from GitHub with
+`curl`, and its checksum is verified. On Linux it needs glibc 2.39, and on x86-64 a CPU of
+level x86-64-v3. There is none for Macs with an Intel processor.
 
 ## Updating
 
-- **Homebrew:** `brew upgrade nefor` updates the runtime. It does not replace
-  `~/.config/nefor`.
-- **Source:** update the checkout, then run `just install nefor source`. This
-  updates binaries only.
-- **Stable/nightly artifact channel:** rerun `just install nefor latest` or
-  `just install nefor nightly` from a checkout containing the installer.
+Update the programs with `git pull` and `just install nefor`, with `just install nefor latest`,
+or with `brew upgrade nefor`.
 
-Example agent updates are intentionally separate. After changing engine revisions,
-update your config from the matching installed example agent and preserve your own
-edits. `just install example force` replaces the whole config with the checked
-example agent for the engine under `${PREFIX:-$HOME/.local}`. For Homebrew, pass the
-keg paths shown above.
+Your config belongs to the version it was copied from. Until 1.0, a new minor version
+(0.5, 0.6) can change what a config has to say; the
+[changelog](../../../CHANGELOG.md) begins with that. Take over the new example and put your
+changes back in: they are easiest to find when `~/.config/nefor` is a Git repository.
 
-Homebrew installations can be removed with `brew uninstall nefor`. The source
-installer has no uninstall recipe; its printed install paths are the authority
-for manually managed files.
+To remove nefor, run `brew uninstall nefor`, or delete `~/.local/bin/nefor` and
+`~/.local/share/nefor`. The latter also has your sessions.
+
+## Where things are
+
+|          | Default                                        | To change it                             |
+| -------- | ---------------------------------------------- | ---------------------------------------- |
+| Config   | `$XDG_CONFIG_HOME/nefor` or `~/.config/nefor`  | `--config`, `NEFOR_CONFIG_DIR`           |
+| Data     | `$XDG_DATA_HOME/nefor` or `~/.local/share/nefor` | `--data-dir`, `NEFOR_DATA_DIR`         |
+| Sessions | `sessions/` in the data folder                 | `sessions_folder`, `NEFOR_SESSIONS_DIR`  |
+| Log      | `logs/` in the data folder                     | [CLI reference](../../../docs/reference/cli.md#diagnostics) |
+
+To let an installed config use a checkout of nefor instead of the commit it names, set
+`NEFOR_DEV_DIR` to the checkout. `just run-example` does that.

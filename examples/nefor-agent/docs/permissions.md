@@ -1,18 +1,33 @@
 # Permissions
 
-For agents with the `Default` approval policy:
+Before a tool runs, it says what it thinks of the call: it is safe, it is not sure, or it
+shouldn't run. The permission mode decides what follows:
 
-- **Safe** (interactive default): allow calls the tool judges safe, block denied calls, and ask about uncertain calls.
-- **Auto**: allow safe calls and block denied or uncertain calls without asking.
-- **Yolo**: run calls without asking even when a valid assessment says uncertain or denied. A valid assessment is still required. Yolo does not grant tool permissions, widen a `ReadOnly` policy, or bypass workflow authority checks. Use it only when you trust the work being run.
+| The tool says  | `/safe`     | `/auto` | `/yolo` |
+| -------------- | ----------- | ------- | ------- |
+| safe           | runs        | runs    | runs    |
+| not sure       | asks you    | refused | runs    |
+| shouldn't run  | refused     | refused | runs    |
 
-Switch with `/safe`, `/auto`, or `/yolo`. The choice is for this session; `--permission-mode` is for every session of this start. `exec` defaults to `--permission-mode auto` and also accepts `--permission-mode yolo`. It rejects `safe` before launch because manual approval requires the terminal. `mag-apply` goes through one gate decision for the workflow as a whole.
+The chat starts in `safe` and `nefor exec` in `auto`; it can't ask, so it doesn't accept
+`safe`. `/safe`, `/auto` and `/yolo` change the mode of this session, `--permission-mode` sets
+it for all sessions of a start.
 
-`config/settings.lua` holds what the example thinks of Git worktree steps
-(`create_worktree`, `open_worktree`). Which commands are safe is said by the
-classifier's flags in `config/classifier.lua`; `--allow` adds a command.
+An agent with the policy `ReadOnly` gets only what is safe, in every mode, `yolo` too.
 
-The stock file-write policy checks the prepared destination against the actual
-working directory, not `PWD`. To include other physically resolved directories,
-add them to `write_folders` in `config/settings.lua`; the default
-list is empty. Paths must be absolute or start with `~/` (or be `~`).
+A workflow is asked about once, before it starts. It is as doubtful as its most doubtful
+step, and the question lists the steps that aren't safe. Then its commands run without
+further questions; what the agents in it do with their tools is judged call by call.
+
+## What counts as safe
+
+- **Reading** files and pictures.
+- **Writing** a file in the folder nefor was started in and in `write_folders` of
+  `config/settings.lua`. Anywhere else it shouldn't run. Symbolic links are followed first,
+  so a link doesn't get around this.
+- **Commands** that `da`, a separate program, knows to be harmless: those that read, everyday
+  Git including `push`, and Cargo builds. It asks a small local model about those it doesn't
+  know. `config/classifier.lua` has its options; `--allow` adds a command.
+- **Creating and opening Git worktrees** is `create_worktree` and `open_worktree` in the
+  settings; both are "not sure" at first.
+- **A tool of your own** says it itself, in [`tools.lua`](../tools.lua).
