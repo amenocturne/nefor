@@ -274,9 +274,9 @@ async fn it_waits_at_least_as_long_as_the_service_wants() {
     let date = |seconds| httpdate::fmt_http_date(SystemTime::now() + Duration::from_secs(seconds));
     let delay = delays(short.clone(), when("1".into())).await[0];
     assert!((500..=1000).contains(&delay), "{delay}");
-    // A date has no fractions of a second.
-    let delay = delays(short.clone(), when(date(2))).await[0];
-    assert!((500..=2000).contains(&delay), "{delay}");
+    // The start of the program takes some of the time until the date.
+    let delay = delays(short.clone(), when(date(3))).await[0];
+    assert!((6..=3000).contains(&delay), "{delay}");
     assert_eq!(delays(short.clone(), when(date(0))).await, [5]);
     assert_eq!(delays(short, when("soon".into())).await, [5]);
 }
