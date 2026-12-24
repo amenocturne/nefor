@@ -1,9 +1,6 @@
-//! System-clipboard image paste support.
-//!
-//! Terminals deliver bracketed paste as text, but an image copied from
-//! another app usually has no textual payload. For paste-key chords we
-//! therefore query the OS clipboard directly, save any image as a PNG,
-//! and let the normal text-input paste path insert the resulting path.
+//! Pasting an image. A terminal pastes only text, so on a paste key the system
+//! clipboard is asked for an image. It is saved as a PNG file, and the path of
+//! the file is what gets pasted.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -14,7 +11,7 @@ use crate::key::KeyMessage;
 static PASTE_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, thiserror::Error)]
-pub enum ClipboardImageError {
+pub(crate) enum ClipboardImageError {
     #[error("clipboard init failed: {0}")]
     ClipboardInit(arboard::Error),
 
@@ -34,9 +31,6 @@ pub enum ClipboardImageError {
         source: std::io::Error,
     },
 
-    #[error("failed to encode clipboard image as PNG: {0}")]
-    Encode(image::ImageError),
-
     #[error("failed to write clipboard image {path}: {source}")]
     Write {
         path: PathBuf,
@@ -44,21 +38,16 @@ pub enum ClipboardImageError {
     },
 }
 
-/// Paste-key chords where terminal text paste has no useful payload if
-/// the clipboard currently contains an image.
-pub fn is_clipboard_image_paste_key(key: &KeyMessage) -> bool {
+pub(crate) fn is_clipboard_image_paste_key(key: &KeyMessage) -> bool {
     if !key.name.eq_ignore_ascii_case("v") {
         return false;
     }
-    let has_ctrl = key.mods.contains(&"ctrl");
-    let has_super = key.mods.contains(&"super");
-    let has_alt = key.mods.contains(&"alt");
-    (has_ctrl || has_super) && !has_alt
+    let held = |modifier| key.mods.contains(&modifier);
+    (held("ctrl") || held("super")) && !held("alt")
 }
 
-/// Save the current system clipboard image, if there is one, and return
-/// the absolute PNG path to insert into chat input.
-pub fn save_system_clipboard_image() -> Result<Option<PathBuf>, ClipboardImageError> {
+/// Save the image in the clipboard, if there is one, and return its path.
+pub(crate) fn save_system_clipboard_image() -> Result<Option<PathBuf>, ClipboardImageError> {
     let mut clipboard = arboard::Clipboard::new().map_err(ClipboardImageError::ClipboardInit)?;
     let image = match clipboard.get_image() {
         Ok(image) => image,

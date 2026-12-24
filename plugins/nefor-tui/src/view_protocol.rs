@@ -23,12 +23,6 @@ pub enum AppendError {
     AmbiguousTarget(WidgetKey),
 }
 
-impl std::borrow::Borrow<str> for WidgetKey {
-    fn borrow(&self) -> &str {
-        &self.0
-    }
-}
-
 impl From<String> for WidgetKey {
     fn from(value: String) -> Self {
         Self(value)

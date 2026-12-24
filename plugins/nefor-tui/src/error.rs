@@ -8,6 +8,4 @@ pub enum TuiError {
     Append(#[from] crate::view_protocol::AppendError),
     #[error("invalid widget description: {0}")]
     InvalidDesc(String),
-    #[error(transparent)]
-    Json(#[from] serde_json::Error),
 }

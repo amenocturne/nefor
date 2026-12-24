@@ -6,15 +6,15 @@ use crate::instance::WidgetInstance;
 use crate::layout::{layout, paint, Constraints, Rect, Size};
 
 /// Rows the wheel scrolls at once.
-pub const WHEEL_STEP_ROWS: u16 = 3;
+pub(crate) const WHEEL_STEP_ROWS: u16 = 3;
 
 /// Which rows of the content the window shows.
 #[derive(Debug)]
-pub struct ScrollableState {
-    pub scroll_y: u16,
+pub(crate) struct ScrollableState {
+    pub(crate) scroll_y: u16,
     /// Both heights are from when the list was last drawn.
-    pub content_height: u16,
-    pub viewport_height: u16,
+    pub(crate) content_height: u16,
+    pub(crate) viewport_height: u16,
     /// Whether the list was at its end or start, so that a sticky one stays
     /// there when the content grows.
     at_end: bool,
@@ -37,23 +37,23 @@ impl Default for ScrollableState {
 }
 
 impl ScrollableState {
-    pub fn scroll_y_max(&self) -> u16 {
+    pub(crate) fn scroll_y_max(&self) -> u16 {
         self.content_height.saturating_sub(self.viewport_height)
     }
 
-    pub fn scroll_to(&mut self, y: u16) {
+    pub(crate) fn scroll_to(&mut self, y: u16) {
         self.revealed = None;
         self.move_to(y);
     }
 
-    pub fn scroll_by(&mut self, rows: i32) {
+    pub(crate) fn scroll_by(&mut self, rows: i32) {
         let y = i32::from(self.scroll_y).saturating_add(rows);
         self.scroll_to(y.clamp(0, u16::MAX.into()) as u16);
     }
 
     /// Scroll only as far as needed to show the rows from `start` up to but
     /// not including `end`.
-    pub fn reveal(&mut self, start: u16, end: u16) {
+    pub(crate) fn reveal(&mut self, start: u16, end: u16) {
         self.revealed = Some((start, end));
         if start < self.scroll_y {
             self.move_to(start);
@@ -87,7 +87,7 @@ impl ScrollableState {
     }
 
     /// Columns for the content: a scrollbar takes one of `width`.
-    pub fn content_width(&self, scrollbar: ScrollbarMode, width: u16) -> u16 {
+    pub(crate) fn content_width(&self, scrollbar: ScrollbarMode, width: u16) -> u16 {
         let bar = match scrollbar {
             ScrollbarMode::Always => true,
             ScrollbarMode::Auto => self.scroll_y_max() > 0,

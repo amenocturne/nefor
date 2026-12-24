@@ -18,34 +18,34 @@ use crate::widgets::text_input::draw::{layout_text_input, paint_text_input, Line
 use crate::widgets::{fill, markdown, text};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct Size {
-    pub width: u16,
-    pub height: u16,
+pub(crate) struct Size {
+    pub(crate) width: u16,
+    pub(crate) height: u16,
 }
 
 impl Size {
-    pub fn min(self, other: Self) -> Self {
+    pub(crate) fn min(self, other: Self) -> Self {
         Self {
             width: self.width.min(other.width),
             height: self.height.min(other.height),
         }
     }
 
-    pub fn max(self, other: Self) -> Self {
+    pub(crate) fn max(self, other: Self) -> Self {
         Self {
             width: self.width.max(other.width),
             height: self.height.max(other.height),
         }
     }
 
-    pub fn plus(self, other: Self) -> Self {
+    pub(crate) fn plus(self, other: Self) -> Self {
         Self {
             width: self.width.saturating_add(other.width),
             height: self.height.saturating_add(other.height),
         }
     }
 
-    pub fn minus(self, other: Self) -> Self {
+    pub(crate) fn minus(self, other: Self) -> Self {
         Self {
             width: self.width.saturating_sub(other.width),
             height: self.height.saturating_sub(other.height),
@@ -55,34 +55,34 @@ impl Size {
 
 /// The sizes a parent lets its child choose from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Constraints {
-    pub min: Size,
-    pub max: Size,
+pub(crate) struct Constraints {
+    pub(crate) min: Size,
+    pub(crate) max: Size,
 }
 
 impl Constraints {
-    pub fn up_to(max: Size) -> Self {
+    pub(crate) fn up_to(max: Size) -> Self {
         let min = Size::default();
         Self { min, max }
     }
 
-    pub fn constrain(&self, size: Size) -> Size {
+    pub(crate) fn constrain(&self, size: Size) -> Size {
         size.max(self.min).min(self.max)
     }
 }
 
 /// A rectangle of the frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Rect {
-    pub row: u16,
-    pub col: u16,
-    pub width: u16,
-    pub height: u16,
+pub(crate) struct Rect {
+    pub(crate) row: u16,
+    pub(crate) col: u16,
+    pub(crate) width: u16,
+    pub(crate) height: u16,
 }
 
 impl Rect {
     /// All of a frame of this size.
-    pub fn whole(size: Size) -> Self {
+    pub(crate) fn whole(size: Size) -> Self {
         Self {
             row: 0,
             col: 0,
@@ -92,7 +92,7 @@ impl Rect {
     }
 
     /// The part of it that `size` takes, `row` and `col` from its corner.
-    pub fn part(&self, row: u16, col: u16, size: Size) -> Self {
+    pub(crate) fn part(&self, row: u16, col: u16, size: Size) -> Self {
         Self {
             row: self.row.saturating_add(row),
             col: self.col.saturating_add(col),
@@ -101,24 +101,24 @@ impl Rect {
         }
     }
 
-    pub fn size(&self) -> Size {
+    pub(crate) fn size(&self) -> Size {
         Size {
             width: self.width,
             height: self.height,
         }
     }
 
-    pub fn rows(&self) -> Range<u16> {
+    pub(crate) fn rows(&self) -> Range<u16> {
         self.row..self.row.saturating_add(self.height)
     }
 
-    pub fn cols(&self) -> Range<u16> {
+    pub(crate) fn cols(&self) -> Range<u16> {
         self.col..self.col.saturating_add(self.width)
     }
 }
 
 /// The size `inst` takes within `c`.
-pub fn layout(inst: &mut WidgetInstance, c: Constraints) -> Size {
+pub(crate) fn layout(inst: &mut WidgetInstance, c: Constraints) -> Size {
     let mut known = inst.text_sizes.iter().flatten();
     if let Some((_, size)) = known.find(|(known, _)| *known == c) {
         inst.size = *size;
@@ -235,7 +235,7 @@ pub fn layout(inst: &mut WidgetInstance, c: Constraints) -> Size {
 }
 
 /// Have `inst` draw itself in `rect`, after [`layout`] has measured it.
-pub fn paint(inst: &mut WidgetInstance, rect: Rect, out: &mut FrameBuffer) {
+pub(crate) fn paint(inst: &mut WidgetInstance, rect: Rect, out: &mut FrameBuffer) {
     let shown = out.rows();
     let rows = usize::from(rect.row)..usize::from(rect.row) + usize::from(rect.height);
     if rect.width == 0 || rows.is_empty() || rows.end <= shown.start || rows.start >= shown.end {

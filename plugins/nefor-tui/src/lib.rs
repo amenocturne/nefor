@@ -1,25 +1,25 @@
 //! Declarative native terminal frontend.
 
-pub mod ansi;
-pub mod clipboard_image;
 pub mod desc;
 pub mod engine;
 pub mod error;
-pub mod find;
-pub mod frame;
 pub mod input_protocol;
-pub mod instance;
 pub mod key;
-pub mod layout;
 pub mod mouse;
-pub mod reconciler;
-pub mod render;
-pub mod tty;
 pub mod view_protocol;
-pub mod widgets;
-pub mod wrap;
 
+mod ansi;
+mod clipboard_image;
+mod find;
+mod frame;
+mod instance;
+mod layout;
+mod reconciler;
+mod render;
 mod terminal;
+mod tty;
+mod widgets;
+mod wrap;
 
 pub use input_protocol::encode_input;
 pub use terminal::run;

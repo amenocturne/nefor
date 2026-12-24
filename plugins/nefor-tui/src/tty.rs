@@ -15,7 +15,7 @@ use crossterm::terminal::{
 
 /// Open the controlling terminal for read+write. Each caller gets its
 /// own file descriptor.
-pub fn open_tty() -> std::io::Result<File> {
+pub(crate) fn open_tty() -> std::io::Result<File> {
     OpenOptions::new().read(true).write(true).open("/dev/tty")
 }
 
@@ -39,7 +39,7 @@ pub fn open_tty() -> std::io::Result<File> {
 /// user sees the paste materialise character-by-character with visible
 /// lag. With it, the whole block lands in one event, one buffer
 /// mutation, one render. Disabled on drop alongside the other modes.
-pub struct RawModeGuard {
+pub(crate) struct RawModeGuard {
     writer: File,
 }
 
@@ -53,7 +53,7 @@ impl RawModeGuard {
     /// terminal contents and gives the TUI a clean canvas; on exit we
     /// restore the original buffer so there are no leftover frame
     /// fragments under the shell prompt.
-    pub fn enter(mut writer: File) -> std::io::Result<Self> {
+    pub(crate) fn enter(mut writer: File) -> std::io::Result<Self> {
         enable_raw_mode()?;
         if let Err(e) = execute!(&mut writer, EnterAlternateScreen) {
             let _ = disable_raw_mode();

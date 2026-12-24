@@ -10,7 +10,7 @@ use crate::ansi::{
 use crate::frame::{char_width, FrameBuffer, StyledChar};
 use crate::layout::Size;
 
-pub struct Renderer {
+pub(crate) struct Renderer {
     size: Size,
     shown: FrameBuffer,
     next: FrameBuffer,
@@ -19,7 +19,7 @@ pub struct Renderer {
 }
 
 impl Renderer {
-    pub fn new(size: Size) -> Self {
+    pub(crate) fn new(size: Size) -> Self {
         Self {
             size,
             shown: FrameBuffer::new(size),
@@ -28,33 +28,33 @@ impl Renderer {
         }
     }
 
-    pub fn resize(&mut self, size: Size) {
+    pub(crate) fn resize(&mut self, size: Size) {
         if size != self.size {
             *self = Self::new(size);
         }
     }
 
-    pub fn size(&self) -> Size {
+    pub(crate) fn size(&self) -> Size {
         self.size
     }
 
     /// The frame the terminal shows.
-    pub fn shown(&self) -> &FrameBuffer {
+    pub(crate) fn shown(&self) -> &FrameBuffer {
         &self.shown
     }
 
-    pub fn link_at(&self, x: u16, y: u16) -> Option<Arc<str>> {
+    pub(crate) fn link_at(&self, x: u16, y: u16) -> Option<Arc<str>> {
         let line = self.shown.lines.get(usize::from(y))?;
         line.get(usize::from(x))?.link.clone()
     }
 
     /// A blank frame to draw into, for [`Self::finish`].
-    pub fn start(&mut self) -> &mut FrameBuffer {
+    pub(crate) fn start(&mut self) -> &mut FrameBuffer {
         self.next.clear();
         &mut self.next
     }
 
-    pub fn finish(&mut self) -> Vec<u8> {
+    pub(crate) fn finish(&mut self) -> Vec<u8> {
         let mut out = String::from(SYNC_BEGIN);
         if self.redraw_all {
             out.push_str(CLEAR_SCREEN);

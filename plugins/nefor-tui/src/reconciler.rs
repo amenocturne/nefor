@@ -13,7 +13,7 @@ use crate::desc::WidgetDescription;
 use crate::instance::{InstanceState, WidgetInstance};
 use crate::layout::Size;
 
-pub fn reconcile(old: Option<WidgetInstance>, desc: WidgetDescription) -> WidgetInstance {
+pub(crate) fn reconcile(old: Option<WidgetInstance>, desc: WidgetDescription) -> WidgetInstance {
     match old {
         Some(inst) if desc == WidgetDescription::Kept => inst,
         Some(inst) if is_same(&inst, &desc) => update(inst, desc),
@@ -25,7 +25,7 @@ fn is_same(inst: &WidgetInstance, desc: &WidgetDescription) -> bool {
     discriminant(&inst.desc) == discriminant(desc) && inst.desc.user_key() == desc.user_key()
 }
 
-pub fn mount(mut desc: WidgetDescription) -> WidgetInstance {
+pub(crate) fn mount(mut desc: WidgetDescription) -> WidgetInstance {
     let children = take_children(&mut desc).into_iter().map(mount).collect();
     WidgetInstance {
         state: InstanceState::of(&desc),

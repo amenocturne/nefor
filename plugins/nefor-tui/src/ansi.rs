@@ -11,28 +11,28 @@ use crate::desc::{Color, Style};
 
 /// Begin a synchronized update batch. Terminals that support DEC mode
 /// 2026 will hold rendering until the matching end sequence.
-pub const SYNC_BEGIN: &str = "\x1b[?2026h";
+pub(crate) const SYNC_BEGIN: &str = "\x1b[?2026h";
 
 /// End the synchronized update batch. Pairs with [`SYNC_BEGIN`].
-pub const SYNC_END: &str = "\x1b[?2026l";
+pub(crate) const SYNC_END: &str = "\x1b[?2026l";
 
 /// Hide the terminal cursor. Phase 1 has no input cursor primitive, so we
 /// hide unconditionally to keep the output flicker-free.
-pub const HIDE_CURSOR: &str = "\x1b[?25l";
+pub(crate) const HIDE_CURSOR: &str = "\x1b[?25l";
 
 /// Clear the entire screen and move the cursor to (1,1).
-pub const CLEAR_SCREEN: &str = "\x1b[2J\x1b[H";
+pub(crate) const CLEAR_SCREEN: &str = "\x1b[2J\x1b[H";
 
 /// SGR reset — turns off every attribute and reverts colors.
-pub const SGR_RESET: &str = "\x1b[0m";
+pub(crate) const SGR_RESET: &str = "\x1b[0m";
 
 /// Erase the line at the cursor position from the cursor through the
 /// end of line.
-pub const CLEAR_LINE: &str = "\x1b[2K";
+pub(crate) const CLEAR_LINE: &str = "\x1b[2K";
 
 /// Append a "move cursor to (row, col)" sequence using 1-based
 /// coordinates (the terminal's own convention).
-pub fn write_move_to(out: &mut String, row: u16, col: u16) {
+pub(crate) fn write_move_to(out: &mut String, row: u16, col: u16) {
     let _ = write!(
         out,
         "\x1b[{};{}H",
@@ -43,7 +43,7 @@ pub fn write_move_to(out: &mut String, row: u16, col: u16) {
 
 /// Emit the SGR sequence for a [`Style`]. Reset is implicit at the end
 /// of each row (callers pair this with [`SGR_RESET`]).
-pub fn write_style(out: &mut String, s: &Style) {
+pub(crate) fn write_style(out: &mut String, s: &Style) {
     out.push_str("\x1b[0");
     if s.bold {
         out.push_str(";1");

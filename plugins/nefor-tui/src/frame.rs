@@ -10,15 +10,15 @@ use crate::layout::Size;
 
 /// One character of a text to draw, or of a row of the screen.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct StyledChar {
-    pub ch: char,
-    pub style: Style,
+pub(crate) struct StyledChar {
+    pub(crate) ch: char,
+    pub(crate) style: Style,
     /// Where the Markdown link it belongs to points, as written there.
-    pub link: Option<Arc<str>>,
+    pub(crate) link: Option<Arc<str>>,
 }
 
 impl StyledChar {
-    pub fn new(ch: char, style: Style) -> Self {
+    pub(crate) fn new(ch: char, style: Style) -> Self {
         Self {
             ch,
             style,
@@ -26,18 +26,18 @@ impl StyledChar {
         }
     }
 
-    pub fn blank() -> Self {
+    pub(crate) fn blank() -> Self {
         Self::new(' ', Style::default())
     }
 }
 
-pub fn styled(text: &str, style: Style) -> impl Iterator<Item = StyledChar> + '_ {
+pub(crate) fn styled(text: &str, style: Style) -> impl Iterator<Item = StyledChar> + '_ {
     text.chars().map(move |ch| StyledChar::new(ch, style))
 }
 
 /// The text of all spans in one run. A row may break anywhere in it, not only
 /// between spans.
-pub fn styled_spans(spans: &[Span]) -> Vec<StyledChar> {
+pub(crate) fn styled_spans(spans: &[Span]) -> Vec<StyledChar> {
     spans
         .iter()
         .flat_map(|span| styled(&span.text, span.style))
@@ -46,28 +46,28 @@ pub fn styled_spans(spans: &[Span]) -> Vec<StyledChar> {
 
 /// Columns a character takes: two for most emoji and East Asian characters,
 /// none for a combining mark.
-pub fn char_width(ch: char) -> usize {
+pub(crate) fn char_width(ch: char) -> usize {
     ch.width().unwrap_or(0)
 }
 
-pub fn text_width(text: &str) -> usize {
+pub(crate) fn text_width(text: &str) -> usize {
     text.chars().map(char_width).sum()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FrameBuffer {
-    pub lines: Vec<Vec<StyledChar>>,
+pub(crate) struct FrameBuffer {
+    pub(crate) lines: Vec<Vec<StyledChar>>,
     /// The row that `lines` starts with. A buffer that holds only the visible
     /// part of a long widget drops what the widget draws above and below it.
     first_row: usize,
 }
 
 impl FrameBuffer {
-    pub fn new(size: Size) -> Self {
+    pub(crate) fn new(size: Size) -> Self {
         Self::part(size, 0)
     }
 
-    pub fn part(size: Size, first_row: u16) -> Self {
+    pub(crate) fn part(size: Size, first_row: u16) -> Self {
         let line = vec![StyledChar::blank(); size.width.into()];
         Self {
             lines: vec![line; size.height.into()],
@@ -75,25 +75,25 @@ impl FrameBuffer {
         }
     }
 
-    pub fn clear(&mut self) {
+    pub(crate) fn clear(&mut self) {
         for line in &mut self.lines {
             line.fill(StyledChar::blank());
         }
     }
 
     /// Rows a widget can draw into.
-    pub fn rows(&self) -> Range<usize> {
+    pub(crate) fn rows(&self) -> Range<usize> {
         self.first_row..self.first_row + self.lines.len()
     }
 
-    pub fn line_mut(&mut self, row: u16) -> Option<&mut Vec<StyledChar>> {
+    pub(crate) fn line_mut(&mut self, row: u16) -> Option<&mut Vec<StyledChar>> {
         let index = usize::from(row).checked_sub(self.first_row)?;
         self.lines.get_mut(index)
     }
 
     /// Write `text` into the columns `cols` of `row`, and return the column
     /// after it. What doesn't fit there is not drawn.
-    pub fn write(
+    pub(crate) fn write(
         &mut self,
         row: u16,
         cols: Range<u16>,
@@ -121,7 +121,7 @@ impl FrameBuffer {
     }
 
     /// Like [`Self::write`], and the rest of `cols` becomes blank in `style`.
-    pub fn write_filled(&mut self, row: u16, cols: Range<u16>, text: &str, style: Style) {
+    pub(crate) fn write_filled(&mut self, row: u16, cols: Range<u16>, text: &str, style: Style) {
         let end = self.write(row, cols.clone(), styled(text, style));
         let blank = StyledChar::new(' ', style);
         self.write(row, end..cols.end, std::iter::repeat(blank));

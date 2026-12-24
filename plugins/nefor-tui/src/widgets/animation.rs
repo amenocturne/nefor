@@ -6,7 +6,7 @@ use crate::frame::{styled, styled_spans, StyledChar};
 use crate::instance::{InstanceState, WidgetInstance};
 
 #[derive(Debug, Default)]
-pub struct AnimationState {
+pub(crate) struct AnimationState {
     started_ms: Option<u64>,
     frame: Option<usize>,
 }

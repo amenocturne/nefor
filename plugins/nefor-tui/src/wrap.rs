@@ -7,7 +7,7 @@ use crate::desc::WrapMode;
 use crate::frame::{char_width, StyledChar};
 
 /// A line to cut: plain text or styled characters.
-pub trait Line {
+pub(crate) trait Line {
     fn end(&self) -> usize;
     /// The characters in `range`, each with its position.
     fn chars(&self, range: Range<usize>) -> impl DoubleEndedIterator<Item = (usize, char)>;
@@ -39,7 +39,7 @@ impl Line for [StyledChar] {
 }
 
 /// Rows of plain text.
-pub fn wrap_text(text: &str, width: u16, wrap: WrapMode) -> Vec<Cow<'_, str>> {
+pub(crate) fn wrap_text(text: &str, width: u16, wrap: WrapMode) -> Vec<Cow<'_, str>> {
     if width == 0 {
         return Vec::new();
     }
@@ -59,7 +59,11 @@ pub fn wrap_text(text: &str, width: u16, wrap: WrapMode) -> Vec<Cow<'_, str>> {
 
 /// Rows of styled text. Unlike in plain text, an empty line is a row in every
 /// mode: Markdown separates its blocks by them.
-pub fn wrap_styled(chars: &[StyledChar], width: u16, wrap: WrapMode) -> Vec<Cow<'_, [StyledChar]>> {
+pub(crate) fn wrap_styled(
+    chars: &[StyledChar],
+    width: u16,
+    wrap: WrapMode,
+) -> Vec<Cow<'_, [StyledChar]>> {
     if width == 0 || chars.is_empty() {
         return Vec::new();
     }
@@ -152,7 +156,7 @@ fn tail<L: Line + ?Sized>(line: &L, width: usize) -> Range<usize> {
 
 /// Rows that break between words. The space a row breaks at is in no row, and
 /// a word wider than a whole row is cut between its characters.
-pub fn word_rows<L: Line + ?Sized>(
+pub(crate) fn word_rows<L: Line + ?Sized>(
     line: &L,
     width: usize,
     word_width: impl Fn(Range<usize>) -> usize,
@@ -185,7 +189,7 @@ pub fn word_rows<L: Line + ?Sized>(
 }
 
 /// Rows that break between any two characters.
-pub fn char_rows<L: Line + ?Sized>(
+pub(crate) fn char_rows<L: Line + ?Sized>(
     line: &L,
     range: Range<usize>,
     width: usize,
@@ -209,7 +213,7 @@ pub fn char_rows<L: Line + ?Sized>(
 }
 
 /// The words of a line and the spaces between them, in order.
-pub fn words<L: Line + ?Sized>(line: &L) -> Vec<(Range<usize>, bool)> {
+pub(crate) fn words<L: Line + ?Sized>(line: &L) -> Vec<(Range<usize>, bool)> {
     let mut words: Vec<(Range<usize>, bool)> = Vec::new();
     for (at, ch) in line.chars(0..line.end()) {
         let is_space = ch.is_whitespace();

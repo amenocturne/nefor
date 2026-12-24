@@ -5,8 +5,8 @@
 //! - [`rows`]: the rows a long draft wraps into.
 //! - [`draw`]: how much of it is shown, and how it looks.
 
-pub mod draw;
-pub mod keys;
+pub(crate) mod draw;
+pub(crate) mod keys;
 mod rows;
 
 use std::collections::VecDeque;
@@ -16,13 +16,13 @@ use std::ops::Range;
 const HISTORY: usize = 128;
 
 #[derive(Debug, Default)]
-pub struct TextInputState {
+pub(crate) struct TextInputState {
     draft: Draft,
     undo: VecDeque<Draft>,
     redo: VecDeque<Draft>,
     /// The first row and the first column that are shown. Only an input of a
     /// single line scrolls sideways; the others wrap.
-    pub scroll_y: u16,
+    pub(crate) scroll_y: u16,
     scroll_x: u16,
     /// The width it was last drawn in. Before that, nothing wraps.
     width: u16,
@@ -88,7 +88,7 @@ fn is_word(ch: char) -> bool {
 }
 
 impl TextInputState {
-    pub fn new(text: &str) -> Self {
+    pub(crate) fn new(text: &str) -> Self {
         let mut state = Self {
             width: u16::MAX,
             ..Self::default()
@@ -97,13 +97,13 @@ impl TextInputState {
         state
     }
 
-    pub fn text(&self) -> &str {
+    pub(crate) fn text(&self) -> &str {
         &self.draft.text
     }
 
     /// Another draft from the config. The cursor goes to its end, where a
     /// person types on.
-    pub fn set_text(&mut self, text: &str) {
+    pub(crate) fn set_text(&mut self, text: &str) {
         if self.draft.text != text {
             self.draft = Draft {
                 text: text.to_owned(),
