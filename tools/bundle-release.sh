@@ -61,6 +61,7 @@ for plugin_lua in "$source_root"/plugins/*/lua; do
 done
 example="$dist_dir/share/nefor/examples/nefor-agent"
 cp -R "$source_root/examples/nefor-agent/." "$example/"
+rm -rf "$example/tests"
 commit=$(git -C "$source_root" rev-parse --verify HEAD)
 "$repo_root/tools/stamp-example-packages.sh" "$example/config/packages.lua" "$commit"
 "$repo_root/tools/stamp-example-packages.sh" --check "$example/config/packages.lua" "$dist_dir/bin/nefor"

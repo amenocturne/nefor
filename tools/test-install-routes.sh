@@ -51,6 +51,7 @@ echo independent > "$PREFIX/bin/mag"
 just install all source
 assert_pin "$source_pin"
 assert_layout user-install
+test ! -e "$XDG_CONFIG_HOME/nefor/tests"
 test -x "$HOME/.local/share/nefor/bin/basic-tools"
 assert_launcher() {
   grep -Fxq independent "$PREFIX/bin/mag"

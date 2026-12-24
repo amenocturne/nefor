@@ -55,6 +55,7 @@ function installSource() {
   const plugins = capture("tools/plugin-binaries.sh").split(/\s+/).filter(Boolean);
   const packages = `${stage}/nefor-agent/config/packages.lua`;
   run("cp", "-R", "examples/nefor-agent", `${stage}/nefor-agent`);
+  rmSync(`${stage}/nefor-agent/tests`, { recursive: true });
   run(stamp, packages, revision);
   run(stamp, "--check", packages, "target/release/nefor");
   run(stamp, "--user-install", packages);

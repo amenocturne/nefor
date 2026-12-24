@@ -42,6 +42,7 @@ done
 test ! -e "$dist_dir/share/nefor/plugins/nefor-tui"
 test ! -e "$dist_dir/bin/mag"
 test -f "$dist_dir/share/nefor/examples/nefor-agent/init.lua"
+test ! -e "$dist_dir/share/nefor/examples/nefor-agent/tests"
 commit=$(git -C "$repo_root" rev-parse --verify HEAD)
 grep -Fxq "local nefor_commit = \"$commit\" -- installed nefor commit" \
   "$dist_dir/share/nefor/examples/nefor-agent/config/packages.lua"
