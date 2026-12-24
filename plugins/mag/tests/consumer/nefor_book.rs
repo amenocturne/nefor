@@ -1,10 +1,5 @@
 use std::path::PathBuf;
 
-use mag::{
-    compile_file_with_inputs_and_module_roots_and_options_and_syntax,
-    compile_with_inputs_and_module_roots_and_options_and_syntax, CompilerOptions, SyntaxMode,
-};
-
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
@@ -23,13 +18,15 @@ fn nefor_book_graph_example_compiles() {
         module_root,
         example,
     ];
-    compile_file_with_inputs_and_module_roots_and_options_and_syntax(
-        &root,
-        entry,
-        inputs,
-        &roots,
-        CompilerOptions::default(),
-        SyntaxMode::New,
+    mag::compile_file(
+        mag::FileCompileRequest {
+            source_dir: &root,
+            entry,
+            inputs,
+            module_roots: &roots,
+            options: mag::CompilerOptions::default(),
+        },
+        None,
     )
     .unwrap_or_else(|error| panic!("MAG Book example {entry} failed: {error}"));
 }
@@ -103,13 +100,15 @@ fn nefor_book_fences_match_compiler() {
             if chapter == "00. Nefor MAG in Five Minutes.md" {
                 quick_guide_entrypoints.push(source.lines().next().unwrap_or_default().to_owned());
             }
-            let result = compile_with_inputs_and_module_roots_and_options_and_syntax(
-                &source,
-                &source_dir,
-                inputs.clone(),
-                &roots,
-                CompilerOptions::default(),
-                SyntaxMode::New,
+            let result = mag::compile(
+                mag::CompileRequest {
+                    source: &source,
+                    source_dir: &source_dir,
+                    inputs: inputs.clone(),
+                    module_roots: &roots,
+                    options: mag::CompilerOptions::default(),
+                },
+                None,
             );
             checked += 1;
             if let Err(error) = result {

@@ -114,7 +114,7 @@ impl AnswerCase {
     fn type_name(self) -> &'static str {
         match self {
             Self::Text => "nefor.contracts.TextAnswer",
-            Self::Record | Self::Adt => "main.Reply",
+            Self::Record | Self::Adt => "<program>.Reply",
         }
     }
 

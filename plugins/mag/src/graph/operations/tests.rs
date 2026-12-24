@@ -160,17 +160,19 @@ fn manifest() -> PathBuf {
 fn compile_dynamic_tasks(registry: &Registry) -> Value {
     let root = manifest().join("tests/fixtures/lead-turn");
     let source = std::fs::read_to_string(root.join("dynamic-tasks.mag")).unwrap();
-    mag::compile_with_inputs_and_module_roots_and_options_and_syntax(
-        &source,
-        &root,
-        json!({"factory_contracts": registry.contracts()}),
-        &[
-            crate::mag_checkout::root().join("lib"),
-            manifest().join("../../mag/lib"),
-            manifest().join("../../examples/nefor-agent/mag/lib"),
-        ],
-        mag::CompilerOptions::default(),
-        mag::SyntaxMode::New,
+    mag::compile(
+        mag::CompileRequest {
+            source: &source,
+            source_dir: &root,
+            inputs: json!({"factory_contracts": registry.contracts()}),
+            module_roots: &[
+                crate::mag_checkout::root().join("lib"),
+                manifest().join("../../mag/lib"),
+                manifest().join("../../examples/nefor-agent/mag/lib"),
+            ],
+            options: mag::CompilerOptions::default(),
+        },
+        None,
     )
     .map(|artifact| unpacked(&artifact))
     .unwrap()

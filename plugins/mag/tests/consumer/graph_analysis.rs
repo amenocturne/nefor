@@ -1,6 +1,3 @@
-use mag::{
-    compile_file_with_inputs_and_module_roots_and_options_and_syntax, CompilerOptions, SyntaxMode,
-};
 use serde_json::{json, Value};
 use std::fs;
 
@@ -36,17 +33,19 @@ fn run(name: &str, source: &str, inputs: Value) -> Value {
     .unwrap();
     fs::write(root.join("main.mag"), source).unwrap();
     let mag_lib = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../mag/lib");
-    compile_file_with_inputs_and_module_roots_and_options_and_syntax(
-        &root,
-        "main.mag",
-        inputs,
-        &[
-            crate::mag_checkout::root().join("lib"),
-            root.clone(),
-            mag_lib,
-        ],
-        CompilerOptions::default(),
-        SyntaxMode::New,
+    mag::compile_file(
+        mag::FileCompileRequest {
+            source_dir: &root,
+            entry: "main.mag",
+            inputs,
+            module_roots: &[
+                crate::mag_checkout::root().join("lib"),
+                root.clone(),
+                mag_lib,
+            ],
+            options: mag::CompilerOptions::default(),
+        },
+        None,
     )
     .unwrap()
 }
@@ -61,17 +60,19 @@ fn run_error(name: &str, source: &str) -> String {
     .unwrap();
     fs::write(root.join("main.mag"), source).unwrap();
     let mag_lib = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../mag/lib");
-    compile_file_with_inputs_and_module_roots_and_options_and_syntax(
-        &root,
-        "main.mag",
-        json!({}),
-        &[
-            crate::mag_checkout::root().join("lib"),
-            root.clone(),
-            mag_lib,
-        ],
-        CompilerOptions::default(),
-        SyntaxMode::New,
+    mag::compile_file(
+        mag::FileCompileRequest {
+            source_dir: &root,
+            entry: "main.mag",
+            inputs: json!({}),
+            module_roots: &[
+                crate::mag_checkout::root().join("lib"),
+                root.clone(),
+                mag_lib,
+            ],
+            options: mag::CompilerOptions::default(),
+        },
+        None,
     )
     .unwrap_err()
     .to_string()
@@ -836,7 +837,7 @@ artifact(empty)
 
 #[test]
 fn exact_unit_root_cache_preserves_actual_activation_evidence() {
-    use mag::project_cache::{build_with_syntax, CachePolicy, CacheStatus};
+    use mag::project_cache::{build, CachePolicy, CacheStatus};
     let root = workspace("exact-unit-cache");
     let roots = [
         crate::mag_checkout::root().join("lib"),
@@ -858,7 +859,7 @@ nefor.artifact.compile(close)
     )
     .unwrap();
     let compile = |policy| {
-        build_with_syntax(
+        build(
             mag::FileCompileRequest {
                 source_dir: &root,
                 entry: "main.mag",
@@ -869,7 +870,6 @@ nefor.artifact.compile(close)
             1,
             policy,
             None,
-            SyntaxMode::New,
         )
         .unwrap()
     };
@@ -1250,14 +1250,14 @@ artifact {
     let schema = &artifact["dynamic_params"]["value"]["schema"];
     assert_eq!(schema["root"]["kind"], "list");
     assert_eq!(schema["root"]["item"]["kind"], "named");
-    assert_eq!(schema["root"]["item"]["name"], "main.Record");
+    assert_eq!(schema["root"]["item"]["name"], "<program>.Record");
     assert_eq!(
         schema["root"]["item"]["body"]["fields"][0]["schema"]["name"],
-        "main.Nested"
+        "<program>.Nested"
     );
     assert_eq!(
         artifact["dynamic_params"]["value"]["dynamic_item_descriptor"]["name"],
-        "main.Record"
+        "<program>.Record"
     );
     assert_eq!(
         artifact["lookalike_factory"],
@@ -1266,12 +1266,12 @@ artifact {
     assert_eq!(artifact["lookalike_params"]["value"]["dynamic"], false);
     assert_eq!(
         artifact["lookalike_params"]["value"]["schema"]["root"]["name"],
-        "main.DynamicList"
+        "<program>.DynamicList"
     );
     assert_eq!(artifact["ordinary_params"]["value"]["dynamic"], false);
     assert_eq!(
         artifact["ordinary_params"]["value"]["schema"]["root"]["name"],
-        "main.Record"
+        "<program>.Record"
     );
     assert_eq!(artifact["text_factory"], "nefor.factory.model-turn");
 }
@@ -1663,17 +1663,19 @@ artifact(nefor.shell.script("script", nefor.shell.ShellScriptParams {script: "tr
             json!({"seconds": seconds}).to_string(),
         )
         .unwrap();
-        let result = compile_file_with_inputs_and_module_roots_and_options_and_syntax(
-            &root,
-            "main.mag",
-            json!({}),
-            &[
-                crate::mag_checkout::root().join("lib"),
-                root.clone(),
-                mag_lib.clone(),
-            ],
-            CompilerOptions::default(),
-            SyntaxMode::New,
+        let result = mag::compile_file(
+            mag::FileCompileRequest {
+                source_dir: &root,
+                entry: "main.mag",
+                inputs: json!({}),
+                module_roots: &[
+                    crate::mag_checkout::root().join("lib"),
+                    root.clone(),
+                    mag_lib.clone(),
+                ],
+                options: mag::CompilerOptions::default(),
+            },
+            None,
         );
         if let Some(expected) = expected_error {
             let error = result.unwrap_err().to_string();
@@ -2271,13 +2273,15 @@ artifact {read_only: read_only_tools, general: general_tools}
         .unwrap();
         fs::write(root.join("main.mag"), source).unwrap();
         let mag_lib = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../mag/lib");
-        let error = compile_file_with_inputs_and_module_roots_and_options_and_syntax(
-            &root,
-            "main.mag",
-            json!({}),
-            &[crate::mag_checkout::root().join("lib"), root.clone(), mag_lib],
-            CompilerOptions::default(),
-            SyntaxMode::New,
+        let error = mag::compile_file(
+            mag::FileCompileRequest {
+                source_dir: &root,
+                entry: "main.mag",
+                inputs: json!({}),
+                module_roots: &[crate::mag_checkout::root().join("lib"), root.clone(), mag_lib],
+                options: mag::CompilerOptions::default(),
+            },
+            None,
         )
         .expect_err(name)
         .to_string();
@@ -2306,13 +2310,15 @@ artifact(composed)
     )
     .unwrap();
 
-    let program = compile_file_with_inputs_and_module_roots_and_options_and_syntax(
-        &root,
-        "main.mag",
-        json!({}),
-        &[crate::mag_checkout::root().join("lib"), mag_lib],
-        CompilerOptions::default(),
-        SyntaxMode::New,
+    let program = mag::compile_file(
+        mag::FileCompileRequest {
+            source_dir: &root,
+            entry: "main.mag",
+            inputs: json!({}),
+            module_roots: &[crate::mag_checkout::root().join("lib"), mag_lib],
+            options: mag::CompilerOptions::default(),
+        },
+        None,
     )
     .unwrap();
 

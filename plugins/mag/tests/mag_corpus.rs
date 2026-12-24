@@ -501,7 +501,7 @@ nefor.artifact.compile((|graph| => nefor.graph.add_edges(graph, [nefor.graph.edg
         task_actor
             .pointer("/outputs/0/type/name")
             .and_then(Value::as_str),
-        Some("main.InvestigationInput")
+        Some("<program>.InvestigationInput")
     );
 
     fs::write(

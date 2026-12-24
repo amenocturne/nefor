@@ -106,7 +106,7 @@ do
     message_id = "user", role = "user", authored_prompt = prompt,
   }))
   local envelope = {
-    mag_type = { version = 2, root = { kind = "named", name = "main.LeadInput" } },
+    mag_type = { version = 2, root = { kind = "named", name = "<program>.LeadInput" } },
     value = { prompt = prompt },
   }
   append(store, fact("chunk", "display", "content_chunk_appended", {

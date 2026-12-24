@@ -104,16 +104,15 @@ pub mod kernel {
 
             let host = shipped_host();
             let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
-            let bundle = mag::compile_with_inputs_and_module_roots_and_options_and_syntax(
-                include_str!("fixtures/idle-typed-run.mag"),
-                &root,
-                json!({"factory_contracts": host.registry_contracts().unwrap()}),
-                &[
-                    crate::mag_checkout::root().join("lib"),
-                    root.join("mag/lib"),
-                ],
-                mag::CompilerOptions::default(),
-                mag::SyntaxMode::New,
+            let bundle = mag::compile(
+                mag::CompileRequest {
+                    source: include_str!("fixtures/idle-typed-run.mag"),
+                    source_dir: &root,
+                    inputs: json!({"factory_contracts": host.registry_contracts().unwrap()}),
+                    module_roots: &[crate::mag_checkout::root().join("lib")],
+                    options: mag::CompilerOptions::default(),
+                },
+                None,
             )
             .expect("compile idle graph and typed stimuli");
             let program = crate::artifact_program(&bundle["program"]).expect("decode program");
@@ -187,17 +186,15 @@ pub mod kernel {
                 {"identity":"test.receive","type_scheme":{"input_tags":["test.Value"],"outputs":["test.Value"]}}
             ]});
             let compile = |source: &str| {
-                mag::compile_with_inputs_and_module_roots_and_options_and_syntax(
-                    source,
-                    &example_root,
-                    contracts.clone(),
-                    &[
-                        crate::mag_checkout::root().join("lib"),
-                        root.join("mag/lib"),
-                        example_root.join("mag/lib"),
-                    ],
-                    mag::CompilerOptions::default(),
-                    mag::SyntaxMode::New,
+                mag::compile(
+                    mag::CompileRequest {
+                        source,
+                        source_dir: &example_root,
+                        inputs: contracts.clone(),
+                        module_roots: &[crate::mag_checkout::root().join("lib")],
+                        options: mag::CompilerOptions::default(),
+                    },
+                    None,
                 )
             };
             compile(example).expect("compile the exact Book example");
@@ -2698,17 +2695,19 @@ compile_graph(source("task", "Test") >>> agent<Unit, String, TextAnswer>("worker
                 source.to_owned()
             };
             std::fs::write(data.path().join("main.mag"), source).unwrap();
-            let artifact = mag::compile_file_with_inputs_and_module_roots_and_options_and_syntax(
-                data.path(),
-                "main.mag",
-                serde_json::json!({"factory_contracts": host.registry_contracts().unwrap()}),
-                &[
-                    crate::mag_checkout::root().join("lib"),
-                    manifest.join("../../mag/lib"),
-                    manifest.join("../../examples/nefor-agent/mag/lib"),
-                ],
-                mag::CompilerOptions::default(),
-                mag::SyntaxMode::New,
+            let artifact = mag::compile_file(
+                mag::FileCompileRequest {
+                    source_dir: data.path(),
+                    entry: "main.mag",
+                    inputs: serde_json::json!({ "factory_contracts": host.registry_contracts().unwrap() }),
+                    module_roots: &[
+                        crate::mag_checkout::root().join("lib"),
+                        manifest.join("../../mag/lib"),
+                        manifest.join("../../examples/nefor-agent/mag/lib"),
+                    ],
+                    options: mag::CompilerOptions::default(),
+                },
+                None,
             )
             .expect("compile authored collection program");
             let graph = crate::artifact_program(&artifact).unwrap();
@@ -2829,17 +2828,19 @@ compile_graph(source("task", "Test") >>> agent<Unit, String, TextAnswer>("worker
                 std::fs::write(source_dir.join("args.json"), "{}").expect("write mock args");
             }
             let contracts = host.registry_contracts().expect("runtime contracts");
-            let artifact = mag::compile_file_with_inputs_and_module_roots_and_options_and_syntax(
-                source_dir,
-                "main.mag",
-                serde_json::json!({"factory_contracts": contracts}),
-                &[
-                    crate::mag_checkout::root().join("lib"),
-                    manifest.join("../../mag/lib"),
-                    manifest.join("../../examples/nefor-agent/mag/lib"),
-                ],
-                mag::CompilerOptions::default(),
-                mag::SyntaxMode::New,
+            let artifact = mag::compile_file(
+                mag::FileCompileRequest {
+                    source_dir,
+                    entry: "main.mag",
+                    inputs: serde_json::json!({"factory_contracts": contracts}),
+                    module_roots: &[
+                        crate::mag_checkout::root().join("lib"),
+                        manifest.join("../../mag/lib"),
+                        manifest.join("../../examples/nefor-agent/mag/lib"),
+                    ],
+                    options: mag::CompilerOptions::default(),
+                },
+                None,
             )
             .expect("compile MAG test program");
             crate::artifact_modification(&artifact).expect("normalize shell artifact")
@@ -2850,16 +2851,19 @@ compile_graph(source("task", "Test") >>> agent<Unit, String, TextAnswer>("worker
             source: &str,
         ) -> String {
             let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-            mag::compile_with_inputs_and_module_roots_and_options_and_syntax(
-                source,
-                &manifest,
-                serde_json::json!({"factory_contracts": host.registry_contracts().expect("runtime contracts")}),
-                &[
-                    crate::mag_checkout::root().join("lib"), manifest.join("../../mag/lib"),
-                    manifest.join("../../examples/nefor-agent/mag/lib"),
-                ],
-                mag::CompilerOptions::default(),
-                mag::SyntaxMode::New,
+            mag::compile(
+                mag::CompileRequest {
+                    source,
+                    source_dir: &manifest,
+                    inputs: serde_json::json!({ "factory_contracts": host.registry_contracts().expect("runtime contracts") }),
+                    module_roots: &[
+                        crate::mag_checkout::root().join("lib"),
+                        manifest.join("../../mag/lib"),
+                        manifest.join("../../examples/nefor-agent/mag/lib"),
+                    ],
+                    options: mag::CompilerOptions::default(),
+                },
+                None,
             )
             .expect_err("MAG source must fail compilation")
             .to_string()
@@ -2957,17 +2961,15 @@ compile_graph(source("task", "Test") >>> agent<Unit, String, TextAnswer>("worker
         ) -> Result<JsonValue, mag::error::MagError> {
             let repository = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
             let example = repository.join("examples/nefor-agent/mag/lib");
-            mag::compile_with_inputs_and_module_roots_and_options_and_syntax(
-                source,
-                &example,
-                serde_json::json!({"factory_contracts": host.registry_contracts().expect("runtime contracts")}),
-                &[
-                    crate::mag_checkout::root().join("lib"),
-                    repository.join("mag/lib"),
-                    example.clone(),
-                ],
-                mag::CompilerOptions::default(),
-                mag::SyntaxMode::New,
+            mag::compile(
+                mag::CompileRequest {
+                    source,
+                    source_dir: &example,
+                    inputs: serde_json::json!({ "factory_contracts": host.registry_contracts().expect("runtime contracts") }),
+                    module_roots: &[crate::mag_checkout::root().join("lib")],
+                    options: mag::CompilerOptions::default(),
+                },
+                None,
             )
         }
 
@@ -3142,16 +3144,19 @@ nefor.artifact.compile_graph(contextual)
                 );
                 std::fs::write(source_dir.join("main.mag"), source)
                     .expect("write traversal test program");
-                let artifact = mag::compile_file_with_inputs_and_module_roots_and_options_and_syntax(
-                    &source_dir,
-                    "main.mag",
-                    serde_json::json!({"factory_contracts": host.registry_contracts().expect("runtime contracts")}),
-                    &[
-                        crate::mag_checkout::root().join("lib"), manifest.join("../../mag/lib"),
-                        manifest.join("../../examples/nefor-agent/mag/lib"),
-                    ],
-                    mag::CompilerOptions::default(),
-                    mag::SyntaxMode::New,
+                let artifact = mag::compile_file(
+                    mag::FileCompileRequest {
+                        source_dir: &source_dir,
+                        entry: "main.mag",
+                        inputs: serde_json::json!({ "factory_contracts": host.registry_contracts().expect("runtime contracts") }),
+                        module_roots: &[
+                            crate::mag_checkout::root().join("lib"),
+                            manifest.join("../../mag/lib"),
+                            manifest.join("../../examples/nefor-agent/mag/lib"),
+                        ],
+                        options: mag::CompilerOptions::default(),
+                    },
+                    None,
                 )
                 .unwrap_or_else(|error| panic!("compile {name} traversal worker: {error}"));
                 let decoded = crate::artifact_program(&artifact)
@@ -3242,17 +3247,19 @@ nefor.artifact.compile_graph(contextual)
             .unwrap();
             crate::canonical_conversation::install(host.work_lua());
             let run = "composed-worker-traverse";
-            let artifact = mag::compile_with_inputs_and_module_roots_and_options_and_syntax(
-                include_str!("fixtures/composed-worker-traverse.mag"),
-                data.path(),
-                json!({"factory_contracts": host.registry_contracts().unwrap()}),
-                &[
-                    crate::mag_checkout::root().join("lib"),
-                    manifest.join("../../mag/lib"),
-                    manifest.join("../../examples/nefor-agent/mag/lib"),
-                ],
-                mag::CompilerOptions::default(),
-                mag::SyntaxMode::New,
+            let artifact = mag::compile(
+                mag::CompileRequest {
+                    source: include_str!("fixtures/composed-worker-traverse.mag"),
+                    source_dir: data.path(),
+                    inputs: json!({"factory_contracts": host.registry_contracts().unwrap()}),
+                    module_roots: &[
+                        crate::mag_checkout::root().join("lib"),
+                        manifest.join("../../mag/lib"),
+                        manifest.join("../../examples/nefor-agent/mag/lib"),
+                    ],
+                    options: mag::CompilerOptions::default(),
+                },
+                None,
             )
             .unwrap();
             let graph = crate::artifact_program(&artifact).unwrap();
@@ -3382,17 +3389,19 @@ compile_topology((|graph| => add_edges(graph, [
             )
             .unwrap();
             crate::canonical_conversation::install(host.work_lua());
-            let artifact = mag::compile_with_inputs_and_module_roots_and_options_and_syntax(
-                PROGRAM,
-                data.path(),
-                json!({"factory_contracts": host.registry_contracts().unwrap()}),
-                &[
-                    crate::mag_checkout::root().join("lib"),
-                    manifest.join("../../mag/lib"),
-                    manifest.join("../../examples/nefor-agent/mag/lib"),
-                ],
-                mag::CompilerOptions::default(),
-                mag::SyntaxMode::New,
+            let artifact = mag::compile(
+                mag::CompileRequest {
+                    source: PROGRAM,
+                    source_dir: data.path(),
+                    inputs: json!({"factory_contracts": host.registry_contracts().unwrap()}),
+                    module_roots: &[
+                        crate::mag_checkout::root().join("lib"),
+                        manifest.join("../../mag/lib"),
+                        manifest.join("../../examples/nefor-agent/mag/lib"),
+                    ],
+                    options: mag::CompilerOptions::default(),
+                },
+                None,
             )
             .unwrap();
             let graph = crate::artifact_program(&artifact).unwrap();
@@ -4034,7 +4043,7 @@ compile_topology((|graph| => add_edges(graph, [
                     .as_ref()
                     .and_then(|result| result.pointer("/semantic_type/name"))
                     .and_then(JsonValue::as_str),
-                Some("main.InvestigationInput")
+                Some("<program>.InvestigationInput")
             );
         }
 
@@ -4692,7 +4701,7 @@ nefor.artifact.compile_graph(operation)"#
                 .expect("malformed factory value fails");
             assert!(failure.contains("malformed semantic value"), "{failure}");
             assert!(
-                failure.contains("expected main.MessageContent"),
+                failure.contains("expected <program>.MessageContent"),
                 "{failure}"
             );
             assert!(host

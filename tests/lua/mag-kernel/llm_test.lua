@@ -150,7 +150,7 @@ end
 -- carrying an explicit producer-owned presentation for transcript replay.
 do
   local envelope = {
-    mag_type = { version = 2, root = { kind = "named", name = "main.LeadInput" } },
+    mag_type = { version = 2, root = { kind = "named", name = "<program>.LeadInput" } },
     value = { prompt = "resume me" },
   }
   local instance, _, facts = make("display.llm", {
@@ -169,7 +169,7 @@ do
     "canonical user fact carries the original human-readable prompt")
   assert_eq(chunk.data.value.prompt, "resume me",
     "canonical content keeps the typed MAG value")
-  assert_eq(chunk.data.mag_type.root.name, "main.LeadInput",
+  assert_eq(chunk.data.mag_type.root.name, "<program>.LeadInput",
     "canonical content keeps the typed MAG descriptor")
 end
 

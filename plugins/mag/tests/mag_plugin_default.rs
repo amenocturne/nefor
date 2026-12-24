@@ -1564,17 +1564,19 @@ mod project_build_tests {
             include_str!("fixtures/idle-typed-run.mag"),
         )
         .unwrap();
-        let compiled = mag::compile_file_with_inputs_and_module_roots_and_options_and_syntax(
-            fixture.path(),
-            "main.mag",
-            json!({"factory_contracts": full.registry_contracts().unwrap()}),
-            &[
-                crate::mag_checkout::root().join("lib"),
-                manifest.join("../../mag/lib"),
-                manifest.join("../../examples/nefor-agent/mag/lib"),
-            ],
-            mag::CompilerOptions::default(),
-            mag::SyntaxMode::New,
+        let compiled = mag::compile_file(
+            mag::FileCompileRequest {
+                source_dir: fixture.path(),
+                entry: "main.mag",
+                inputs: json!({"factory_contracts": full.registry_contracts().unwrap()}),
+                module_roots: &[
+                    crate::mag_checkout::root().join("lib"),
+                    manifest.join("../../mag/lib"),
+                    manifest.join("../../examples/nefor-agent/mag/lib"),
+                ],
+                options: mag::CompilerOptions::default(),
+            },
+            None,
         )
         .unwrap();
         let project = tempfile::tempdir().unwrap();
@@ -1717,17 +1719,19 @@ mod execute_tests {
 
     fn compile(host: &crate::rust_runtime::RustRuntime, source: &str) -> Value {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        mag::compile_with_inputs_and_module_roots_and_options_and_syntax(
-            source,
-            &root,
-            json!({"factory_contracts": host.registry_contracts().unwrap()}),
-            &[
-                crate::mag_checkout::root().join("lib"),
-                root.join("../../mag/lib"),
-                root.join("../../examples/nefor-agent/mag/lib"),
-            ],
-            mag::CompilerOptions::default(),
-            mag::SyntaxMode::New,
+        mag::compile(
+            mag::CompileRequest {
+                source,
+                source_dir: &root,
+                inputs: json!({"factory_contracts": host.registry_contracts().unwrap()}),
+                module_roots: &[
+                    crate::mag_checkout::root().join("lib"),
+                    root.join("../../mag/lib"),
+                    root.join("../../examples/nefor-agent/mag/lib"),
+                ],
+                options: mag::CompilerOptions::default(),
+            },
+            None,
         )
         .unwrap()
     }

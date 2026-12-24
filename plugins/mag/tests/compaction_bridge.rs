@@ -106,13 +106,15 @@ compile_graph(source("task", "begin") >>> sequence(workers))"#
             module_root,
         ];
         let compile = |source: &str| {
-            let artifact = mag::compile_with_inputs_and_module_roots_and_options_and_syntax(
-                source,
-                &root,
-                serde_json::json!({"factory_contracts":host.registry_contracts().unwrap()}),
-                &roots,
-                mag::CompilerOptions::default(),
-                mag::SyntaxMode::New,
+            let artifact = mag::compile(
+                mag::CompileRequest {
+                    source,
+                    source_dir: &root,
+                    inputs: serde_json::json!({"factory_contracts":host.registry_contracts().unwrap()}),
+                    module_roots: &roots,
+                    options: mag::CompilerOptions::default(),
+                },
+                None,
             )
             .unwrap();
             crate::artifact_program(&artifact).unwrap()

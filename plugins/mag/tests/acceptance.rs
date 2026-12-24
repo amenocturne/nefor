@@ -2199,8 +2199,8 @@ async fn check_authored_model(case: ModelCase) {
                 assert_eq!(typed.len(), 1, "{messages:?}");
                 let root = &typed[0]["mag_type"]["root"];
                 assert_eq!(root["kind"], "product");
-                assert_eq!(root["components"][0]["name"], "main.Task");
-                assert_eq!(root["components"][1]["name"], "main.Context");
+                assert_eq!(root["components"][0]["name"], "<program>.Task");
+                assert_eq!(root["components"][1]["name"], "<program>.Context");
                 assert_eq!(
                     typed[0]["value"],
                     json!([{ "instruction": "Review" }, { "priority": 7 }])

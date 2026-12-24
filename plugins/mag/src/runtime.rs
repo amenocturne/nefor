@@ -954,8 +954,13 @@ fn compile(request: CompileRequest, contracts: Value) -> CompileOutcome {
     let (artifact, build) = match request {
         CompileRequest::Load { source_dir, entry, module_roots } => {
             let roots = load_module_roots(module_roots.as_ref(), &source_dir).map_err(CompileFailure::Message)?;
-            let artifact = mag::compile_file_with_inputs_and_module_roots(&source_dir, &entry, inputs, &roots)
-                .map_err(CompileFailure::Compiler)?;
+            let artifact = mag::compile_file(mag::FileCompileRequest {
+                source_dir: &source_dir,
+                entry: &entry,
+                inputs,
+                module_roots: &roots,
+                options: mag::CompilerOptions::default(),
+            }, None).map_err(CompileFailure::Compiler)?;
             (artifact, None)
         }
         CompileRequest::Build(request) => {

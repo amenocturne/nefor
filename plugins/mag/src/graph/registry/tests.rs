@@ -144,7 +144,7 @@ fn registry_requires_compiler_specialization_for_generic_factories() {
             "type_arguments": [argument], "input": {"type": input, "wire": "In"},
             "outputs": [{"type": output, "wire": "Out"}], "routes": []}]}))
     };
-    let task = n("main.Task");
+    let task = n("<program>.Task");
     let good = valid(&registry, task.clone(), task.clone(), list(task.clone()));
     assert!(good.is_ok(), "{}", errors(good));
     let structural = json!({"kind": "record", "fields": [
@@ -292,7 +292,7 @@ fn registry_requires_compiler_specialization_for_generic_factories() {
         .unwrap();
     let refined = registry.validate_modification(&json!({"actors": [{"id": "answer",
         "factory": "answer", "type_arguments": [], "input": {"wire": "In", "type": p("String")},
-        "outputs": [{"wire": "Final", "type": n("main.CodeAudit")}], "routes": []}]}));
+        "outputs": [{"wire": "Final", "type": n("<program>.CodeAudit")}], "routes": []}]}));
     assert!(errors(refined).contains("semantic output"));
     assert!(registry
         .validate_modification(&json!({"actors": [{"id": "answer", "factory": "answer",
