@@ -18,7 +18,7 @@ end
 local UNNAMED = {
   { "mag-write-file", { file = ".mag", new_string = MAG_PROGRAM } },
   { "mag-preview", { file = "dir/.mag" } },
-  { "mag-apply", { file = ".magl", content = MAG_PROGRAM } },
+  { "mag-apply", { file = "a/b/.mag", content = MAG_PROGRAM } },
 }
 
 local function respond(request)

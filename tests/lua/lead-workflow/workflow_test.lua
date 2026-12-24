@@ -349,8 +349,8 @@ do
   assert_true(preview_schema ~= nil, "mag-preview is advertised")
   assert_true(apply_schema ~= nil, "mag-apply is advertised")
   for _, schema in ipairs({ write_schema, preview_schema, apply_schema }) do
-    assert_eq(schema.parameters.properties.file.pattern, "^(.*/)?[^/]+\\.(mag|magl)$",
-      schema.name .. " advertises a named file with one of the compiler's source suffixes")
+    assert_eq(schema.parameters.properties.file.pattern, "^(.*/)?[^/]+\\.mag$",
+      schema.name .. " advertises a named file with the compiler's source suffix")
   end
   assert_eq(write_schema.parameters.required[1], "file", "write requires file")
   assert_eq(write_schema.parameters.required[2], "new_string", "write requires new_string")
@@ -1329,11 +1329,10 @@ do
   local unnamed = "which has no name before the extension"
   local cases = {
     { file = ".mag", problem = "must name a file, like `inspect.mag`; got `.mag`, " .. unnamed },
-    { file = ".magl", problem = "must name a file, like `inspect.mag`; got `.magl`, " .. unnamed },
     { file = "dir/.mag", problem = "must name a file, like `inspect.mag`; got `dir/.mag`, " .. unnamed },
-    { file = "notes.txt", problem = "must name a MAG source file ending in `.mag` or `.magl`, "
+    { file = "notes.txt", problem = "must name a MAG source file ending in `.mag`, "
         .. "like `inspect.mag`; got `notes.txt`" },
-    { file = "mag", problem = "must name a MAG source file ending in `.mag` or `.magl`, "
+    { file = "mag", problem = "must name a MAG source file ending in `.mag`, "
         .. "like `inspect.mag`; got `mag`" },
   }
   local arguments = {
@@ -1361,8 +1360,8 @@ do
   end
   -- The advertised pattern and the worded rule accept the same names.
   local matches = assert(require("nefor.json_schema.pattern").compile(mag_workspace.SOURCE_PATH_PATTERN))
-  for _, file in ipairs({ ".mag", ".magl", "dir/.mag", "notes.txt", "mag", "a.mag/", "inspect.mag",
-      "checks/inspect.magl", "a.b.mag", "x.mag.txt", "" }) do
+  for _, file in ipairs({ ".mag", "dir/.mag", "notes.txt", "mag", "a.mag/", "inspect.mag",
+      "checks/inspect.mag", "a.b.mag", "x.mag.txt", "" }) do
     assert_eq(matches(file), mag_workspace.source_name_problem(file) == nil,
       "pattern and rule agree on `" .. file .. "`")
   end

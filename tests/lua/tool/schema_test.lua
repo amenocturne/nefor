@@ -57,7 +57,7 @@ checked({ type = "object", properties = { a = { type = "string", description = "
 local tool = checked({
   type = "object",
   properties = {
-    file = { type = "string", pattern = "\\.(mag|magl)$", minLength = 1 },
+    file = { type = "string", pattern = "\\.(mag|json)$", minLength = 1 },
     count = { type = "integer", minimum = 1, maximum = 10 },
     ratio = { type = "number", minimum = 0, maximum = 1 },
     flag = { type = "boolean" },
@@ -76,7 +76,7 @@ local tool = checked({
 local function problem(args) return schema.validate(tool, args) end
 
 eq(problem({ file = "a.mag" }), nil, "minimal valid arguments")
-eq(problem(json.decode('{"file":"a.magl","count":3,"ratio":0.5,"flag":true,"scope":"auto",'
+eq(problem(json.decode('{"file":"a.json","count":3,"ratio":0.5,"flag":true,"scope":"auto",'
   .. '"argv":["ls"],"name":["x","y"],"timeout":{"present":false,"milliseconds":0}}')), nil,
   "complete decoded arguments")
 eq(problem({ file = "a.mag", count = 2.0 }), nil, "integral float is an integer")
@@ -134,7 +134,7 @@ eq(problem({ file = "a.mag", argv = { "ls", "" } }),
   "argument `argv[1]` must be at least 1 character long", "items minLength")
 
 eq(problem({ file = "" }), "argument `file` must be at least 1 character long", "minLength")
-eq(problem({ file = "notes.txt" }), "argument `file` must match pattern `\\.(mag|magl)$`", "pattern")
+eq(problem({ file = "notes.txt" }), "argument `file` must match pattern `\\.(mag|json)$`", "pattern")
 
 -- minimum / maximum
 eq(problem({ file = "a.mag", count = 0 }), "argument `count` must be at least 1, got 0", "minimum")

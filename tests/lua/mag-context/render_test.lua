@@ -28,7 +28,7 @@ local core_root = _scratch .. "/core/lib"
 local config_root = _scratch .. "/config/mag/lib"
 local agents = write("config/mag/lib/agents.mag", AGENTS)
 local facade = write("core/lib/nefor.mag", FACADE)
-local nested = write("core/lib/nefor/extra/kit.magl", "(kit)\n")
+local nested = write("core/lib/nefor/extra/kit.mag", "let kit = 1\n")
 write("core/lib/nefor/graph.mag", INTERNAL)
 local manifest = write("config/mag/lib/nefor/toolsets.json",
   '{"general": {"policy": "Default", "tools": ["read_file", "write_file", "mag-apply"]},'
@@ -97,7 +97,7 @@ do
   local list_facade = at("- `nefor` — `" .. facade .. "` (read when needed)")
   local list_nested = at("- `nefor.extra.kit` — `" .. nested .. "` (source below)")
   local source_agents = at("### Module `agents` — `" .. agents .. "`\n\n```mag\n" .. AGENTS .. "```")
-  local source_nested = at("### Module `nefor.extra.kit` — `" .. nested .. "`\n\n```mag\n(kit)\n```")
+  local source_nested = at("### Module `nefor.extra.kit` — `" .. nested .. "`\n\n```mag\nlet kit = 1\n```")
   local toolsets = at("## Toolsets")
   local workspace = at("# MAG workspace")
   local trailing = at("TRAILING")
@@ -134,7 +134,7 @@ end)
 expect_error("cannot read", function()
   context({ public_modules = { { path = config_root .. "/missing.mag", embed = false } } })
 end)
-expect_error("is not a .mag or .magl source", function()
+expect_error("is not a .mag source", function()
   context({ public_modules = { manifest } })
 end)
 expect_error("repeats module agents", function()

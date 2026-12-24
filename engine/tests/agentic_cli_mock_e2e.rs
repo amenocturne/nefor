@@ -2658,7 +2658,7 @@ fn mag_apply_keeps_the_file_name_the_model_gave() {
             "<{}>\n<{}>\n<{}>",
             unnamed("mag-write-file", ".mag"),
             unnamed("mag-preview", "dir/.mag"),
-            unnamed("mag-apply", ".magl")
+            unnamed("mag-apply", "a/b/.mag")
         )
     );
 
@@ -2669,7 +2669,7 @@ fn mag_apply_keeps_the_file_name_the_model_gave() {
         std::fs::read_to_string(workspace.join("locate.mag")).unwrap(),
         content
     );
-    for unnamed in [".mag", "dir", ".magl"] {
+    for unnamed in [".mag", "dir", "a"] {
         assert!(
             !workspace.join(unnamed).exists(),
             "nothing is written for a file without a name: {unnamed}"

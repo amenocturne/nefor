@@ -30,8 +30,8 @@ closed: an undeclared argument such as `run_id` on `mag-apply` is rejected
 with the same message format every tool uses, before the tool runs.
 
 `file` is a path inside the caller's workspace whose last component is a file
-name followed by `.mag` or `.magl`: `inspect.mag`, `checks/inspect.mag`. A
-value with nothing before the extension (`.mag`, `dir/.magl`) or with another
+name followed by `.mag`: `inspect.mag`, `checks/inspect.mag`. A
+value with nothing before the extension (`.mag`, `dir/.mag`) or with another
 extension is rejected by all three source tools when the arguments are
 checked, before anything is written or compiled, in one sentence that states
 the rule and repeats the value: ``mag-apply: argument `file` must name a

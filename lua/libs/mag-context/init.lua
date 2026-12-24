@@ -80,15 +80,15 @@ end
 -- A public module's import name is its path below a module root, exactly as
 -- the compiler resolves imports: `<root>/a/b.mag` is module `a.b`.
 local function module_name(path, roots)
-  local extension = path:match("%.magl?$")
-  if not extension then
-    error("mag-context: public module " .. path .. " is not a .mag or .magl source", 3)
+  local name = path:match("^(.*)%.mag$")
+  if not name then
+    error("mag-context: public module " .. path .. " is not a .mag source", 3)
   end
   local matches = {}
   for _, root in ipairs(roots) do
     local prefix = trim_slashes(root.path) .. "/"
     if path:sub(1, #prefix) == prefix then
-      matches[#matches + 1] = path:sub(#prefix + 1, -(#extension + 1))
+      matches[#matches + 1] = name:sub(#prefix + 1)
     end
   end
   if #matches ~= 1 then

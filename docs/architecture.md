@@ -95,7 +95,7 @@ after the authored system prompt and before the guides. It also takes
 `public_modules`, an ordered list of MAG source
 paths: a plain path is embedded verbatim in the `# MAG references` part of the
 prompt, and `{ path = ..., embed = false }` is listed with its path only, to be
-read when a task needs it. Each path must be a `.mag` or `.magl` file inside
+read when a task needs it. Each path must be a `.mag` file inside
 exactly one of the configured `module_roots`, which gives it the import name
 the compiler resolves; anything else fails at startup. Modules that are not
 listed stay importable but are never named in the prompt, so "private" means

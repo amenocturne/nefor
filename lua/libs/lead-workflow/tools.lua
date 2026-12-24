@@ -28,7 +28,7 @@ local function display(label, primary, result, lifecycle)
 end
 
 local FILE_DESCRIPTION = "MAG source path relative to your MAG workspace: a file name "
-  .. "followed by .mag or .magl, like inspect.mag or checks/inspect.mag."
+  .. "followed by .mag, like inspect.mag or checks/inspect.mag."
 
 local function file_parameter(prefix)
   return { type = "string", pattern = mag.SOURCE_PATH_PATTERN, description = (prefix or "") .. FILE_DESCRIPTION }
