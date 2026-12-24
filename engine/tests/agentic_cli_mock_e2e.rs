@@ -3192,10 +3192,31 @@ fn stage_containment_driver(dir: &Path, policy: Option<&str>) {
 local policy = {policy}
 local driver = assert(loadfile({driver:?}))()
 local trace = assert(loadfile({trace:?}))()
+-- Each phase loads this hook anew, so keep readiness in the Lua state.
+local registered = rawget(_G, "nefor_test_containment_registration")
+if not registered then
+  registered = {{ ready = false }}
+  rawset(_G, "nefor_test_containment_registration", registered)
+end
 return function(phase, value)
   value = policy(phase, value)
-  if phase == "session-open" then
-    driver(value.session_id, value.module_roots, value.gate, value.basic_tools, function(name, witness) trace(value.actors, name, witness) end)
+  if phase == "actor-start" then
+    nefor.bus.on_event("*", function(entry)
+      local env = nefor.json.decode(entry.payload)
+      local body = type(env) == "table" and env.body or nil
+      if type(body) ~= "table" or body.kind ~= "tool.register" or type(body.tools) ~= "table" then
+        return
+      end
+      for _, tool in ipairs(body.tools) do
+        if tool.name == "write_file" then
+          registered.ready = true
+          return
+        end
+      end
+    end)
+  elseif phase == "session-open" then
+    driver(value.session_id, value.module_roots, value.gate, value.basic_tools,
+      function(name, witness) trace(value.actors, name, witness) end, registered.ready)
   end
   return value
 end
@@ -4395,7 +4416,8 @@ local driver = assert(loadfile({driver:?}))()
 return function(phase, value)
   value = policy(phase, value)
   if phase == "session-open" then
-    FIXTURE_ROUTING.observe = driver({case:?}, value.session_id, value.module_roots, value.gate, value.basic_tools, value.actors)
+    FIXTURE_ROUTING.observe = driver({case:?}, value.session_id, value.module_roots, value.gate,
+      value.basic_tools, value.actors, FIXTURE_ROUTING.registered == true)
   end
   if phase == "actor-start" then
     -- The driver supplies manual decisions. Keep exec for stop/flush only;
@@ -4411,6 +4433,20 @@ return function(phase, value)
       return opening
     end
     FIXTURE_ROUTING = {{}}
+    -- Registration can precede session-open, so watch for it while actors start.
+    nefor.bus.on_event("*", function(entry)
+      local env = nefor.json.decode(entry.payload)
+      local body = type(env) == "table" and env.body or nil
+      if type(body) ~= "table" or body.kind ~= "tool.register" or type(body.tools) ~= "table" then
+        return
+      end
+      for _, tool in ipairs(body.tools) do
+        if tool.name == "write_file" then
+          FIXTURE_ROUTING.registered = true
+          return
+        end
+      end
+    end)
   end
   if phase ~= "actor-start" then return value end
   for _, spec in ipairs(value) do

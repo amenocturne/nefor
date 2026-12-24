@@ -1,4 +1,4 @@
-return function(case, session, roots, gate, backend, actors)
+return function(case, session, roots, gate, backend, actors, registered)
   local emit = require("core.envelope").emit_as
   local lost = case == "verdict-first" and gate or backend
   local run = "example-file-loss"
@@ -59,6 +59,12 @@ return function(case, session, roots, gate, backend, actors)
   end
   local started, terminal, drained = false, false, false
   local drain_requested = false
+  local function begin()
+    if started then return end
+    started = true
+    emit("file-loss-fixture", nil, { kind = "mag.load", id = run, source_dir = nefor.engine.cwd(),
+      entry = "file-loss.mag", module_roots = roots })
+  end
   nefor.bus.on_event("*", function(entry)
     local env = event(entry)
     if not env then return end
@@ -70,9 +76,7 @@ return function(case, session, roots, gate, backend, actors)
     elseif b.kind == "tool.register" and not started then
       for _, tool in ipairs(b.tools) do
         if tool.name == "write_file" then
-          started = true
-          emit("file-loss-fixture", nil, { kind = "mag.load", id = run, source_dir = nefor.engine.cwd(),
-            entry = "file-loss.mag", module_roots = roots })
+          begin()
           break
         end
       end
@@ -106,6 +110,9 @@ return function(case, session, roots, gate, backend, actors)
       emit("file-loss-fixture", nil, { kind = "fixture.loss_drained" })
     end
   end)
+  if registered then
+    begin()
+  end
   return function(peer, code, consume)
     if peer ~= lost or released then return consume(code) end
     released, holding = true, false

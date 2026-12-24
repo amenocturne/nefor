@@ -1,4 +1,4 @@
-return function(session, roots, gate, backend, trace_native_writes)
+return function(session, roots, gate, backend, trace_native_writes, registered)
   local emit = require('core.envelope').emit_as
   local run = 'containment-fixture'
   local function witness(fields)
@@ -8,6 +8,15 @@ return function(session, roots, gate, backend, trace_native_writes)
   assert(os.getenv('PWD') ~= nefor.engine.cwd())
   trace_native_writes(backend, witness)
   local started, probe = false, false
+  local function begin()
+    if started then return end
+    started = true
+    emit(run, nil, require('nefor.chat_protocol').submitted {
+      text = 'containment session seed', submission_id = 'containment-seed',
+    })
+    emit(run, nil, { kind = 'mag.load', id = run, source_dir = nefor.engine.cwd(),
+      entry = 'file-containment.mag', module_roots = roots })
+  end
   nefor.bus.on_event('*', function(entry)
     local env = nefor.json.decode(entry.payload)
     local b = env and env.body
@@ -15,12 +24,7 @@ return function(session, roots, gate, backend, trace_native_writes)
     if b.kind == 'tool.register' and not started then
       for _, tool in ipairs(b.tools) do
         if tool.name == 'write_file' then
-          started = true
-          emit(run, nil, require('nefor.chat_protocol').submitted {
-            text = 'containment session seed', submission_id = 'containment-seed',
-          })
-          emit(run, nil, { kind = 'mag.load', id = run, source_dir = nefor.engine.cwd(),
-            entry = 'file-containment.mag', module_roots = roots })
+          begin()
           break
         end
       end
@@ -46,4 +50,7 @@ return function(session, roots, gate, backend, trace_native_writes)
       assert(assert(io.open('probe-stop', 'w')):close())
     end
   end)
+  if registered then
+    begin()
+  end
 end
