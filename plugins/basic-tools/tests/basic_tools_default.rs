@@ -1191,156 +1191,90 @@ mod prepared_write_wire {
     }
 }
 
-#[cfg(unix)]
-#[tokio::test]
-async fn plugin_stdin_eof_reaps_shell_and_kills_its_child_without_sweeping_reaped_jobs() {
-    use serde_json::{json, Value};
-    use std::{process::Stdio, time::Duration};
-    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+#[path = "support/plugin.rs"]
+mod plugin;
+
+mod through_the_plugin {
+    use super::plugin::{shell, Plugin};
+    use std::time::Duration;
     use tokio::process::Command;
 
-    struct KillGroupOnFailure(i32);
-    impl Drop for KillGroupOnFailure {
-        fn drop(&mut self) {
-            // Process groups reported by the two fixture shells only.
-            unsafe { libc::killpg(self.0, libc::SIGKILL) };
+    #[tokio::test]
+    async fn plugin_stdin_eof_reaps_shell_and_kills_its_child_without_sweeping_reaped_jobs() {
+        struct KillGroupOnFailure(i32);
+        impl Drop for KillGroupOnFailure {
+            fn drop(&mut self) {
+                // Process groups reported by the two fixture shells only.
+                unsafe { libc::killpg(self.0, libc::SIGKILL) };
+            }
         }
-    }
 
-    let mut plugin = Command::new(env!("CARGO_BIN_EXE_basic-tools"))
-        .args(["--read-file-max-bytes", "4096"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .unwrap();
-    let mut input = plugin.stdin.take().unwrap();
-    let mut output = BufReader::new(plugin.stdout.take().unwrap()).lines();
-    let dir = tempfile::tempdir().unwrap();
-    tokio::time::timeout(Duration::from_secs(5), async {
-        assert_eq!(
-            output.next_line().await.unwrap().unwrap(),
-            r#"{"ready":true}"#
-        );
+        async fn job(plugin: &mut Plugin, id: &str, script: &str) -> (KillGroupOnFailure, i32) {
+            plugin.send(shell(id, script)).await;
+            let line = plugin.next().await;
+            let pids: Vec<i32> = line["text"]
+                .as_str()
+                .unwrap()
+                .split_whitespace()
+                .map(|pid| pid.parse().unwrap())
+                .collect();
+            let [leader, child] = pids[..] else {
+                panic!("{line}")
+            };
+            assert_eq!(unsafe { libc::getpgid(child) }, leader);
+            (KillGroupOnFailure(leader), child)
+        }
 
-        let mut jobs = Vec::new();
-        for (id, script) in [
-            (
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let mut plugin = Plugin::start().await;
+            let (background, background_child) = job(
+                &mut plugin,
                 "background",
-                "sleep 30 </dev/null >/dev/null 2>&1 & printf '%s %s\n' \"$$\" \"$!\"",
-            ),
-            ("active", "sleep 30 & printf '%s %s\n' \"$$\" \"$!\"; wait"),
-        ] {
-            input
-                .write_all(
-                    format!(
-                        "{}\n",
-                        json!({
-                            "id":id, "operation":"process.exec",
-                            "args":{"argv":["/bin/sh", "-c", script], "cwd":dir.path(),
-                                "timeout":{"present":false,"milliseconds":0}}
-                        })
-                    )
-                    .as_bytes(),
-                )
-                .await
-                .unwrap();
+                "sleep 30 </dev/null >/dev/null 2>&1 & echo $$ $!",
+            )
+            .await;
+            assert_eq!(plugin.streams_and_result().await.1["id"], "background");
+            let (active, child) = job(&mut plugin, "active", "sleep 30 & echo $$ $!; wait").await;
+
+            assert!(plugin.finish().await.success());
+            assert_eq!(
+                unsafe { libc::kill(active.0, 0) },
+                -1,
+                "leader must be reaped"
+            );
+            assert_eq!(unsafe { libc::getpgid(background_child) }, background.0);
             loop {
-                let line: Value =
-                    serde_json::from_str(&output.next_line().await.unwrap().unwrap()).unwrap();
-                if line["id"] != id {
-                    continue;
+                let status = Command::new("/bin/ps")
+                    .args(["-o", "stat=", "-p", &child.to_string()])
+                    .output()
+                    .await
+                    .unwrap();
+                if !status.status.success() || status.stdout.trim_ascii_start().starts_with(b"Z") {
+                    break;
                 }
-                let row = if id == "active" && line.get("stream").is_some() {
-                    &line["text"]
-                } else if id == "background" && line.get("output").is_some() {
-                    &line["output"]["stdout"]
-                } else {
-                    continue;
-                };
-                let pids: Vec<i32> = row
-                    .as_str()
-                    .unwrap()
-                    .split_whitespace()
-                    .map(|pid| pid.parse().unwrap())
-                    .collect();
-                assert_eq!(pids.len(), 2);
-                jobs.push((KillGroupOnFailure(pids[0]), pids[1]));
-                assert_eq!(unsafe { libc::getpgid(pids[1]) }, pids[0]);
-                break;
+                tokio::time::sleep(Duration::from_millis(10)).await;
             }
-        }
-        let [(background, background_child), (active, child)] = jobs.as_slice() else {
-            unreachable!()
-        };
-        assert_eq!(unsafe { libc::getpgid(active.0) }, active.0);
-        assert_ne!(active.0 as u32, plugin.id().unwrap());
-
-        drop(input);
-        assert!(plugin.wait().await.unwrap().success());
-        assert_eq!(
-            unsafe { libc::kill(active.0, 0) },
-            -1,
-            "leader must be reaped"
-        );
-        assert_eq!(unsafe { libc::getpgid(*background_child) }, background.0);
-        loop {
-            let status = Command::new("/bin/ps")
-                .args(["-o", "stat=", "-p", &child.to_string()])
-                .output()
-                .await
-                .unwrap();
-            if !status.status.success() || status.stdout.trim_ascii_start().starts_with(b"Z") {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("EOF must exit the plugin and terminate the active group");
-}
-
-// A command that holds a pipe of another one keeps that command's call waiting.
-#[cfg(unix)]
-#[tokio::test]
-async fn commands_started_at_once_do_not_inherit_each_others_pipes() {
-    use serde_json::{json, Value};
-    use std::{process::Stdio, time::Duration};
-    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-
-    let mut plugin = tokio::process::Command::new(env!("CARGO_BIN_EXE_basic-tools"))
-        .args(["--read-file-max-bytes", "4096"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .unwrap();
-    let mut input = plugin.stdin.take().unwrap();
-    let mut output = BufReader::new(plugin.stdout.take().unwrap()).lines();
-    let mut open_files = Vec::new();
-    for commands in [1, 30, 30, 30, 30, 30] {
-        let requests: String = (0..commands)
-            .map(|id| {
-                let request = json!({"id": id.to_string(), "operation": "shell.script",
-                    "args": {"script": "echo /dev/fd/*", "cwd": "/",
-                        "timeout": {"present": false, "milliseconds": 0}}});
-                format!("{request}\n")
-            })
-            .collect();
-        input.write_all(requests.as_bytes()).await.unwrap();
-        let mut answers = 0;
-        while answers < commands {
-            let line = tokio::time::timeout(Duration::from_secs(10), output.next_line());
-            let line = line.await.unwrap().unwrap().unwrap();
-            let answer: Value = serde_json::from_str(&line).unwrap();
-            assert!(answer.get("error").is_none(), "{answer}");
-            if let Some(stdout) = answer["output"]["stdout"].as_str() {
-                open_files.push(stdout.to_owned());
-                answers += 1;
-            }
-        }
+        })
+        .await
+        .expect("EOF must exit the plugin and terminate the active group");
     }
-    let alone = open_files.remove(0);
-    let inherited: Vec<_> = open_files.iter().filter(|files| **files != alone).collect();
-    assert!(inherited.is_empty(), "alone: {alone}at once: {inherited:?}");
+
+    // A command that holds a pipe of another one keeps that command's call waiting.
+    #[tokio::test]
+    async fn commands_started_at_once_do_not_inherit_each_others_pipes() {
+        let mut plugin = Plugin::start().await;
+        let mut open_files = Vec::new();
+        for commands in [1, 30, 30, 30, 30, 30] {
+            for id in 0..commands {
+                plugin.send(shell(&id.to_string(), "echo /dev/fd/*")).await;
+            }
+            for _ in 0..commands {
+                let (_, answer) = plugin.streams_and_result().await;
+                open_files.push(answer["output"]["stdout"].as_str().unwrap().to_owned());
+            }
+        }
+        let alone = open_files.remove(0);
+        let inherited: Vec<_> = open_files.iter().filter(|files| **files != alone).collect();
+        assert!(inherited.is_empty(), "alone: {alone}at once: {inherited:?}");
+    }
 }

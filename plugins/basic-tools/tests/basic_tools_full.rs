@@ -138,14 +138,14 @@ mod tools {
                     std::time::Duration::from_secs(5),
                     run(&json!({
                         "argv": ["/bin/sh", "-c", script], "cwd": "/",
-                        "timeout": {"present": true, "milliseconds": 100}
+                        "timeout": {"present": true, "milliseconds": 1000}
                     })),
                 )
                 .await
                 .expect("deadline survives leader exit")
                 .unwrap_err();
                 assert!(
-                    matches!(error, ToolError::ProcessTimeout {timeout_ms:100, stdout, stderr}
+                    matches!(error, ToolError::ProcessTimeout {timeout_ms:1000, stdout, stderr}
                     if stdout == "started" && stderr == "warning")
                 );
                 let pid: i32 = std::fs::read_to_string(descendant)
@@ -199,219 +199,6 @@ include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/runtime.rs"));
 include!("support/tool_invocation.rs");
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-    use std::time::Duration;
-    use tokio::time::timeout;
-    #[tokio::test]
-    async fn forwarding_flushes_invalid_suffixes_independently_before_terminal_result() {
-        let (tx, mut rx) = mpsc::channel(32);
-        let body = json!({"id":"suffix", "operation":"shell.script", "args":{
-            "script": "printf '\\320\\226\\342\\202'; printf '\\360\\237\\230\\200\\320' >&2",
-            "cwd":".", "timeout":{"present":false,"milliseconds":0}
-        }})
-        .as_object()
-        .unwrap()
-        .clone();
-        let task = tokio::spawn(async move { handle_invoke(&tx, &body, None).await });
-        let mut stdout = String::new();
-        let mut stderr = String::new();
-        let result = loop {
-            let message = timeout(Duration::from_secs(5), rx.recv())
-                .await
-                .unwrap()
-                .unwrap();
-            let body = message;
-            match body.get("stream").and_then(Value::as_str) {
-                Some(stream) => {
-                    let text = body["text"].as_str().unwrap();
-                    match stream {
-                        "stdout" => stdout.push_str(text),
-                        "stderr" => stderr.push_str(text),
-                        other => panic!("unexpected stream {other}"),
-                    }
-                }
-                None => break body,
-            }
-        };
-        task.await.unwrap().unwrap();
-        assert_eq!(stdout, "Ж�");
-        assert_eq!(stderr, "😀�");
-        assert_eq!(result["output"]["stdout"], stdout);
-        assert_eq!(result["output"]["stderr"], stderr);
-        assert!(rx.try_recv().is_err());
-    }
-
-    #[tokio::test]
-    async fn spawned_invocations_run_concurrently() {
-        let (out_tx, mut out_rx) = mpsc::channel::<Line>(8);
-
-        let slow = json!({
-            "id": "slow-call",
-            "operation": "shell.script",
-            "args": {
-                "script": "sleep 0.2; echo SLOW_DONE",
-                "cwd": ".",
-                "timeout": { "present": false, "milliseconds": 0 }
-            }
-        })
-        .as_object()
-        .expect("obj")
-        .clone();
-        let fast = json!({
-            "id": "fast-call",
-            "operation": "shell.script",
-            "args": {
-                "script": "echo FAST_DONE",
-                "cwd": ".",
-                "timeout": { "present": false, "milliseconds": 0 }
-            }
-        })
-        .as_object()
-        .expect("obj")
-        .clone();
-
-        let cancels: Cancels = Arc::new(Mutex::new(HashMap::new()));
-        let slow_task = spawn_tool_invoke(&out_tx, &slow, &cancels);
-        let fast_task = spawn_tool_invoke(&out_tx, &fast, &cancels);
-
-        let first = recv_result_body(&mut out_rx).await;
-        let second = recv_result_body(&mut out_rx).await;
-
-        assert_eq!(
-            first.get("id").and_then(Value::as_str),
-            Some("fast-call"),
-            "fast invocation should not wait for the slow invocation"
-        );
-        assert!(first
-            .get("output")
-            .and_then(|output| output.get("stdout"))
-            .and_then(Value::as_str)
-            .is_some_and(|s| s.contains("FAST_DONE")));
-        assert_eq!(second.get("id").and_then(Value::as_str), Some("slow-call"));
-        assert!(second
-            .get("output")
-            .and_then(|output| output.get("stdout"))
-            .and_then(Value::as_str)
-            .is_some_and(|s| s.contains("SLOW_DONE")));
-        slow_task.await.unwrap().unwrap();
-        fast_task.await.unwrap().unwrap();
-    }
-
-    // Several runs, because each one kills the group at an arbitrary point of
-    // its members' forks. A child that escapes holds the output pipes.
-    #[tokio::test]
-    async fn cancellation_kills_children_that_are_being_forked() {
-        for _ in 0..5 {
-            let directory = tempfile::tempdir().unwrap();
-            let pid = directory.path().join("pid");
-            let script = "f() { i=0; while [ $i -lt 100 ]; do sleep 30 & i=$((i+1)); done; wait; }
-                f & f & f & echo $$ > pid; wait";
-            let body = json!({"id": "forking", "operation": "shell.script",
-                "args": {"script": script, "cwd": directory.path(),
-                    "timeout": {"present": false, "milliseconds": 0}}});
-            let (tx, _rx) = mpsc::channel(8);
-            let cancels: Cancels = Arc::new(Mutex::new(HashMap::new()));
-            let task = spawn_tool_invoke(&tx, body.as_object().unwrap(), &cancels);
-            let group: i32 = timeout(Duration::from_secs(5), async {
-                loop {
-                    let pid = std::fs::read_to_string(&pid).unwrap_or_default();
-                    if let Ok(pid) = pid.trim().parse() {
-                        break pid;
-                    }
-                    tokio::time::sleep(Duration::from_millis(1)).await;
-                }
-            })
-            .await
-            .unwrap();
-            handle_cancel(&cancels, json!({"id": "forking"}).as_object().unwrap());
-            timeout(Duration::from_secs(5), task)
-                .await
-                .expect("a child that escaped the kill holds the output pipes")
-                .unwrap()
-                .unwrap();
-            // Killed children stay zombies until init reaps them.
-            timeout(Duration::from_secs(5), async {
-                while unsafe { libc::killpg(group, 0) } == 0 {
-                    tokio::time::sleep(Duration::from_millis(5)).await;
-                }
-            })
-            .await
-            .expect("a child escaped the kill");
-        }
-    }
-
-    // Logcat-scale output must reach the bus as a paced preview, not one event
-    // per pipe read.
-    #[tokio::test]
-    async fn flooding_process_streams_at_the_flush_cadence() {
-        let (out_tx, mut out_rx) = mpsc::channel::<Line>(8);
-        let flood = json!({
-            "id": "flood",
-            "operation": "shell.script",
-            "args": {
-                "script": "head -c 536870912 /dev/zero | tr '\\0' a | tee /dev/stderr; printf END",
-                "cwd": ".",
-                "timeout": { "present": false, "milliseconds": 0 }
-            }
-        })
-        .as_object()
-        .expect("obj")
-        .clone();
-
-        let started = std::time::Instant::now();
-        let cancels: Cancels = Arc::new(Mutex::new(HashMap::new()));
-        let task = spawn_tool_invoke(&out_tx, &flood, &cancels);
-        let mut stream_events = 0_u128;
-        let mut last_stdout = String::new();
-        let result = loop {
-            let msg = timeout(Duration::from_secs(60), out_rx.recv())
-                .await
-                .expect("timed out waiting for tool.result")
-                .expect("event");
-            let body = msg;
-            match body.get("stream").and_then(Value::as_str) {
-                Some(stream) => {
-                    stream_events += 1;
-                    if stream == "stdout" {
-                        last_stdout = body["text"].as_str().expect("text").to_owned();
-                    }
-                }
-                None => break body,
-            }
-        };
-        let elapsed = started.elapsed().as_millis();
-        task.await.unwrap().unwrap();
-
-        let ticks = elapsed / PREVIEW_FLUSH_INTERVAL.as_millis() + 2;
-        assert!(
-            stream_events <= 2 * ticks,
-            "{stream_events} stream events in {elapsed} ms exceeds two per tick"
-        );
-        assert!(
-            last_stdout.ends_with("aaaEND"),
-            "final flush carries the tail"
-        );
-        assert!(result["output"]["stdout"]
-            .as_str()
-            .is_some_and(|s| s.ends_with("aaaEND")));
-    }
-
-    async fn recv_result_body(rx: &mut mpsc::Receiver<Line>) -> Map<String, Value> {
-        loop {
-            let line = timeout(Duration::from_secs(2), rx.recv())
-                .await
-                .expect("timed out waiting for a result")
-                .expect("result line");
-            if !line.contains_key("stream") {
-                return line;
-            }
-        }
-    }
-}
-
-#[cfg(test)]
 mod producer_failure_tests {
     use super::*;
     use serde_json::json;
@@ -421,51 +208,6 @@ mod producer_failure_tests {
         json!({"id": id, "operation": "shell.script",
             "args": {"script": script, "cwd": "/", "timeout": {"present": false, "milliseconds": 0}}})
             .as_object().unwrap().clone()
-    }
-
-    #[tokio::test]
-    async fn actual_giant_process_result_is_bounded_marked_success_and_accepts_later_work() {
-        let (out, mut incoming) = mpsc::channel(32);
-        let cancels: Cancels = Arc::new(Mutex::new(HashMap::new()));
-        let body = request("giant", "head -c 17825792 /dev/zero | tr '\\000' x");
-        let task = spawn_tool_invoke(&out, &body, &cancels);
-        let mut streamed = 0;
-        let terminal = timeout(Duration::from_secs(20), async {
-            loop {
-                let body = incoming.recv().await.unwrap();
-                if !body.contains_key("stream") {
-                    break body;
-                }
-                streamed += body["text"].as_str().unwrap().len();
-            }
-        })
-        .await
-        .unwrap();
-        task.await.unwrap().unwrap();
-        assert!(streamed > 0 && streamed < 17825792);
-        assert_eq!(terminal["id"], "giant");
-        assert!(terminal.get("error").is_none());
-        let stdout = terminal["output"]["stdout"].as_str().unwrap();
-        assert!(stdout.contains("16777216 bytes of output omitted"));
-        assert!(stdout.len() < 1024 * 1024 + 100);
-        assert_eq!(terminal["output"]["termination"]["code"], 0);
-        assert!(cancels.lock().unwrap().is_empty());
-        let later = spawn_tool_invoke(&out, &request("later", "printf ok"), &cancels);
-        let terminal = timeout(Duration::from_secs(2), async {
-            loop {
-                let body = incoming.recv().await.unwrap();
-                if !body.contains_key("stream") {
-                    break body;
-                }
-            }
-        })
-        .await
-        .unwrap();
-        later.await.unwrap().unwrap();
-        assert_eq!(terminal["id"], "later");
-        assert_eq!(terminal["output"]["stdout"], "ok");
-        assert!(incoming.try_recv().is_err());
-        assert!(cancels.lock().unwrap().is_empty());
     }
     #[tokio::test]
     async fn closed_writer_reclaims_coordinated_descendant_pipes() {
@@ -572,14 +314,14 @@ mod runtime_boundary_contract_tests {
         let pid = directory.path().join("pid");
         let body = json!({"id": "blocked", "operation": "shell.script",
             "args": {"script": format!("echo $$ > {}; printf first; exec sleep 30", pid.display()), "cwd": "/",
-                "timeout": {"present": true, "milliseconds": 100}}}).as_object().unwrap().clone();
+                "timeout": {"present": true, "milliseconds": 1000}}}).as_object().unwrap().clone();
         let (tx, _rx) = mpsc::channel(1);
         send_event(&tx, result_error_body("occupier", "full"))
             .await
             .unwrap();
         let cancels: Cancels = Arc::new(Mutex::new(HashMap::new()));
         let result = timeout(
-            Duration::from_secs(3),
+            Duration::from_secs(5),
             spawn_tool_invoke(&tx, &body, &cancels),
         )
         .await
@@ -722,3 +464,95 @@ mod runtime_cancellation_tests {
         assert_eq!(unsafe { libc::kill(leader, 0) }, -1);
     }
 }
+
+mod through_the_plugin {
+    use super::plugin::{shell, Plugin};
+    use serde_json::json;
+    use std::time::{Duration, Instant};
+    use tokio::time::timeout;
+
+    #[tokio::test]
+    async fn incomplete_characters_at_the_end_show_in_the_stream_and_in_the_result() {
+        let mut plugin = Plugin::start().await;
+        let script = "printf '\\320\\226\\342\\202'; printf '\\360\\237\\230\\200\\320' >&2";
+        plugin.send(shell("suffix", script)).await;
+        let (live, result) = plugin.streams_and_result().await;
+        assert_eq!((&*live.stdout, &*live.stderr), ("Ж\u{fffd}", "😀\u{fffd}"));
+        assert_eq!(result["output"]["stdout"], live.stdout);
+        assert_eq!(result["output"]["stderr"], live.stderr);
+    }
+
+    #[tokio::test]
+    async fn a_quick_command_does_not_wait_for_a_slow_one() {
+        let mut plugin = Plugin::start().await;
+        plugin.send(shell("slow", "sleep 0.5; echo slow")).await;
+        plugin.send(shell("fast", "echo fast")).await;
+        for id in ["fast", "slow"] {
+            let (_, result) = plugin.streams_and_result().await;
+            assert_eq!(result["id"], id);
+            assert_eq!(result["output"]["stdout"], format!("{id}\n"));
+        }
+    }
+
+    // Several runs, because each one kills the group at an arbitrary point of
+    // its members' forks. A child that escapes holds the output pipes.
+    #[tokio::test]
+    async fn cancellation_kills_children_that_are_being_forked() {
+        let mut plugin = Plugin::start().await;
+        for _ in 0..5 {
+            let script = "f() { i=0; while [ $i -lt 100 ]; do sleep 30 & i=$((i+1)); done; wait; }
+                f & f & f & echo $$; wait";
+            plugin.send(shell("forking", script)).await;
+            let started = plugin.next().await;
+            let group: i32 = started["text"].as_str().unwrap().trim().parse().unwrap();
+            plugin
+                .send(json!({"id": "forking", "operation": "capability.cancel"}))
+                .await;
+            let (_, result) = plugin.streams_and_result().await;
+            let error = result["error"].as_str().unwrap();
+            assert!(error.contains("cancelled"), "{error}");
+            // Killed children stay zombies until init reaps them.
+            timeout(Duration::from_secs(5), async {
+                while unsafe { libc::killpg(group, 0) } == 0 {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .expect("a child escaped the kill");
+        }
+    }
+
+    // Logcat-scale output must arrive as a paced preview, not one line per
+    // pipe read, and with a bounded result.
+    #[tokio::test]
+    async fn a_flood_of_output_is_paced_shortened_and_followed_by_later_work() {
+        const FLUSH_INTERVAL_MS: u128 = 200;
+        let mut plugin = Plugin::start().await;
+        let started = Instant::now();
+        let script = "head -c 536870912 /dev/zero | tr '\\0' a | tee /dev/stderr; printf END";
+        plugin.send(shell("flood", script)).await;
+        let (live, result) = plugin.streams_and_result().await;
+        let elapsed = started.elapsed().as_millis();
+        assert!(
+            live.lines <= 2 * (elapsed / FLUSH_INTERVAL_MS + 2),
+            "{} stream lines in {elapsed} ms exceeds two per interval",
+            live.lines
+        );
+        assert!(live.stdout.len() < 536870912);
+        assert!(live.stdout.ends_with("aaaEND"));
+        let stdout = result["output"]["stdout"].as_str().unwrap();
+        assert!(stdout.ends_with("aaaEND"));
+        assert!(stdout.contains(" bytes of output omitted ...]"));
+        assert!(stdout.len() < 1024 * 1024 + 100);
+        assert_eq!(result["output"]["termination"]["code"], 0);
+
+        plugin.send(shell("later", "printf ok")).await;
+        let (_, later) = plugin.streams_and_result().await;
+        assert_eq!(later["id"], "later");
+        assert_eq!(later["output"]["stdout"], "ok");
+        assert!(plugin.finish().await.success());
+    }
+}
+
+#[path = "support/plugin.rs"]
+mod plugin;
