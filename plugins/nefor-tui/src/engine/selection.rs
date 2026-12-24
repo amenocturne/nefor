@@ -183,7 +183,10 @@ impl Engine {
             _ => 0,
         };
         selection.scrolling = (rows != 0).then_some(Scrolling { rows, last_ms });
-        self.extend_selection(rows);
+        if rows != 0 {
+            self.scroll_selected_list(rows);
+        }
+        self.extend_selection();
         self.needs_render = true;
     }
 
@@ -196,7 +199,10 @@ impl Engine {
         if now.saturating_sub(scrolling.last_ms) >= SCROLL_INTERVAL_MS {
             scrolling.last_ms = now;
             let rows = scrolling.rows;
-            self.needs_render |= self.extend_selection(rows);
+            if self.scroll_selected_list(rows) {
+                self.extend_selection();
+                self.needs_render = true;
+            }
         }
     }
 
@@ -204,31 +210,35 @@ impl Engine {
         (self.selection.as_ref()).is_some_and(|selection| selection.scrolling.is_some())
     }
 
-    /// Scroll the list by `rows` and select up to the pointer. Returns whether
-    /// the list has moved.
-    fn extend_selection(&mut self, rows: i32) -> bool {
-        let Some(selection) = &mut self.selection else {
+    fn selected_widget(&mut self) -> Option<&mut WidgetInstance> {
+        self.selection.as_ref()?.widget_in(self.root.as_mut()?)
+    }
+
+    /// Returns whether the list has moved.
+    fn scroll_selected_list(&mut self, rows: i32) -> bool {
+        let list = self.selected_widget().map(|widget| &mut widget.state);
+        let Some(InstanceState::Scrollable(state)) = list else {
             return false;
         };
-        let root = self.root.as_mut();
-        let widget = root.and_then(|root| selection.widget_in(root));
-        let (Some(widget), Some(pointer)) = (widget, selection.pointer) else {
-            return false;
-        };
-        let before = scroll_y(widget);
-        match &mut widget.state {
-            InstanceState::Scrollable(state) if rows != 0 => state.scroll_by(rows),
-            _ => {}
+        let before = state.scroll_y;
+        state.scroll_by(rows);
+        state.scroll_y != before
+    }
+
+    /// Select up to the pointer.
+    fn extend_selection(&mut self) {
+        if let (Some(selection), Some(root)) = (&mut self.selection, &mut self.root) {
+            if let (Some(widget), Some(pointer)) = (selection.widget_in(root), selection.pointer) {
+                selection.end = place_at(widget, selection.rect, pointer);
+            }
         }
-        selection.end = place_at(widget, selection.rect, pointer);
-        scroll_y(widget) != before
     }
 
     pub(super) fn finish_selection(&mut self, pointer: (u16, u16)) -> Option<String> {
         if let Some(selection) = &mut self.selection {
             selection.pointer = selection.pointer.and(Some(pointer));
         }
-        self.extend_selection(0);
+        self.extend_selection();
         let selection = self.selection.take()?;
         selection.pointer?;
         self.needs_render = true;
