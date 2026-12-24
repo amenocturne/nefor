@@ -76,7 +76,7 @@ actor.spawn(manager.build {  })
 actor.spawn(provider)
 actor.spawn { name = source, receive_msg = function(entry)
   local decoded = event.decode(entry)
-  if not decoded or not replay.original_broadcast_step(entry) then return end
+  if not decoded or not replay.broadcast_step(entry) then return end
   local body, from = decoded.body, decoded.decoded.from
   local control = replay.bus_control(entry, decoded.decoded)
   if from == p.name and body.kind == p.name .. '.hello' then

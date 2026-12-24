@@ -7,7 +7,6 @@ local M = {}
 function M.broadcast_step(entry)
   return entry.origin == "step" and entry.target == nil
 end
-M.original_broadcast_step = M.broadcast_step
 
 -- The kind of a message that opens the session, or nil. `message` is the payload of `entry`.
 -- Others can say something of the same kind, and that opens nothing.

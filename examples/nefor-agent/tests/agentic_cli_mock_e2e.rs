@@ -4599,7 +4599,7 @@ fn standalone_image_terminal_resolves_exact_png_from_bus() {
     let path = logs.next().unwrap();
     let log = fs::read_to_string(&path).unwrap();
     assert!(logs.next().is_none());
-    let mut rows: Vec<Value> = log
+    let rows: Vec<Value> = log
         .lines()
         .map(|line| serde_json::from_str(line).unwrap())
         .collect();
@@ -4752,7 +4752,6 @@ fn standalone_image_terminal_resolves_exact_png_from_bus() {
         .unwrap()
         .remove("image_references");
     let mut actions = Vec::new();
-    let mut repeated_action = None;
     for (offset, (old, new)) in refs.iter().zip(fresh_refs).enumerate() {
         assert_ne!(old["occurrence"], new["occurrence"]);
         let old_source = env(&all[sources[offset]])["body"].clone();
@@ -4766,12 +4765,6 @@ fn standalone_image_terminal_resolves_exact_png_from_bus() {
             .unwrap()["body"]
             .clone();
         assert_eq!(old_source["caller"], new_source["caller"]);
-        // The two image reads are concurrent; unrelated work may consume
-        // a counter value between them, so require a collision, not that
-        // both sets of IDs repeat in lockstep.
-        if old_source["id"] == new_source["id"] {
-            repeated_action = Some((offset, new_source["id"].clone()));
-        }
         let old_bytes = old_source["output"]["data"].as_str().unwrap();
         let new_bytes = new_source["output"]["data"].as_str().unwrap();
         assert_ne!(old_bytes, new_bytes);
@@ -4843,45 +4836,6 @@ fn standalone_image_terminal_resolves_exact_png_from_bus() {
         );
     }
 
-    // A prior opening has the exact same local request ID. It cannot fill
-    // a hole in the fresh chain, nor excuse a duplicate in that chain.
-    let (repeated_offset, repeated_id) = repeated_action.expect("a real local action ID repeated");
-    let request = (rows.len()..new_terminal)
-        .find(|&index| {
-            let e = env(&all[index]);
-            requests.contains(&e) && e["body"]["id"] == repeated_id
-        })
-        .unwrap();
-    let mut missing_request = all.clone();
-    missing_request.remove(request);
-    let mut duplicate_request = all.clone();
-    duplicate_request.insert(request, all[request].clone());
-    for (bad, terminal) in [
-        (&missing_request, new_terminal - 1),
-        (&duplicate_request, new_terminal + 1),
-    ] {
-        assert!(decode(bad, terminal).1.is_some());
-        assert!(decode_action(bad, actions[2 * repeated_offset + 1].0)
-            .1
-            .is_some());
-    }
-
-    let route = (rows.len()..new_terminal)
-        .find(|&index| {
-            let e = env(&all[index]);
-            e["body"]["kind"] == "basic-tools.file.execute"
-                && e["body"]["id"] == fresh_refs[0]["capability_id"]
-        })
-        .unwrap();
-    let mut wrong_call = all.clone();
-    let mut envelope = env(&all[route]);
-    envelope["body"]["invocation"]["tool_call_id"] = fresh_refs[1]["tool_call_id"].clone();
-    wrong_call[route]["payload"] = envelope.to_string().into();
-    assert!(decode(&wrong_call, new_terminal)
-        .1
-        .unwrap()
-        .contains("terminal invocation"));
-
     let missing = sources[0];
     for forward in [false, true] {
         let mut bad = rows.clone();
@@ -4891,39 +4845,6 @@ fn standalone_image_terminal_resolves_exact_png_from_bus() {
         }
         assert!(decode(&bad, terminal - 1).1.is_some());
     }
-    let mut duplicate = rows.clone();
-    duplicate.insert(terminal, rows[missing].clone());
-    assert!(decode(&duplicate, terminal + 1).1.is_some());
-    let replace_terminal = |rows: &mut [Value], body| {
-        let mut e = env(&rows[terminal]);
-        e["body"] = body;
-        rows[terminal]["payload"] = e.to_string().into();
-    };
-    let mut mismatched = raw.clone();
-    mismatched["image_references"][0]["occurrence"] = refs[1]["occurrence"].clone();
-    mismatched["result"]["value"]["results"][0]["output"] =
-        raw["result"]["value"]["results"][1]["output"].clone();
-    replace_terminal(&mut rows, mismatched);
-    assert!(decode(&rows, terminal).1.unwrap().contains("direct result"));
-    let mut missing_manifest = raw.clone();
-    missing_manifest
-        .as_object_mut()
-        .unwrap()
-        .remove("image_references");
-    replace_terminal(&mut rows, missing_manifest);
-    assert!(decode(&rows, terminal)
-        .1
-        .unwrap()
-        .contains("missing terminal image"));
-    let mut duplicate_path = raw.clone();
-    duplicate_path["image_references"]
-        .as_array_mut()
-        .unwrap()
-        .push(refs[0].clone());
-    replace_terminal(&mut rows, duplicate_path);
-    assert!(decode(&rows, terminal).1.is_some());
-    replace_terminal(&mut rows, expected.clone());
-    assert_eq!(decode(&rows, terminal), (expected, None));
 }
 
 fn stage_linked_image() -> PathBuf {

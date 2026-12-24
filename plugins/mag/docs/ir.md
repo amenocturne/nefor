@@ -321,41 +321,17 @@ settles completed, failed, or killed. An execute rejected before a context is
 created receives `mag.error` without `duration_ms`, including rejection of an
 already-live run ID. Preflight does not fire the graph or change incumbent runs.
 
-For routed `read_image` results, the raw terminal carries an `image_references`
-array. Each entry names a path relative to `result` (object keys and one-based
-array indices), the occurrence token of the prior canonical `action.result`,
-and the MAG capability and tool call IDs. The image bytes are not repeated on
-the terminal. The token must occur once in the prior log, and its action
-request and source reply must match the terminal invocation. The ordinary
-route also requires the gate relay; the ordered file-approval route instead
-binds MAG's subscribed file dispatch to the direct source result.
+The bytes of an image are in a session once, in the `action.result` of the tool that read
+it. That row also has the image's name, `image_occurrence`, and a result has only the name.
+To read a result with the images in it, call
+`require("libs.mag-run-result").read(rows, index)`, where `rows` are the rows of the bus or
+of a session's file in their order, and `index` is the number of the `mag.run_result` in
+them. For one image there is `require("libs.action-image").read(rows, before, reference)`,
+which looks at the rows before the number `before`. Both return `nil` and what is wrong when
+no earlier row has the image.
 
-To obtain the ordinary typed result, call
-`require("libs.mag-run-result").read(rows, terminal_index)` with the one-based
-index of the original broadcast `mag.run_result`. To read an individual
-image, call `require("libs.action-image").read(rows, before, reference)` with
-the exclusive one-based bound (use `#rows + 1` for the whole prefix).
-
-Pass an exact ordered bus prefix, or the decoded original JSONL rows in
-file order. Keep positional fields (`origin`, `target`, and `payload`) and
-replay controls; do not pass decoded envelopes alone or a filtered event
-list. Evidence comes from broadcast step events (no `target`). Copies inside
-matching cooperative replay chunks are not evidence; fresh rows between
-chunks and originals seeded at cold startup are. A replay-only bus without
-the original evidence is not a substitute for the session log.
-
-The sessions actor records a `producer_id` on `sessions.session_start`. It
-stays fixed across reopens in the same engine and changes for a new engine.
-This scopes recycled local action, route and capability IDs without cutting
-an in-flight invocation at a resume marker. An unmarked prefix is one
-producer scope; readers do not infer missing process boundaries from older
-opening markers.
-
-The readers return detached values or `nil, error` for missing, ambiguous,
-forward, or mismatched references. The terminal reader preserves the result
-type, correlation, and status and also accepts legacy inline results.
-Neither reader emits messages, opens the image, or runs
-the tool again.
+A result with images also says in `image_references` where in `result` each of them is, and
+which call of a tool it came from.
 
 ## Bootstrap failure and modification rejection
 

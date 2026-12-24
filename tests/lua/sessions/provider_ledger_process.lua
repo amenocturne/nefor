@@ -64,7 +64,7 @@ actor.spawn(provider)
 actor.spawn { name = 'ledger-witness', receive_msg = function(entry)
   local decoded = event.decode(entry)
   if not decoded then return end
-  if not replay.original_broadcast_step(entry) then return end
+  if not replay.broadcast_step(entry) then return end
   local body = decoded.body
   local control = replay.bus_control(entry, decoded.decoded)
   if body.kind == 'meter.hello' and decoded.decoded.from == meter then

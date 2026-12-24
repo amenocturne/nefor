@@ -31,7 +31,7 @@ local chat = require('nefor.chat_protocol')
 local providers = { ['mock-provider'] = true }
 local function env(body, from)
   return { type = 'event', from = from or 'mock-provider', ts = 'stamp',
-    body = body, original_broadcast_step = true }
+    body = body }
 end
 local function report(phase, patch)
   local b = provider.event_reported { event = 'retry', phase = phase,
