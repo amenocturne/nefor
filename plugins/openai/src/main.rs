@@ -608,12 +608,11 @@ fn completion_error_body(request_id: &str, message: &str) -> Map<String, Value> 
     )
 }
 
-fn snippet(s: &str) -> String {
-    if s.len() <= 200 {
-        s.to_owned()
-    } else {
-        format!("{}…", &s[..200])
-    }
+/// The start of what the service sent, for a message.
+fn snippet(text: &str) -> String {
+    let end = text.floor_char_boundary(200);
+    let more = if end < text.len() { "…" } else { "" };
+    format!("{}{more}", &text[..end])
 }
 
 fn valid_tool_call_arguments(call: &ToolCall) -> bool {

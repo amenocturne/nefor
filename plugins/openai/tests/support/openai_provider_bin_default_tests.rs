@@ -63,6 +63,13 @@
         assert!(s.len() < long.len());
     }
 
+    /// Cut inside a character, a string panics, and that ends the process.
+    #[test]
+    fn snippet_cuts_between_characters() {
+        let text = format!("a{}", "ж".repeat(150));
+        assert_eq!(snippet(&text), format!("a{}…", "ж".repeat(99)));
+    }
+
     #[test]
     fn models_listed_body_carries_models() {
         let models = vec![

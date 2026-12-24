@@ -35,6 +35,7 @@
 - `plugins/chatgpt` can make images: `generate_image({ prompt = ..., file = ... }, reply)`. The example agent has no tool for it.
 - The web tools of the example agent are in `libs.web-tools`, and come from the source `chatgpt-web` instead of `chatgpt`. A web call that runs when the ChatGPT program dies now gets an error; the agent waited for it.
 - `chatgpt-provider` logs only warnings and errors unless `RUST_LOG` says otherwise.
+- `openai-provider` no longer crashes when a service refuses with a long error text whose cut falls inside a character, as in Russian or Chinese.
 - `mock-plugin --name <name>` runs more than one mock provider in a config.
 - A tool source of `libs.tool` that has no `emit` of its own now answers a call with an error when its result can't be sent. The caller waited for ever.
 - **Breaking:** `libs.compositors.provider.json_lines` takes no filter any more; a translator passes on only what its process understands. `libs.compositors.private-tool-replies`, `libs.conversation-manager.settlement-ingress` and `inspector-transport` use the engine's clock, bus and JSON unless they are given others. nefor-pm brings the host functions for a nefor config with it (`lua/nefor-pm/host.lua`), and the mock provider's translator is `libs.mock-provider.translator`.
