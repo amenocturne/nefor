@@ -37,24 +37,19 @@ local function beginning_of(text, path)
     :format(path, #text, utf8_prefix.take(text, BEGINNING), path)
 end
 
--- `result` is the body of a `tool.result`. If its output is too long, returns a copy with
--- the beginning in its place and `output_path`.
+-- `result` is the body of a `tool.result`. An output that is too long becomes its beginning,
+-- and `output_path` says where all of it is.
 function M.shorten(result)
   local text = result.output
-  if text == nil or image_media.is_image_media(text) then return result end
+  if text == nil or image_media.is_image_media(text) then return end
   if type(text) ~= "string" then text = nefor.json.encode(text) end
-  if not M.too_long(text) then return result end
+  if not M.too_long(text) then return end
   local path, err = M.save("_unscoped", result.id, text)
   if not path then
-    nefor.log.warn("a long tool result could not be written to a file; the model gets all of it",
+    return nefor.log.warn("a long tool result could not be written to a file; the model gets all of it",
       { tool_id = result.id, error = err })
-    return result
   end
-  local shortened = {}
-  for key, value in pairs(result) do shortened[key] = value end
-  shortened.output = beginning_of(text, path)
-  shortened.output_path, shortened.full_tool_output_path = path, path
-  return shortened
+  result.output, result.output_path, result.full_tool_output_path = beginning_of(text, path), path, path
 end
 
 return M

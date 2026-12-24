@@ -28,8 +28,8 @@ return function(continuation_request, batch)
     nefor.engine = { now = function() return "fixture" end }
     nefor.log = { info = function() end, warn = function() end }
     local input = batch[1]
-    local advertised = require("libs.tool.output-dump").shorten { kind = "tool.result", id = input.id,
-      name = input.name, output = input.output }
+    local advertised = { kind = "tool.result", id = input.id, name = input.name, output = input.output }
+    require("libs.tool.output-dump").shorten(advertised)
     local path = advertised.output_path
     assert(path and advertised.full_tool_output_path == path and #advertised.output < #input.output)
     local dump = assert(io.open(path, "rb"))

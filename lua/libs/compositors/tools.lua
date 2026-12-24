@@ -140,7 +140,7 @@ function M.basic_actor_spec(options)
   local function publish_file_result(call, body)
     if not call.subscribed then return end
     body.name = call.name
-    body = output_dump.shorten(body)
+    output_dump.shorten(body)
     if call.name ~= "read_file" or not options.file_replies then
       return envelope.emit_as(name, nil, body)
     end

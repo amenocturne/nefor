@@ -63,10 +63,11 @@ local function any() end
 
 do -- without a prompt there is no file, also not when nefor ends
   start()
-  assert(bus.init())
+  local folder = ROOT .. "/" .. assert(bus.init())
+  assert(nefor.fs.mkdir_p(folder .. "/mag").ok)
   says("tool-gate", { kind = "tool-gate.hello" })
   eq({ ends() }, { true })
-  eq(nefor.fs.exists(bus.current_path()), false)
+  eq({ nefor.fs.exists(bus.current_path()), nefor.fs.exists(folder) }, { false, false })
 end
 
 do -- the first prompt saves it with all that came before, byte for byte and in order

@@ -33,12 +33,13 @@ local TOOLS = { "read_file", "write_file", "mag-apply" }
 
 do -- every program, and every tool in what the gate offers now; said once
   wait { required_tools = TOOLS, tool_sources = SOURCES }
+  hello("mag")
+  eq(ready, 0)
+  hello("gate")
   offer("gate", nil, "read_file", "write_file")
   offer("somebody", nil, table.unpack(TOOLS))
   offer("gate", "somebody", table.unpack(TOOLS))
   offer("gate", nil, "mag-apply")
-  hello("mag")
-  hello("gate")
   eq(ready, 0)
   offer("gate", nil, table.unpack(TOOLS))
   eq(ready, 1)

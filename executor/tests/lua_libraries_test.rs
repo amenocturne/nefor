@@ -9,6 +9,11 @@ fn waiting_until_every_program_is_there() {
 }
 
 #[test]
+fn a_prompt_says_how_much_of_a_result_is_shown() {
+    lua_file::run("model_context_policy_test.lua");
+}
+
+#[test]
 fn a_provider_counts_what_its_accounts_have_used() {
     lua_file::run("provider_accounts_test.lua");
 }

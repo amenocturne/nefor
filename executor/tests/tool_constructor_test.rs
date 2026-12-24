@@ -9,6 +9,11 @@ fn approval_policies() {
 }
 
 #[test]
+fn how_a_call_is_shown() {
+    lua_file::run("tool/display_test.lua");
+}
+
+#[test]
 fn patterns_in_schemas() {
     lua_file::run("tool/pattern_test.lua");
 }

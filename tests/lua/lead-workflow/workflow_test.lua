@@ -223,10 +223,11 @@ end
 
 do -- a failure, with how far each part got
   T.fresh()
-  local call = T.start("build.mag", { program = T.program({ { "compile", "stub" }, { "test", "stub" }, { "report", "stub" } }, nil, {
-    { path = { "build" }, members = {} }, { path = { "build", "compile" }, members = { "compile" } },
-    { path = { "build", "test" }, members = { "test" } }, { path = { "report" }, members = { "report" } },
-  }) })
+  local tree = { { path = { "build" }, members = {} }, { path = { "build", "compile" }, members = { "compile" } },
+    { path = { "build", "test" }, members = { "test" } }, { path = { "report" }, members = { "report" } } }
+  local call = T.start("build.mag",
+    { program = T.program({ { "compile", "stub" }, { "test", "stub" }, { "report", "stub" } }, nil, tree) })
+  T.mag("nodes_declared", { run_id = call.run_id, nodes = tree })
   local function node(change, id, at_ms, reason)
     T.mag("actor_" .. change, { run_id = call.run_id, id = id, at_ms = at_ms, reason = reason })
   end
@@ -237,7 +238,8 @@ do -- a failure, with how far each part got
   T.ended(call.run_id, "failed", { error = "test failed" })
   local told = T.told_lead(call.run_id)
   has(told, "test failed")
-  has(told, "⊗ build (2.0s active)\n  ⊗ test (0.5s active)\n⊗ report")
+  has(told, "\n⊗ build (2.0s active)\n  ⊗ test (0.5s active)\n⊗ report")
+  eq(select(2, told:gsub("⊗ report", "")), 1, "MAG declares what the program did already")
   eq(T.last("chat.graph_result.append").error, "test failed")
 end
 

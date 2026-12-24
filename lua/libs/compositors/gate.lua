@@ -119,7 +119,7 @@ function M.new(name, command, opts)
 
   local function from_gate(body)
     if body.kind == tool_protocol.result.kind then
-      body = output_dump.shorten(body)
+      output_dump.shorten(body)
     elseif tool_protocol.has_addressed_kind(body.kind, tool_protocol.invoke)
         and body.invocation and bindings.validate(body.invocation) then
       publish_projects(body, body.name, function() end)
@@ -230,10 +230,8 @@ function M.new(name, command, opts)
   function plugin.read_old(rows)
     for _, entry in ipairs(rows) do
       if replay.broadcast_step(entry) and event.kind(entry) == tool_protocol.instruction_memory_recorded.kind then
-        local row = event.decode(entry)
-        if row.decoded.from == name and row.body.session_id == session_id then
-          instructions.restore_memory("lead:" .. session_id, row.body.observation, row.body.path, row.body.scope)
-        end
+        local memory = event.decode(entry).body
+        instructions.restore_memory("lead:" .. session_id, memory.observation, memory.path, memory.scope)
       end
     end
   end
