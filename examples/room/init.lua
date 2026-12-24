@@ -7,9 +7,9 @@ local diary = "/tmp/room-diary.jsonl"
 
 -- Who is in the room. Each is an ordinary program: it reads lines and writes lines.
 local programs = {
-  door   = { "uv", "run", "--no-project", "python", here .. "/door.py" },  -- whoever connects can talk
-  parrot = { "bun", here .. "/parrot.ts" },                                -- answers
-  diary  = { "sh", "-c", "cat >> " .. diary },                             -- remembers
+  door   = { "bun", here .. "/door.ts" },       -- whoever connects can talk
+  parrot = { "bun", here .. "/parrot.ts" },     -- answers
+  diary  = { "sh", "-c", "cat >> " .. diary },  -- remembers
 }
 
 local function show(line, note)

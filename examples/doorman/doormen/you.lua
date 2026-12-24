@@ -20,7 +20,7 @@ local function take_your_post()
 
   -- Your post is a door too.
   local post = assert(nefor.spawn {
-    command = { "uv", "run", "--no-project", "python", NEFOR_CONFIG_DIR .. "/door.py", "/tmp/doorman.sock" },
+    command = { "bun", NEFOR_CONFIG_DIR .. "/door.ts", "/tmp/doorman.sock" },
     on_stdout = on_your_answer,
     on_stderr = function(line) print("your post complains: " .. line) end,
   })
