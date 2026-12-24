@@ -1,6 +1,7 @@
 -- Observe the exact row model consumed by the real frontend, without changing it.
 local panel = require('frontend.chat.run_panel')
 local messages = require('frontend.chat.opening_messages')
+local clock = require('frontend.chat.clock')
 local reopening = os.getenv('NEFOR_FLOW_REOPEN') == '1'
 local function observe(state)
   if state.opening then return end
@@ -12,7 +13,7 @@ local function observe(state)
       end
     end
   end
-  local rows = panel.row_model(state, tui.now_ms())
+  local rows = panel.row_model(state, clock.now_ms())
   for _, row in ipairs(rows) do
     if row.kind == 'run_header' then
       local run = row.run
@@ -32,7 +33,7 @@ local function observe(state)
         local probe = { runs = { [row.run_id] = unfolded_run } }
         local widgets = panel.panel(probe).child.child.child.children
         local nodes = {}
-        for _, group in ipairs(panel.row_model(probe, tui.now_ms())) do
+        for _, group in ipairs(panel.row_model(probe, clock.now_ms())) do
           if group.kind == 'logical_node' then
             local node = group.logical_node
             local parts = widgets[group.visual_start].children

@@ -1,3 +1,5 @@
+local tui = require("libs.tui.primitives")
+
 local M = {}
 
 -- What entries looked like when they were last drawn, see opts.entry_look. A picture
@@ -54,36 +56,6 @@ function M.view(opts)
     end
   end
   return scroll_widget
-end
-
-function M.handle(opts, msg)
-  opts = opts or {}
-  if msg == nil or msg.kind == nil then return nil end
-  local key = opts.key or "chat"
-  local kind = msg.kind
-  if kind == "key.pageup" then
-    tui.scroll_by(key, -10); return { state = {} }
-  end
-  if kind == "key.pagedown" then
-    tui.scroll_by(key, 10); return { state = {} }
-  end
-  if kind == "key.up" then
-    tui.scroll_by(key, -1); return { state = {} }
-  end
-  if kind == "key.down" then
-    tui.scroll_by(key, 1); return { state = {} }
-  end
-  if kind == "key.home" then
-    tui.scroll_to(key, 0); return { state = {} }
-  end
-  if kind == "key.end" then
-    tui.scroll_into_view(key); return { state = {} }
-  end
-  return nil
-end
-
-function M.scroll_to_end(opts)
-  tui.scroll_into_view((opts and opts.key) or "chat")
 end
 
 return M

@@ -10,12 +10,14 @@
 --
 -- view opts:
 --   toasts   list of entries (required)
---   now_ms   current frame clock (defaults to tui.now_ms())
+--   now_ms   current frame clock (required)
 -- returns the snabbdom node for the oldest non-expired toast, or nil.
 -- Multiple simultaneous toasts aren't rendered side-by-side — the
 -- oldest wins until it expires. The chat surface today only ever
 -- holds one toast at a time; the list-shaped contract keeps the
 -- door open without committing to a stacking layout.
+
+local tui = require("libs.tui.primitives")
 
 local M = {}
 
@@ -65,7 +67,7 @@ function M.view(opts)
   opts = opts or {}
   local toasts = opts.toasts or {}
   if #toasts == 0 then return nil end
-  local now = opts.now_ms or tui.now_ms()
+  local now = opts.now_ms
   -- Oldest non-expired wins. The reducer should be pruning expired
   -- entries on every update; this filter is defence-in-depth so a
   -- caller that forgets one tick doesn't render a stuck toast.

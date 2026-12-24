@@ -19,6 +19,7 @@
 --   history               list (or zero-arg fn returning list) of prior
 --                          submitted strings; newest at index 1
 
+local tui = require("libs.tui.primitives")
 local util = require("libs.tui.util")
 
 local M = {}

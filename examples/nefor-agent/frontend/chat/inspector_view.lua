@@ -3,6 +3,7 @@
 -- to leave out; anything else is shown as plain data.
 local tool_display = require("nefor.tool_display")
 local utf8_prefix = require("nefor.utf8_prefix")
+local tui = require("libs.tui.primitives")
 local common = require("frontend.chat.common")
 local inspector_state = require("frontend.chat.inspector_state")
 local STYLE = common.STYLE

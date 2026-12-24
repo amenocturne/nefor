@@ -16,6 +16,7 @@
 local chat_protocol = require("nefor.chat_protocol")
 local graph_protocol = require("nefor.graph_protocol")
 local common = require("frontend.chat.common")
+local clock = require("frontend.chat.clock")
 local questions = require("frontend.chat.questions")
 local queued_input = require("frontend.chat.queued_input")
 local transcript = require("frontend.chat.transcript")
@@ -131,7 +132,7 @@ local function rewind_picker(state)
 end
 
 function M.pressed(_msg, state)
-  local now = tui.now_ms()
+  local now = clock.now_ms()
   local before = presses_before(state, now)
   local next_state, effects = closed_something(state, before)
   if next_state then return next_state, effects end

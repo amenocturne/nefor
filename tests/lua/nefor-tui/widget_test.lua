@@ -1,58 +1,6 @@
 -- Widget composition must not require the terminal or executor bus.
 
-local function tagged(kind)
-  return function(args)
-    args = args or {}
-    args.__kind = kind
-    return args
-  end
-end
-
-_G.tui = {
-  text         = tagged("text"),
-  spans        = tagged("spans"),
-  markdown     = tagged("markdown"),
-  animation    = tagged("animation"),
-  column       = tagged("column"),
-  row          = tagged("row"),
-  padding      = tagged("padding"),
-  stack        = tagged("stack"),
-  expanded     = tagged("expanded"),
-  spacer       = tagged("spacer"),
-  fill         = tagged("fill"),
-  constrained  = tagged("constrained"),
-  align        = tagged("align"),
-  anchored     = tagged("anchored"),
-  text_input   = tagged("text_input"),
-  scrollable   = tagged("scrollable"),
-}
-
-local scroll_calls = {}
-function _G.tui.scroll_by(key, delta)
-  scroll_calls[#scroll_calls + 1] = { fn = "scroll_by", key = key, delta = delta }
-end
-function _G.tui.scroll_to(key, off)
-  scroll_calls[#scroll_calls + 1] = { fn = "scroll_to", key = key, offset = off }
-end
-function _G.tui.scroll_into_view(key)
-  scroll_calls[#scroll_calls + 1] = { fn = "scroll_into_view", key = key }
-end
-function _G.tui.scroll_reveal(key, start, finish)
-  scroll_calls[#scroll_calls + 1] = {
-    fn = "scroll_reveal", key = key, start = start, finish = finish,
-  }
-end
-function _G.tui.scroll_position(key)
-  return { offset = 0, max = 100, viewport_size = 20, inner_width = 80, key = key }
-end
-function _G.tui.now_ms() return 0 end
-function _G.tui.dimensions() return { width = 120, height = 40 } end
-function _G.tui.virtual_scroll_prepare(_key, _n, _heights, _gap) return nil end
-function _G.tui.virtual_scroll_invalidate(_key) end
-function _G.tui.copy_to_clipboard(_text) end
-function _G.tui.measure(_node, _width) return 1 end
-
-local function reset_scroll_calls() scroll_calls = {} end
+local tui = require("libs.tui.primitives")
 
 local function assert_eq(actual, expected, msg)
   if actual ~= expected then
@@ -70,7 +18,7 @@ end
 
 local function find_child(node, kind)
   if node == nil then return nil end
-  if node.__kind == kind then return node end
+  if node._tui_kind == kind then return node end
   if node.children ~= nil then
     for _, c in ipairs(node.children) do
       local hit = find_child(c, kind)
@@ -86,7 +34,7 @@ end
 local function collect_text_content(node, out)
   out = out or {}
   if node == nil then return out end
-  if node.__kind == "text" and type(node.content) == "string" then
+  if node._tui_kind == "text" and type(node.content) == "string" then
     out[#out + 1] = node.content
   end
   if node.children ~= nil then
@@ -114,7 +62,7 @@ do
     border_style = { fg = "#fff" },
   })
   assert_true(tree ~= nil, "popup renders when open")
-  assert_eq(tree.__kind, "anchored", "popup outer = anchored")
+  assert_eq(tree._tui_kind, "anchored", "popup outer = anchored")
   local title = find_child(tree, "text")
   assert_true(title ~= nil, "popup contains a text leaf")
 end
@@ -243,7 +191,7 @@ do
     width = "60%",
     height = "60%",
   })
-  assert_eq(tree.__kind, "anchored", "mount_in_popup wraps in anchored")
+  assert_eq(tree._tui_kind, "anchored", "mount_in_popup wraps in anchored")
 end
 
 -- prompt
@@ -436,36 +384,13 @@ do
 end
 
 do
-  reset_scroll_calls()
-  local opts = {
-    key = "transcript",
-    entries = function() return {} end,
-    render_entry = function() return tui.text {} end,
-  }
-  chat.handle(opts, { kind = "key.pageup" })
-  chat.handle(opts, { kind = "key.end" })
-  assert_eq(#scroll_calls, 2, "two scroll calls captured")
-  assert_eq(scroll_calls[1].fn, "scroll_by", "pageup → scroll_by")
-  assert_eq(scroll_calls[1].key, "transcript", "scroll_by used widget's key")
-  assert_eq(scroll_calls[1].delta, -10, "pageup delta = -10")
-  assert_eq(scroll_calls[2].fn, "scroll_into_view", "end → scroll_into_view")
-end
-
-do
   local opts = {
     entries = function() return {} end,
     render_entry = function() return tui.text {} end,
     empty_view = function() return tui.text { content = "empty!" } end,
   }
   local tree = chat.view(opts)
-  assert_eq(tree.__kind, "stack", "empty view wraps in stack")
-end
-
-do
-  reset_scroll_calls()
-  chat.scroll_to_end({ key = "transcript" })
-  assert_eq(scroll_calls[1].fn, "scroll_into_view", "scroll_to_end → scroll_into_view")
-  assert_eq(scroll_calls[1].key, "transcript", "uses widget key")
+  assert_eq(tree._tui_kind, "stack", "empty view wraps in stack")
 end
 
 -- util input validation

@@ -23,6 +23,7 @@
 --
 -- mount_in_popup(opts) returns the picker pre-wrapped in popup.view.
 
+local tui = require("libs.tui.primitives")
 local util = require("libs.tui.util")
 
 local M = {}

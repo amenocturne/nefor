@@ -1,18 +1,8 @@
--- Use the production controller and popup rendering, with a widget recorder
--- at the TUI host boundary so whole strings can be compared before wrapping.
+-- Use the production controller and popup rendering. The widgets are read before
+-- they are drawn, so that whole strings can be compared before wrapping.
 return function()
-  local sentinel = {}
-  package.preload["libs.tui"] = function()
-    return { util = { NIL = sentinel, shallow_merge = function(a, b)
-      local merged = {}
-      for k, v in pairs(a or {}) do merged[k] = v end
-      for k, v in pairs(b or {}) do if v == sentinel then merged[k] = nil else merged[k] = v end end
-      return merged
-    end }, widget = { popup = { view = function(spec) return spec end } } }
-  end
-  local identity = function(spec) return spec end
   local now = 0
-  tui = { now_ms = function() return now end, text = identity, column = identity }
+  require("frontend.chat.clock").now_ms = function() return now end
   local controller = require("frontend.chat.controller").build()
   local popups = require("frontend.chat.popups")
   local state = require("frontend.chat.state").new { inspector_result_timeout_ms = 137, focus = "sidebar" }

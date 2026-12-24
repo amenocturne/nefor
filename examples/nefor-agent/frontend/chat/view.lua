@@ -11,7 +11,9 @@
 local tui_lib = require("libs.tui")
 local W       = tui_lib.widget
 
+local tui = require("libs.tui.primitives")
 local common      = require("frontend.chat.common")
+local clock = require("frontend.chat.clock")
 local chat_format = require("frontend.chat.chat_format")
 local entries_mod = require("frontend.chat.entries")
 local queued_input = require("frontend.chat.queued_input")
@@ -29,7 +31,7 @@ local M = {}
 local function thinking_widget(state)
   if not state.awaiting_answer then return nil end
   if state.in_flight ~= nil then return nil end
-  local elapsed_ms = state.turn_started_at and (tui.now_ms() - state.turn_started_at) or 0
+  local elapsed_ms = state.turn_started_at and (clock.now_ms() - state.turn_started_at) or 0
   local duration = chat_format.humanize_duration_ms(elapsed_ms)
   local body = elapsed_ms >= 1000
     and string.format("[thinking... %s]", duration)
@@ -94,7 +96,7 @@ end
 local function render(state, statusline, slash, failed, opening)
   local waiting = state.waiting_for and "[waiting for " .. state.waiting_for .. " to start…]"
   if opening or state.opening and state.opening.operation == "resume" then
-    local warning = quit.warning_text(state, tui.now_ms())
+    local warning = quit.warning_text(state, clock.now_ms())
     local progress = (waiting or "[loading session…]") .. (warning and "  " .. warning or "")
     return tui.text { content = progress, style = STYLE.system, wrap = "none" }
   end
@@ -174,7 +176,7 @@ local function render(state, statusline, slash, failed, opening)
     children = compact {
       main_row,
       popups.view(state, function() return controller.key_help() .. "\n\n" .. slash.help() end),
-      W.toast.view({ toasts = state.toasts }),
+      W.toast.view({ toasts = state.toasts, now_ms = clock.now_ms() }),
     },
   }
 end

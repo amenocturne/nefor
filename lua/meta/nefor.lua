@@ -144,8 +144,3 @@ nefor = {}
 --- The folder of init.lua, as an absolute path.
 ---@type string
 NEFOR_CONFIG_DIR = nil
-
---- The widgets, while a frontend draws with them (lua/libs/tui).
----@class tui
----@field [string] any
-tui = {}

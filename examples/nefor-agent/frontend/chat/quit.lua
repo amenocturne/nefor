@@ -4,6 +4,7 @@
 local toast = require("libs.tui").widget.toast
 local chat_protocol = require("nefor.chat_protocol")
 local common = require("frontend.chat.common")
+local clock = require("frontend.chat.clock")
 local shallow_merge = common.shallow_merge
 local NIL_SENTINEL = common.NIL_SENTINEL
 
@@ -45,7 +46,7 @@ function M.now(state)
 end
 
 function M.ctrl_c(_msg, state)
-  local now = tui.now_ms()
+  local now = clock.now_ms()
   if state.exit_token and now - state.last_ctrl_c_ms <= DELAY_MS then return M.now(M.reset(state)) end
   local token, toasts = state.exit_token_seq + 1, split_toasts(state)
   toasts[#toasts + 1] = {

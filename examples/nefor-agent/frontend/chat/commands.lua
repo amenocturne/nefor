@@ -5,6 +5,7 @@ local account_usage = require("nefor.account_usage_protocol")
 local chat_protocol = require("nefor.chat_protocol")
 local session_protocol = require("nefor.session_protocol")
 local common = require("frontend.chat.common")
+local clock = require("frontend.chat.clock")
 local at_path = require("frontend.chat.at_path")
 local history = require("frontend.chat.history")
 local transcript = require("frontend.chat.transcript")
@@ -158,7 +159,7 @@ local function send(state, text)
     history_cursor = NIL_SENTINEL,
   })
   if not busy then
-    next_state = shallow_merge(next_state, { awaiting_answer = true, turn_started_at = tui.now_ms() })
+    next_state = shallow_merge(next_state, { awaiting_answer = true, turn_started_at = clock.now_ms() })
   end
   return next_state, {
     common.scroll_to_end("transcript"),

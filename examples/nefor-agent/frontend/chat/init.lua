@@ -19,7 +19,7 @@
 --   stopping          escape.lua, quit.lua
 --   the status line   statusline.lua, context_bar.lua, usage_view.lua, quota_policy.lua
 --   opening           opening.lua, opening_messages.lua
---   shared            common.lua, chat_format.lua
+--   shared            common.lua, chat_format.lua, clock.lua
 
 local account_usage = require("nefor.account_usage_protocol")
 local history = require("frontend.chat.history")

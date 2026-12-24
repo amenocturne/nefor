@@ -1,6 +1,7 @@
 -- The line under the input: permission mode, model, account usage and context
 -- (context_bar.lua). Also the banner an empty chat starts with.
 
+local tui = require("libs.tui.primitives")
 local common = require("frontend.chat.common")
 local C       = common.C
 local STYLE   = common.STYLE

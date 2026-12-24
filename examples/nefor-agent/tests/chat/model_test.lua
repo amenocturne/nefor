@@ -87,9 +87,7 @@ do -- the providers are asked again, and typing looks through the models
   chat.press("down")
   local row = chat.commands[1]
   local picker = require("frontend.chat.popups")
-  _G.tui = { text = function(value) return value end, now_ms = function() return 0 end }
   local lines, rows = picker.model_picker_lines(chat.state)
-  _G.tui = nil
   eq(lines[row.start].content, "  org/small")
   eq(#rows, 2)
 end

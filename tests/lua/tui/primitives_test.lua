@@ -8,9 +8,8 @@ if not nefor then
   } }
 end
 
-local primitives = require("libs.tui.primitives")
-tui = primitives
-local encode = primitives.encode
+local tui = require("libs.tui.primitives")
+local encode = tui.encode
 
 local source = tui.anchored {
   anchor = "bottom-right", width = "80%", height = 10,

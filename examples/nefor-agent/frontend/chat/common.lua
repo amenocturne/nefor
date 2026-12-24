@@ -1,5 +1,6 @@
 -- Colors, styles and small helpers the chat modules share.
 
+local tui = require("libs.tui.primitives")
 local tui_lib = require("libs.tui")
 local util    = tui_lib.util
 

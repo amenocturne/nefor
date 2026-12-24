@@ -1,7 +1,9 @@
 -- The workflow sidebar: a header per run with its nodes nested below, and the
 -- functions the chat reducer calls to follow a run from its `mag.*` events.
 
+local tui = require("libs.tui.primitives")
 local common = require("frontend.chat.common")
+local clock = require("frontend.chat.clock")
 local inspector_state = require("frontend.chat.inspector_state")
 local short_duration_ms = require("frontend.chat.chat_format").short_duration_ms
 local run_projection = require("nefor.mag_run_projection")
@@ -211,7 +213,7 @@ function M.selected_row(state, now_ms)
 end
 
 function M.panel(state)
-  local now_ms = tui.now_ms()
+  local now_ms = clock.now_ms()
   local focused = state.focus == "sidebar"
   local title_style = focused and STYLE.popup_user or STYLE.footer
   local children = {

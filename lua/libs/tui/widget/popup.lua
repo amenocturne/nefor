@@ -19,6 +19,7 @@
 --                  returns `{ open = false }` for the caller to fold
 --                  back into state.
 
+local tui = require("libs.tui.primitives")
 local util = require("libs.tui.util")
 
 local M = {}

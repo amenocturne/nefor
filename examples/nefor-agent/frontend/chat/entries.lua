@@ -2,6 +2,7 @@
 -- and all of it after Ctrl+O. A tool call has a third, its raw arguments and
 -- result (Ctrl+R or /raw).
 
+local tui = require("libs.tui.primitives")
 local common = require("frontend.chat.common")
 local chat_format = require("frontend.chat.chat_format")
 local tool_presentation = require("frontend.chat.tool_presentation")

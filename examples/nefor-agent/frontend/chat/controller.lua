@@ -11,7 +11,7 @@
 -- from them. state.lua lists what the state holds, and view.lua draws it.
 --
 -- The state is never changed in place: a function returns a copy with its
--- changes. The only thing it reads from outside is the clock, `tui.now_ms()`.
+-- changes. The only thing it reads from outside is the clock (clock.lua).
 
 local graph_protocol = require("nefor.graph_protocol")
 local tool_protocol = require("nefor.tool_protocol")
@@ -26,6 +26,7 @@ local tui_lib = require("libs.tui")
 local W       = tui_lib.widget
 
 local common        = require("frontend.chat.common")
+local clock = require("frontend.chat.clock")
 local inspector_state = require("frontend.chat.inspector_state")
 local inspector_results = require("frontend.chat.inspector_results")
 local run_panel    = require("frontend.chat.run_panel")
@@ -56,7 +57,7 @@ local M = {}
 
 -- Forget toasts and finished workflows whose time on screen is over.
 local function prune_expired(state)
-  local now = tui.now_ms()
+  local now = clock.now_ms()
   local runs, shown = run_panel.prune(state.runs, now), {}
   for _, toast in ipairs(state.toasts) do
     if not W.toast.is_expired(toast, now) then shown[#shown + 1] = toast end
@@ -215,7 +216,7 @@ end
 
 local function on_run(change)
   return function(msg, state)
-    return change(state, msg, tui.now_ms()), {}
+    return change(state, msg, clock.now_ms()), {}
   end
 end
 
@@ -252,7 +253,7 @@ local function handle_focus_cycle(msg, state)
   if state.focus == "sidebar" then return shallow_merge(state, { focus = "prompt" }), {} end
   if not state.show_sidebar then return state, {} end
   -- The last finished workflow has no row any more, but can still be opened.
-  local now = tui.now_ms()
+  local now = clock.now_ms()
   if #run_panel.row_model(state, now) == 0 and not run_panel.recent_completed(state.runs, now) then
     return toasts.add(state, { text = "can't focus an empty sidebar", level = "warn", ttl_ms = 2500 }), {}
   end
@@ -588,7 +589,7 @@ local function route_key(msg, state)
 
   if state.focus == "sidebar" and not state.popup then
     local run = sidebar_handlers[kind]
-    if run then return run(msg, state, tui.now_ms()) end
+    if run then return run(msg, state, clock.now_ms()) end
   end
 
   local run = scroll_handlers[kind]
@@ -679,7 +680,7 @@ end
 -- and that row in sight. Adds what the terminal should do to `effects`.
 local function follow_sidebar(before, state, effects, kind)
   if state.focus ~= "sidebar" then return state end
-  local row, cursor = run_panel.selected_row(state, tui.now_ms())
+  local row, cursor = run_panel.selected_row(state, clock.now_ms())
   local rows_changed = kind:match("^mag%.") or kind == "key.enter" or before.focus ~= "sidebar"
   if row and rows_changed then
     effects[#effects + 1] = common.scroll_reveal("sidebar", row.visual_start, row.visual_end)

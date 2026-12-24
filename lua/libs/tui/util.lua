@@ -1,3 +1,5 @@
+local tui = require("libs.tui.primitives")
+
 local M = {}
 
 -- Sentinel for "clear this key" inside a merge patch. Lua's `pairs` skips
