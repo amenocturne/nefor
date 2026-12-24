@@ -63,10 +63,8 @@ local function install(resuming, current_id)
           local body = message.effect
           if body then return state, { { kind = 'publish', body = body } } end
         else
-          local body = {}
-          for key, value in pairs(message) do if key ~= '_event_source' then body[key] = value end end
-          outputs[#outputs + 1] = { from = message._event_source, body = body }
-          if body.kind == 'saved_conversation' or body.kind == messages.session_rejected then state = true end
+          outputs[#outputs + 1] = { body = message }
+          if message.kind == 'saved_conversation' or message.kind == messages.session_rejected then state = true end
         end
         return state, {}
       end,
@@ -184,7 +182,8 @@ assert(#bus == 0)
 event(graph.run_started {}, 'mag')
 event(chat.auth_status {}, 'mock-plugin')
 event(approval.permission_requested {}, 'tool-validator', { target = 'nefor-tui' })
-assert(#outputs == 5 and outputs[3].from == 'mag' and outputs[4].from == 'mock-plugin' and outputs[5].from == 'tool-validator' and outputs[5].body.kind == approval.permission_requested.kind)
+assert(#outputs == 5 and outputs[3].body.kind == graph.run_started.kind and outputs[4].body.kind == chat.auth_status.kind
+  and outputs[5].body.kind == approval.permission_requested.kind)
 -- Retired raw requests must still be rejected if a peer sends old wire text.
 input { input = { kind = 'sessions.new_request' } }
 input { input = { kind = 'sessions.resume_request', session_id = 'next' } }
@@ -192,7 +191,7 @@ input { input = conversation.fact_recorded {} }
 input { input = { kind = 'chat.unrecognized' } }
 assert(#bus == 0)
 input { next_session = { resume = 'bad', request_id = 'bad-request' } }
-assert(#outputs == 6 and outputs[6].from == 'frontend' and outputs[6].body.kind == messages.switch_refused
+assert(#outputs == 6 and outputs[6].body.kind == messages.switch_refused
   and outputs[6].body.message == 'invalid import' and #bus == 0 and #shutdowns == 0)
 local_effect(chat.submitted { text = 'still active' })
 assert(bus[1].envelope.from == 'nefor-tui' and bus[1].target == nil)
@@ -280,7 +279,7 @@ do
   assert(#outputs == 0 and #bus == 0, 'nothing is asked while the session is resuming')
   event(sessions.session_start { session_id = 'current', producer_id = 'recorder' }, 'sessions')
   local shown = #outputs
-  assert(outputs[shown].from == 'mock-plugin' and outputs[shown].body.kind == usage.values.kind)
+  assert(outputs[shown].body.kind == usage.values.kind)
   assert(#bus == 1 and bus[1].target == nil and bus[1].envelope.from == 'nefor-tui'
     and bus[1].envelope.body.kind == usage.query.kind)
   event(reported, 'mock-plugin')
@@ -311,7 +310,7 @@ local function scoped_route(body, sources, impostor)
   assert(#outputs == count, 'unexpected route for ' .. body.kind)
   for i, source in ipairs(sources) do
     event(body, source, i == 1 and { target = 'nefor-tui' } or nil)
-    assert(#outputs == count + i and outputs[count + i].from == source, 'missing ' .. source .. ' route for ' .. body.kind)
+    assert(#outputs == count + i and outputs[count + i].body.kind == body.kind, 'missing ' .. source .. ' route for ' .. body.kind)
   end
 end
 scoped_route(approval.permission_closed { id = 'closed' }, { 'custom-gate', 'mag' }, 'tool-gate')
@@ -338,7 +337,7 @@ for _, operation in ipairs { 'resume', 'new' } do
   input { next_session = retry }
   assert(#outputs == 0 and #preflights == 0 and #shutdowns == 0, 'nothing to leave before the recorder answers')
   refused(operation, 'cannot acquire the session')
-  assert(#outputs == 1 and outputs[1].from == 'frontend' and outputs[1].body.kind == messages.session_rejected
+  assert(#outputs == 1 and outputs[1].body.kind == messages.session_rejected
     and outputs[1].body.message == 'cannot acquire the session')
   local_effect(chat.submitted { text = 'blocked after failure' })
   local_effect(chat.surface_ready {})
@@ -384,7 +383,7 @@ local reducers = {
 local function shows(body, source)
   local n = #outputs
   event(body, source)
-  assert(#outputs == n + 1 and outputs[n + 1].from == source, body.kind)
+  assert(#outputs == n + 1 and outputs[n + 1].body.kind == body.kind, body.kind)
   state = reducers[body.kind](state, outputs[n + 1].body, 2)
 end
 local function drops(body, source, flags)

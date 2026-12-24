@@ -153,7 +153,7 @@ for _, workflow in ipairs { false, true } do
   require("libs.conversation-manager.left-open").close(lead.state(), function(fact) lead.add(fact.kind, fact) end)
   for i = count + 1, #chat.rows do
     local message = nefor.json.decode(chat.rows[i].payload)
-    again.hears(message.body, message.from)
+    again.hears(message.body)
   end
   local lines = { "> go", "read failed: Nefor stopped before this tool returned", "Nefor stopped before this turn ended" }
   if workflow then table.insert(lines, 1, "workflow early") end
@@ -256,7 +256,7 @@ do
   eq(reopened.entry("x:old").raw_number, 1)
   local saved = #chat.rows
   lead.call("calls", "new")
-  for i = saved + 1, #chat.rows do reopened.hears(nefor.json.decode(chat.rows[i].payload).body, "conversation-manager") end
+  for i = saved + 1, #chat.rows do reopened.hears(nefor.json.decode(chat.rows[i].payload).body) end
   eq(reopened.entry("x:new").raw_number, 2)
 end
 
@@ -270,7 +270,7 @@ do
     display.lifecycle = lifecycle
     return { name = name, display = display }
   end
-  chat.hears({ kind = "tool.register", tools = { offers("read"), offers("mag-apply", "delayed") } }, "tool-gate")
+  chat.hears { kind = "tool.register", tools = { offers("read"), offers("mag-apply", "delayed") } }
   lead.add("message_started", { message_id = "calls", role = "assistant" })
   lead.call("calls", "one", "read")
   lead.call("calls", "two", "mag-apply")

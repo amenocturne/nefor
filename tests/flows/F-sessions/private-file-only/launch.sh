@@ -54,12 +54,12 @@ jq -e --slurpfile before "$local_tmp/before.json" '
   del(.provider, .model, .reasoning_effort) == ($before[0] | del(.provider, .model, .reasoning_effort))
 ' "$workspace/reopened/frontend-state.json"
 jq -es --arg session "${name%.jsonl}" '
-  map([.source, .origin, .ack_model]) == [
-    ["agentic-loop", "session_history", "file-origin-model"],
-    ["mock-plugin", null, "explicit-user-model"],
-    ["mock-plugin", "session_history", "provider-history-lookalike"],
-    ["mock-plugin", "provider_boot", "boot-default-model"],
-    ["agentic-loop", "session_history", "file-origin-model"]
+  map([.origin, .ack_model]) == [
+    ["session_history", "file-origin-model"],
+    [null, "explicit-user-model"],
+    ["session_history", "provider-history-lookalike"],
+    ["provider_boot", "boot-default-model"],
+    ["session_history", "file-origin-model"]
   ] and all(.[]; .settled) and
   .[0].before_model == "boot-default-model" and
   (.[0].session | type == "string" and length > 0) and

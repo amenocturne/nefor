@@ -56,7 +56,7 @@ local function setup(empty)
       initial_state = '',
       view = function(state) return { kind = 'text', content = state } end,
       update = function(_, message)
-        outputs[#outputs + 1] = { from = message._event_source, body = message }
+        outputs[#outputs + 1] = { body = message }
         return message.kind, {}
       end,
     },
@@ -109,7 +109,7 @@ for _, owner_first in ipairs { false, true } do
   assert(requests == 1 and notices == 1 and #outputs == 2, 'missing terminal receipt')
   assert(outputs[1].body.kind == 'saved_conversation')
   local receipt = outputs[2].body
-  assert(outputs[2].from == 'frontend' and receipt.kind == messages.saved_runs)
+  assert(receipt.kind == messages.saved_runs)
   assert(#receipt.runs == 1 and receipt.runs[1].run_id == 'mag-run-terminal')
 end
 

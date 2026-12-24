@@ -645,14 +645,17 @@ fn gate_reports_invalid_advertised_display_and_forwards_valid_variant() {
         end
         advertise("")
         assert(#_deliver_trace == 0 and #_send_trace == 1)
-        local sources, display = require("frontend.routes").live_routes({}, "tool-gate")
+        local for_chat = require("frontend.routes").live_routes({}, "tool-gate")
         local function check_rejection(index, source, reason)
           local event = nefor.json.decode(_send_trace[index])
           local body = event.body
           assert(event.from == "tool-gate" and body.kind == "tool-gate.advertise_error")
           assert(body.source == source and body.message:find(reason, 1, true))
-          assert(sources[body.kind](event.from) and not sources[body.kind](source))
-          local row = display[body.kind](body)
+          local function shown_from(sender)
+            return for_chat { kind = body.kind, body = body, decoded = { from = sender } }
+          end
+          assert(shown_from(source) == nil)
+          local row = shown_from(event.from)
           assert(row.kind == "chat.error.append" and row.non_terminal == true)
           assert(row.title:find(source, 1, true) and row.message == body.message)
         end

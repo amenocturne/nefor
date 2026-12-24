@@ -122,7 +122,7 @@ do -- the instruction files the lead read, each once, also in a session that is 
     local body = { kind = "chat.instruction.notice", notice_id = notice_id, path = "/repo/" .. notice_id, dir = "/repo", text = "text of " .. notice_id,
       invocation = { session_id = "s", run_id = principal, run_scope = principal, principal = principal, actor_id = "a", capability_id = principal .. "/x" } }
     where.saves(body, "tool-gate")
-    where.hears(body, "tool-gate")
+    where.hears(body)
   end
   chat.saves({ kind = "sessions.session_start", session_id = "s", producer_id = "p" }, "sessions")
   for _, principal in ipairs { "lead", "subagent" } do

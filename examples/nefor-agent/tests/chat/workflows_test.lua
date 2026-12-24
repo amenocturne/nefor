@@ -127,9 +127,9 @@ do -- an agent whose answer waits for its own workflow isn't done
   actor.idle("agent.inbox")
   chat.wait(1)
   chat.mag("run_started", { run_id = "inner", run_name = "checks", principal = "subagent" })
-  chat.hears({ kind = "tool-gate.tool.invoke", id = "apply", name = "mag-apply", args = {},
-    invocation = { run_id = "run", actor_id = "agent.run-tool" } }, "mag")
-  chat.hears({ kind = "tool.result", id = "apply", output = { status = "executing", run_id = "inner" } }, "tool-gate")
+  chat.hears { kind = "tool-gate.tool.invoke", id = "apply", name = "mag-apply", args = {},
+    invocation = { run_id = "run", actor_id = "agent.run-tool" } }
+  chat.hears { kind = "tool.result", id = "apply", output = { status = "executing", run_id = "inner" } }
   local function decides(answer, work)
     chat.mag("arrival", { run_id = "run", arrival_id = answer .. work, from = "agent.inbox", wire = "nefor.nudges.Decision",
       value = { value = { { constructor = answer }, { constructor = work } } } })
@@ -207,9 +207,9 @@ do -- a command: what it was started with and what it prints, in order; and a no
   chat.mag("actor_spawned", { run_id = "run", id = "tests", factory = "shell-script", spec = { params = { script = "just test" } } })
   chat.mag("actor_spawned", { run_id = "run", id = "task", factory = "source", spec = { params = { value = { prompt = "Do this." } } } })
   actor.busy("tests")
-  chat.hears({ kind = "tool-gate.tool.invoke", id = "exec", name = "process", args = {}, invocation = { run_id = "run", actor_id = "tests" } }, "mag")
+  chat.hears { kind = "tool-gate.tool.invoke", id = "exec", name = "process", args = {}, invocation = { run_id = "run", actor_id = "tests" } }
   for _, piece in ipairs { { "stdout", "one " }, { "stdout", "two" }, { "stderr", "careful" }, { "stdout", "three" } } do
-    chat.hears({ kind = "tool.stream", id = "exec", stream = piece[1], text = piece[2] }, "tool-gate")
+    chat.hears { kind = "tool.stream", id = "exec", stream = piece[1], text = piece[2] }
   end
   inspect(chat, 2)
   chat.shows("script\njust test")
@@ -231,10 +231,10 @@ do -- the tools of an agent: the calls of its last answer, each with its result
   chat.shows("No tools run")
   actor.busy("tools")
   local function call(id, name)
-    chat.hears({ kind = "tool-gate.tool.invoke", id = id, name = name, args = { path = id }, invocation = { run_id = "run", actor_id = "tools" } }, "mag")
+    chat.hears { kind = "tool-gate.tool.invoke", id = id, name = name, args = { path = id }, invocation = { run_id = "run", actor_id = "tools" } }
   end
   local function result(id, output, error)
-    chat.hears({ kind = "tool.result", id = id, output = output, error = error }, "tool-gate")
+    chat.hears { kind = "tool.result", id = id, output = output, error = error }
   end
   chat.mag("firing", { run_id = "run", id = "tools", firing_id = "first", arrivals = {} })
   call("old", "read_file")
@@ -264,9 +264,9 @@ do -- a result that a model read: its text is that of the conversation
     arrives(chat, "tools", "generic-tool.ToolCalls", { value = { calls = batch } }, { arrival_id = firing_id })
     chat.mag("firing", { run_id = "run", id = "tools", firing_id = firing_id, arrivals = { { arrival_id = firing_id } } })
     for index, id in ipairs(calls) do
-      chat.hears({ kind = "tool-gate.tool.invoke", id = "cap " .. id, name = "read_file", args = {},
-        invocation = { run_id = "run", actor_id = "tools", tool_slot = { firing_id = firing_id, index = index } } }, "mag")
-      chat.hears({ kind = "tool.result", id = "cap " .. id, output = "uncut output" }, "tool-gate")
+      chat.hears { kind = "tool-gate.tool.invoke", id = "cap " .. id, name = "read_file", args = {},
+        invocation = { run_id = "run", actor_id = "tools", tool_slot = { firing_id = firing_id, index = index } } }
+      chat.hears { kind = "tool.result", id = "cap " .. id, output = "uncut output" }
     end
   end
   local function records(id, fields)
@@ -300,12 +300,12 @@ do -- a whole workflow: calls in one line each, and an error cut between two cha
   local display = require("nefor.tool_display").generic("Read")
   display.compact.primary = { label = "path", select = { source = "args", path = "path" }, kind = "path" }
   display.expanded.fields = { { label = "text", select = { source = "args", path = "text" }, kind = "text", max_lines = 1, max_bytes = 2 } }
-  chat.hears({ kind = "tool.register", tools = { { name = "read_file", display = display } } }, "tool-gate")
+  chat.hears { kind = "tool.register", tools = { { name = "read_file", display = display } } }
   inspect(chat, 1)
   chat.shows("1 members · worker=idle")
-  chat.hears({ kind = "tool-gate.tool.invoke", id = "one", name = "read_file", args = { path = "a.lua", text = "éé" },
-    invocation = { run_id = "run", actor_id = "worker" } }, "mag")
-  chat.hears({ kind = "tool.result", id = "one", error = ("e"):rep(159) .. "é tail" }, "tool-gate")
+  chat.hears { kind = "tool-gate.tool.invoke", id = "one", name = "read_file", args = { path = "a.lua", text = "éé" },
+    invocation = { run_id = "run", actor_id = "worker" } }
+  chat.hears { kind = "tool.result", id = "one", error = ("e"):rep(159) .. "é tail" }
   chat.shows("▸ Read · a.lua · text: é\n…")
   chat.shows("✗ read_file · failed · " .. ("e"):rep(159) .. "…")
 end

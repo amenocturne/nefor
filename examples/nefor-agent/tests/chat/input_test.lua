@@ -48,7 +48,7 @@ do -- the lead is gone: each prompt it had says that it won't be answered
     ids[i] = chat.published[1].submission_id
   end
   local function ended(id, code)
-    chat.hears({ kind = "agentic_loop.request_completed", request_id = id, status = "error", error = { code = code } }, "agentic-loop")
+    chat.hears { kind = "agentic_loop.request_completed", request_id = id, status = "error", error = { code = code } }
   end
   local GONE = "error: Lead unavailable: Lead host has ended; open a new session"
   ended(ids[2], "another reason")
@@ -285,7 +285,7 @@ do -- before the session opens the person can only type and quit, and sees what 
   chat.types("draft")
   for _, line in ipairs { "draft", "/new", "/model" } do eq(chat.sends(line), {}, line) end
   eq({ #chat.lines(), chat.state.popup, chat.state.input_value }, { 0, nil, "draft" })
-  chat.hears({ kind = "sessions.session_start", session_id = "s", producer_id = "p" }, "sessions")
+  chat.hears { kind = "sessions.session_start", session_id = "s", producer_id = "p" }
   chat.shows("[waiting for git-worktree, mag to start…]")
   chat.hears { kind = "frontend.waiting_for", names = {} }
   assert(not chat.screen():find("[waiting for", 1, true))

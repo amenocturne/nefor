@@ -68,7 +68,6 @@ if fixture == "own-sessions-root" then
       or "resumes " .. tostring(startup.session_id)
     local chat = require("frontend.terminal_chat").new(opts.settings, nil, { saved_sessions = opts.saved_sessions })
     local started = require("nefor.session_protocol").session_start { session_id = "open", producer_id = "journal" }
-    started._event_source = "sessions"
     local state = chat.update(chat.initial_state, started)
     state = chat.update(state, { kind = "input.submit", value = "/resume", target_key = "input" }, true)
     print("fixture: " .. chosen .. "; /resume " .. listed(state.popup))

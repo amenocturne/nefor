@@ -46,7 +46,6 @@ local opening = env(session.session_start { session_id = 's', producer_id = 'rec
 opening.session_control = opening.body.kind
 
 local function check(frame, phase)
-  assert(frame.from == 'mock-provider')
   local expected = { kind = chat.toast.kind, id = phase, request_id = phase, provider = 'mock-provider',
     text = 'safe ' .. phase, level = 'warn', ttl_ms = 1525 }
   for k, v in pairs(expected) do assert(frame.body[k] == v, k) end
@@ -62,9 +61,7 @@ local frontend = require('frontend.session').new {
     initial_state = false,
     view = function() return { kind = 'text', content = '' } end,
     update = function(state, message)
-      local from = message._event_source
-      message._event_source = nil
-      private[#private + 1] = { from = from, body = message }
+      private[#private + 1] = { body = message }
       return state, {}
     end,
   },

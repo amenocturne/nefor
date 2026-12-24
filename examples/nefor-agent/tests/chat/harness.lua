@@ -89,8 +89,8 @@ function T.open(opening, given)
   end
 
   -- A message from the bus.
-  function chat.hears(body, from)
-    return update(merged({ _event_source = from }, body), false)
+  function chat.hears(body)
+    return update(merged(body), false)
   end
 
   -- Presses these keys one after the other, and says what the last one did.
@@ -129,7 +129,7 @@ function T.open(opening, given)
       local recorded = { kind = "conversation.fact.recorded", session_id = "s",
         event = require("libs.conversation-manager.images").described(event) }
       chat.saves(recorded, "conversation-manager")
-      chat.hears(json.decode(json.encode(recorded)), "conversation-manager")
+      chat.hears(json.decode(json.encode(recorded)))
     end)
   end
 
@@ -150,12 +150,12 @@ function T.open(opening, given)
     local body = { kind = "chat.graph_result.append", run_id = run_id, status = "success", duration_ms = 25,
       invocation_label = "Label", nodes = { { id = "node", role = "llm" } } }
     chat.saves(body, "lead-workflow", "nefor-tui")
-    return chat.hears(body, "lead-workflow")
+    return chat.hears(body)
   end
 
   -- What MAG says of a workflow.
   function chat.mag(kind, body)
-    return chat.hears(merged({ kind = "mag." .. kind }, body), "mag")
+    return chat.hears(merged({ kind = "mag." .. kind }, body))
   end
 
   -- The part of the screen with this name.
@@ -205,7 +205,7 @@ function T.open(opening, given)
   end
 
   if not opening then
-    chat.hears({ kind = "sessions.session_start", session_id = "s", producer_id = "p" }, "sessions")
+    chat.hears { kind = "sessions.session_start", session_id = "s", producer_id = "p" }
   end
   return chat
 end
@@ -213,7 +213,7 @@ end
 -- The chat of a nefor that opens a session with these rows.
 function T.reopen(rows)
   local chat = T.open { operation = "resume", session_id = "s", request_id = "r" }
-  chat.hears(require("frontend.saved_session").prepare(rows, "s"), "frontend")
+  chat.hears(require("frontend.saved_session").prepare(rows, "s"))
   return chat
 end
 

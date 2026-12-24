@@ -3,7 +3,7 @@ local chat = require("nefor.chat_protocol")
 local loop = require("nefor.agentic_loop_protocol")
 local account_usage = require("nefor.account_usage_protocol")
 local frames, sent, exits, flushes = {}, {}, {}, 0
-local receive, observe, deliver
+local receive, observe
 nefor.engine.defer = function(f) f() end
 nefor.process = { after = function() end }
 nefor.bus = { on_event = function(_, f) observe = f end }
@@ -16,7 +16,7 @@ local exec = require("frontend.exec").new {
   },
   shutdown = { stop = function(code) exits[#exits + 1] = code end },
 }
-require("frontend.actor").install {
+local screen = require("frontend.actor").install {
   exec = exec, failed = error, chat = {
     initial_state = { kind = "text", content = "open" }, view = function(state) return state end,
     update = function(state, body, is_input)
@@ -32,11 +32,6 @@ require("frontend.actor").install {
     receive = f
     return { send = function(frame) frames[#frames + 1] = frame; return true end }
   end,
-  fold = function(f) deliver = f end,
-  display = {
-    [loop.request_completed.kind] = function(body) return body end,
-    [chat.error_appended.kind] = function(body) return body end,
-  },
   publish = function(body) sent[#sent + 1] = body end,
   quit = function() flushes = flushes + 1 end,
 }
@@ -68,9 +63,9 @@ assert(pending.status == "pending" and sent[4].trigger == "manual")
 assert(sent[4].submission_id == assert(pending.submission_id))
 assert(sent[5].kind == chat.cancel_requested.kind)
 local function complete(id, session)
-  deliver(entry(loop.request_completed {
+  screen.show(loop.request_completed {
     request_id = id, session_id = session, status = "success", answer = "final",
-  }))
+  })
 end
 complete("other", "s")
 complete("a", "old")
@@ -89,9 +84,9 @@ local function reported()
   end
   return errors
 end
-deliver(entry(chat.error_appended { title = "Turn failed", message = "its outcome says so" }))
+screen.show(chat.error_appended { title = "Turn failed", message = "its outcome says so" })
 assert(#reported() == 0, "a turn reports its own error")
-deliver(entry(chat.error_appended { title = "Tool rejected", message = "no display", non_terminal = true }))
+screen.show(chat.error_appended { title = "Tool rejected", message = "no display", non_terminal = true })
 assert(#reported() == 1 and reported()[1] == "Tool rejected: no display")
 do
   local shown
@@ -106,8 +101,8 @@ control("f", "prompt", "again")
 receive { type = "shutdown" }
 assert(sent[#sent - 1].kind == loop.stop_requests.kind and sent[#sent - 1].request_ids[1] == "f")
 assert(sent[#sent].kind == chat.interrupt_all.kind and flushes == 0)
-deliver(entry(loop.request_completed { request_id = "f", session_id = "s", status = "error",
-  error = { code = "lead_run_ended" } }))
+screen.show(loop.request_completed { request_id = "f", session_id = "s", status = "error",
+  error = { code = "lead_run_ended" } })
 assert(frames[#frames].error.code == "lead_run_ended" and flushes == 1)
 receive { type = "flush_received" }
 assert(#exits == 0)

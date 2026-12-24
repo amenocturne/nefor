@@ -121,27 +121,17 @@ function M.install(options)
     send { kind = "frontend_error", message = "Lua error: " .. reason }
   end)
 
-  -- What the chat gets: the message's body, and who sent it.
-  local function projected(envelope)
-    local message = {}
-    for key, value in pairs(envelope.body) do message[key] = value end
-    message._event_source = envelope.from
-    return message
-  end
-
-  options.fold(function(entry, projection)
-    if closing or quitting then return end
-    local message = event.decode(entry)
-    if not message then return end
-    local project = options.display[message.kind]
-    local body = projection or (project and project(message.body, entry))
-    if body then
-      dispatch(projected { from = message.decoded.from, body = body })
-      if options.exec then options.exec.observe(body) end
-    end
-  end, function(envelope) return dispatch(projected(envelope)) end)
   render()
-  return function() closing = true end
+  return {
+    -- Show the chat a message. Says whether the terminal got the new screen, and why not.
+    show = function(message)
+      if closing or quitting then return true end
+      local ok, err = dispatch(message)
+      if options.exec then options.exec.observe(message) end
+      return ok, err
+    end,
+    stop = function() closing = true end,
+  }
 end
 
 return M

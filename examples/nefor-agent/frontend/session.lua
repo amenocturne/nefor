@@ -45,7 +45,7 @@ function M.new(options)
   local recorder, chat = assert(options.sessions), assert(options.chat)
   local providers, gate = assert(options.provider_peers), assert(options.tool_gate)
   local exec = options.exec
-  local sources, projections = routes.live_routes(providers, gate)
+  local for_chat = routes.live_routes(providers, gate)
   local in_inspector = inspector_feed.new(gate)
   -- Whether this engine was started to open a saved session.
   local resuming = options.resuming == true
@@ -59,10 +59,14 @@ function M.new(options)
   local flush            -- the recorder was asked to finish, by this request
   local closed
   local waited_for = {}  -- the programs that take long to start
-  local connection, stop_display -- the terminal, once it is there
+  local connection       -- the terminal, once it is there
+  local screen           -- the running chat (actor.lua)
 
-  -- Set by the actor: show a message from the bus, or one of our own.
-  local show, show_own
+  -- Show something the frontend has to say.
+  local function tell(message)
+    local shown, err = screen.show(message)
+    if not shown then log_error(err) end
+  end
 
   -- === Ending the engine ===
 
@@ -130,13 +134,12 @@ function M.new(options)
     if leaving or flush or closed or not (phase == "active" or can_retry) then return end
     local problem = request.resume and recorder.check_import(request.resume, options.validate_import)
     if problem then
-      local shown, err = show_own { from = "frontend", body = { kind = messages.switch_refused, message = problem } }
-      if not shown then log_error(err) end
+      tell { kind = messages.switch_refused, message = problem }
       return
     end
     leaving = true
     stop_awaiting_runs()
-    stop_display()
+    screen.stop()
     connection.handoff(request, function()
       if can_retry then return close(0) end
       request_flush()
@@ -148,7 +151,7 @@ function M.new(options)
   local function activate()
     phase = "active"
     if exec then exec.opened(current.session_id) end
-    for _, entry in ipairs(early) do show(entry) end
+    for _, body in ipairs(early) do screen.show(body) end
     early = {}
     if chat.on_open and not exec then envelope.emit_as(SCREEN, nil, chat.on_open) end
   end
@@ -160,8 +163,7 @@ function M.new(options)
     cancel_saved_runs = options.when_terminal_projection_ready(function(rows)
       cancel_saved_runs = nil
       if #rows == 0 then return end
-      local shown, err = show_own { from = "frontend", body = { kind = messages.saved_runs, runs = rows } }
-      if not shown then log_error(err) end
+      tell { kind = messages.saved_runs, runs = rows }
     end)
   end
 
@@ -170,24 +172,24 @@ function M.new(options)
   -- the config, and changes nothing.
   local on = {}
 
-  on[session.session_start.kind] = function(entry, msg)
+  on[session.session_start.kind] = function(msg)
     if phase ~= "waiting" then return end
     current = msg.body
     phase = "active"
     if prepared then
-      local shown, err = show_own { from = "frontend", body = prepared }
+      local shown, err = screen.show(prepared)
       if not shown then return close(1, err) end
       prepared = nil
       await_saved_runs()
     else
-      show(entry)
+      screen.show(current)
     end
     activate()
   end
 
   -- There is no such session, or it can't be written. Nothing is lost, so the
   -- person can try another.
-  on[session.transition_failed.kind] = function(_entry, msg)
+  on[session.transition_failed.kind] = function(msg)
     if phase ~= "waiting" then return end
     local reason = msg.body.message
     if exec then
@@ -195,18 +197,18 @@ function M.new(options)
       return close(2, reason)
     end
     phase, can_retry = "over", true
-    local shown, err = show_own { from = "frontend", body = { kind = messages.session_rejected, message = reason } }
+    local shown, err = screen.show { kind = messages.session_rejected, message = reason }
     if not shown then close(1, err) end
   end
 
   -- Everything else: what the agents of a workflow are doing (inspector_feed.lua),
   -- and the messages routes.lua lists.
-  local function report(entry, msg)
-    if phase == "active" and in_inspector(msg) then return show(entry, msg.body) end
-    local is_shown = sources[msg.kind]
-    if not is_shown or not is_shown(msg.decoded.from, msg.body) then return end
-    if phase == "active" then return show(entry) end
-    early[#early + 1] = entry
+  local function report(msg)
+    if phase == "active" and in_inspector(msg) then return screen.show(msg.body) end
+    local body = for_chat(msg)
+    if not body then return end
+    if phase == "active" then return screen.show(body) end
+    early[#early + 1] = body
   end
 
   local function receive(entry)
@@ -219,8 +221,8 @@ function M.new(options)
     end
     if phase == "over" then return end
     local handler = on[msg.kind]
-    if handler then return handler(entry, msg) end
-    report(entry, msg)
+    if handler then return handler(msg) end
+    report(msg)
   end
 
   -- === What the chat asks for ===
@@ -257,19 +259,16 @@ function M.new(options)
 
   local function start()
     nefor.bus.on_event(session.flush_done.kind, flushed)
-    stop_display = actor.install {
-      chat = chat, exec = exec, display = projections,
+    screen = actor.install {
+      chat = chat, exec = exec,
       open_link = options.open_link,
       publish = publish, switch = switch, quit = quit, failed = send_failed,
       connect = function(receive_input)
         connection = connector.open(options.channel, receive_input, send_failed, terminal_lost)
         return connection
       end,
-      fold = function(show_entry, show_message)
-        show, show_own = show_entry, show_message
-        nefor.bus.on_entry(receive)
-      end,
     }
+    nefor.bus.on_entry(receive)
   end
 
   return {
@@ -282,8 +281,7 @@ function M.new(options)
     -- The programs that have not started yet, by name. None ends it.
     waiting_for = function(names)
       waited_for = names
-      local shown, err = show_own { from = "frontend", body = { kind = messages.waiting_for, names = names } }
-      if not shown then log_error(err) end
+      tell { kind = messages.waiting_for, names = names }
     end,
   }
 end

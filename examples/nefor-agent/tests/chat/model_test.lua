@@ -6,7 +6,7 @@ local eq = T.eq
 -- Asking is not choosing: the provider has to accept.
 local function accepted(chat, provider, model)
   chat.sends("/model " .. provider .. " " .. model)
-  chat.hears({ kind = "chat.model.set_ack", provider = provider, model = model }, provider)
+  chat.hears { kind = "chat.model.set_ack", provider = provider, model = model }
 end
 
 local function shown(chat)
@@ -20,14 +20,14 @@ local function open()
   local chat = T.open()
   local lead = chat.lead()
   for _, provider in ipairs { "p", "q" } do
-    chat.hears({ kind = "chat.auth.status", provider = provider, state = "connected" }, provider)
+    chat.hears { kind = "chat.auth.status", provider = provider, state = "connected" }
   end
-  chat.hears({ kind = "chat.models.listed", provider = "p", models = { "shared", "m" },
+  chat.hears { kind = "chat.models.listed", provider = "p", models = { "shared", "m" },
     context_windows = { m = 1000 }, max_context_windows = { m = 2000 },
-    model_capabilities = { m = { reasoning = { default = "high" } } } }, "p")
-  chat.hears({ kind = "chat.models.listed", provider = "q", models = { "shared", "org/large", "org/large" },
+    model_capabilities = { m = { reasoning = { default = "high" } } } }
+  chat.hears { kind = "chat.models.listed", provider = "q", models = { "shared", "org/large", "org/large" },
     context_windows = { ["org/large"] = 5000, shared = 300 },
-    model_capabilities = { ["org/large"] = { reasoning = { default = "medium" } } } }, "q")
+    model_capabilities = { ["org/large"] = { reasoning = { default = "medium" } } } }
   return chat, lead
 end
 
@@ -139,8 +139,8 @@ end
 
 local SAVED = { kind = "chat.model.set_ack", provider = "q", model = "org/large", selection_origin = "session_history", session_id = "s" }
 local function boots(chat, provider, model, effort)
-  chat.hears({ kind = "chat.model.set_ack", provider = provider, model = model, reasoning_effort = effort,
-    selection_origin = "provider_boot" }, provider)
+  chat.hears { kind = "chat.model.set_ack", provider = provider, model = model, reasoning_effort = effort,
+    selection_origin = "provider_boot" }
 end
 
 do -- a provider that starts, when nobody has chosen one
@@ -156,7 +156,7 @@ end
 
 do -- the session that was opened had a model, and counts more than a provider that starts
   local chat, lead = open()
-  chat.hears(SAVED, "agentic-loop")
+  chat.hears(SAVED)
   eq(shown(chat), { "q", "org/large", false, 5000, false, false }, "it had no effort, so none is made up")
   boots(chat, "q", "its default")
   chat.hears { kind = "chat.models.listed", provider = "q", models = { "org/large" }, context_windows = { ["org/large"] = 6000 },
@@ -172,16 +172,16 @@ end
 do -- what the person chose counts more than the session's
   local chat = open()
   chat.sends("/model p shared")
-  chat.hears(SAVED, "agentic-loop")
+  chat.hears(SAVED)
   eq(chat.state.model, "m")
   chat.hears { kind = "chat.model.set_ack", provider = "p", model = "shared" }
-  chat.hears(SAVED, "agentic-loop")
+  chat.hears(SAVED)
   eq(chat.state.model, "shared")
 
   chat = open()
   chat.sends("/model p shared")
   chat.hears { kind = "chat.model.set_failed", provider = "p", model = "shared", error = "not now" }
-  chat.hears(SAVED, "agentic-loop")
+  chat.hears(SAVED)
   eq(chat.state.model, "org/large", "also after one was refused")
 end
 

@@ -51,13 +51,12 @@ local function observe(state)
 end
 
 local function observe_message(message)
-  if not reopening or not message._event_source then return end
+  if not reopening then return end
   local is_terminal_receipt = message.kind == messages.saved_runs
   local is_result_fact = message.kind == 'conversation.fact.recorded' and type(message.event) == 'table' and message.event.kind == 'tool_result_recorded'
   if not (is_terminal_receipt or is_result_fact) then return end
   local wire = nefor.json.encode(message)
   if is_terminal_receipt then
-    assert(message._event_source == 'frontend')
     assert(#message.runs == 1 and message.runs[1].run_name == 'terminal-witness')
     assert(not wire:find('runtime-warmup', 1, true) and not wire:find('runtime-output', 1, true))
     assert(io.open('terminal-receipt-observed', 'w')):close()
