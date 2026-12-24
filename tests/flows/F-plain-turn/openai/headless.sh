@@ -21,4 +21,4 @@ ends_in_error() { ask "$1" --screen > "$2" || true; flow_turn "$2" | jq -e '.sta
 flow_assert F-plain-turn-06 ends_in_error 'Something forbidden' forbidden.json
 flow_assert F-plain-turn-06 grep -Fq 'this model is not for you' forbidden.json
 flow_assert F-plain-turn-06 ends_in_error 'Be silent' silent.json
-flow_assert F-plain-turn-06 grep -Fq 'lab stopped (137)' silent.json
+flow_assert F-plain-turn-06 grep -Fq 'lab stopped with exit code 137' silent.json
