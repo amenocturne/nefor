@@ -28,10 +28,6 @@
 //!
 //! `sha256_file` streams a regular file in process (no subprocess); symlinks
 //! and special files are rejected. `is_regular_file` uses the same file kind.
-//!
-//! The TUI plugin's `plugins/nefor-tui/src/fs.rs` exposes a similarly-
-//! named binding scoped to its own Lua VM. Config actors
-//! (read-only-tools, etc.) need their own copy here.
 
 use std::ffi::{CString, OsStr};
 use std::fs;
