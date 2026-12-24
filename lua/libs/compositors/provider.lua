@@ -15,11 +15,16 @@
 --
 --   client:stream(request, on_event)   asks the model; returns what can `:cancel()`
 --   client:models(reply)               lists the models: reply(list), or reply(nil, err)
---   client:compact(input, on_event)    shortens a conversation; not every provider can
+--
+-- and these of a client that has them, as plugins/chatgpt describes them:
+--
+--   client:compact(request, on_event), client:context_window(model)
+--   client:sign_in(), client:sign_out()
+--   client:limits(reply)
 --
 -- What the provider's accounts have used lasts for the session and has its own
--- library, `provider-accounts`. ChatGPT and the mock have no plugin of this kind yet:
--- `translated-provider` makes clients of them.
+-- library, `provider-accounts`. The mock has no plugin of this kind yet:
+-- `translated-provider` makes a client of it.
 
 local account_usage = require("nefor.account_usage_protocol")
 local chat_protocol = require("nefor.chat_protocol")
@@ -84,6 +89,12 @@ local function named_tools(body, own, registered)
   return tools
 end
 
+-- The conversation from its latest checkpoint on, for a model that can read that.
+local function shortened(context)
+  local checkpoint = context.compaction and context.compaction.checkpoint
+  return checkpoint and { checkpoint = checkpoint, messages = context.tail_messages }
+end
+
 local ENDINGS = { completed = true, failed = true, error = true, cancelled = true, lost = true }
 
 -- Model requests, from the invocation to the last event about it.
@@ -91,8 +102,9 @@ local function model_requests(provider)
   local name = provider.name
   -- By request ID: `id`, `conversation_id` and `model`; `running`, what the client
   -- returned; `charged`, the accounts it has a charge on; `counted`, its token counts
-  -- until it completes; and `cancelled`. A cancelled request stays until it has ended,
-  -- because its charge can still arrive.
+  -- until it completes; `streamed`, whether this attempt has said something; and
+  -- `cancelled`. A cancelled request stays until it has ended, because its charge can still
+  -- arrive.
   local open = {}
   local registered_tools = {} -- the gate's, by name
   local requests = { open = open }
@@ -115,6 +127,13 @@ local function model_requests(provider)
     end
     measure_context(request, body)
     if body.kind == "completed" then provider.accounts.require_charge(request) end
+    -- TODO: remove when no node of MAG reads the answers of a provider itself. A turn of
+    -- the agent knows what a retry means.
+    if body.kind == "retry" and request.streamed then
+      report(request.id, { kind = "attempt_discarded", attempt = body.attempt })
+    end
+    request.streamed = body.kind == "text_delta" or body.kind == "reasoning_delta"
+      or body.kind ~= "retry" and request.streamed
     report(request.id, body)
     if body.failure_message then
       nefor.log.warn("provider: failed attempt", { provider = name, request_id = request.id,
@@ -148,9 +167,12 @@ local function model_requests(provider)
     request.running = provider.client:stream({
       model = body.model,
       messages = context.messages,
+      shortened = shortened(context),
+      conversation = body.conversation_id,
       tools = named_tools(body, own_tools, registered_tools),
       reasoning_effort = body.reasoning_effort,
       output_schema = body.output_schema,
+      options = body.provider_options,
       additions = provider.request_additions,
       -- TODO: remove with `translated-provider`; no plugin reads these.
       invocation = body, context = context, own_tools = own_tools,
@@ -172,7 +194,7 @@ local function model_requests(provider)
   end
 
   function requests.remember_tools(tools)
-    registered_tools = {}
+    provider.registered_tools, registered_tools = tools, {}
     for _, spec in ipairs(tools) do registered_tools[spec.name] = spec end
   end
 
@@ -261,7 +283,7 @@ local function compactions(provider)
       settle(conversation_protocol.context_compact_complete, request, { checkpoint = checkpoint,
         compatibility = { provider = checkpoint.provider, model = checkpoint.model, format = checkpoint.format } })
     elseif body.kind == "failed" then
-      fail(request, body.error)
+      fail(request, body)
     elseif body.kind == "lost" then
       fail(request, { code = "provider_delivery_failed", outcome = "unknown",
         message = "Provider compaction delivery failed; prior effects are unknown" })
@@ -277,7 +299,18 @@ local function compactions(provider)
       request.conversation_id, request.request_id, sequence)
     if not input then return fail(request, unreadable) end
     running[request.request_id] = true
-    local handle = client:compact(input, function(answer) progress(request, answer) end)
+    local handle = client:compact({
+      model = request.model,
+      messages = input.context.messages,
+      shortened = shortened(input.context),
+      conversation = request.conversation_id,
+      -- The service takes them for a part of the conversation. Which of them its agent has
+      -- is not known here.
+      tools = provider.registered_tools,
+      options = request.provider_options,
+      -- TODO: remove with `translated-provider`; no plugin reads this.
+      input = input,
+    }, function(answer) progress(request, answer) end)
     if running[request.request_id] then running[request.request_id] = handle end
   end
 
@@ -306,9 +339,9 @@ end
 function M.agent_side(name, client, opts)
   local conversations = assert(opts.conversations, "provider: conversations required")
   local function publish(body) emit_as(name, nil, body) end
-  local accounts = provider_accounts.new(name, opts.usage or {}, publish, client.deliver)
+  local accounts = provider_accounts.new(name, opts.usage or {}, publish, client)
   local side = { name = name, client = client, conversations = conversations, publish = publish,
-    accounts = accounts, request_additions = opts.request_additions }
+    accounts = accounts, request_additions = opts.request_additions, registered_tools = {} }
   local requests, compaction = model_requests(side), compactions(side)
   side.open_requests, side.compaction_capability = requests.open, compaction.capability
 
@@ -376,27 +409,77 @@ function M.agent_side(name, client, opts)
   return side
 end
 
+-- Limits also change by what a person does elsewhere with the same account.
+local LIMITS_REFRESH_MS = 5 * 60 * 1000
+
 -- The actor for a provider plugin. `start(hooks)` returns the client; the plugin gets the
--- three hooks as options. Whoever starts the actor can set its `on_stderr` and `on_exit`.
--- `opts` are those of `agent_side`, and `model`, the client's own, and `has_key`.
+-- hooks as options. Whoever starts the actor can set its `on_stderr` and `on_exit`.
+-- `opts` are those of `agent_side`, and `model`, the client's own, and `has_key`, for a
+-- service one doesn't sign in to.
 function M.new(name, start, opts)
   local actor = { name = name, on_stderr = function(_line) end, on_exit = function(_code) end }
+  local client, side
+  local signed_in -- the state of the account, when there is one to sign in to
+  local refreshing = false
+
   local function publish(body) emit_as(name, nil, body) end
   local function in_use(model, origin)
     publish(session_protocol.model_selection_ack { provider = name, model = model, selection_origin = origin })
   end
 
-  local client = start {
+  local function refresh_limits()
+    refreshing = true
+    nefor.process.after(LIMITS_REFRESH_MS, function()
+      if signed_in == "connected" then side.accounts.refresh_limits() end
+      refresh_limits()
+    end)
+  end
+
+  local function account_changed(account)
+    local before = signed_in
+    signed_in = account.state
+    publish(chat_protocol.auth_status { provider = name, state = account.state, message = account.message,
+      source = account.source, supports_login = true })
+    if signed_in ~= "connected" or before == "connected" then return end
+    -- When nobody has asked for the models, a failure is no news.
+    client:models(function(list, err)
+      if list then return side.models_listed(list) end
+      nefor.log.warn("provider: the model list failed", { provider = name, error = err.message })
+    end)
+    side.accounts.refresh_limits()
+    if not refreshing then refresh_limits() end
+  end
+
+  client = start {
     -- The start of the agent waits for the hello.
     on_ready = function()
       publish { kind = name .. ".hello" }
-      publish(chat_protocol.auth_status { provider = name, state = opts.has_key and "connected" or "login_required" })
+      if not client.sign_in then
+        publish(chat_protocol.auth_status { provider = name, state = opts.has_key and "connected" or "login_required" })
+      end
       if opts.model then in_use(opts.model, "provider_boot") end
     end,
+    on_account = account_changed,
+    on_limits = function(limits) side.accounts.limits_changed(limits) end,
     on_stderr = function(line) actor.on_stderr(line) end,
-    on_exit = function(code) actor.on_exit(code) end,
+    on_exit = function(code)
+      signed_in = nil
+      actor.on_exit(code)
+    end,
   }
-  local side = M.agent_side(name, client, opts)
+  side = M.agent_side(name, client, opts)
+
+  -- Every request names its model, so there is nothing the plugin has to accept. But a
+  -- conversation can only be shortened in time when the size of the window is known.
+  local function select(model)
+    if client.context_window and not client:context_window(model) then
+      return publish(session_protocol.model_selection_failed { provider = name, model = model,
+        error = ("model %q has no known context window and cannot be selected"):format(model) })
+    end
+    in_use(model)
+    -- Picking one of this provider's models is as good as asking to sign in.
+    if signed_in == "login_required" or signed_in == "error" then client:sign_in() end
+  end
 
   function actor.receive_msg(entry)
     local body = side.read(entry)
@@ -406,8 +489,11 @@ function M.new(name, start, opts)
     if body.kind == chat_protocol.model_list_requested.kind then
       client:models(side.models_listed)
     elseif body.kind == session_protocol.model_selected.kind and (body.model or "") ~= "" then
-      -- Every request names its model, so there is nothing the plugin has to accept.
-      in_use(body.model)
+      select(body.model)
+    elseif body.kind == chat_protocol.login_requested.kind and client.sign_in then
+      client:sign_in()
+    elseif body.kind == chat_protocol.logout_requested.kind and client.sign_out then
+      client:sign_out()
     end
   end
 

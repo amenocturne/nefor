@@ -41,16 +41,12 @@ if fixture == "provider-retry" then
       return {}
     end }
   end
-  package.preload["runtime.providers"] = function()
-    local providers = dofile(NEFOR_CONFIG_DIR .. "/runtime/providers.lua")
-    local build = providers.command.chatgpt
-    providers.command.chatgpt = function(...)
-      local argv = build(...)
+  package.preload["chatgpt"] = function()
+    return { start = function(options)
       chatgpt = chatgpt + 1
-      for _, argument in ipairs(argv) do assert(argument ~= "--retry-policy") end
-      return argv
-    end
-    return providers
+      assert(not options.retry)
+      return { limits = function() end }
+    end }
   end
   local frontend = {}
   package.loaded["frontend.startup"] = frontend

@@ -6,12 +6,12 @@ use serde_json::{Map, Value};
 
 pub(crate) struct CanonicalConversation {
     pub(crate) lua: Lua,
-    pub(crate) translator: &'static str,
+    pub(crate) kind: &'static str,
     pub native_request: Option<Map<String, Value>>,
 }
 
 impl CanonicalConversation {
-    pub(crate) fn new(translator: &'static str) -> Self {
+    pub(crate) fn new(kind: &'static str) -> Self {
         let lua = Lua::new();
         let nefor = lua.create_table().unwrap();
         nefor_lua_executor::lua::bindings::install_json(&lua, &nefor).unwrap();
@@ -24,7 +24,7 @@ impl CanonicalConversation {
         install(&lua);
         Self {
             lua,
-            translator,
+            kind,
             native_request: None,
         }
     }
@@ -42,7 +42,7 @@ impl CanonicalConversation {
             stdin.flush().await.unwrap();
             return;
         }
-        let output = handle(&self.lua, body, self.translator);
+        let output = handle(&self.lua, body, self.kind);
         for event in output["events"].as_array().unwrap() {
             if !forward(event) {
                 continue;

@@ -2,8 +2,8 @@ local manager = require("libs.conversation-manager")
 local projection = require("libs.conversation-manager.projection")
 local domain, json = manager.domain, nefor.json
 local function eq(a, b) assert(domain.equal(a, b)) end
-local M = { provider = "chatgpt", model = "gpt-test" }
-local provider, model = M.provider, M.model
+local M = { provider = "chatgpt", model = "gpt-test", format = "chatgpt.responses.compaction.v1" }
+local provider, model, format = M.provider, M.model, M.format
 
 -- Before the refactor, projection.change put this acceptance-time history
 -- view on the bus and the compositor sliced the checkpoint tail after decode.
@@ -27,7 +27,6 @@ local function old_projection(conversation, event)
   return input
 end
 
-local format = "chatgpt.responses.compaction.v1"
 function M.new(compatible, provider_options, on_recorded)
   local id = compatible and "restore" or "fallback"
   local fixture = require("libs.conversation-manager.service").new()
@@ -99,10 +98,12 @@ function M.new(compatible, provider_options, on_recorded)
   }
 end
 
-function M.deliver_baseline(translator, baseline, send)
-  local request = assert(translator.compact_context(baseline))
-  assert(send { from = M.provider, body = request })
-  return request.request_id
+-- What the client is asked for with this input.
+function M.request(input)
+  local request, context = input.request, input.context
+  return { model = request.model, conversation = request.conversation_id, options = request.provider_options,
+    messages = context.messages, tools = {},
+    shortened = { checkpoint = context.compaction.checkpoint, messages = context.tail_messages } }
 end
 
 return M

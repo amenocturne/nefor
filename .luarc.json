@@ -11,7 +11,7 @@
       "examples/nefor-agent/?/init.lua",
       "plugins/mag/lua/?.lua",
       "plugins/mag/lua/?/init.lua",
-      "plugins/chatgpt-provider/lua/?.lua",
+      "plugins/chatgpt/lua/?.lua",
       "plugins/openai/lua/?.lua",
       "plugins/tool-gate/lua/?.lua"
     ]

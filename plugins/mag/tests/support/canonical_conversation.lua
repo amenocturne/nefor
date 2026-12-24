@@ -24,43 +24,55 @@ local function record_write(value)
   delivered[#delivered + 1] = nefor.json.decode(nefor.json.encode(value)).body
   return true
 end
--- The real plugin, with the output of its program left to the test.
-local function plugin(name)
+local registered -- what the gate last said of its tools
+local current -- the ID of the request that is being started
+-- An ordinary table in place of a plugin. The requests are as the agent makes them.
+local function table_client()
+  return {
+    stream = function(_, request)
+      local value = { request_id = current }
+      for key, field in pairs(request) do value[key] = field end
+      record_write { body = value }
+      return { cancel = function() end }
+    end,
+    models = function(_, reply) reply { models = {}, context_windows = {} } end,
+  }
+end
+-- The real plugin of this kind, with the output of its program left to the test.
+local function plugin(name, kind)
   nefor.spawn = function()
     return { write = function(_, line) return record_write(nefor.json.decode(line)) end }
   end
-  local client = require("openai").start { name=name, base_url="http://unused" }
-  local side = require("libs.compositors.provider").agent_side(name, client, { conversations=service:reader() })
-  return { to_plugin = function(events) for _, event in ipairs(events) do side.handle(event.body) end end }
+  return require(kind).start { name=name, base_url="http://unused" }
 end
-local function provider(name, translator)
-  if not providers[name] and translator == "openai" then
-    providers[name] = plugin(name)
-  elseif not providers[name] then
-    providers[name]=require("libs.compositors.translated-provider").spawn_spec(name, {}, {
-      translator=require(translator or "libs.compositors.openai-translator").translator, tool_gate="tool-gate",
-      selected_provider=function() return name end,
-      conversations=service:reader(),
-    })
-    providers[name].send = record_write
+local function tell(name, kind, body)
+  local side = providers[name]
+  if not side then
+    local client = kind == "table" and table_client() or plugin(name, kind)
+    side = require("libs.compositors.provider").agent_side(name, client, { conversations=service:reader() })
+    providers[name] = side
+    if registered then side.handle(registered) end
   end
-  return providers[name]
+  current = body.request_id
+  side.handle(body)
 end
-function _G.canonical_stock_install(build, specs, translator)
-  return build(settlements, specs, translator, canonical_test_handle)
+function _G.canonical_stock_install(build, specs, kind)
+  return build(settlements, specs, kind, canonical_test_handle)
 end
-function canonical_test_handle(source, body, translator, payload)
+-- `kind`: which provider answers, "openai" or "chatgpt" for a plugin, or "table".
+function canonical_test_handle(source, body, kind, payload)
+  if body.kind == "tool.register" then registered = body end
   emitted, delivered = {}, {}
   local env={type="event",from=source,ts="test",body=body}
   manager.receive_msg{origin=payload and "step" or source,payload=payload or nefor.json.encode(env)}
   if body.kind=="conversation.compaction.prepare.request" then
-    provider(body.provider,translator).to_plugin({env})
+    tell(body.provider, kind, body)
   end
   local cursor=1
   while cursor<=#emitted do
     local event=emitted[cursor]; cursor=cursor+1
     if event.body.kind=="conversation.provider.invoke" then
-      provider(event.body.provider,translator).to_plugin({event})
+      tell(event.body.provider, kind, event.body)
     end
     assert(event.body.kind~="conversation.fact.rejected",nefor.json.encode(event.body))
     assert(event.body.kind~="conversation.query.rejected",nefor.json.encode(event.body))

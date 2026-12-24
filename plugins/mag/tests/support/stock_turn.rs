@@ -23,7 +23,7 @@ impl StockTurn {
         let build: Function = lua.load(include_str!("stock_turn.lua")).eval().unwrap();
         let install: Function = lua.globals().get("canonical_stock_install").unwrap();
         let receive = install
-            .call((build, lua.to_value(&specs).unwrap(), peer.translator))
+            .call((build, lua.to_value(&specs).unwrap(), peer.kind))
             .unwrap();
         Self { receive }
     }

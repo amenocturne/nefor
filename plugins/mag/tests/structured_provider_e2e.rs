@@ -6,7 +6,7 @@
 //! runtime owns canonical draft validation and typed completion, while its public provider request
 //! stays thin. The harness runs the shipped canonical manager and provider compositor in Lua,
 //! services append acknowledgments and preparation/context reads, and delivers the compositor's
-//! native request to the provider process through the translator’s send function. The providers still own their HTTP
+//! native request to the provider process. The providers still own their HTTP
 //! request controls. The local servers only inspect the resulting wire request and return a
 //! deterministic draft-edit and standalone-submission tool calls.
 
@@ -696,7 +696,7 @@ async fn run_case(kind: ProviderKind, answer: AnswerCase) {
         send_event(
             &mut provider_in,
             "engine",
-            object(json!({"kind": format!("{}.auth.set", kind.name()), "token": "test-token"})),
+            object(json!({"kind": "token.set", "token": "test-token"})),
         )
         .await;
     }
@@ -730,7 +730,7 @@ async fn run_case(kind: ProviderKind, answer: AnswerCase) {
 
     let mut manager = canonical_conversation_service::CanonicalConversation::new(match kind {
         ProviderKind::OpenAi => "openai",
-        ProviderKind::ChatGpt => "chatgpt-provider",
+        ProviderKind::ChatGpt => "chatgpt",
     });
     let stock =
         matches!(answer, AnswerCase::Text).then(|| stock_turn::StockTurn::new(&manager, &[]));
@@ -800,7 +800,7 @@ async fn run_case(kind: ProviderKind, answer: AnswerCase) {
             .native_request
             .take()
             .expect("actual provider compositor native request");
-        // plugins/openai numbers its requests itself, and its program knows nothing of the agent.
+        // The plugins number their requests themselves, and their programs know nothing of the agent.
         let native_id = private_request["request_id"].clone();
         let expected_messages = context_messages(&all_facts);
         assert!(
@@ -828,30 +828,18 @@ async fn run_case(kind: ProviderKind, answer: AnswerCase) {
         assert_eq!(projected, expected_projected);
         send_event(&mut provider_in, "conversation-manager", private_request).await;
 
-        let completion_kind = format!("{}.completion.event", kind.name());
         let completed = loop {
             let Some(mut body) =
                 read_outgoing(&mut provider_out, "structured provider completion").await
             else {
                 continue;
             };
-            if matches!(kind, ProviderKind::OpenAi) && body.get("request_id") == Some(&native_id) {
-                let event = body.insert("kind".into(), json!(completion_kind)).unwrap();
-                body.insert("event".into(), event);
-                body.insert("request_id".into(), json!(request_id));
-            }
-            assert_ne!(
-                body.get("kind").and_then(Value::as_str),
-                Some("completion.event"),
-                "provider process must publish its configured canonical kind"
-            );
-            if body.get("kind").and_then(Value::as_str) != Some(&completion_kind) {
+            if body.get("request_id") != Some(&native_id) {
                 continue;
             }
-            assert_eq!(
-                body.get("request_id").and_then(Value::as_str),
-                Some(request_id.as_str())
-            );
+            let event = body.remove("kind").unwrap();
+            body.insert("event".into(), event);
+            body.insert("request_id".into(), json!(request_id));
             assert_ne!(
                 body.get("event").and_then(Value::as_str),
                 Some("failed"),

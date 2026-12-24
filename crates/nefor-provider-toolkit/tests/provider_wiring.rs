@@ -6,17 +6,11 @@ fn production(source: &str) -> &str {
 fn every_provider_client_is_built_through_shared_trust() {
     let production_sources = [
         production(include_str!("../../../plugins/openai/src/main.rs")),
+        production(include_str!("../../../plugins/chatgpt/src/main.rs")),
+        production(include_str!("../../../plugins/chatgpt/src/auth/oauth.rs")),
+        production(include_str!("../../../plugins/chatgpt/src/auth/refresh.rs")),
         production(include_str!(
-            "../../../plugins/chatgpt-provider/src/main.rs"
-        )),
-        production(include_str!(
-            "../../../plugins/chatgpt-provider/src/auth/oauth.rs"
-        )),
-        production(include_str!(
-            "../../../plugins/chatgpt-provider/src/auth/refresh.rs"
-        )),
-        production(include_str!(
-            "../../../plugins/chatgpt-provider/src/responses/mod.rs"
+            "../../../plugins/chatgpt/src/responses/mod.rs"
         )),
     ];
     let combined = production_sources.join("\n");
@@ -32,11 +26,5 @@ fn every_provider_client_is_built_through_shared_trust() {
             .matches("nefor_provider_toolkit::http::client_builder()")
             .count()
             >= 3
-    );
-    assert!(
-        combined
-            .matches("nefor_provider_toolkit::http::client()?")
-            .count()
-            >= 2
     );
 }

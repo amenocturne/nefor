@@ -128,7 +128,12 @@ return function(root, packages, programs, settings, providers, launch, sessions)
   -- names one that doesn't exist would only find out when it calls it. And with a wrong
   -- name for the tool that starts workflows, no agent would get the results of its own.
   local sources = { agent.workflows.source, table.unpack(tools.sources) }
-  for _, provider in ipairs(agent.providers) do sources[#sources + 1] = provider.source end
+  for _, provider in ipairs(agent.providers) do
+    if provider.tools then
+      add(provider.tools)
+      sources[#sources + 1] = provider.tools.source
+    end
+  end
   agent.tool_readiness, err = require("libs.tool").validate_toolsets(prompts.toolsets, sources, prompts.workflow_tool)
   if err then return nil, err end
 

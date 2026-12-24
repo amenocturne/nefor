@@ -53,51 +53,38 @@ add("message_completed", { message_id = "image" })
 message("question", "user", "continue from this image")
 local question = "question"
 
-local function check(context, adapter, compatible)
+-- What the plugin writes to its program for a request that the bus asks for.
+local function check(context, plugin, compatible)
   local before = json.encode(context)
   local expected = compatible and context.tail_messages or context.messages
-  local factory = adapter == "chatgpt" and require("chatgpt-provider").translator or provider.translator
-  local spec = require("libs.compositors.translated-provider").spawn_spec(adapter, { "unused" }, {
-    translator = factory,
-    selected_provider = function() return adapter end,
+  local lines = {}
+  nefor.spawn = function()
+    return { write = function(_, line)
+      lines[#lines + 1] = line
+      return true
+    end }
+  end
+  local client = require(plugin).start { name = "chatgpt", base_url = "http://unused" }
+  local side = require("libs.compositors.provider").agent_side("chatgpt", client, {
     conversations = { context = function() return context end },
-    tool_gate = "gate",
   })
-  local row
-  function spec.send(value)
-    assert(value.from == adapter and not row)
-    local count = #_delivered_log
-    assert(nefor.engine.record_write(adapter, json.encode(value)))
-    row = assert(_delivered_log[count + 1])
-    return true
-  end
-  spec.to_plugin({ { from = "conversation-manager", body = {
-    kind = "conversation.provider.invoke",
-    approval_policy = "Default",
-    request_id = "request",
-    provider = adapter,
-    model = "model",
-    conversation_id = "wire",
-    tools = { "read_image" },
-  } } })
-  local actual
+  side.handle { kind = "conversation.provider.invoke", approval_policy = "Default", request_id = "request",
+    provider = "chatgpt", model = "model", conversation_id = "wire", tools = { "read_image" } }
+  assert(#lines == 1)
+  local request = json.decode(lines[1]).body
   if compatible then
-    assert(row.body.messages == nil)
-    assert(row.body.conversation_context.messages == nil)
-    assert(domain.equal(row.body.conversation_context.compaction.checkpoint, context.compaction.checkpoint))
-    actual = row.body.conversation_context.tail_messages
+    assert(domain.equal(request.checkpoint, context.compaction.checkpoint.artifact.items))
   else
-    assert(row.body.conversation_context == nil)
-    actual = row.body.messages
+    assert(request.checkpoint == nil)
   end
-  assert(#actual == #expected)
-  local _, copies = json.encode(row.body):gsub(image.data, "")
-  assert(copies == 1, "the frame carries the media once")
+  assert(#request.messages == #expected)
+  local _, copies = lines[1]:gsub(image.data, "")
+  assert(copies == 1, "the line carries the media once")
   local saw_image, saw_opaque = false, false
   for index, source in ipairs(expected) do
-    local wire = actual[index]
+    local wire = request.messages[index]
     assert(wire.role == source.role and domain.equal(wire.content, source.content))
-    assert(wire.tool_call_id == source.tool_call_id and wire.tool_name == source.tool_name)
+    assert(wire.tool_call_id == source.tool_call_id)
     assert(domain.equal(wire.provider_context, source.provider_context))
     assert(wire.chunks == nil and wire.structured == nil and wire.text == nil and wire.history_id == nil)
     if source.role == "tool" then
@@ -105,25 +92,17 @@ local function check(context, adapter, compatible)
       saw_image = true
     elseif source.id == "call" then
       local call = wire.tool_calls[1]
-      assert(call.id == "image-call" and call["function"].name == "read_image")
-      assert(domain.equal(json.decode(call["function"].arguments), { path = "synthetic.png" }))
+      assert(call.id == "image-call")
+      local called = call["function"] or call
+      local arguments = called.arguments
+      if type(arguments) == "string" then arguments = json.decode(arguments) end
+      assert(called.name == "read_image" and domain.equal(arguments, { path = "synthetic.png" }))
       assert(domain.equal(wire.provider_context, opaque))
       saw_opaque = true
     end
   end
   assert(saw_image and saw_opaque)
-  if adapter == "chatgpt" then
-    local translator = factory(adapter)
-    local plan = assert(translator.compact_context({ request = { request_id = "compact", conversation_id = "wire",
-      provider = adapter, model = "model", trigger = "manual" }, context = context }))
-    assert(domain.equal(plan.messages, actual), "compaction and completion consume the same model messages")
-    if compatible then
-      assert(domain.equal(plan.model_context_artifact, context.compaction.checkpoint.artifact))
-    else
-      assert(plan.model_context_artifact == nil)
-    end
-  end
-  assert(json.encode(context) == before, "lowering must not mutate canonical projections")
+  assert(json.encode(context) == before, "a request must not change the conversation")
 end
 
 local context = projection.context(store:peek("wire"))

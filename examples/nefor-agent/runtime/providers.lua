@@ -9,42 +9,10 @@ local provider_history = require("libs.provider-history")
 
 local M = {}
 
--- === The programs ===
-
-local function flag(command, name, value)
-  if value == nil then return end
-  command[#command + 1] = name
-  command[#command + 1] = tostring(value)
-end
-
-local function append(command, more)
-  for _, argument in ipairs(more or {}) do command[#command + 1] = argument end
-end
-
-M.command = {}
-
--- A script written with libs.mock-provider.
-function M.command.mock(binary, provider, root, lua_root)
-  local script = provider.mock_script
-  if script:sub(1, 1) ~= "/" then script = root .. "/" .. script end
-  return { binary, "--name", provider.name, "--script", script, "--lua-root", lua_root }
-end
-
--- It lists its models itself, and the person picks one with /model.
-function M.command.chatgpt(binary, provider)
-  local command = { binary, "--name", provider.name }
-  flag(command, "--base-url", provider.base_url)
-  flag(command, "--response-headers-timeout-ms", provider.response_headers_timeout_ms)
-  flag(command, "--stream-idle-timeout-ms", provider.stream_idle_timeout_ms)
-  append(command, provider.extra_args)
-  return command
-end
-
--- By `kind`: the program, the translator of a provider that has no plugin yet, what an
--- entry must have, and what else it can have.
+-- By `kind`: the program, what an entry must have, and what else it can have.
 local KINDS = {
-  mock = { binary = "mock-plugin", translator = "libs.mock-provider.translator", needs = "mock_script" },
-  chatgpt = { binary = "chatgpt-provider", translator = "chatgpt-provider", has_tools = true,
+  mock = { binary = "mock-plugin", needs = "mock_script" },
+  chatgpt = { binary = "chatgpt-provider",
     fields = { "base_url", "response_headers_timeout_ms", "stream_idle_timeout_ms", "extra_args" } },
   openai = { binary = "openai-provider", needs = "base_url",
     fields = { "static_token", "reports_cost", "transport_retry", "model", "extra_args" } },
@@ -65,13 +33,7 @@ M.usage = {}
 function M.usage.chatgpt(usage_id)
   return {
     exposures = { { usage_id = usage_id, initial = { kind = "unknown" } } },
-    subscription = {
-      usage_id = usage_id,
-      request_kind = "chatgpt.usage.requested",
-      updated_kind = "chatgpt.usage.updated",
-      error_kind = "chatgpt.usage.error",
-      extract = require("chatgpt-provider").usage_reading,
-    },
+    subscription = { usage_id = usage_id },
   }
 end
 
@@ -181,10 +143,16 @@ function M.follow_selection(initial)
   return function() return provider end
 end
 
--- The services of kind `openai` come from a plugin, plugins/openai. It gives a client that
--- talks to one, and knows nothing of this agent. The actor around the client brings what is
--- the agent's: the conversation, the tools, the cost.
-local function openai_actor(provider, program, agent)
+-- === By kind, the actor of an entry ===
+--
+-- A plugin gives a client that talks to a service, and knows nothing of this agent. The
+-- actor around the client brings what is the agent's: the conversation, the tools, the cost.
+-- `agent` are its options, and `program` the path of the plugin's program.
+
+local make = {}
+
+-- plugins/openai, for every service that speaks its protocol.
+function make.openai(provider, program, agent)
   local key = provider.static_token or os.getenv("OPENAI_PROVIDER_API_KEY")
   if key == "" then key = nil end
   agent.model, agent.has_key = provider.model, key ~= nil
@@ -197,14 +165,34 @@ local function openai_actor(provider, program, agent)
   end, agent)
 end
 
--- ChatGPT and the mock have only a program, and a translator between the messages every
--- actor knows and those of the program.
-local function translated_actor(provider, program, agent, opts)
-  local kind = KINDS[provider.kind]
-  agent.translator = require(kind.translator).translator
-  agent.tool_gate = kind.has_tools and opts.tool_gate or nil
+-- plugins/chatgpt. It lists its models itself, and the person picks one with /model. Its
+-- agents can also look at the web.
+function make.chatgpt(provider, program, agent, opts)
+  local client
+  local actor = provider_actor.new(provider.name, function(hooks)
+    client = require("chatgpt").start {
+      name = provider.name, base_url = provider.base_url, program = program, arguments = provider.extra_args,
+      response_headers_timeout_ms = provider.response_headers_timeout_ms,
+      stream_idle_timeout_ms = provider.stream_idle_timeout_ms,
+      on_account = hooks.on_account, on_limits = hooks.on_limits,
+      on_ready = hooks.on_ready, on_stderr = hooks.on_stderr, on_exit = hooks.on_exit,
+    }
+    return client
+  end, agent)
+  actor.tools = require("libs.tool").actor {
+    gate = opts.tool_gate, source = require("libs.web-tools").source(provider.name, client),
+  }
+  return actor
+end
+
+-- The mock has only a program, which runs a script written with libs.mock-provider, and a
+-- translator between the messages every actor knows and those of the program.
+function make.mock(provider, program, agent, opts)
+  agent.translator = require("libs.mock-provider.translator").translator
   agent.selected_provider = M.follow_selection(opts.settings.provider)
-  local command = M.command[provider.kind](program, provider, opts.root, opts.lua_root)
+  local script = provider.mock_script
+  if script:sub(1, 1) ~= "/" then script = opts.root .. "/" .. script end
+  local command = { program, "--name", provider.name, "--script", script, "--lua-root", opts.lua_root }
   local spec, err = translated_provider.spawn_spec(provider.name, command, agent)
   if err then return nil, err end
   return translated_provider.json_lines(spec)
@@ -220,8 +208,7 @@ function M.actors(chosen, opts)
     local agent = { conversations = provider_history.new(), project_skill_notice = opts.project_skills }
     local usage_id = M.usage_id(provider)
     if usage_id then agent.usage, agent.request_additions = M.usage[provider.kind](usage_id) end
-    local make = provider.kind == "openai" and openai_actor or translated_actor
-    local actor, err = make(provider, opts.binaries[KINDS[provider.kind].binary], agent, opts)
+    local actor, err = make[provider.kind](provider, opts.binaries[KINDS[provider.kind].binary], agent, opts)
     if err then return nil, err end
     -- Every request of such an agent would fail.
     if provider.name == opts.settings.provider and opts.settings.compaction_policy.kind ~= "Disabled"

@@ -6,7 +6,7 @@ pub(crate) fn install(lua: &Lua) {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
     let package: Table = lua.globals().get("package").unwrap();
     let current: String = package.get("path").unwrap();
-    package.set("path", format!("{0}/examples/nefor-agent/?.lua;{0}/lua/?.lua;{0}/lua/?/init.lua;{0}/plugins/openai/lua/?/init.lua;{0}/plugins/chatgpt-provider/lua/?.lua;{0}/plugins/chatgpt-provider/lua/?/init.lua;{current}", root.display())).unwrap();
+    package.set("path", format!("{0}/examples/nefor-agent/?.lua;{0}/lua/?.lua;{0}/lua/?/init.lua;{0}/plugins/openai/lua/?/init.lua;{0}/plugins/chatgpt/lua/?/init.lua;{current}", root.display())).unwrap();
     let receive: mlua::Function = lua
         .load(
             r#"
@@ -42,11 +42,9 @@ pub(crate) fn install(lua: &Lua) {
         .unwrap();
 }
 
-pub(crate) fn handle(lua: &Lua, body: &Map<String, Value>, translator: &str) -> Value {
+pub(crate) fn handle(lua: &Lua, body: &Map<String, Value>, kind: &str) -> Value {
     let f: mlua::Function = lua.globals().get("canonical_test_handle").unwrap();
-    let output: LuaValue = f
-        .call(("mag", lua.to_value(body).unwrap(), translator))
-        .unwrap();
+    let output: LuaValue = f.call(("mag", lua.to_value(body).unwrap(), kind)).unwrap();
     lua.from_value(output).unwrap()
 }
 

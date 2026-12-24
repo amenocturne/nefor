@@ -456,7 +456,7 @@ async fn check_interrupted_authored_stream(delta: Option<&str>, text: &str) {
     .unwrap();
     let mut child = spawn_mag(scratch.path()).await;
     let (mut stdin, mut reader) =
-        regression_conversation_process::attach(&mut child, PROVIDER, None);
+        regression_conversation_process::attach(&mut child, "table", None);
     expect_ready(&mut reader).await;
     let object = |value: Value| value.as_object().expect("event object").clone();
     send_event(&mut stdin, object(json!({
@@ -582,7 +582,7 @@ async fn actor_free_result_has_an_output_arrival() {
     let scratch = tempfile::tempdir().expect("temp data dir");
     let mut child = spawn_mag(scratch.path()).await;
     let (mut stdin, mut reader) =
-        regression_conversation_process::attach(&mut child, "chatgpt-provider", None);
+        regression_conversation_process::attach(&mut child, "table", None);
     expect_ready(&mut reader).await;
     let item = json!({"kind":"primitive", "name":"String"});
     let list = json!({"kind":"list", "item":item});
@@ -634,7 +634,7 @@ async fn assert_survivor(shape: ResultShape) {
     let mut synthetic_result = None;
     let mut child = spawn_mag(scratch.path()).await;
     let (mut stdin, mut reader) =
-        regression_conversation_process::attach(&mut child, "chatgpt-provider", None);
+        regression_conversation_process::attach(&mut child, "table", None);
 
     let stderr = child.stderr.take().expect("stderr");
     tokio::spawn(async move {
@@ -1204,7 +1204,7 @@ async fn worktree_create_persists_opens_and_rejects_implicit_reuse() {
 
     let mut child = spawn_mag(&data_dir).await;
     let (mut stdin, mut reader) =
-        regression_conversation_process::attach(&mut child, "chatgpt-provider", None);
+        regression_conversation_process::attach(&mut child, "table", None);
     expect_ready(&mut reader).await;
 
     let create_artifact = load_worktree_program(
@@ -1306,7 +1306,7 @@ async fn project_build_process_restart_hit_and_cold_load_equivalence() {
         let data = tempfile::tempdir().unwrap();
         let mut child = spawn_mag(data.path()).await;
         let (mut stdin, mut reader) =
-            regression_conversation_process::attach(&mut child, "chatgpt-provider", None);
+            regression_conversation_process::attach(&mut child, "table", None);
         expect_ready(&mut reader).await;
         for kind in ["mag.build", "mag.load"] {
             send_event(
@@ -1437,7 +1437,7 @@ async fn run_authored_tools(
     }
     let mut child = spawn_mag(temp.path()).await;
     let (mut stdin, mut reader) =
-        regression_conversation_process::attach(&mut child, PROVIDER, None);
+        regression_conversation_process::attach(&mut child, "table", None);
     expect_ready(&mut reader).await;
     let object = |v: Value| v.as_object().expect("event object").clone();
     send_event(
@@ -2186,7 +2186,7 @@ async fn check_authored_model(case: ModelCase) {
     let mut native_users = std::collections::BTreeSet::new();
     let (mut stdin, mut reader) = regression_conversation_process::attach_with_backend(
         &mut child,
-        PROVIDER,
+        "table",
         None,
         move |request| {
             let messages = request["messages"].as_array().unwrap();

@@ -1,20 +1,17 @@
 package.path = table.concat({ ROOT .. '/lua/?.lua', ROOT .. '/lua/?/init.lua',
-  ROOT .. '/plugins/chatgpt-provider/lua/?/init.lua', package.path }, ';')
+  ROOT .. '/plugins/chatgpt/lua/?/init.lua', package.path }, ';')
 local actor = require('core.actor')
 local emit = require('core.envelope').emit_as
 local protocol = require('nefor.provider_protocol')
-local agent = require('libs.compositors.translated-provider')
-local adapter = require('chatgpt-provider')
 actor.install()
 
 local shared = not OWNED and require('libs.conversation-manager.service').new()
 local selected, model, cid, seq = 'alias-a', 'gpt-test', 'ordered-conversation', 0
 for _, name in ipairs({ 'alias-a', 'alias-b' }) do
-  actor.spawn(agent.json_lines(assert(agent.spawn_spec(name, { PROVIDER_BINARY, '--name', name, '--base-url', ENDPOINT }, {
-    conversations = shared and shared:reader() or require('libs.provider-history').new {},
-    selected_provider = function() return selected end,
-    translator = adapter.translator, tool_gate = 'unused-gate', static_token = 'witness-' .. name,
-  }))))
+  actor.spawn(require('libs.compositors.provider').new(name, function(hooks)
+    return require('chatgpt').start { name = name, program = PROVIDER_BINARY, base_url = ENDPOINT,
+      token = 'witness-' .. name, on_ready = hooks.on_ready, on_account = hooks.on_account }
+  end, { conversations = shared and shared:reader() or require('libs.provider-history').new {} }))
 end
 
 local function fact(kind, fields)

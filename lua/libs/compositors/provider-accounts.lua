@@ -1,8 +1,8 @@
 -- What a provider's accounts have used, answered by the provider's actor.
 --
 -- There are two kinds of account. A plan's limits belong to the provider: its
--- process is asked for a reading, and also reports one when it learns of a
--- change. A session's cost is counted here: the process reports what each
+-- client is asked for them, and also reports them when it learns of a
+-- change. A session's cost is counted here: the client reports what each
 -- response cost, and each charge is published once, as is the moment the total
 -- can't be told any more. A resumed session reads both again and arrives at
 -- the same answer.
@@ -11,9 +11,8 @@
 --
 --   exposures      { { usage_id, initial } }: every account this provider
 --                  answers for, named `<provider>/<account>`.
---   subscription   { usage_id, request_kind, updated_kind, error_kind, extract }:
---                  how to ask the process for the plan's limits, and how to
---                  read its answer.
+--   subscription   { usage_id }: which one is the plan. Only for a client that
+--                  has `limits`.
 --   contributions  { { usage_id, extension, currency, event_kind, byok_extension } }:
 --                  which field of a response's usage is its price, and the kind
 --                  its charge is published as. `byok_extension` names the field
@@ -69,14 +68,12 @@ local function price(rule, body)
   return amount
 end
 
--- `publish(body)` sends a message from the provider; `deliver(body)` hands one
--- to its process and returns `true`, or `nil, err`.
-function M.new(provider, usage, publish, deliver)
+-- `publish(body)` sends a message from the provider.
+function M.new(provider, usage, publish, client)
   local readings = {} -- the latest reading of each account
   local ledgers = {} -- { rule, charges, total, unknown } of each counted account
   local ledger_by_kind = {}
   local subscription = usage.subscription
-  local subscription_asked = false
 
   for _, exposure in ipairs(usage.exposures or {}) do
     local id = exposure.usage_id
@@ -86,8 +83,7 @@ function M.new(provider, usage, publish, deliver)
     readings[id] = exposure.initial
   end
   if subscription then
-    assert(readings[subscription.usage_id] and subscription.request_kind and subscription.updated_kind
-      and subscription.error_kind and subscription.extract, "provider usage: invalid subscription")
+    assert(readings[subscription.usage_id] and client.limits, "provider usage: invalid subscription")
   end
   for index, rule in ipairs(usage.contributions or {}) do
     assert(readings[rule.usage_id] and rule.extension and rule.currency and rule.event_kind,
@@ -120,7 +116,7 @@ function M.new(provider, usage, publish, deliver)
       unknown = readings[rule.usage_id].reason }
   end
 
-  -- The one place a charge is counted, whether the process has just reported
+  -- The one place a charge is counted, whether the client has just reported
   -- it or it was saved in an earlier run. A response is charged once, however
   -- often its usage is reported. Returns whether the charge is new.
   local function count(ledger, completion_id, amount)
@@ -135,22 +131,28 @@ function M.new(provider, usage, publish, deliver)
     return true
   end
 
+  local accounts = {}
+
   local function subscription_read(reading)
-    subscription_asked = false
     readings[subscription.usage_id] = reading
     publish_readings { subscription.usage_id }
   end
 
-  local accounts = {}
+  -- What is left of the plan, asked for or not.
+  function accounts.limits_changed(limits)
+    if subscription then
+      subscription_read { kind = "subscription", plan = limits.plan, windows = limits.windows, credits = limits.credits }
+    end
+  end
 
-  -- The process's own account messages, by kind.
-  accounts.from_process = subscription and {
-    [subscription.updated_kind] = function(body) subscription_read(subscription.extract(body)) end,
-    [subscription.error_kind] = function(body) subscription_read { kind = "unknown", reason = body.message } end,
-  } or {}
+  -- When nobody has asked, a failure is no news.
+  function accounts.refresh_limits()
+    if not subscription then return end
+    client:limits(function(limits) if limits then accounts.limits_changed(limits) end end)
+  end
 
   -- Answers with what is known. Limits that were never read are asked for, and
-  -- published when the process reports them.
+  -- published when they arrive.
   function accounts.answer(query)
     local known, unread = {}, false
     for _, id in ipairs(query.usage_ids or {}) do
@@ -162,9 +164,10 @@ function M.new(provider, usage, publish, deliver)
     end
     publish_readings(known)
     if unread then
-      subscription_asked = true
-      local ok, err = deliver { kind = subscription.request_kind }
-      if not ok then subscription_read { kind = "unknown", reason = err.message } end
+      client:limits(function(limits, err)
+        if limits then return accounts.limits_changed(limits) end
+        subscription_read { kind = "unknown", reason = err.code == "lost" and "provider_transport_lost" or err.message }
+      end)
     end
   end
 
@@ -211,11 +214,6 @@ function M.new(provider, usage, publish, deliver)
     else
       give_up(ledger, "malformed_contribution_record")
     end
-  end
-
-  -- The process is gone and won't answer.
-  function accounts.process_lost()
-    if subscription_asked then subscription_read { kind = "unknown", reason = "provider_transport_lost" } end
   end
 
   function accounts.reading(id) return readings[id] end

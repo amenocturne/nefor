@@ -21,56 +21,6 @@ fn repo_root() -> PathBuf {
 }
 
 #[test]
-fn example_chatgpt_command_has_no_web_search_bypass_and_compositor_advertises_routed_tools() {
-    let lua = Lua::new();
-    install_stub_nefor(&lua).expect("install nefor stub");
-    set_package_path(&lua).expect("set package.path");
-    lua.load(
-        r#"
-        local command = require("runtime.providers").command
-        local argv = command.chatgpt("/bin/chatgpt-provider", {
-          name = "chatgpt", base_url = "http://localhost",
-          web_search = "cached", extra_args = { "--future", "value" },
-        })
-        local expected = {
-          "/bin/chatgpt-provider", "--name", "chatgpt",
-          "--base-url", "http://localhost", "--future", "value",
-        }
-        assert(#argv == #expected)
-        for i, value in ipairs(expected) do assert(argv[i] == value) end
-
-        local spec = require("libs.compositors.translated-provider").spawn_spec(
-          "chatgpt", { "/bin/true" }, {
-            selected_provider = function() return "chatgpt" end,
-            translator = require("chatgpt-provider").translator, tool_gate = "selected-gate",
-            conversations = { context = function() return { messages = {} } end },
-          })
-        spec.to_plugin({{ type = "event", from = "selected-gate", body = {
-          kind = "selected-gate.hello",
-        } }})
-        local sent = _test.sent()
-        assert(#sent == 1)
-        assert(sent[1].kind == "selected-gate.tools.advertise")
-        assert(sent[1].body.source == "chatgpt")
-        assert(#sent[1].body.tools == 6)
-        local expected_tools = {
-          web_search = true, web_open = true, web_click = true,
-          web_find = true, web_image_search = true, web_screenshot = true,
-        }
-        for _, web in ipairs(sent[1].body.tools) do
-          assert(expected_tools[web.name])
-          expected_tools[web.name] = nil
-          assert(web.execution.kind == "routed")
-          assert(web.execution.provider == nil)
-        end
-        assert(next(expected_tools) == nil)
-        "#,
-    )
-    .exec()
-    .expect("verify ChatGPT command and provider-owned advertisement");
-}
-
-#[test]
 fn openai_lowering_rejects_non_object_canonical_tool_arguments() {
     let lua = Lua::new();
     install_stub_nefor(&lua).expect("install nefor stub");
@@ -127,190 +77,6 @@ fn install_compaction_fixture(lua: &Lua) {
     )
     .exec()
     .expect("install accepted compaction fixture");
-}
-
-#[test]
-fn provider_adapter_owns_universal_compaction_lifecycle() {
-    let lua = Lua::new();
-    install_stub_nefor(&lua).expect("install nefor stub");
-    set_package_path(&lua).expect("set package.path");
-    install_compaction_fixture(&lua);
-    lua.load(
-        r#"
-        local accepted_compaction, pending = compaction_fixture()
-        local op = require("libs.compositors.translated-provider")
-        local spec = op.spawn_spec("chatgpt", { "/bin/true" }, {
-          selected_provider = function() return "chatgpt" end,
-          translator = require("chatgpt-provider").translator, tool_gate = "tool-gate",
-          conversations = { context = function() error("must not read the live head") end,
-            accepted_compaction = accepted_compaction },
-        })
-        spec.to_plugin({{ type = "event", from = "conversation-manager",
-          body = pending("chatgpt", "gpt-5.6-sol", "compact-1") }})
-        local delivered = _test.delivered()
-        assert(#delivered == 1 and delivered[1].kind == "chatgpt.compaction.request")
-        local request = delivered[1].body
-        assert(request.conversation_id == "lead" and request.request_id == "compact-1")
-        assert(request.model == "gpt-5.6-sol" and request.trigger == "manual")
-        assert(#request.messages == 1 and request.messages[1].content == "frozen context")
-
-        local retry = { type = "event", from = "chatgpt", body = { kind = "chatgpt.compaction.retry",
-          request_id = "compact-1", attempt = 1, delay_ms = 3200, message = "HTTP 503 Service Unavailable" } }
-        spec.from_plugin({retry})
-        local notice = _test.sent()
-        assert(#notice == 1 and notice[1].kind == "chat.toast" and notice[1].body.id == "compact-1")
-        assert(notice[1].body.text == "Compaction retries in 4 s: HTTP 503 Service Unavailable")
-        assert(notice[1].body.ttl_ms > 3200, "the notice lasts until the next attempt")
-
-        spec.from_plugin({{
-          type = "event", from = "chatgpt",
-          body = {
-            kind = "chatgpt.compaction.result",
-            request_id = "compact-1",
-            model = "gpt-5.6-sol",
-            model_context_artifact = {
-              kind = "responses.compaction",
-              items = {{ type = "compaction", encrypted_content = "sealed" }},
-            },
-          },
-        }})
-        local sent = _test.sent()
-        assert(#sent == 1)
-        spec.from_plugin({retry})
-        assert(#_test.sent() == 0, "a settled compaction reports no retry")
-        assert(sent[1].kind == "conversation.context.compact.complete")
-        assert(sent[1].body.request_id == "compact-1")
-        local checkpoint = sent[1].body.checkpoint
-        assert(checkpoint.format == "chatgpt.responses.compaction.v1")
-        assert(checkpoint.artifact.items[1].encrypted_content == "sealed")
-
-        spec.to_plugin({{ type = "event", from = "conversation-manager",
-          body = pending("chatgpt", "gpt-5.6-sol", "compact-failure") }})
-        local failure = { type = "event", from = "chatgpt", body = {
-          kind = "chatgpt.compaction.result", request_id = "compact-failure",
-          error = { code = "provider_unavailable", message = "service unavailable" } } }
-        spec.from_plugin({failure, failure})
-        sent = _test.sent()
-        assert(#sent == 1 and sent[1].kind == "conversation.context.compact.failed")
-        assert(sent[1].body.request_id == "compact-failure" and sent[1].body.conversation_id == "lead")
-        assert(sent[1].body.error.code == "provider_unavailable" and sent[1].body.error.message == "service unavailable")
-        "#,
-    )
-    .exec()
-    .expect("drive universal compaction lifecycle");
-}
-
-#[test]
-fn provider_adapter_normalizes_structured_compaction_errors() {
-    let lua = Lua::new();
-    install_stub_nefor(&lua).expect("install nefor stub");
-    set_package_path(&lua).expect("set package.path");
-    install_compaction_fixture(&lua);
-    lua.load(
-        r#"
-        local accepted_compaction, pending = compaction_fixture()
-        package.preload["refusing-provider"] = function()
-          return { translator = function(name)
-            local t = require("libs.compositors.openai-translator").translator(name)
-            t.compaction_capability = function() return {kind="supported"} end
-            t.compact_context = function()
-              return nil, { code = "request_shape_invalid", message = "bad compaction request",
-                detail = { field = "model" } }
-            end
-            return t
-          end }
-        end
-        local op = require("libs.compositors.translated-provider")
-        local spec = op.spawn_spec("broken", { "/bin/true" }, {
-          selected_provider = function() return "broken" end,
-          translator = require("refusing-provider").translator,
-          conversations = { context = function() error("must not read the live head") end,
-            accepted_compaction = accepted_compaction },
-        })
-        spec.to_plugin({{ type = "event", from = "conversation-manager",
-          body = pending("broken", "m", "compact-table-error") }})
-        local sent = _test.sent()
-        assert(#sent == 1)
-        assert(sent[1].kind == "conversation.context.compact.failed")
-        assert(sent[1].body.error.code == "request_shape_invalid")
-        assert(sent[1].body.error.message == "bad compaction request")
-        assert(sent[1].body.error.detail.field == "model")
-        assert(not sent[1].body.error.message:find("table: 0x", 1, true))
-        "#,
-    )
-    .exec()
-    .expect("normalize table-valued compaction error");
-}
-
-#[test]
-fn provider_adapter_recovers_the_concrete_missing_model_failure() {
-    let lua = Lua::new();
-    install_stub_nefor(&lua).expect("install nefor stub");
-    set_package_path(&lua).expect("set package.path");
-    install_compaction_fixture(&lua);
-    lua.load(
-        r#"
-        local accepted_compaction, pending = compaction_fixture()
-        package.preload["returning-provider"] = function()
-          return { translator = function(name)
-            local t = require("libs.compositors.openai-translator").translator(name)
-            t.compaction_capability = function() return {kind="supported"} end
-            t.compact_context = function()
-              return nil, { code = "provider_compaction_failed",
-                message = "no model configured for this request",
-                context = { field = "model", provider = name } }
-            end
-            return t
-          end }
-        end
-        local spec = require("libs.compositors.translated-provider").spawn_spec("returned", { "/bin/true" }, {
-          selected_provider = function() return "returned" end,
-          translator = require("returning-provider").translator,
-          conversations = { context = function() error("must not read the live head") end,
-            accepted_compaction = accepted_compaction },
-        })
-        spec.to_plugin({{ type = "event", from = "conversation-manager",
-          body = pending("returned", "m", "compact-returned-error") }})
-        local failure = _test.sent()[1].body.error
-        assert(failure.code == "provider_compaction_failed")
-        assert(failure.message:find("no model configured", 1, true))
-        assert(failure.detail.field == "model" and failure.detail.provider == "returned")
-        assert(not failure.message:find("table: 0x", 1, true))
-        "#,
-    )
-    .exec()
-    .expect("recover concrete missing-model compaction failure");
-}
-
-#[test]
-fn unsupported_provider_returns_universal_compaction_failure() {
-    let lua = Lua::new();
-    install_stub_nefor(&lua).expect("install nefor stub");
-    set_package_path(&lua).expect("set package.path");
-    install_compaction_fixture(&lua);
-    lua.load(
-        r#"
-        local accepted_compaction, pending = compaction_fixture()
-        local op = require("libs.compositors.translated-provider")
-        local spec = op.spawn_spec("ollama", { "/bin/true" }, {
-          selected_provider = function() return "ollama" end,
-          translator = require("libs.compositors.openai-translator").translator,
-          conversations = { context = function() error("must not read the live head") end,
-            accepted_compaction = accepted_compaction },
-        })
-        spec.to_plugin({{ type = "event", from = "conversation-manager",
-          body = pending("ollama", "m", "compact-2") }})
-        local sent = _test.sent()
-        assert(#sent == 1)
-        assert(sent[1].kind == "conversation.context.compact.failed")
-        assert(sent[1].body.error.code == "compaction_unsupported")
-        assert(sent[1].body.error.message == "context compaction is not supported by ollama")
-        assert(not sent[1].body.error.message:find("table: 0x", 1, true))
-        assert(#_test.delivered() == 0)
-        "#,
-    )
-    .exec()
-    .expect("unsupported compaction failure");
 }
 
 #[test]
@@ -411,259 +177,6 @@ fn provider_adapter_keeps_expanded_requests_private_and_reports_generic_events()
     )
     .exec()
     .expect("drive private provider request lifecycle");
-}
-
-#[test]
-fn provider_usage_compositor_preserves_generic_ledger_invariants() {
-    let lua = Lua::new();
-    install_stub_nefor(&lua).expect("install nefor stub");
-    set_package_path(&lua).expect("set package.path");
-    lua.load(
-        r#"
-        local provider = require("libs.compositors.translated-provider")
-        local function options()
-          return {
-            selected_provider = function() return "meter" end,
-            translator = require("libs.compositors.openai-translator").translator,
-            conversations = { context = function() return { messages = {} } end,
-              watermark = function() return 0 end },
-            usage = {
-              exposures = {
-                { usage_id = "meter/native", initial = { kind = "unknown" } },
-                { usage_id = "meter/a", initial = { kind = "unknown" } },
-                { usage_id = "meter/b", initial = { kind = "unknown" } },
-              },
-              subscription = {
-                usage_id = "meter/native", request_kind = "meter.native.request",
-                updated_kind = "meter.native.updated", error_kind = "meter.native.error",
-                extract = function(snapshot)
-                  return { kind = "subscription", remaining = snapshot.remaining }
-                end,
-              },
-              contributions = {
-                { usage_id = "meter/a", extension = "cost_a", currency = "USD",
-                  event_kind = "meter.usage.a.recorded" },
-                { usage_id = "meter/b", extension = "cost_b", byok_extension = "byok_b",
-                  currency = "EUR", event_kind = "meter.usage.b.recorded" },
-              },
-            },
-          }
-        end
-
-        local spec = provider.spawn_spec("meter", { "/bin/true" }, options())
-        local function invoke(target, id)
-          target.to_plugin({{ type = "event", from = "conversation-manager", body = {
-            kind = "conversation.provider.invoke", approval_policy = "Default", provider = "meter",
-            request_id = id, conversation_id = "c", watermark = 0 } }})
-        end
-        local function report(target, id, event, fields)
-          local body = { kind = "meter.completion.event", request_id = id, event = event }
-          for key, value in pairs(fields or {}) do body[key] = value end
-          target.from_plugin({{ type = "event", from = "meter", body = body }})
-        end
-        local function charge(target, id, completion_id, extensions)
-          invoke(target, id)
-          report(target, id, "usage", { completion_id = completion_id, usage = { extensions = extensions } })
-          report(target, id, "completed")
-        end
-
-        -- A provider hello remains independently observable when it cannot
-        -- produce a model acknowledgement. Usage initialization may follow
-        -- on ready and through the provider-native snapshot without consuming
-        -- or standing in for that liveness event.
-        spec.from_plugin({{ type = "event", from = "meter", body = {
-          kind = "meter.hello", name = "meter", version = "test" } }})
-        local hello = _test.sent()
-        assert(#hello == 1 and hello[1].kind == "meter.hello")
-        assert(hello[1].body.name == "meter")
-        spec.from_plugin({{ type = "event", from = "meter", body = {
-          kind = "meter.ready" } }})
-        assert(#_test.sent() == 0)
-        spec.from_plugin({{ type = "event", from = "meter", body = {
-          kind = "meter.native.updated", remaining = 84 } }})
-        assert(spec._internals.accounts.reading("meter/native").remaining == 84)
-        local change = _test.sent()
-        assert(#change == 1 and change[1].kind == "account_usage.values")
-        assert(#change[1].body.values == 1 and change[1].body.values[1].usage.remaining == 84)
-        local readiness = require("libs.startup-readiness")._new {
-          required_plugins = { "meter" }, required_tools = {},
-        }
-        readiness.observe(hello[1].body, false)
-        assert(readiness.snapshot().ready)
-        -- Exercise the actual generic completion-event shape emitted by the Rust
-        -- provider: token facts and opaque extensions live under `usage`.
-        invoke(spec, "r1")
-        _test.delivered()
-        _test.sent()
-        spec.from_plugin({{ type = "event", from = "meter", body = {
-          kind = "meter.completion.event", event = "usage", request_id = "r1",
-          completion_id = "same-completion", usage = { prompt_tokens = 11, completion_tokens = 7,
-            extensions = { cost_a = 1e-7, cost_b = 2e-7, byok_b = false } } } }})
-        assert(spec._internals.accounts.reading("meter/a").amount == "0.0000001")
-        assert(spec._internals.accounts.reading("meter/b").amount == "0.0000002")
-        local sent = _test.sent()
-        local saw_a, saw_b = false, false
-        for _, event in ipairs(sent) do
-          if event.kind == "meter.usage.a.recorded" then
-            saw_a = event.body.amount == "0.0000001" and event.body.currency == "USD"
-          elseif event.kind == "meter.usage.b.recorded" then
-            saw_b = event.body.amount == "0.0000002" and event.body.currency == "EUR"
-          elseif event.kind == "conversation.provider.event.reported" then
-            assert(event.body.latest_response_usage == nil, "the response is not known to have completed")
-          end
-        end
-        assert(saw_a and saw_b)
-        spec.from_plugin({{ type = "event", from = "meter", body = {
-          kind = "meter.completion.event", event = "completed", request_id = "r1",
-          model = "one" } }})
-        local completed = _test.sent()
-        assert(#completed == 1 and completed[1].kind == "conversation.provider.event.reported")
-        assert(completed[1].body.latest_response_usage.total_tokens == 18 and completed[1].body.model == "one")
-
-        -- Generic usage is provisional until a successful response; failure
-        -- and late terminals cannot publish it as completed occupancy.
-        local occupancy_options = options()
-        occupancy_options.usage = nil
-        local occupancy = provider.spawn_spec("meter", { "/bin/true" }, occupancy_options)
-        occupancy.to_plugin({{ type = "event", from = "conversation-manager", body = {
-          kind = "conversation.provider.invoke", approval_policy = "Default", provider = "meter", model = "one",
-          request_id = "failed-usage", conversation_id = "c", watermark = 0 } }})
-        _test.delivered()
-        _test.sent()
-        for _, event in ipairs({
-          { event = "usage", usage = { input_tokens = 900, output_tokens = 100 } },
-          { event = "error", message = "failed response" },
-          { event = "completed", usage = { total_tokens = 1000 } },
-        }) do
-          event.kind = "meter.completion.event"
-          event.request_id = "failed-usage"
-          occupancy.from_plugin({{ type = "event", from = "meter", body = event }})
-          for _, emitted in ipairs(_test.sent()) do
-            assert(emitted.body.latest_response_usage == nil,
-              "failed or stale generic usage must not become occupancy")
-          end
-        end
-
-        -- A contradiction makes only its own total unknown, for the rest of the session.
-        invoke(spec, "r2")
-        report(spec, "r2", "usage", { completion_id = "same-completion",
-          usage = { extensions = { cost_a = 0.5, cost_b = 2e-7, byok_b = false } } })
-        assert(spec._internals.accounts.reading("meter/a").reason == "completion_id_conflict")
-        charge(spec, "r3", "later-valid", { cost_a = 1, cost_b = 3e-7, byok_b = false })
-        assert(spec._internals.accounts.reading("meter/a").kind == "unknown")
-        assert(spec._internals.accounts.reading("meter/b").amount == "0.0000005")
-
-        -- A query is answered with what is known; an unknown account is
-        -- requested from the peer and published when it arrives.
-        local function query(...)
-          _test.sent(); _test.delivered()
-          spec.to_plugin({{ type = "event", from = "nefor-tui", body = {
-            kind = "account_usage.query", usage_ids = { ... } } }})
-          return _test.sent(), _test.delivered()
-        end
-        spec.from_plugin({{ type = "event", from = "meter", body = {
-          kind = "meter.native.error", message = "not connected" } }})
-        local answers, requests = query("meter/native", "meter/b", "other/total")
-        assert(#requests == 1 and requests[1].kind == "meter.native.request" and #answers == 1)
-        assert(#answers[1].body.values == 1 and answers[1].body.values[1].usage_id == "meter/b")
-        spec.from_plugin({{ type = "event", from = "meter", body = {
-          kind = "meter.native.updated", remaining = 42 } }})
-        answers = _test.sent()
-        assert(#answers == 1 and answers[1].body.values[1].usage.remaining == 42)
-        answers, requests = query("meter/native", "meter/b")
-        assert(#requests == 0 and #answers == 1 and #answers[1].body.values == 2)
-        answers, requests = query("other/total")
-        assert(#requests == 0 and #answers == 0)
-        spec.from_plugin({{ type = "event", from = "meter", body = {
-          kind = "meter.native.error", message = "temporarily unavailable" } }})
-        assert(_test.sent()[1].body.values[1].usage.reason == "temporarily unavailable")
-
-        -- A stopped provider still answers: the account cannot be read.
-        query("meter/native")
-        spec.process_lost(spec.name)
-        assert(_test.sent()[1].body.values[1].usage.reason == "provider_transport_lost")
-        local deliver = nefor.engine.record_write
-        nefor.engine.record_write = function() return nil, { code = "writer_closed", message = "stopped" } end
-        answers = query("meter/native")
-        assert(#answers == 1 and answers[1].body.values[1].usage.reason == "stopped")
-        nefor.engine.record_write = deliver
-
-        -- A resumed session counts its saved charges without publishing each one,
-        -- and its next response adds to them.
-        local function saved(id, amount, sender)
-          return { origin = "step", payload = nefor.json.encode {
-            type = "event", from = sender or "meter", body = { kind = "meter.usage.a.recorded",
-              usage_id = "meter/a", contribution_id = id, amount = amount, currency = "USD" } } }
-        end
-        local resumed = provider.spawn_spec("meter", { "/bin/true" }, options())
-        local charges = {
-          saved("one", "0.1"),
-          saved("two", "0.2"),
-          saved("one", "0.1"),
-          saved("elsewhere", "9", "other"),
-        }
-        resumed.read_old(charges, #charges)
-        assert(#_test.sent() == 0)
-        assert(resumed._internals.accounts.reading("meter/a").amount == "0.3")
-        charge(resumed, "more", "three", { cost_a = 99.7000001, cost_b = 1, byok_b = false })
-        assert(resumed._internals.accounts.reading("meter/a").amount == "100.0000001")
-
-        -- Malformed durable data makes the total unknown and later valid records cannot heal it.
-        local replayed = provider.spawn_spec("meter", { "/bin/true" }, options())
-        local damaged = { saved("bad", "free"), saved("good", "0.5") }
-        replayed.read_old(damaged, #damaged)
-        assert(replayed._internals.accounts.reading("meter/a").reason
-          == "malformed_contribution_record")
-
-        -- A late charge after cancellation still counts, but cannot account for B.
-        local concurrent = provider.spawn_spec("meter", { "/bin/true" }, options())
-        _test.sent()
-        _test.delivered()
-        for _, id in ipairs({ "A", "B" }) do
-          invoke(concurrent, id)
-          assert(_test.delivered()[1].body.request_id == id)
-        end
-        concurrent.to_plugin({{ type = "event", from = "conversation-manager", body = {
-          kind = "conversation.provider.cancel", request_id = "A" } }})
-        assert(_test.delivered()[1].kind == "meter.completion.cancel")
-        report(concurrent, "A", "usage", { completion_id = "charge-A",
-          usage = { extensions = { cost_a = 0.25, cost_b = 1, byok_b = false } } })
-        assert(concurrent._internals.accounts.reading("meter/a").amount == "0.25")
-        report(concurrent, "B", "completed", { model = "one" })
-        local total = concurrent._internals.accounts.reading("meter/a")
-        assert(total.kind == "unknown" and total.reason == "authoritative_usage_missing",
-          "B completed without usage; got " .. total.kind .. " " .. tostring(total.amount or total.reason))
-
-        -- The session file says so too, so a reopened session doesn't show the 0.25.
-        local lost = {}
-        charge(concurrent, "later", "charge-later", { cost_a = 1, cost_b = 1, byok_b = false })
-        local reopened = provider.spawn_spec("meter", { "/bin/true" }, options())
-        local rows = {}
-        for _, row in ipairs(_test.sent()) do
-          if row.body.unknown then lost[row.body.usage_id] = row.body.request_id end
-          rows[#rows + 1] = { origin = "step",
-            payload = nefor.json.encode { type = "event", from = row.from, body = row.body } }
-        end
-        reopened.read_old(rows, #rows)
-        for _, id in ipairs({ "meter/a", "meter/b" }) do
-          assert(lost[id] == "B")
-          local live, again = concurrent._internals.accounts.reading(id), reopened._internals.accounts.reading(id)
-          assert(live.kind == again.kind and live.reason == again.reason and live.amount == again.amount, id)
-        end
-
-        -- Config errors are rejected while constructing the compositor.
-        local invalid = options()
-        invalid.usage.contributions[1].event_kind = nil
-        local ok = pcall(provider.spawn_spec, "meter", { "/bin/true" }, invalid)
-        assert(not ok)
-        local duplicate_ledger = options()
-        duplicate_ledger.usage.contributions[2].usage_id = "meter/a"
-        ok = pcall(provider.spawn_spec, "meter", { "/bin/true" }, duplicate_ledger)
-        assert(not ok)
-        "#,
-    )
-    .exec()
-    .expect("provider-owned usage fold");
 }
 
 #[test]
@@ -914,18 +427,11 @@ fn set_package_path(lua: &Lua) -> mlua::Result<()> {
     let example_str = example.display().to_string();
     let lua_root = lua_dir();
     let lua_root_str = lua_root.display().to_string();
-    let chatgpt_lua = repo_root()
-        .join("plugins")
-        .join("chatgpt-provider")
-        .join("lua");
-    let chatgpt_lua_str = chatgpt_lua.display().to_string();
     let script = format!(
         r#"
         package.path = table.concat({{
           "{example}/?.lua",
           "{example}/?/init.lua",
-          "{chatgpt_lua}/?.lua",
-          "{chatgpt_lua}/?/init.lua",
           "{lua_root}/?.lua",
           "{lua_root}/?/init.lua",
           package.path,
@@ -943,7 +449,6 @@ fn set_package_path(lua: &Lua) -> mlua::Result<()> {
         "#,
         example = example_str,
         lua_root = lua_root_str,
-        chatgpt_lua = chatgpt_lua_str,
     );
     lua.load(&script).exec()
 }
@@ -1019,7 +524,7 @@ fn routed_provider_refusal_is_local_until_process_loss() {
       end
       local spec = require("libs.compositors.translated-provider").spawn_spec("owner", {"/bin/true"}, {
         selected_provider = function() return "owner" end,
-        translator=require("chatgpt-provider").translator, tool_gate="tool-gate", conversations={
+        translator=require("libs.mock-provider.compacting").translator, conversations={
           context=function() return {messages={{role="user", content="context"}}, watermark=1} end,
           watermark=function() return 1 end,
           accepted_compaction=accepted_compaction,
@@ -1098,136 +603,30 @@ fn routed_provider_refusal_is_local_until_process_loss() {
     "#).exec().expect("routed provider local failure observation");
 }
 
-#[test]
-fn replaceable_compaction_uses_frozen_prefix_and_settles_once() {
-    let lua = Lua::new();
-    install_stub_nefor(&lua).expect("install nefor stub");
-    set_package_path(&lua).expect("set package.path");
-    install_compaction_fixture(&lua);
-    lua.load(r#"
-      local accepted_compaction, pending = compaction_fixture()
-      local prefix_seen
-      package.preload["alternate-compactor"] = function()
-        return {translator=function(name, opts)
-          local t = require("libs.compositors.openai-translator").translator(name, opts)
-          t.compaction_capability = function() return {kind="supported"} end
-          t.compact_context = function(input)
-            prefix_seen = input.context.messages[1].content
-            return {kind=name..".compaction.request",request_id=input.request.request_id,
-              conversation_id=input.request.conversation_id,model=input.request.model,messages=input.context.messages}
-          end
-          t.compaction_checkpoint = function(body, request)
-            return {provider=name,model=request.model,format="alternate.scalar.v1",artifact=body.model_context_artifact}
-          end
-          t.kinds.compaction_result = name..".compaction.result"
-          return t
-        end}
-      end
-      local spec=require("libs.compositors.translated-provider").spawn_spec("alternate",{"/bin/true"},{
-        selected_provider = function() return "alternate" end,
-        translator=require("alternate-compactor").translator,conversations={
-          context=function() error("must not reread mutable head") end, accepted_compaction=accepted_compaction}})
-      local context={messages={{role="user",content="frozen prefix"}}}
-      local env={type="event",from="conversation-manager",body=pending("alternate", "m", "r", context)}
-      spec.to_plugin({env})
-      assert(prefix_seen=="frozen prefix")
-      assert(#_test.delivered()==1)
-      local terminal={type="event",from="alternate",body={kind="alternate.compaction.result",model="m",model_context_artifact="opaque scalar"}}
-      terminal.body.request_id="wrong"
-      spec.from_plugin({terminal})
-      assert(#_test.sent()==0,"wrong request must not settle")
-      terminal.body.request_id="r"
-      spec.from_plugin({terminal,terminal})
-      local sent=_test.sent()
-      assert(#sent==1)
-      assert(sent[1].kind=="conversation.context.compact.complete")
-      assert(sent[1].body.checkpoint.artifact=="opaque scalar")
-      assert(sent[1].body.epoch_id=="epoch" and sent[1].body.history_id=="m1")
-    "#).exec().expect("alternate opaque compactor settlement");
-}
-
-#[test]
-fn compaction_cancellation_targets_only_the_matching_request_and_late_terminal_is_inert() {
-    let lua = Lua::new();
-    install_stub_nefor(&lua).expect("install nefor stub");
-    set_package_path(&lua).expect("set package.path");
-    install_compaction_fixture(&lua);
-    lua.load(r#"
-      local accepted_compaction, pending = compaction_fixture()
-      local spec=require("libs.compositors.translated-provider").spawn_spec("chatgpt",{"/bin/true"},{
-        selected_provider = function() return "chatgpt" end,
-        translator=require("chatgpt-provider").translator,tool_gate="gate",conversations={context=function() error("no reread") end, accepted_compaction=accepted_compaction}})
-      local env={type="event",from="conversation-manager",body=pending("chatgpt", "m", "cancel")}
-      spec.to_plugin({env})
-      assert(#_test.delivered()==1)
-      local function failed(id)
-        spec.to_plugin({{type="event",from="conversation-manager",body={kind="conversation.projection.delta",
-          conversation_id="lead",sequence=9,change={kind="context_compaction_failed",request_id=id}}}})
-      end
-      failed("another")
-      assert(#_test.sent()==0 and #_test.delivered()==0)
-      failed("cancel")
-      local delivered=_test.delivered()
-      assert(#_test.sent()==0, "the conversation has already recorded the cancel")
-      assert(#delivered==1 and delivered[1].kind=="chatgpt.compaction.cancel" and delivered[1].body.request_id=="cancel")
-      spec.from_plugin({{type="event",from="chatgpt",body={kind="chatgpt.compaction.result",
-        request_id="cancel",model="m",model_context_artifact={items={{type="compaction",encrypted_content="late"}}}}}})
-      assert(#_test.sent()==0)
-    "#).exec().expect("correlated cancellation and replay safety");
-}
-
-#[test]
-fn adapter_preparation_waits_for_observed_regular_capacity_without_polling() {
-    let lua = Lua::new();
-    install_stub_nefor(&lua).expect("install nefor stub");
-    set_package_path(&lua).expect("set package.path");
-    lua.load(r#"
-      local op=require("libs.compositors.translated-provider")
-      local opts={selected_provider=function() return "chatgpt" end,translator=require("chatgpt-provider").translator,tool_gate="gate",conversations={context=function() return {} end}}
-      local spec=op.spawn_spec("chatgpt",{"/bin/true"},opts)
-      local input={provider="chatgpt",model="m",policy={soft_percent=60,step_percent=10,hard_percent=90}}
-      local function prepare(target, id)
-        target.to_plugin({{type="event",from="mag",body={kind="conversation.compaction.prepare.request",
-          request_id=id,provider=input.provider,model=input.model,policy=input.policy}}})
-        for _,e in ipairs(_test.sent()) do
-          if e.kind=="conversation.compaction.prepared" and e.body.request_id==id then return e.body.outcome end
-        end
-      end
-      assert(prepare(spec, "first")==nil and prepare(spec, "second")==nil, "nothing is guessed before the list arrives")
-      local delivered=_test.delivered()
-      assert(#delivered==1 and delivered[1].kind=="chatgpt.models.list_requested")
-      spec.from_plugin({{type="event",from="chatgpt",body={kind="chatgpt.models.listed",models={"m","bad"},
-        context_windows={m=123456},max_context_windows={bad=999999,m=999999}}}})
-      local ready={}
-      for _,e in ipairs(_test.sent()) do
-        if e.kind=="conversation.compaction.prepared" then ready[e.body.request_id]=e.body.outcome end
-      end
-      for _,id in ipairs({"first","second"}) do
-        assert(ready[id].kind=="Ready" and ready[id].regular_window==123456 and ready[id].capability.kind=="supported")
-      end
-      assert(prepare(spec, "known").regular_window==123456)
-      input.model="bad"
-      assert(prepare(spec, "missing").error.code=="compaction_capacity_missing")
-      assert(#_test.delivered()==0)
-      local unsupported=op.spawn_spec("openai",{"/bin/true"},{selected_provider=function() return "openai" end,translator=require("libs.compositors.openai-translator").translator,conversations={context=function() return {} end}})
-      input.provider="openai"
-      assert(prepare(unsupported, "thresholds").error.code=="compaction_unsupported")
-      input.policy=nil
-      assert(prepare(unsupported, "disabled").capability.kind=="unsupported")
-      assert(#_test.delivered()==0)
-    "#).exec().expect("metadata preparation without guessed capacity or polling");
-}
-
-#[test]
-fn a_provider_of_the_agent_can_be_an_ordinary_table() {
+fn run_agent_test(file: &str) {
     let lua = Lua::new();
     install_stub_nefor(&lua).unwrap();
     set_package_path(&lua).unwrap();
-    let path = repo_root().join("tests/lua/nefor-agent/openai_test.lua");
+    let path = repo_root().join("tests/lua/nefor-agent").join(file);
     lua.load(std::fs::read_to_string(&path).unwrap())
         .set_name(path.display().to_string())
         .exec()
         .unwrap();
+}
+
+#[test]
+fn an_openai_provider_of_the_agent_can_be_an_ordinary_table() {
+    run_agent_test("openai_test.lua");
+}
+
+#[test]
+fn a_provider_counts_what_its_accounts_have_used() {
+    run_agent_test("provider_accounts_test.lua");
+}
+
+#[test]
+fn a_chatgpt_provider_of_the_agent_can_be_an_ordinary_table() {
+    run_agent_test("chatgpt_test.lua");
 }
 
 #[test]
@@ -1300,72 +699,4 @@ fn canonical_retry_reports_only_pending_current_requests() {
     )
     .exec()
     .expect("canonical progress visibility and cancellation guards");
-}
-
-#[test]
-fn provider_retry_wire_events_log_failure_diagnostics() {
-    let lua = Lua::new();
-    install_stub_nefor(&lua).expect("install nefor stub");
-    set_package_path(&lua).expect("set package.path");
-    lua.load(r#"
-      local warnings = {}
-      nefor.log.warn = function(message, fields)
-        warnings[#warnings + 1] = { message = message, fields = fields }
-      end
-      local provider = require("libs.compositors.translated-provider")
-      local function exercise(lib, name, canonical, expected_kind)
-        local spec = provider.spawn_spec(name, { "/bin/true" }, {
-          translator = require(lib).translator, tool_gate = "gate", selected_provider = function() return name end, conversations = {
-            context = function() return { messages = {}, watermark = 1 } end,
-            watermark = function() return 1 end,
-          },
-        })
-        local function emit(body)
-          spec.from_plugin({{ type = "event", from = name, body = body }})
-        end
-        emit(canonical)
-        assert(#warnings == 0, "unmatched retry must not log")
-        spec.to_plugin({{ type = "event", from = "conversation-manager", body = {
-          kind = "conversation.provider.invoke", approval_policy = "Default", provider = name,
-          request_id = canonical.request_id, conversation_id = "conversation", watermark = 1,
-        }}})
-        assert(#_test.delivered() == 1, "fixture must register a live request")
-        _test.sent()
-        emit(canonical)
-        assert(#warnings == 1 and warnings[1].message == "provider: failed attempt")
-        local fields = warnings[1].fields
-        local expected = { provider = name, request_id = canonical.request_id,
-          attempt = canonical.attempt, status = canonical.status, failure_kind = expected_kind,
-          error = canonical.failure_message }
-        for key, value in pairs(expected) do assert(fields[key] == value, key) end
-        for key, value in pairs(fields) do assert(expected[key] == value, key) end
-        local sent = _test.sent()
-        assert(#sent == 1 and sent[1].kind == "conversation.provider.event.reported")
-        local report = sent[1].body
-        assert(report.event == canonical.event and report.retry == canonical.retry)
-        assert(report.request_id == canonical.request_id and report.attempt == canonical.attempt)
-        assert((report.failure_kind or report.category) == expected_kind)
-        assert(report.failure_message == canonical.failure_message and report.status == canonical.status)
-        warnings = {}
-      end
-      exercise("libs.compositors.openai-translator", "compatible", {
-        kind = "compatible.completion.event", request_id = "completion", event = "retry",
-        attempt = 1, phase = "attempt", delay_ms = 250, status = 503, category = "server",
-        message = "server HTTP 503; round 1/2 attempt 1/3; next round 1 attempt 2 in 250ms",
-        failure_message = "HTTP 503 Service Unavailable",
-      }, "server")
-      exercise("chatgpt-provider", "chatgpt", {
-        kind = "chatgpt.completion.event", request_id = "completion", event = "retry_decision",
-        attempt = 1, retry = true, retry_reason = "retryable_provisional_failure",
-        failure_kind = "endpoint", delay_ms = 250, status = 503,
-        error = "stream error: HTTP 503: untrusted upstream text",
-        failure_message = "HTTP 503 Service Unavailable",
-      }, "endpoint")
-      exercise("chatgpt-provider", "chatgpt", {
-        kind = "chatgpt.completion.event", request_id = "completion", event = "retry_decision",
-        attempt = 2, retry = false, retry_reason = "elapsed_budget_exhausted",
-        failure_kind = "recovery_timeout", delay_ms = 0,
-        error = "stream error: recovery timed out", failure_message = "recovery timed out",
-      }, "recovery_timeout")
-    "#).exec().expect("both provider translators and compositor retry diagnostics");
 }

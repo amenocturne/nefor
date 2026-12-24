@@ -5,7 +5,7 @@ edition.workspace = true
 authors.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Shared provider transport, tool registration, HTTPS and SSE decoding"
+description = "Shared provider transport, HTTPS and SSE decoding"
 
 [dependencies]
 bytes = { workspace = true }

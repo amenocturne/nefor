@@ -109,6 +109,14 @@ fn openai_plugin_lifecycle() -> mlua::Result<()> {
 }
 
 #[test]
+fn chatgpt_plugin_lifecycle() -> mlua::Result<()> {
+    Lua::new()
+        .load(include_str!("../../plugins/chatgpt/tests/lifecycle.lua"))
+        .set_name("plugins/chatgpt/tests/lifecycle.lua")
+        .call(concat!(env!("CARGO_MANIFEST_DIR"), "/.."))
+}
+
+#[test]
 fn plugin_installs_from_local_git_and_recovers_after_a_failed_build() -> mlua::Result<()> {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     fs::create_dir_all(repo.join("tmp")).unwrap();

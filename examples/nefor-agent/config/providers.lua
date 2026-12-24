@@ -5,8 +5,8 @@
 -- the environment variable in `enable` is 1. The person can switch between those that
 -- have started with /model.
 --
--- `kind` says which program talks to the provider (runtime/providers.lua): `chatgpt`,
--- `mock`, or `openai` for the many services that speak the protocol of OpenAI's chat
+-- `kind` says how the provider is talked to (runtime/providers.lua): `chatgpt`, `mock`,
+-- or `openai` for the many services that speak the protocol of OpenAI's chat
 -- completions. To use one more of those, copy the ollama entry, or put a table like it
 -- into `extra_providers` of config/local.lua. All of them read their key from the one
 -- variable OPENAI_PROVIDER_API_KEY, unless the entry has a `static_token`. So two services

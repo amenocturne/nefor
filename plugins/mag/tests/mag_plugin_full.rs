@@ -459,11 +459,7 @@ pub mod kernel {
                     .unwrap();
                 let install: Function = lua.globals().get("canonical_stock_install").unwrap();
                 let step: Function = install
-                    .call((
-                        build,
-                        lua.to_value(&specs).unwrap(),
-                        "libs.compositors.openai-translator",
-                    ))
+                    .call((build, lua.to_value(&specs).unwrap(), "table"))
                     .unwrap();
                 // In-process callers hand the reply directly to the kernel instead
                 // of broadcasting the tool.result the stock actor also reads.
@@ -657,11 +653,8 @@ pub mod kernel {
                         stock_step(host, "mag", &body, None);
                         continue;
                     }
-                    let output = crate::canonical_conversation::handle(
-                        host.work_lua(),
-                        &body,
-                        "libs.compositors.openai-translator",
-                    );
+                    let output =
+                        crate::canonical_conversation::handle(host.work_lua(), &body, "table");
                     for event in output["events"].as_array().unwrap() {
                         host.canonical_event(
                             event["from"].as_str().unwrap(),
@@ -1097,11 +1090,8 @@ pub mod kernel {
                 let query = json!({"kind":"conversation.context.request", "view":"history",
                     "conversation_id":invoke["conversation_id"], "request_id":invoke["request_id"]});
                 let query = query.as_object().unwrap().clone();
-                let output = crate::canonical_conversation::handle(
-                    host.work_lua(),
-                    &query,
-                    "libs.compositors.openai-translator",
-                );
+                let output =
+                    crate::canonical_conversation::handle(host.work_lua(), &query, "table");
                 output["events"]
                     .as_array()
                     .unwrap()

@@ -16,7 +16,7 @@ async fn line(writer: &mut (impl AsyncWriteExt + Unpin), text: &str) {
 
 pub(crate) fn attach_with_routing(
     child: &mut Child,
-    translator: &'static str,
+    kind: &'static str,
     mut root: Option<&'static str>,
     mut observe: impl FnMut(&Map<String, Value>) + Send + 'static,
     mut forward: impl FnMut(&Value) -> bool + Send + 'static,
@@ -26,7 +26,7 @@ pub(crate) fn attach_with_routing(
     let (input, commands) = tokio::io::duplex(1024 * 1024);
     let (output, mut bus) = tokio::io::duplex(1024 * 1024);
     tokio::spawn(async move {
-        let mut peer = CanonicalConversation::new(translator);
+        let mut peer = CanonicalConversation::new(kind);
         let lua = &peer.lua.clone();
         let filter = lua
             .create_function_mut(move |lua, event: mlua::Value| {
@@ -38,7 +38,7 @@ pub(crate) fn attach_with_routing(
             r#"
             local forward = ...
             local install = canonical_stock_install
-            function canonical_stock_install(build, specs, translator)
+            function canonical_stock_install(build, specs, kind)
               return install(function(ingress, catalog, name, handle)
                 return build(ingress, catalog, name, function(...)
                   local result = handle(...)
@@ -49,7 +49,7 @@ pub(crate) fn attach_with_routing(
                   result.events = events
                   return result
                 end)
-              end, specs, translator)
+              end, specs, kind)
             end
         "#,
         )

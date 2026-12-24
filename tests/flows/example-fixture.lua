@@ -13,15 +13,13 @@ local function gate_first(actors)
   table.insert(actors, 1, gate)
 end
 
--- The mock provider lowers requests with the ChatGPT translator, which
--- supports compaction.
+-- The mock provider plays one that can shorten a conversation.
 local function compaction_translator()
   local provider = require("libs.compositors.translated-provider")
   local spawn_spec = provider.spawn_spec
   provider.spawn_spec = function(name, command, options)
     if name == "mock-plugin" then
-      options.translator = require("chatgpt-provider").translator
-      options.tool_gate = "tool-gate"
+      options.translator = require("libs.mock-provider.compacting").translator
     end
     return spawn_spec(name, command, options)
   end

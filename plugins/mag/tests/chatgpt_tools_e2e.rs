@@ -38,8 +38,11 @@ struct Peer {
 
 impl Peer {
     fn new(specs: &[Value]) -> Self {
-        let canonical = canonical_conversation_service::CanonicalConversation::new(
-            "libs.compositors.openai-translator",
+        let canonical = canonical_conversation_service::CanonicalConversation::new("table");
+        canonical_conversation::handle(
+            &canonical.lua,
+            &object(json!({"kind": "tool.register", "tools": specs})),
+            canonical.kind,
         );
         let stock = stock_turn::StockTurn::new(&canonical, specs);
         Self {
@@ -432,19 +435,17 @@ nefor.artifact.compile(topology)
             "thin invoke has no system prompt"
         );
         let native = manager.canonical.native_request.take().unwrap();
-        for body in [&request, &native] {
-            assert_eq!(body["tools"], json!(["read_file"]));
-            if let Some(specs) = body.get("tool_specs") {
-                assert_eq!(specs, &json!([]), "registered tools must not be shadowed");
-            }
+        assert_eq!(request["tools"], json!(["read_file"]));
+        if let Some(specs) = request.get("tool_specs") {
+            assert_eq!(specs, &json!([]), "registered tools must not be shadowed");
         }
-        let advertised = registered
-            .iter()
-            .find(|spec| spec["name"] == native["tools"][0])
-            .expect("provider resolves read_file from the gate's tool.register");
-        assert_eq!(advertised["owner"], "basic-tools");
-        assert_eq!(advertised["description"], read["description"]);
-        assert_eq!(advertised["parameters"], read["parameters"]);
+        // The definition comes from the gate's `tool.register`.
+        let tools = native["tools"].as_array().unwrap();
+        assert_eq!(tools.len(), 1);
+        assert_eq!(tools[0]["name"], "read_file");
+        assert_eq!(tools[0]["owner"], "basic-tools");
+        assert_eq!(tools[0]["description"], read["description"]);
+        assert_eq!(tools[0]["parameters"], read["parameters"]);
         assert!(request["request_id"].is_string());
         assert_eq!(native["request_id"], request["request_id"]);
         let history = native["messages"].as_array().unwrap();

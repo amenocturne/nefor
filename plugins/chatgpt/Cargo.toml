@@ -1,0 +1,74 @@
+[package]
+name = "chatgpt-provider"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "The program behind plugins/chatgpt: signs in to ChatGPT and talks to its Responses, search and image APIs."
+
+[lib]
+name = "chatgpt_provider"
+path = "src/lib.rs"
+
+[[bin]]
+name = "chatgpt-provider"
+path = "src/main.rs"
+test = false
+
+[dependencies]
+nefor-provider-toolkit = { path = "../../crates/nefor-provider-toolkit" }
+tokio = { workspace = true }
+tokio-util = { workspace = true, features = ["rt"] }
+thiserror = { workspace = true }
+anyhow = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls"] }
+dirs = { workspace = true }
+clap = { workspace = true, features = ["env"] }
+futures = { workspace = true }
+bytes = { workspace = true }
+uuid = { version = "1", features = ["v4"] }
+
+# OAuth flow specifics — declared here rather than via workspace because
+# no other crate in the workspace consumes them yet.
+tiny_http = "0.12"
+webbrowser = "1"
+urlencoding = "2"
+base64 = "0.22"
+sha2 = "0.10"
+rand = "0.8"
+chrono = { version = "0.4", features = ["serde"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }
+
+[dev-dependencies]
+mag = { workspace = true }
+tokio = { workspace = true }
+serde_json = { workspace = true }
+tempfile = "3"
+
+[features]
+full-tests = []
+
+[[test]]
+name = "auth_state_test"
+path = "tests/auth_state_test.rs"
+required-features = ["full-tests"]
+
+[[test]]
+name = "cancel_integration"
+path = "tests/cancel_integration.rs"
+required-features = ["full-tests"]
+
+[[test]]
+name = "routed_web_integration"
+path = "tests/routed_web_integration.rs"
+required-features = ["full-tests"]
+
+[lints]
+workspace = true

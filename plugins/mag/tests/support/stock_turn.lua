@@ -1,6 +1,6 @@
 -- The process harness supplies gate advertisements and drives external replies.
 -- Keep the private marker bytes intact until the manager takes a settlement.
-return function(settlements, specs, translator, canonical_test_handle)
+return function(settlements, specs, kind, canonical_test_handle)
   local registered = {}
   for _, spec in ipairs(specs) do registered[spec.name] = true end
   -- Observe private bodies at admission without replaying them into the fold.
@@ -66,7 +66,7 @@ return function(settlements, specs, translator, canonical_test_handle)
         if env.body.kind == "conversation.provider.invoke.request" then
           request_fires[env.body.request_id] = fire
         end
-        local result = canonical_test_handle(env.from, env.body, translator, payload)
+        local result = canonical_test_handle(env.from, env.body, kind, payload)
         for _, event in ipairs(result.events) do enqueue(nefor.json.encode(event)) end
         row.delivered = result.delivered
       end

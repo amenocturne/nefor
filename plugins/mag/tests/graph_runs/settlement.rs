@@ -26,11 +26,7 @@ fn drain_canonical(host: &RustRuntime) -> Result<Vec<Body>, crate::error::MagErr
             break;
         }
         for body in batch {
-            let output = crate::canonical_conversation::handle(
-                host.work_lua(),
-                &body,
-                "libs.compositors.openai-translator",
-            );
+            let output = crate::canonical_conversation::handle(host.work_lua(), &body, "table");
             for event in output["events"].as_array().unwrap() {
                 host.canonical_event(
                     event["from"].as_str().unwrap(),

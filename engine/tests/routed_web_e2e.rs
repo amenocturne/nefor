@@ -50,8 +50,8 @@ fn write_config(
 local ROOT = "{root}"
 package.path = table.concat({{
   ROOT .. "/lua/?.lua", ROOT .. "/lua/?/init.lua",
-  ROOT .. "/plugins/chatgpt-provider/lua/?.lua",
-  ROOT .. "/plugins/chatgpt-provider/lua/?/init.lua",
+  ROOT .. "/plugins/chatgpt/lua/?.lua",
+  ROOT .. "/plugins/chatgpt/lua/?/init.lua",
   ROOT .. "/plugins/tool-gate/lua/?.lua",
   ROOT .. "/plugins/tool-gate/lua/?/init.lua",
   package.path,
@@ -60,21 +60,17 @@ package.path = table.concat({{
 local actor = require("core.actor")
 
 actor.install()
-local provider = require("libs.compositors.translated-provider")
-local conversations = {{
-  context = function()
-    return {{ messages = {{}}, tail_messages = {{}}, watermark = 0 }}
-  end,
-}}
-actor.spawn(provider.json_lines(provider.spawn_spec("chatgpt", {{
-  "{provider_binary}", "--name", "chatgpt", "--base-url", "{endpoint}",
-}}, {{
-  selected_provider = function() return "chatgpt" end,
-  translator = require("chatgpt-provider").translator,
-  tool_gate = "tool-gate",
-  static_token = "synthetic-test-token",
-  conversations = conversations,
-}})))
+local client
+actor.spawn(require("libs.compositors.provider").new("chatgpt", function(hooks)
+  client = require("chatgpt").start {{
+    base_url = "{endpoint}", program = "{provider_binary}", token = "synthetic-test-token",
+    on_ready = hooks.on_ready, on_account = hooks.on_account,
+  }}
+  return client
+end, {{ conversations = {{}} }}))
+actor.spawn(require("libs.tool").actor {{
+  gate = "tool-gate", source = require("libs.web-tools").source("chatgpt", client),
+}})
 -- tool-gate reads `{{ from, body }}` lines and writes message bodies; this
 -- actor carries the bus to it and publishes what it writes.
 local gate
@@ -137,7 +133,7 @@ actor.spawn({{
     trace:close()
     if body.kind == "tool.register" and type(body.tools) == "table" then
       for _, tool in ipairs(body.tools) do
-        if tool.name == "web_screenshot" and tool.owner == "chatgpt" then
+        if tool.name == "web_screenshot" and tool.owner == "chatgpt-web" then
           state.advertised = true
         end
       end
@@ -146,7 +142,7 @@ actor.spawn({{
         and body.state == "connected" then
       state.connected = true
       maybe_invoke()
-    elseif body.kind == "chatgpt.tool.invoke" and body.caller_id == OUTER_ID then
+    elseif body.kind == "chatgpt-web.tool.invoke" and body.caller_id == OUTER_ID then
       state.inner_id = body.id
     elseif body.kind == "tool.result" and body.id == OUTER_ID then
       local artifact = {{
@@ -314,7 +310,7 @@ fn advertisement_gate_lua_dispatcher_client_and_outer_result_run_cross_process()
                 request
                     .respond(
                         tiny_http::Response::from_string(include_str!(
-                            "../../plugins/chatgpt-provider/tests/fixtures/web/screenshot-direct-url-failure.json"
+                            "../../plugins/chatgpt/tests/fixtures/web/screenshot-direct-url-failure.json"
                         ))
                         .with_status_code(200)
                         .with_header(

@@ -44,7 +44,7 @@ fn zero_tool_model_turn_returns_provider_error_for_unexpected_call() {
     lua.load(r#"
       local root = package.searchpath("kinds", package.path):match("^(.*)/") .. "/../../../../examples/nefor-agent"
       package.path = root .. "/?.lua;" .. root .. "/?/init.lua;" .. package.path
-      local step = canonical_stock_install(stock_build, {}, "libs.compositors.openai-translator")
+      local step = canonical_stock_install(stock_build, {}, "table")
       local absent = { present = false, value = "" }
       local rows = step("mag", { kind = "mag.model_turn", run_id = "test", node_id = "model",
         firing_id = "one", context = { scope = "fixture/run", session_id = "test" }, params = {

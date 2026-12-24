@@ -1,14 +1,14 @@
--- ChatGPT and the mock, which have no plugin with a client yet.
+-- The mock, which has no plugin with a client yet.
 --
--- Their Lua is a translator: it turns the agent's messages into those of its program and
+-- Its Lua is a translator: it turns the agent's messages into those of its program and
 -- back. This file starts the program, reads and writes its lines, and makes of the
 -- translator the client that `libs.compositors.provider` uses.
 --
 --   bus ──► to_plugin ──► translator.inbound ──► process
 --   bus ◄── from_plugin ◄── translator.outbound ◄── process
 --
--- TODO: delete this file and `openai-translator` once ChatGPT and the mock are plugins
--- like plugins/openai.
+-- TODO: delete this file and `openai-translator` once the mock is a client like that of
+-- plugins/openai.
 
 local chat_protocol = require("nefor.chat_protocol")
 local session_protocol = require("nefor.session_protocol")
@@ -27,7 +27,7 @@ local function translated_client(translator, write, send)
   local kinds = translator.kinds
   local streams, compactions = {}, {} -- by request ID
   local listing -- whoever waits for the model list
-  local client = { deliver = write }
+  local client = {}
 
   function client:stream(request, on_event)
     local invocation, own_tools = request.invocation, request.own_tools
@@ -63,7 +63,8 @@ local function translated_client(translator, write, send)
   end
 
   if translator.compaction_capability().kind == "supported" then
-    function client:compact(input, on_event)
+    function client:compact(asked, on_event)
+      local input = asked.input
       local id = input.request.request_id
       local native, failure = translator.compact_context(input)
       local written
@@ -118,8 +119,6 @@ end
 --   translator            (name, { tool_gate }) -> the provider's translator.
 --   selected_provider     () -> the provider an effort change is for when it
 --                         names none.
---   tool_gate             the gate's name; required when the translator brings tools.
---   static_token          a credential the process gets once it is up.
 function M.spawn_spec(name, command, opts)
   assert(type(name) == "string" and name ~= "", "provider.spawn_spec: name required")
   assert(type(command) == "table", "provider.spawn_spec: command must be a table")
@@ -130,11 +129,8 @@ function M.spawn_spec(name, command, opts)
     return nil, invalid_setting("provider.spawn_spec: opts.translator factory is required")
   end
   local spec
-  local translator = opts.translator(name, { tool_gate = opts.tool_gate })
-  local kinds, provider_tools = translator.kinds, translator.tool_source
-  if provider_tools and not opts.tool_gate then
-    return nil, invalid_setting("provider.spawn_spec: opts.tool_gate is required for provider-owned tools")
-  end
+  local translator = opts.translator(name)
+  local kinds = translator.kinds
 
   local function write(body)
     return spec.send { from = name, body = body }
@@ -171,11 +167,9 @@ function M.spawn_spec(name, command, opts)
   local function on(kind, handle)
     if kind then from_process[kind] = handle end
   end
-  for kind, handle in pairs(side.accounts.from_process) do on(kind, handle) end
   on(kinds.completion_event, replies.answered)
   on(kinds.compaction_result, replies.compacted)
   on(kinds.compaction_retry, replies.compaction_retried)
-  -- ChatGPT also lists its models unasked, after a login.
   on(kinds.models_listed, function(body)
     replies.listed()
     side.models_listed(body)
@@ -184,9 +178,7 @@ function M.spawn_spec(name, command, opts)
     replies.listed()
     side.models_listed(nil, { message = body.message })
   end)
-  on(kinds.ready, function()
-    if opts.static_token then send { kind = kinds.auth_set, token = opts.static_token } end
-  end)
+  on(kinds.ready, function() end)
   on(kinds.hello, function(body)
     -- Startup waits for the hello itself. The translator adds the model the
     -- process started with.
@@ -217,9 +209,7 @@ function M.spawn_spec(name, command, opts)
   -- The translator sees every message, and passes on what its process understands.
   local function forward(env)
     local body = env.body
-    if provider_tools and body.kind == opts.tool_gate .. ".hello" then
-      provider_tools.advertise(opts.tool_gate)
-    elseif body.kind == session_protocol.reasoning_selected.kind then
+    if body.kind == session_protocol.reasoning_selected.kind then
       -- A change that names no provider is for the selected one.
       body.provider = body.provider or opts.selected_provider()
     end
@@ -232,9 +222,6 @@ function M.spawn_spec(name, command, opts)
     elseif native.kind == kinds.models_list_requested then
       local ok, err = write(native)
       if not ok then publish(chat_protocol.models_list_failed { provider = name, message = err.message }) end
-    elseif native.kind == kinds.web_request then
-      local ok, err = write(native)
-      if not ok then provider_tools.result(native.id, { error = err.message }) end
     else
       send(native)
     end
@@ -250,7 +237,6 @@ function M.spawn_spec(name, command, opts)
   spec = {
     name = name,
     command = command,
-    source = provider_tools,
     compaction_capability = side.compaction_capability,
     from_plugin = from_plugin,
     to_plugin = to_plugin,
@@ -258,7 +244,6 @@ function M.spawn_spec(name, command, opts)
     read_old = side.read_old,
     process_lost = function(peer)
       if peer ~= name then return end
-      side.accounts.process_lost()
       if selecting then selection_failed("Provider model selection delivery failed", "unknown") end
       replies.process_lost()
     end,
@@ -292,7 +277,6 @@ function M.json_lines(spec)
     end,
   }
   plugin.read_old = spec.read_old
-  plugin.source = spec.source
   plugin.compaction_capability = spec.compaction_capability
   spec.send = plugin.send
   plugin.process_lost = spec.process_lost

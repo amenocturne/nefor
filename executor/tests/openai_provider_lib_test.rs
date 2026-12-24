@@ -16,10 +16,6 @@ fn lua_dir() -> PathBuf {
     repo_root().join("lua")
 }
 
-fn chatgpt_plugin_lua_dir() -> PathBuf {
-    repo_root().join("plugins/chatgpt-provider/lua")
-}
-
 fn lua_with_lib() -> Lua {
     let lua = Lua::new();
     install_stub_nefor(&lua).expect("install nefor stub");
@@ -118,19 +114,19 @@ fn install_stub_nefor(lua: &Lua) -> mlua::Result<()> {
 }
 
 fn set_package_path(lua: &Lua) -> mlua::Result<()> {
-    let chatgpt_plugin = chatgpt_plugin_lua_dir();
+    let plugins = repo_root().join("plugins");
     let core = lua_dir();
     let script = format!(
         r#"
         package.path = table.concat({{
-          "{chatgpt_plugin}/?.lua",
-          "{chatgpt_plugin}/?/init.lua",
+          "{plugins}/openai/lua/?/init.lua",
+          "{plugins}/chatgpt/lua/?/init.lua",
           "{core}/?.lua",
           "{core}/?/init.lua",
           package.path,
         }}, ";")
         "#,
-        chatgpt_plugin = chatgpt_plugin.display(),
+        plugins = plugins.display(),
         core = core.display(),
     );
     lua.load(&script).exec()
@@ -392,23 +388,6 @@ fn inbound_chat_model_set_returns_bare_body() {
 }
 
 #[test]
-fn chatgpt_native_usage_is_hidden_from_the_public_translator_output() {
-    let lua = lua_with_lib();
-    let outbound: Value = lua
-        .load(
-            r#"
-            local t = require("chatgpt-provider").translator("chatgpt")
-            return t.outbound({ type = "event", from = "chatgpt", body = {
-              kind = "chatgpt.usage.updated", rate_limit = {}
-            }})
-            "#,
-        )
-        .eval()
-        .expect("eval");
-    assert!(matches!(outbound, Value::Nil));
-}
-
-#[test]
 fn universal_tool_calls_are_lowered_only_at_provider_boundary() {
     let lua = lua_with_lib();
     let (name, arguments): (String, String) = lua
@@ -427,139 +406,6 @@ fn universal_tool_calls_are_lowered_only_at_provider_boundary() {
         .expect("lower universal tool call");
     assert_eq!(name, "read_file");
     assert_eq!(arguments, r#"{"path":"x"}"#);
-}
-
-#[test]
-fn chatgpt_direct_completion_lowers_manager_history_without_dropping_run_input() {
-    let lua = lua_with_lib();
-    let (kind, input, no_duplicate, name, arguments, encrypted): (
-        String,
-        String,
-        bool,
-        String,
-        String,
-        String,
-    ) = lua
-        .load(
-            r#"
-            local chatgpt = require("chatgpt-provider")
-            local t = chatgpt.translator("chatgpt")
-            local request = t.complete({
-                request_id = "request-1",
-            }, {
-                messages = {
-                    { role = "user", content = "earlier input" },
-                    {
-                        role = "assistant", content = "",
-                        tool_calls = {{
-                            id = "call-1", name = "read_file",
-                            arguments = { path = "x" }, status = "call_completed",
-                        }},
-                        provider_context = {
-                            provider = "chatgpt",
-                            format = "chatgpt.responses.output_items.v1",
-                            model = "gpt-5.6-sol",
-                            artifact = { items = {{
-                                type = "reasoning", encrypted_content = "sealed",
-                            }} },
-                        },
-                    },
-                    { role = "user", content = "current input" },
-                },
-                tail_messages = {
-                    { role = "user", content = "current input" },
-                },
-            })
-            local call = request.messages[2].tool_calls[1]
-            return request.kind, request.messages[3].content,
-                   request.conversation_context == nil,
-                   call["function"].name, call["function"].arguments,
-                   request.messages[2]
-                     .provider_context.artifact.items[1].encrypted_content
-            "#,
-        )
-        .eval()
-        .expect("lower direct ChatGPT completion request");
-    assert_eq!(kind, "chatgpt.completion.request");
-    assert_eq!(input, "current input");
-    assert!(no_duplicate);
-    assert_eq!(name, "read_file");
-    assert_eq!(arguments, r#"{"path":"x"}"#);
-    assert_eq!(encrypted, "sealed");
-}
-
-#[test]
-fn chatgpt_compaction_plan_restores_only_its_opaque_checkpoint() {
-    let lua = lua_with_lib();
-    let (restored, count, first_role): (bool, i64, String) = lua
-        .load(
-            r#"
-            local chatgpt = require("chatgpt-provider")
-            local t = chatgpt.translator("chatgpt")
-            local plan = assert(t.compact_context({
-                -- The compaction request names the provider and model it is for;
-                -- a checkpoint is restored only for that same pair.
-                request = { request_id = "compact-1", provider = "chatgpt", model = "gpt-test" },
-                context = {
-                    messages = {{ role = "user", content = "old" }},
-                    tail_messages = {{ role = "user", content = "new" }},
-                    compaction = { checkpoint = {
-                        provider = "chatgpt",
-                        model = "gpt-test",
-                        format = "chatgpt.responses.compaction.v1",
-                        artifact = { items = {{ type = "compaction", encrypted_content = "sealed" }} },
-                    }},
-                },
-            }))
-            assert(plan.messages[1].content == "new")
-            return plan.model_context_artifact.items[1].encrypted_content == "sealed", #plan.messages, plan.messages[1].role
-            "#,
-        )
-        .eval()
-        .expect("plan compaction");
-    assert!(restored);
-    assert_eq!(count, 1);
-    assert_eq!(first_role, "user");
-}
-
-#[test]
-fn chatgpt_compaction_plan_falls_back_to_full_context_for_foreign_checkpoint() {
-    let lua = lua_with_lib();
-    let (restored, content, other_model): (bool, String, bool) = lua
-        .load(
-            r#"
-            local chatgpt = require("chatgpt-provider")
-            local t = chatgpt.translator("chatgpt")
-            local request = { request_id = "compact-1", provider = "chatgpt", model = "gpt-test" }
-            local function context(checkpoint)
-                return {
-                    messages = {{ role = "user", content = "full" }},
-                    tail_messages = {{ role = "user", content = "tail" }},
-                    compaction = { checkpoint = checkpoint },
-                }
-            end
-            local plan = assert(t.compact_context({ request = request, context = context({
-                provider = "another-provider",
-                model = "gpt-test",
-                format = "private.v1",
-                artifact = { items = {} },
-            }) }))
-            -- This adapter's own checkpoint made for another model is foreign too.
-            local other = assert(t.compact_context({ request = request, context = context({
-                provider = "chatgpt",
-                model = "gpt-other",
-                format = "chatgpt.responses.compaction.v1",
-                artifact = { items = {{ type = "compaction", encrypted_content = "sealed" }} },
-            }) }))
-            assert(other.messages[1].content == "full")
-            return plan.model_context_artifact ~= nil, plan.messages[1].content, other.model_context_artifact ~= nil
-            "#,
-        )
-        .eval()
-        .expect("fallback compaction plan");
-    assert!(!restored);
-    assert_eq!(content, "full");
-    assert!(!other_model);
 }
 
 #[test]
