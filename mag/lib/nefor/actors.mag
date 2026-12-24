@@ -2,6 +2,7 @@ import nefor.graph as g
 import nefor.graph.named as named
 import nefor.nudges as nudges
 import nefor.tools as tools
+import nefor.toolsets as toolsets
 // Building agent nodes, for a configuration's own agent module. Workflows do
 // not use this module directly: a configuration wraps agent in a module that
 // names its own models.
@@ -60,17 +61,14 @@ let resolve_agent_spec<M>: fn(fn(M) -> AuthoredModel, AgentConfig<M>) -> nefor.l
   }
 }
 
-// A worker may receive deferred results from one explicitly named example agent
-// tool. This selects feedback wiring, not tool access or approval.
-type WorkflowStart = Disabled | Tool(String)
-type WorkerConfig<M> {agent: AgentConfig<M>, workflow_start: WorkflowStart}
-
 // An agent node: it receives an I as its task and produces Ok(O), or
 // Error(AgentError) when it ends without a result. resolve_model turns the
 // configuration's model value into an AuthoredModel. With O = TextAnswer the
 // agent answers in plain text; with O = DynamicList<T> it emits items one by
-// one; with any other O it returns a value of that type.
-let agent<M, I, O>: fn(String, fn(M) -> AuthoredModel, WorkerConfig<M>) -> nefor.graph.Node<I, core.types.Result<nefor.contracts.AgentError, O>> = |id, resolve_model, config| =>
+// one; with any other O it returns a value of that type. An agent whose toolset
+// has the tool that starts workflows (nefor.toolsets) also gets the results of
+// those it starts, and isn't done while one of them runs.
+let agent<M, I, O>: fn(String, fn(M) -> AuthoredModel, AgentConfig<M>) -> nefor.graph.Node<I, core.types.Result<nefor.contracts.AgentError, O>> = |id, resolve_model, config| =>
   get(assemble_worker<M, I, O>(id, resolve_model, config, false), "node")
 
 // A typed model with named ports and no implicit executor or feedback route.
@@ -93,23 +91,22 @@ let publish_collection<O>: fn(String) -> named.NamedNode = |id| => {
 
 // The typed node keeps the ordinary task/result boundary; named ports expose
 // the same subgraph for explicitly wired nudges and cancellation.
-let assemble_worker<M, I, O>: fn(String, fn(M) -> AuthoredModel, WorkerConfig<M>, Bool) -> Worker<I, O> = |id, resolve_model, config, cancellation| => {
-  let agent_config = get(config, "agent")
+let assemble_worker<M, I, O>: fn(String, fn(M) -> AuthoredModel, AgentConfig<M>, Bool) -> Worker<I, O> = |id, resolve_model, config, cancellation| => {
   let task = nefor.llm.prompt_projection<I>(str(id, ".entry"))
   let entry = named.subgraph(task, [named.whole_input("task", task)], [named.whole_output("projected", task)])
   let contract = nefor.llm.output_contract(type_evidence(type_tag<O>()))
   let streaming = match contract {case Dynamic(_) => true, case Ordinary(_) => false}
   let ports = ModelPorts {options: false, completed: false, cancelled: true}
-  let model = if streaming then nefor.llm.model_with_contract<String, nefor.dynamic.Draft<O>>(str(id, ".llm"), resolve_agent_spec(resolve_model, agent_config), ports, contract) else llm<M, String, O>(str(id, ".llm"), resolve_model, agent_config, ports)
+  let model = if streaming then nefor.llm.model_with_contract<String, nefor.dynamic.Draft<O>>(str(id, ".llm"), resolve_agent_spec(resolve_model, config), ports, contract) else llm<M, String, O>(str(id, ".llm"), resolve_model, config, ports)
   let inbox = if streaming then nudges.inbox_with_cancellation<core.types.Result<nefor.contracts.AgentError, nefor.dynamic.Draft<O>>>(str(id, ".decision"), nudges.Lifetime.OneShot, cancellation) else nudges.inbox_with_cancellation<core.types.Result<nefor.contracts.AgentError, O>>(str(id, ".inbox"), nudges.Lifetime.OneShot, cancellation)
   let publication = if streaming then publish_collection<O>(str(id, ".inbox")) else inbox
-  let toolset = get(agent_config, "toolset")
-  let workflow_start = get(config, "workflow_start")
-  let deferred = match workflow_start { case Disabled => false, case Tool(name) => true }
-  let has_executor = if deferred then true else not((=)(count(get(toolset, "tools")), 0))
-  let executor: named.NamedNode = match workflow_start {
-    case Tool(name) => tools.tools_with_workflow_results(str(id, ".tools"), toolset, name),
-    case Disabled => {
+  let toolset = get(config, "toolset")
+  let workflow_tool = toolsets.workflow_tool(toolset)
+  let deferred = match workflow_tool { case Some(_) => true, case None => false }
+  let has_executor = not((=)(count(get(toolset, "tools")), 0))
+  let executor: named.NamedNode = match workflow_tool {
+    case Some(name) => tools.tools_with_workflow_results(str(id, ".tools"), toolset, name),
+    case None => {
       let tool_node = tools.tools(str(id, ".tools"), toolset)
       named.subgraph(tool_node, [named.whole_input("calls", tool_node)], [named.whole_output("handle", tool_node)])
     },
@@ -135,7 +132,7 @@ let assemble_worker<M, I, O>: fn(String, fn(M) -> AuthoredModel, WorkerConfig<M>
   Worker<I, O> {node: assembled, inbox: inbox, model: model}
 }
 
-let worker_with_ports<M, I, O>: fn(String, fn(M) -> AuthoredModel, WorkerConfig<M>, Bool) -> named.NamedNode = |id, resolve_model, config, cancellation| => {
+let worker_with_ports<M, I, O>: fn(String, fn(M) -> AuthoredModel, AgentConfig<M>, Bool) -> named.NamedNode = |id, resolve_model, config, cancellation| => {
   let wiring = assemble_worker<M, I, O>(id, resolve_model, config, cancellation)
   let assembled = get(wiring, "node")
   let base_in: List<named.InputPort> = [named.whole_input("task", assembled), named.input_port("nudge", get(wiring, "inbox"), "nudge")]
@@ -145,4 +142,4 @@ let worker_with_ports<M, I, O>: fn(String, fn(M) -> AuthoredModel, WorkerConfig<
   named.subgraph(assembled, in_ports, out_ports)
 }
 
-let worker<M, I, O>: fn(String, fn(M) -> AuthoredModel, WorkerConfig<M>) -> named.NamedNode = |id, resolve_model, config| => worker_with_ports<M, I, O>(id, resolve_model, config, true)
+let worker<M, I, O>: fn(String, fn(M) -> AuthoredModel, AgentConfig<M>) -> named.NamedNode = |id, resolve_model, config| => worker_with_ports<M, I, O>(id, resolve_model, config, true)

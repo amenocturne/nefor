@@ -15,3 +15,8 @@ start agents that write, although its own list has no `write_file`. Every tool d
 (`approval[policy].decide`). Before anything starts, the example checks that each tool of a
 toolset exists in one of the sources, those of the enabled providers included, and that the
 toolset's policy allows it.
+
+`starts_workflows` in the same file is the name of the tool that starts a workflow, here
+`mag-apply`. A workflow agent whose toolset has it gets the results of the workflows it
+starts and waits for them; no agent has a setting for that. In a config where agents start
+no workflows it is `null`.

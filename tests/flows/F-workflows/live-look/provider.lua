@@ -8,7 +8,6 @@ import agents.{}
 import nefor.{>>>, TextAnswer, ToolApprovalPolicy, Toolset, compile_graph, source}
 let writer = agents.agent<String, TextAnswer>("writer", agents.AgentConfig {
   system: "FLOW_WRITER",
-  workflow_start: agents.no_workflow_start,
   toolset: Toolset {policy: ToolApprovalPolicy.ReadOnly, tools: []},
 })
 compile_graph(source("task", "Write both halves.") >>> writer)

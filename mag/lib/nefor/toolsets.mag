@@ -1,9 +1,14 @@
 // MAG bindings for the config-owned toolset manifest, nefor/toolsets.json:
-//   {"<name>": {"policy": "ReadOnly" | "Default", "tools": ["<tool>", ...]}, ...}
+//   {"starts_workflows": "<tool>" | null,
+//    "<name>": {"policy": "ReadOnly" | "Default", "tools": ["<tool>", ...]}, ...}
+// starts_workflows names the one tool that starts a workflow, or is null when
+// the configuration has none.
 // Each toolset states its approval policy together with its tools. A toolset
 // without a policy, with an unknown policy name, or with any other key does
 // not load.
+import core.types.{Option}
 import nefor.contracts.{}
+import nefor.graph.{contains_string}
 
 let manifest = read_json("nefor/toolsets.json")
 
@@ -22,6 +27,14 @@ let toolset: fn(String) -> nefor.contracts.Toolset = |name| => {
   let present = keys(entry)
   let unknown = filter(is_unknown_key, present)
   if (=)(count(filter(is_policy_key, present)), 0) then fail([str("toolset '", name, "' does not state its approval policy ('policy': ReadOnly or Default)")]) else if (=)(count(filter(is_tools_key, present)), 0) then fail([str("toolset '", name, "' does not list its 'tools'")]) else if (=)(count(unknown), 0) then nefor.contracts.Toolset {policy: policy_named(name, (get(entry, "policy"): String)), tools: (get(entry, "tools"): List<String>)} else fail([str("toolset '", name, "' has unknown key '", first(unknown), "'; a toolset has exactly 'policy' and 'tools'")])
+}
+
+let starts_workflows: Option<String> = if not(contains_string(keys(manifest), "starts_workflows")) then fail(["nefor/toolsets.json does not state 'starts_workflows': the name of the tool that starts a workflow, or null when there is none"]) else if (=)(canonical(get(manifest, "starts_workflows")), canonical(nil)) then Option<String>.None else Option<String>.Some((get(manifest, "starts_workflows"): String))
+
+// The tool of this toolset that starts workflows, if it has it.
+let workflow_tool: fn(nefor.contracts.Toolset) -> Option<String> = |toolset| => match starts_workflows {
+  case Some(name) => if contains_string(get(toolset, "tools"), name) then Option<String>.Some(name) else Option<String>.None,
+  case None => Option<String>.None,
 }
 
 let read_only = toolset("read_only")

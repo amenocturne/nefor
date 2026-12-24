@@ -14,7 +14,6 @@ import agents.{}
 import nefor.{>>>, TextAnswer, ToolApprovalPolicy, Toolset, compile_graph, source}
 let worker = agents.agent<String, TextAnswer>("worker", agents.AgentConfig {
   system: "FLOW_WAITING_WORKER %s.",
-  workflow_start: agents.start_workflows,
   toolset: Toolset {policy: ToolApprovalPolicy.Default, tools: ["mag-apply"]},
 })
 compile_graph(source("task", "Report what your workflow prints.") >>> worker)

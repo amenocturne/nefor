@@ -186,6 +186,7 @@ end
 -- ["<tool>", ...] }, ... }`. A toolset is its tools together with its
 -- approval policy; one without a policy, with an unknown policy, or with any
 -- other key is an error here, as it is when MAG loads the same file.
+-- `starts_workflows`, next to the toolsets, is read by MAG only.
 -- `names` gives, in display order, the MAG expression an author writes for
 -- each key.
 local function toolsets(opts)

@@ -1449,9 +1449,9 @@ pub mod kernel {
                 &host,
                 child,
                 r#"
-import nefor.{>>>, AgentConfig, WorkerConfig, WorkflowStart, AuthoredModel, ResolvedModel, TextAnswer, Toolset, ToolApprovalPolicy, agent, compile_graph, disabled_compaction, no_reasoning_effort, source}
+import nefor.{>>>, AgentConfig, AuthoredModel, ResolvedModel, TextAnswer, Toolset, ToolApprovalPolicy, agent, compile_graph, disabled_compaction, no_reasoning_effort, source}
 let pick: fn(Unit) -> AuthoredModel = |_| => AuthoredModel.ResolvedModel(ResolvedModel {model: "mock-model", provider: "mock-provider", reasoning_effort: no_reasoning_effort, compaction_policy: disabled_compaction})
-compile_graph(source("task", "Child task") >>> agent<_, String, TextAnswer>("child", pick, WorkerConfig<Unit> {workflow_start: WorkflowStart.Disabled, agent: AgentConfig<Unit> {model: nil, system: "Child", toolset: Toolset {tools: [], policy: ToolApprovalPolicy.ReadOnly}}}))
+compile_graph(source("task", "Child task") >>> agent<_, String, TextAnswer>("child", pick, AgentConfig<Unit> {model: nil, system: "Child", toolset: Toolset {tools: [], policy: ToolApprovalPolicy.ReadOnly}}))
 "#,
             );
             let start = |id, graph: &JsonValue| {
@@ -2342,7 +2342,7 @@ compile_graph(source("task", "Child task") >>> agent<_, String, TextAnswer>("chi
         }
 
         #[test]
-        fn worker_requests_deferred_reply_only_for_its_declared_tool() {
+        fn worker_requests_a_deferred_reply_only_for_a_workflow_it_starts() {
             use serde_json::json;
             let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
             let data = tempfile::tempdir().unwrap();
@@ -2354,57 +2354,38 @@ compile_graph(source("task", "Child task") >>> agent<_, String, TextAnswer>("chi
             .unwrap();
             crate::canonical_conversation::install(host.work_lua());
 
-            for (run, workflow_start, deferred_tool) in [
-                (
-                    "alternate-start",
-                    r#"WorkflowStart.Tool("start-child")"#,
-                    Some("start-child"),
-                ),
-                ("disabled-start", "WorkflowStart.Disabled", None),
-            ] {
-                let source = format!(
-                    r#"
-import nefor.{{>>>, AuthoredModel, ResolvedModel, TextAnswer, ToolApprovalPolicy, Toolset, compile_graph, disabled_compaction, no_reasoning_effort, source}}
-import nefor.actors.{{AgentConfig, WorkerConfig, WorkflowStart, agent}}
+            let run = "deferred-start";
+            let source = r#"
+import nefor.{>>>, AgentConfig, AuthoredModel, ResolvedModel, TextAnswer, ToolApprovalPolicy, Toolset, agent, compile_graph, disabled_compaction, no_reasoning_effort, source}
 
-let resolve: fn(Unit) -> AuthoredModel = |_| => AuthoredModel.ResolvedModel(ResolvedModel {{
+let resolve: fn(Unit) -> AuthoredModel = |_| => AuthoredModel.ResolvedModel(ResolvedModel {
   model: "mock-model", provider: "mock-provider", reasoning_effort: no_reasoning_effort, compaction_policy: disabled_compaction,
-}})
-let config = WorkerConfig<Unit> {{
-  agent: AgentConfig<Unit> {{model: nil, system: "Test workflow feedback.",
-    toolset: Toolset {{policy: ToolApprovalPolicy.ReadOnly, tools: ["start-child", "lookup", "mag-apply"]}},
-  }},
-  workflow_start: {workflow_start},
-}}
+})
+let config = AgentConfig<Unit> {model: nil, system: "Test workflow feedback.",
+  toolset: Toolset {policy: ToolApprovalPolicy.ReadOnly, tools: ["lookup", "mag-apply"]},
+}
 compile_graph(source("task", "Test") >>> agent<Unit, String, TextAnswer>("worker", resolve, config))
-"#
-                );
-                let graph = compile_mag_source(&host, run, &source);
-                assert!(host.begin_run(run, run, Some("mock-session")).unwrap().ok);
-                let started = host.start(run, &graph).unwrap();
-                assert!(started.ok, "{:?}", started.error);
-                let events = drain_canonical(&host).unwrap();
-                let request = stock_request(&events);
-                let batch = json!({"finish_reason":"tool_calls", "tool_calls":[
-                    {"id":"child", "name":"start-child", "arguments":{}},
-                    {"id":"sibling", "name":"lookup", "arguments":{}},
-                    {"id":"legacy", "name":"mag-apply", "arguments":{}}
-                ]});
-                stock_reply_for(&host, request, batch, Some(run));
-                let events = drain_canonical(&host).unwrap();
-                for name in ["start-child", "lookup", "mag-apply"] {
-                    let call = tool_invoke(&events, name);
-                    assert_eq!(
-                        call["invocation"].get("deferred_reply"),
-                        (deferred_tool == Some(name)).then_some(&JsonValue::Bool(true)),
-                        "{run}: {name}"
-                    );
-                    assert_eq!(
-                        call["args"]["allowlist"],
-                        json!(["start-child", "lookup", "mag-apply"])
-                    );
-                    assert_eq!(call["args"]["approval_policy"], "ReadOnly");
-                }
+"#;
+            let graph = compile_mag_source(&host, run, source);
+            assert!(host.begin_run(run, run, Some("mock-session")).unwrap().ok);
+            let started = host.start(run, &graph).unwrap();
+            assert!(started.ok, "{:?}", started.error);
+            let events = drain_canonical(&host).unwrap();
+            let request = stock_request(&events);
+            let batch = json!({"finish_reason":"tool_calls", "tool_calls":[
+                {"id":"child", "name":"mag-apply", "arguments":{}},
+                {"id":"sibling", "name":"lookup", "arguments":{}}
+            ]});
+            stock_reply_for(&host, request, batch, Some(run));
+            let events = drain_canonical(&host).unwrap();
+            for (name, deferred) in [
+                ("mag-apply", Some(&JsonValue::Bool(true))),
+                ("lookup", None),
+            ] {
+                let call = tool_invoke(&events, name);
+                assert_eq!(call["invocation"].get("deferred_reply"), deferred, "{name}");
+                assert_eq!(call["args"]["allowlist"], json!(["lookup", "mag-apply"]));
+                assert_eq!(call["args"]["approval_policy"], "ReadOnly");
             }
         }
 
@@ -3146,7 +3127,7 @@ type InvestigationInput {{prompt: String}}
 let exact_model: fn(nefor.actors.ResolvedModel) -> nefor.actors.AuthoredModel = |model| => nefor.actors.AuthoredModel.ResolvedModel(model)
 let configured_model = nefor.actors.ResolvedModel {{compaction_policy: nefor.actors.disabled_compaction, provider: "test-provider", model: "test-model", reasoning_effort: nefor.actors.no_reasoning_effort}}
 let start = nefor.graph.source("task", InvestigationInput {{prompt: "produce values"}})
-let planner = nefor.actors.agent<nefor.actors.ResolvedModel, InvestigationInput, nefor.dynamic.DynamicList<{input_type}>>("planner", exact_model, nefor.actors.WorkerConfig<nefor.actors.ResolvedModel> {{workflow_start: nefor.actors.WorkflowStart.Disabled, agent: nefor.actors.AgentConfig<nefor.actors.ResolvedModel> {{model: configured_model, system: "Return values.", toolset: nefor.contracts.Toolset {{policy: nefor.contracts.ToolApprovalPolicy.Default, tools: []}}}}}})
+let planner = nefor.actors.agent<nefor.actors.ResolvedModel, InvestigationInput, nefor.dynamic.DynamicList<{input_type}>>("planner", exact_model, nefor.actors.AgentConfig<nefor.actors.ResolvedModel> {{model: configured_model, system: "Return values.", toolset: nefor.contracts.Toolset {{policy: nefor.contracts.ToolApprovalPolicy.Default, tools: []}}}})
 let planned = nefor.node.`>>>`(start, planner)
 let traversal = nefor.dynamic.traverse("traversal", {worker})
 let lifted = nefor.result.lift<nefor.dynamic.DynamicList<{input_type}>, nefor.contracts.AgentError, nefor.dynamic.DynamicList<{output_type}>>("lifted", traversal)
@@ -3358,7 +3339,7 @@ nefor.artifact.compile_graph(contextual)
             const PROGRAM: &str = r#"import core.map.{}
 import core.types.{Result}
 import nefor.graph.{}
-import nefor.{>>>, AgentConfig, WorkerConfig, WorkflowStart, AgentError, AuthoredModel, DynamicList, Graph, ResolvedModel, ToolApprovalPolicy, Toolset, add_edges, compile_topology, disabled_compaction, edge, edge_case, no_reasoning_effort, source, subgraph, traverse, whole_input, whole_output}
+import nefor.{>>>, AgentConfig, AgentError, AuthoredModel, DynamicList, Graph, ResolvedModel, ToolApprovalPolicy, Toolset, add_edges, compile_topology, disabled_compaction, edge, edge_case, no_reasoning_effort, source, subgraph, traverse, whole_input, whole_output}
 import nefor.actors.{}
 
 type Task {index: Int}
@@ -3371,8 +3352,8 @@ let probe<T>: fn(String) -> nefor.graph.Node<DynamicList<T>, Unit> = |id| => {
 }
 let pick: fn(Unit) -> AuthoredModel = |_| => AuthoredModel.ResolvedModel(ResolvedModel {model: "mock-model", provider: "mock-provider", reasoning_effort: no_reasoning_effort, compaction_policy: disabled_compaction})
 let scope = Toolset {tools: ["lookup"], policy: ToolApprovalPolicy.ReadOnly}
-let planner = nefor.actors.agent<_, String, DynamicList<Task>>("planner", pick, WorkerConfig<Unit> {workflow_start: WorkflowStart.Disabled, agent: AgentConfig<Unit> {model: nil, system: "Produce the tasks.", toolset: Toolset {tools: [], policy: ToolApprovalPolicy.ReadOnly}}})
-let worker = nefor.actors.agent<_, Task, Answer>("worker", pick, WorkerConfig<Unit> {workflow_start: WorkflowStart.Disabled, agent: AgentConfig<Unit> {model: nil, system: "Resolve one task.", toolset: scope}})
+let planner = nefor.actors.agent<_, String, DynamicList<Task>>("planner", pick, AgentConfig<Unit> {model: nil, system: "Produce the tasks.", toolset: Toolset {tools: [], policy: ToolApprovalPolicy.ReadOnly}})
+let worker = nefor.actors.agent<_, Task, Answer>("worker", pick, AgentConfig<Unit> {model: nil, system: "Resolve one task.", toolset: scope})
 let traversed = traverse("traversal", worker) >>> probe<Result<AgentError, Answer>>("after")
 let fan = subgraph(traversed, [whole_input("items", traversed)], [whole_output("done", traversed)])
 let result = nefor.graph.output<Unit>("result")
@@ -3649,7 +3630,7 @@ compile_topology((|graph| => add_edges(graph, [
     let exact_model: fn(nefor.actors.ResolvedModel) -> nefor.actors.AuthoredModel = |model| => nefor.actors.AuthoredModel.ResolvedModel(model)
     let resolved = nefor.actors.ResolvedModel {compaction_policy: nefor.actors.disabled_compaction, provider: "authored-provider", model: "authored-model", reasoning_effort: nefor.actors.reasoning_effort("authored-effort")}
     let start = nefor.graph.source("task", InvestigationInput {prompt: "answer"})
-    let worker = nefor.actors.agent<nefor.actors.ResolvedModel, InvestigationInput, nefor.contracts.TextAnswer>("worker", exact_model, nefor.actors.WorkerConfig<nefor.actors.ResolvedModel> {workflow_start: nefor.actors.WorkflowStart.Disabled, agent: nefor.actors.AgentConfig<nefor.actors.ResolvedModel> {model: resolved, system: "", toolset: nefor.contracts.Toolset {policy: nefor.contracts.ToolApprovalPolicy.Default, tools: []}}})
+    let worker = nefor.actors.agent<nefor.actors.ResolvedModel, InvestigationInput, nefor.contracts.TextAnswer>("worker", exact_model, nefor.actors.AgentConfig<nefor.actors.ResolvedModel> {model: resolved, system: "", toolset: nefor.contracts.Toolset {policy: nefor.contracts.ToolApprovalPolicy.Default, tools: []}})
     let result = nefor.graph.output<core.types.Result<nefor.contracts.AgentError, nefor.contracts.TextAnswer>>("result")
     nefor.artifact.compile((|graph| => nefor.graph.add_edges(graph, [nefor.graph.edge(start, worker), nefor.graph.edge(worker, result)])): fn(nefor.graph.Graph) -> nefor.graph.Graph)
     "#;
@@ -3801,7 +3782,7 @@ compile_topology((|graph| => add_edges(graph, [
       case Fast => nefor.actors.AuthoredModel.ModelProfile(nefor.actors.model_profile("fast")),
     }
     let start = nefor.graph.source("task", InvestigationInput {prompt: "answer"})
-    let worker = nefor.actors.agent<Model, InvestigationInput, nefor.contracts.TextAnswer>("worker", resolve_model, nefor.actors.WorkerConfig<Model> {workflow_start: nefor.actors.WorkflowStart.Disabled, agent: nefor.actors.AgentConfig<Model> {model: fast, system: "", toolset: nefor.contracts.Toolset {policy: nefor.contracts.ToolApprovalPolicy.Default, tools: []}}})
+    let worker = nefor.actors.agent<Model, InvestigationInput, nefor.contracts.TextAnswer>("worker", resolve_model, nefor.actors.AgentConfig<Model> {model: fast, system: "", toolset: nefor.contracts.Toolset {policy: nefor.contracts.ToolApprovalPolicy.Default, tools: []}})
     let result = nefor.graph.output<core.types.Result<nefor.contracts.AgentError, nefor.contracts.TextAnswer>>("result")
     nefor.artifact.compile((|graph| => nefor.graph.add_edges(graph, [nefor.graph.edge(start, worker), nefor.graph.edge(worker, result)])): fn(nefor.graph.Graph) -> nefor.graph.Graph)
     "#;
@@ -4987,7 +4968,7 @@ type InvestigationInput {prompt: String}
 let exact_model: fn(nefor.actors.ResolvedModel) -> nefor.actors.AuthoredModel = |selected| => nefor.actors.AuthoredModel.ResolvedModel(selected)
 let configured_model = nefor.actors.ResolvedModel {compaction_policy: nefor.actors.disabled_compaction, provider: "mock-provider", model: "mock-model", reasoning_effort: nefor.actors.reasoning_effort("medium")}
 let start = nefor.graph.source("task", InvestigationInput {prompt: "test"})
-let worker = nefor.actors.agent<nefor.actors.ResolvedModel, InvestigationInput, core.types.Result<nefor.contracts.AgentError, nefor.contracts.TextAnswer>>("worker", exact_model, nefor.actors.WorkerConfig<nefor.actors.ResolvedModel> {workflow_start: nefor.actors.WorkflowStart.Disabled, agent: nefor.actors.AgentConfig<nefor.actors.ResolvedModel> {model: configured_model, system: "Answer.", toolset: nefor.contracts.Toolset {policy: nefor.contracts.ToolApprovalPolicy.Default, tools: ([]: List<String>)}}})
+let worker = nefor.actors.agent<nefor.actors.ResolvedModel, InvestigationInput, core.types.Result<nefor.contracts.AgentError, nefor.contracts.TextAnswer>>("worker", exact_model, nefor.actors.AgentConfig<nefor.actors.ResolvedModel> {model: configured_model, system: "Answer.", toolset: nefor.contracts.Toolset {policy: nefor.contracts.ToolApprovalPolicy.Default, tools: ([]: List<String>)}})
 let result = nefor.graph.output<core.types.Result<nefor.contracts.AgentError, core.types.Result<nefor.contracts.AgentError, nefor.contracts.TextAnswer>> >("result")
 nefor.artifact.compile((|graph| => nefor.graph.add_edges(graph, [nefor.graph.edge(start, worker), nefor.graph.edge(worker, result)])): fn(nefor.graph.Graph) -> nefor.graph.Graph)
 "#,

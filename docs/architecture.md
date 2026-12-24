@@ -146,7 +146,10 @@ toolsets manifest (`nefor/toolsets.json`) states each toolset's policy with
 its tools, `{"read_only": {"policy": "ReadOnly", "tools": [...]}}`; a toolset
 without a policy, with an unknown policy, or with another key does not load,
 in MAG (`nefor.toolsets`) or in the prompt context (`libs.mag-context`, which
-renders each toolset with its policy). Agent lowering puts the toolset's
+renders each toolset with its policy). The same file names the tool that starts
+workflows, `"starts_workflows": "mag-apply"`, or `null`: an agent whose toolset
+has that tool receives the results of the workflows it starts and is not done
+while one runs. Agent lowering puts the toolset's
 tools and policy on the agent's model and `run-tool` actors; `run-tool` sends
 the policy's name as `approval_policy` with every tool call. The wire names a
 policy, never the mechanism that classifies commands.

@@ -1,4 +1,5 @@
 {
+  "starts_workflows": "mag-apply",
   "read_only": {
     "policy": "ReadOnly",
     "tools": [

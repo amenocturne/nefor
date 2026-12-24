@@ -41,7 +41,6 @@ import agents.{}
 import nefor.{>>>, TextAnswer, ToolApprovalPolicy, Toolset, compile_graph, source}
 let worker = agents.agent<String, TextAnswer>("parent-worker", agents.AgentConfig {
   system: "FLOW_PARENT_WORKER",
-  workflow_start: agents.start_workflows,
   toolset: Toolset {policy: ToolApprovalPolicy.Default, tools: ["mag-apply"]},
 })
 compile_graph(source("task", "Report the gated child result.") >>> worker)
@@ -61,7 +60,6 @@ import nefor.{>>>, ToolApprovalPolicy, Toolset, compile_graph, source}
 type CheckedOutput {count: Int}
 let worker = agents.agent<String, CheckedOutput>("retry-worker", agents.AgentConfig {
   system: "FLOW_RETRY_WORKER",
-  workflow_start: agents.no_workflow_start,
   toolset: Toolset {policy: ToolApprovalPolicy.ReadOnly, tools: []},
 })
 compile_graph(source("task", "Return a typed count.") >>> worker)
