@@ -16,7 +16,9 @@ pub(crate) mod write_file;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub(crate) mod write_preparations;
 
-use serde_json::Value;
+use std::path::Path;
+
+use serde_json::{Map, Value};
 
 use crate::error::ToolError;
 
@@ -44,5 +46,26 @@ pub(crate) async fn run_capability(name: &str, args: &Value) -> Result<Value, To
             tool: other.to_owned(),
             message: format!("unknown capability `{other}`"),
         }),
+    }
+}
+
+/// The file a call wants to read. A relative path is taken from `cwd`, if the call has one.
+fn file_to_read(tool: &str, args: &Map<String, Value>) -> Result<String, ToolError> {
+    let bad_args = |message: &str| ToolError::BadArgs {
+        tool: tool.into(),
+        message: message.into(),
+    };
+    let path = args
+        .get("path")
+        .and_then(Value::as_str)
+        .ok_or_else(|| bad_args("missing required string field `path`"))?;
+    if path.is_empty() {
+        return Err(bad_args("`path` must be non-empty"));
+    }
+    match args.get("cwd").and_then(Value::as_str) {
+        Some(cwd) if !cwd.is_empty() && !Path::new(path).is_absolute() => {
+            Ok(Path::new(cwd).join(path).to_string_lossy().into_owned())
+        }
+        _ => Ok(path.to_owned()),
     }
 }

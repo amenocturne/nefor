@@ -6,6 +6,7 @@ use image::{DynamicImage, GenericImageView};
 use serde_json::{json, Value};
 use tokio::io::AsyncReadExt;
 
+use super::file_to_read;
 use crate::error::ToolError;
 
 /// Wire name for this tool.
@@ -35,40 +36,9 @@ fn parse_args(args: &Value) -> Result<ReadImageRequest, ToolError> {
         tool: NAME.into(),
         message: "args must be a JSON object".into(),
     })?;
-    let raw = obj
-        .get("path")
-        .and_then(Value::as_str)
-        .ok_or_else(|| ToolError::BadArgs {
-            tool: NAME.into(),
-            message: "missing required string field `path`".into(),
-        })?;
-    if raw.is_empty() {
-        return Err(ToolError::BadArgs {
-            tool: NAME.into(),
-            message: "`path` must be non-empty".into(),
-        });
-    }
-    let cwd = obj
-        .get("cwd")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty());
     Ok(ReadImageRequest {
-        path: resolve_path(raw, cwd),
+        path: file_to_read(NAME, obj)?,
     })
-}
-
-fn resolve_path(path: &str, cwd: Option<&str>) -> String {
-    let p = std::path::Path::new(path);
-    if p.is_absolute() {
-        return path.to_owned();
-    }
-    match cwd {
-        Some(dir) => std::path::Path::new(dir)
-            .join(p)
-            .to_string_lossy()
-            .into_owned(),
-        None => path.to_owned(),
-    }
 }
 
 async fn read_image_file(request: ReadImageRequest) -> Result<Value, ToolError> {

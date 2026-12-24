@@ -20,6 +20,7 @@ use std::sync::OnceLock;
 use serde_json::Value;
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 
+use super::file_to_read;
 use crate::error::ToolError;
 
 /// Wire name for this tool.
@@ -68,23 +69,7 @@ fn parse_args(args: &Value, max_read_bytes: u64) -> Result<ReadRequest, ToolErro
         tool: NAME.into(),
         message: "args must be a JSON object".into(),
     })?;
-    let raw = obj
-        .get("path")
-        .and_then(Value::as_str)
-        .ok_or_else(|| ToolError::BadArgs {
-            tool: NAME.into(),
-            message: "missing required string field `path`".into(),
-        })?;
-    if raw.is_empty() {
-        return Err(ToolError::BadArgs {
-            tool: NAME.into(),
-            message: "`path` must be non-empty".into(),
-        });
-    }
-    let cwd = obj
-        .get("cwd")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty());
+    let path = file_to_read(NAME, obj)?;
 
     let offset = match obj.get("offset") {
         Some(Value::Number(n)) => n.as_u64().ok_or_else(|| ToolError::BadArgs {
@@ -132,25 +117,11 @@ fn parse_args(args: &Value, max_read_bytes: u64) -> Result<ReadRequest, ToolErro
     };
 
     Ok(ReadRequest {
-        path: resolve_path(raw, cwd),
+        path,
         offset,
         max_bytes,
         sliced: offset > 0 || obj.get("max_bytes").is_some(),
     })
-}
-
-fn resolve_path(path: &str, cwd: Option<&str>) -> String {
-    let p = std::path::Path::new(path);
-    if p.is_absolute() {
-        return path.to_owned();
-    }
-    match cwd {
-        Some(dir) => std::path::Path::new(dir)
-            .join(p)
-            .to_string_lossy()
-            .into_owned(),
-        None => path.to_owned(),
-    }
 }
 
 async fn read_text_file(request: ReadRequest, max_read_bytes: u64) -> Result<String, ToolError> {
