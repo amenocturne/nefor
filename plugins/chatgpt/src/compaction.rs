@@ -13,9 +13,7 @@ use crate::dispatcher::{field, Events, Provider};
 use crate::error::{ChatgptError, Stop};
 use crate::provider_tool_names::{map_input_to_provider, request_tools};
 use crate::responses::request::{ResponseItem, ResponsesApiRequest};
-use crate::responses::{
-    budget_allows, is_transient, retry_delay, AskedReasoning, ResponsesTurnContext,
-};
+use crate::responses::{is_transient, AskedReasoning, ResponsesTurnContext, RETRIES};
 
 pub(crate) async fn answer(events: Events, body: Value) -> Result<Value, Stop> {
     let signed_out = events.provider.signed_out.notified();
@@ -87,8 +85,10 @@ impl Compaction {
                 self.request.ask_reasoning(AskedReasoning::Nothing);
                 continue;
             }
-            let delay = retry_delay(attempt, None).max(error.retry_after().unwrap_or_default());
-            if !is_transient(&error) || !budget_allows(started, delay) {
+            let delay = RETRIES
+                .delay(attempt, None)
+                .max(error.retry_after().unwrap_or_default());
+            if !is_transient(&error) || !RETRIES.allows(started, delay) {
                 return Err(match error {
                     ChatgptError::ResponsesEndpoint { status, body, .. } => {
                         format!("compact HTTP {status}: {}", snippet(&body))

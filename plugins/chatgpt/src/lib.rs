@@ -11,5 +11,6 @@ pub mod installation;
 mod models;
 pub mod provider_tool_names;
 pub mod responses;
+mod retry;
 pub mod transport;
 pub mod web;

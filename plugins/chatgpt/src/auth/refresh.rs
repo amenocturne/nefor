@@ -5,7 +5,6 @@ use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
 use nefor_provider_toolkit::refusal::is_transient_status;
-use rand::Rng;
 use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 
@@ -14,6 +13,7 @@ use crate::auth::store::{
     parse_chatgpt_jwt_claims, AccessToken, AuthDotJson, RefreshToken, TokenData,
 };
 use crate::error::ChatgptError;
+use crate::retry::{is_transient_transport, retry_after_seconds, RetryPolicy};
 
 /// Hard cap on the revoke HTTP call. The endpoint should respond
 /// quickly; if it's down or blocked we don't want logout to hang.
@@ -21,10 +21,12 @@ const REVOKE_TIMEOUT: Duration = Duration::from_secs(10);
 
 const REFRESH_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const REFRESH_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
-const REFRESH_RETRY_BUDGET_MS: u64 = 60_000;
-const REFRESH_RETRY_BASE_DELAY_MS: u64 = 500;
-const REFRESH_RETRY_MAX_DELAY_MS: u64 = 8_000;
-const REFRESH_RETRY_JITTER_MS: i64 = 250;
+const RETRIES: RetryPolicy = RetryPolicy {
+    budget: Duration::from_secs(60),
+    first_delay_ms: 500,
+    longest_delay_ms: 8_000,
+    jitter_ms: 250,
+};
 
 #[derive(Debug, Serialize)]
 struct RevokeRequest<'a> {
@@ -176,8 +178,8 @@ async fn post_refresh_with_retry(
                     return Ok(resp);
                 }
                 let retry_after = retry_after_seconds(resp.headers());
-                let next_delay = retry_delay(attempt, retry_after);
-                if !budget_allows(started, next_delay) {
+                let next_delay = RETRIES.delay(attempt, retry_after);
+                if !RETRIES.allows(started, next_delay) {
                     return Ok(resp);
                 }
                 tracing::warn!(
@@ -195,8 +197,8 @@ async fn post_refresh_with_retry(
                 if !is_transient_transport(&e) {
                     return Err(e.into());
                 }
-                let next_delay = retry_delay(attempt, None);
-                if !budget_allows(started, next_delay) {
+                let next_delay = RETRIES.delay(attempt, None);
+                if !RETRIES.allows(started, next_delay) {
                     return Err(e.into());
                 }
                 tracing::warn!(
@@ -234,33 +236,6 @@ fn is_terminal_refresh_failure(status: u16, body: &str) -> bool {
     ]
     .iter()
     .any(|marker| body.contains(marker))
-}
-
-fn is_transient_transport(e: &reqwest::Error) -> bool {
-    e.is_connect() || e.is_timeout() || e.is_request()
-}
-
-fn retry_after_seconds(headers: &reqwest::header::HeaderMap) -> Option<u64> {
-    headers
-        .get(reqwest::header::RETRY_AFTER)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.trim().parse::<u64>().ok())
-}
-
-fn budget_allows(started: Instant, next_delay: Duration) -> bool {
-    started.elapsed().saturating_add(next_delay) < Duration::from_millis(REFRESH_RETRY_BUDGET_MS)
-}
-
-fn retry_delay(attempt: u32, retry_after_sec: Option<u64>) -> Duration {
-    if let Some(s) = retry_after_sec {
-        return Duration::from_millis(s.saturating_mul(1_000).min(REFRESH_RETRY_MAX_DELAY_MS));
-    }
-    let shift = attempt.min(32);
-    let factor = 1u64.checked_shl(shift).unwrap_or(u64::MAX);
-    let base = REFRESH_RETRY_BASE_DELAY_MS.saturating_mul(factor);
-    let capped = base.min(REFRESH_RETRY_MAX_DELAY_MS);
-    let jitter = rand::thread_rng().gen_range(-REFRESH_RETRY_JITTER_MS..=REFRESH_RETRY_JITTER_MS);
-    Duration::from_millis((capped as i64 + jitter).max(0) as u64)
 }
 
 /// Refresh five minutes before the access JWT expires. Tokens that are
@@ -323,20 +298,6 @@ mod tests {
         let old = auth("opaque".into(), now - Duration::days(8));
         assert!(!needs_refresh(&fresh, now));
         assert!(needs_refresh(&old, now));
-    }
-
-    #[test]
-    fn retry_after_seconds_parses_numeric_header() {
-        let mut h = reqwest::header::HeaderMap::new();
-        h.insert(reqwest::header::RETRY_AFTER, "12".parse().unwrap());
-        assert_eq!(retry_after_seconds(&h), Some(12));
-    }
-
-    #[test]
-    fn retry_after_seconds_ignores_invalid_header() {
-        let mut h = reqwest::header::HeaderMap::new();
-        h.insert(reqwest::header::RETRY_AFTER, "soon".parse().unwrap());
-        assert_eq!(retry_after_seconds(&h), None);
     }
 
     #[test]
@@ -414,13 +375,5 @@ mod tests {
         );
         assert_eq!(merged.id_token, "e30.e30.sig");
         assert_eq!(merged.account_id, None);
-    }
-
-    #[test]
-    fn retry_delay_caps_retry_after() {
-        assert_eq!(
-            retry_delay(0, Some(999)).as_millis(),
-            REFRESH_RETRY_MAX_DELAY_MS as u128
-        );
     }
 }
