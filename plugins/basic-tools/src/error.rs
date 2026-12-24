@@ -90,7 +90,17 @@ pub(crate) enum ToolError {
         message: String,
     },
 
-    /// The executable or configured working directory could not be spawned.
+    /// The command's working folder does not exist or is a file. The system
+    /// reports that in the same words as a missing executable.
+    #[error("cannot run `{executable}`: there is no folder `{cwd}` to run it in")]
+    NoWorkingFolder {
+        /// Requested argv[0].
+        executable: String,
+        /// Requested working folder.
+        cwd: String,
+    },
+
+    /// The executable could not be spawned.
     #[error("failed to spawn process `{executable}`: {message}")]
     ProcessSpawn {
         /// Requested argv[0].

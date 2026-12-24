@@ -1,5 +1,7 @@
 // Canonical child-process execution for the structured and shell capabilities.
 
+use std::io::ErrorKind;
+use std::path::Path;
 use std::process::{ExitStatus, Stdio};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -173,9 +175,17 @@ pub(crate) async fn execute(
         let _one = SPAWNING.lock().unwrap_or_else(PoisonError::into_inner);
         command.spawn()
     };
-    let mut child = spawned.map_err(|source| ToolError::ProcessSpawn {
-        executable: executable.clone(),
-        message: source.to_string(),
+    let mut child = spawned.map_err(|source| match source.kind() {
+        ErrorKind::NotFound | ErrorKind::NotADirectory if !Path::new(&request.cwd).is_dir() => {
+            ToolError::NoWorkingFolder {
+                executable: executable.clone(),
+                cwd: request.cwd.clone(),
+            }
+        }
+        _ => ToolError::ProcessSpawn {
+            executable: executable.clone(),
+            message: source.to_string(),
+        },
     })?;
     let mut group = JobGroup(child.id());
     let stdin = child.stdin.take();

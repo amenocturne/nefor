@@ -45,6 +45,29 @@ mod tools {
                     Err(ToolError::BadArgs { .. })
                 ));
             }
+
+            #[tokio::test]
+            async fn names_a_missing_working_folder_but_not_for_a_missing_program() {
+                let dir = tempfile::tempdir().unwrap();
+                let file = dir.path().join("file");
+                std::fs::write(&file, "").unwrap();
+                for cwd in [dir.path().join("gone"), file] {
+                    let args = json!({"argv": ["/bin/sh"], "cwd": cwd, "timeout": unbounded()});
+                    assert_eq!(
+                        run(&args).await.unwrap_err().to_string(),
+                        format!(
+                            "cannot run `/bin/sh`: there is no folder `{}` to run it in",
+                            cwd.display()
+                        )
+                    );
+                }
+                let args =
+                    json!({"argv": ["/no/program"], "cwd": dir.path(), "timeout": unbounded()});
+                assert!(matches!(
+                    run(&args).await,
+                    Err(ToolError::ProcessSpawn { .. })
+                ));
+            }
         }
     }
 

@@ -1,6 +1,7 @@
 //! Synchronous execution for Lua composition, including startup before the broker runs.
 
-use std::io::Write;
+use std::io::{ErrorKind, Write};
+use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 
 use mlua::{Lua, Table};
@@ -27,8 +28,10 @@ fn exec(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let mut stdin = None;
+    let mut cwd = None;
     if let Some(opts) = opts {
-        if let Some(cwd) = opts.get::<Option<String>>("cwd")? {
+        cwd = opts.get::<Option<String>>("cwd")?.map(PathBuf::from);
+        if let Some(cwd) = &cwd {
             command.current_dir(cwd);
         }
         if let Some(env) = opts.get::<Option<Table>>("env")? {
@@ -48,7 +51,19 @@ fn exec(
     });
     let mut child = match command.spawn() {
         Ok(child) => child,
-        Err(err) => return Ok((None, Some(format!("spawn failed for {program}: {err}")))),
+        Err(err) => {
+            // The system reports a missing folder in the same words as a missing program.
+            let message = match cwd {
+                Some(cwd)
+                    if matches!(err.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory)
+                        && !cwd.is_dir() =>
+                {
+                    format!("there is no folder {} to run it in", cwd.display())
+                }
+                _ => err.to_string(),
+            };
+            return Ok((None, Some(format!("spawn failed for {program}: {message}"))));
+        }
     };
     let output = match (stdin, child.stdin.take()) {
         (Some(input), Some(mut pipe)) => {
@@ -135,6 +150,8 @@ mod tests {
                 r#"
             local value, err = engine.exec { "/definitely-not-a-real-nefor-executable" }
             assert(value == nil and err:find("spawn failed", 1, true))
+            value, err = engine.exec({ "/bin/sh" }, { cwd = "/no/folder" })
+            assert(value == nil and err == "spawn failed for /bin/sh: there is no folder /no/folder to run it in", err)
             value, err = engine.exec { "/bin/sh", "-c", "kill -TERM $$" }
             assert(value.code == nil and value.signal == 15 and err ~= nil)
         "#,
