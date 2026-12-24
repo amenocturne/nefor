@@ -20,7 +20,7 @@
 --   mag/lib/nefor/toolsets.json  which tools which agent may use
 --   config/mag-authoring.lua     what agents learn about writing workflows
 --   frontend/chat/init.lua       the welcome text, @path completion, the status line
---   frontend/chat/controller.lua what a key does
+--   frontend/chat/keys.lua       what a key does
 --   frontend/chat/common.lua     the colors
 return {
   -- === The model ===

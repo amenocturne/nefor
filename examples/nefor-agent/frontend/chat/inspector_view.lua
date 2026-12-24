@@ -188,7 +188,7 @@ function M.node(state, run_id, actor_id)
   local function add(widget) children[#children + 1] = widget end
   local render_arrival = arrival_renderer(state, run_id)
   if profile.source then
-    add(fact_widget("Content", node.last_output, state.expanded_details))
+    add(fact_widget("Content", inspector_state.source_content(node, actor_id), state.expanded_details))
     add(section("Input", node.inputs, render_arrival))
   else
     add(section("Params", node.params, value_widget))

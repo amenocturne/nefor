@@ -7,9 +7,10 @@ local clock = require("frontend.chat.clock")
 local chat_format = require("frontend.chat.chat_format")
 local inspector_state = require("frontend.chat.inspector_state")
 local inspector_view = require("frontend.chat.inspector_view")
-local run_panel = require("frontend.chat.run_panel")
+local runs = require("frontend.chat.runs")
 local STYLE = common.STYLE
 local text = common.text
+local with = common.with
 
 local M = {}
 
@@ -18,7 +19,7 @@ local M = {}
 local function actor_heading(actor_id) return text("· " .. actor_id, STYLE.popup) end
 
 local function run_line(run, what)
-  return text("run " .. run_panel.run_title(run) .. " · " .. what, STYLE.footer, "word")
+  return text("run " .. runs.title(run) .. " · " .. what, STYLE.footer, "word")
 end
 
 -- An agent is several actors with the same start of the name (`group`); this one asks the
@@ -85,7 +86,7 @@ local function waits_for(state, run, actor_ids)
   if not inspector_state.waits(run, actor_ids) then return nil end
   local names = {}
   for i, started in ipairs(inspector_state.started_runs(state, run, actor_ids)) do
-    names[i] = run_panel.run_title(started)
+    names[i] = runs.title(started)
   end
   return #names > 0 and text("waits for " .. table.concat(names, ", "), STYLE.status, "word") or nil
 end
@@ -152,7 +153,7 @@ function M.view(state, popup)
   header[#header + 1] = text(("─"):rep(48), STYLE.footer, "word")
 
   local subject = popup.node_path and "node · " .. table.concat(popup.node_path, " / ")
-    or "run · " .. run_panel.run_title(run)
+    or "run · " .. runs.title(run)
   local hint = "Ctrl+O details · Up/Down PgUp/PgDn Home/End scroll · Esc/Q close"
   return {
     title = "── " .. subject .. " ──", style = STYLE.popup, width = "90%", height = "90%",
@@ -162,8 +163,31 @@ function M.view(state, popup)
   }
 end
 
+function M.is_open(state)
+  return state.popup ~= nil and state.popup.variant == "node_inspector"
+end
+
+-- While it is scrolled up (`at_end` is false), its footer says when there is more to see
+-- below (`unseen`).
+
+-- The terminal scrolled it.
+function M.scrolled(state, at_end)
+  local popup = state.popup
+  local unseen = not at_end and popup.unseen or false
+  if popup.at_end == at_end and popup.unseen == unseen then return state end
+  return with(state, { popup = with(popup, { at_end = at_end, unseen = unseen }) })
+end
+
+-- An actor received, produced or called something.
+function M.output_came(before, state)
+  if not M.is_open(state) or state.popup.at_end ~= false then return state end
+  local run_id = state.popup.run_id
+  if before.runs[run_id] == state.runs[run_id] then return state end
+  return with(state, { popup = with(state.popup, { unseen = true }) })
+end
+
 function M.key(kind, state)
-  if kind == "key.q" or kind == "key.Q" then return common.with(state, { popup = common.NONE }), {} end
+  if kind == "key.q" or kind == "key.Q" then return with(state, { popup = common.NONE }), {} end
 end
 
 return M

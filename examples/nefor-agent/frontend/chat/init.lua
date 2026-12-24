@@ -1,25 +1,27 @@
--- The chat: what it lets you choose, and how its parts go together. It is one
--- state (state.lua), a function that changes it for every message
--- (controller.lua), and one that draws it (view.lua). To follow a message, start
--- with those.
+-- The chat: what it lets you choose, and how its parts go together. It is one state
+-- (state.lua), a function that changes it for every message (controller.lua), and one that
+-- draws it (view.lua). To follow a message, start with those.
 --
---   the conversation  conversation.lua             what a change of it does
---                     conversations.lua            the chat's own copy of them all
---   the transcript    entry.lua, transcript.lua    what is in it, and its changes
---                     entries.lua                  how it is drawn
---                     tool_presentation.lua, raw_selector.lua    tool calls in it
---   the prompt        prompt.lua, history.lua, input_history_codec.lua
---                     commands.lua, slash.lua, at_path.lua    what Enter does with it
---                     queued_input.lua             what was sent, and not recorded yet
---   workflows         run_panel.lua                the sidebar
---                     inspector_state.lua, inspector_view.lua
---                                                  the inspector
---   popups, toasts    popups.lua, questions.lua, session_picker.lua, toasts.lua
---   the model         model_selection.lua
---   stopping          escape.lua, quit.lua
---   the status line   statusline.lua, context_bar.lua, usage_view.lua, quota_policy.lua
---   opening           opening.lua, opening_messages.lua
---   shared            common.lua, chat_format.lua, clock.lua
+--   keys             keys.lua                     what each does, and the help popup
+--                    escape.lua, quit.lua         Esc and stopping, Ctrl+C
+--   the prompt       prompt.lua, history.lua, input_history_codec.lua
+--                    commands.lua, slash.lua, at_path.lua    what Enter does with it
+--                    queued_input.lua             what was sent, and not recorded yet
+--   the conversation conversation.lua             what a change of it does
+--                    conversations.lua            the chat's own copy of them all
+--   the transcript   entry.lua, transcript.lua    what is in it, and its changes
+--                    entries.lua                  how it is drawn
+--                    tool_presentation.lua, raw_selector.lua    tool calls in it
+--   workflows        runs.lua                     what is known of each
+--                    sidebar.lua, run_panel.lua   the sidebar: its keys, and how it is drawn
+--                    inspector_popup.lua, inspector_view.lua    what the inspector shows
+--                    inspector_state.lua          and where it is from
+--   popups           popups.lua, model_picker.lua, questions.lua, session_picker.lua
+--   toasts           toasts.lua
+--   the model        model_selection.lua
+--   the status line  statusline.lua, context_bar.lua, usage_view.lua, quota_policy.lua
+--   opening          opening.lua, opening_messages.lua
+--   shared           common.lua, chat_format.lua, clock.lua
 
 local account_usage = require("nefor.account_usage_protocol")
 local history = require("frontend.chat.history")
@@ -55,14 +57,13 @@ function M.new(settings, opening, given)
   local ids = given.usage_ids or {}
   local usage = { command_ids = ids, statusline_ids = ids, quota = presentation.quota }
   local slash = require("frontend.chat.slash").bind(usage, presentation.path_completion)
-  local reduce = require("frontend.chat.controller").build {
-    submit = require("frontend.chat.commands").build(slash, usage, given.saved_sessions),
-  }
-  reduce = require("frontend.chat.opening").wrap(reduce, slash)
+  local submit = require("frontend.chat.commands").build(slash, usage, given.saved_sessions)
+  local reduce = require("frontend.chat.controller").build(submit)
+  reduce = require("frontend.chat.opening").wrap(reduce)
   local view = require("frontend.chat.view").build {
     banner = presentation.welcome_banner_lines,
     statusline = require("frontend.chat.statusline").build(usage),
-    help = function() return require("frontend.chat.controller").key_help() .. "\n\n" .. slash.help() end,
+    help = function() return require("frontend.chat.keys").help() .. "\n\n" .. slash.help() end,
   }
 
   local initial = require("frontend.chat.state").new {

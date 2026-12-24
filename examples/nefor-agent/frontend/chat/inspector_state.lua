@@ -1,25 +1,18 @@
 -- What the frontend knows about MAG runs beyond the sidebar: what each actor
--- received, produced and called. It adds this to the node records run_panel
+-- received, produced and called. It adds this to the node records runs.lua
 -- keeps in `state.runs[run_id].nodes[actor_id]`, for the inspector to show.
 -- Arrivals, firings and capability calls live on the run, so everything about
 -- a run goes away with it.
 local tool_protocol = require("nefor.tool_protocol")
 local provider_protocol = require("nefor.provider_protocol")
 local common = require("frontend.chat.common")
+local runs = require("frontend.chat.runs")
 local with = common.with
 
 local M = { STALE_MS = 30000 }
 
--- `change` returns the fields to replace, or nil to leave the run as it is.
-function M.update_run(state, run_id, change)
-  local run = state.runs[run_id]
-  local patch = run and change(run)
-  if not patch then return state end
-  return with(state, { runs = with(state.runs, { [run_id] = with(run, patch) }) })
-end
-
 local function update_node(state, run_id, actor_id, change)
-  return M.update_run(state, run_id, function(run)
+  return runs.update(state, run_id, function(run)
     local node = run.nodes[actor_id]
     return node and { nodes = with(run.nodes, { [actor_id] = with(node, change(node)) }) }
   end)
@@ -29,7 +22,7 @@ local JOINED = { reasoning = true, assistant = true, stdout = true, stderr = tru
 
 local function append_stream(state, run_id, actor_id, binding, value, now_ms, call)
   call = call or {}
-  return M.update_run(state, run_id, function(run)
+  return runs.update(state, run_id, function(run)
     local node = run.nodes[actor_id]
     if not node then return nil end
     local items = with(node.streams[binding] or {}, {})
@@ -53,28 +46,22 @@ function M.factory_kind(node)
   return (tostring(node.factory or ""):gsub("^nefor%.factory%.", ""))
 end
 
--- The inspector's part of a node record when its actor is spawned.
-function M.spawned(msg)
-  local spec = msg.spec or {}
-  local params = spec.params or {}
-  local node = { factory = msg.factory, params = params, streams = {}, inputs = {}, outputs = {} }
-  if M.factory_kind(node) == "source" then
-    node.last_output = {
-      value = params.value,
-      semantic_type_id = params.value_type,
-      semantic_type = spec.semantic_type or spec.output_type,
-      constructor_id = params.value_type,
-      wire = "nefor.graph.Value",
-      from = msg.id,
-      provenance = "authored source value",
-    }
-  end
-  return node
+-- What a source holds. Once it has sent it on, that is what it sent.
+function M.source_content(node, actor_id)
+  return node.last_output or {
+    value = node.params.value,
+    semantic_type_id = node.params.value_type,
+    semantic_type = node.output_type,
+    constructor_id = node.params.value_type,
+    wire = "nefor.graph.Value",
+    from = actor_id,
+    provenance = "authored source value",
+  }
 end
 
 function M.arrival(state, msg, now_ms)
   local arrival = with(msg, { at_ms = now_ms })
-  state = M.update_run(state, msg.run_id, function(run)
+  state = runs.update(state, msg.run_id, function(run)
     return { arrivals = with(run.arrivals, { [msg.arrival_id] = arrival }) }
   end)
   return update_node(state, msg.run_id, msg.from, function(node)
@@ -84,7 +71,7 @@ function M.arrival(state, msg, now_ms)
 end
 
 function M.firing(state, msg, now_ms)
-  state = M.update_run(state, msg.run_id, function(run)
+  state = runs.update(state, msg.run_id, function(run)
     return { firings = with(run.firings, { [msg.firing_id] = msg.arrivals }) }
   end)
   return update_node(state, msg.run_id, msg.id, function(node)
@@ -173,7 +160,7 @@ function M.call_started(state, msg, now_ms)
   local slot = invocation.tool_slot
   local call = { id = id, run_id = invocation.run_id, actor_id = invocation.actor_id,
     name = msg.name, tool_slot = slot, batch_id = slot and slot.firing_id or node.latest_firing }
-  state = M.update_run(state, call.run_id, function(run)
+  state = runs.update(state, call.run_id, function(run)
     return { capabilities = with(run.capabilities, { [id] = call }) }
   end)
   -- A provider call shows its deltas, not the request.

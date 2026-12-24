@@ -1,7 +1,7 @@
 -- The chat as actor.lua runs it: turns what the terminal sends into messages for
 -- chat/init.lua, and tells the terminal when the chat changed the input.
 local clock = require("frontend.chat.clock")
-local run_panel = require("frontend.chat.run_panel")
+local runs = require("frontend.chat.runs")
 local tui = require("libs.tui.primitives")
 
 local M = {}
@@ -43,7 +43,7 @@ function M.new(settings, opening, given)
     -- Whether something on screen changes with the clock alone.
     needs_tick = function(state)
       return state.awaiting_answer or state.active_turn_id ~= nil or state.popup ~= nil
-        or run_panel.any_active(state.runs, clock.now_ms()) or #state.toasts ~= 0
+        or runs.any_active(state.runs, clock.now_ms()) or #state.toasts ~= 0
     end,
     update = function(state, message, is_input)
       local link

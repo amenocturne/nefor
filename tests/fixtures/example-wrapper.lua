@@ -12,11 +12,11 @@ local function run(phase, value)
 end
 
 local function sidebar_runs()
-  local panel = require("frontend.chat.run_panel")
+  local runs = require("frontend.chat.runs")
   local run_id = "sidebar-overflow-fixture"
-  local state = panel.run_started({ runs = {} }, { run_id = run_id, run_name = run_id, principal = "test" }, 0)
+  local state = runs.run_started({ runs = {} }, { run_id = run_id, run_name = run_id, principal = "test" }, 0)
   for i = 1, 20 do
-    state = panel.actor_spawned(state,
+    state = runs.actor_spawned(state,
       { run_id = run_id, id = string.format("fixture-%02d.member", i), factory = "test-fixture" }, 0)
   end
   return state.runs

@@ -18,6 +18,8 @@ function M.new(fields)
     -- { operation = "new" or "resume", session_id, request_id, startup }.
     opening = nil,
     waiting_for = nil,           -- the programs that take long to start, as one text
+    refused = nil,               -- it could not be opened; another one can
+    broken = nil,                -- it was opened, but could not be shown: only quitting is left
 
     -- === The transcript (entry.lua, transcript.lua) ===
     entries = {},
@@ -80,13 +82,8 @@ function M.new(fields)
     toasts = {},
 
     -- === Repeated keys (escape.lua, quit.lua) ===
-    last_esc_ms = nil,
-    escape_count = nil,
-    escape_token = nil,          -- names the timer that forgets the presses
-    escape_token_seq = 0,
+    escapes = nil,               -- Esc was just pressed: { count, last_ms }
     last_ctrl_c_ms = nil,
-    exit_token = nil,            -- the same for Ctrl+C
-    exit_token_seq = 0,
   }
   for name, value in pairs(fields or {}) do state[name] = value end
   return state

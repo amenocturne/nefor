@@ -1,18 +1,15 @@
--- The chat's reducer. It takes a message and the screen's state, and returns
--- the next state and what else to do (effects), which frontend/actor.lua does.
+-- The chat's reducer. It takes a message and the state of the screen, and returns the next
+-- state and what else to do (effects), which frontend/actor.lua does.
 --
 --   a key or a line of input ─┐
 --   a message from the bus   ─┼─> reduce(message, state) ─> state, effects
 --   a timer set here earlier ─┘
 --
--- A message goes to the function its kind has in `message_handlers`. A key goes
--- to the open popup, the focused sidebar or the transcript, in that order; the
--- tables of keys near the end say what each does, and the help popup is made
--- from them. state.lua lists what the state holds, and view.lua draws it.
+-- A key goes to keys.lua. Any other message goes to the function its kind has in `on`, at the
+-- end of this file. state.lua lists what the state holds, and view.lua draws it.
 --
--- The state is never changed in place: a function returns a copy with its
--- changes. The only thing it reads from outside is the clock (clock.lua).
-
+-- The state is never changed in place: a function returns a copy with its changes. The only
+-- thing it reads from outside is the clock (clock.lua).
 local graph_protocol = require("nefor.graph_protocol")
 local tool_protocol = require("nefor.tool_protocol")
 local provider_protocol = require("nefor.provider_protocol")
@@ -22,65 +19,52 @@ local conversation_protocol = require("nefor.conversation_protocol")
 local chat_protocol = require("nefor.chat_protocol")
 local agentic_loop_protocol = require("nefor.agentic_loop_protocol")
 local session_protocol = require("nefor.session_protocol")
-local toast_widget = require("libs.tui.widget.toast")
-
-local common        = require("frontend.chat.common")
-local clock = require("frontend.chat.clock")
-local inspector_state = require("frontend.chat.inspector_state")
-local run_panel    = require("frontend.chat.run_panel")
-local transcript   = require("frontend.chat.transcript")
-local conversation = require("frontend.chat.conversation")
-local prompt       = require("frontend.chat.prompt")
-local toasts       = require("frontend.chat.toasts")
-local popups       = require("frontend.chat.popups")
-local usage_view   = require("frontend.chat.usage_view")
-local Entry        = require("frontend.chat.entry")
 local tool_display = require("nefor.tool_display")
+local toast_widget = require("libs.tui.widget.toast")
+local common = require("frontend.chat.common")
+local message_text = require("frontend.chat.chat_format").message_text
+local clock = require("frontend.chat.clock")
+local conversation = require("frontend.chat.conversation")
+local Entry = require("frontend.chat.entry")
 local escape = require("frontend.chat.escape")
-local quit = require("frontend.chat.quit")
-local questions = require("frontend.chat.questions")
-local opening = require("frontend.chat.opening")
-local queued_input = require("frontend.chat.queued_input")
+local inspector_popup = require("frontend.chat.inspector_popup")
+local inspector_state = require("frontend.chat.inspector_state")
+local keys = require("frontend.chat.keys")
 local model_selection = require("frontend.chat.model_selection")
+local opening = require("frontend.chat.opening")
 local opening_messages = require("frontend.chat.opening_messages")
-
+local prompt = require("frontend.chat.prompt")
+local questions = require("frontend.chat.questions")
+local queued_input = require("frontend.chat.queued_input")
+local quit = require("frontend.chat.quit")
+local runs = require("frontend.chat.runs")
+local sidebar = require("frontend.chat.sidebar")
+local toasts = require("frontend.chat.toasts")
+local transcript = require("frontend.chat.transcript")
+local usage_view = require("frontend.chat.usage_view")
 local with = common.with
 local NONE = common.NONE
-local message_text  = require("frontend.chat.chat_format").message_text
 
 local M = {}
 
--- === Shared by the handlers below ===
+-- === The transcript and the popups ===
 
--- Forget toasts and finished workflows whose time on screen is over.
-local function prune_expired(state)
-  local now = clock.now_ms()
-  local runs, shown = run_panel.prune(state.runs, now), {}
-  for _, toast in ipairs(state.toasts) do
-    if not toast_widget.is_expired(toast, now) then shown[#shown + 1] = toast end
-  end
-  if runs == state.runs and #shown == #state.toasts then return state end
-  return with(state, { runs = runs, toasts = shown })
-end
-
--- === What others report ===
-
--- The transcript shows the instruction files the lead read, each once. What its
--- subagents read stays out of it.
-local function handle_instruction_notice(msg, state)
+-- The transcript shows the instruction files the lead read, each once. What its subagents
+-- read stays out of it.
+local function instruction_file_read(msg, state)
   if msg.invocation.principal ~= "lead" then return state, {} end
   return transcript.add_instruction_file(state, msg), {}
 end
 
 -- A prompt given on the command line. What is typed goes through commands.lua.
-local function handle_chat_submit(msg, state)
+local function prompt_submitted(msg, state)
   if msg.text == "" then return state, {} end
   state = with(state, { rewind_notice = NONE, rewind_request = NONE, awaiting_answer = true })
   return queued_input.observe_external_submit(state, msg.text, msg.submission_id), {}
 end
 
 -- An error ends the turn it stopped, unless it says otherwise.
-local function handle_error_append(msg, state)
+local function error_came(msg, state)
   local entry = Entry.error(message_text(msg.title) or "Something went wrong",
     message_text(msg.message) or "The operation failed.", msg.retryable)
   if msg.non_terminal then return transcript.push_entry(state, entry), {} end
@@ -89,18 +73,22 @@ local function handle_error_append(msg, state)
 end
 
 -- The lead is gone, so what was sent to it will never be answered.
-local function handle_request_completed(msg, state)
+local function request_completed(msg, state)
   if type(msg.error) ~= "table" or msg.error.code ~= "lead_run_ended" then return state, {} end
-  local next_state, matched = queued_input.reject(state, msg.request_id)
-  if not matched then return state, {} end
+  local next_state, was_sent = queued_input.reject(state, msg.request_id)
+  if not was_sent then return state, {} end
   return transcript.push_entry(next_state,
     Entry.error("Lead unavailable", "Lead host has ended; open a new session", false)), {}
+end
+
+local function workflow_ended(msg, state)
+  return transcript.append_graph_result(state, Entry.graph_result(msg)), {}
 end
 
 -- A toast's level is called "warn".
 local POPUP_LEVEL = { info = "info", warning = "warning", warn = "warning", error = "error" }
 
-local function handle_popup(msg, state)
+local function popup_asked(msg, state)
   local level = POPUP_LEVEL[msg.level] or "info"
   return with(state, { popup = {
     variant = level, title = message_text(msg.title) or level,
@@ -108,88 +96,74 @@ local function handle_popup(msg, state)
   } }), {}
 end
 
-local function handle_toast(msg, state)
+local function toast_asked(msg, state)
   return toasts.add(state, {
     id = msg.id, text = message_text(msg.text) or "", level = msg.level or "info", ttl_ms = msg.ttl_ms or 2000,
     turn_id = msg.turn_id,
   }), {}
 end
 
-local function handle_graph_result_append(msg, state)
-  return transcript.append_graph_result(state, Entry.graph_result(msg)), {}
-end
-
 -- === Providers, models and tools ===
 
-local function handle_usage_values(msg, state)
+local function usage_answered(msg, state)
   local usage = with(state.usage, {})
   for _, value in ipairs(msg.values) do usage[value.usage_id] = value.usage end
   local popup = state.popup
   if popup and popup.usage_ids then
-    popup = with(popup, {
-      body = usage_view.popup(popup.usage_ids, usage, state.providers, os.time, os.date) })
+    popup = with(popup, { body = usage_view.popup(popup.usage_ids, usage, state.providers, os.time, os.date) })
   end
   return with(state, { usage = usage, popup = popup }), {}
 end
 
-local function handle_auth_status(msg, state)
+local function auth_changed(msg, state)
   -- Providers differ in what they call it.
   local status = msg.status or msg.state or "unknown"
-  local next_state = model_selection.update_provider(state, msg.provider, {
-    status = status, supports_login = msg.supports_login,
-  })
-  -- Only its own provider can acknowledge a pending selection. Once that is out
-  -- of reach, roll the selection back instead of waiting for good.
-  return (model_selection.provider_unavailable(next_state, msg.provider, status)), {}
+  state = model_selection.update_provider(state, msg.provider, { status = status, supports_login = msg.supports_login })
+  -- Only its own provider can confirm a model that was asked for. Once that is out of
+  -- reach, go back to the last model instead of waiting for good.
+  return model_selection.provider_unavailable(state, msg.provider, status), {}
 end
 
 -- A provider asked for its models has answered, so the picker lists them again.
-local function models_answered(msg, state, next_state)
+local function picker_answered(state, provider)
   local popup = state.popup
-  if popup and popup.variant == "model_picker" then
-    next_state.popup = with(popup, {
-      awaiting = with(popup.awaiting, { [msg.provider] = NONE }),
-    })
-  end
-  return next_state, {}
+  if not popup or popup.variant ~= "model_picker" then return state end
+  return with(state, { popup = with(popup, { awaiting = with(popup.awaiting, { [provider] = NONE }) }) })
 end
 
-local function handle_models_listed(msg, state)
-  return models_answered(msg, state, model_selection.listed(state, msg))
+local function models_listed(msg, state)
+  return picker_answered(model_selection.listed(state, msg), msg.provider), {}
 end
 
-local function handle_models_list_failed(msg, state)
-  return models_answered(msg, state, model_selection.update_provider(state, msg.provider, { list_error = msg.message }))
+local function models_list_failed(msg, state)
+  state = model_selection.update_provider(state, msg.provider, { list_error = msg.message })
+  return picker_answered(state, msg.provider), {}
 end
 
-local function handle_model_set_ack(msg, state)
+local function model_accepted(msg, state)
   return model_selection.acknowledge(state, msg), {}
 end
 
-local function handle_model_set_failed(msg, state)
-  local next_state, rolled_back = model_selection.reject(state, msg)
-  if not rolled_back then return state, {} end
-  return with(next_state, {
-    popup = {
-      variant = "warning",
-      title = "/model",
-      body = "`" .. tostring(msg.provider or "?") .. " " .. tostring(msg.model or "?")
-        .. "` was not accepted.\n" .. tostring(msg.error or msg.message
-          or "The provider rejected the model."),
-    },
-  }), {}
+local function model_refused(msg, state)
+  local next_state, was_asked = model_selection.reject(state, msg)
+  if not was_asked then return state, {} end
+  local model = ("%s %s"):format(msg.provider or "?", msg.model or "?")
+  local reason = tostring(msg.error or msg.message or "The provider rejected the model.")
+  return with(next_state, { popup = {
+    variant = "warning", title = "/model", body = "`" .. model .. "` was not accepted.\n" .. reason,
+  } }), {}
 end
 
-local function handle_reasoning_set_ack(msg, state)
+local function reasoning_accepted(msg, state)
   return with(state, {
     provider = msg.provider or state.provider,
     reasoning_effort = msg.effort or msg.reasoning_effort or state.reasoning_effort,
   }), {}
 end
 
--- How each tool's calls are shown. The tool says so itself. One that a config
--- offers without libs/tool can say it wrong, and is then shown by its name.
-local function handle_tool_register(msg, state)
+-- How each tool's calls are shown. The tool says so itself. One that a config offers without
+-- libs/tool can say it wrong, and is then shown by its name.
+local function tools_registered(msg, state)
   local displays = {}
   for _, tool in ipairs(msg.tools) do
     displays[tool.name] = tool_display.validate(tool.display) and tool.display or nil
@@ -197,319 +171,71 @@ local function handle_tool_register(msg, state)
   return with(state, { tool_displays = displays }), {}
 end
 
-local function handle_gate_mode_changed(msg, state)
+local function permission_mode_changed(msg, state)
   return with(state, { gate_mode = msg.mode == "normal" and "safe" or msg.mode }), {}
 end
 
 -- === Workflows ===
---
--- MAG reports every run, the lead's own included, as `mag.*` messages. Each
--- names its run, so runs that overlap don't mix. run_panel.lua keeps the records
--- the sidebar draws, inspector_state.lua what the inspector shows of them.
 
-local function on_run(change)
+-- What happens to a run and its actors (runs.lua).
+local function of_run(change)
+  return function(msg, state) return change(state, msg, clock.now_ms()), {} end
+end
+
+-- What an actor received, produced or called (inspector_state.lua).
+local function of_actor(change)
   return function(msg, state)
-    return change(state, msg, clock.now_ms()), {}
+    return inspector_popup.output_came(state, change(state, msg, clock.now_ms())), {}
   end
 end
 
--- As above, for what an actor received, produced or called: when the
--- inspector is scrolled up, its footer says there is more to see.
-local function on_output(change)
-  return on_run(function(state, msg, now)
-    local next_state, popup = change(state, msg, now), state.popup
-    if popup and popup.variant == "node_inspector" and popup.at_end == false
-        and next_state.runs[popup.run_id] ~= state.runs[popup.run_id] then
-      return with(next_state, { popup = with(popup, { unseen = true }) })
-    end
-    return next_state
-  end)
-end
+-- === What the terminal did by itself ===
 
--- === Keys ===
---
--- A binding lists the keys it handles (`on`), what it does (`run`) and its lines
--- in the help popup, which is made from these lists. One without `run` is for
--- keys handled elsewhere: by the terminal's text input or another binding.
-
-local function handle_toggle_sidebar(_msg, state)
-  local showing = not state.show_sidebar
-  -- A hidden sidebar can't keep the focus.
-  return with(state, { show_sidebar = showing, focus = showing and state.focus or "prompt" }), {}
-end
-
--- Tab moves the focus between the prompt and the sidebar, unless it completes
--- what is typed or a popup is open.
-local function handle_focus_cycle(msg, state)
-  if state.completion then return prompt.take(msg, state) or state, {} end
-  if state.popup then return state, {} end
-  if state.focus == "sidebar" then return with(state, { focus = "prompt" }), {} end
-  if not state.show_sidebar then return state, {} end
-  -- The last finished workflow has no row any more, but can still be opened.
-  local now = clock.now_ms()
-  if #run_panel.row_model(state, now) == 0 and not run_panel.recent_completed(state.runs, now) then
-    return toasts.add(state, { text = "can't focus an empty sidebar", level = "warn", ttl_ms = 2500 }), {}
-  end
-  return with(state, { focus = "sidebar" }), {}
-end
-
-local function handle_toggle_expand(_msg, state)
-  local expanded = not state.expanded_details
-  return with(state, {
-    expanded_details = expanded,
-    raw_tool_id = expanded and state.raw_tool_id or NONE,
-  }), {}
-end
-
-local function handle_toggle_tool_raw(_msg, state)
-  if not state.expanded_details then return state, {} end
-  for i = #state.entries, 1, -1 do
-    local entry = state.entries[i]
-    if entry.kind == "tool_call" then
-      return with(state, { raw_tool_id = state.raw_tool_id == entry.id and NONE or entry.id }), {}
-    end
-  end
-  return state, {}
-end
-
-local function handle_help_key(_msg, state)
-  if state.input_value ~= "" then return state, {} end
-  return with(state, { popup = { variant = "help" } }), {}
-end
-
-local function handle_mouse_selection(msg, state)
+local function selection_copied(msg, state)
   return toasts.add(state, { text = ("copied %d chars"):format(#msg.text), level = "info", ttl_ms = 4000 }),
     { common.copy(msg.text) }
 end
 
-local keys = {
-  { help = { { "Enter", "send message" }, { "Shift+Enter", "insert newline" } } },
-  { on = { "key.escape" }, run = escape.pressed, help = {
-    { "Esc", "steer queued message after current LLM exchange" },
-    { "Esc Esc", "rewind when idle; stop lead and restore queued text when active" },
-    { "Esc Esc Esc", "stop the active lead turn and all running workflows" },
-  } },
-  { on = { "key.ctrl_b" }, run = handle_toggle_sidebar, help = { { "Ctrl+B", "toggle sidebar" } } },
-  { on = { "key.tab", "key.shift_tab" }, run = handle_focus_cycle,
-    help = { { "Tab", "focus sidebar ↔ prompt" } } },
-  { on = { "key.ctrl_o" }, run = handle_toggle_expand,
-    help = { { "Ctrl+O", "expand/collapse tool calls + reasoning" } } },
-  { on = { "key.ctrl_r" }, run = handle_toggle_tool_raw,
-    help = { { "Ctrl+R", "reveal raw for latest expanded tool" } } },
-  { on = { "key.?", "key.shift_?" }, run = handle_help_key, help = { { "?", "this help (when input empty)" } } },
-  { on = { "key.ctrl_c" }, run = quit.ctrl_c, help = { { "Ctrl+C ×2", "quit" } } },
-  { on = { "key.ctrl_d" }, run = function(_msg, state) return quit.now(state) end,
-    help = { { "Ctrl+D", "quit" } } },
-}
-
--- The sidebar, once focused with Tab, takes its keys before scrolling does.
-
--- The wheel moves the sidebar and not its cursor. The next key goes on from the
--- nearest row in sight, instead of jumping back.
-local function row_in_sight(rows, cursor, viewport)
-  local top, bottom = viewport.offset, viewport.offset + viewport.height
-  if rows[cursor].visual_end <= top then
-    for i, row in ipairs(rows) do if row.visual_end > top then return i end end
-  elseif rows[cursor].visual_start >= bottom then
-    for i = #rows, 1, -1 do if rows[i].visual_start < bottom then return i end end
+-- It scrolls by itself and says where it is. The sidebar's place matters for its cursor, and
+-- the inspector's for whether new output is in sight.
+local function scrolled(msg, state)
+  if msg.target_key == "sidebar" and msg.viewport_height then
+    state = with(state, { sidebar_viewport = { offset = msg.scroll_y, height = msg.viewport_height } })
+  elseif msg.target_key == "popup_node_inspector" and msg.scroll_y_max and inspector_popup.is_open(state) then
+    state = inspector_popup.scrolled(state, msg.scroll_y >= msg.scroll_y_max)
   end
-  return cursor
-end
-
-local ROWS_MOVED = { ["key.up"] = -1, ["key.down"] = 1, ["key.pageup"] = -10, ["key.pagedown"] = 10 }
-
-local function sidebar_cursor_moved(msg, state, now)
-  local rows = run_panel.row_model(state, now)
-  if #rows == 0 then return state, {} end
-  local cursor, effects = run_panel.clamp_cursor(state.sidebar_cursor, #rows), {}
-  if msg.kind == "key.home" then
-    cursor = 1
-    effects[1] = common.scroll_to("sidebar", 0)
-  elseif msg.kind == "key.end" then
-    cursor = #rows
-    effects[1] = common.scroll_to_end("sidebar")
-  else
-    local one_row = msg.kind == "key.up" or msg.kind == "key.down"
-    if one_row and state.sidebar_viewport then cursor = row_in_sight(rows, cursor, state.sidebar_viewport) end
-    cursor = run_panel.clamp_cursor(cursor + ROWS_MOVED[msg.kind], #rows)
-  end
-  effects[#effects + 1] = common.scroll_reveal("sidebar", rows[cursor].visual_start, rows[cursor].visual_end)
-  return with(state, { sidebar_cursor = cursor }), effects
-end
-
--- Open the inspector: on one node with everything inside it, on a whole run, or
--- on the last finished run when the panel is empty.
-local function sidebar_row_opened(_msg, state, now)
-  local popup = { variant = "node_inspector" }
-  local row = run_panel.selected_row(state, now)
-  if not row then
-    popup.run_id, popup.completed_archive = run_panel.recent_completed(state.runs, now), true
-    if not popup.run_id then return state, {} end
-  else
-    popup.run_id = row.run_id
-    if row.kind == "logical_node" then
-      popup.node_path, popup.actor_ids = row.logical_node.path, {}
-      for i, member in ipairs(row.logical_node.members) do popup.actor_ids[i] = member.id end
-    end
-  end
-  return with(state, { popup = popup }), {}
-end
-
-local function sidebar_row_folded(_msg, state, now)
-  local row = run_panel.selected_row(state, now)
-  if not row or row.kind ~= "logical_node" then return state, {} end
-  return run_panel.toggle_fold(state, row.run_id, row.logical_node.key), {}
-end
-
-local function sidebar_termination_asked(msg, state, now)
-  if msg.kind == "key.X" then
-    return with(state, { popup = { variant = "terminate_workflow", scope = "all" } }), {}
-  end
-  local row = run_panel.selected_row(state, now)
-  local run = row and row.run_id and state.runs[row.run_id]
-  if not run or run.completed_at_ms then return state, {} end
-  -- The lead's run lasts the whole session. Stopping it means stopping its turn.
-  local turn_id = run.principal == "lead" and state.active_turn_id or nil
-  if run.principal == "lead" and not turn_id then return state, {} end
-  return with(state, { popup = {
-    variant = "terminate_workflow", scope = "one", run_id = run.run_id, turn_id = turn_id,
-    label = run.run_name or run.run_id,
-  } }), {}
-end
-
-local sidebar_keys = {
-  { on = { "key.up", "key.down", "key.pageup", "key.pagedown", "key.home", "key.end" },
-    run = sidebar_cursor_moved, help = { { "↑/↓ PgUp/PgDn Home/End", "move" } } },
-  { on = { "key.space" }, run = sidebar_row_opened, help = { { "Space", "view" } } },
-  { on = { "key.enter" }, run = sidebar_row_folded, help = { { "Enter", "fold" } } },
-  { on = { "key.x", "key.X" }, run = sidebar_termination_asked, help = { { "x/X", "terminate one/all" } } },
-  -- escape.lua hands focus back to the prompt.
-  { help = { { "Esc", "back" } } },
-}
-
--- Scrolling moves an open popup, or the transcript when none is open.
-
-local function scroll_target(state)
-  return state.popup and popups.scroll_key(state.popup) or "transcript"
-end
-
-local function scrolled_by_line(msg, state)
-  if state.popup == nil then
-    local next_state = prompt.take(msg, state)
-    if next_state then return next_state, {} end
-  end
-  return state, { common.scroll_by(scroll_target(state), msg.kind == "key.up" and -1 or 1) }
-end
-
-local function scrolled_by_page(msg, state)
-  return state, { common.scroll_by(scroll_target(state), msg.kind == "key.pageup" and -10 or 10) }
-end
-
-local function scrolled_to_edge(msg, state)
-  local target = scroll_target(state)
-  if msg.kind == "key.home" then return state, { common.scroll_to(target, 0) } end
-  if state.popup and state.popup.unseen then
-    state = with(state, { popup = with(state.popup, { unseen = false }) })
-  end
-  return state, { common.scroll_to_end(target) }
-end
-
-local scroll_keys = {
-  { on = { "key.up", "key.down" }, run = scrolled_by_line,
-    help = { { "Up / Down", "scroll transcript by one line" } } },
-  { on = { "key.pageup", "key.pagedown" }, run = scrolled_by_page,
-    help = { { "PgUp / PgDn", "scroll transcript by one page" } } },
-  { on = { "key.home", "key.end" }, run = scrolled_to_edge,
-    help = { { "Home / End", "jump to top / bottom" } } },
-}
-
-local function handlers_for(bindings)
-  local handlers = {}
-  for _, binding in ipairs(bindings) do
-    for _, event in ipairs(binding.on or {}) do
-      assert(handlers[event] == nil, "two key bindings handle " .. event)
-      handlers[event] = binding.run
-    end
-  end
-  return handlers
-end
-
-local sidebar_handlers = handlers_for(sidebar_keys)
-local scroll_handlers = handlers_for(scroll_keys)
-
-local function help_rows(bindings)
-  local rows = {}
-  for _, binding in ipairs(bindings) do
-    for _, row in ipairs(binding.help) do rows[#rows + 1] = row end
-  end
-  return rows
-end
-
--- The key section of the help popup, generated from the bindings above.
-function M.key_help()
-  local lines = { "Keys:" }
-  local function line(label, text)
-    lines[#lines + 1] = "  " .. label .. string.rep(" ", 13 - utf8.len(label)) .. text
-  end
-  for _, row in ipairs(help_rows(keys)) do line(row[1], row[2]) end
-  local sidebar = {}
-  for _, row in ipairs(help_rows(sidebar_keys)) do sidebar[#sidebar + 1] = row[1] .. " " .. row[2] end
-  line("(sidebar)", table.concat(sidebar, " · "))
-  for _, row in ipairs(help_rows(scroll_keys)) do line(row[1], row[2]) end
-  return table.concat(lines, "\n")
-end
-
--- A key without a binding of its own: for the popup, else for the completion
--- list, else for the focused sidebar, else for scrolling.
-local function route_key(msg, state)
-  local kind = msg.kind
-  if state.popup and kind:sub(1, 4) == "key." then
-    local next_state, effects = popups.key(kind, state)
-    if next_state then return next_state, effects end
-  end
-
-  if state.completion then
-    local next_state = prompt.take(msg, state)
-    if next_state then return next_state, {} end
-  end
-
-  if state.focus == "sidebar" and not state.popup then
-    local run = sidebar_handlers[kind]
-    if run then return run(msg, state, clock.now_ms()) end
-  end
-
-  local run = scroll_handlers[kind]
-  if run then return run(msg, state) end
   return state, {}
 end
 
 -- === Every message ===
 
-local message_handlers = {
+local on = {
   ["input.changed"] = function(msg, state) return prompt.take(msg, state), {} end,
-  ["mouse.selection"] = handle_mouse_selection,
-  [chat_protocol.exit_timeout.kind] = quit.timeout,
-  [chat_protocol.escape_timeout.kind] = escape.timeout,
+  ["mouse.selection"] = selection_copied,
+  ["mouse.wheel"] = scrolled,
+  ["scroll"] = scrolled,
+  [escape.timeout_kind] = escape.timeout,
 
   [session_protocol.session_start.kind] = opening.started,
+  [opening_messages.saved_runs] = of_run(runs.saved),
 
-  [chat_protocol.submitted.kind] = handle_chat_submit,
-  [chat_protocol.instruction_notice.kind] = handle_instruction_notice,
-  [chat_protocol.error_appended.kind] = handle_error_append,
-  [chat_protocol.popup.kind] = handle_popup,
-  [chat_protocol.toast.kind] = handle_toast,
-  [chat_protocol.graph_result_appended.kind] = handle_graph_result_append,
-  [agentic_loop_protocol.request_completed.kind] = handle_request_completed,
+  [chat_protocol.submitted.kind] = prompt_submitted,
+  [chat_protocol.instruction_notice.kind] = instruction_file_read,
+  [chat_protocol.error_appended.kind] = error_came,
+  [chat_protocol.popup.kind] = popup_asked,
+  [chat_protocol.toast.kind] = toast_asked,
+  [chat_protocol.graph_result_appended.kind] = workflow_ended,
+  [agentic_loop_protocol.request_completed.kind] = request_completed,
 
-  [account_usage.values.kind] = handle_usage_values,
-  [chat_protocol.auth_status.kind] = handle_auth_status,
-  [chat_protocol.models_listed.kind] = handle_models_listed,
-  [chat_protocol.models_list_failed.kind] = handle_models_list_failed,
-  [session_protocol.model_selection_ack.kind] = handle_model_set_ack,
-  [session_protocol.model_selection_failed.kind] = handle_model_set_failed,
-  [session_protocol.reasoning_selection_ack.kind] = handle_reasoning_set_ack,
-  [tool_protocol.registered.kind] = handle_tool_register,
-  [tool_protocol.mode_changed.kind] = handle_gate_mode_changed,
+  [account_usage.values.kind] = usage_answered,
+  [chat_protocol.auth_status.kind] = auth_changed,
+  [chat_protocol.models_listed.kind] = models_listed,
+  [chat_protocol.models_list_failed.kind] = models_list_failed,
+  [session_protocol.model_selection_ack.kind] = model_accepted,
+  [session_protocol.model_selection_failed.kind] = model_refused,
+  [session_protocol.reasoning_selection_ack.kind] = reasoning_accepted,
+  [tool_protocol.registered.kind] = tools_registered,
+  [tool_protocol.mode_changed.kind] = permission_mode_changed,
   [approval_protocol.permission_requested.kind] = questions.asked,
   [approval_protocol.permission_closed.kind] = questions.closed,
 
@@ -517,88 +243,65 @@ local message_handlers = {
   [conversation_protocol.rewind_rejected.kind] = conversation.rewind_rejected,
   [chat_protocol.compaction_failed.kind] = conversation.compaction_rejected,
 
-  [opening_messages.saved_runs] = on_run(run_panel.restore_terminal),
-  [graph_protocol.run_started.kind] = on_run(run_panel.run_started),
-  [graph_protocol.nodes_declared.kind] = on_run(run_panel.nodes_declared),
-  [graph_protocol.actor_spawned.kind] = on_run(run_panel.actor_spawned),
-  [graph_protocol.actor_ready.kind] = on_run(run_panel.actor_ready),
-  [graph_protocol.actor_busy.kind] = on_run(run_panel.actor_busy),
-  [graph_protocol.actor_idle.kind] = on_run(run_panel.actor_idle),
-  [graph_protocol.actor_killed.kind] = on_run(run_panel.actor_killed),
-  [graph_protocol.modification_rejected.kind] = on_run(run_panel.modification_rejected),
-  [graph_protocol.modification_noop.kind] = on_run(run_panel.modification_noop),
-  [graph_protocol.run_complete.kind] = on_run(run_panel.run_complete),
-  [graph_protocol.run_failed.kind] = on_run(run_panel.run_failed),
+  [graph_protocol.run_started.kind] = of_run(runs.run_started),
+  [graph_protocol.nodes_declared.kind] = of_run(runs.nodes_declared),
+  [graph_protocol.actor_spawned.kind] = of_run(runs.actor_spawned),
+  [graph_protocol.actor_ready.kind] = of_run(runs.actor_ready),
+  [graph_protocol.actor_busy.kind] = of_run(runs.actor_busy),
+  [graph_protocol.actor_idle.kind] = of_run(runs.actor_idle),
+  [graph_protocol.actor_killed.kind] = of_run(runs.actor_killed),
+  [graph_protocol.modification_rejected.kind] = of_run(runs.modification_rejected),
+  [graph_protocol.modification_noop.kind] = of_run(runs.modification_noop),
+  [graph_protocol.run_complete.kind] = of_run(runs.run_complete),
+  [graph_protocol.run_failed.kind] = of_run(runs.run_failed),
 
-  [graph_protocol.arrival.kind] = on_output(inspector_state.arrival),
-  [graph_protocol.firing.kind] = on_output(inspector_state.firing),
-  [graph_protocol.diagnostic.kind] = on_output(inspector_state.diagnostic),
-  [provider_protocol.invoke_requested.kind] = on_output(inspector_state.call_started),
-  [provider_protocol.event.kind] = on_output(inspector_state.provider_event),
-  [tool_protocol.invoke.kind] = on_output(inspector_state.call_started),
-  [tool_protocol.stream.kind] = on_output(inspector_state.tool_event),
-  [tool_protocol.result.kind] = on_output(inspector_state.tool_event),
+  [graph_protocol.arrival.kind] = of_actor(inspector_state.arrival),
+  [graph_protocol.firing.kind] = of_actor(inspector_state.firing),
+  [graph_protocol.diagnostic.kind] = of_actor(inspector_state.diagnostic),
+  [provider_protocol.invoke_requested.kind] = of_actor(inspector_state.call_started),
+  [provider_protocol.event.kind] = of_actor(inspector_state.provider_event),
+  [tool_protocol.invoke.kind] = of_actor(inspector_state.call_started),
+  [tool_protocol.stream.kind] = of_actor(inspector_state.tool_event),
+  [tool_protocol.result.kind] = of_actor(inspector_state.tool_event),
 }
 
--- The terminal scrolls by itself and says where it is. The sidebar's place
--- matters for its cursor, and the inspector's for whether new output is in
--- sight. Returns nothing when the message says neither.
-local function viewport_moved(msg, state)
-  local popup = state.popup
-  if msg.target_key == "sidebar" and msg.viewport_height then
-    local old = state.sidebar_viewport
-    if old and old.offset == msg.scroll_y and old.height == msg.viewport_height then return state end
-    return with(state, { sidebar_viewport = { offset = msg.scroll_y, height = msg.viewport_height } })
-  elseif msg.target_key == "popup_node_inspector" and msg.scroll_y_max and popup and popup.variant == "node_inspector" then
-    local at_end = msg.scroll_y >= msg.scroll_y_max
-    if popup.at_end == at_end and not (at_end and popup.unseen) then return state end
-    return with(state, {
-      popup = with(popup, { at_end = at_end, unseen = not at_end and popup.unseen }),
-    })
+-- Forget toasts and finished workflows whose time on screen is over.
+local function forget_expired(state)
+  local now = clock.now_ms()
+  local kept_runs, shown = runs.prune(state.runs, now), {}
+  for _, toast in ipairs(state.toasts) do
+    if not toast_widget.is_expired(toast, now) then shown[#shown + 1] = toast end
   end
+  -- This happens before every message, and nearly always there is nothing to forget.
+  if kept_runs == state.runs and #shown == #state.toasts then return state end
+  return with(state, { runs = kept_runs, toasts = shown })
 end
 
--- Rows come and go while the sidebar has the focus. Keep the cursor on a row,
--- and that row in sight. Adds what the terminal should do to `effects`.
-local function follow_sidebar(before, state, effects, kind)
-  if state.focus ~= "sidebar" then return state end
-  local row, cursor = run_panel.selected_row(state, clock.now_ms())
-  local rows_changed = kind:match("^mag%.") or kind == "key.enter" or before.focus ~= "sidebar"
-  if row and rows_changed then
-    effects[#effects + 1] = common.scroll_reveal("sidebar", row.visual_start, row.visual_end)
-  end
-  if cursor == state.sidebar_cursor then return state end
-  return with(state, { sidebar_cursor = cursor })
+local function is_from_person(kind)
+  return kind:match("^key%.") or kind:match("^input%.") or kind:match("^mouse%.")
 end
 
-local function reduce(msg, state, handlers)
-  state = prune_expired(state)
+local function handle(msg, state, submit)
   local kind = msg.kind
-  if (kind == "scroll" or kind == "mouse.wheel") and msg.scroll_y then
-    local moved = viewport_moved(msg, state)
-    if moved then return moved, {} end
-  end
-  -- Anything the person does between two Ctrl+C means they don't want to quit.
-  local by_person = kind:sub(1, 4) == "key." or kind:sub(1, 6) == "input." or kind:sub(1, 6) == "mouse."
-  if by_person and kind ~= "key.ctrl_c" then state = quit.reset(state) end
+  if kind:match("^key%.") then return keys.pressed(msg, state) end
+  if kind == "input.submit" then return submit(msg, state) end
   -- A gate's tool calls arrive under its own name: `<gate>.tool.invoke`.
   if tool_protocol.has_addressed_kind(kind, tool_protocol.invoke) then kind = tool_protocol.invoke.kind end
-
-  local next_state, effects = (handlers[kind] or route_key)(msg, state)
-  next_state = follow_sidebar(state, next_state, effects, kind)
-  return transcript.flush_graph_results_if_stable(next_state), effects
+  if on[kind] then return on[kind](msg, state) end
+  return state, {}
 end
 
 -- `submit` handles what the person sends from the prompt (commands.lua).
-function M.build(options)
-  local handlers = handlers_for(keys)
-  local function add(kind, handler)
-    assert(handlers[kind] == nil, "a key binding and a handler both take " .. kind)
-    handlers[kind] = handler
+function M.build(submit)
+  return function(msg, state)
+    state = forget_expired(state)
+    -- Anything the person does between two Ctrl+C means they don't want to quit.
+    if is_from_person(msg.kind) and msg.kind ~= "key.ctrl_c" then state = quit.reset(state) end
+
+    local next_state, effects = handle(msg, state, submit)
+    next_state = sidebar.follow(state, next_state, effects, msg.kind)
+    return transcript.flush_graph_results_if_stable(next_state), effects
   end
-  for kind, handler in pairs(message_handlers) do add(kind, handler) end
-  add("input.submit", options and options.submit)
-  return function(msg, state) return reduce(msg, state, handlers) end
 end
 
 return M

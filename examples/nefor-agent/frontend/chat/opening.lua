@@ -13,12 +13,12 @@
 -- `wrap` puts this around the reducer in controller.lua, which handles
 -- everything else.
 
-local chat = require("nefor.chat_protocol")
 local common = require("frontend.chat.common")
 local new_state = require("frontend.chat.state").new
 local conversations = require("frontend.chat.conversations")
 local conversation = require("frontend.chat.conversation")
 local quit = require("frontend.chat.quit")
+local slash = require("frontend.chat.slash")
 local transcript = require("frontend.chat.transcript")
 local Entry = require("frontend.chat.entry")
 local messages = require("frontend.chat.opening_messages")
@@ -54,16 +54,47 @@ function M.started(msg, state)
   return with(state, changes), {}
 end
 
+-- === Until the session can be used ===
+
+local QUIT = { quit = true, exit = true }
 local RETRY = { new = true, clear = true, resume = true }
 
 local function is_input(kind)
-  return kind:sub(1, 4) == "key." or kind:sub(1, 6) == "input."
-    or kind:sub(1, 6) == "mouse." or kind == "scroll"
+  return kind:match("^key%.") or kind:match("^input%.") or kind:match("^mouse%.") or kind == "scroll"
 end
 
--- Add one saved row to what the finished conversation will show. Workflow
--- results have a place between the messages, so a session that has them is
--- drawn row by row; without them, the finished conversation is enough.
+-- Quitting tells the session to stop what it does. Here there is none.
+local function ctrl_c(message, state)
+  local next_state, effects = quit.ctrl_c(message, state)
+  local quits = #effects > 0
+  return next_state, quits and { { kind = "exit" } } or {}
+end
+
+-- What a key or a line does without a session. Nothing means the same as always.
+local function input_without_session(message, state)
+  local kind, opening = message.kind, state.opening
+  if opening and opening.operation == "resume" then
+    -- The screen shows only that it is loading.
+    if kind == "key.ctrl_c" then return ctrl_c(message, state) end
+    return quit.reset(state), {}
+  end
+  if kind == "input.changed" then return nil end
+  if opening then return state, {} end
+  if state.session_id and not state.broken then return nil end
+
+  local command = kind == "input.submit" and slash.parse(message.value)
+  if kind == "key.ctrl_c" then return ctrl_c(message, state) end
+  if kind == "key.ctrl_d" or QUIT[command] then return state, { { kind = "exit" } } end
+  local answers_popup = state.popup and kind:match("^key%.")
+  if state.refused and (RETRY[command] or answers_popup) then return nil end
+  return state, {}
+end
+
+-- === A saved session ===
+
+-- Add one saved row to what the finished conversation will show. Workflow results have a
+-- place between the messages, so a session that has them is drawn row by row; without them,
+-- the finished conversation is enough.
 local function collect(saved, message, state)
   if message.kind == messages.saved_in_order then
     saved.timeline = new_state {
@@ -78,82 +109,56 @@ local function collect(saved, message, state)
   end
 end
 
-local function present(saved, state)
+local function show_saved(message, state)
+  local saved = { conversations = conversations.new(), notices = {} }
+  for _, frame in ipairs(message.frames) do collect(saved, frame.body, state) end
+  state = M.started(message, state)
   if saved.timeline then state = conversation.show_replayed_rows(state, saved.timeline)
   else state = conversation.show_saved(state, saved.conversations) end
   for _, notice in ipairs(saved.notices) do state = transcript.add_instruction_file(state, notice) end
   return state
 end
 
-function M.wrap(update, slash)
-  local broken    -- the saved session could not be shown
-  local rejected  -- the session could not be opened
+local on = {}
 
-  -- Quitting tells the session to stop what it does. Here there is none.
-  local function ctrl_c(message, state)
-    local next_state, effects = update(message, state)
-    local kept = {}
-    for _, effect in ipairs(effects) do
-      if effect.kind ~= "publish" then kept[#kept + 1] = effect end
-    end
-    return next_state, kept
-  end
+-- The rows were checked when the session was opened, so this fails only when the chat has a
+-- bug. The person can then still quit.
+on[messages.saved_conversation] = function(message, state)
+  local ok, shown = pcall(show_saved, message, state)
+  if ok then return shown, {} end
+  return failed(with(state, { broken = true }), "Cannot restore conversation: " .. tostring(shown))
+end
 
-  -- What a key or a line does without a usable session. Nothing means the
-  -- reducer handles it as always.
-  local function input_without_session(message, state)
-    local kind, opening = message.kind, state.opening
-    if opening and opening.operation == "resume" then
-      -- The screen shows only that it is loading.
-      if kind == "key.ctrl_c" then return ctrl_c(message, state) end
-      return quit.reset(state), {}
-    end
-    if kind == "input.changed" then return nil end
-    if opening then return state, {} end
-    if state.session_id and not broken then return nil end
+on[messages.session_rejected] = function(message, state)
+  return with(state, {
+    refused = true, opening = NONE, input_value = "",
+    popup = {
+      variant = "error", body = message.message,
+      title = state.opening.startup and "Startup resume failed" or "Session switch failed",
+    },
+  }), {}
+end
 
-    local command = kind == "input.submit" and slash.parse(message.value)
-    if rejected then
-      local answers_popup = state.popup and kind:sub(1, 4) == "key." and kind ~= "key.ctrl_c" and kind ~= "key.ctrl_d"
-      if RETRY[command] or answers_popup then return nil end
-    end
-    if kind == "key.ctrl_d" or command == "quit" or command == "exit" then return state, { { kind = "exit" } } end
-    if kind == "key.ctrl_c" then return ctrl_c(message, state) end
-    return state, {}
-  end
+on[messages.switch_refused] = function(message, state)
+  return failed(state, message.message)
+end
 
+on[messages.waiting_for] = function(message, state)
+  local names = table.concat(message.names, ", ")
+  return with(state, { waiting_for = names ~= "" and names or NONE }), {}
+end
+
+-- === Around the reducer ===
+
+function M.wrap(update)
   return function(message, state)
-    local kind = message.kind
-    if is_input(kind) then
+    if is_input(message.kind) then
       local next_state, effects = input_without_session(message, state)
       if next_state then return next_state, effects end
-
-    elseif kind == messages.session_rejected then
-      rejected = true
-      return with(state, { opening = NONE, input_value = "", popup = {
-        variant = "error", body = message.message,
-        title = state.opening.startup and "Startup resume failed" or "Session switch failed",
-      } }), {}
-    elseif kind == messages.waiting_for then
-      local names = table.concat(message.names, ", ")
-      return with(state, { waiting_for = names ~= "" and names or NONE }), {}
-    elseif kind == messages.switch_refused then
-      return failed(state, message.message)
-
-    elseif broken and kind ~= chat.exit_timeout.kind then
+    elseif on[message.kind] then
+      return on[message.kind](message, state)
+    elseif state.broken then
       return state, {}
-    elseif kind == messages.saved_conversation then
-      local function restore()
-        local saved = { conversations = conversations.new(), notices = {} }
-        for _, frame in ipairs(message.frames) do collect(saved, frame.body, state) end
-        return present(saved, M.started(message, state))
-      end
-      -- The rows were checked when the session was opened, so this doesn't fail unless
-      -- the chat has a bug. Then the person can still quit or open another session.
-      local ok, shown = pcall(restore)
-      if ok then return shown, {} end
-      broken = true
-      return failed(state, "Cannot restore conversation: " .. tostring(shown))
     end
     return update(message, state)
   end

@@ -1,17 +1,14 @@
 -- What Esc does, and everything that stops work: /stop, and the sidebar's
 -- question whether to terminate.
 --
--- Esc closes or leaves one thing at a time. With nothing to close, it counts how
--- often it is pressed within a moment:
+-- Esc closes or leaves one thing at a time. With nothing to close, it counts how often it is
+-- pressed within a moment (`state.escapes`):
 --
 --   Esc            give the lead what is queued, once no second Esc follows
 --   Esc Esc        while the lead works: stop its turn, and put what was queued
 --                  back into the prompt; while it is idle: go back to an earlier
 --                  prompt
 --   Esc Esc Esc    stop every workflow too
---
--- Each press that counts starts a timer, which forgets the presses. Its token
--- goes into `state.escape_token`, so that only the latest timer has a say.
 
 local chat_protocol = require("nefor.chat_protocol")
 local graph_protocol = require("nefor.graph_protocol")
@@ -25,7 +22,7 @@ local with = common.with
 local NONE = common.NONE
 local publish = common.publish
 
-local M = {}
+local M = { timeout_kind = "chat.escape_timeout" }
 
 -- How close together the presses have to be.
 local DELAY_MS = 600
@@ -33,7 +30,7 @@ local DELAY_MS = 600
 -- === Stopping ===
 
 function M.forget_presses(state)
-  return with(state, { last_esc_ms = NONE, escape_token = NONE, escape_count = NONE })
+  return with(state, { escapes = NONE })
 end
 
 -- `turn_id` is given when the person was asked about that turn.
@@ -76,21 +73,19 @@ end
 
 -- How many times Esc was pressed just before, close enough to count.
 local function presses_before(state, now_ms)
-  local in_time = state.escape_token ~= nil and now_ms - state.last_esc_ms <= DELAY_MS
-  return in_time and state.escape_count or 0
+  local escapes = state.escapes
+  return escapes and now_ms - escapes.last_ms <= DELAY_MS and escapes.count or 0
 end
 
--- Remember that Esc was pressed `count` times. Also returns the timer.
-local function remember_presses(state, now_ms, count)
-  local token = state.escape_token_seq + 1
-  return with(state, {
-    last_esc_ms = now_ms, escape_token = token, escape_token_seq = token, escape_count = count,
-  }), { kind = "dispatch_after", delay_ms = DELAY_MS, body = chat_protocol.escape_timeout { token = token } }
+local function remember_press(state, now_ms, count)
+  return with(state, { escapes = { count = count, last_ms = now_ms } })
 end
 
+-- The time for a second press is over. `pressed_ms` says which press this is about.
 function M.timeout(msg, state)
-  if msg.token ~= state.escape_token then return state, {} end
-  local steer = state.escape_count == 1 and state.queued_entry_id ~= nil
+  local escapes = state.escapes
+  if not escapes or escapes.count ~= 1 or escapes.last_ms ~= msg.pressed_ms then return state, {} end
+  local steer = state.queued_entry_id ~= nil
   return M.forget_presses(state), steer and { publish(chat_protocol.nudged {}) } or {}
 end
 
@@ -140,17 +135,13 @@ function M.pressed(_msg, state)
 
   if before == 2 then return stop_everything(state) end
   if before == 0 then
-    local waiting, timer = remember_presses(state, now, 1)
-    return waiting, { timer }
+    local timeout = { kind = M.timeout_kind, pressed_ms = now }
+    return remember_press(state, now, 1), { common.later(DELAY_MS, timeout) }
   end
   local idle = not state.awaiting_answer and not state.active_turn_id
-  if idle then
-    local waiting, timer = remember_presses(state, now, 2)
-    return with(waiting, { popup = rewind_picker(state) }), { timer }
-  end
+  if idle then return with(remember_press(state, now, 2), { popup = rewind_picker(state) }), {} end
   local stopped, stop = stop_lead(state)
-  local waiting, timer = remember_presses(stopped, now, 2)
-  return waiting, { stop[1], timer }
+  return remember_press(stopped, now, 2), stop
 end
 
 return M

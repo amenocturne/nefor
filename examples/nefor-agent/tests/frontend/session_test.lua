@@ -369,7 +369,7 @@ io.stderr = real_stderr
 -- What agents do while they work reaches the inspector: the messages as their
 -- senders write them, through the frontend and into the chat's own state.
 local preview = require('frontend.chat.inspector_state')
-local run_panel = require('frontend.chat.run_panel')
+local runs = require('frontend.chat.runs')
 local provider = require('nefor.provider_protocol')
 local tool = require('nefor.tool_protocol')
 local gate_invoke = tool.addressed('custom-gate', tool.invoke)
@@ -377,8 +377,8 @@ local gate_invoke = tool.addressed('custom-gate', tool.invoke)
 local model_node = require('nodes.model_turn').name
 local state = { runs = {} }
 local reducers = {
-  [graph.run_started.kind] = run_panel.run_started, [graph.actor_spawned.kind] = run_panel.actor_spawned,
-  [graph.actor_killed.kind] = run_panel.actor_killed,
+  [graph.run_started.kind] = runs.run_started, [graph.actor_spawned.kind] = runs.actor_spawned,
+  [graph.actor_killed.kind] = runs.actor_killed,
   [provider.invoke_requested.kind] = preview.call_started, [gate_invoke.kind] = preview.call_started,
   [provider.event.kind] = preview.provider_event,
   [tool.stream.kind] = preview.tool_event, [tool.result.kind] = preview.tool_event,

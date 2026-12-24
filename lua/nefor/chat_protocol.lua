@@ -13,8 +13,6 @@ return {
   graph_result_appended = message("chat.graph_result.append"),
   popup = message("chat.popup"),
   toast = message("chat.toast"),
-  exit_timeout = message("chat.exit_timeout"),
-  escape_timeout = message("chat.escape_timeout"),
   workflows_terminate_requested = message("chat.workflows.terminate_requested"),
   model_list_requested = message("chat.model.list_requested"),
   models_listed = message("chat.models.listed"),

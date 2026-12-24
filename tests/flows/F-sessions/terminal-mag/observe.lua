@@ -13,9 +13,9 @@ local function observe(state)
       end
     end
   end
-  local rows = panel.row_model(state, clock.now_ms())
+  local rows = panel.rows(state, clock.now_ms())
   for _, row in ipairs(rows) do
-    if row.kind == 'run_header' then
+    if not row.node then
       local run = row.run
       if run.run_name == 'terminal-witness' and run.completed_at_ms then
         -- Expand a disposable copy so the production panel builds widgets for
@@ -30,20 +30,20 @@ local function observe(state)
         expand(row.nodes)
         for key, value in pairs(run) do unfolded_run[key] = value end
         unfolded_run.unfolded = folds
-        local probe = { runs = { [row.run_id] = unfolded_run } }
-        local widgets = panel.panel(probe).child.child.child.children
+        local probe = { runs = { [run.run_id] = unfolded_run } }
+        local widgets = panel.view(probe).child.child.child.children
         local nodes = {}
-        for _, group in ipairs(panel.row_model(probe, clock.now_ms())) do
-          if group.kind == 'logical_node' then
-            local node = group.logical_node
-            local parts = widgets[group.visual_start].children
+        for _, group in ipairs(panel.rows(probe, clock.now_ms())) do
+          if group.node then
+            local node = group.node
+            local parts = widgets[group.first_line].children
             assert(parts[4].child.content == node.name)
             nodes[#nodes + 1] = {node.path, node.name, group.depth, node.status, parts[5].content}
           end
         end
         if #nodes == 0 then return end -- the run can expire between samples
         local out = assert(io.open('terminal-sidebar.json', 'w'))
-        assert(out:write(nefor.json.encode({id = row.run_id, label = run.run_name, status = run.status, count = {row.done, row.total}, nodes = nodes})))
+        assert(out:write(nefor.json.encode({id = run.run_id, label = run.run_name, status = run.status, count = {row.done, row.total}, nodes = nodes})))
         assert(out:close())
       end
     end

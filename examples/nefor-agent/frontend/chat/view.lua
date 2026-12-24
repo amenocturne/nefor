@@ -157,8 +157,8 @@ function M.build(options)
 
     local columns = { tui.expanded { child = chat_column(state, options, failed) } }
     if state.show_sidebar then
-      columns[2] = run_panel.vertical_separator()
-      columns[3] = run_panel.panel(state)
+      columns[2] = run_panel.edge()
+      columns[3] = run_panel.view(state)
     end
     return tui.stack {
       children = compact {
