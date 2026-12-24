@@ -5,7 +5,7 @@ use std::ops::Range;
 
 use super::Engine;
 use crate::desc::WidgetDescription;
-use crate::find::{find_at, find_mut};
+use crate::find::{find_at, find_mut, find_visible, Visible};
 use crate::frame::{characters, FrameBuffer, StyledChar};
 use crate::instance::{InstanceState, WidgetInstance};
 use crate::layout::{paint, Rect, Size};
@@ -25,9 +25,6 @@ struct Place {
 /// The left button is down on a widget that lets its text be selected.
 pub(super) struct Selection {
     key: String,
-    is_list: bool,
-    /// Where the widget is on the screen.
-    rect: Rect,
     start: Place,
     end: Place,
     /// Where the pointer was dragged to. A click alone selects nothing.
@@ -66,16 +63,26 @@ impl Selection {
         find_mut(root, &|inst| inst.desc.user_key() == Some(&self.key))
     }
 
+    fn visible_in<'a>(&self, root: &'a WidgetInstance) -> Option<(&'a WidgetInstance, Visible)> {
+        find_visible(root, &|inst| inst.desc.user_key() == Some(&self.key))
+    }
+
     /// Reverse the colors of what it covers.
-    pub(super) fn draw(&self, root: &mut WidgetInstance, frame: &mut FrameBuffer) {
+    pub(super) fn draw(&self, root: &WidgetInstance, frame: &mut FrameBuffer) {
         if self.pointer.is_none() {
             return;
         }
-        let scroll_y = self.widget_in(root).map_or(0, |widget| scroll_y(widget));
-        for (at, row) in (0..).zip(self.rect.rows()) {
-            let columns = self.columns(scroll_y.saturating_add(at), self.rect.width);
+        let Some((widget, Visible { rect, above })) = self.visible_in(root) else {
+            return;
+        };
+        let above = scroll_y(widget).saturating_add(above);
+        for (at, row) in (0..).zip(rect.rows()) {
+            let columns = self.columns(above.saturating_add(at), rect.width);
+            if columns.is_empty() {
+                continue;
+            }
             let shown = frame.line_mut(row);
-            if let Some(line) = shown.and_then(|line| line.get_mut(self.rect.col.into()..)) {
+            if let Some(line) = shown.and_then(|line| line.get_mut(rect.col.into()..)) {
                 let columns = whole_characters(line, columns);
                 for styled in &mut line[columns] {
                     styled.style.reverse = !styled.style.reverse;
@@ -88,7 +95,9 @@ impl Selection {
     /// may no longer be on the screen.
     fn text(&self, widget: &mut WidgetInstance) -> Option<String> {
         let (first, last) = self.first_and_last();
-        let content = content_size(widget, self.rect);
+        // While it is scrolled out of its list, it has only a size.
+        let size = widget.painted.map_or(widget.size, |rect| rect.size());
+        let content = content_size(widget, size);
         if content.width == 0 || content.height == 0 {
             return None;
         }
@@ -142,25 +151,27 @@ fn scroll_y(widget: &WidgetInstance) -> u16 {
     }
 }
 
-/// The size of what a widget in `rect` shows, for a list that of its content.
-fn content_size(widget: &WidgetInstance, rect: Rect) -> Size {
+/// The size of what a widget of `size` shows, for a list that of its content.
+fn content_size(widget: &WidgetInstance, size: Size) -> Size {
     match (&widget.desc, &widget.state) {
         (WidgetDescription::Scrollable { scrollbar, .. }, InstanceState::Scrollable(state)) => {
             Size {
-                width: state.content_width(*scrollbar, rect.width),
+                width: state.content_width(*scrollbar, size.width),
                 height: state.content_height,
             }
         }
-        _ => rect.size(),
+        _ => size,
     }
 }
 
 /// The place at a cell of the screen, or the nearest one that is in sight.
-fn place_at(widget: &WidgetInstance, rect: Rect, (x, y): (u16, u16)) -> Place {
-    let width = content_size(widget, rect).width;
+fn place_at(widget: &WidgetInstance, shown: Visible, (x, y): (u16, u16)) -> Place {
+    let Visible { rect, above } = shown;
+    let width = content_size(widget, rect.size()).width;
     let row = y.saturating_sub(rect.row).min(rect.height - 1);
+    let above = scroll_y(widget).saturating_add(above);
     Place {
-        row: scroll_y(widget).saturating_add(row),
+        row: above.saturating_add(row),
         col: x.saturating_sub(rect.col).min(width.saturating_sub(1)),
     }
 }
@@ -169,31 +180,38 @@ impl Engine {
     pub(super) fn start_selection(&mut self, pointer: (u16, u16)) {
         self.needs_render |= self.selection.take().is_some();
         self.selection = self.root.as_ref().and_then(|root| {
-            let widget = find_at(root, pointer, &is_selectable)?;
-            let rect = widget.painted?;
-            let start = place_at(widget, rect, pointer);
-            Some(Selection {
-                key: widget.desc.user_key()?.to_owned(),
-                is_list: matches!(widget.state, InstanceState::Scrollable(_)),
-                rect,
+            let start = Place { row: 0, col: 0 };
+            let mut selection = Selection {
+                key: find_at(root, pointer, &is_selectable)?
+                    .desc
+                    .user_key()?
+                    .to_owned(),
                 start,
                 end: start,
                 pointer: None,
                 scrolling: None,
-            })
+            };
+            let (widget, shown) = selection.visible_in(root)?;
+            selection.start = place_at(widget, shown, pointer);
+            selection.end = selection.start;
+            Some(selection)
         });
     }
 
     pub(super) fn drag_selection(&mut self, pointer: (u16, u16)) {
         let last_ms = self.now_ms();
-        let Some(selection) = &mut self.selection else {
+        let (Some(selection), Some(root)) = (&mut self.selection, &self.root) else {
             return;
         };
         selection.pointer = Some(pointer);
-        let rows = match pointer.1 {
-            _ if !selection.is_list => 0,
-            y if y <= selection.rect.row => -1,
-            y if y + 1 >= selection.rect.rows().end => 1,
+        let rows = match selection.visible_in(root) {
+            Some((list, shown)) if matches!(list.state, InstanceState::Scrollable(_)) => {
+                match pointer.1 {
+                    y if y <= shown.rect.row => -1,
+                    y if y + 1 >= shown.rect.rows().end => 1,
+                    _ => 0,
+                }
+            }
             _ => 0,
         };
         selection.scrolling = (rows != 0).then_some(Scrolling { rows, last_ms });
@@ -241,9 +259,10 @@ impl Engine {
 
     /// Select up to the pointer.
     fn extend_selection(&mut self) {
-        if let (Some(selection), Some(root)) = (&mut self.selection, &mut self.root) {
-            if let (Some(widget), Some(pointer)) = (selection.widget_in(root), selection.pointer) {
-                selection.end = place_at(widget, selection.rect, pointer);
+        if let (Some(selection), Some(root)) = (&mut self.selection, &self.root) {
+            let shown = selection.visible_in(root);
+            if let (Some((widget, shown)), Some(pointer)) = (shown, selection.pointer) {
+                selection.end = place_at(widget, shown, pointer);
             }
         }
     }
