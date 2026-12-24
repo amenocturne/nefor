@@ -101,6 +101,14 @@ function M.check_decision(result, reason)
   return nil
 end
 
+-- Asks `decide`, which a config calls `rule`, with the arguments after it. One that
+-- raises gives nil and a problem that names the rule: the caller still needs an answer.
+function M.ask(rule, decide, ...)
+  local ran, result, reason = pcall(decide, ...)
+  if not ran then return nil, "`" .. rule .. "` failed: " .. tostring(result) end
+  return result, reason
+end
+
 -- The text a tool that is always denied for a ReadOnly agent adds to its
 -- description for such an agent.
 function M.read_only_rejection(reason)

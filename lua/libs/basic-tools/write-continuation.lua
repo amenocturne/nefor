@@ -2,6 +2,8 @@
 -- lines between the plugin and its owning actor carry the backend's handle and
 -- target. `send_line(line)` writes one request line and returns whether it was
 -- queued; the plugin answers a request with `{ id, output | error }`.
+local approval = require('nefor.tool_approval')
+
 local M = {}
 
 function M.new(name, options, send_line)
@@ -116,7 +118,7 @@ function M.new(name, options, send_line)
         return true
       end
       entry.phase, entry.handle = 'prepared', output.handle
-      entry.call.decided(entry.decide(output.resolved))
+      entry.call.decided(approval.ask('prepared_writes.decide', entry.decide, output.resolved))
       if entry.call.settled() then discard(entry) end
       return true
     end

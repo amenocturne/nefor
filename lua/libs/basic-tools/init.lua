@@ -181,7 +181,7 @@ function M.tools(opts)
         { kind = "receipt", text = "file written", fields = tool_display.fields({}) }),
       context = file_path_context("cwd"),
       permission = approval.Default,
-      decide = function(args, call) return write_decision(rooted_write(args), call) end,
+      decide = function(args, call) return approval.ask("decide_write", write_decision, rooted_write(args), call) end,
       read_only_rejection = "it writes a file",
     },
   }

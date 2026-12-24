@@ -518,6 +518,7 @@ do -- the program looks up the destination, the decision is about that, and MAG 
   local decision = "unsure"
   fresh { prepared_writes = { cwd = "/tree", decide = function(path)
     eq(path, "/tree/a.txt")
+    if decision == "raises" then error("a mistake in the rule", 0) end
     return decision, "ask the person"
   end } }
   local function prepare(id, policy)
@@ -589,13 +590,17 @@ do -- the program looks up the destination, the decision is about that, and MAG 
   says("mag", { kind = "basic-tools.file.abandon", id = "given up outer" })
   eq(operations(), { "prepare given up", "discard given up" })
 
-  decision = "invalid"
-  prepare("undecided", "Default")
-  found("undecided")
-  has(answer("undecided").error, "decision is invalid")
-  allow("undecided")
-  write("undecided")
-  eq({ decided("undecided"), operations() }, { nil, { "prepare undecided", "discard undecided" } })
+  for problem, answered in pairs {
+    ["decision is invalid"] = "invalid", ["could not be decided: `prepared_writes.decide` failed: a mistake in the rule"] = "raises",
+  } do
+    decision = answered
+    prepare(answered, "Default")
+    found(answered)
+    has(answer(answered).error, problem)
+    allow(answered)
+    write(answered)
+    eq({ decided(answered), operations() }, { nil, { "prepare " .. answered, "discard " .. answered } })
+  end
 end
 
 -- === The gate's own program ===

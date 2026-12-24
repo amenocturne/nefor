@@ -193,7 +193,8 @@ end
 do -- one can end later, say something meanwhile, and be cancelled
   local open, cancelled
   local files = source("files", { execute = function(_, call) open = call end, cancel = function(call) cancelled = call.id end },
-    { name = "failing", execute = function(_, call) call.err("file unavailable") end })
+    { name = "failing", execute = function(_, call) call.err("file unavailable") end },
+    { name = "raising", execute = function() error("a mistake in it", 0) end })
   files.invoke { id = "later", name = "echo", args = { text = "x" }, invocation = { run_id = "r" } }
   eq({ open.request.invocation.run_id, open.settled(), result("later") }, { "r", false, {} })
   open.stream("stdout", "chunk", { skipped_bytes = 3 })
@@ -209,6 +210,8 @@ do -- one can end later, say something meanwhile, and be cancelled
   eq(files.receive { kind = "files.tool.cancel", id = "stopped" }, false)
   files.invoke { id = "failed", name = "failing", args = { text = "x" } }
   eq(result("failed").error, "file unavailable")
+  files.invoke { id = "raised", name = "raising", args = { text = "x" } }
+  eq(result("raised").error, "raising: `execute` failed: a mistake in it")
 end
 
 for _, kind in ipairs { "tool.prepared", "tool.stream", "tool.result" } do -- the bus doesn't take what it says, such as half a character: the call still ends
@@ -268,7 +271,8 @@ do -- a fixed decision, one that takes longer, and one that can't be made: that 
     { name = "offline", approval = both(function() return nil, "the classifier is unavailable" end) },
     { name = "wrong", approval = both(function() return "approve" end) },
     { name = "silent", approval = both(function() end) },
-    { name = "unexplained", approval = both(function() return "denied" end) })
+    { name = "unexplained", approval = both(function() return "denied" end) },
+    { name = "raises", approval = both(function() error("no such folder", 0) end) })
   local function ask(name, policy) files.receive { kind = "files.tool.prepare", id = name, name = name, args = { text = "x" }, approval_policy = policy } end
   ask("later", "Default")
   eq(prepared("later"), {})
@@ -283,6 +287,7 @@ do -- a fixed decision, one that takes longer, and one that can't be made: that 
     offline = "offline: this call could not be decided: the classifier is unavailable",
     wrong = "wrong" .. INVALID .. "`approve` is not one of safe, unsure, denied",
     silent = "silent" .. INVALID .. "it gives no result", unexplained = "unexplained" .. INVALID .. "`denied` needs a reason",
+    raises = "raises: this call could not be decided: `approval.Default.decide` failed: no such folder",
   } do
     ask(name, "Default")
     eq({ result(name).error, prepared(name) }, { problem, {} })

@@ -275,7 +275,7 @@ function M.define(spec)
       return nil, "no approval policy `" .. tostring(policy) .. "`; the caller must state one of "
         .. table.concat(approval.POLICIES, ", ")
     end
-    local result, reason = decide(args, call)
+    local result, reason = approval.ask("approval." .. policy .. ".decide", decide, args, call)
     if result == M.deferred and call then return result end
     if result == nil and type(reason) == "string" and reason ~= "" then return nil, reason end
     local problem = approval.check_decision(result, reason)
@@ -312,7 +312,8 @@ function M.define(spec)
     if args == nil then args = {} end
     local problem = nil
     if validate and type(args) == "table" and not json_data.is_array(args) then
-      problem = validate(args)
+      local ran, found = pcall(validate, args)
+      problem = ran and found or not ran and "`validate` failed: " .. tostring(found) or nil
     end
     if problem == nil then problem = schema.validate(parameters, args) end
     if problem == nil then return nil end
@@ -468,19 +469,28 @@ function M.source(opts)
       emit(copy_fields(fields, tool_protocol.stream { id = id, stream = stream, text = text }))
     end
     function call.settled() return pending[id] ~= call end
-    -- Answer the decision a deferred `decide` promised.
+    -- Answer the decision a deferred `decide` promised, or nil and why there is none.
     function call.decided(result, reason)
       if pending[id] ~= call or call.phase ~= "prepare" then return end
       local problem = approval.check_decision(result, reason)
       if problem then
-        call.err(definition.name .. ": this call could not be decided: its "
-          .. tostring(call.policy) .. " decision is invalid: " .. problem)
+        problem = result == nil and reason
+          or "its " .. tostring(call.policy) .. " decision is invalid: " .. problem
+        call.err(definition.name .. ": this call could not be decided: " .. problem)
         return
       end
       call.phase = "prepared"
       emit(tool_protocol.prepared { id = id, decision = result, reason = reason })
     end
     return call
+  end
+
+  -- Runs a function of a tool. When it raises, its call ends with that error.
+  local function run(call, what, work, args)
+    local ran, problem = pcall(work, args, call)
+    if ran then return end
+    nefor.log.error("tool.source: a tool raised", { source = name, tool = call.name, id = call.id, error = tostring(problem) })
+    call.err(call.name .. ": `" .. what .. "` failed: " .. tostring(problem))
   end
 
   -- This source's tools the invocation may call. `allowlist` is the
@@ -536,16 +546,11 @@ function M.source(opts)
     call.phase = "prepare"
     pending[call.id] = call
     if definition.prepare ~= M.nothing then
-      definition.prepare(args, call)
+      run(call, "prepare", definition.prepare, args)
       if pending[call.id] ~= call then return true end
     end
     local result, reason = definition.decide(call.policy, args, call)
-    if call.phase ~= "prepare" then return true end
-    if result == nil then
-      call.err(definition.name .. ": this call could not be decided: " .. reason)
-    elseif result ~= M.deferred then
-      call.decided(result, reason)
-    end
+    if result ~= M.deferred then call.decided(result, reason) end
     return true
   end
 
@@ -568,7 +573,7 @@ function M.source(opts)
       pending[call.id] = call
     end
     call.phase = "execute"
-    definition.execute(args, call)
+    run(call, "execute", definition.execute, args)
     return true
   end
 
