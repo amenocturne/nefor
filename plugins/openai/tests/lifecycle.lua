@@ -136,6 +136,19 @@ local function a_stream_has_one_ending()
   assert(models.err.code == "unauthorized")
 end
 
+local function the_program_is_closed_or_killed()
+  local _, children, _, model = provider(nil, "release")
+  assert(not model:close() and not model:kill(), "there is no program yet")
+  model:connect()
+  local ended = {}
+  for _, how in ipairs { "close", "kill" } do
+    children[1][how] = function() table.insert(ended, how); return true end
+    assert(model[how](model))
+  end
+  assert(table.concat(ended, " ") == "close kill")
+end
+
 overlapping_questions()
+the_program_is_closed_or_killed()
 process_recovery()
 a_stream_has_one_ending()

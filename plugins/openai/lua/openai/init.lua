@@ -242,6 +242,11 @@ local function start(options)
     return current and current.child:close()
   end
 
+  -- Ends it at once, also when it doesn't read yet.
+  function client:kill()
+    return current and current.child:kill()
+  end
+
   return client
 end
 
