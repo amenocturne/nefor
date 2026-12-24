@@ -5,13 +5,18 @@ const tests = [
   "capability_tools_test",
   "conversation_manager_test",
   "eof",
+  "event_log_test",
   "example_tool_gate_test",
   "exec_usage",
   "frontend_lua_test",
+  "lag",
   "lines",
   "message_type_test",
+  "nefor_api",
   "nefor_pm_test",
+  "newtypes_test",
   "read_only_tools_test",
+  "sse",
   "tool_constructor_test",
 ];
 for (const command of [
