@@ -1,4 +1,4 @@
-//! Display updates for the private frontend channel.
+//! What the config sends to the terminal.
 
 use serde::{Deserialize, Serialize};
 
@@ -8,7 +8,7 @@ use crate::desc::WidgetDescription;
 #[serde(transparent)]
 pub struct WidgetKey(pub String);
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ViewUpdate {
     View { root: Box<WidgetDescription> },

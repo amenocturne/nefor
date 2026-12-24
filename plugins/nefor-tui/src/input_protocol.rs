@@ -1,4 +1,4 @@
-//! Terminal input sent to the frontend actor over the private channel.
+//! What the terminal sends to the config.
 
 use serde::{Serialize, Serializer};
 

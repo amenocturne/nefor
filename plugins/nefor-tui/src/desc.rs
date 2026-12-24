@@ -1,8 +1,11 @@
-//! Widget descriptions received over the private frontend channel.
+//! The widgets a view is made of, as the config describes them.
+//!
+//! What a description leaves out is drawn without color or attributes: the
+//! terminal has no looks of its own.
 
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum WidgetDescription {
     /// The child already mounted in this slot, unchanged. A view that
@@ -14,34 +17,25 @@ pub enum WidgetDescription {
         wrap: WrapMode,
         key: Option<String>,
     },
-    /// Inline styled runs — a single logical text block with multiple
-    /// per-segment styles. Wrapping operates on the concatenated logical
-    /// text; span boundaries do not force line breaks.
+    /// One text in several styles. It may wrap anywhere in it, not only where
+    /// the style changes.
     Spans {
         spans: Vec<Span>,
         wrap: WrapMode,
         key: Option<String>,
     },
-    /// Markdown source rendered through `pulldown-cmark`. The widget
-    /// walks the parser's events, emits a flat list of styled spans
-    /// (with internal newlines between blocks), and wraps the result.
-    /// `theme = None` (or any missing entry) renders that element as
-    /// neutral plain text. **No bundled defaults.**
     Markdown {
         source: String,
         theme: Option<MarkdownTheme>,
         wrap: WrapMode,
         key: Option<String>,
     },
-    /// Time-as-source-of-truth animation. The engine samples the
-    /// current frame on each render from the elapsed wall-clock time
-    /// since the instance was first observed. No per-component clock,
-    /// no tick-driven reschedule — just elapsed-time math.
+    /// Shows its frames one after the other, all of them in `duration_ms`.
     Animation {
         frames: Vec<AnimationFrame>,
         duration_ms: u64,
-        /// `None` = infinite playback; `Some(n)` = play `n` cycles
-        /// then hold the end frame for the active direction.
+        /// How often to play them before the last one stays. Without it, the
+        /// animation goes on for ever.
         iterations: Option<u32>,
         direction: AnimationDirection,
         key: Option<String>,
@@ -50,13 +44,8 @@ pub enum WidgetDescription {
         children: Vec<WidgetDescription>,
         gap: u16,
         key: Option<String>,
-        /// Opt-in for drag-to-select. When `true`, this column defines a
-        /// selection region — clicks inside it open a selection, drags
-        /// clamp to its painted rect, and the highlight paints only
-        /// inside the rect. Default `false`. Useful for non-scrolling
-        /// read-output surfaces (sidebar, status panel) that the user
-        /// wants to copy from. Requires a `key` so the engine can
-        /// re-resolve the captured widget after `view` rebuilds.
+        /// A drag with the mouse selects its text and copies it on release.
+        /// It never reaches into another widget. Needs a `key`.
         selectable: bool,
     },
     Row {
@@ -72,30 +61,24 @@ pub enum WidgetDescription {
         child: Box<WidgetDescription>,
         key: Option<String>,
     },
+    /// Children in the same place, each over the ones before it.
     Stack {
         children: Vec<WidgetDescription>,
         key: Option<String>,
     },
+    /// In a row or column, takes a share of the space the others leave, in
+    /// proportion to `flex`.
     Expanded {
         flex: u16,
         fit: FlexFit,
         child: Box<WidgetDescription>,
         key: Option<String>,
     },
-    Spacer {
-        flex: u16,
-        key: Option<String>,
-    },
-    /// Repeating-character fill primitive. Claims the parent's full
-    /// `(max_width, max_height)` constraints (same shape as `Spacer`)
-    /// and paints `char` repeated across every assigned cell. Composed
-    /// with `tui.text` + `tui.row` to form full-width rules and bordered
-    /// boxes — borders themselves are not a primitive (per the
-    /// no-opinions-in-core rule); the user picks the box-drawing glyphs.
+    /// Like `Expanded`, with nothing in it.
+    Spacer { flex: u16, key: Option<String> },
+    /// `char` in every cell. In a row or column it is as long as the others
+    /// are wide, which makes rules and borders.
     Fill {
-        /// Single-cell glyph to repeat. The desc parser rejects empty
-        /// strings; multi-grapheme inputs paint the literal sequence
-        /// every column (engine paints whatever Lua hands it).
         char: String,
         style: Option<Style>,
         key: Option<String>,
@@ -108,11 +91,13 @@ pub enum WidgetDescription {
         child: Box<WidgetDescription>,
         key: Option<String>,
     },
+    /// Takes all the space there is and places its child in it.
     Align {
         alignment: Alignment,
         child: Box<WidgetDescription>,
         key: Option<String>,
     },
+    /// Like `Align`, for popups: with a size and moved from its place.
     Anchored {
         anchor: Alignment,
         offset_x: i16,
@@ -122,90 +107,48 @@ pub enum WidgetDescription {
         child: Box<WidgetDescription>,
         key: Option<String>,
     },
-    /// `tui.scrollable` — viewport over a child of unbounded vertical
-    /// extent. Holds its own scroll offset (per-instance state, preserved
-    /// across `view` rebuilds via the reconciler key). Wheel events
-    /// auto-scroll the deepest scrollable under the cursor; keyboard
-    /// scrolling stays in Lua's domain (per spec — shortcuts are entirely
-    /// Lua-driven, unlike a browser default).
+    /// A window over a child of any height. The wheel scrolls it; keys go to
+    /// the config, which can send scroll commands.
     Scrollable {
-        /// User-supplied key. Required so Lua can drive scroll position
-        /// through `tui.scroll_to / scroll_by / scroll_into_view`. Kept
-        /// `Option<String>` for parity with the generic key-handling
-        /// helpers; semantically `scrollable` always has one (the desc
-        /// parser rejects scrollables without a key).
+        /// Always there: the scroll commands name the list by it.
         key: Option<String>,
-        /// The single child whose content is scrolled.
         child: Box<WidgetDescription>,
-        /// Auto-pin behavior. `None` = no stickiness; `Some(End)` =
-        /// chat-transcript style auto-pin to bottom; `Some(Start)` = anchor
-        /// to top through content growth.
-        stick_to: Option<crate::desc::StickTo>,
-        /// Stable msg-kind dispatched to Lua's `update` whenever the
-        /// scroll position changes (wheel, programmatic, stick-to pin).
-        /// `None` to silence the callback entirely.
+        /// The end to stay at when the content grows.
+        stick_to: Option<StickTo>,
+        /// Sent with every change of the position as its `action`.
         on_scroll: Option<String>,
-        /// Scrollbar visibility policy. `Auto` = show only when content
-        /// overflows; `Always` = always render the gutter; `Never` =
-        /// suppress (the gutter column is still reserved if `content >
-        /// viewport`, so painted geometry is consistent — see paint
-        /// implementation).
-        scrollbar: crate::desc::ScrollbarMode,
-        /// Per-element style overrides. `None` = neutral terminal output.
+        scrollbar: ScrollbarMode,
         style: Option<ScrollableStyle>,
-        /// Opt-in for drag-to-select. When `true`, this scrollable defines
-        /// a selection region — clicks inside it open a selection,
-        /// drags clamp to its painted rect, and the highlight paints only
-        /// inside the rect. Default `false`: clicks bubble as
-        /// `mouse.click` without starting a selection. Selection is
-        /// always scoped to the captured widget; cross-panel highlight
-        /// bleed and cross-widget copy are both eliminated by clamping.
+        /// As in `Column`. A drag past the edge scrolls.
         selectable: bool,
     },
     TextInput {
-        /// User key — required for text_input so Lua can reference it
-        /// across re-renders. Stored as `Option<String>` to keep the
-        /// generic key-handling helpers untouched; semantically
-        /// `text_input` always has one.
+        /// Always there: the commands and events name the input by it.
         key: Option<String>,
-        /// Initial text when this instance mounts. Use `set_value` to replace a mounted draft.
+        /// The draft it is mounted with. After that the draft belongs to the
+        /// terminal, and `set_value` replaces it.
         #[serde(default)]
         value: String,
         #[serde(default)]
         clear_on_submit: bool,
-        /// Lua-controlled focus prop. When `true` the input router
-        /// absorbs editing keys. Multiple focused text_inputs in a tree
-        /// are user error: first-by-tree-order wins; the rest emit a
-        /// `tracing::warn!` once per render.
+        /// Whether keys go to it.
         focused: bool,
-        /// Stable msg-kind identifier (constraint #1: callbacks are
-        /// strings, never function refs). Fired with `value = <new>`.
+        /// Sent with every change and with Enter as their `action`.
         on_change: Option<String>,
-        /// Stable msg-kind identifier. Fired by Enter (no Shift) with
-        /// `value = <current>` before any configured clearing.
         on_submit: Option<String>,
-        /// Lower bound on visible rows. Width comes from parent
-        /// constraints.
+        /// It grows with its draft between these. With a single line it does
+        /// not wrap but scrolls sideways.
         min_lines: u16,
-        /// Upper bound on visible rows. When `min_lines == max_lines`
-        /// the input is fixed-size; else it grows up to `max_lines` and
-        /// then scrolls vertically.
         max_lines: u16,
-        /// Optional placeholder text painted when `value` is empty.
-        /// `None` = no placeholder (and no opinion about fade colour).
+        /// Shown while the draft is empty.
         placeholder: Option<String>,
-        /// Style record. `None` = neutral terminal fg/bg, no attrs.
         style: Option<TextInputStyle>,
-        /// Opt-in for drag-to-select. When `true`, dragging across the
-        /// input opens a selection that copies the visible text on
-        /// release. Default `false`. Distinct from the input's internal
-        /// editing-cursor state — this is the transcript-style mouse
-        /// selection mechanism for copying displayed text.
+        /// As in `Column`. This is not the selection made with shift.
         selectable: bool,
     },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Alignment {
     TopLeft,
@@ -219,74 +162,70 @@ pub enum Alignment {
     BottomRight,
 }
 
-/// Width / height value for `tui.anchored`. `Intrinsic` lays the child out
-/// against the parent's loose bounds and uses its measured size; `Cells`
-/// pins to an absolute cell count; `Percent` resolves against the parent's
-/// max on that axis.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Dimension {
+    /// What the child needs.
     Intrinsic,
     Cells(u16),
+    /// Of the space there is.
     Percent(u8),
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FlexFit {
+    /// Take the whole share.
     #[default]
     Tight,
+    /// Take only what the child needs of it.
     Loose,
 }
 
 impl WidgetDescription {
-    /// User-supplied `key` field, if any.
     pub fn user_key(&self) -> Option<&str> {
+        use WidgetDescription as W;
         match self {
-            WidgetDescription::Kept => None,
-            WidgetDescription::Text { key, .. }
-            | WidgetDescription::Spans { key, .. }
-            | WidgetDescription::Markdown { key, .. }
-            | WidgetDescription::Animation { key, .. }
-            | WidgetDescription::Column { key, .. }
-            | WidgetDescription::Row { key, .. }
-            | WidgetDescription::Padding { key, .. }
-            | WidgetDescription::Stack { key, .. }
-            | WidgetDescription::Expanded { key, .. }
-            | WidgetDescription::Spacer { key, .. }
-            | WidgetDescription::Fill { key, .. }
-            | WidgetDescription::Constrained { key, .. }
-            | WidgetDescription::Align { key, .. }
-            | WidgetDescription::Anchored { key, .. }
-            | WidgetDescription::TextInput { key, .. }
-            | WidgetDescription::Scrollable { key, .. } => key.as_deref(),
+            W::Kept => None,
+            W::Text { key, .. }
+            | W::Spans { key, .. }
+            | W::Markdown { key, .. }
+            | W::Animation { key, .. }
+            | W::Column { key, .. }
+            | W::Row { key, .. }
+            | W::Padding { key, .. }
+            | W::Stack { key, .. }
+            | W::Expanded { key, .. }
+            | W::Spacer { key, .. }
+            | W::Fill { key, .. }
+            | W::Constrained { key, .. }
+            | W::Align { key, .. }
+            | W::Anchored { key, .. }
+            | W::TextInput { key, .. }
+            | W::Scrollable { key, .. } => key.as_deref(),
         }
     }
 }
 
-/// Style record for `tui.scrollable`. Mirrors the spec's
-/// `{ scrollbar_fg, scrollbar_bg, thumb }` shape. `None` entries fall
-/// through to neutral cells (per the no-default-styling rule).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
 pub struct ScrollableStyle {
     pub scrollbar_fg: Option<Color>,
     pub scrollbar_bg: Option<Color>,
     pub thumb: Option<Color>,
 }
 
-/// Style record for `tui.text_input`. Mirrors the spec's
-/// `{ fg, bg, cursor, selection_bg, placeholder }` shape; each entry is
-/// optional so Lua can override piecemeal.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
 pub struct TextInputStyle {
     pub fg: Option<Color>,
     pub bg: Option<Color>,
+    /// The background of the cursor.
     pub cursor: Option<Color>,
+    /// Accepted but not drawn: a selection made with shift does not show.
     pub selection_bg: Option<Color>,
     pub placeholder: Option<Color>,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
 pub struct Style {
     pub fg: Option<Color>,
     pub bg: Option<Color>,
@@ -297,7 +236,7 @@ pub struct Style {
     pub strikethrough: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Color {
     Reset,
@@ -305,31 +244,31 @@ pub enum Color {
     Rgb(u8, u8, u8),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+/// What happens to a line that is wider than its place.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WrapMode {
+    /// It wraps between words.
     Word,
+    /// It wraps between any two characters.
     Char,
+    /// It is cut at its end.
     None,
+    /// It is cut at its end, and `…` says so.
     Ellipsis,
+    /// It is cut at its start.
     Tail,
+    /// It is cut at its start, and `…` says so.
     TailEllipsis,
 }
 
-/// One styled run inside a `tui.spans`. The markdown walker (phase 5b)
-/// produces these too; future primitives that emit pre-styled inline
-/// content can reuse the type.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct Span {
     pub text: String,
     pub style: Style,
 }
 
-/// Per-element style overrides for `tui.markdown`. Each entry is `None`
-/// when Lua omits it; the renderer falls back to neutral styling for
-/// any missing entry. **No bundled defaults** — `theme = nil` renders
-/// every element as plain text.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
 pub struct MarkdownTheme {
     pub bold: Option<Style>,
     pub italic: Option<Style>,
@@ -347,48 +286,39 @@ pub struct MarkdownTheme {
     pub strikethrough: Option<Style>,
 }
 
-/// Heading styling: text style plus an optional single-char prefix
-/// glyph. The walker emits `<prefix> ` before heading text using the
-/// same style, so Lua can compose Emacs-org-bullets-style level
-/// markers (●, ◉, ◎, ○, ◌, ·) without changing Style for everyone.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
 pub struct HeadingStyle {
     pub style: Style,
+    /// A character to put before the heading, such as `●`.
     pub prefix: Option<char>,
 }
 
-/// One frame entry in `tui.animation`. Either a plain string (rendered
-/// as neutral text) or a sequence of styled spans.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AnimationFrame {
     Text(String),
     Spans(Vec<Span>),
 }
 
-/// Direction of playback for `tui.animation`. Spec semantics:
-/// - `forward`: 0..N-1 then wrap.
-/// - `reverse`: N-1..0 then wrap.
-/// - `alternate`: 0..N-1 then N-1..0, period 2*duration_ms.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AnimationDirection {
     Forward,
     Reverse,
+    /// Forward first, then back, and so on.
     Alternate,
 }
 
-/// Scrollbar visibility policy from the description.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ScrollbarMode {
+    /// Only while the content is taller than the window.
     Auto,
     Always,
     Never,
 }
 
-/// Stick-to behavior from the description.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StickTo {
     Start,

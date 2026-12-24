@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use crate::ansi::{
-    write_move_to, write_style, CLEAR_LINE, CLEAR_SCREEN, HIDE_CURSOR, SGR_RESET, SYNC_BEGIN,
+    write_move_to, write_style, CLEAR_LINE, CLEAR_SCREEN, HIDE_CURSOR, RESET_STYLE, SYNC_BEGIN,
     SYNC_END,
 };
 use crate::frame::{char_width, FrameBuffer, StyledChar};
@@ -61,7 +61,7 @@ impl Renderer {
         }
         for (row, (next, shown)) in (0..).zip(self.next.lines.iter().zip(&self.shown.lines)) {
             if self.redraw_all || next != shown {
-                write_move_to(&mut out, row, 0);
+                write_move_to(&mut out, row);
                 out.push_str(CLEAR_LINE);
                 push_line(&mut out, next);
             }
@@ -87,5 +87,5 @@ fn push_line(out: &mut String, line: &[StyledChar]) {
         // that follows a wide one in the frame must not be sent.
         col += char_width(styled.ch).max(1);
     }
-    out.push_str(SGR_RESET);
+    out.push_str(RESET_STYLE);
 }
