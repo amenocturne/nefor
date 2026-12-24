@@ -8,9 +8,9 @@
 -- with a popup (popups.lua) and a notice over it. Only this file knows where
 -- things go; the others return one widget each.
 
-local tui_lib = require("libs.tui")
-local W       = tui_lib.widget
-
+local chat_widget   = require("libs.tui.widget.chat")
+local prompt_widget = require("libs.tui.widget.prompt")
+local toast_widget  = require("libs.tui.widget.toast")
 local tui = require("libs.tui.primitives")
 local common      = require("frontend.chat.common")
 local clock = require("frontend.chat.clock")
@@ -79,7 +79,7 @@ local function transcript(state, statusline, failed)
   if state.in_flight == nil and not state.awaiting_answer then
     empty_view = statusline.welcome_banner
   end
-  return W.chat.view({
+  return chat_widget.view({
     key          = "transcript",
     entries      = function() return transcript_entries(state) end,
     render_entry = function(e, i) return draw_entry(state, e, i, failed) end,
@@ -113,7 +113,7 @@ local function render(state, statusline, slash, failed, opening)
   if not input_focused and state.focus == "sidebar" then
     prompt_placeholder = "— Tab to return"
   end
-  local input_field = W.prompt.view({
+  local input_field = prompt_widget.view({
     state          = {
       completion = not switching and state.completion or nil,
     },
@@ -176,7 +176,7 @@ local function render(state, statusline, slash, failed, opening)
     children = compact {
       main_row,
       popups.view(state, function() return controller.key_help() .. "\n\n" .. slash.help() end),
-      W.toast.view({ toasts = state.toasts, now_ms = clock.now_ms() }),
+      toast_widget.view({ toasts = state.toasts, now_ms = clock.now_ms() }),
     },
   }
 end

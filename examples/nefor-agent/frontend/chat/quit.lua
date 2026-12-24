@@ -1,7 +1,7 @@
 -- Quitting: at once with Ctrl+D or /quit, or with Ctrl+C pressed twice close
 -- together. The first press says so in a toast.
 
-local toast = require("libs.tui").widget.toast
+local toast = require("libs.tui.widget.toast")
 local chat_protocol = require("nefor.chat_protocol")
 local common = require("frontend.chat.common")
 local clock = require("frontend.chat.clock")

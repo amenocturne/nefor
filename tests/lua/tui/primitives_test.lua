@@ -47,11 +47,11 @@ assert(nefor.json.is_array(row.children[1].children) and #row.children[1].childr
 assert(row.children[2].flex == 1)
 assert(nefor.json.is_array(row.children[3].spans) and #row.children[3].spans == 0)
 
-local W = require("libs.tui").widget
+local chat = require("libs.tui.widget.chat")
 local total, calls = 240, 0
 local entries = {}
 for i = 1, total do entries[i] = "message " .. i end
-local transcript = encode(W.chat.view {
+local transcript = encode(chat.view {
   entries = function() return entries end,
   key = "transcript",
   render_entry = function(entry, index)
@@ -77,7 +77,7 @@ assert(encode(tui.column { children = { frozen } }).children[1] == first, "a fro
 local drawn, look = {}, "collapsed"
 local list = { { text = "one" }, { text = "two" } }
 local function draw()
-  return encode(W.chat.view {
+  return encode(chat.view {
     entries = function() return list end,
     entry_look = function() return look end,
     render_entry = function(entry)

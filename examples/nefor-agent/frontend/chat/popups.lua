@@ -2,9 +2,9 @@
 -- its other fields are its data. Each function in `views` draws one variant
 -- inside the same frame: a bordered box with a title and a scrollable body.
 
-local tui_lib = require("libs.tui")
-local W       = tui_lib.widget
 local tui = require("libs.tui.primitives")
+local picker_widget = require("libs.tui.widget.picker")
+local popup_widget = require("libs.tui.widget.popup")
 local common  = require("frontend.chat.common")
 local clock = require("frontend.chat.clock")
 local chat_format = require("frontend.chat.chat_format")
@@ -32,7 +32,7 @@ local function text(content, style, wrap)
 end
 
 local function frame(popup, spec)
-  return W.popup.view({
+  return popup_widget.view({
     open         = true,
     title        = spec.title,
     title_style  = spec.style,
@@ -102,7 +102,7 @@ local function picker(popup, spec)
   return frame(popup, {
     title = spec.title, style = STYLE.popup_user, width = spec.width, height = spec.height,
     children = {
-      W.picker.view({
+      picker_widget.view({
         state        = { cursor = popup.cursor },
         entries      = function() return spec.rows end,
         format_entry = spec.format,
@@ -223,7 +223,7 @@ end
 
 function views.model_picker(state, popup)
   local lines, rows = M.model_picker_lines(state)
-  local selected = rows[W.picker.clamp_cursor(popup.cursor, #rows)]
+  local selected = rows[picker_widget.clamp_cursor(popup.cursor, #rows)]
   if selected then lines[selected.visual_start].style = CURSOR_ROW_STYLE end
   lines[#lines + 1] = text("", STYLE.status, "none")
   lines[#lines + 1] = text("↑/↓ select · Enter pick · Esc close · type to filter", STYLE.status_dim, "none")

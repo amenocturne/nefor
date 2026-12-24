@@ -1,11 +1,10 @@
-//! Exercises the shipped Lua widget composition helpers without a terminal.
+//! Exercises the shipped Lua widgets without a terminal.
 
 use std::path::Path;
 
 use mlua::Lua;
 
-#[test]
-fn nefor_tui_widget_tests() -> mlua::Result<()> {
+fn run(file: &str) -> mlua::Result<()> {
     let lua = Lua::new();
     let nefor = lua.create_table()?;
     nefor_lua_executor::lua::bindings::install_json(&lua, &nefor)?;
@@ -27,6 +26,16 @@ fn nefor_tui_widget_tests() -> mlua::Result<()> {
     );
     lua.load(&script).exec()?;
 
-    let path = root.join("tests/lua/nefor-tui/widget_test.lua");
+    let path = root.join("tests/lua").join(file);
     lua.load(path.as_path()).exec()
+}
+
+#[test]
+fn nefor_tui_widget_tests() -> mlua::Result<()> {
+    run("nefor-tui/widget_test.lua")
+}
+
+#[test]
+fn nefor_tui_primitives() -> mlua::Result<()> {
+    run("tui/primitives_test.lua")
 }

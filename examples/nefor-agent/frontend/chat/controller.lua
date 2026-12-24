@@ -22,8 +22,8 @@ local conversation_protocol = require("nefor.conversation_protocol")
 local chat_protocol = require("nefor.chat_protocol")
 local agentic_loop_protocol = require("nefor.agentic_loop_protocol")
 local session_protocol = require("nefor.session_protocol")
-local tui_lib = require("libs.tui")
-local W       = tui_lib.widget
+local picker = require("libs.tui.widget.picker")
+local toast_widget = require("libs.tui.widget.toast")
 
 local common        = require("frontend.chat.common")
 local clock = require("frontend.chat.clock")
@@ -60,7 +60,7 @@ local function prune_expired(state)
   local now = clock.now_ms()
   local runs, shown = run_panel.prune(state.runs, now), {}
   for _, toast in ipairs(state.toasts) do
-    if not W.toast.is_expired(toast, now) then shown[#shown + 1] = toast end
+    if not toast_widget.is_expired(toast, now) then shown[#shown + 1] = toast end
   end
   if runs == state.runs and #shown == #state.toasts then return state end
   return shallow_merge(state, { runs = runs, toasts = shown })
@@ -476,7 +476,7 @@ end
 
 -- Move the cursor of a picker over `rows`, or hand the picked row to `pick`.
 local function pick_key(msg, state, rows, pick)
-  local result = W.picker.handle({
+  local result = picker.handle({
     state = { cursor = state.popup.cursor }, entries = function() return rows end, show_search = false,
   }, msg)
   if result == nil then return state, {} end
@@ -540,7 +540,7 @@ local popup_keys = {
       return rows
     end
     local rows = rows_of(state)
-    local result = W.picker.handle({
+    local result = picker.handle({
       state = { cursor = state.popup.cursor, query = state.popup.query },
       entries = function() return rows end,
       filter = function(entries) return entries end,

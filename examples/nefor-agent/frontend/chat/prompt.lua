@@ -2,7 +2,7 @@
 -- terminal edits the text itself; the rest is the prompt widget's
 -- (libs/tui/widget).
 
-local prompt = require("libs.tui").widget.prompt
+local prompt = require("libs.tui.widget.prompt")
 local common = require("frontend.chat.common")
 local shallow_merge = common.shallow_merge
 
