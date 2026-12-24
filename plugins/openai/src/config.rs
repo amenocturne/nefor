@@ -246,12 +246,17 @@ mod tests {
     }
 
     #[test]
-    fn example_lua_argv_crosses_the_native_checked_parser() {
+    fn the_plugin_starts_the_program_with_arguments_it_accepts() {
         use mlua::LuaSerdeExt;
         let lua = mlua::Lua::new();
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let package: mlua::Table = lua.globals().get("package").unwrap();
-        package.set("path", format!("{0}/examples/nefor-agent/?.lua;{0}/examples/nefor-agent/?/init.lua;{0}/lua/?.lua;{0}/lua/?/init.lua;{0}/plugins/openai-provider/lua/?/init.lua", root.display())).unwrap();
+        package
+            .set(
+                "path",
+                format!("{}/plugins/openai/lua/?/init.lua", root.display()),
+            )
+            .unwrap();
         let json = lua.create_table().unwrap();
         json.set(
             "encode",
@@ -265,24 +270,32 @@ mod tests {
         let nefor = lua.create_table().unwrap();
         nefor.set("json", json).unwrap();
         lua.globals().set("nefor", nefor).unwrap();
-        // The example's argv builder, given a descriptor shaped like the ones
-        // init.lua declares, must produce argv the native parser accepts.
-        let command: Vec<String> = lua.load(r#"
-            return require("runtime.providers").command.openai("openai-provider", {
-                name="custom", base_url="http://local", transport_retry={max_attempts=2,max_rounds=3,
-                    backoff_multiplier = 1.5, initial_delay_ms =0,max_delay_ms=0,round_cooldown_ms=9,jitter_bps=0,response_headers_timeout_ms=30}})
-        "#).eval().and_then(|value| lua.from_value(value)).unwrap();
+        let command: Vec<String> = lua
+            .load(
+                r#"
+            local command
+            nefor.json.decode = function() end
+            nefor.spawn = function(options)
+              command = options.command
+              return { write = function() return true end }
+            end
+            require("openai").start {
+              base_url = "http://local/v1", name = "custom", program = "openai-provider",
+              retry = { max_attempts = 2, max_rounds = 3, backoff_multiplier = 1.5, initial_delay_ms = 0,
+                max_delay_ms = 0, round_cooldown_ms = 9, jitter_bps = 0, response_headers_timeout_ms = 30 },
+            }:connect()
+            return command
+        "#,
+            )
+            .eval()
+            .and_then(|value| lua.from_value(value))
+            .unwrap();
         let parsed = Config::try_parse_from(&command).unwrap();
+        assert_eq!(parsed.provider_name, "custom");
+        assert_eq!(parsed.base_url, "http://local");
         assert_eq!(parsed.retry_policy.max_attempts, 2);
         assert_eq!(parsed.retry_policy.max_rounds, 3);
         assert_eq!(parsed.retry_policy.backoff_multiplier, 1.5);
-        assert_eq!(
-            command
-                .iter()
-                .filter(|value| *value == "--retry-policy")
-                .count(),
-            1
-        );
     }
 
     #[test]

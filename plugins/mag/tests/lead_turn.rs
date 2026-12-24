@@ -430,7 +430,7 @@ async fn typed_task_contract_lowers_and_corrects_mock_provider_json() {
     let mut child = spawn_mag(&data_dir).await;
     let (mut stdin, mut reader) = ProcessReader::new(regression_conversation_process::attach(
         &mut child,
-        "openai-provider",
+        "libs.compositors.openai-translator",
         Some(CONVERSATION_ID),
     ));
     expect_ready(&mut reader).await;
@@ -553,7 +553,7 @@ async fn whole_agent_error_union_can_drive_a_recovery_agent() {
     let mut child = spawn_mag(&data_dir).await;
     let (mut stdin, mut reader) = ProcessReader::new(regression_conversation_process::attach(
         &mut child,
-        "openai-provider",
+        "libs.compositors.openai-translator",
         Some(CONVERSATION_ID),
     ));
     expect_ready(&mut reader).await;
@@ -1091,7 +1091,7 @@ async fn dynamic_tasks_real_agents_complete_out_of_order_and_preserve_planner_or
     let mut child = spawn_mag(&data_dir).await;
     let (mut stdin, mut reader) = ProcessReader::new(regression_conversation_process::attach(
         &mut child,
-        "openai-provider",
+        "libs.compositors.openai-translator",
         Some(CONVERSATION_ID),
     ));
     expect_ready(&mut reader).await;
@@ -1386,7 +1386,7 @@ async fn dynamic_tasks_zero_uses_empty_collection_identity_and_reaches_summarize
     let mut child = spawn_mag(&data_dir).await;
     let (mut stdin, mut reader) = ProcessReader::new(regression_conversation_process::attach(
         &mut child,
-        "openai-provider",
+        "libs.compositors.openai-translator",
         Some(CONVERSATION_ID),
     ));
     expect_ready(&mut reader).await;
@@ -1466,7 +1466,7 @@ async fn dynamic_tasks_one_runs_one_real_worker_and_static_summarizer() {
     let mut child = spawn_mag(&data_dir).await;
     let (mut stdin, mut reader) = ProcessReader::new(regression_conversation_process::attach(
         &mut child,
-        "openai-provider",
+        "libs.compositors.openai-translator",
         Some(CONVERSATION_ID),
     ));
     expect_ready(&mut reader).await;
@@ -1554,7 +1554,7 @@ async fn retained_dynamic_program_survives_source_disposal_and_process_restart()
     let (mut compiler_stdin, mut compiler_reader) =
         ProcessReader::new(regression_conversation_process::attach(
             &mut compiler_process,
-            "openai-provider",
+            "libs.compositors.openai-translator",
             Some(CONVERSATION_ID),
         ));
     expect_ready(&mut compiler_reader).await;
@@ -1591,7 +1591,7 @@ async fn retained_dynamic_program_survives_source_disposal_and_process_restart()
     let mut runtime_process = spawn_mag(&data_dir).await;
     let (mut stdin, mut reader) = ProcessReader::new(regression_conversation_process::attach(
         &mut runtime_process,
-        "openai-provider",
+        "libs.compositors.openai-translator",
         Some(CONVERSATION_ID),
     ));
     expect_ready(&mut reader).await;
@@ -1730,7 +1730,7 @@ async fn dynamic_tasks_invalid_planner_spawns_nothing_and_returns_typed_error() 
     let mut child = spawn_mag(&data_dir).await;
     let (mut stdin, mut reader) = ProcessReader::new(regression_conversation_process::attach(
         &mut child,
-        "openai-provider",
+        "libs.compositors.openai-translator",
         Some(CONVERSATION_ID),
     ));
     expect_ready(&mut reader).await;
@@ -1856,7 +1856,7 @@ async fn a_kept_program_runs_by_its_own_hash_and_no_other() {
     let mut child = spawn_mag(data.path()).await;
     let (mut stdin, mut reader) = ProcessReader::new(regression_conversation_process::attach(
         &mut child,
-        "openai-provider",
+        "libs.compositors.openai-translator",
         Some(CONVERSATION_ID),
     ));
     expect_ready(&mut reader).await;
@@ -1915,7 +1915,7 @@ async fn shipped_lead_graph_keeps_distinct_turns_after_provider_error() {
     let (mut stdin, mut reader) =
         ProcessReader::new(regression_conversation_process::attach_with_backend(
             &mut child,
-            "openai-provider",
+            "libs.compositors.openai-translator",
             Some(CONVERSATION_ID),
             move |request| tx.send(request["messages"].clone()).unwrap(),
         ));
@@ -2217,7 +2217,7 @@ async fn check_hosted_model_stop_turn(b_tokens: Option<u64>, tool: bool) {
     let (mut stdin, mut reader) =
         ProcessReader::new(regression_conversation_process::attach_with_routing(
             &mut child,
-            "openai-provider",
+            "libs.compositors.openai-translator",
             Some(CONVERSATION_ID),
             |_| {},
             move |event| {
@@ -2469,7 +2469,7 @@ async fn check_lead_teardown(terminate: bool) {
     let mut child = spawn_mag(data.path()).await;
     let (mut stdin, mut reader) = ProcessReader::new(regression_conversation_process::attach(
         &mut child,
-        "openai-provider",
+        "libs.compositors.openai-translator",
         Some(CONVERSATION_ID),
     ));
     expect_ready(&mut reader).await;

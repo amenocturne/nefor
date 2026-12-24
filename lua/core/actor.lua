@@ -11,7 +11,7 @@ local M = {
   saved = nil, -- the rows of the session that is resumed, known at the install
 }
 
--- Register an actor. Two shapes:
+-- Register an actor. Three shapes:
 --
 --   * Pure-Lua actor — no `command` field. Lives entirely in this VM;
 --     receive_msg sees every wire envelope, send_msg emits via
@@ -19,6 +19,9 @@ local M = {
 --
 --   * Process owner — the actor reads stdout one line at a time and writes
 --     through its own `child` handle. It decides what reaches the bus.
+--
+--   * Client of a plugin that runs its process itself — `connect` starts it and
+--     returns the client, which has `close` like any other child.
 function M.spawn(spec)
   if type(spec) ~= "table" then
     error("actor.spawn: spec must be a table", 2)
@@ -40,6 +43,8 @@ function M.spawn(spec)
       on_exit = spec.on_exit,
     })
   end
+
+  if spec.connect then spec.child = assert(spec.connect()) end
 
   -- Only attach after native registration has accepted a command actor.
   M.actors[#M.actors + 1] = spec

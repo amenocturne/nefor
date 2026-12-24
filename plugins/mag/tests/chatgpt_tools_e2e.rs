@@ -38,8 +38,9 @@ struct Peer {
 
 impl Peer {
     fn new(specs: &[Value]) -> Self {
-        let canonical =
-            canonical_conversation_service::CanonicalConversation::new("openai-provider");
+        let canonical = canonical_conversation_service::CanonicalConversation::new(
+            "libs.compositors.openai-translator",
+        );
         let stock = stock_turn::StockTurn::new(&canonical, specs);
         Self {
             canonical,

@@ -1,10 +1,10 @@
 package.path = table.concat({ ROOT .. '/lua/?.lua', ROOT .. '/lua/?/init.lua',
-  ROOT .. '/plugins/openai-provider/lua/?/init.lua',
+  ROOT .. '/plugins/openai/lua/?/init.lua',
   ROOT .. '/plugins/chatgpt-provider/lua/?/init.lua', package.path }, ';')
 local actor = require('core.actor')
 local emit = require('core.envelope').emit_as
 local protocol = require('nefor.provider_protocol')
-local agent = require('libs.compositors.provider')
+local agent = require('libs.compositors.translated-provider')
 local adapter = require('chatgpt-provider')
 actor.install()
 

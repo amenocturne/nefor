@@ -219,10 +219,7 @@ fn set_package_path(lua: &Lua) -> mlua::Result<()> {
     let example_str = example.display().to_string();
     let lua_root = lua_dir();
     let lua_root_str = lua_root.display().to_string();
-    let op_plugin_lua = repo_root()
-        .join("plugins")
-        .join("openai-provider")
-        .join("lua");
+    let op_plugin_lua = repo_root().join("plugins").join("openai").join("lua");
     let op_plugin_lua_str = op_plugin_lua.display().to_string();
     let tg_plugin_lua = repo_root().join("plugins").join("tool-gate").join("lua");
     let tg_plugin_lua_str = tg_plugin_lua.display().to_string();

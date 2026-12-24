@@ -17,7 +17,7 @@ fn lua_dir() -> PathBuf {
 }
 
 fn plugin_lua_dir() -> PathBuf {
-    repo_root().join("plugins/openai-provider/lua")
+    repo_root().join("plugins/openai/lua")
 }
 
 fn chatgpt_plugin_lua_dir() -> PathBuf {
@@ -30,7 +30,7 @@ fn lua_with_lib() -> Lua {
     set_package_path(&lua).expect("set package.path");
     lua.load(
         r#"
-        provider = require("openai-provider")
+        provider = require("libs.compositors.openai-translator")
         "#,
     )
     .exec()
@@ -568,33 +568,6 @@ fn chatgpt_compaction_plan_falls_back_to_full_context_for_foreign_checkpoint() {
     assert!(!restored);
     assert_eq!(content, "full");
     assert!(!other_model);
-}
-
-#[test]
-fn retry_args_requires_explicit_policy_and_encodes_without_mutation() {
-    let lua = lua_with_lib();
-    lua.load(r#"
-      for _, invalid in ipairs({ false, 1, "policy" }) do
-        assert(not pcall(provider.retry_args, invalid))
-      end
-      assert(not pcall(provider.retry_args))
-      local policy = {
-        max_attempts = 2, max_rounds = 3, backoff_multiplier = 2, initial_delay_ms = 0, max_delay_ms = 10,
-        round_cooldown_ms = 7, jitter_bps = 0, response_headers_timeout_ms = 500,
-      }
-      local before = nefor.json.encode(policy)
-      local args = provider.retry_args(policy)
-      assert(#args == 2 and args[1] == "--retry-policy")
-      local decoded = nefor.json.decode(args[2])
-      local count = 0
-      for key, value in pairs(policy) do
-        count = count + 1
-        assert(decoded[key] == value)
-      end
-      assert(count == 8 and nefor.json.encode(policy) == before)
-      -- Full closed-record validation belongs to the native parser.
-      assert(#provider.retry_args({}) == 2)
-    "#).exec().expect("explicit retry policy");
 }
 
 #[test]

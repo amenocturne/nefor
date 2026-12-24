@@ -16,7 +16,7 @@ end
 -- The mock provider lowers requests with the ChatGPT translator, which
 -- supports compaction.
 local function compaction_translator()
-  local provider = require("libs.compositors.provider")
+  local provider = require("libs.compositors.translated-provider")
   local spawn_spec = provider.spawn_spec
   provider.spawn_spec = function(name, command, options)
     if name == "mock-plugin" then
@@ -29,7 +29,7 @@ end
 
 -- Leave out the mock provider's selection callback.
 local function drop_provider_selection()
-  local provider = require("libs.compositors.provider")
+  local provider = require("libs.compositors.translated-provider")
   local spawn_spec = provider.spawn_spec
   provider.spawn_spec = function(name, command, options)
     if name == "mock-plugin" then options.selected_provider = nil end

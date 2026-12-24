@@ -26,8 +26,8 @@ local function record_write(value)
 end
 local function provider(name, translator)
   if not providers[name] then
-    providers[name]=require("libs.compositors.provider").spawn_spec(name, {}, {
-      translator=require(translator or "openai-provider").translator, tool_gate="tool-gate",
+    providers[name]=require("libs.compositors.translated-provider").spawn_spec(name, {}, {
+      translator=require(translator or "libs.compositors.openai-translator").translator, tool_gate="tool-gate",
       selected_provider=function() return name end,
       conversations=service:reader(),
     })

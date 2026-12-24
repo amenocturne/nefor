@@ -729,7 +729,7 @@ async fn run_case(kind: ProviderKind, answer: AnswerCase) {
     .await;
 
     let mut manager = canonical_conversation_service::CanonicalConversation::new(match kind {
-        ProviderKind::OpenAi => "openai-provider",
+        ProviderKind::OpenAi => "libs.compositors.openai-translator",
         ProviderKind::ChatGpt => "chatgpt-provider",
     });
     let stock =

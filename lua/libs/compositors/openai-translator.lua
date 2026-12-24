@@ -1,4 +1,6 @@
--- Translation between the shared messages and an openai-provider process.
+-- Translation between the shared messages and a process that speaks the messages
+-- ChatGPT's and the mock's programs have in common. They were those of OpenAI's too,
+-- which has a plugin now (plugins/openai). See `translated-provider`.
 
 local json = nefor.json
 local chat_protocol = require("nefor.chat_protocol")
@@ -8,11 +10,6 @@ local json_data = require("nefor.json_copy")
 local message_type = require("nefor.message_type").new
 
 local M = {}
-
-function M.retry_args(policy)
-  assert(type(policy) == "table", "openai-provider.retry_args: policy table required")
-  return { "--retry-policy", json.encode(policy) }
-end
 
 -- The Chat Completions form of a call, whose arguments are a JSON text. Nil
 -- when they are not an object.

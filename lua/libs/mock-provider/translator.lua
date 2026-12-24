@@ -1,6 +1,6 @@
 -- Mock scripts speak the OpenAI completion protocol, but can also listen to
 -- unrelated bus events and publish their own messages with emit_raw.
-local openai = require("openai-provider")
+local openai = require("libs.compositors.openai-translator")
 local chat = require("nefor.chat_protocol")
 local session = require("nefor.session_protocol")
 

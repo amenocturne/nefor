@@ -119,7 +119,7 @@ fn conversation_manager_compaction_contract() {
     let example_root = concat!(env!("CARGO_MANIFEST_DIR"), "/../examples/nefor-agent");
     let plugins = root.join("plugins");
     let chatgpt = plugins.join("chatgpt-provider/lua");
-    let openai = plugins.join("openai-provider/lua");
+    let openai = plugins.join("openai/lua");
     lua.load(format!(
         r#"package.path = table.concat({{
           "{example_root}/?.lua",

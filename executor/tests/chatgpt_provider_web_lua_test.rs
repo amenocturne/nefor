@@ -44,7 +44,7 @@ fn lua_with_adapter() -> Lua {
 
     let root = repo_root();
     let shared = root.join("lua");
-    let openai = root.join("plugins/openai-provider/lua");
+    let openai = root.join("plugins/openai/lua");
     let chatgpt = root.join("plugins/chatgpt-provider/lua");
     let tool_gate = root.join("plugins/tool-gate/lua");
     lua.load(format!(
@@ -391,7 +391,7 @@ fn deliveries_to_the_chatgpt_process_are_json_lines_from_the_provider() {
         .load(
             r#"
             local lines = {}
-            local provider = require("libs.compositors.provider")
+            local provider = require("libs.compositors.translated-provider")
             local spec = provider.spawn_spec("chatgpt", { "unused" }, {
               translator = require("chatgpt-provider").translator,
               tool_gate = "tool-gate",

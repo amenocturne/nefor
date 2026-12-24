@@ -20,7 +20,7 @@ local manager = require('libs.conversation-manager.runtime')
 -- The fake peer keeps its stdout open (fd 3): the broker closes a peer whose
 -- stdout ends, and with an out-of-process executor that close lands before
 -- the fixture's offers are routed.
-local provider = assert(require('libs.compositors.provider').spawn_spec(meter, {
+local provider = assert(require('libs.compositors.translated-provider').spawn_spec(meter, {
   '/bin/sh', '-c', [=[
     printf '%s\n' '{"ready":true}' '{"kind":"fixture.meter_ready"}'
     exec /bin/cat 3>&1 >/dev/null
@@ -29,7 +29,8 @@ local provider = assert(require('libs.compositors.provider').spawn_spec(meter, {
   conversations = require('libs.provider-history').new(),
   selected_provider = function() return meter end,
   translator = function()
-    return { kinds = { ready = 'ready' }, outbound = function(env) if env.body.kind == 'fixture.meter_ready' then return env.body end end,
+    return { kinds = { ready = 'ready' }, compaction_capability = function() return { kind = 'unsupported' } end,
+      outbound = function(env) if env.body.kind == 'fixture.meter_ready' then return env.body end end,
       inbound = function() return nil end }
   end,
   usage = { exposures = {{ usage_id = usage_id, initial = { kind = 'unknown' } }},
@@ -58,7 +59,7 @@ local function advance()
 end
 
 actor.spawn(sessions)
-local process = require('libs.compositors.provider').json_lines(provider)
+local process = require('libs.compositors.translated-provider').json_lines(provider)
 function provider.send()
   error('history must not invoke the native peer')
 end

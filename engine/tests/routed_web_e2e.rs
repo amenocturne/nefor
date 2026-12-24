@@ -50,8 +50,8 @@ fn write_config(
 local ROOT = "{root}"
 package.path = table.concat({{
   ROOT .. "/lua/?.lua", ROOT .. "/lua/?/init.lua",
-  ROOT .. "/plugins/openai-provider/lua/?.lua",
-  ROOT .. "/plugins/openai-provider/lua/?/init.lua",
+  ROOT .. "/plugins/openai/lua/?.lua",
+  ROOT .. "/plugins/openai/lua/?/init.lua",
   ROOT .. "/plugins/chatgpt-provider/lua/?.lua",
   ROOT .. "/plugins/chatgpt-provider/lua/?/init.lua",
   ROOT .. "/plugins/tool-gate/lua/?.lua",
@@ -62,7 +62,7 @@ package.path = table.concat({{
 local actor = require("core.actor")
 
 actor.install()
-local provider = require("libs.compositors.provider")
+local provider = require("libs.compositors.translated-provider")
 local conversations = {{
   context = function()
     return {{ messages = {{}}, tail_messages = {{}}, watermark = 0 }}

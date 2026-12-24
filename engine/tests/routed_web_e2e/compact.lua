@@ -1,6 +1,6 @@
 package.path = table.concat({
   ROOT .. "/lua/?.lua", ROOT .. "/lua/?/init.lua",
-  ROOT .. "/plugins/openai-provider/lua/?/init.lua",
+  ROOT .. "/plugins/openai/lua/?/init.lua",
   ROOT .. "/plugins/chatgpt-provider/lua/?/init.lua",
   package.path,
 }, ";")
@@ -41,7 +41,7 @@ local function checked_translator(...)
   end
   return translated
 end
-local spec = require("libs.compositors.provider").spawn_spec(provider, {
+local spec = require("libs.compositors.translated-provider").spawn_spec(provider, {
   PROVIDER_BINARY, "--name", provider, "--base-url", ENDPOINT,
 }, {
   selected_provider = function() return provider end,
@@ -77,7 +77,7 @@ spec.from_plugin = function(envs)
     end
   end
 end
-actor.spawn(require("libs.compositors.provider").json_lines(spec))
+actor.spawn(require("libs.compositors.translated-provider").json_lines(spec))
 
 local started = false
 local function generate(id)

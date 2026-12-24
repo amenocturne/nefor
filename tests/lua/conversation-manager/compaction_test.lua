@@ -236,7 +236,7 @@ print("conversation_manager_compaction_test: all assertions passed")
 -- Capture the actual ChatGPT plugin stdin frames, not a re-encoding of the
 -- translator request. No provider process or credentials are needed.
 local adapter = require("chatgpt-provider")
-local compositor = require("libs.compositors.provider")
+local compositor = require("libs.compositors.translated-provider")
 local json = nefor.json
 local parity = dofile(... .. "/compaction_parity_fixture.lua")
 local provider = parity.provider

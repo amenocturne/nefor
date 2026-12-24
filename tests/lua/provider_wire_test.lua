@@ -57,7 +57,7 @@ local function check(context, adapter, compatible)
   local before = json.encode(context)
   local expected = compatible and context.tail_messages or context.messages
   local factory = adapter == "chatgpt" and require("chatgpt-provider").translator or provider.translator
-  local spec = require("libs.compositors.provider").spawn_spec(adapter, { "unused" }, {
+  local spec = require("libs.compositors.translated-provider").spawn_spec(adapter, { "unused" }, {
     translator = factory,
     selected_provider = function() return adapter end,
     conversations = { context = function() return context end },

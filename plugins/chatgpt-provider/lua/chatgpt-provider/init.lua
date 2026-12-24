@@ -4,7 +4,7 @@
 
 local tool_protocol = require("nefor.tool_protocol")
 local message_type = require("nefor.message_type").new
-local oa = require("openai-provider")
+local oa = require("libs.compositors.openai-translator")
 local tool = require("libs.tool")
 
 local function field(label, source, path, kind, omit)

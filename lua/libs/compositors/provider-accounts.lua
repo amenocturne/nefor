@@ -178,23 +178,23 @@ function M.new(provider, usage, publish, deliver)
         if missing then give_up(ledger, missing) end
         local new = amount and count(ledger, body.completion_id, amount)
         if ledger.unknown then
-          publish_unknown(ledger, body.request_id)
+          publish_unknown(ledger, request.id)
         elseif new then
           request.charged[rule.usage_id] = true
           publish_readings { rule.usage_id }
           publish { kind = rule.event_kind, usage_id = rule.usage_id, contribution_id = body.completion_id,
-            request_id = body.request_id, cancelled = request.cancelled, amount = amount, currency = rule.currency }
+            request_id = request.id, cancelled = request.cancelled, amount = amount, currency = rule.currency }
         end
       end
     end
   end
 
   -- A finished request that reported no cost leaves the total short.
-  function accounts.require_charge(request, request_id)
+  function accounts.require_charge(request)
     for _, ledger in ipairs(ledgers) do
       if not ledger.unknown and not request.charged[ledger.rule.usage_id] then
         give_up(ledger, "authoritative_usage_missing")
-        publish_unknown(ledger, request_id)
+        publish_unknown(ledger, request.id)
       end
     end
   end

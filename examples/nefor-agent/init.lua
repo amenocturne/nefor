@@ -169,7 +169,7 @@ frontend.listen()
 if instructions then instructions.listen() end
 actor.install(saved and saved.rows)
 for _, each in ipairs(agent.all) do
-  if each.command then
+  if each.command or each.connect then -- it runs a program itself, or through a plugin
     each.on_stderr = function(line) program_log:write(each.name, ": ", line, "\n") end
     each.on_exit = function(code) exited(each.name, code) end
   end

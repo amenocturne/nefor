@@ -2,7 +2,7 @@
 -- supports compaction.
 return function(phase, value)
   if phase ~= "composition-start" then return value end
-  local provider = require("libs.compositors.provider")
+  local provider = require("libs.compositors.translated-provider")
   local spawn_spec = provider.spawn_spec
   provider.spawn_spec = function(name, command, options)
     if name == "mock-plugin" then

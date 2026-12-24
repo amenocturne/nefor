@@ -39,7 +39,7 @@ fn example_chatgpt_command_has_no_web_search_bypass_and_compositor_advertises_ro
         assert(#argv == #expected)
         for i, value in ipairs(expected) do assert(argv[i] == value) end
 
-        local spec = require("libs.compositors.provider").spawn_spec(
+        local spec = require("libs.compositors.translated-provider").spawn_spec(
           "chatgpt", { "/bin/true" }, {
             selected_provider = function() return "chatgpt" end,
             translator = require("chatgpt-provider").translator, tool_gate = "selected-gate",
@@ -77,7 +77,7 @@ fn openai_lowering_rejects_non_object_canonical_tool_arguments() {
     set_package_path(&lua).expect("set package.path");
     lua.load(
         r#"
-        local openai = require("openai-provider")
+        local openai = require("libs.compositors.openai-translator")
         local valid = assert(openai.context_messages({{ role = "assistant", tool_calls = {
           { id = "empty", name = "zero", arguments = {} },
           { id = "required", name = "read", arguments = { path = "x" } },
@@ -138,7 +138,7 @@ fn provider_adapter_owns_universal_compaction_lifecycle() {
     lua.load(
         r#"
         local accepted_compaction, pending = compaction_fixture()
-        local op = require("libs.compositors.provider")
+        local op = require("libs.compositors.translated-provider")
         local spec = op.spawn_spec("chatgpt", { "/bin/true" }, {
           selected_provider = function() return "chatgpt" end,
           translator = require("chatgpt-provider").translator, tool_gate = "tool-gate",
@@ -211,7 +211,7 @@ fn provider_adapter_normalizes_structured_compaction_errors() {
         local accepted_compaction, pending = compaction_fixture()
         package.preload["refusing-provider"] = function()
           return { translator = function(name)
-            local t = require("openai-provider").translator(name)
+            local t = require("libs.compositors.openai-translator").translator(name)
             t.compaction_capability = function() return {kind="supported"} end
             t.compact_context = function()
               return nil, { code = "request_shape_invalid", message = "bad compaction request",
@@ -220,7 +220,7 @@ fn provider_adapter_normalizes_structured_compaction_errors() {
             return t
           end }
         end
-        local op = require("libs.compositors.provider")
+        local op = require("libs.compositors.translated-provider")
         local spec = op.spawn_spec("broken", { "/bin/true" }, {
           selected_provider = function() return "broken" end,
           translator = require("refusing-provider").translator,
@@ -253,7 +253,7 @@ fn provider_adapter_recovers_the_concrete_missing_model_failure() {
         local accepted_compaction, pending = compaction_fixture()
         package.preload["returning-provider"] = function()
           return { translator = function(name)
-            local t = require("openai-provider").translator(name)
+            local t = require("libs.compositors.openai-translator").translator(name)
             t.compaction_capability = function() return {kind="supported"} end
             t.compact_context = function()
               return nil, { code = "provider_compaction_failed",
@@ -263,7 +263,7 @@ fn provider_adapter_recovers_the_concrete_missing_model_failure() {
             return t
           end }
         end
-        local spec = require("libs.compositors.provider").spawn_spec("returned", { "/bin/true" }, {
+        local spec = require("libs.compositors.translated-provider").spawn_spec("returned", { "/bin/true" }, {
           selected_provider = function() return "returned" end,
           translator = require("returning-provider").translator,
           conversations = { context = function() error("must not read the live head") end,
@@ -291,10 +291,10 @@ fn unsupported_provider_returns_universal_compaction_failure() {
     lua.load(
         r#"
         local accepted_compaction, pending = compaction_fixture()
-        local op = require("libs.compositors.provider")
+        local op = require("libs.compositors.translated-provider")
         local spec = op.spawn_spec("ollama", { "/bin/true" }, {
           selected_provider = function() return "ollama" end,
-          translator = require("openai-provider").translator,
+          translator = require("libs.compositors.openai-translator").translator,
           conversations = { context = function() error("must not read the live head") end,
             accepted_compaction = accepted_compaction },
         })
@@ -320,7 +320,7 @@ fn provider_adapter_keeps_expanded_requests_private_and_reports_generic_events()
     set_package_path(&lua).expect("set package.path");
     lua.load(
         r#"
-        local op = require("libs.compositors.provider")
+        local op = require("libs.compositors.translated-provider")
         local empty_tools = nefor.json.decode("[]")
         local schema = nefor.json.decode([[{
           "type":"object","required":[],
@@ -328,7 +328,7 @@ fn provider_adapter_keeps_expanded_requests_private_and_reports_generic_events()
         }]])
         local spec = op.spawn_spec("ollama", { "/bin/true" }, {
           selected_provider = function() return "ollama" end,
-          translator = require("openai-provider").translator,
+          translator = require("libs.compositors.openai-translator").translator,
           request_additions = { usage = { include = true } },
           conversations = {
             context = function(_, conversation_id)
@@ -420,11 +420,11 @@ fn provider_usage_compositor_preserves_generic_ledger_invariants() {
     set_package_path(&lua).expect("set package.path");
     lua.load(
         r#"
-        local provider = require("libs.compositors.provider")
+        local provider = require("libs.compositors.translated-provider")
         local function options()
           return {
             selected_provider = function() return "meter" end,
-            translator = require("openai-provider").translator,
+            translator = require("libs.compositors.openai-translator").translator,
             conversations = { context = function() return { messages = {} } end,
               watermark = function() return 0 end },
             usage = {
@@ -673,10 +673,10 @@ fn provider_adapter_keeps_newer_model_selection_pending_after_a_stale_ack() {
     set_package_path(&lua).expect("set package.path");
     lua.load(
         r#"
-        local spec = require("libs.compositors.provider").spawn_spec(
+        local spec = require("libs.compositors.translated-provider").spawn_spec(
           "openrouter", { "/bin/true" }, {
             selected_provider = function() return "openrouter" end,
-            translator = require("openai-provider").translator,
+            translator = require("libs.compositors.openai-translator").translator,
             conversations = { context = function() return { messages = {} } end },
           })
         spec.to_plugin({{ type = "event", from = "chat", body = {
@@ -728,10 +728,10 @@ fn provider_adapter_cancels_private_request_without_publishing_native_control() 
     set_package_path(&lua).expect("set package.path");
     lua.load(
         r#"
-        local op = require("libs.compositors.provider")
+        local op = require("libs.compositors.translated-provider")
         local spec = op.spawn_spec("ollama", { "/bin/true" }, {
           selected_provider = function() return "ollama" end,
-          translator = require("openai-provider").translator,
+          translator = require("libs.compositors.openai-translator").translator,
           conversations = {
             context = function()
               return { messages = {{ role = "user", content = "hello" }}, watermark = 1 }
@@ -914,10 +914,7 @@ fn set_package_path(lua: &Lua) -> mlua::Result<()> {
     let example_str = example.display().to_string();
     let lua_root = lua_dir();
     let lua_root_str = lua_root.display().to_string();
-    let plugin_lua = repo_root()
-        .join("plugins")
-        .join("openai-provider")
-        .join("lua");
+    let plugin_lua = repo_root().join("plugins").join("openai").join("lua");
     let plugin_lua_str = plugin_lua.display().to_string();
     let chatgpt_lua = repo_root()
         .join("plugins")
@@ -937,13 +934,9 @@ fn set_package_path(lua: &Lua) -> mlua::Result<()> {
           "{lua_root}/?/init.lua",
           package.path,
         }}, ";")
-        -- examples/nefor-agent/provider.lua reaches the plugin lib via
-        -- `require("openai-provider")`. The plugin's `lua/` parent is on
-        -- package.path above so that resolves to
-        -- plugins/openai-provider/lua/openai-provider/init.lua.
         NEFOR_CONFIG_DIR = "{example}"
 
-        local provider = require("libs.compositors.provider")
+        local provider = require("libs.compositors.translated-provider")
         local build = provider.spawn_spec
         provider.spawn_spec = function(...)
             local spec = build(...)
@@ -966,9 +959,9 @@ fn provider_output_errors_and_capability_loss_release_exact_requests_once() {
     install_stub_nefor(&lua).expect("install nefor stub");
     set_package_path(&lua).expect("set package.path");
     lua.load(r#"
-      local spec = require("libs.compositors.provider").spawn_spec("owner", {"/bin/true"}, {
+      local spec = require("libs.compositors.translated-provider").spawn_spec("owner", {"/bin/true"}, {
         selected_provider = function() return "owner" end,
-        translator = require("openai-provider").translator,
+        translator = require("libs.compositors.openai-translator").translator,
         conversations = {
           context = function() return {messages = {}, watermark = 1} end,
           watermark = function() return 1 end,
@@ -995,7 +988,7 @@ fn provider_output_errors_and_capability_loss_release_exact_requests_once() {
       assert(#_test.sent() == 0, "stale success is inert")
       invoke("unknown")
       _test.delivered()
-      local process = require("libs.compositors.provider").json_lines(spec)
+      local process = require("libs.compositors.translated-provider").json_lines(spec)
       process.child = { write = function(_, line) return nefor.engine.record_write(spec.name, line) end }
       local fault = {type="event", from="engine", body={
         kind="engine.plugin_transport_failed", plugin="owner", phase="write", reason={kind="write_io"},
@@ -1029,7 +1022,7 @@ fn routed_provider_refusal_is_local_until_process_loss() {
         send(payload)
         log[#log + 1] = {origin="step", payload=payload}
       end
-      local spec = require("libs.compositors.provider").spawn_spec("owner", {"/bin/true"}, {
+      local spec = require("libs.compositors.translated-provider").spawn_spec("owner", {"/bin/true"}, {
         selected_provider = function() return "owner" end,
         translator=require("chatgpt-provider").translator, tool_gate="tool-gate", conversations={
           context=function() return {messages={{role="user", content="context"}}, watermark=1} end,
@@ -1037,7 +1030,7 @@ fn routed_provider_refusal_is_local_until_process_loss() {
           accepted_compaction=accepted_compaction,
         },
       })
-      local process = require("libs.compositors.provider").json_lines(spec)
+      local process = require("libs.compositors.translated-provider").json_lines(spec)
       process.child = { write = function(_, line) return nefor.engine.record_write(spec.name, line) end }
       local function drain()
         while cursor < #log do
@@ -1121,7 +1114,7 @@ fn replaceable_compaction_uses_frozen_prefix_and_settles_once() {
       local prefix_seen
       package.preload["alternate-compactor"] = function()
         return {translator=function(name, opts)
-          local t = require("openai-provider").translator(name, opts)
+          local t = require("libs.compositors.openai-translator").translator(name, opts)
           t.compaction_capability = function() return {kind="supported"} end
           t.compact_context = function(input)
             prefix_seen = input.context.messages[1].content
@@ -1135,7 +1128,7 @@ fn replaceable_compaction_uses_frozen_prefix_and_settles_once() {
           return t
         end}
       end
-      local spec=require("libs.compositors.provider").spawn_spec("alternate",{"/bin/true"},{
+      local spec=require("libs.compositors.translated-provider").spawn_spec("alternate",{"/bin/true"},{
         selected_provider = function() return "alternate" end,
         translator=require("alternate-compactor").translator,conversations={
           context=function() error("must not reread mutable head") end, accepted_compaction=accepted_compaction}})
@@ -1166,7 +1159,7 @@ fn compaction_cancellation_targets_only_the_matching_request_and_late_terminal_i
     install_compaction_fixture(&lua);
     lua.load(r#"
       local accepted_compaction, pending = compaction_fixture()
-      local spec=require("libs.compositors.provider").spawn_spec("chatgpt",{"/bin/true"},{
+      local spec=require("libs.compositors.translated-provider").spawn_spec("chatgpt",{"/bin/true"},{
         selected_provider = function() return "chatgpt" end,
         translator=require("chatgpt-provider").translator,tool_gate="gate",conversations={context=function() error("no reread") end, accepted_compaction=accepted_compaction}})
       local env={type="event",from="conversation-manager",body=pending("chatgpt", "m", "cancel")}
@@ -1194,7 +1187,7 @@ fn adapter_preparation_waits_for_observed_regular_capacity_without_polling() {
     install_stub_nefor(&lua).expect("install nefor stub");
     set_package_path(&lua).expect("set package.path");
     lua.load(r#"
-      local op=require("libs.compositors.provider")
+      local op=require("libs.compositors.translated-provider")
       local opts={selected_provider=function() return "chatgpt" end,translator=require("chatgpt-provider").translator,tool_gate="gate",conversations={context=function() return {} end}}
       local spec=op.spawn_spec("chatgpt",{"/bin/true"},opts)
       local input={provider="chatgpt",model="m",policy={soft_percent=60,step_percent=10,hard_percent=90}}
@@ -1221,7 +1214,7 @@ fn adapter_preparation_waits_for_observed_regular_capacity_without_polling() {
       input.model="bad"
       assert(prepare(spec, "missing").error.code=="compaction_capacity_missing")
       assert(#_test.delivered()==0)
-      local unsupported=op.spawn_spec("openai",{"/bin/true"},{selected_provider=function() return "openai" end,translator=require("openai-provider").translator,conversations={context=function() return {} end}})
+      local unsupported=op.spawn_spec("openai",{"/bin/true"},{selected_provider=function() return "openai" end,translator=require("libs.compositors.openai-translator").translator,conversations={context=function() return {} end}})
       input.provider="openai"
       assert(prepare(unsupported, "thresholds").error.code=="compaction_unsupported")
       input.policy=nil
@@ -1231,26 +1224,15 @@ fn adapter_preparation_waits_for_observed_regular_capacity_without_polling() {
 }
 
 #[test]
-fn example_openai_command_encodes_a_custom_policy_once() {
+fn a_provider_of_the_agent_can_be_an_ordinary_table() {
     let lua = Lua::new();
     install_stub_nefor(&lua).unwrap();
     set_package_path(&lua).unwrap();
-    lua.load(
-        r#"
-      local command = require("runtime.providers").command
-      local p = {name="custom",base_url="http://local",model="m",extra_args={"--future","v"},
-        transport_retry={max_attempts=1,max_rounds=2,backoff_multiplier = 2, initial_delay_ms =0,max_delay_ms=0,
-          round_cooldown_ms=9,jitter_bps=0,response_headers_timeout_ms=30}}
-      local argv = command.openai("/bin/provider", p)
-      assert(#argv == 11 and argv[6] == "--model" and argv[8] == "--future")
-      assert(argv[10] == "--retry-policy")
-      assert(nefor.json.decode(argv[11]).round_cooldown_ms == 9)
-      p.transport_retry = nil
-      assert(not pcall(command.openai, "/bin/provider", p))
-    "#,
-    )
-    .exec()
-    .expect("example agent explicit retry command wiring");
+    let path = repo_root().join("tests/lua/nefor-agent/openai_test.lua");
+    lua.load(std::fs::read_to_string(&path).unwrap())
+        .set_name(path.display().to_string())
+        .exec()
+        .unwrap();
 }
 
 #[test]
@@ -1260,9 +1242,9 @@ fn canonical_retry_reports_only_pending_current_requests() {
     set_package_path(&lua).unwrap();
     lua.load(
         r#"
-      local spec = require("libs.compositors.provider").spawn_spec("native", {"/bin/true"}, {
+      local spec = require("libs.compositors.translated-provider").spawn_spec("native", {"/bin/true"}, {
         selected_provider = function() return "native" end,
-        translator = require("openai-provider").translator,
+        translator = require("libs.compositors.openai-translator").translator,
         conversations = {context = function()
           return {messages={{role="user",content="hello"}},watermark=1}
         end},
@@ -1335,7 +1317,7 @@ fn provider_retry_wire_events_log_failure_diagnostics() {
       nefor.log.warn = function(message, fields)
         warnings[#warnings + 1] = { message = message, fields = fields }
       end
-      local provider = require("libs.compositors.provider")
+      local provider = require("libs.compositors.translated-provider")
       local function exercise(lib, name, canonical, expected_kind)
         local spec = provider.spawn_spec(name, { "/bin/true" }, {
           translator = require(lib).translator, tool_gate = "gate", selected_provider = function() return name end, conversations = {
@@ -1371,7 +1353,7 @@ fn provider_retry_wire_events_log_failure_diagnostics() {
         assert(report.failure_message == canonical.failure_message and report.status == canonical.status)
         warnings = {}
       end
-      exercise("openai-provider", "compatible", {
+      exercise("libs.compositors.openai-translator", "compatible", {
         kind = "compatible.completion.event", request_id = "completion", event = "retry",
         attempt = 1, phase = "attempt", delay_ms = 250, status = 503, category = "server",
         message = "server HTTP 503; round 1/2 attempt 1/3; next round 1 attempt 2 in 250ms",

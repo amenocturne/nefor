@@ -2615,8 +2615,7 @@ fn mag_apply_keeps_the_file_name_the_model_gave() {
         return;
     }
     let dir = isolated_example("mag-file-name-");
-    let content =
-        include_str!("../../plugins/openai-provider/tests/fixtures/mag_apply_locate_content.mag");
+    let content = include_str!("../../plugins/openai/tests/fixtures/mag_apply_locate_content.mag");
     let provider = std::fs::read_to_string(
         root().join("engine/tests/agentic_cli_mock_e2e/mag_file_name_provider.lua"),
     )

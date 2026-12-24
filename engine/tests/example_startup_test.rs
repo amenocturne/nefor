@@ -273,7 +273,7 @@ async fn engine_selects_model_from_authored_shared_defaults() {
 }
 
 #[tokio::test]
-async fn example_openai_providers_share_one_encoded_retry_policy() {
+async fn example_openai_providers_share_one_retry_policy() {
     let output = run_example("provider-retry", &[]).await;
     assert!(
         output.status.success(),
@@ -282,7 +282,7 @@ async fn example_openai_providers_share_one_encoded_retry_policy() {
     );
     assert_eq!(
         output.stdout,
-        b"fixture: provider commands share one retry policy\n"
+        b"fixture: the providers share one retry policy\n"
     );
 }
 

@@ -1,15 +1,15 @@
 package.path = table.concat({ ROOT .. "/examples/nefor-agent/?.lua", ROOT .. "/lua/?.lua", ROOT .. "/lua/?/init.lua",
-  ROOT .. "/plugins/openai-provider/lua/?/init.lua", ROOT .. "/plugins/tool-gate/lua/?.lua", ROOT .. "/plugins/tool-gate/lua/?/init.lua", package.path }, ";")
+  ROOT .. "/plugins/openai/lua/?/init.lua", ROOT .. "/plugins/tool-gate/lua/?.lua", ROOT .. "/plugins/tool-gate/lua/?/init.lua", package.path }, ";")
 local actor = require("core.actor")
 actor.install()
 
 local service = require("libs.conversation-manager.service").new()
 local settlements = require("libs.conversation-manager.settlement-ingress").new()
 actor.spawn(require("libs.conversation-manager.runtime").build { service = service, settlement_ingress = settlements })
-local provider = require("libs.compositors.provider")
+local provider = require("libs.compositors.translated-provider")
 actor.spawn(provider.json_lines(provider.spawn_spec("gpt",
   { BIN .. "/mock-plugin", "--script", DIR .. "/provider.lua", "--lua-root", ROOT .. "/lua" },
-  { selected_provider = function() return "gpt" end, translator = require("openai-provider").translator,
+  { selected_provider = function() return "gpt" end, translator = require("libs.compositors.openai-translator").translator,
     tool_gate = "tool-gate", conversations = service:reader() })))
 -- tool-gate reads `{ from, body }` lines and writes message bodies; this
 -- actor carries the bus to it and publishes what it writes.

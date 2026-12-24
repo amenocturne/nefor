@@ -5,8 +5,10 @@ local json = nefor.json
 local sent, delivered = {}, {}
 nefor.engine = { now = function() return 't' end,
   send = function(payload) sent[#sent + 1] = json.decode(payload).body end }
+local function cannot_compact() return { kind = 'unsupported' } end
 local translator = {
   kinds = {},
+  compaction_capability = cannot_compact,
   inbound = function() end,
   complete = function(request, context)
     return { request_id = request.request_id, messages = context.messages, watermark = context.watermark }
@@ -21,7 +23,7 @@ end
 local function spec(opts)
   opts.selected_provider = function() return 'p' end
   opts.translator = function() return translator end
-  local target = require('libs.compositors.provider').spawn_spec('p', {'unused'}, opts)
+  local target = require('libs.compositors.translated-provider').spawn_spec('p', {'unused'}, opts)
   target.send = send
   return target
 end
@@ -54,7 +56,7 @@ local owned = spec({ conversations = require('libs.provider-history').new() })
 local shared = spec({ conversations = manager._internals.reader() })
 manager.read_old(seed, #seed)
 owned.read_old(seed, #seed)
-owned.observe(row(fact('message_started', 3, { role = 'user', message_id = 'not-accepted' })))
+owned.read(row(fact('message_started', 3, { role = 'user', message_id = 'not-accepted' })))
 invoke(shared, 'legacy', 2)
 invoke(owned, 'legacy', 2)
 assert(#delivered == 2 and delivered[1].watermark == 2 and delivered[2].watermark == 2,
@@ -64,11 +66,11 @@ assert(require('libs.conversation-manager.domain').equal(delivered[1], delivered
 local fresh = control('session_start')
 local create = row(fact('created', 1, { provenance = { session = 's', purpose = 'lead' } }), 'conversation-manager')
 local pending = spec({ conversations = require('libs.provider-history').new() })
-pending.observe(fresh)
-pending.observe(create)
+pending.read(fresh)
+pending.read(create)
 local bad = fact('message_started', 2, { role = 'user', message_id = 'corrupt' })
 bad.image_acceptance = { occurrence = 'missing' }
-pending.observe(row(bad, 'conversation-manager'))
+pending.read(row(bad, 'conversation-manager'))
 invoke(pending, 'unresolved-receipt', 1)
 assert(#delivered == 2 and sent[#sent].error.code == 'provider_history_unavailable')
 assert(sent[#sent].error.message:find('missing_image_occurrence', 1, true))
@@ -76,10 +78,11 @@ assert(sent[#sent].error.message:find('missing_image_occurrence', 1, true))
 -- A provider process that speaks JSON lines: its actor folds every broadcast
 -- row, saved ones included, passes only live rows on, and publishes what the
 -- process writes.
-local compositor = require('libs.compositors.provider')
+local compositor = require('libs.compositors.translated-provider')
 local offered = {}
 local lines_translator = {
   kinds = { completion_event = 'p.completion.event' },
+  compaction_capability = cannot_compact,
   complete = translator.complete,
   outbound = function(env) return env.body end,
   inbound = function(env) offered[env.body.kind] = (offered[env.body.kind] or 0) + 1 end,

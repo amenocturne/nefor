@@ -43,11 +43,11 @@ local function reset_loop()
   }))
 end
 
-local openai_provider  = require("libs.compositors.provider")
+local openai_provider  = require("libs.compositors.translated-provider")
 
 local function build_provider_chain(name, opts)
   opts = opts or {}
-  opts.translator = require("openai-provider").translator
+  opts.translator = require("libs.compositors.openai-translator").translator
   opts.selected_provider = function() return agentic_loop_mod.model_snapshot().provider end
   opts.conversations = opts.conversations or {
     context = function()
@@ -140,7 +140,7 @@ local function test_providerless_effort_follows_current_provider()
 end
 
 local function test_openai_followup_history_json_encodes_canonical_tool_arguments()
-  local translator = require("openai-provider").translator("ollama")
+  local translator = require("libs.compositors.openai-translator").translator("ollama")
   local raw_arguments = '{"intent":"inspect config"}'
   local request = translator.complete({ request_id = "followup-1" }, {
     messages = {

@@ -6,7 +6,7 @@ local function provider(dev, profile)
   local function spawn(options)
     local args = options.command
     assert(args[1] == "/repo/target/" .. profile .. "/openai-provider")
-    assert(args[4] == "--base-url" and args[5] == "http://localhost:11434")
+    assert(args[2] == "--base-url" and args[3] == "http://localhost:11434")
     assert(args[6] == "--api-key=")
     if children.missing then return nil, "missing program" end
     local child = { exit = options.on_exit, stdout = options.on_stdout, requests = {} }
@@ -30,7 +30,7 @@ local function provider(dev, profile)
   end
 
   local env = setmetatable({
-    nefor = { spawn = spawn, json = { encode = identity, decode = identity } },
+    nefor = { spawn = spawn, json = { encode = identity, decode = identity, mark_array = identity } },
     os = { getenv = function(name)
       assert(name == "NEFOR_DEV_DIR")
       return dev

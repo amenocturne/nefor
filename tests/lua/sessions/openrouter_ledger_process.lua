@@ -1,9 +1,8 @@
--- Compose the example's configured exposure with a deterministic JSON-lines peer.
+-- The example's OpenRouter with an ordinary table in place of plugins/openai.
 local lua_root = assert(os.getenv('FIXTURE_LUA_ROOT'))
 local config_root = './example'
 package.path = config_root .. '/?.lua;' .. config_root .. '/?/init.lua;'
-  .. lua_root .. '/?.lua;' .. lua_root .. '/?/init.lua;'
-  .. lua_root .. '/../plugins/openai-provider/lua/?/init.lua'
+  .. lua_root .. '/?.lua;' .. lua_root .. '/?/init.lua'
 local config = assert(require('runtime.settings').resolve(require('config.settings'), {}, {}))
 local phase = assert(os.getenv('FIXTURE_PHASE'))
 local restored = os.getenv('FIXTURE_SESSION_ID')
@@ -30,33 +29,29 @@ end
 assert(p and p.kind == 'openai')
 local providers = require('runtime.providers')
 assert(providers.usage_id(p) == usage_id)
-local usage, request_additions = providers.usage[p.kind](usage_id)
 local manager = require('libs.conversation-manager.runtime')
-local compositor = require('libs.compositors.provider')
-local provider = assert(compositor.spawn_spec(p.name, {
-  '/bin/sh', '-c', [=[
-    printf '%s\n' '{"ready":true}' '{"kind":"openrouter.hello"}'
-    while IFS= read -r line; do
-      case "$line" in
-        *'"kind":"openrouter.completion.request"'*)
-          printf '%s\n' "$line" >> "$1"
-          case "$line" in *'"request_id":"priced-invocation"'*) ;; *) exit 2 ;; esac
-          usage='{"kind":"openrouter.completion.event","request_id":"priced-invocation","event":"usage","completion_id":"priced-completion","usage":{"extensions":{"cost":1.175,"is_byok":false}}}'
-          # A retried observation for the same completion is not a second charge.
-          printf '%s\n' "$usage" "$usage" '{"kind":"openrouter.completion.event","request_id":"priced-invocation","event":"completed"}'
-          ;;
-      esac
-    done
-  ]=], 'offline-openrouter', data .. '/completion-requests.jsonl',
-}, {
-  translator = require('openai-provider').translator,
-  selected_provider = function() return config.provider end,
-  static_token = p.static_token,
-  conversations = require('libs.provider-history').new(),
-  request_additions = request_additions,
-  usage = usage,
-}))
-provider = compositor.json_lines(provider)
+package.preload.openai = function()
+  local client = {}
+  function client:stream(request, on_event)
+    local out = assert(io.open(data .. '/completion-requests.jsonl', 'a'))
+    assert(out:write(nefor.json.encode(request.additions), '\n'))
+    assert(out:close())
+    local usage = { extensions = { cost = 1.175, is_byok = false } }
+    -- A retried observation for the same completion is not a second charge.
+    on_event { kind = 'usage', completion_id = 'priced-completion', usage = usage }
+    on_event { kind = 'usage', completion_id = 'priced-completion', usage = usage }
+    on_event { kind = 'completed' }
+    return { cancel = function() end }
+  end
+  return { start = function(options)
+    function client:connect()
+      nefor.engine.defer(options.on_ready)
+      return client
+    end
+    return client
+  end }
+end
+local provider = assert(providers.actors({ p }, { binaries = {}, settings = { provider = 'another' } }))[1]
 
 local ready, opened, started, asked, snapshot
 local function query()

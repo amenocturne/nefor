@@ -30,7 +30,7 @@ package.preload["operation-test-adapter"] = function() return { translator = fun
 local context = { messages = {}, watermark = 7, history_id = "m1" }
 local accepted, lookups = {}, 0
 local function new_spec()
-  local target = require("libs.compositors.provider").spawn_spec("p", {"unused"}, {
+  local target = require("libs.compositors.translated-provider").spawn_spec("p", {"unused"}, {
     selected_provider = function() return "p" end,
     translator = require("operation-test-adapter").translator, conversations = {
       context = function() return context end,
@@ -104,19 +104,21 @@ assert(sent[1].conversation_id == "c" and sent[1].epoch_id == "epoch" and sent[1
 assert(sent[1].provider == "p" and sent[1].model == "m")
 assert(sent[1].error.code == "compaction_prefix_incomplete" and sent[1].error.detail.field == "history_cutoff")
 sent, delivered = {}, {}
-local function prepare(id, policy)
-  spec.to_plugin({{from = "mag", body = {kind = "conversation.compaction.prepare.request", request_id = id,
+local function prepare(id, policy, target)
+  (target or spec).to_plugin({{from = "mag", body = {kind = "conversation.compaction.prepare.request", request_id = id,
     provider = "p", model = "m", policy = policy}}})
 end
 prepare("disabled", {kind = "Disabled"})
 assert(sent[1].outcome.kind == "Ready" and sent[1].outcome.capability.kind == "supported" and #delivered == 0)
 supported = false
-prepare("unsupported", {kind = "Thresholds"})
+local plain = new_spec()
+supported = true
+prepare("unsupported", {kind = "Thresholds"}, plain)
 assert(sent[2].outcome.error.code == "compaction_unsupported")
-spec.to_plugin({pending("unsupported")})
+plain.to_plugin({pending("unsupported")})
 assert(sent[3].kind == "conversation.context.compact.failed" and sent[3].error.code == "compaction_unsupported")
 assert(#delivered == 0)
-supported, sent = true, {}
+sent = {}
 -- A list that fails while a model is being chosen still answers the node waiting for it.
 translator.inbound = function(given) return given.body.kind == "choose" and { kind = "p.model.set", model = "n" } or nil end
 prepare("offline", {kind = "Thresholds"})
@@ -142,7 +144,7 @@ assert(sent[#sent].latest_response_usage == nil and spec._internals.open_request
 spec.from_plugin({{from = "p", body = {kind = "p.completion.event", request_id = "native", event = "failed", error = {code = "later_round_failed"}}}})
 assert(sent[#sent].event == "failed" and spec._internals.open_requests.native == nil)
 -- Drive the provider's JSON-lines actor through ordered live rows.
-local json_lines = require("libs.compositors.provider").json_lines
+local json_lines = require("libs.compositors.translated-provider").json_lines
 local function row(origin, from, body, target)
   return { origin = origin, target = target,
     payload = nefor.json.encode({ type = "event", from = from, body = body }) }

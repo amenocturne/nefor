@@ -1,9 +1,10 @@
--- The actors of the model providers in config/providers.lua: which of them start, which
--- program each one runs, and with what arguments.
+-- The actors of the model providers in config/providers.lua: which of them start, and what
+-- each is made with.
 --
 -- A provider keeps its own copy of every conversation, so a request names only the
 -- conversation. All of them stay up while the person switches between their models.
-local compositor = require("libs.compositors.provider")
+local provider_actor = require("libs.compositors.provider")
+local translated_provider = require("libs.compositors.translated-provider")
 local provider_history = require("libs.provider-history")
 
 local M = {}
@@ -29,14 +30,6 @@ function M.command.mock(binary, provider, root, lua_root)
   return { binary, "--name", provider.name, "--script", script, "--lua-root", lua_root }
 end
 
-function M.command.openai(binary, provider)
-  local command = { binary, "--name", provider.name, "--base-url", provider.base_url }
-  flag(command, "--model", provider.model)
-  append(command, provider.extra_args)
-  append(command, require("openai-provider").retry_args(provider.transport_retry))
-  return command
-end
-
 -- It lists its models itself, and the person picks one with /model.
 function M.command.chatgpt(binary, provider)
   local command = { binary, "--name", provider.name }
@@ -47,13 +40,13 @@ function M.command.chatgpt(binary, provider)
   return command
 end
 
--- By `kind`: the program, the translator between the messages every actor knows and those
--- of the program, what an entry must have, and what else it can have.
+-- By `kind`: the program, the translator of a provider that has no plugin yet, what an
+-- entry must have, and what else it can have.
 local KINDS = {
   mock = { binary = "mock-plugin", translator = "libs.mock-provider.translator", needs = "mock_script" },
   chatgpt = { binary = "chatgpt-provider", translator = "chatgpt-provider", has_tools = true,
     fields = { "base_url", "response_headers_timeout_ms", "stream_idle_timeout_ms", "extra_args" } },
-  openai = { binary = "openai-provider", translator = "openai-provider", needs = "base_url",
+  openai = { binary = "openai-provider", needs = "base_url",
     fields = { "static_token", "reports_cost", "transport_retry", "model", "extra_args" } },
 }
 
@@ -188,6 +181,35 @@ function M.follow_selection(initial)
   return function() return provider end
 end
 
+-- The services of kind `openai` come from a plugin, plugins/openai. It gives a client that
+-- talks to one, and knows nothing of this agent. The actor around the client brings what is
+-- the agent's: the conversation, the tools, the cost.
+local function openai_actor(provider, program, agent)
+  local key = provider.static_token or os.getenv("OPENAI_PROVIDER_API_KEY")
+  if key == "" then key = nil end
+  agent.model, agent.has_key = provider.model, key ~= nil
+  return provider_actor.new(provider.name, function(hooks)
+    return require("openai").start {
+      name = provider.name, base_url = provider.base_url, key = key, model = provider.model,
+      retry = provider.transport_retry, program = program, arguments = provider.extra_args,
+      on_ready = hooks.on_ready, on_stderr = hooks.on_stderr, on_exit = hooks.on_exit,
+    }
+  end, agent)
+end
+
+-- ChatGPT and the mock have only a program, and a translator between the messages every
+-- actor knows and those of the program.
+local function translated_actor(provider, program, agent, opts)
+  local kind = KINDS[provider.kind]
+  agent.translator = require(kind.translator).translator
+  agent.tool_gate = kind.has_tools and opts.tool_gate or nil
+  agent.selected_provider = M.follow_selection(opts.settings.provider)
+  local command = M.command[provider.kind](program, provider, opts.root, opts.lua_root)
+  local spec, err = translated_provider.spawn_spec(provider.name, command, agent)
+  if err then return nil, err end
+  return translated_provider.json_lines(spec)
+end
+
 -- `opts`: the paths of the programs by name (`binaries`), the config's folder (`root`) and
 -- the one of nefor's libraries (`lua_root`), the `settings`, the `tool_gate`,
 -- and `project_skills`, which says what skills a folder has
@@ -195,28 +217,19 @@ end
 function M.actors(chosen, opts)
   local actors = {}
   for i, provider in ipairs(chosen) do
-    local kind = KINDS[provider.kind]
-    local command = M.command[provider.kind](opts.binaries[kind.binary], provider, opts.root, opts.lua_root)
-    local usage_id, usage, additions = M.usage_id(provider), nil, nil
-    if usage_id then usage, additions = M.usage[provider.kind](usage_id) end
-    local actor, err = compositor.spawn_spec(provider.name, command, {
-      translator = require(kind.translator).translator,
-      tool_gate = kind.has_tools and opts.tool_gate or nil,
-      static_token = provider.static_token,
-      selected_provider = M.follow_selection(opts.settings.provider),
-      conversations = provider_history.new(),
-      project_skill_notice = opts.project_skills,
-      request_additions = additions,
-      usage = usage,
-    })
+    local agent = { conversations = provider_history.new(), project_skill_notice = opts.project_skills }
+    local usage_id = M.usage_id(provider)
+    if usage_id then agent.usage, agent.request_additions = M.usage[provider.kind](usage_id) end
+    local make = provider.kind == "openai" and openai_actor or translated_actor
+    local actor, err = make(provider, opts.binaries[KINDS[provider.kind].binary], agent, opts)
     if err then return nil, err end
     -- Every request of such an agent would fail.
     if provider.name == opts.settings.provider and opts.settings.compaction_policy.kind ~= "Disabled"
-        and actor.compaction_capability().kind ~= "supported" then
+        and actor.compaction_capability.kind ~= "supported" then
       return invalid("config/settings.lua", ("`compaction_policy` needs a provider that can shorten a conversation, and %q can't; "
         .. 'only ChatGPT can. Use { kind = "Disabled" }'):format(provider.name))
     end
-    actors[i] = compositor.json_lines(actor)
+    actors[i] = actor
   end
   return actors
 end

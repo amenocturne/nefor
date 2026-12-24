@@ -2,12 +2,12 @@
 -- the compositor or translator can drop content after it has been recorded.
 local kernel = assert(package.searchpath("kinds", package.path)):match("^(.*)/")
 local root = kernel .. "/../../../.."
-package.path = root .. "/plugins/openai-provider/lua/?/init.lua;" .. package.path
+package.path = root .. "/plugins/openai/lua/?/init.lua;" .. package.path
 local Async = dofile(root .. "/tests/lua/mag-kernel/async_compaction_fixture.lua")
 local boundary = require("factories.provider-boundary")
 local tool_result = require("factories.tool-result")
-local compositor = require("libs.compositors.provider")
-local translator = require("openai-provider").translator
+local compositor = require("libs.compositors.translated-provider")
+local translator = require("libs.compositors.openai-translator").translator
 local service_lib = require("libs.conversation-manager.service")
 local runtime = require("libs.conversation-manager.runtime")
 local conversation_protocol = require("nefor.conversation_protocol")

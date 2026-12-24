@@ -455,7 +455,11 @@ pub mod kernel {
                     .unwrap();
                 let install: Function = lua.globals().get("canonical_stock_install").unwrap();
                 let step: Function = install
-                    .call((build, lua.to_value(&specs).unwrap(), "openai-provider"))
+                    .call((
+                        build,
+                        lua.to_value(&specs).unwrap(),
+                        "libs.compositors.openai-translator",
+                    ))
                     .unwrap();
                 // In-process callers hand the reply directly to the kernel instead
                 // of broadcasting the tool.result the stock actor also reads.
@@ -652,7 +656,7 @@ pub mod kernel {
                     let output = crate::canonical_conversation::handle(
                         host.work_lua(),
                         &body,
-                        "openai-provider",
+                        "libs.compositors.openai-translator",
                     );
                     for event in output["events"].as_array().unwrap() {
                         host.canonical_event(
@@ -1092,7 +1096,7 @@ pub mod kernel {
                 let output = crate::canonical_conversation::handle(
                     host.work_lua(),
                     &query,
-                    "openai-provider",
+                    "libs.compositors.openai-translator",
                 );
                 output["events"]
                     .as_array()

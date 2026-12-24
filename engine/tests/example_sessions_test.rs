@@ -1278,11 +1278,8 @@ async fn configured_openrouter_session_total_reopens_from_the_session_file_alone
         .lines()
         .map(|line| serde_json::from_str(line).unwrap())
         .collect();
-    assert_eq!(native.len(), 1, "one real stdio completion request");
-    assert_eq!(
-        native[0]["body"]["request_additions"]["usage"]["include"],
-        true
-    );
+    assert_eq!(native.len(), 1, "one request reached the provider");
+    assert_eq!(native[0]["usage"]["include"], true);
     live_root.close().unwrap();
 
     let expected = json!([{"usage_id":"openrouter/session-total", "usage":{
@@ -1324,7 +1321,7 @@ async fn configured_openrouter_session_total_reopens_from_the_session_file_alone
         assert_eq!(actual["values"], expected, "{phase}: fresh answer");
         assert!(
             !root.path().join("data/completion-requests.jsonl").exists(),
-            "{phase}: restored invocation reached the stdio peer"
+            "{phase}: the restored request reached the provider again"
         );
         let after = fs::read(root.path().join(&path)).unwrap();
         let tail = after

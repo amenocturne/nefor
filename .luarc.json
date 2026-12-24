@@ -12,7 +12,7 @@
       "plugins/mag/lua/?.lua",
       "plugins/mag/lua/?/init.lua",
       "plugins/chatgpt-provider/lua/?.lua",
-      "plugins/openai-provider/lua/?.lua",
+      "plugins/openai/lua/?.lua",
       "plugins/tool-gate/lua/?.lua"
     ]
   },
