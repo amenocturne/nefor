@@ -66,7 +66,7 @@ local params = { schema = { version = 2, root = { kind = "list", item = { kind =
 -- asked about the type.
 local function play(answers)
   local queue, requests, checks, ended = {}, 0, 0, nil
-  local model = require("nodes.model_turn").new(function(body) queue[#queue + 1] = body end, {})
+  local model = require("nodes.model_turn").new(function(body) queue[#queue + 1] = body end, {}, 2)
   local function fire(id, constructor, value)
     model { kind = "mag.model_turn", run_id = "run", node_id = "test", firing_id = id, context = { scope = "scope" },
       params = params, input = { constructor = constructor, value = value } }
@@ -111,3 +111,9 @@ end
 
 local answer, checks = play { { text = "not yet" }, { tool_calls = { write("[]") } }, { tool_calls = { submit } } }
 assert(answer.constructor == "Ok" and #answer.value.collection.items == 0 and checks == 3)
+
+-- Arguments that can't be read end the turn when that happens too often in a row.
+local unreadable = { tool_calls = { { name = "write_output", id = "w", arguments = '{"new_string": ' } } }
+answer = play { unreadable, { tool_calls = { write("[]") } }, unreadable, unreadable }
+assert(answer.constructor == "Error")
+assert(answer.value.reason.value.message:find("2 times in a row", 1, true))
