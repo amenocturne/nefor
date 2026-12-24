@@ -27,11 +27,8 @@ local function show_what_was_said_before()
   file:close()
 end
 
--- The programs that are in, by name.
-local room = {}
-
--- Everyone hears what is said, except the one who said it.
-local function pass_on(line)
+-- Everyone in the room hears what is said, except the one who said it.
+local function pass_on(line, room)
   local message = json.decode(line)
   for name, program in pairs(room) do
     if name ~= message.from then
@@ -40,29 +37,38 @@ local function pass_on(line)
   end
 end
 
--- What is on the bus goes to the screen and to the others.
-local function on_message(entry)
-  show(entry.payload, "")
-  pass_on(entry.payload)
-end
-
 -- What a program says goes on the bus.
 local function say(name, line)
   local message = { from = name, text = line }
   nefor.engine.send(json.encode(message))
 end
 
-local function say_goodbye(name)
-  room[name] = nil
-  print(name .. " left the room")
-end
+local function let_in(name, command, room)
+  local function say_goodbye()
+    room[name] = nil
+    print(name .. " left the room")
+  end
 
-local function let_in(name, command)
   room[name] = assert(nefor.spawn {
     command = command,
     on_stdout = function(line) say(name, line) end,
-    on_exit = function() say_goodbye(name) end,
+    on_exit = say_goodbye,
   })
+end
+
+local function open_room()
+  local room = {} -- the programs that are in, by name
+
+  -- What is on the bus goes to the screen and to the others.
+  local function on_message(entry)
+    show(entry.payload, "")
+    pass_on(entry.payload, room)
+  end
+
+  nefor.bus.on_entry(on_message)
+  for name, command in pairs(programs) do
+    let_in(name, command, room)
+  end
 end
 
 print [[
@@ -75,8 +81,4 @@ Everything said here is written down in /tmp/room-diary.jsonl.
 Ctrl+C closes the room. Open it again, and it remembers.
 ]]
 show_what_was_said_before()
-
-nefor.bus.on_entry(on_message)
-for name, command in pairs(programs) do
-  let_in(name, command)
-end
+open_room()
