@@ -61,6 +61,23 @@ fn a_transcript_follows_its_end_until_a_person_scrolls_up() {
 }
 
 #[test]
+fn the_config_is_told_when_its_command_moved_the_list() {
+    let view = with(list("list", lines(9)), json!({"on_scroll": "moved"}));
+    let mut screen = Screen::with(10, 4, view);
+    let to_end = json!({"kind": "scroll_into_view", "key": "list"});
+    screen.send(to_end.clone());
+    assert_eq!(
+        screen.inputs(),
+        [
+            json!({"kind": "scroll", "target_key": "list", "action": "moved",
+            "scroll_y": 5, "scroll_y_max": 5, "viewport_height": 4})
+        ]
+    );
+    screen.send(to_end);
+    assert_eq!(screen.inputs(), [] as [Value; 0]);
+}
+
+#[test]
 fn a_reveal_moves_the_list_only_as_far_as_needed_and_lasts() {
     let mut screen = Screen::with(10, 3, list("list", lines(20)));
     let mut reveal = |start, finish| {

@@ -89,6 +89,7 @@ fn a_selection_moves_with_the_list_it_is_in() {
     let bytes = screen.resize(7, 4);
     assert!(bytes.contains("li\x1b[0;7mne 1\x1b[0m"), "{bytes:?}");
     assert!(bytes.contains("\x1b[0;7mline\x1b[0m 2"), "{bytes:?}");
+    assert_eq!(bytes.matches("\x1b[0;7m").count(), 2, "{bytes:?}");
 }
 
 #[test]

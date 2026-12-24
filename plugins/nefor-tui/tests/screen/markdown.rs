@@ -89,6 +89,9 @@ fn an_element_is_drawn_in_the_style_of_the_theme() {
         json!({"h2": {"style": bold, "prefix": "●"}, "italic": style(json!({"italic": true}))});
     let bytes = themed(marked, "## a _b_");
     assert!(bytes.contains("\x1b[0;1m● a \x1b[0;1;3mb"), "{bytes:?}");
+    let both = json!({"strikethrough": style(json!({"strikethrough": true})), "bold": bold});
+    let bytes = themed(both, "~~**a**~~");
+    assert!(bytes.contains("\x1b[0;1;9ma"), "{bytes:?}");
 }
 
 #[test]
@@ -126,6 +129,16 @@ fn a_wide_table_is_made_to_fit() {
 │ read │ reads file    │
 │ _fil │ contents from │
 │ e    │ disk          │";
-    let shown = shown(25, 6, markdown(source));
-    assert!(shown.starts_with(narrow), "{shown}");
+    let narrowed = shown(25, 6, markdown(source));
+    assert!(narrowed.starts_with(narrow), "{narrowed}");
+
+    // A row is as high as its highest cell.
+    let source = "| a | b |\n| --- | --- |\n| one two six | 1 |";
+    let expected = "\
+│ a    │ b    │
+├──────┼──────┤
+│ one  │ 1    │
+│ two  │      │
+│ six  │      │";
+    assert_eq!(shown(15, 9, markdown(source)), expected);
 }

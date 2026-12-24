@@ -81,9 +81,10 @@ fn an_animation_plays_by_its_direction_and_holds_its_last_frame() {
     // Frames change every ten seconds, so that the time the test itself takes
     // doesn't matter.
     let played = |direction: &str, iterations: Option<u32>| {
-        let mut screen = Screen::with(
-            1,
-            1,
+        let mut screen = Screen::new(1, 1);
+        // It starts when it comes on the screen, not with the terminal.
+        screen.wait(Duration::from_secs(15));
+        screen.view(
             json!({"kind": "animation", "frames": [{"text": "A"}, {"text": "B"}, {"text": "C"}],
                 "duration_ms": 30_000, "iterations": iterations, "direction": direction}),
         );
