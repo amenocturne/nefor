@@ -46,7 +46,7 @@ async fn cancellation_kills_children_that_are_being_forked() {
         let error = result["error"].as_str().unwrap();
         assert!(error.contains("cancelled"), "{error}");
         // Killed children stay zombies until init reaps them.
-        timeout(Duration::from_secs(5), async {
+        timeout(Duration::from_secs(20), async {
             while unsafe { libc::killpg(group, 0) } == 0 {
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }

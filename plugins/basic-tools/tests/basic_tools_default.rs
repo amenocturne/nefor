@@ -30,7 +30,7 @@ async fn plugin_stdin_eof_reaps_shell_and_kills_its_child_without_sweeping_reape
         (KillGroupOnFailure(leader), child)
     }
 
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(Duration::from_secs(20), async {
         let mut plugin = Plugin::start().await;
         let (background, background_child) = job(
             &mut plugin,

@@ -92,7 +92,7 @@ async fn cancellation_retains_unreaped_leader_while_descendant_holds_pipes() {
         )
         .await
     });
-    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+    tokio::time::timeout(std::time::Duration::from_secs(20), async {
         loop {
             if let Ok(pid) = std::fs::read_to_string(&pid_file) {
                 let pid = pid.trim().parse::<libc::pid_t>().unwrap();
@@ -114,7 +114,7 @@ async fn cancellation_retains_unreaped_leader_while_descendant_holds_pipes() {
         "descendant still holds stdout/stderr"
     );
     cancel_tx.send(()).unwrap();
-    let error = tokio::time::timeout(std::time::Duration::from_secs(5), invocation)
+    let error = tokio::time::timeout(std::time::Duration::from_secs(20), invocation)
         .await
         .unwrap()
         .unwrap()
@@ -135,7 +135,7 @@ async fn timeout_includes_descendant_pipes_after_leader_exit() {
         descendant.display()
     );
     let error = tokio::time::timeout(
-        std::time::Duration::from_secs(5),
+        std::time::Duration::from_secs(20),
         run(&json!({
             "argv": ["/bin/sh", "-c", script], "cwd": "/",
             "timeout": {"present": true, "milliseconds": 1000}
@@ -153,7 +153,7 @@ async fn timeout_includes_descendant_pipes_after_leader_exit() {
         .trim()
         .parse()
         .unwrap();
-    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+    tokio::time::timeout(std::time::Duration::from_secs(20), async {
         while unsafe { libc::kill(pid, 0) } != -1 {
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }

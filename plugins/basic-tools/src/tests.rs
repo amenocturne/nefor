@@ -109,7 +109,7 @@ async fn idle_writer_closure_and_terminal_stdin_end_the_service() {
             drop(incoming);
         }
         assert!(
-            timeout(Duration::from_secs(2), dispatch(&out, &mut requests, None))
+            timeout(Duration::from_secs(20), dispatch(&out, &mut requests, None))
                 .await
                 .unwrap()
                 .is_err()

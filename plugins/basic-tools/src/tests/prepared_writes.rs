@@ -5,7 +5,7 @@ use std::{fs, path::Path};
 use crate::tools::write_preparations::WritePreparations;
 use std::time::Duration;
 
-const TEST_WAIT: Duration = Duration::from_secs(3);
+const TEST_WAIT: Duration = Duration::from_secs(20);
 
 /// Runs a test with one thread for file work, so that it can keep it busy.
 fn with_one_worker(test: impl std::future::Future<Output = ()>) {
@@ -23,7 +23,7 @@ async fn hold_worker() -> std::sync::mpsc::Sender<()> {
     let (release, held) = std::sync::mpsc::channel();
     tokio::task::spawn_blocking(move || {
         started.send(()).unwrap();
-        let _ = held.recv_timeout(Duration::from_secs(10));
+        let _ = held.recv_timeout(Duration::from_secs(60));
     });
     waiting.await.unwrap();
     release

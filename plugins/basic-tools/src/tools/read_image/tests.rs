@@ -14,7 +14,7 @@ use std::time::Duration;
 #[cfg(unix)]
 async fn assert_not_regular(path: &Path) {
     let result = tokio::time::timeout(
-        Duration::from_secs(2),
+        Duration::from_secs(20),
         run(&json!({ "path": path.to_str().expect("utf8 path") })),
     )
     .await

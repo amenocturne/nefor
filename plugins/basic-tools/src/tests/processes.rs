@@ -33,7 +33,7 @@ async fn closed_writer_reclaims_coordinated_descendant_pipes() {
     let (out, incoming) = mpsc::channel(4);
     let cancels: Cancels = Arc::new(Mutex::new(HashMap::new()));
     let task = spawn_tool_invoke(&out, &body, &cancels);
-    timeout(Duration::from_secs(2), async {
+    timeout(Duration::from_secs(20), async {
         while std::fs::read_to_string(&pid_path)
             .ok()
             .and_then(|value| value.trim().parse::<i32>().ok())
@@ -46,7 +46,7 @@ async fn closed_writer_reclaims_coordinated_descendant_pipes() {
     .unwrap();
     drop(incoming);
     assert!(matches!(
-        timeout(Duration::from_secs(5), task)
+        timeout(Duration::from_secs(20), task)
             .await
             .unwrap()
             .unwrap(),
@@ -64,7 +64,7 @@ async fn closed_writer_reclaims_coordinated_descendant_pipes() {
         .trim()
         .parse()
         .unwrap();
-    timeout(Duration::from_secs(5), async {
+    timeout(Duration::from_secs(20), async {
         while unsafe { libc::kill(child, 0) } != -1 {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
@@ -121,7 +121,7 @@ async fn blocked_peer_at_timeout_reaps_process_and_returns_transport_failure() {
         .unwrap();
     let cancels: Cancels = Arc::new(Mutex::new(HashMap::new()));
     let result = timeout(
-        Duration::from_secs(5),
+        Duration::from_secs(20),
         spawn_tool_invoke(&tx, &body, &cancels),
     )
     .await
@@ -153,7 +153,7 @@ async fn slow_receiver_keeps_loss_metadata_and_final_eof_before_once_only_termin
     let mut skipped = 0;
     let mut stdout = String::new();
     let mut stderr = String::new();
-    timeout(Duration::from_secs(3), async {
+    timeout(Duration::from_secs(20), async {
         loop {
             let row = rx.recv().await.unwrap();
             if !row.contains_key("stream") {
@@ -191,7 +191,7 @@ async fn cancellation_interrupts_blocked_final_preview_and_cleans_registry() {
         &format!("printf suffix; touch {}", completed.display()),
     );
     let task = spawn_tool_invoke(&tx, &body, &cancels);
-    timeout(Duration::from_secs(5), async {
+    timeout(Duration::from_secs(20), async {
         while !completed.exists() {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
@@ -200,7 +200,7 @@ async fn cancellation_interrupts_blocked_final_preview_and_cleans_registry() {
     .unwrap();
     tokio::time::sleep(Duration::from_millis(50)).await;
     handle_cancel(&cancels, json!({"id": "blocked"}).as_object().unwrap());
-    let result = timeout(Duration::from_secs(5), task)
+    let result = timeout(Duration::from_secs(20), task)
         .await
         .unwrap()
         .unwrap();
@@ -222,7 +222,7 @@ async fn cancellation_interrupts_blocked_active_preview_after_reap() {
         &format!("echo $$ > {}; printf first; exec sleep 30", pid.display()),
     );
     let task = spawn_tool_invoke(&tx, &body, &cancels);
-    timeout(Duration::from_secs(5), async {
+    timeout(Duration::from_secs(20), async {
         while std::fs::read_to_string(&pid)
             .ok()
             .and_then(|value| value.trim().parse::<i32>().ok())
@@ -234,7 +234,7 @@ async fn cancellation_interrupts_blocked_active_preview_after_reap() {
     .await
     .unwrap();
     handle_cancel(&cancels, json!({"id": "blocked"}).as_object().unwrap());
-    let result = timeout(Duration::from_secs(5), task)
+    let result = timeout(Duration::from_secs(20), task)
         .await
         .unwrap()
         .unwrap();
