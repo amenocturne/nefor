@@ -1,144 +1,76 @@
--- Ordered model context for MAG-capable agents.
+-- What an agent that writes workflows is told about MAG: the guides, the book, the
+-- public modules with their source, the toolsets, and where its own files are.
 --
--- Configuration owns every guide, module root, public module, toolset
--- manifest, and trailing ambient section. This module only reads that immutable
--- selection once and composes it after an agent-authored system prompt. Tool
--- schemas remain provider-native data.
+-- `new(opts)` reads all files once, when the config starts, and raises when one is
+-- missing or wrong:
 --
---   reasoner_intro    prose section before the guides
---   guides            { { title, path }, ... } embedded whole, in order
---   book_path         path named as the full reference
---   module_roots      { { name, path }, ... } the roots the compiler searches;
---                     they give each public module its import name
---   public_modules    { path | { path, embed = false }, ... } the MAG sources
---                     authors write against, in order: embedded verbatim by
---                     default, or listed with their path only
---   toolsets          { manifest = path, names = { { key, name, ambient? }, ... } }  (ambient=false skips rendering, not validation)
---   trailing_sections { string, ... } appended last
+--   reasoner_intro     the text before the guides
+--   guides             { { title, path }, ... }, whole and in order
+--   book_path          where the full reference is
+--   module_roots       { { name, path }, ... }, the folders the compiler searches.
+--                      They give each public module the name it is imported by.
+--   public_modules     { path | { path, embed = false }, ... }, the modules to write
+--                      against, in order: with their source, or only with their path.
+--                      Other modules can be imported too, but no agent is told of them.
+--   toolsets           { manifest = path, names = { { key, name, ambient }, ... } }:
+--                      the file that MAG reads the toolsets from, and the expression
+--                      an author writes for each. With `ambient = false` one is
+--                      checked, but no agent is told of it.
+--   trailing_sections  { text, ... }, at the end
 --
--- `compose(base, opts)` names the composing caller's own writable source
--- directory: `opts.workspace` when its path is known, or `opts.workspace_parent`
--- (the folder its workspace will sit under) when only that is.
--- `opts.mag_context = false` is for an agent without MAG tools: it keeps the
--- authored system and the trailing sections and omits every MAG section (the
--- reasoner introduction, guides, references, and workspace), so it takes no
--- workspace.
---
--- Only public modules are named in the prompt. Every other module under the
--- roots stays importable but is not advertised.
+-- `context:compose(base, opts)` gives a whole prompt that starts with `base`. Its
+-- `opts` say where the agent's MAG files are: in `workspace`, or below
+-- `workspace_parent` when its own folder isn't known yet. An agent without tools for
+-- MAG gets `mag_context = false`: only `base` and the sections at the end.
+-- `opts.trailing_sections` come after those of `new`.
 
-local json_data = require("nefor.json_copy")
+local approval = require("nefor.tool_approval")
+local settings = require("core.settings")
+local json = nefor.json
 
 local M = {}
 local Context = {}
 Context.__index = Context
 
-local WORKSPACE_RULES = [[This workspace is yours alone. The MAG source tools take paths relative to
-it and reach no other workspace, and it is created by your first write.
-Source modules you write here are importable by programs in this workspace
-only; configured package roots remain immutable.]]
-
-local function dense_list(value, label)
-  if type(value) ~= "table" then error(label .. " must be a list", 3) end
-  if not json_data.dense(value) then error(label .. " must be a dense list", 3) end
-  return value
-end
-
-local approval = require("nefor.tool_approval")
-
-local function nonempty(value, label)
-  if type(value) ~= "string" or value == "" then
-    error(label .. " must be a non-empty string", 3)
-  end
-  return value
-end
+local function fail(message) error("mag-context: " .. message, 0) end
 
 local function read_file(path)
-  if nefor and nefor.fs and type(nefor.fs.read) == "function" then
-    local content, err = nefor.fs.read(path)
-    if content ~= nil then return content end
-    error("mag-context: cannot read " .. path .. ": " .. err, 3)
-  end
-  local file, open_error = io.open(path, "r")
-  if not file then error("mag-context: cannot read " .. path .. ": " .. tostring(open_error), 3) end
-  local content = file:read("*a")
+  local file, problem = io.open(path, "rb")
+  if not file then fail("cannot read " .. problem) end
+  local text = file:read("a")
   file:close()
-  return content
+  return text
 end
 
-local function trim_slashes(path)
-  return (path:gsub("/+$", ""))
-end
+-- === Public modules ===
 
--- A public module's import name is its path below a module root, exactly as
--- the compiler resolves imports: `<root>/a/b.mag` is module `a.b`.
+-- The compiler imports `<root>/a/b.mag` as `a.b`.
 local function module_name(path, roots)
   local name = path:match("^(.*)%.mag$")
-  if not name then
-    error("mag-context: public module " .. path .. " is not a .mag source", 3)
+  if not name then fail("public module " .. path .. " is not a .mag source") end
+  local found, listed = {}, {}
+  for i, root in ipairs(roots) do
+    local folder = root.path:gsub("/+$", "") .. "/"
+    if name:sub(1, #folder) == folder then found[#found + 1] = name:sub(#folder + 1) end
+    listed[i] = root.name .. " = " .. root.path
   end
-  local matches = {}
-  for _, root in ipairs(roots) do
-    local prefix = trim_slashes(root.path) .. "/"
-    if path:sub(1, #prefix) == prefix then
-      matches[#matches + 1] = name:sub(#prefix + 1)
-    end
+  if #found ~= 1 then
+    fail(("public module %s must be inside exactly one module root (it is inside %s); module roots: %s")
+      :format(path, #found == 0 and "none" or "several", table.concat(listed, ", ")))
   end
-  if #matches ~= 1 then
-    local listed = {}
-    for _, root in ipairs(roots) do listed[#listed + 1] = root.name .. " = " .. root.path end
-    error("mag-context: public module " .. path .. " must be inside exactly one module root ("
-      .. (#matches == 0 and "it is inside none" or "it is inside several")
-      .. "); module roots: " .. table.concat(listed, ", "), 3)
-  end
-  for part in (matches[1] .. "/"):gmatch("(.-)/") do
-    if part == "" or part:find("[^%w_%-]") then
-      error("mag-context: public module " .. path .. " has no valid module name below its root", 3)
-    end
-  end
-  return (matches[1]:gsub("/", "."))
+  return (found[1]:gsub("/", "."))
 end
 
-local function validated_roots(roots, label)
-  local out = {}
-  for index, root in ipairs(dense_list(roots or {}, label)) do
-    if type(root) ~= "table" then error(label .. " entries must be tables", 3) end
-    out[index] = {
-      name = nonempty(root.name, label .. "[" .. index .. "].name"),
-      path = nonempty(root.path, label .. "[" .. index .. "].path"),
-    }
-  end
-  return out
-end
-
--- An entry is a path (embedded) or { path = ..., embed = false } (listed with
--- its path only). Both forms are read at construction so a wrong path fails
--- at startup instead of leaving a dangling reference in every prompt.
-local function public_modules(entries, roots)
-  local out, seen = {}, {}
-  local label = "mag-context public_modules"
-  for index, entry in ipairs(dense_list(entries or {}, label)) do
-    local here = label .. "[" .. index .. "]"
-    local path, embed = entry, true
-    if type(entry) == "table" then
-      path = entry.path
-      if entry.embed ~= nil and type(entry.embed) ~= "boolean" then
-        error(here .. ".embed must be a boolean", 3)
-      end
-      embed = entry.embed ~= false
-      for key in pairs(entry) do
-        if key ~= "path" and key ~= "embed" then
-          error(here .. " has unknown field " .. tostring(key), 3)
-        end
-      end
-    end
-    nonempty(path, type(entry) == "table" and here .. ".path" or here)
-    local name = module_name(path, roots)
-    if seen[name] then error(here .. " repeats module " .. name, 3) end
+local function read_public_modules(entries, roots)
+  local modules, seen = {}, {}
+  for i, entry in ipairs(entries) do
+    if type(entry) == "string" then entry = { path = entry } end
+    local name = module_name(entry.path, roots)
+    if seen[name] then fail(("public_modules[%d] repeats module %s"):format(i, name)) end
     seen[name] = true
-    out[index] = { name = name, path = path, embed = embed, source = read_file(path) }
+    modules[i] = { name = name, path = entry.path, embed = entry.embed ~= false, source = read_file(entry.path) }
   end
-  return out
+  return modules
 end
 
 local function fenced(source)
@@ -156,83 +88,64 @@ types and functions. The source of a module marked "source below" follows this
 list; a module marked "read when needed" is at the path shown. Modules that are
 not listed are internal details behind these.]]
 
-local function render_public_modules(modules)
-  if #modules == 0 then return nil end
+local function public_modules_section(modules)
   local lines = { "## Public modules", "", PUBLIC_MODULES_INTRO, "" }
   for _, module in ipairs(modules) do
-    lines[#lines + 1] = "- `" .. module.name .. "` — `" .. module.path .. "` ("
-      .. (module.embed and "source below" or "read when needed") .. ")"
+    lines[#lines + 1] = ("- `%s` — `%s` (%s)"):format(module.name, module.path,
+      module.embed and "source below" or "read when needed")
   end
   for _, module in ipairs(modules) do
     if module.embed then
-      lines[#lines + 1] = ""
-      lines[#lines + 1] = "### Module `" .. module.name .. "` — `" .. module.path .. "`"
-      lines[#lines + 1] = ""
+      lines[#lines + 1] = ("\n### Module `%s` — `%s`\n"):format(module.name, module.path)
       lines[#lines + 1] = fenced(module.source)
     end
   end
   return table.concat(lines, "\n")
 end
 
--- The manifest is the configuration's toolsets file that its MAG bindings
--- already read: `{ "<key>": { "policy": "<approval policy>", "tools":
--- ["<tool>", ...] }, ... }`. A toolset is its tools together with its
--- approval policy; one without a policy, with an unknown policy, or with any
--- other key is an error here, as it is when MAG loads the same file.
--- `starts_workflows`, next to the toolsets, is checked by MAG; here it is only
--- passed on, to be compared with the tools there are.
--- `names` gives, in display order, the MAG expression an author writes for
--- each key.
-local function toolsets(opts)
-  if opts == nil then return {} end
-  local label = "mag-context toolsets"
-  if type(opts) ~= "table" then error(label .. " must be a table", 3) end
-  local path = nonempty(opts.manifest, label .. ".manifest")
-  local manifest, invalid = nefor.json.decode(read_file(path))
-  if invalid then
-    error("mag-context: toolsets manifest " .. path .. " is not valid JSON: " .. invalid, 3)
+-- === Toolsets ===
+
+local function are_tool_names(tools)
+  if not json.is_array(tools) then return false end
+  for i = 1, #tools do
+    if type(tools[i]) ~= "string" or tools[i] == "" then return false end
   end
-  if type(manifest) ~= "table" or nefor.json.is_array(manifest) then
-    error("mag-context: toolsets manifest " .. path .. " must be a JSON object", 3)
+  return true
+end
+
+-- A toolset is its tools together with the approval policy they are called under,
+-- and nothing else. MAG refuses the same mistakes, but only when a workflow uses it.
+local function toolset_problem(set)
+  if type(set) ~= "table" or json.is_array(set) then return "must be an object with `policy` and `tools`" end
+  local policies = table.concat(approval.POLICIES, " or ")
+  if set.policy == nil then return "does not state its approval policy (`policy`: " .. policies .. ")" end
+  if not approval.is_policy(set.policy) then
+    return "names unknown approval policy `" .. tostring(set.policy) .. "`; expected " .. policies
   end
-  local out, seen = {}, {}
-  for index, entry in ipairs(dense_list(opts.names or {}, label .. ".names")) do
-    local here = label .. ".names[" .. index .. "]"
-    if type(entry) ~= "table" then error(here .. " must be a table", 3) end
-    local key = nonempty(entry.key, here .. ".key")
-    local name = nonempty(entry.name, here .. ".name")
-    if seen[key] then error(here .. " repeats key " .. key, 3) end
-    seen[key] = true
-    local where = "mag-context: toolsets manifest " .. path .. " toolset `" .. key .. "`"
-    local set = manifest[key]
-    if type(set) ~= "table" or nefor.json.is_array(set) then
-      error(where .. " must be an object with `policy` and `tools`", 3)
+  for field in pairs(set) do
+    if field ~= "policy" and field ~= "tools" then
+      return "has unknown key `" .. field .. "`; a toolset has exactly `policy` and `tools`"
     end
-    for field in pairs(set) do
-      if field ~= "policy" and field ~= "tools" then
-        error(where .. " has unknown key `" .. tostring(field) .. "`; a toolset has exactly `policy` and `tools`", 3)
-      end
-    end
-    if set.policy == nil then
-      error(where .. " does not state its approval policy (`policy`: "
-        .. table.concat(approval.POLICIES, " or ") .. ")", 3)
-    end
-    if not approval.is_policy(set.policy) then
-      error(where .. " names unknown approval policy `" .. tostring(set.policy) .. "`; expected "
-        .. table.concat(approval.POLICIES, " or "), 3)
-    end
-    local tools = set.tools
-    local valid = nefor.json.is_array(tools)
-    if valid then
-      for position = 1, #tools do
-        if type(tools[position]) ~= "string" or tools[position] == "" then valid = false end
-      end
-    end
-    if not valid then error(where .. " field `tools` must be an array of tool names", 3) end
-    out[index] = { name = name, policy = set.policy, tools = tools, ambient = entry.ambient }
   end
-  if #out == 0 then error(label .. ".names must name at least one toolset", 3) end
-  return out, { name = manifest.starts_workflows, file = path }
+  if not are_tool_names(set.tools) then return "field `tools` must be an array of tool names" end
+end
+
+local function read_toolsets(opts)
+  local manifest, invalid = json.decode(read_file(opts.manifest))
+  if invalid then fail("toolsets manifest " .. opts.manifest .. " is not valid JSON: " .. invalid) end
+  if type(manifest) ~= "table" or json.is_array(manifest) then
+    fail("toolsets manifest " .. opts.manifest .. " must be a JSON object")
+  end
+  if #opts.names == 0 then fail("toolsets.names must name at least one toolset") end
+  local sets = {}
+  for i, entry in ipairs(opts.names) do
+    local set = manifest[entry.key]
+    local problem = toolset_problem(set)
+    if problem then fail(("toolsets manifest %s toolset `%s` %s"):format(opts.manifest, entry.key, problem)) end
+    sets[i] = { name = entry.name, policy = set.policy, tools = set.tools, ambient = entry.ambient }
+  end
+  -- MAG gives an agent with this tool the results of its workflows.
+  return sets, { name = manifest.starts_workflows, file = opts.manifest }
 end
 
 local TOOLSETS_INTRO = [[An agent is given one toolset: the tools it can call together with the
@@ -244,101 +157,90 @@ that writes or has other effects is rejected in every permission mode.
 `ToolApprovalPolicy.Default` is the configured approval behavior for the
 current permission mode.]]
 
-local function render_toolsets(sets)
-  if #sets == 0 then return nil end
+local function toolsets_section(sets)
   local lines = { "## Toolsets", "", TOOLSETS_INTRO }
+  local intro_only = #lines
   for _, set in ipairs(sets) do
-    lines[#lines + 1] = ""
-    lines[#lines + 1] = "`" .. set.name .. "` — policy `ToolApprovalPolicy." .. set.policy .. "`:"
-    lines[#lines + 1] = ""
-    if #set.tools == 0 then lines[#lines + 1] = "(no tools)" end
-    for _, tool in ipairs(set.tools) do lines[#lines + 1] = "- `" .. tool .. "`" end
+    if set.ambient ~= false then
+      lines[#lines + 1] = ("\n`%s` — policy `ToolApprovalPolicy.%s`:\n"):format(set.name, set.policy)
+      if #set.tools == 0 then lines[#lines + 1] = "(no tools)" end
+      for _, tool in ipairs(set.tools) do lines[#lines + 1] = "- `" .. tool .. "`" end
+    end
   end
+  if #lines == intro_only then return nil end
   return table.concat(lines, "\n")
 end
 
-local function append_nonempty(parts, value)
-  if type(value) == "string" and value:match("%S") then parts[#parts + 1] = value end
+-- === The prompt ===
+
+local function read_guide(guide)
+  local text = read_file(guide.path)
+  if text:match("^%s*#%s+([^\r\n]+)") == guide.title then return text end
+  return "# " .. guide.title .. "\n\n" .. text
 end
 
-local function headed_guide(guide)
-  local authored_title = guide.content:match("^%s*#%s+([^\r\n]+)")
-  if authored_title == guide.title then return guide.content end
-  return "# " .. guide.title .. "\n\n" .. guide.content
-end
+local WORKSPACE_RULES = [[This workspace is yours alone. The MAG source tools take paths relative to
+it and reach no other workspace, and it is created by your first write.
+Source modules you write here are importable by programs in this workspace
+only; configured package roots remain immutable.]]
 
-local function with_trailing(self, parts, opts)
-  for _, section in ipairs(self.trailing_sections) do append_nonempty(parts, section) end
-  for _, section in ipairs(opts.trailing_sections or {}) do append_nonempty(parts, section) end
-  return table.concat(parts, "\n\n---\n\n")
-end
-
-function Context:compose(base_system, opts)
-  opts = opts or {}
-  local parts = {}
-  append_nonempty(parts, base_system)
-  if opts.mag_context == false then return with_trailing(self, parts, opts) end
-  parts[#parts + 1] = self.reasoner_intro
-
-  for _, guide in ipairs(self.guides) do
-    parts[#parts + 1] = headed_guide(guide)
+local function workspace_section(opts)
+  local where
+  if opts.workspace then
+    where = "`" .. opts.workspace .. "`"
+  elseif opts.workspace_parent then
+    where = "your own folder under `" .. opts.workspace_parent .. "`, at your node's path in the workflow tree."
+  else
+    return nil
   end
-
-  local references = { "# MAG references\n\nFull MAG Book: `" .. self.book_path ..
-    "`\n\nRead its index or the relevant chapter when the quick guides are insufficient." }
-  append_nonempty(references, self.public_modules)
-  append_nonempty(references, self.toolsets)
-  parts[#parts + 1] = table.concat(references, "\n\n")
-
-  if opts.workspace ~= nil then
-    parts[#parts + 1] = "# MAG workspace\n\nWritable source directory: `" .. opts.workspace ..
-      "`\n\n" .. WORKSPACE_RULES
-  elseif opts.workspace_parent ~= nil then
-    parts[#parts + 1] = "# MAG workspace\n\nWritable source directory: your own folder under `" ..
-      opts.workspace_parent .. "`, at your node's path in the workflow tree.\n\n" .. WORKSPACE_RULES
-  end
-
-  return with_trailing(self, parts, opts)
+  return "# MAG workspace\n\nWritable source directory: " .. where .. "\n\n" .. WORKSPACE_RULES
 end
+
+local OPTIONS = {
+  reasoner_intro = "string", guides = "table", book_path = "string", module_roots = "table?",
+  public_modules = "table?", toolsets = "table?", trailing_sections = "strings?",
+}
 
 function M.new(opts)
-  if type(opts) ~= "table" then error("mag-context options must be a table", 2) end
-  local reasoner_intro, err = require("core.settings").required_string(opts.reasoner_intro, "mag-context reasoner_intro")
-  if err then return nil, err end
-  local guides = {}
-  for index, guide in ipairs(dense_list(opts.guides or {}, "mag-context guides")) do
-    if type(guide) ~= "table" then error("mag-context guide entries must be tables", 2) end
-    local path = nonempty(guide.path, "mag-context guides[" .. index .. "].path")
-    guides[index] = {
-      title = nonempty(guide.title, "mag-context guides[" .. index .. "].title"),
-      path = path,
-      content = read_file(path),
-    }
-  end
-  if #guides == 0 then error("mag-context requires at least one guide", 2) end
+  local problem = settings.problem(opts, OPTIONS)
+  if problem then fail(problem) end
 
-  local trailing = {}
-  for index, section in ipairs(dense_list(opts.trailing_sections or {},
-      "mag-context trailing_sections")) do
-    trailing[index] = nonempty(section, "mag-context trailing_sections[" .. index .. "]")
-  end
+  local about_mag = { opts.reasoner_intro }
+  for _, guide in ipairs(opts.guides) do about_mag[#about_mag + 1] = read_guide(guide) end
 
-  local roots = validated_roots(opts.module_roots, "mag-context module_roots")
-  local selected, workflow_tool = toolsets(opts.toolsets)
-  local ambient = {}
-  for _, set in ipairs(selected) do
-    if set.ambient ~= false then ambient[#ambient + 1] = set end
+  local references = { "# MAG references", "Full MAG Book: `" .. opts.book_path .. "`",
+    "Read its index or the relevant chapter when the quick guides are insufficient." }
+  local modules = read_public_modules(opts.public_modules or {}, opts.module_roots or {})
+  if #modules > 0 then references[#references + 1] = public_modules_section(modules) end
+  local toolsets, workflow_tool = {}, nil
+  if opts.toolsets then
+    toolsets, workflow_tool = read_toolsets(opts.toolsets)
+    references[#references + 1] = toolsets_section(toolsets)
   end
+  about_mag[#about_mag + 1] = table.concat(references, "\n\n")
+
   return setmetatable({
-    selected_toolsets = selected,
-    workflow_tool = workflow_tool,
-    reasoner_intro = reasoner_intro,
-    guides = guides,
-    book_path = nonempty(opts.book_path, "mag-context book_path"),
-    public_modules = render_public_modules(public_modules(opts.public_modules, roots)),
-    toolsets = render_toolsets(ambient),
-    trailing_sections = trailing,
+    selected_toolsets = toolsets, -- each { name, policy, tools }
+    workflow_tool = workflow_tool, -- { name, file }: the tool that starts workflows, and who says so
+    about_mag = about_mag,
+    trailing_sections = opts.trailing_sections or {},
   }, Context)
+end
+
+function Context:compose(base, opts)
+  opts = opts or {}
+  local sections = {}
+  local function add(text)
+    if text and text:match("%S") then sections[#sections + 1] = text end
+  end
+  add(base)
+  if opts.mag_context ~= false then
+    for _, section in ipairs(self.about_mag) do add(section) end
+    add(workspace_section(opts))
+  end
+  for _, section in ipairs(self.trailing_sections) do add(section) end
+  for _, section in ipairs(opts.trailing_sections or {}) do add(section) end
+  return table.concat(sections, "\n\n---\n\n")
 end
 
 return M

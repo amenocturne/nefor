@@ -1,7 +1,7 @@
 -- The MAG files of the agents, and what is read from a compiled program.
 local T = dofile(_repo_root .. "/tests/lua/lead-workflow/harness.lua")
-local json = nefor.json
 local mag = require("libs.mag-workspace")
+local program = require("libs.mag-workspace.program")
 local eq, has = T.eq, T.has
 
 -- === Writing and editing ===
@@ -77,7 +77,7 @@ do -- no path leads out of a folder, also not through a link
 
   -- The whole folder could be a link too.
   assert(os.execute(("mv '%s' '%s' && ln -s '%s' '%s'"):format(folder, folder .. "-moved", outside, folder)))
-  has(T.ask("mag-write-file", { file = "x.mag", new_string = "x" }), "workspace is a symlink")
+  has(T.ask("mag-write-file", { file = "x.mag", new_string = "x" }), "symlink paths are not allowed")
 end
 
 do -- the lead keeps its folder for the session; an agent's follows its workflow and node
@@ -116,13 +116,14 @@ do -- the lead keeps its folder for the session; an agent's follows its workflow
 end
 
 do -- two names never share a folder, also where `A` and `a` are the same
-  for name, folder in pairs { ["mag-run-1a_b"] = "mag-run-1a_b", ["v1.2"] = "v1.2", ["Review"] = "%52eview",
+  local function folder(name) return T.folders.run_dir("s", name) end
+  for name, expected in pairs { ["mag-run-1a_b"] = "mag-run-1a_b", ["v1.2"] = "v1.2", ["Review"] = "%52eview",
       ["a/b"] = "a%2Fb", ["a%2Fb"] = "a%252%46b", [".."] = "%2E.", ["я"] = "%D1%8F" } do
-    eq(mag.encode_segment(name), folder)
+    eq(folder(name), T.sessions_root .. "/s/mag/runs/" .. expected)
   end
-  local _, problem = mag.encode_segment(("a"):rep(256))
-  has(problem, "workspace path segment is too long")
-  eq(mag.encode_segment(""), nil)
+  has(select(2, folder(("a"):rep(256))), "workspace path segment is too long")
+  has(select(2, folder("")), "without a name")
+  has(select(2, T.folders.node_workspace("s", "run", {})), "requires a logical node path")
 end
 
 -- === What MAG is asked to compile ===
@@ -144,50 +145,41 @@ end
 
 -- === Reading a compiled program ===
 
-local function operation(message)
-  return { id = "each", on = {}, captures = {}, expressions = {}, template = { actors = {}, messages = { { content = message } } } }
-end
-
 do -- what the author wrote stays as it is, also when it looks like one of MAG's own wrappers
   local authored = { constructor = "Static", value = { ["$mag"] = "packed-value", value = 1 } }
-  local program = T.program { { "node", "stub", authored } }
-  program.program.operations = { operation { constructor = "Static", value = T.packed(authored) } }
-  program.program.operations[2] = operation { constructor = "Expression", value = "item" }
-  local before = json.decode(json.encode(program))
-  local decoded = assert(mag.decode_artifact(program))
-  T.same(decoded.modification.actors[1].params, authored)
-  T.same(decoded.operations[1].template.messages[1].content.value, authored)
-  eq(decoded.operations[2].template.messages[1].content.value, "item")
-  T.same(program, before, "the program that will run is not changed")
+  local artifact = T.program({ { "node", "stub", authored } }, { { "each", { { "item", "stub", authored, { "text" } } } } })
+  local read = assert(program.read(artifact))
+  T.same(read.nodes[1].params, authored)
+  T.same(read.nodes[2].params, authored)
+  T.same(read.nodes[2].bound, { "text" })
 end
 
-do -- a program this nefor can't read is refused, with the place
-  local function problem_of(change)
-    local program = T.program({ { "node", "stub" } }, { { "each", { { "item", "stub" } } } })
-    change(program)
-    local decoded, problem = mag.decode_artifact(program)
-    eq(decoded, nil)
-    return problem
+do -- a program that isn't wholly understood is refused, with the place: something in it could go unjudged
+  for problem, change in pairs {
+    ["must be a nefor.mag version 4 envelope"] = function(p) p.version = 3 end,
+    ["artifact must be a program"] = function(p) p.kind = "delta" end,
+    ["program envelope has unknown field delta"] = function(p) p.delta = {} end,
+    ["program payload requires initial"] = function(p) p.program.initial = nil end,
+    ["program.initial has unknown field extra"] = function(p) p.program.initial.extra = {} end,
+    ["program.initial requires routes"] = function(p) p.program.initial.routes = nil end,
+    ["program.initial.actors must be a list"] = function(p) p.program.initial.actors[3] = p.program.initial.actors[1] end,
+    ["program.initial.actors[2] lacks a unique id"] = function(p) p.program.initial.actors[2] = p.program.initial.actors[1] end,
+    ["program.initial.actors[1].params must be"] = function(p) p.program.initial.actors[1].params = {} end,
+    ["program.operations must be a list"] = function(p) p.program.operations[3] = p.program.operations[1] end,
+    ["program.operations[2] lacks a unique id"] = function(p) p.program.operations[2] = p.program.operations[1] end,
+    ["program.operations[1] has unknown field extra"] = function(p) p.program.operations[1].extra = 1 end,
+    ["program.operations[1].template.actors must be a list"] = function(p) p.program.operations[1].template = "x" end,
+    ["program.operations[1].template.actors[1].parameter_bindings must be a list"] = function(p)
+      p.program.operations[1].template.actors[1].parameter_bindings = nil
+    end,
+    ["program.operations[1].template.actors[1].parameter_bindings[1] lacks a path"] = function(p)
+      p.program.operations[1].template.actors[1].parameter_bindings = { { path = {} } }
+    end,
+  } do
+    local artifact = T.program({ { "node", "stub" } }, { { "each", { { "item", "stub" } } } })
+    change(artifact)
+    local read, found = program.read(artifact)
+    eq(read, nil, problem)
+    has(found, problem)
   end
-  has(problem_of(function(p) p.version = 3 end), "must be a nefor.mag version 4 envelope")
-  has(problem_of(function(p) p.kind = "other" end), "unsupported or malformed variant")
-  has(problem_of(function(p) p.delta = {} end), "program envelope has unknown field delta")
-  has(problem_of(function(p) p.program.initial.extra = {} end), "program.initial has unknown field extra")
-  has(problem_of(function(p) p.program.initial.routes = nil end), "program.initial requires routes")
-  has(problem_of(function(p) p.program.initial.result.from = {} end), "program.initial.result.from requires")
-  has(problem_of(function(p) p.program.initial.actors[1].params = {} end), "program.initial.actors[1].params must be")
-  has(problem_of(function(p) p.program.operations[1].extra = 1 end), "program.operations[1] has unknown field extra")
-  for _, content in ipairs { "text", { constructor = "Other", value = 1 }, { constructor = "Expression", value = 1 },
-      { constructor = "Static", value = 1 } } do
-    has(problem_of(function(p) p.program.operations[1] = operation(content) end),
-      "program.operations[1].template.messages[1].content")
-  end
-end
-
-do -- a change to a running workflow is read the same way
-  local initial = T.program({ { "node", "stub", { n = 1 } } }).program.initial
-  initial.result = nil
-  local decoded = assert(mag.decode_artifact { format = "nefor.mag", version = 4, kind = "delta", delta = initial })
-  eq(decoded.kind, "delta")
-  eq(decoded.modification.actors[1].params.n, 1)
 end

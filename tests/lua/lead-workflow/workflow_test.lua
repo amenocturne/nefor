@@ -12,7 +12,7 @@ end
 
 do -- a config with a mistake is told which setting is wrong
   for name, value in pairs { current_session_id = false, resolve_model_snapshot = false, decide_capability = false,
-      tool_gate = "", compose_context = "x", agent_system = "", sessions_root = "", project_build = { cache_dir = "relative" } } do
+      tool_gate = "", compose_context = "x", agent_system = 1, sessions_root = "", project_build = "/cache" } do
     local actor, problem = require("libs.lead-workflow").new(T.options { [name] = value })
     eq(actor, nil, name)
     eq(problem.code, "invalid_lead_workflow_config")
@@ -21,7 +21,7 @@ do -- a config with a mistake is told which setting is wrong
   for _, roots in ipairs { "/not/a/list", { "" }, { [1] = "/a", [3] = "/c" }, { "/a", named = "/b" } } do
     local actor, problem = require("libs.lead-workflow").new(T.options { dependency_module_roots = roots })
     eq(actor, nil)
-    has(problem.message, "dependency_module_roots must be a dense list of non-empty strings")
+    has(problem.message, "dependency_module_roots must be a list of non-empty strings")
   end
 end
 

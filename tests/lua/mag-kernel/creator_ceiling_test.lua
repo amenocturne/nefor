@@ -1,8 +1,8 @@
+-- Whether a workflow keeps to the permission of the agent that starts it, with what
+-- MAG says of its own nodes and of the example config's. What the agent reads of it is
+-- in tests/lua/lead-workflow/approval_test.lua.
 local ceiling = require("libs.mag-workspace.creator-ceiling")
-local mag = require("libs.mag-workspace")
 
--- The declarations MAG has with the stock config: its own structural nodes
--- and the config's.
 local approvals = {}
 for _, path in ipairs({ "/plugins/mag/src/structural-nodes.json", "/examples/nefor-agent/nodes/declarations.json" }) do
   local file = assert(io.open(_repo_root .. path))
@@ -12,65 +12,35 @@ for _, path in ipairs({ "/plugins/mag/src/structural-nodes.json", "/examples/nef
     approvals[declaration.identity or ("nefor.factory." .. declaration.name)] = declaration.approval
   end
 end
-assert(approvals["run-tool"] == nil)
 assert(approvals["nefor.factory.run-tool"].judge.kind == "noop")
 assert(approvals["nefor.factory.shell-script"].judge.kind == "capability")
 assert(approvals["nefor.factory.process-exec"].judge.kind == "capability")
 for _, contract in pairs(approvals) do assert(contract.cancel.kind == "noop") end
 
-local function actor(name, factory, params, bindings)
-  local spec = {
-    factory = "nefor.factory." .. factory,
-    params = { ["$mag"] = "packed-value", value = params or {} },
-    parameter_bindings = bindings,
-  }
-  if bindings then spec.slot = name else spec.id = name end
-  return spec
+local function node(name, factory, params, bound)
+  return { name = name, factory = "nefor.factory." .. factory, params = params or {}, bound = bound or {} }
 end
-
-local function program(initial, templates)
-  return assert(mag.decode_artifact({ format = "nefor.mag", version = 4, kind = "program", program = {
-    initial = { types = {}, actors = initial, routes = {}, messages = {}, nodes = {}, kills = {},
-      result = { from = { type = {}, type_id = "test", leaves = {}, through = {} } } },
-    operations = {
-      { id = "fan-out", on = {}, captures = {}, expressions = {}, template = { actors = templates } },
-    },
-  } }))
+local function problem(policy, ...) return ceiling({ nodes = { ... } }, policy, approvals) end
+local function agent(name, policy, bound)
+  return node(name, "run-tool", { tool_approval_policy = { constructor = policy } }, bound)
 end
+local function has(text, part) assert(text and text:find(part, 1, true), tostring(text)) end
 
-local read, default = { tool_approval_policy = { constructor = "ReadOnly" } },
-  { tool_approval_policy = { constructor = "Default" } }
-local command = actor("command", "shell-script", { script = "payload never enters the report" },
-  { { path = { "script" }, value = "runtime-script" } })
-local report = ceiling.check("ReadOnly", program({ actor("reader", "run-tool", read) }, { command }), approvals)
-assert(report.allowed and report.checked == 2 and ceiling.describe(report) == nil)
+-- What a command is, is judged elsewhere, also when it is only known later.
+local command = node("command", "shell-script", { script = "the command" }, { "script" })
+assert(problem("ReadOnly", agent("reader", "ReadOnly"), command, node("open", "worktree-open")) == nil)
+assert(problem("Default", agent("writer", "Default"), command, node("create", "worktree-create")) == nil)
 
-local authored = program({ actor("create", "worktree-create") }, {
-  actor("writer", "run-tool", default, {}), command,
-  actor("possibly-wider", "run-tool", read, { { path = { "tool_approval_policy", "constructor" }, value = "runtime-policy" } }),
-  actor("reader", "run-tool", read, {}),
-})
-report = ceiling.check("ReadOnly", authored, approvals)
-assert(not report.allowed and report.checked == 5 and #report.findings == 3)
-assert(report.findings[1].address == mag.initial_actor_address("create"))
-assert(report.findings[1].required_policy == "Default")
-assert(report.findings[2].address == mag.template_actor_address("fan-out", "writer"))
-assert(report.findings[2].code == "creator_ceiling_exceeded")
-assert(report.findings[3].code == "unresolved_permission_binding")
-assert(ceiling.describe(report):find("possibly-wider (template of fan-out)", 1, true))
-assert(not ceiling.describe(report):find("payload", 1, true))
-report = ceiling.check("Default", authored, approvals)
-assert(not report.allowed and #report.findings == 1 and report.findings[1].code == "unresolved_permission_binding")
-assert(ceiling.check("Default", program({ actor("writer", "run-tool", default) }, { command }), approvals).allowed)
+local found = problem("ReadOnly", node("create", "worktree-create"), agent("writer", "Default"), command,
+  agent("maybe wider", "ReadOnly", { "tool_approval_policy" }), agent("reader", "ReadOnly"))
+has(found, "- node `create`: it creates a Git worktree and a branch (requires Default)")
+has(found, "- node `writer`: the agent's approval policy is wider than its creator's (requires Default)")
+has(found, "- node `maybe wider`: the agent's permission parameter `tool_approval_policy` is bound at run time")
+assert(select(2, found:gsub("\n", "")) == 3 and not found:find("the command", 1, true))
+has(problem("Default", agent("maybe wider", "ReadOnly", { "tool_approval_policy" })), "is bound at run time")
 
-local delta = assert(mag.decode_artifact({ format = "nefor.mag", version = 4, kind = "delta",
-  delta = { types = {}, actors = { actor("open", "worktree-open") }, routes = {}, messages = {}, nodes = {}, kills = {} },
-}))
-assert(ceiling.check("ReadOnly", delta, approvals).allowed)
-assert(ceiling.check(nil, delta, approvals).findings[1].code == "invalid_creator_policy")
-assert(ceiling.check("Default", delta, {}).findings[1].code == "unknown_factory")
-delta.modification.actors[1].factory = "worktree-open"
-assert(ceiling.check("Default", delta, approvals).findings[1].code == "unknown_factory")
-authored.operations[2] = nil
-authored.operations[3] = authored.operations[1]
-assert(ceiling.check("Default", authored, approvals).findings[1].code == "invalid_artifact_inventory")
+has(problem(nil, agent("reader", "ReadOnly")), "missing or unknown creator approval policy")
+has(problem("Other", agent("reader", "ReadOnly")), "missing or unknown creator approval policy")
+has(problem("Default", agent("odd", "Other")), "invalid `tool_approval_policy`")
+has(problem("Default", node("x", "teleport")), "did not advertise this factory's approval contract")
+has(problem("Default", { name = "x", factory = "worktree-open", params = {}, bound = {} }), "does not name a qualified factory")

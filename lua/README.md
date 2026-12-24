@@ -71,7 +71,7 @@ An agent and its workflows:
 | [`libs.agentic-loop`](libs/agentic-loop/init.lua) | Runs the agent a person talks to: what it hears when, and when a request is done. |
 | [`libs.lead-workflow`](libs/lead-workflow/README.md) | The tools with which an agent writes, starts and stops workflows. |
 | [`libs.mag-context`](libs/mag-context/init.lua) | What a model is told about MAG. |
-| [`libs.mag-workspace`](libs/mag-workspace/init.lua) | The folders with an agent's MAG files, and the summary of what they would run. |
+| [`libs.mag-workspace`](libs/mag-workspace/init.lua) | The folders with the MAG files of agents. [`program.lua`](libs/mag-workspace/program.lua) reads what MAG compiled. |
 | [`libs.mock-provider`](libs/mock-provider/init.lua) | A model that answers from a function, for tests. |
 
 What isn't listed are helpers of these.

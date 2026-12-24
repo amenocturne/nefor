@@ -31,6 +31,7 @@ end
 
 -- The rule of the schema's pattern, in words.
 local function file_problem(args)
+  if type(args.file) ~= "string" then return nil end -- the schema says so
   local problem = mag.source_name_problem(args.file)
   return problem and ("argument `file` " .. problem) or nil
 end

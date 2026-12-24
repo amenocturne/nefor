@@ -126,7 +126,6 @@ for _, path in ipairs { "/plugins/mag/src/structural-nodes.json",
 end
 
 local function packed(value) return { ["$mag"] = "packed-value", value = value } end
-T.packed = packed
 
 -- `nodes`: { id, factory, params }. `templates`: { id, nodes }, whose nodes can
 -- have the names of parameters that are filled in while the workflow runs.

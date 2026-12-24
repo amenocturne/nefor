@@ -57,10 +57,7 @@ local function context(overrides)
   return mag_context.new(opts)
 end
 
-do
-  local value, err = context { reasoner_intro = false }
-  assert(value == nil and err.message == "mag-context reasoner_intro must be a non-empty string")
-end
+expect_error("reasoner_intro must be a string", function() context { reasoner_intro = false } end)
 
 -- No public modules and no toolsets: the references name the book only.
 do
@@ -139,9 +136,6 @@ expect_error("is not a .mag source", function()
 end)
 expect_error("repeats module agents", function()
   context({ public_modules = { agents, { path = agents, embed = false } } })
-end)
-expect_error("unknown field", function()
-  context({ public_modules = { { path = agents, embedded = false } } })
 end)
 expect_error("is inside several", function()
   context({

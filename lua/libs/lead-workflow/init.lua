@@ -35,7 +35,9 @@ local tool_protocol = require("nefor.tool_protocol")
 local invocations = require("libs.invocation")
 local envelope = require("core.envelope")
 local event = require("core.event")
-local mag = require("libs.mag-workspace")
+local settings = require("core.settings")
+local mag_folders = require("libs.mag-workspace")
+local mag_program = require("libs.mag-workspace.program")
 local model_context = require("libs.model-context")
 local model_snapshot = require("nefor.model_snapshot")
 local output_file = require("libs.tool.output-dump")
@@ -90,39 +92,12 @@ end
 
 -- === Settings ===
 
-local function invalid(message)
-  return nil, { code = "invalid_lead_workflow_config", message = "lead-workflow: " .. message }
-end
-
-local function is_list_of_strings(value)
-  if type(value) ~= "table" then return false end
-  local count = 0
-  for _ in pairs(value) do count = count + 1 end
-  for i = 1, count do
-    if type(value[i]) ~= "string" or value[i] == "" then return false end
-  end
-  return true
-end
-
-local function check(opts)
-  if type(opts) ~= "table" then return invalid("options must be a table") end
-  for _, name in ipairs { "current_session_id", "resolve_model_snapshot", "decide_capability" } do
-    if type(opts[name]) ~= "function" then return invalid(name .. " must be a function") end
-  end
-  if type(opts.tool_gate) ~= "string" or opts.tool_gate == "" then
-    return invalid("tool_gate must be a non-empty string")
-  end
-  if opts.dependency_module_roots ~= nil and not is_list_of_strings(opts.dependency_module_roots) then
-    return invalid("dependency_module_roots must be a dense list of non-empty strings")
-  end
-  if opts.compose_context ~= nil and type(opts.compose_context) ~= "function" then
-    return invalid("compose_context must be a function")
-  end
-  if opts.agent_system ~= nil and (type(opts.agent_system) ~= "string" or opts.agent_system == "") then
-    return invalid("agent_system must be a non-empty string")
-  end
-  return true
-end
+local OPTIONS = {
+  tool_gate = "string", current_session_id = "function", sessions_root = "string",
+  dependency_module_roots = "strings?", project_build = "table?",
+  resolve_model_snapshot = "function", decide_capability = "function",
+  agent_system = "string?", compose_context = "function?",
+}
 
 -- `opts`:
 --
@@ -130,7 +105,8 @@ end
 --   current_session_id       () -> the open session's id.
 --   sessions_root            where the agents' MAG folders are.
 --   dependency_module_roots  folders of the MAG libraries every program can import.
---   project_build            how MAG caches compiled programs; without it, not at all.
+--   project_build            { cache_dir, no_cache }: where MAG keeps the programs it compiled;
+--                            without it, nowhere.
 --   resolve_model_snapshot   (selection) -> the provider and model a workflow's agents run with.
 --   decide_capability        (capability, policy, args) -> `safe`, or `unsure` or
 --                            `denied` and why: what running a command or making a
@@ -138,15 +114,11 @@ end
 --   agent_system             the prompt every agent of a workflow starts with.
 --   compose_context          (prompt, opts) -> that agent's whole prompt.
 local function new(opts)
-  local ok, problem = check(opts)
-  if not ok then return nil, problem end
-  local project_build
-  project_build, problem = mag.project_build_options(opts.project_build)
-  if problem then return invalid(problem.message) end
-  local folders
-  folders, problem = mag.new { sessions_root = opts.sessions_root }
-  if problem then return invalid(problem.message) end
-
+  local problem = settings.problem(opts, OPTIONS)
+  if problem then
+    return nil, { code = "invalid_lead_workflow_config", message = "lead-workflow: " .. problem }
+  end
+  local folders = mag_folders.new { sessions_root = opts.sessions_root }
   local turn_requests, selection = {}, nil
   local session_id, tool_gate = opts.current_session_id, opts.tool_gate
   local module_roots = { table.unpack(opts.dependency_module_roots or {}) }
@@ -243,13 +215,13 @@ local function new(opts)
     compiling[call.load_id] = { call = call, caller = caller, finish = finish }
     local roots = { table.unpack(module_roots) }
     roots[#roots + 1] = folder
-    publish("mag", mag.compile_request(call.load_id, folder, call.args.file, roots, project_build))
+    publish("mag", mag_program.compile_request(call.load_id, folder, call.args.file, roots, opts.project_build))
   end
 
   local function compiled(body)
     local request = compiling[body.in_reply_to]
     if not request then return end
-    local program, reason = mag.decode_artifact(body.artifact)
+    local program, reason = mag_program.read(body.artifact)
     if program then return request.finish(program, body) end
     compiling[body.in_reply_to] = nil
     request.call.err(request.call.name .. ": " .. reason)
@@ -278,7 +250,7 @@ local function new(opts)
     if not found then return call.err("mag-preview: " .. reason) end
     compile(call, caller, folder, function(program)
       compiling[call.load_id] = nil
-      call.ok { workflow_tree = mag.workflow_tree(program.modification.nodes) }
+      call.ok { workflow_tree = mag_program.tree_text(program.tree) }
     end)
   end
 
@@ -351,14 +323,14 @@ local function new(opts)
   local function agent_prompts(program, run)
     if not opts.agent_system then return nil end
     local prompts = {}
-    for _, node in ipairs(mag.actor_inventory(program)) do
-      if MODEL_NODES[node.actor.factory] then
-        local params, prompt, context = node.actor.params, opts.agent_system, { mag_context = false }
+    for _, node in ipairs(program.nodes) do
+      if MODEL_NODES[node.factory] then
+        local params, prompt, context = node.params, opts.agent_system, { mag_context = false }
         if type(params.system) == "string" and params.system:match("%S") then
           prompt = prompt .. "\n\n---\n\n" .. params.system
         end
-        if knows_mag(params) and node.kind == "initial" then
-          context = { workspace = node_folder(run, node.actor.id) }
+        if knows_mag(params) and node.id then
+          context = { workspace = node_folder(run, node.id) }
         elseif knows_mag(params) then
           context = { workspace_parent = folders.run_dir(session_id(), run.run_id) }
         end
@@ -377,7 +349,7 @@ local function new(opts)
 
   local function receipt(run, hash)
     return { status = "executing", run_id = run.run_id, run_name = run.run_name, hash = hash,
-      engine = "mag-kernel", workflow_tree = mag.workflow_tree(run.logical_nodes),
+      engine = "mag-kernel", workflow_tree = mag_program.tree_text(run.logical_nodes),
       message = "Program submitted to the MAG actor kernel. This acknowledgment is not "
         .. "completion; stop this turn and wait for the normal owner-scoped completion "
         .. "notification. Do not call mag-status merely to wait. Synchronously terminal "
@@ -394,10 +366,10 @@ local function new(opts)
       run_name = utf8_prefix.take(file:gsub("%.mag$", ""):gsub("/", "-"), 20),
       invocation_label = file,
       caller = caller, request_ids = caller.request_ids,
-      logical_nodes = program.modification.nodes,
+      logical_nodes = program.tree,
       call = call,     -- waits for a quick end
       stop_calls = {}, -- asked it to stop, and wait until it has
-    }, program.modification.actors)
+    }, program.nodes)
     call.run = run
     publish(nil, protocol.workflow_started { run_id = run.run_id, request_ids = run.request_ids })
 
@@ -428,7 +400,6 @@ local function new(opts)
     if not creator or not same_creator(creator, call.creator) then
       return call.err("mag-apply: " .. (reason or "creator changed since assessment"))
     end
-    if judged.program.kind ~= "program" then return call.err("mag apply: requires a program envelope") end
     start(call, judged)
   end
 

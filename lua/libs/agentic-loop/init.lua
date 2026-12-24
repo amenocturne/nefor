@@ -25,7 +25,8 @@ local result_text = require("nefor.mag_result_text")
 local envelope = require("core.envelope")
 local ids = require("core.ids")
 local json_decode = require("core.json_decode")
-local mag_workspace = require("libs.mag-workspace")
+local settings = require("core.settings")
+local mag_folders = require("libs.mag-workspace")
 local lead_program = require("libs.agentic-loop.lead_program")
 local requests_of_session = require("libs.agentic-loop.requests")
 local selected_model = require("libs.agentic-loop.selected_model")
@@ -59,7 +60,6 @@ local function describe_failure(reason, login_message)
   return { title = "Agent run failed", message = reason, retryable = false }
 end
 
--- The type of each option of `M.new`. One with a question mark can be left out.
 local OPTIONS = {
   provider = "string", model = "string?", reasoning_effort = "string?", login_message = "string",
   resolve_model_snapshot = "function", resolve_provider_readiness = "function?",
@@ -67,22 +67,6 @@ local OPTIONS = {
   sessions_root = "string", current_session_id = "function",
   saved_session = "string?", resume_overrides = "table?",
 }
-
-local function option_problem(opts)
-  for name, expected in pairs(OPTIONS) do
-    local kind, optional = expected:match("^(%a+)(%??)$")
-    local value = opts[name]
-    if optional == "?" then
-      if value ~= nil and type(value) ~= kind then return name .. " must be a " .. kind end
-    elseif type(value) ~= kind or value == "" then
-      return name .. " is required and must be a " .. kind
-    end
-  end
-end
-
-local function invalid(problem)
-  return nil, { code = "invalid_agentic_loop_config", message = "agentic-loop: " .. problem }
-end
 
 -- `opts`:
 --
@@ -105,11 +89,10 @@ end
 --   resume_overrides          { provider, model, reasoning_effort } to use instead
 --                             of what the resumed session used.
 function M.new(opts)
-  local problem = option_problem(opts)
-  if problem then return invalid(problem) end
-  local program, program_problem = lead_program.new(opts.lead_program, opts.current_session_id)
-  if not program then return invalid(program_problem) end
-  local workspaces = mag_workspace.new { sessions_root = opts.sessions_root }
+  local problem = settings.problem(opts, OPTIONS) or settings.problem(opts.lead_program, lead_program.OPTIONS)
+  if problem then return nil, { code = "invalid_agentic_loop_config", message = "agentic-loop: " .. problem } end
+  local program = lead_program.new(opts.lead_program, opts.current_session_id)
+  local workspaces = mag_folders.new { sessions_root = opts.sessions_root }
 
   -- A saved session is "reading" until its rows are, then "asking" which of its
   -- conversations goes on, or has "failed". Prompts wait and nothing begins until

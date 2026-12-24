@@ -12,20 +12,12 @@
 -- means. A node without a rule is an error, never safe, unsure or denied.
 local approval = require("nefor.tool_approval")
 local creator_ceiling = require("libs.mag-workspace.creator-ceiling")
-local mag = require("libs.mag-workspace")
 local shell = require("nefor.shell")
 local utf8_prefix = require("nefor.utf8_prefix")
 
 local M = {}
 
 local MAX_DETAIL = 200
-
-local function node_name(node)
-  if node.kind == "template" then
-    return node.actor.slot .. " (template of " .. node.operation.id .. ")"
-  end
-  return node.actor.id
-end
 
 -- A parameter as the person reads it: an argument vector as the command it is.
 local function shown(value)
@@ -38,14 +30,12 @@ end
 -- that can't be said.
 local function judge_node(node, policy, rule, decide_capability)
   if rule.kind == "noop" then return approval.safe end
-  local params = node.actor.params
-  local detail = shown(params[rule.shown])
+  local detail = shown(node.params[rule.shown])
 
   -- A parameter filled in while the workflow runs can't be read now. The node's
   -- factory says what that means; for a command's text, that it is unsure.
   local result, reason
-  for _, binding in ipairs(node.actor.parameter_bindings or {}) do
-    local name = binding.path[1]
+  for _, name in ipairs(node.bound) do
     local meaning = rule.runtime_bound[name]
     if meaning == nil then
       return nil, "its factory does not say what binding `" .. name .. "` at run time means"
@@ -57,21 +47,21 @@ local function judge_node(node, policy, rule, decide_capability)
   if result then return result, reason, detail end
 
   local args = {}
-  for _, name in ipairs(rule.arguments) do args[name] = params[name] end
+  for _, name in ipairs(rule.arguments) do args[name] = node.params[name] end
   result, reason = decide_capability(rule.tool, policy, args)
   return result, reason, detail
 end
 
 -- Returns `safe`, `unsure` or `denied` with every node that isn't safe and why,
 -- or nil and what could not be judged.
-local function judge_workflow(policy, decoded, approvals, decide_capability)
-  local permitted = creator_ceiling.check(policy, decoded, approvals)
-  if not permitted.allowed then return nil, creator_ceiling.describe(permitted) end
+local function judge_workflow(policy, program, approvals, decide_capability)
+  local refusal = creator_ceiling(program, policy, approvals)
+  if refusal then return nil, refusal end
 
   local combined, listed, failed = approval.safe, {}, {}
-  for _, node in ipairs(mag.actor_inventory(decoded)) do
-    local declared = approvals[node.actor.factory]
-    local name = "- node `" .. node_name(node) .. "`"
+  for _, node in ipairs(program.nodes) do
+    local declared = approvals[node.factory]
+    local name = "- node `" .. node.name .. "`"
     local result, reason, detail = judge_node(node, policy, declared.judge, decide_capability)
     local problem
     if result == nil and type(reason) == "string" and reason ~= "" then problem = reason
@@ -97,13 +87,13 @@ end
 -- stop` and goes on with what `answer` is called with. Returns a function that
 -- stops the program and forgets the question.
 --
--- `policy` is the starting agent's approval policy, `decoded` the compiled
--- workflow, `approvals` MAG's rules by kind of node, and
+-- `policy` is the starting agent's approval policy, `program` the compiled
+-- workflow (libs/mag-workspace/program.lua), `approvals` MAG's rules by kind of node, and
 -- `decide_capability(capability, policy, args)` the config's.
-function M.judge(policy, decoded, approvals, decide_capability, done)
+function M.judge(policy, program, approvals, decide_capability, done)
   local stopped, stop = false, nil
   local judging = coroutine.create(function()
-    return judge_workflow(policy, decoded, approvals, decide_capability)
+    return judge_workflow(policy, program, approvals, decide_capability)
   end)
   local function go_on(...)
     if stopped then return end

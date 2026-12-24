@@ -21,7 +21,7 @@ local graph_protocol = require("nefor.graph_protocol")
 local input_cause = require("nefor.conversation_protocol").input_cause
 local envelope = require("core.envelope")
 local ids = require("core.ids")
-local mag_workspace = require("libs.mag-workspace")
+local compile_request = require("libs.mag-workspace.program").compile_request
 local json = nefor.json
 
 local M = {}
@@ -47,26 +47,13 @@ local function prompts(messages)
   return out
 end
 
--- `opts`: `source_dir` and `entry` of the program, `module_roots` where its
--- imports are looked up, in order, and `project_build` for MAG's build cache.
-function M.new(opts, session_id)
-  for _, name in ipairs({ "source_dir", "entry" }) do
-    if type(opts[name]) ~= "string" or opts[name] == "" then
-      return nil, "lead_program." .. name .. " must be a non-empty string"
-    end
-  end
-  local module_roots = opts.module_roots or { opts.source_dir .. "/mag/lib" }
-  if type(module_roots) ~= "table" or #module_roots == 0 then
-    return nil, "lead_program.module_roots must be a non-empty list of strings"
-  end
-  for _, root in ipairs(module_roots) do
-    if type(root) ~= "string" or root == "" then
-      return nil, "lead_program.module_roots must be a non-empty list of strings"
-    end
-  end
-  local project_build, build_error = mag_workspace.project_build_options(opts.project_build)
-  if build_error then return nil, "lead_program." .. build_error.message end
+M.OPTIONS = { source_dir = "string", entry = "string", module_roots = "strings?", project_build = "table?" }
 
+-- `opts`: `source_dir` and `entry` of the program, `module_roots` where its
+-- imports are looked up, in order, and `project_build`, { cache_dir, no_cache },
+-- for MAG's build cache.
+function M.new(opts, session_id)
+  local module_roots = opts.module_roots or { opts.source_dir .. "/mag/lib" }
   local program = { phase = nil, run_id = nil }
   local load_id, hash, binding
   local sent = {}  -- { id, number, constructor, value }, oldest first
@@ -78,7 +65,7 @@ function M.new(opts, session_id)
     if program.phase then return end
     program.phase = "loading"
     load_id = "lead-turn-load-" .. envelope.uuid_lite()
-    local request = mag_workspace.compile_request(load_id, opts.source_dir, opts.entry, module_roots, project_build)
+    local request = compile_request(load_id, opts.source_dir, opts.entry, module_roots, opts.project_build)
     -- MAG keeps the program and answers with its hash; the log need not carry it.
     request.keep = true
     publish(request)

@@ -183,10 +183,9 @@ for name, value in pairs { resolve_model_snapshot = "x", sessions_root = "", cur
   has(problem.message, name)
 end
 for problem, program in pairs {
-  ["source_dir must be"] = { entry = "a.mag" }, ["entry must be"] = { source_dir = "/a", entry = "" },
+  ["source_dir must be"] = { entry = "a.mag" }, ["entry must not be"] = { source_dir = "/a", entry = "" },
   ["module_roots must be"] = { source_dir = "/a", entry = "a.mag", module_roots = { "/a", false } },
-  ["non-empty list"] = { source_dir = "/a", entry = "a.mag", module_roots = {} },
-  ["cache_dir must be"] = { source_dir = "/a", entry = "a.mag", project_build = { cache_dir = "relative" } },
+  ["project_build must be"] = { source_dir = "/a", entry = "a.mag", project_build = "/cache" },
 } do
   local actor, err = loop_factory.new(options_of { lead_program = program })
   eq(actor, nil, problem)
