@@ -1,387 +1,283 @@
--- Strict declarative presentation contract for chat tools. Live catalogs own
--- specialized compact/expanded choices; uncataloged semantic tools use the
--- generic contract below.
+-- How the chat shows the calls of a tool. The tool says it, in its `display`:
+--
+--   compact = { label = "read", primary = FIELD }    one line; `primary` can be left out
+--   expanded = { label = "read", fields = { FIELD, ... } }    the opened call
+--   result = { kind = "content", fields = { FIELD, ... } }    the fields, or all of it if none
+--         or { kind = "receipt", text = "file written", fields = ... }    a text in its place
+--   lifecycle = "delayed"    the call shows once it has a result
+--
+-- FIELD is { label, select, kind }, which `field` makes:
+--
+--   select   { source = "args" or "result", path }: a name, a list of names on the way to it,
+--            or "$" for everything; `fallback`, another { source, path }, if nothing is there
+--   kind     "text" (with `max_lines` and `max_bytes`), "scalar", "status", "path", "list",
+--            "bytes" (a number of them, or how long the value is) or "structured" (as JSON)
+--   omit     "missing": no field when nothing is there
+--
+-- `primary` can also be { parts = { { text = "lines " }, FIELD, ... } }, one after another.
+
 local dense = require("nefor.json_copy").dense
 local utf8_prefix = require("nefor.utf8_prefix")
+
 local M = {}
 
-function M.fields(values)
-  values = values or {}
-  if type(values) ~= "table" then error("tool_display.fields: values must be a table", 2) end
-  if type(nefor) == "table" and type(nefor.json) == "table"
-      and type(nefor.json.mark_array) == "function" then
-    nefor.json.mark_array(values)
-  end
-  return values
+-- A list of fields. An empty one needs this, or it would go over the bus as an object.
+function M.fields(list)
+  nefor.json.mark_array(list)
+  return list
 end
 
--- One field of a display. `extra` has `omit`, `sensitive` or, for a text, its bounds.
+-- `extra` has `omit` and the bounds of a text.
 function M.field(label, source, path, kind, extra)
-  local value = { label = label, select = { source = source, path = path }, kind = kind }
-  for key, item in pairs(extra or {}) do value[key] = item end
-  return value
+  local field = { label = label, select = { source = source, path = path }, kind = kind }
+  for key, value in pairs(extra or {}) do field[key] = value end
+  return field
 end
 
-local FIELD_KINDS = {
-  text = true, scalar = true, status = true, path = true, bytes = true,
-  list = true, structured = true,
-}
+-- All the arguments, for a tool without a display.
+function M.generic(name)
+  return {
+    compact = { label = name },
+    expanded = { label = name, fields = M.fields { M.field("arguments", "args", "$", "structured") } },
+    result = { kind = "content", fields = M.fields {} },
+  }
+end
+
+-- === What is wrong with a display ===
+--
+-- Each function returns what is wrong with a part, or nil. `where` is the part's name.
+
+local function set(...)
+  local names = {}
+  for _, name in ipairs { ... } do names[name] = true end
+  return names
+end
+
+local FIELD_KINDS = set("text", "scalar", "status", "path", "bytes", "list", "structured")
+local SOURCES = set("args", "result")
 
 local function nonempty(value)
   return type(value) == "string" and value ~= ""
 end
 
-local function validate_path(path, where)
-  if type(path) == "string" then
-    if nonempty(path) then return true end
-    return nil, where .. " must be non-empty"
+local function positive_integer(value)
+  return math.type(value) == "integer" and value > 0
+end
+
+local function not_only(value, known, where)
+  if type(value) ~= "table" then return where .. " must be a table" end
+  for key in pairs(value) do
+    if not known[key] then return where .. " has unknown field `" .. tostring(key) .. "`" end
   end
-  if not dense(path) or #path == 0 then
-    return nil, where .. " must be a non-empty string or string list"
+end
+
+local function wrong_items(list, where, wrong_item)
+  if not dense(list) then return where .. " must be a JSON array" end
+  for i, item in ipairs(list) do
+    local problem = wrong_item(item, where .. "[" .. i .. "]")
+    if problem then return problem end
   end
-  for index, part in ipairs(path) do
-    if not nonempty(part) then return nil, where .. "[" .. index .. "] must be a non-empty string" end
+end
+
+local function wrong_name(name, where)
+  if not nonempty(name) then return where .. " must be a non-empty string" end
+end
+
+local function wrong_path(path, where)
+  if type(path) ~= "table" then return wrong_name(path, where) end
+  if #path == 0 then return where .. " must be a non-empty string or string list" end
+  return wrong_items(path, where, wrong_name)
+end
+
+local function wrong_place(place, where, known)
+  local problem = not_only(place, known, where)
+  if problem then return problem end
+  if not SOURCES[place.source] then return where .. ".source must be `args` or `result`" end
+  return wrong_path(place.path, where .. ".path")
+end
+
+local function wrong_selector(selector, where)
+  local problem = wrong_place(selector, where, set("source", "path", "fallback"))
+  if problem or selector.fallback == nil then return problem end
+  return wrong_place(selector.fallback, where .. ".fallback", set("source", "path"))
+end
+
+local function wrong_bounds(field, where)
+  for _, bound in ipairs { "max_lines", "max_bytes" } do
+    if field.kind == "text" and not positive_integer(field[bound]) then
+      return where .. "." .. bound .. " must be a positive integer for text"
+    end
+    if field.kind ~= "text" and field[bound] ~= nil then return where .. "." .. bound .. " is only valid for text" end
   end
+end
+
+local function wrong_field(field, where)
+  local problem = not_only(field, set("label", "select", "kind", "omit", "max_lines", "max_bytes"), where)
+    or wrong_name(field.label, where .. ".label")
+    or wrong_selector(field.select, where .. ".select")
+  if problem then return problem end
+  if not FIELD_KINDS[field.kind] then return where .. ".kind is unknown" end
+  if field.omit ~= nil and field.omit ~= "missing" then return where .. ".omit must be `missing`" end
+  return wrong_bounds(field, where)
+end
+
+local function wrong_part(part, where)
+  if type(part) ~= "table" or part.text == nil then return wrong_field(part, where) end
+  if type(part.text) ~= "string" then return where .. ".text must be a string" end
+  return not_only(part, set("text"), where)
+end
+
+local function wrong_primary(primary, where)
+  if type(primary) ~= "table" or primary.parts == nil then return wrong_field(primary, where) end
+  return not_only(primary, set("parts"), where) or wrong_items(primary.parts, where .. ".parts", wrong_part)
+end
+
+local function wrong_compact(compact, where)
+  local problem = not_only(compact, set("label", "primary"), where) or wrong_name(compact.label, where .. ".label")
+  if problem or compact.primary == nil then return problem end
+  return wrong_primary(compact.primary, where .. ".primary")
+end
+
+local function wrong_expanded(expanded, where)
+  return not_only(expanded, set("label", "fields"), where)
+    or wrong_name(expanded.label, where .. ".label")
+    or wrong_items(expanded.fields, where .. ".fields", wrong_field)
+end
+
+local function wrong_result(result, where)
+  local problem = not_only(result, set("kind", "text", "fields"), where)
+  if problem then return problem end
+  if result.kind == "receipt" then
+    problem = wrong_name(result.text, where .. ".text")
+  elseif result.kind ~= "content" then
+    problem = where .. ".kind must be `content` or `receipt`"
+  elseif result.text ~= nil then
+    problem = where .. ".text is only valid for a receipt"
+  end
+  return problem or wrong_items(result.fields, where .. ".fields", wrong_field)
+end
+
+local function wrong_display(display)
+  local problem = not_only(display, set("compact", "expanded", "result", "lifecycle"), "display")
+  if problem then return problem end
+  if display.lifecycle ~= nil and display.lifecycle ~= "delayed" then
+    return "display.lifecycle must be `delayed` when present"
+  end
+  return wrong_compact(display.compact, "display.compact")
+    or wrong_expanded(display.expanded, "display.expanded")
+    or wrong_result(display.result, "display.result")
+end
+
+-- Returns true, or nil and what is wrong.
+function M.validate(display)
+  local problem = wrong_display(display)
+  if problem then return nil, problem end
   return true
 end
 
-local function validate_selector(selector, where)
-  if type(selector) ~= "table" then return nil, where .. " must be a table" end
-  for key, _ in pairs(selector) do
-    if key ~= "source" and key ~= "path" and key ~= "default" and key ~= "fallback" then
-      return nil, where .. " has unknown field `" .. tostring(key) .. "`"
-    end
-  end
-  if selector.source ~= "args" and selector.source ~= "result" then
-    return nil, where .. ".source must be `args` or `result`"
-  end
-  local ok, err = validate_path(selector.path, where .. ".path")
-  if not ok then return nil, err end
-  if selector.fallback ~= nil then
-    local fallback = selector.fallback
-    if type(fallback) ~= "table" then return nil, where .. ".fallback must be a selector" end
-    for key, _ in pairs(fallback) do
-      if key ~= "source" and key ~= "path" then
-        return nil, where .. ".fallback has unknown field `" .. tostring(key) .. "`"
-      end
-    end
-    if fallback.source ~= "args" and fallback.source ~= "result" then
-      return nil, where .. ".fallback.source must be `args` or `result`"
-    end
-    ok, err = validate_path(fallback.path, where .. ".fallback.path")
-    if not ok then return nil, err end
-  end
-  return true
-end
+-- === What the chat shows of one call ===
 
-local function validate_field(field, where)
-  if type(field) ~= "table" then return nil, where .. " must be a table" end
-  for key, _ in pairs(field) do
-    if key ~= "label" and key ~= "select" and key ~= "kind"
-        and key ~= "omit" and key ~= "sensitive" and key ~= "max_lines"
-        and key ~= "max_bytes" then
-      return nil, where .. " has unknown field `" .. tostring(key) .. "`"
-    end
-  end
-  if not nonempty(field.label) then return nil, where .. ".label must be non-empty" end
-  local ok, err = validate_selector(field.select, where .. ".select")
-  if not ok then return nil, err end
-  if not FIELD_KINDS[field.kind] then return nil, where .. ".kind is unknown" end
-  if field.omit ~= nil and field.omit ~= "missing" and field.omit ~= "empty" then
-    return nil, where .. ".omit must be `missing` or `empty`"
-  end
-  if field.sensitive ~= nil and field.sensitive ~= "redact" and field.sensitive ~= "omit" then
-    return nil, where .. ".sensitive must be `redact` or `omit`"
-  end
-  if field.kind == "text" then
-    if type(field.max_lines) ~= "number" or field.max_lines < 1 or field.max_lines % 1 ~= 0 then
-      return nil, where .. ".max_lines must be a positive integer for text"
-    end
-    if type(field.max_bytes) ~= "number" or field.max_bytes < 1 or field.max_bytes % 1 ~= 0 then
-      return nil, where .. ".max_bytes must be a positive integer for text"
-    end
-  elseif field.max_lines ~= nil or field.max_bytes ~= nil then
-    return nil, where .. " bounds are only valid for text"
-  end
-  return true
-end
-
-local function validate_fields(fields, where)
-  if not dense(fields) then return nil, where .. " must be a JSON array" end
-  for index, field in ipairs(fields) do
-    local ok, err = validate_field(field, where .. "[" .. index .. "]")
-    if not ok then return nil, err end
-  end
-  return true
-end
-
-local function validate_primary(primary, where)
-  if type(primary) ~= "table" then return nil, where .. " must be a table" end
-  if primary.parts == nil then return validate_field(primary, where) end
-  for key, _ in pairs(primary) do
-    if key ~= "parts" then return nil, where .. " has unknown field `" .. tostring(key) .. "`" end
-  end
-  if not dense(primary.parts) or #primary.parts == 0 then
-    return nil, where .. ".parts must be a non-empty JSON array"
-  end
-  for index, part in ipairs(primary.parts) do
-    local part_where = where .. ".parts[" .. index .. "]"
-    if type(part) ~= "table" then return nil, part_where .. " must be a table" end
-    if part.text ~= nil then
-      for key, _ in pairs(part) do
-        if key ~= "text" then return nil, part_where .. " has unknown field `" .. tostring(key) .. "`" end
-      end
-      if type(part.text) ~= "string" then return nil, part_where .. ".text must be a string" end
-    else
-      local ok, err = validate_field(part, part_where)
-      if not ok then return nil, err end
-    end
-  end
-  return true
-end
-
-local function validate_view(view, where, expanded)
-  if type(view) ~= "table" then return nil, where .. " must be a table" end
-  for key, _ in pairs(view) do
-    if key ~= "label" and key ~= "primary" and (not expanded or key ~= "fields") then
-      return nil, where .. " has unknown field `" .. tostring(key) .. "`"
-    end
-  end
-  if not nonempty(view.label) then return nil, where .. ".label must be non-empty" end
-  if view.primary ~= nil then
-    local ok, err = validate_primary(view.primary, where .. ".primary")
-    if not ok then return nil, err end
-  end
-  if expanded then return validate_fields(view.fields, where .. ".fields") end
-  return true
-end
-
-local function validate_policy(policy, where)
-  if type(policy) ~= "table" then return nil, where .. " must be a table" end
-  for key, _ in pairs(policy) do
-    if key ~= "compact" and key ~= "expanded" and key ~= "result" and key ~= "lifecycle" and key ~= "variant" then
-      return nil, where .. " has unknown field `" .. tostring(key) .. "`"
-    end
-  end
-  local ok, err = validate_view(policy.compact, where .. ".compact", false)
-  if not ok then return nil, err end
-  ok, err = validate_view(policy.expanded, where .. ".expanded", true)
-  if not ok then return nil, err end
-  if policy.lifecycle ~= nil and policy.lifecycle ~= "delayed" then
-    return nil, where .. ".lifecycle must be `delayed` when present"
-  end
-  if type(policy.result) ~= "table" then return nil, where .. ".result must be a table" end
-  for key, _ in pairs(policy.result) do
-    if key ~= "kind" and key ~= "text" and key ~= "fields" then
-      return nil, where .. ".result has unknown field `" .. tostring(key) .. "`"
-    end
-  end
-  if policy.result.kind ~= "content" and policy.result.kind ~= "receipt" then
-    return nil, where .. ".result.kind must be `content` or `receipt`"
-  end
-  if policy.result.kind == "receipt" and not nonempty(policy.result.text) then
-    return nil, where .. ".result.text must be non-empty for a receipt"
-  end
-  if policy.result.kind == "content" and policy.result.text ~= nil then
-    return nil, where .. ".result.text is only valid for a receipt"
-  end
-  return validate_fields(policy.result.fields, where .. ".result.fields")
-end
-
-function M.generic(name)
-  return {
-    compact = { label = name },
-    expanded = {
-      label = name,
-      fields = M.fields({ {
-        label = "arguments",
-        select = { source = "args", path = "$" },
-        kind = "structured",
-      } }),
-    },
-    result = { kind = "content", fields = M.fields({}) },
-  }
-end
-
-function M.validate(contract)
-  if type(contract) ~= "table" then return nil, "display must be a table" end
-  for key, _ in pairs(contract) do
-    if key ~= "compact" and key ~= "expanded" and key ~= "result"
-        and key ~= "lifecycle" and key ~= "variant" then
-      return nil, "display has unknown field `" .. tostring(key) .. "`"
-    end
-  end
-  local ok, err = validate_policy(contract, "display")
-  if not ok then return nil, err end
-  if contract.variant ~= nil then
-    local variant = contract.variant
-    if type(variant) ~= "table" then return nil, "display.variant must be a table" end
-    for key, _ in pairs(variant) do
-      if key ~= "select" and key ~= "cases" then return nil, "display.variant has unknown field `" .. tostring(key) .. "`" end
-    end
-    ok, err = validate_selector(variant.select, "display.variant.select")
-    if not ok then return nil, err end
-    if type(variant.cases) ~= "table" or dense(variant.cases) then return nil, "display.variant.cases must be an object" end
-    for name, policy in pairs(variant.cases) do
-      if not nonempty(name) then return nil, "display.variant case name must be non-empty" end
-      ok, err = validate_policy(policy, "display.variant.cases." .. name)
-      if not ok then return nil, err end
-    end
-  end
-  return true
-end
-
-local function get_path(root, path)
-  if path == "$" then return root end
-  local value = root
-  local parts = type(path) == "table" and path or { path }
-  for _, part in ipairs(parts) do
+local function value_at(place, call)
+  local value = call[place.source]
+  if place.path == "$" then return value end
+  local names = type(place.path) == "table" and place.path or { place.path }
+  for _, name in ipairs(names) do
     if type(value) ~= "table" then return nil end
-    value = value[part]
+    value = value[name]
   end
   return value
 end
 
-local function selected(selector, args, result)
-  local root = selector.source == "args" and args or result
-  local value = get_path(root, selector.path)
-  if value == nil and selector.fallback ~= nil then
-    local fallback_root = selector.fallback.source == "args" and args or result
-    value = get_path(fallback_root, selector.fallback.path)
-  end
-  if value == nil then value = selector.default end
+local function selected(selector, call)
+  local value = value_at(selector, call)
+  if value == nil and selector.fallback then return value_at(selector.fallback, call) end
   return value
-end
-
-local function fallback_structured_text(value, seen)
-  local kind = type(value)
-  if kind == "string" then return string.format("%q", value) end
-  if kind ~= "table" then return tostring(value) end
-  seen = seen or {}
-  if seen[value] then return '"[cyclic]"' end
-  seen[value] = true
-  local keys = {}
-  for key, _ in pairs(value) do keys[#keys + 1] = key end
-  table.sort(keys, function(left, right) return tostring(left) < tostring(right) end)
-  local parts = {}
-  for _, key in ipairs(keys) do
-    parts[#parts + 1] = string.format("%q:%s", tostring(key),
-      fallback_structured_text(value[key], seen))
-  end
-  seen[value] = nil
-  return "{" .. table.concat(parts, ",") .. "}"
 end
 
 local function json_text(value)
   if type(value) ~= "table" then return tostring(value) end
-  return nefor.json.encode(value) or fallback_structured_text(value)
+  return nefor.json.encode(value) or ""
 end
 
-local function bounded_text(value, lines, bytes)
-  local text = tostring(value)
-  local kept, count = {}, 0
-  for line in (text .. "\n"):gmatch("(.-)\n") do
-    count = count + 1
-    if count <= lines then kept[#kept + 1] = line end
+local function bounded_text(value, max_lines, max_bytes)
+  local kept, lines = {}, 0
+  for line in (tostring(value) .. "\n"):gmatch("(.-)\n") do
+    lines = lines + 1
+    if lines <= max_lines then kept[lines] = line end
   end
-  local rendered = table.concat(kept, "\n")
-  local clipped_lines = count > lines
-  local clipped_bytes
-  rendered, clipped_bytes = utf8_prefix.take(rendered, bytes)
-  if clipped_lines or clipped_bytes then rendered = rendered .. "\n…" end
-  return rendered
+  local text, cut = utf8_prefix.take(table.concat(kept, "\n"), max_bytes)
+  if cut or lines > max_lines then return text .. "\n…" end
+  return text
 end
 
 local function size_text(bytes)
-  if bytes < 1024 then return tostring(bytes) .. " B" end
-  return string.format("%.1f KiB", bytes / 1024)
+  if bytes < 1024 then return bytes .. " B" end
+  return ("%.1f KiB"):format(bytes / 1024)
 end
 
-local function render_value(field, value)
-  if field.sensitive == "omit" then return nil end
-  if field.sensitive == "redact" then return "[redacted]" end
-  if value == nil and field.omit == "missing" then return nil end
-  if (value == "" or (type(value) == "table" and next(value) == nil)) and field.omit == "empty" then return nil end
+local function list_text(list)
+  local texts = {}
+  for i, item in ipairs(list) do texts[i] = json_text(item) end
+  return table.concat(texts, " · ")
+end
+
+local function text_of(field, value)
   if field.kind == "text" then return bounded_text(value or "", field.max_lines, field.max_bytes) end
-  if field.kind == "bytes" then
-    if type(value) == "number" then return size_text(value) end
-    return size_text(#json_text(value or ""))
-  end
-  if field.kind == "list" and type(value) == "table" then
-    local values = {}
-    for _, item in ipairs(value) do values[#values + 1] = json_text(item) end
-    return table.concat(values, " · ")
-  end
+  if field.kind == "bytes" then return size_text(type(value) == "number" and value or #json_text(value or "")) end
   if field.kind == "structured" then return json_text(value or {}) end
+  if field.kind == "list" and type(value) == "table" then return list_text(value) end
   return value == nil and "" or tostring(value)
 end
 
-local function project_field(field, args, result)
-  local value = selected(field.select, args, result)
-  local rendered = render_value(field, value)
-  if rendered == nil then return nil end
-  return { label = field.label, value = rendered, kind = field.kind }
+local function shown_field(field, call)
+  local value = selected(field.select, call)
+  if value == nil and field.omit == "missing" then return nil end
+  return { label = field.label, value = text_of(field, value), kind = field.kind }
 end
 
-local function project_primary(primary, args, result)
-  if primary.parts == nil then return project_field(primary, args, result) end
-  local values = {}
-  for _, part in ipairs(primary.parts) do
-    if part.text ~= nil then
-      values[#values + 1] = part.text
-    else
-      local projected = project_field(part, args, result)
-      if not projected then return nil end
-      values[#values + 1] = projected.value
-    end
+local function shown_fields(fields, call)
+  local shown = {}
+  for _, field in ipairs(fields) do shown[#shown + 1] = shown_field(field, call) end
+  return shown
+end
+
+-- Returns the text, and whether it is a path. Nothing, if a part of it is missing.
+local function shown_primary(primary, call)
+  if not primary.parts then
+    local shown = shown_field(primary, call)
+    if shown then return shown.value, shown.kind == "path" end
+    return nil
   end
-  return { value = table.concat(values), kind = "composed" }
+  local texts = {}
+  for i, part in ipairs(primary.parts) do
+    local shown = part.text and { value = part.text } or shown_field(part, call)
+    if not shown then return nil end
+    texts[i] = shown.value
+  end
+  return table.concat(texts), false
 end
 
-local function active_policy(contract, args, result)
-  local variant = contract.variant
-  if variant == nil then return contract end
-  local name = selected(variant.select, args, result)
-  return variant.cases[tostring(name)] or contract
+local function shown_result(result, call, fields, failed)
+  if failed then return { kind = "content", text = json_text(call.result or ""), error = true } end
+  if call.result == nil then return { kind = "running" } end
+  if result.kind == "receipt" then return { kind = "receipt", text = result.text } end
+  return { kind = "content", text = #fields == 0 and json_text(call.result) or "" }
 end
 
--- What the chat shows of a call. The contract is one that `validate` accepted.
-function M.project(contract, args, result, is_error)
-  if args == nil then args = {} end
-  local policy = active_policy(contract, args, result)
-  local compact, expanded = policy.compact, policy.expanded
-  local projection = {
-    label = compact.label,
-    expanded_label = expanded.label,
-    arguments = {}, result_fields = {},
+-- `display` is one that `validate` accepted. `result` is nil as long as the tool runs.
+function M.project(display, args, result, failed)
+  local call = { args = args or {}, result = result }
+  local shown = {
+    label = display.compact.label,
+    expanded_label = display.expanded.label,
+    arguments = shown_fields(display.expanded.fields, call),
+    result_fields = shown_fields(display.result.fields, call),
   }
-  if compact.primary then
-    local primary = project_primary(compact.primary, args, result)
-    if primary then
-      projection.primary = primary.value
-      projection.primary_is_path = primary.kind == "path"
-    end
+  if display.compact.primary then
+    shown.primary, shown.primary_is_path = shown_primary(display.compact.primary, call)
   end
-  for _, field in ipairs(expanded.fields) do
-    local projected = project_field(field, args, result)
-    if projected then projection.arguments[#projection.arguments + 1] = projected end
-  end
-  for _, field in ipairs(policy.result.fields) do
-    local projected = project_field(field, args, result)
-    if projected then projection.result_fields[#projection.result_fields + 1] = projected end
-  end
-  if is_error then
-    projection.result = { kind = "content", text = json_text(result or ""), error = true }
-  elseif result == nil then
-    projection.result = { kind = "running" }
-  elseif policy.result.kind == "receipt" then
-    projection.result = { kind = "receipt", text = policy.result.text }
-  else
-    local text = ""
-    if #projection.result_fields == 0 then text = json_text(result) end
-    projection.result = { kind = "content", text = text }
-  end
-  return projection
+  shown.result = shown_result(display.result, call, shown.result_fields, failed)
+  return shown
 end
 
 return M

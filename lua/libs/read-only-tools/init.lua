@@ -94,9 +94,7 @@ local function skill_tool(folder)
     display = {
       compact = { label = "load skill", primary = field("source", "args", "name", "list") },
       expanded = { label = "load skill", fields = fields {} },
-      result = { kind = "receipt", text = "skill loaded", fields = fields {
-        field("status", "result", "$", "status", { sensitive = "omit" }),
-      } },
+      result = { kind = "receipt", text = "skill loaded", fields = fields {} },
     },
     permission = "ReadOnly", approval = ALWAYS_SAFE,
     prepare = tool.nothing,

@@ -152,7 +152,7 @@ function M:final_tree(run, node_status)
     end
   end
   run.group_activity = projection.advance_group_activity(run, run.nodes, now)
-  return projection.format_tree(run, now, true)
+  return projection.format_tree(run, now)
 end
 
 -- === What an agent may know and stop ===

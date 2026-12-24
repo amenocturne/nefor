@@ -488,8 +488,9 @@ local function new(opts)
       local before, text, rest = result_text.deferred_parts(message_of(run, ending))
       local path = long_result_file(run, ending.text)
       run.reply_id = run.caller.call_id
-      publish("mag", graph.deferred_reply { id = run.reply_id, run_id = run.caller.run_id, node_id = run.caller.deferred_input, value = { before = before, text = text, after = rest,
-        output_path = { present = path ~= nil, value = path or "" } } })
+      publish("mag", graph.deferred_reply { id = run.reply_id, run_id = run.caller.run_id,
+        node_id = run.caller.deferred_input, value = { before = before, text = text, after = rest,
+          output_path = { present = path ~= nil, value = path or "" } } })
     elseif not worker and not run.stopped_for then
       undeliverable(run, OWNER_GONE)
     end

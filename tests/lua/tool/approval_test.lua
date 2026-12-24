@@ -10,7 +10,6 @@ do -- Lua and MAG name the same policies, the narrower one first
   eq({ declared, approval.POLICIES }, { { "ReadOnly", "Default" }, { "ReadOnly", "Default" } })
 end
 
-eq({ approval.min("Default", "ReadOnly"), approval.min("ReadOnly", "Default") }, { "ReadOnly", "ReadOnly" })
 eq({ approval.wider("Default", "ReadOnly"), approval.wider("ReadOnly", "Default"), approval.wider("ReadOnly", "ReadOnly") }, { true, false, false })
 eq((approval.wider("Yolo", "Default")), true, "an unknown policy is never allowed")
 eq({ approval.is_policy("ReadOnly"), approval.is_policy("Rules") }, { true, false })

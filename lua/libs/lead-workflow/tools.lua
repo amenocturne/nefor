@@ -13,7 +13,7 @@ local RUN_FIELD = {
 }
 
 local function display(label, primary, result, lifecycle)
-  result.fields = tool_display.fields(result.fields)
+  result.fields = tool_display.fields(result.fields or {})
   return {
     compact = { label = label, primary = primary },
     expanded = { label = label, fields = tool_display.fields {} },

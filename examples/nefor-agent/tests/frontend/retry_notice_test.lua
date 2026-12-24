@@ -11,7 +11,7 @@ end
 local function decode(payload) return assert(frames[tonumber(payload)], payload) end
 local fold
 nefor = {
-  json = { encode = encode, decode = decode },
+  json = { encode = encode, decode = decode, is_array = function() return false end },
   log = { error = error },
   engine = {
     now = function() return 'now' end, check_frame = function() return true end,

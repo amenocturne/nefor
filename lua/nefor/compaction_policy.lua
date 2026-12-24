@@ -1,117 +1,154 @@
--- Threshold decisions and accepted-fact replay; callers own effects and scope selection.
-local M = {}
+-- When a conversation has to become shorter, and when its model hears that it is getting
+-- full. This only decides; nodes/turn/compaction.lua of the example agent acts on it.
+--
+-- A config says { kind = "Disabled" }, or in percent of what the model can read:
+--
+--   soft_percent   here the model gets a notice, and from then on can ask for a compaction
+--   step_percent   it gets another one each time so much more is in use
+--   hard_percent   here the conversation is compacted before the next request
+
+local context_usage = require("nefor.context_usage")
 local json_data = require("nefor.json_copy")
+
+local M = {}
+
+local THRESHOLDS = { "soft_percent", "step_percent", "hard_percent" }
+
+-- JSON's null is a userdata.
+local function absent(value) return value == nil or type(value) == "userdata" end
+
 local function finite(n)
   return type(n) == "number" and n == n and n > -math.huge and n < math.huge
 end
-local function null(value)
-  return value == nil or (type(nefor) == "table" and type(nefor.json) == "table"
-    and value == nefor.json.decode("null"))
+
+local function field_except(value, ...)
+  local known = {}
+  for _, name in ipairs { ... } do known[name] = true end
+  for name in pairs(value) do
+    if not known[name] then return tostring(name) end
+  end
 end
+
+-- === What a config says ===
+
+-- Returns the policy that the functions below take, or nil and what is wrong.
 function M.validate(raw)
-  if null(raw) then return nil, "compaction_policy must be explicit; use { kind = \"Disabled\" }" end
+  if absent(raw) then return nil, "compaction_policy must be explicit; use { kind = \"Disabled\" }" end
   if type(raw) ~= "table" or json_data.is_array(raw) then
     return nil, "compaction_policy must be a closed threshold object or { kind = \"Disabled\" }"
   end
   if raw.kind == "Disabled" then
-    for key in pairs(raw) do
-      if key ~= "kind" then return nil, "Disabled compaction_policy has unknown field " .. tostring(key) end
-    end
+    local unknown = field_except(raw, "kind")
+    if unknown then return nil, "Disabled compaction_policy has unknown field " .. unknown end
     return { kind = "Disabled" }
   end
-  for key in pairs(raw) do
-    if key ~= "soft_percent" and key ~= "step_percent" and key ~= "hard_percent" then
-      return nil, "compaction_policy has unknown field " .. tostring(key)
-    end
-  end
-  if not finite(raw.soft_percent) or not finite(raw.step_percent) or not finite(raw.hard_percent)
-      or raw.soft_percent <= 0 or raw.soft_percent >= raw.hard_percent
-      or raw.hard_percent > 100 or raw.step_percent <= 0 then
+  local unknown = field_except(raw, table.unpack(THRESHOLDS))
+  if unknown then return nil, "compaction_policy has unknown field " .. unknown end
+  local soft, step, hard = raw.soft_percent, raw.step_percent, raw.hard_percent
+  if not (finite(soft) and finite(step) and finite(hard) and 0 < soft and soft < hard and hard <= 100 and step > 0) then
     return nil, "compaction_policy requires finite 0 < soft_percent < hard_percent <= 100 and step_percent > 0"
   end
-  return { kind = "Thresholds", soft_percent = raw.soft_percent,
-    step_percent = raw.step_percent, hard_percent = raw.hard_percent }
+  return { kind = "Thresholds", soft_percent = soft, step_percent = step, hard_percent = hard }
 end
--- JSON-facing settings remain raw; this copies only validated fields.
+
+-- The policy as a config writes it.
 function M.raw(policy)
   if policy.kind == "Disabled" then return { kind = "Disabled" } end
   return { soft_percent = policy.soft_percent, step_percent = policy.step_percent,
     hard_percent = policy.hard_percent }
 end
+
+-- The same as `validate`, also for a `CompactionPolicy` of a MAG program.
 function M.lower(value)
   if type(value) ~= "table" or value.constructor == nil then return M.validate(value) end
-  for key in pairs(value) do
-    if key ~= "constructor" and key ~= "value" then return nil, "invalid CompactionPolicy field " .. tostring(key) end
-  end
-  if value.constructor == "Disabled" and null(value.value) then return M.validate({ kind = "Disabled" }) end
-  if value.constructor == "Thresholds" and not null(value.value) then return M.validate(value.value) end
+  local unknown = field_except(value, "constructor", "value")
+  if unknown then return nil, "invalid CompactionPolicy field " .. unknown end
+  if value.constructor == "Disabled" and absent(value.value) then return M.validate { kind = "Disabled" } end
+  if value.constructor == "Thresholds" and not absent(value.value) then return M.validate(value.value) end
   return nil, "invalid CompactionPolicy variant"
 end
-local function integer(n)
-  return finite(n) and n >= 0 and n == math.floor(n)
-end
-function M.preflight(policy, state, observation, regular_window)
+
+-- === What to do ===
+--
+-- `state` is what `reduce` made of the conversation's facts.
+
+-- What comes before the next request: { kind = "Allow" } for nothing, "Compact", or "Notice"
+-- with its `notice_data`. `measured` is how much the last response says is in use, if known.
+function M.preflight(policy, state, measured, regular_window)
   if policy.kind == "Disabled" then return { kind = "Allow" } end
   if not finite(regular_window) or regular_window <= 0 then
     return nil, "compaction_policy requires a positive regular_window"
   end
-  if type(observation) ~= "table" or observation.kind ~= "completed_response"
-      or not integer(observation.total_tokens) then return { kind = "Allow" } end
-  for _, key in ipairs({ "input_tokens", "output_tokens" }) do
-    if observation[key] ~= nil and not integer(observation[key]) then return { kind = "Allow" } end
-  end
-  local percent = 100 * (observation.total_tokens / regular_window)
+  local total = context_usage.total(measured)
+  if not total then return { kind = "Allow" } end
+  local percent = 100 * (total / regular_window)
   if percent >= policy.hard_percent then return { kind = "Compact", trigger = "hard" } end
-  if percent < policy.soft_percent or state.outstanding_notice ~= nil then return { kind = "Allow" } end
-  -- Remainder avoids overflowing the milestone index for tiny positive steps.
+  if percent < policy.soft_percent or state.outstanding_notice then return { kind = "Allow" } end
+  -- With a tiny step, counting the steps would overflow; the remainder doesn't.
   local milestone = percent - math.fmod(percent - policy.soft_percent, policy.step_percent)
-  if milestone >= policy.hard_percent or (state.notified_through ~= nil and milestone <= state.notified_through) then
-    return { kind = "Allow" }
-  end
-  return { kind = "Notice", notice_data = { milestone_percent = milestone,
-    measured_percent = percent, total_tokens = observation.total_tokens, regular_window = regular_window } }
+  if milestone >= policy.hard_percent or milestone <= (state.notified_through or 0) then return { kind = "Allow" } end
+  return { kind = "Notice", notice_data = { milestone_percent = milestone, measured_percent = percent,
+    total_tokens = total, regular_window = regular_window } }
 end
-local function compatible(notice, scope)
-  return notice ~= nil and notice.provider == scope.provider and notice.model == scope.model
-    and notice.history_id == scope.history_id
+
+local function is_about(notice, scope)
+  return notice.provider == scope.provider and notice.model == scope.model and notice.history_id == scope.history_id
 end
+
+-- Whether the model may compact its conversation itself: once it has read a notice about
+-- this model and history, `capability`. Returns nil and why not.
 function M.self_eligibility(policy, state, capability)
   if capability.kind ~= "supported" then return nil, "compaction_unsupported" end
   local notice = (state.notices or {})[state.delivered_notice_id]
-  if policy.kind == "Disabled" or notice == nil or notice.epoch_id ~= state.epoch_id
-      or not compatible(notice, capability) then return nil, "compaction_notification_required" end
+  if policy.kind == "Disabled" or not notice or notice.epoch_id ~= state.epoch_id or not is_about(notice, capability) then
+    return nil, "compaction_notification_required"
+  end
   return { kind = "Allowed" }
 end
-function M.reduce(state, fact)
-  local out = json_data.copy(state)
-  local kind = fact.kind
-  if kind == "conversation_created" or kind == "context_compaction_completed" then
-    return { epoch_id = kind == "conversation_created" and fact.event_id or fact.request_id, notices = {} }
+
+-- === What the facts of a conversation come to ===
+
+local function contains(list, value)
+  for _, item in ipairs(list) do
+    if item == value then return true end
   end
-  if fact.epoch_id ~= out.epoch_id then return out end
-  out.notices = out.notices or {}
-  if kind == "context_notice_appended" then
+  return false
+end
+
+-- The state after one more fact. A new conversation and each compaction start over.
+--
+--   epoch_id              since when it counts
+--   notices               by id, each with the `request_ids` of the requests that had it
+--   outstanding_notice    one that the model hasn't read yet
+--   notified_through      the percentage of the last one that was in a request
+--   delivered_notice_id   the last one that the model has read
+function M.reduce(state, fact)
+  if fact.kind == "conversation_created" then return { epoch_id = fact.event_id, notices = {} } end
+  if fact.kind == "context_compaction_completed" then return { epoch_id = fact.request_id, notices = {} } end
+  state = json_data.copy(state)
+  if fact.epoch_id ~= state.epoch_id then return state end
+  state.notices = state.notices or {}
+
+  if fact.kind == "context_notice_appended" then
     local notice = { notice_id = fact.notice_id, epoch_id = fact.epoch_id,
       milestone_percent = fact.milestone_percent, message_id = fact.message_id,
       provider = fact.provider, model = fact.model, history_id = fact.history_id, request_ids = {} }
-    out.notices[fact.notice_id] = notice
-    out.outstanding_notice = notice
-  elseif kind == "context_notice_included" or kind == "context_notice_delivered" then
-    local notice = out.notices[fact.notice_id]
-    if notice == nil or not compatible(notice, fact) then return out end
-    if kind == "context_notice_included" then
-      local found = false
-      for _, id in ipairs(notice.request_ids) do if id == fact.request_id then found = true end end
-      if not found then notice.request_ids[#notice.request_ids + 1] = fact.request_id end
-      out.notified_through = math.max(out.notified_through or 0, notice.milestone_percent)
-    else
-      local included = false
-      for _, id in ipairs(notice.request_ids) do if id == fact.request_id then included = true end end
-      if not included then return out end
-      out.delivered_notice_id = fact.notice_id
-      if out.outstanding_notice and out.outstanding_notice.notice_id == fact.notice_id then out.outstanding_notice = nil end
-    end
+    state.notices[fact.notice_id], state.outstanding_notice = notice, notice
+    return state
   end
-  return out
+
+  local notice = state.notices[fact.notice_id]
+  if not notice or not is_about(notice, fact) then return state end
+  local included = contains(notice.request_ids, fact.request_id)
+  if fact.kind == "context_notice_included" then
+    if not included then table.insert(notice.request_ids, fact.request_id) end
+    state.notified_through = math.max(state.notified_through or 0, notice.milestone_percent)
+  elseif fact.kind == "context_notice_delivered" and included then
+    state.delivered_notice_id = fact.notice_id
+    local waiting = state.outstanding_notice
+    if waiting and waiting.notice_id == fact.notice_id then state.outstanding_notice = nil end
+  end
+  return state
 end
+
 return M

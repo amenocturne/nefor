@@ -11,8 +11,6 @@
 -- safe) or `denied` (it must not run). What the gate does with a result under
 -- a policy and a permission mode is the gate's table
 -- (plugins/tool-gate/src/policy.rs), not this module's.
---
--- This module has no dependencies so the MAG kernel's VM can load it too.
 
 local M = {}
 
@@ -27,32 +25,11 @@ for index, name in ipairs(M.POLICIES) do RANK[name] = index end
 
 function M.is_policy(value) return RANK[value] ~= nil end
 
--- Position in the order, or nil for a value that is not a policy.
-function M.rank(policy) return RANK[policy] end
-
--- -1, 0 or 1 as `left` is narrower than, equal to or wider than `right`.
-function M.compare(left, right)
-  local a, b = RANK[left], RANK[right]
-  if a == nil or b == nil then
-    return nil, "approval.compare: unknown approval policy `" .. tostring(a == nil and left or right) .. "`"
-  end
-  if a < b then return -1 end
-  if a > b then return 1 end
-  return 0
-end
-
--- A ceiling check must refuse an unknown policy.
+-- Whether `left` allows more than `right`. A ceiling refuses what is wider, so a policy that
+-- nobody knows counts as wider.
 function M.wider(left, right)
-  local order, problem = M.compare(left, right)
-  if not order then return true, problem end
-  return order > 0
-end
-
-function M.min(left, right)
-  local order, problem = M.compare(left, right)
-  if not order then return nil, problem end
-  if order <= 0 then return left end
-  return right
+  local a, b = RANK[left], RANK[right]
+  return a == nil or b == nil or a > b
 end
 
 -- The policy name of a lowered MAG `ToolApprovalPolicy` value
@@ -69,30 +46,21 @@ M.safe = "safe"
 M.unsure = "unsure"
 M.denied = "denied"
 
--- Least to most severe.
-M.RESULTS = { M.safe, M.unsure, M.denied }
+local SEVERITY = { [M.safe] = 1, [M.unsure] = 2, [M.denied] = 3 }
 
-local SEVERITY = {}
-for index, name in ipairs(M.RESULTS) do SEVERITY[name] = index end
-
-function M.is_result(value) return SEVERITY[value] ~= nil end
-
--- The more severe of two results: denied dominates, then unsure, then safe.
+-- The more severe of two results. One that nobody knows denies.
 function M.combine(left, right)
   local a, b = SEVERITY[left], SEVERITY[right]
-  if a == nil or b == nil then
-    return M.denied, "approval.combine: unknown result `" .. tostring(a == nil and left or right) .. "`"
-  end
-  if a >= b then return left end
-  return right
+  if a == nil or b == nil then return M.denied end
+  return a >= b and left or right
 end
 
 -- nil when `result` (with `reason`) is a valid decision, otherwise what is
 -- wrong with it. `unsure` and `denied` must say why.
 function M.check_decision(result, reason)
   if result == nil then return "it gives no result" end
-  if not M.is_result(result) then
-    return "`" .. tostring(result) .. "` is not one of " .. table.concat(M.RESULTS, ", ")
+  if not SEVERITY[result] then
+    return "`" .. tostring(result) .. "` is not one of safe, unsure, denied"
   end
   if result ~= M.safe and (type(reason) ~= "string" or reason == "") then
     return "`" .. result .. "` needs a reason"
