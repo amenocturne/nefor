@@ -573,7 +573,7 @@ mod unix {
             .await
             .expect("the engine outlived its crashed config")
             .unwrap();
-        assert_eq!(status.code(), Some(1), "{status}");
+        assert_eq!(status.code(), Some(2), "{status}");
         assert_eq!(
             case.read("starts"),
             "start\n",

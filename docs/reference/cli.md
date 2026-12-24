@@ -108,7 +108,8 @@ starting the engine; if it cannot, for example because a file is left at
   outcome other than a successful answer to the initial prompt. Other turns
   cannot complete that request. Without this option, turn outcomes do not end
   the process.
-- **2:** usage or startup configuration error. `--one-shot` requires a nonblank
+- **2:** usage or startup configuration error, including an `init.lua` that does
+  not load or raises an error. `--one-shot` requires a nonblank
   positional prompt.
 - **130**, **143**, **129:** exec interrupted by SIGINT, terminated by SIGTERM
   or hung up by SIGHUP, respectively, after flushing the session. A second

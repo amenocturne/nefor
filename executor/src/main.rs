@@ -5,7 +5,7 @@
 //! ```
 
 #[cfg(unix)]
-use nefor_lua_executor::lua::{executor::ExecutorConfig, executor_child};
+use nefor_lua_executor::lua::{executor::ExecutorConfig, executor_child, LuaError};
 
 #[cfg(unix)]
 fn run() -> anyhow::Result<i32> {
@@ -58,7 +58,20 @@ fn run() -> anyhow::Result<i32> {
 
 #[cfg(unix)]
 fn main() -> anyhow::Result<()> {
-    std::process::exit(run()?);
+    let code = match run() {
+        // The same status as a config that finds a mistake in itself and exits.
+        Err(error)
+            if matches!(
+                error.downcast_ref(),
+                Some(LuaError::InitLuaRead(_) | LuaError::InitLuaExec { .. })
+            ) =>
+        {
+            eprintln!("nefor: {error}");
+            2
+        }
+        result => result?,
+    };
+    std::process::exit(code);
 }
 
 #[cfg(not(unix))]

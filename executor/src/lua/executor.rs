@@ -24,6 +24,7 @@ use super::{
         process, CooperativeTasks, SendTarget,
     },
     callback_error,
+    error::LuaError,
     vm::{
         install_nefor_surface, install_runtime_options, load_init_chunk, run_one_cooperative_task,
     },
@@ -59,7 +60,7 @@ pub(crate) async fn run_config(
         })?;
     tokio::select! {
         result = stdio.run(reader, writer) => result.map_err(anyhow::Error::from),
-        result = &mut owner => result.map_err(anyhow::Error::from).and_then(|result| result.map_err(|error| anyhow::anyhow!("{error}"))),
+        result = &mut owner => Ok(result??),
     }
 }
 
@@ -96,7 +97,7 @@ fn run_owner(
     config: ExecutorConfig,
     client: Client,
     mut deliveries: mpsc::UnboundedReceiver<BusFrame>,
-) -> mlua::Result<()> {
+) -> Result<(), LuaError> {
     let lua = super::vm::new_composition_lua();
     let nefor = install_nefor_surface(&lua, config.data_dir, move || {
         config.engine_executable.canonicalize()
@@ -158,7 +159,7 @@ fn run_owner(
     )?;
     lua.globals().set("nefor", nefor.clone())?;
     install_runtime_options(&lua, &nefor, &runtime_argv)?;
-    load_init_chunk(&lua, &init).map_err(mlua::Error::external)?;
+    load_init_chunk(&lua, &init)?;
     // A config that exits during init (help, package preparation, a
     // startup error) has nothing more to run.
     if lua.app_data_ref::<ExitRequested>().is_some() {
@@ -234,7 +235,8 @@ fn run_owner(
                 if rows.len() != through {
                     return Err(mlua::Error::runtime(
                         "process observation does not match the ordered log tail",
-                    ));
+                    )
+                    .into());
                 }
                 schedule(&children, &lua, &tasks, observation)?;
                 continue;
@@ -243,10 +245,10 @@ fn run_owner(
                 position,
                 serde_json::from_str::<LogEntry>(&row).map_err(mlua::Error::external)?,
             ),
-            _ => return Err(mlua::Error::runtime("expected an ordered bus entry")),
+            _ => return Err(mlua::Error::runtime("expected an ordered bus entry").into()),
         };
         if position.get() != rows.len() + 1 {
-            return Err(mlua::Error::runtime("ordered executor log has a gap"));
+            return Err(mlua::Error::runtime("ordered executor log has a gap").into());
         }
         rows.push(row);
         if matches!(lua.app_data_ref::<SubscriptionPhase>().as_deref(), Some(SubscriptionPhase::CatchingUp(through)) if rows.len() < *through)
