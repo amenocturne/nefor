@@ -174,13 +174,16 @@ function M.start(options)
     end
   end
 
-  -- `completed` has it too, which no plugin does: the chat shows its tokens per second.
-  local function used(answer, request, event)
+  local function measured(answer, request, event)
     event.model, event.duration_ms = request.model, duration_ms
-    event.usage = { prompt_tokens = 0, completion_tokens = #(answer.text or "") }
     event.latest_response_usage = answer.tokens
       and { kind = "completed_response", total_tokens = answer.tokens } or nil
     return event
+  end
+
+  local function used(answer, request)
+    return measured(answer, request, { kind = "usage",
+      usage = { prompt_tokens = 0, completion_tokens = #(answer.text or "") } })
   end
 
   function client:stream(asked, on_event)
@@ -188,20 +191,20 @@ function M.start(options)
       local answer = asked_for(options.respond, request)
       if not answer then return end
       if answer.failure then
-        if answer.tokens then say(used(answer, request, { kind = "usage" })) end
+        if answer.tokens then say(used(answer, request)) end
         return { kind = "failed", message = answer.failure }
       end
       if answer.reasoning then stream(say, "reasoning_delta", answer.reasoning) end
       if not answer.tool_calls then
         stream(say, "text_delta", pieces(answer.text, options.chunk_codepoints or 16), answer.hold)
       end
-      say(used(answer, request, { kind = "usage" }))
+      say(used(answer, request))
       for _, call in ipairs(answer.tool_calls or {}) do
         calls = calls + 1
         say { kind = "tool_call", id = call.id or ("call_mock_%s_%d"):format(call.name:gsub("[^%w_]", "_"), calls),
           name = call.name, arguments = call.arguments or {} }
       end
-      return used(answer, request, { kind = "completed", text = answer.text,
+      return measured(answer, request, { kind = "completed", text = answer.text,
         reasoning = answer.reasoning and table.concat(answer.reasoning),
         finish_reason = answer.tool_calls and "tool_calls" or "stop" })
     end)

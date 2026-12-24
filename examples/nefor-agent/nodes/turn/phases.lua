@@ -109,6 +109,7 @@ function M.open(node, firing, selection, opening)
     request = nil,      -- what the provider works on
     calls = nil,        -- the calls of the last answer, until their results come
     measurement = nil,  -- how full the context was, as the provider counted
+    usage = nil,        -- the tokens it counted for the request; the chat shows their speed
     result = nil,       -- how the turn ended
     stopped = nil,      -- why, if somebody stopped it
     run_error = nil,    -- why, if that fails the run and not just the turn
@@ -197,7 +198,7 @@ local function prepare_request(node)
   local turn = node.turn
   node.requests = node.requests + 1
   local id = node.prefix .. ":attempt:" .. node.requests
-  turn.phase, turn.measurement = "preflight", nil
+  turn.phase, turn.measurement, turn.usage = "preflight", nil, nil
   if not node.compaction then return send_request(node, id) end
   node.compaction.before(node, turn, function() send_request(node, id) end, function(reason)
     -- Not being able to ask at all fails the run; a failed answer is the turn's.
@@ -300,7 +301,7 @@ local function answered(node, spec, body, measurement)
   end
   turn.recorder:finish_message(message, { role = "assistant", tool_calls = calls }, {
     model = result.model or body.model or turn.selection.model, duration_ms = result.duration_ms or body.duration_ms,
-    usage = result.usage or body.usage, finish_reason = result.finish_reason,
+    usage = turn.usage, finish_reason = result.finish_reason,
     completion = measurement and { latest_response_usage = measurement, provider = turn.selection.provider },
     provider_context = result.provider_context or body.provider_context,
   })
@@ -325,6 +326,7 @@ local FAILURES = { failed = true, error = true, interrupted = true }
 -- A message of the provider about the request it works on.
 local function provider_event(node, spec, body)
   local turn, event = node.turn, body.event
+  if event == "usage" then turn.usage = body.usage end
   if event == "usage" or event == "completed" or event == "result" then
     turn.measurement = usage.measurement(body.latest_response_usage) or turn.measurement
   end

@@ -91,6 +91,11 @@ fn discarded_attempt_drops_provisional_output_and_records_retry_and_usage_once()
 }
 
 #[test]
+fn an_answer_is_recorded_with_the_tokens_the_provider_counted() {
+    check("usage");
+}
+
+#[test]
 fn unreadable_tool_calls_end_the_turn_when_there_are_too_many_in_a_row() {
     check("unreadable_calls");
 }

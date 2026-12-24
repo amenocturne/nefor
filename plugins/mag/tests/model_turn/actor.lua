@@ -435,6 +435,25 @@ function cases.stream()
   end
 end
 
+-- The provider counts the tokens before its last event, and only there.
+function cases.usage()
+  receive = new_actor()
+  prompt("A")
+  receipts()
+  local request = only(provider.invoke_requested.kind)
+  observe(request, { event = "usage", usage = { prompt_tokens = 20, completion_tokens = 5 } })
+  complete(request, { text = "answer", finish_reason = "stop", duration_ms = 100 })
+  receipts()
+  for _, body in ipairs(published) do
+    local fact = body.fact
+    if fact and fact.kind == "message_completed" and fact.finish_reason == "stop" then
+      assert(fact.duration_ms == 100 and fact.usage.completion_tokens == 5)
+      return
+    end
+  end
+  error("no answer was recorded")
+end
+
 function cases.unreadable_calls()
   receive = new_actor()
   local disabled = { constructor = "Disabled" }

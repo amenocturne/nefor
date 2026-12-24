@@ -14,8 +14,9 @@ flow_assert F-plain-turn-06 jq -es '.[0].key == "Bearer sesame" and .[0].model =
 ask 'And now?' resume "$(flow_session postcard.json)" > resumed.json
 flow_assert F-plain-turn-06 flow_answer '.answer == "You have said 2 things."' resumed.json
 
-ask 'Are you busy?' > busy.json
+ask 'Are you busy?' --screen > busy.json
 flow_assert F-plain-turn-06 flow_answer '.answer == "You have said 1 things."' busy.json
+flow_assert F-plain-turn-06 grep -Eq '[0-9]+ tok/s' busy.json
 
 ends_in_error() { ask "$1" --screen > "$2" || true; flow_turn "$2" | jq -e '.status == "error"'; }
 flow_assert F-plain-turn-06 ends_in_error 'Something forbidden' forbidden.json
