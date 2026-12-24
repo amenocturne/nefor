@@ -47,3 +47,8 @@ fn saved_positions() {
 fn provider_history() {
     lua_file::run("conversation-manager/provider_history_test.lua");
 }
+
+#[test]
+fn a_turn_written_down() {
+    lua_file::run("conversation-manager/recorder_test.lua");
+}
