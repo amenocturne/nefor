@@ -151,7 +151,7 @@ let assemble_worker<M, I, O>: fn(
   let workflow_tool = toolsets.workflow_tool(toolset)
   let deferred = match workflow_tool { case Some(_) => true, case None => false }
   let has_executor = not((=)(count(toolset.tools), 0))
-  let executor: named.NamedNode = match workflow_tool {
+  let executor = match workflow_tool {
     case Some(name) => tools.tools_with_workflow_results(str(id, ".tools"), toolset, name),
     case None => {
       let tool_node = tools.tools(str(id, ".tools"), toolset)
@@ -227,16 +227,16 @@ let worker_with_ports<M, I, O>: fn(
 ) -> named.NamedNode = |id, resolve_model, config, cancellation| => {
   let wiring = assemble_worker<M, I, O>(id, resolve_model, config, cancellation)
   let assembled = wiring.node
-  let base_in: List<named.InputPort> = [
+  let base_in = [
     named.whole_input("task", assembled),
     named.input_port("nudge", wiring.inbox, "nudge"),
   ]
-  let outputs: List<named.OutputPort> = [named.whole_output("answer", assembled)]
-  let in_ports: List<named.InputPort> = concat(
+  let outputs = [named.whole_output("answer", assembled)]
+  let in_ports = concat(
     base_in,
     if cancellation then [named.input_port("cancel", wiring.model, "cancel")] else [],
   )
-  let out_ports: List<named.OutputPort> = concat(
+  let out_ports = concat(
     outputs,
     if cancellation then [named.output_port("cancelled", wiring.inbox, "cancelled")] else [],
   )

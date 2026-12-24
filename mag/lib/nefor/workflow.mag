@@ -29,10 +29,10 @@ let compile_graph<O>: fn(Node<Unit, O>) -> Artifact = |workflow| =>
 let source<T>: fn(String, T) -> Node<Unit, T> = |id, value| => nefor.graph.source(id, value)
 
 // A node that passes its input through unchanged; names a point to branch from.
-let identity<T>: fn(String) -> Node<T, T> = |id| => nefor.graph.identity<T>(id)
+let identity<T>: fn(String) -> Node<T, T> = |id| => nefor.graph.identity(id)
 
 // A node that drops its input and emits Unit.
-let discard<T>: fn(String) -> Node<T, Unit> = |id| => nefor.node.discard<T>(id)
+let discard<T>: fn(String) -> Node<T, Unit> = |id| => nefor.node.discard(id)
 
 // ---- Combining nodes ----
 
@@ -73,7 +73,7 @@ let parallel<A, B, C, D>: fn(String, Node<A, B>, Node<C, D>) -> Node<(A, C), (B,
   |id, left, right| => nefor.node.parallel(id, left, right)
 
 // The first half of a pair.
-let keep_left<A, B>: fn(String) -> Node<(A, B), A> = |id| => nefor.node.keep_left<A, B>(id)
+let keep_left<A, B>: fn(String) -> Node<(A, B), A> = |id| => nefor.node.keep_left(id)
 
 // left +++ right: route Either.Left to the left node and Either.Right to the
 // right node; only the selected one runs.
@@ -104,7 +104,7 @@ let rename<I, O>: fn(String, Node<I, O>) -> Node<I, O> = |id, node| => nefor.nod
 
 // Put a node that cannot fail into the Result channel as Ok.
 let lift<I, E, O>: fn(String, Node<I, O>) -> Node<I, core.types.Result<E, O>> = |id, node| =>
-  nefor.result.lift<I, E, O>(id, node)
+  nefor.result.lift(id, node)
 
 // Continue an Ok value with a node that itself produces a Result.
 let and_then<I, E, A, B>: fn(

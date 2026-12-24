@@ -44,7 +44,7 @@ let named_node<I, O>: fn(String, nefor.graph.Node<I, O>) -> nefor.graph.Node<I, 
     value.output,
   )
 let named<I, O>: fn(String, nefor.graph.Node<I, O>) -> nefor.graph.Node<I, O> = |name, value| =>
-  named_node<I, O>(name, value)
+  named_node(name, value)
 let rename_path_root: fn(String, nefor.graph.LogicalNode) -> nefor.graph.LogicalNode =
   |name, value| => nefor.graph.logical_node(concat([name], remove_at(value.path, 0)), value.members)
 let rename<I, O>: fn(String, nefor.graph.Node<I, O>) -> nefor.graph.Node<I, O> = |name, value| =>
@@ -154,20 +154,20 @@ let (>>>)<A, B, C>: fn(nefor.graph.Node<A, B>, nefor.graph.Node<B, C>) -> nefor.
   |left, right| => compose(left.id, left, right)
 
 let unit_transform<I>: fn(String) -> nefor.graph.Node<I, Unit> = |id| =>
-  pure_transform<I, Unit>(id, [nefor.graph.Transform.Unit(type_evidence(type_tag<I>()))])
-let discard<T>: fn(String) -> nefor.graph.Node<T, Unit> = |id| => unit_transform<T>(id)
+  pure_transform(id, [nefor.graph.Transform.Unit(type_evidence(type_tag<I>()))])
+let discard<T>: fn(String) -> nefor.graph.Node<T, Unit> = |id| => unit_transform(id)
 let then_anonymous<I, A, B>: fn(
   String, nefor.graph.Node<I, A>, nefor.graph.Node<Unit, B>,
 ) -> nefor.graph.Node<I, B> = |id, left, right| =>
-  compose<I, Unit, B>(id, compose<I, A, Unit>(id, left, unit_transform<A>(id)), right)
+  compose(id, compose(id, left, unit_transform(id)), right)
 let then<I, A, B>: fn(
   String, nefor.graph.Node<I, A>, nefor.graph.Node<Unit, B>,
 ) -> nefor.graph.Node<I, B> = |id, left, right| =>
-  named_node<I, B>(id, then_anonymous<I, A, B>(id, left, right))
+  named_node(id, then_anonymous(id, left, right))
 let (*>)<I, A, B>: fn(nefor.graph.Node<I, A>, nefor.graph.Node<Unit, B>) -> nefor.graph.Node<I, B> =
   |left, right| => then_anonymous(left.id, left, right)
 
-let project<A, B>: fn(String, Int) -> nefor.graph.Node<A, B> = |id, index| => pure_transform<A, B>(
+let project<A, B>: fn(String, Int) -> nefor.graph.Node<A, B> = |id, index| => pure_transform(
   id,
   [nefor.graph.Transform.Project(nefor.graph.Projection {
     input: type_evidence(type_tag<A>()),
@@ -175,7 +175,7 @@ let project<A, B>: fn(String, Int) -> nefor.graph.Node<A, B> = |id, index| => pu
     index: index,
   })],
 )
-let keep_left<A, B>: fn(String) -> nefor.graph.Node<(A, B), A> = |id| => project<(A, B), A>(id, 0)
+let keep_left<A, B>: fn(String) -> nefor.graph.Node<(A, B), A> = |id| => project(id, 0)
 let before_anonymous<I, A, B>: fn(
   String, nefor.graph.Node<I, A>, nefor.graph.Node<Unit, B>,
 ) -> nefor.graph.Node<I, A> = |id, left, right| => compose(
@@ -183,14 +183,14 @@ let before_anonymous<I, A, B>: fn(
   left,
   compose(
     id,
-    fanout_anonymous(id, nefor.graph.identity<A>(id), compose(id, unit_transform<A>(id), right)),
-    keep_left<A, B>(id),
+    fanout_anonymous(id, nefor.graph.identity(id), compose(id, unit_transform(id), right)),
+    keep_left(id),
   ),
 )
 let before<I, A, B>: fn(
   String, nefor.graph.Node<I, A>, nefor.graph.Node<Unit, B>,
 ) -> nefor.graph.Node<I, A> = |id, left, right| =>
-  named_node<I, A>(id, before_anonymous<I, A, B>(id, left, right))
+  named_node(id, before_anonymous(id, left, right))
 let (<*)<I, A, B>: fn(nefor.graph.Node<I, A>, nefor.graph.Node<Unit, B>) -> nefor.graph.Node<I, A> =
   |left, right| => before_anonymous(left.id, left, right)
 
@@ -250,7 +250,7 @@ let fanout_anonymous<I, A, B>: fn(
 let fanout<I, A, B>: fn(
   String, nefor.graph.Node<I, A>, nefor.graph.Node<I, B>,
 ) -> nefor.graph.Node<I, (A, B)> = |id, left, right| =>
-  named_node<I, (A, B)>(id, fanout_anonymous<I, A, B>(id, left, right))
+  named_node(id, fanout_anonymous(id, left, right))
 let (&&&)<I, A, B>: fn(
   nefor.graph.Node<I, A>, nefor.graph.Node<I, B>,
 ) -> nefor.graph.Node<I, (A, B)> = |left, right| => fanout_anonymous(left.id, left, right)
@@ -265,13 +265,13 @@ let parallel_anonymous<A, B, C, D>: fn(
 let parallel<A, B, C, D>: fn(
   String, nefor.graph.Node<A, B>, nefor.graph.Node<C, D>,
 ) -> nefor.graph.Node<(A, C), (B, D)> = |id, left, right| =>
-  named_node<(A, C), (B, D)>(id, parallel_anonymous<A, B, C, D>(id, left, right))
+  named_node(id, parallel_anonymous(id, left, right))
 let (***)<A, B, C, D>: fn(
   nefor.graph.Node<A, B>, nefor.graph.Node<C, D>,
 ) -> nefor.graph.Node<(A, C), (B, D)> = |left, right| => parallel_anonymous(left.id, left, right)
 
 let pack_adt<T, O>: fn(String, String) -> nefor.graph.Node<T, O> = |id, constructor| =>
-  pure_transform<T, O>(
+  pure_transform(
     id,
     [nefor.graph.Transform.Pack(nefor.graph.AdtTransform {
       owner: type_evidence(type_tag<O>()),
@@ -280,7 +280,7 @@ let pack_adt<T, O>: fn(String, String) -> nefor.graph.Node<T, O> = |id, construc
     })],
   )
 let unpack_adt<I, T>: fn(String, String) -> nefor.graph.Node<I, T> = |id, constructor| =>
-  pure_transform<I, T>(
+  pure_transform(
     id,
     [nefor.graph.Transform.Unpack(nefor.graph.AdtTransform {
       owner: type_evidence(type_tag<I>()),
@@ -339,20 +339,11 @@ let choose_adt<I, O, A, B, C, D>: fn(
 let choose_anonymous<A, B, C, D>: fn(
   String, nefor.graph.Node<A, C>, nefor.graph.Node<B, D>,
 ) -> nefor.graph.Node<core.types.Either<A, B>, core.types.Either<C, D>> = |id, left, right| =>
-  choose_adt<core.types.Either<A, B>, core.types.Either<C, D>, A, B, C, D>(
-    id,
-    "Left",
-    "Right",
-    left,
-    right,
-  )
+  choose_adt(id, "Left", "Right", left, right)
 let choose<A, B, C, D>: fn(
   String, nefor.graph.Node<A, C>, nefor.graph.Node<B, D>,
 ) -> nefor.graph.Node<core.types.Either<A, B>, core.types.Either<C, D>> = |id, left, right| =>
-  named_node<core.types.Either<A, B>, core.types.Either<C, D>>(
-    id,
-    choose_anonymous<A, B, C, D>(id, left, right),
-  )
+  named_node(id, choose_anonymous(id, left, right))
 let (+++)<A, B, C, D>: fn(
   nefor.graph.Node<A, C>, nefor.graph.Node<B, D>,
 ) -> nefor.graph.Node<core.types.Either<A, B>, core.types.Either<C, D>> = |left, right| =>
@@ -417,7 +408,7 @@ let sequence_nonempty<I, O>: fn(
 }
 let sequence<I, O>: fn(List<nefor.graph.Node<I, O>>) -> nefor.graph.Node<I, List<O>> = |nodes| =>
   if (=)(count(nodes), 0) then {
-    pure_transform<I, List<O>>("", [nefor.graph.Transform.EmptyList(type_evidence(type_tag<O>()))])
+    pure_transform("", [nefor.graph.Transform.EmptyList(type_evidence(type_tag<O>()))])
   } else {
     sequence_nonempty(first(nodes).id, nodes)
   }

@@ -93,7 +93,7 @@ let inbox_with_cancellation<A>: fn(
     },
   )
   let node = g.node(id, "ordinary", [actor], [], [], input, out)
-  let outputs: List<named.OutputPort> = concat(
+  let outputs = concat(
     [named.whole_output("out", node), named.wire_output("answer", answer)],
     if publish_cancelled then [named.wire_output("cancelled", cancelled)] else [],
   )

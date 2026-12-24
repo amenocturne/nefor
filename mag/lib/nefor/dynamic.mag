@@ -92,7 +92,7 @@ let merge_captures: fn(
   List<Map<String, nefor.mag.TypedCapture>>,
 ) -> Map<String, nefor.mag.TypedCapture> = |values| => fold(
   |out, next| => __map_union_left(out, next),
-  (core.map.empty<String, _>(): Map<String, nefor.mag.TypedCapture>),
+  core.map.empty(),
   values,
 )
 
@@ -101,7 +101,7 @@ let trigger_ref<T>: fn(TypeTag<T>) -> ValueRef<T> = |`type`| => {
   ValueRef<T> {
     id: "trigger",
     `type`: `type`,
-    captures: (core.map.empty<String, _>(): Map<String, nefor.mag.TypedCapture>),
+    captures: core.map.empty(),
     expressions: [nefor.mag.Expression.Trigger(nefor.mag.Trigger {
       id: "trigger",
       result_type: type_id(descriptor),
@@ -126,7 +126,7 @@ let capture_ref<T>: fn(T) -> ValueRef<T> = |value| => {
     id: id,
     `type`: `type`,
     captures: core.map.insert(
-      (core.map.empty<String, _>(): Map<String, nefor.mag.TypedCapture>),
+      core.map.empty(),
       capture_id,
       captured,
     ),

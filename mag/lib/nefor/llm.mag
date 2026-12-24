@@ -367,21 +367,21 @@ let model_with_contract<I, O>: fn(
     "nefor.llm.TurnOutput",
   )
   let calls = if feedback then {
-    branch<_, nefor.tools.ToolCalls>(event, "ToolCalls")
+    branch(event, "ToolCalls")
   } else {
     nefor.graph.port(id, type_tag<nefor.tools.ToolCalls>(), "nefor.tools.ToolCalls")
   }
   let answer = if feedback then {
-    branch<_, core.types.Result<nefor.contracts.AgentError, O>>(event, "Finished")
+    branch(event, "Finished")
   } else {
     nefor.graph.port(id, outcome, "nefor.agent.Result")
   }
   let applied = branch<_, nefor.turn.GenerationSelection>(event, "OptionsApplied")
-  let completed = if feedback then successful_completion<O>(event) else {
+  let completed = if feedback then successful_completion(event) else {
     nefor.graph.port(id, type_tag<Unit>(), "nefor.turn.Completed")
   }
   let cancelled = if feedback then {
-    branch<_, nefor.turn.Cancelled>(event, "Cancelled")
+    branch(event, "Cancelled")
   } else {
     nefor.graph.port(id, type_tag<nefor.turn.Cancelled>(), "nefor.turn.Cancelled")
   }
@@ -434,9 +434,7 @@ let model_with_contract<I, O>: fn(
   let actor = if feedback then nefor.graph.with_stock_toolset(turn_actor, toolset) else turn_actor
   let turn = nefor.graph.node(id, "ordinary", [actor], [], [], input, answer)
   // Full turns require a closed feedback route even when no calls are permitted.
-  let body: nefor.graph.Node<ModelInput, core.types.Result<nefor.contracts.AgentError, O>> = if (
-    if has_tools then false else feedback
-  ) then {
+  let body = if (if has_tools then false else feedback) then {
     let model_ports = named.subgraph(
       turn,
       [named.input_alternative("results", turn, "Right")],

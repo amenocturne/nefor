@@ -20,4 +20,4 @@ let traverse<I, O>: fn(
 // Wait for the collection to be complete, then hand all its items, in order,
 // to one agent as its input turn. It also fires for an empty collection.
 let context<T>: fn(String) -> nefor.graph.Node<DynamicList<T>, nefor.contracts.ProviderInput> =
-  |id| => nefor.dynamic.context<T>(id)
+  |id| => nefor.dynamic.context(id)

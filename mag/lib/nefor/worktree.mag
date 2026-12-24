@@ -19,8 +19,8 @@ type WorktreeError {operation: String, kind: String, message: String}
 // A node that creates the worktree. It fails when the path or the branch
 // already exists.
 let create: fn(String, CreateSpec) -> nefor.graph.Node<Unit, Worktree> = |id, spec| =>
-  nefor.capability.worktree_create<CreateSpec, Worktree>(id, spec)
+  nefor.capability.worktree_create(id, spec)
 
 // A node that checks that the worktree exists as described and reuses it.
 let open: fn(String, OpenSpec) -> nefor.graph.Node<Unit, Worktree> = |id, spec| =>
-  nefor.capability.worktree_open<OpenSpec, Worktree>(id, spec)
+  nefor.capability.worktree_open(id, spec)

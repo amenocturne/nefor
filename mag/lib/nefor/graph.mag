@@ -312,7 +312,7 @@ let store_port<T>: fn(Port<T>) -> StoredPort = |value| => {
 }
 let transparent_port<T>: fn() -> Port<T> = | | => boundary(type_tag<T>(), [], [Flow {steps: []}])
 let pass_node<T>: fn(String, String) -> Node<T, T> = |id, role| => node_with_operations_and_nodes(
-  id, role, [], [], [], [], [], transparent_port<T>(), transparent_port<T>(),
+  id, role, [], [], [], [], [], transparent_port(), transparent_port(),
 )
 
 let actor<P>: fn(String, String, List<TypeDescriptor>, P, StoredPort, List<StoredPort>) -> Actor =
@@ -899,7 +899,7 @@ let typed_message<T>: fn(Port<T>, T) -> Message = |to, value| => {
     transforms: [],
     semantic_type: selected,
     semantic_type_id: type_id(selected),
-    content: pack(MessageContent<T> {kind: stored.wire, value: value}),
+    content: pack(MessageContent {kind: stored.wire, value: value}),
   }
 }
 let instantiate_delta_template<T>: fn(
@@ -923,16 +923,16 @@ let source<T>: fn(String, T) -> Node<Unit, T> = |id, value| => {
     id,
     source_factory,
     [type_evidence(`type`)],
-    SourceParams<T> {value: value, value_type: value_type_id(value, `type`)},
+    SourceParams {value: value, value_type: value_type_id(value, `type`)},
     store_port(input),
     [store_port(output)],
     [],
   )
   node(id, "source", [source_actor], [], [], input, output)
 }
-let output<T>: fn(String) -> Node<T, T> = |id| => pass_node<T>(id, "output")
-let identity<T>: fn(String) -> Node<T, T> = |id| => pass_node<T>(id, "ordinary")
-let output_for<I, T>: fn(String, Node<I, T>) -> Node<T, T> = |id, from| => output<T>(id)
+let output<T>: fn(String) -> Node<T, T> = |id| => pass_node(id, "output")
+let identity<T>: fn(String) -> Node<T, T> = |id| => pass_node(id, "ordinary")
+let output_for<I, T>: fn(String, Node<I, T>) -> Node<T, T> = |id, from| => output(id)
 
 let same_edge: fn(Edge, Edge) -> Bool = |left, right| =>
   if (=)(left.from.id, right.from.id) then (=)(edge_key(left), edge_key(right)) else false
@@ -2661,7 +2661,7 @@ let route_handler_types: fn(GraphAnalysis, StoredPort) -> List<TypeDescriptor> =
 type IndexedItem<T> {index: Int, value: T}
 let item_at<T>: fn(List<T>, Int) -> T = |values, index| => first(filter(
   |entry| => (=)(entry.index, index),
-  indexed_map(|position, value| => IndexedItem<T> {index: position, value: value}, values),
+  indexed_map(|position, value| => IndexedItem {index: position, value: value}, values),
 )).value
 
 // Cohort addresses are local to the consuming actor (or the result boundary).

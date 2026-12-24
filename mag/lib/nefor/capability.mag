@@ -53,7 +53,7 @@ let command<P, R>: fn(
 
 let shell_script<R>: fn(
   String, String, String, nefor.contracts.Timeout,
-) -> nefor.graph.Node<Unit, R> = |name, script, cwd, timeout| => command<ShellScriptActorParams, R>(
+) -> nefor.graph.Node<Unit, R> = |name, script, cwd, timeout| => command(
   name,
   shell_script_factory,
   ShellScriptActorParams {script: script, cwd: cwd, timeout: nefor.timeout.normalize(timeout)},
@@ -63,7 +63,7 @@ let shell_script<R>: fn(
 
 let process_exec<R>: fn(
   String, List<String>, String, nefor.contracts.Timeout,
-) -> nefor.graph.Node<Unit, R> = |name, argv, cwd, timeout| => command<ProcessExecActorParams, R>(
+) -> nefor.graph.Node<Unit, R> = |name, argv, cwd, timeout| => command(
   name,
   process_exec_factory,
   ProcessExecActorParams {argv: argv, cwd: cwd, timeout: nefor.timeout.normalize(timeout)},
@@ -72,10 +72,10 @@ let process_exec<R>: fn(
 )
 
 let worktree_create<S, W>: fn(String, S) -> nefor.graph.Node<Unit, W> = |id, spec| =>
-  command<S, W>(id, worktree_create_factory, spec, "mag.Unit", "nefor.worktree.Ready")
+  command(id, worktree_create_factory, spec, "mag.Unit", "nefor.worktree.Ready")
 
 let worktree_open<S, W>: fn(String, S) -> nefor.graph.Node<Unit, W> = |id, spec| =>
-  command<S, W>(id, worktree_open_factory, spec, "mag.Unit", "nefor.worktree.Ready")
+  command(id, worktree_open_factory, spec, "mag.Unit", "nefor.worktree.Ready")
 
 // D is the authored RetryDecision<T>.
 let retry_gate<T, D>: fn(String, Int) -> nefor.graph.Node<T, D> = |id, max_retries| => {

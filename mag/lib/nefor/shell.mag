@@ -11,9 +11,4 @@ type ShellScriptParams {script: String, cwd: String, timeout: nefor.contracts.Ti
 // A node that runs the script when the workflow reaches it and produces what
 // the script printed and how it ended. id names the node in the run.
 let script: fn(String, ShellScriptParams) -> nefor.graph.Node<Unit, nefor.contracts.ProcessResult> =
-  |id, params| => nefor.capability.shell_script<nefor.contracts.ProcessResult>(
-    id,
-    params.script,
-    params.cwd,
-    params.timeout,
-  )
+  |id, params| => nefor.capability.shell_script(id, params.script, params.cwd, params.timeout)
