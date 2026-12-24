@@ -9,7 +9,22 @@ let middle = nefor.graph.source("middle", MessageContent {content: "middle"})
 let right = nefor.graph.source("right", MessageContent {content: "right"})
 let input = nefor.graph.port("join", type_tag<(MessageContent, MessageContent)>(), "test.Value")
 let output = nefor.graph.port("join", type_tag<MessageContent>(), "test.Value")
-let worker = nefor.graph.actor("join", "test.product", [type_evidence(type_tag<MessageContent>())], nil, nefor.graph.store_port(input), [nefor.graph.store_port(output)])
+let worker = nefor.graph.actor(
+  "join",
+  "test.product",
+  [type_evidence(type_tag<MessageContent>())],
+  nil,
+  nefor.graph.store_port(input),
+  [nefor.graph.store_port(output)],
+)
 let join = nefor.graph.node("join", "ordinary", [worker], [], [], input, output)
 let result = nefor.graph.output<MessageContent>("result")
-nefor.artifact.compile(|base| => nefor.graph.add_edges(base, [nefor.graph.edge(left, join), nefor.graph.edge(middle, join), nefor.graph.edge(right, join), nefor.graph.edge(join, result)]))
+nefor.artifact.compile(|base| => nefor.graph.add_edges(
+  base,
+  [
+    nefor.graph.edge(left, join),
+    nefor.graph.edge(middle, join),
+    nefor.graph.edge(right, join),
+    nefor.graph.edge(join, result),
+  ],
+))

@@ -14,7 +14,15 @@ let config = model.AgentSpec {
 let input = g.port("model", type_tag<model.ModelInput>(), "nefor.model.Input")
 let calls = g.port("model", type_tag<executor_nodes.ToolCalls>(), "nefor.tools.ToolCalls")
 let answer = g.port("model", type_tag<model.ModelAnswer>(), "nefor.agent.Result")
-let actor = g.closed_actor("model", "nefor.factory.model-turn", [type_evidence(type_tag<model.ModelAnswer>())], model.llm_params(config, type_evidence(type_tag<TextAnswer>())), g.store_port(input), [g.store_port(calls), g.store_port(answer)], [])
+let actor = g.closed_actor(
+  "model",
+  "nefor.factory.model-turn",
+  [type_evidence(type_tag<model.ModelAnswer>())],
+  model.llm_params(config, type_evidence(type_tag<TextAnswer>())),
+  g.store_port(input),
+  [g.store_port(calls), g.store_port(answer)],
+  [],
+)
 let raw = g.node("model", "ordinary", [actor], [], [], input, answer)
 let executor = executor_nodes.tools("execute", scope)
 let turn = named.subgraph(raw, [], [named.wire_output("calls", calls)])
@@ -25,5 +33,8 @@ let entry = g.input_with_steps(type_tag<String>(), prompt.steps, input)
 // Route calls into the real executor; join its ToolHandle with the answer
 // at the terminal instead of returning the handle to the model.
 let pair = raw *** executor
-let joined = g.node_with_operations_and_nodes("joined", "ordinary", pair.actors, named.routes(call_route), [], [], pair.nodes, entry, pair.output)
+let joined = g.node_with_operations_and_nodes(
+  "joined", "ordinary", pair.actors, named.routes(call_route), [], [], pair.nodes, entry,
+  pair.output,
+)
 compile_graph(source("prompt", "A") >>> joined)

@@ -10,18 +10,31 @@ let emit_program: fn(nefor.graph.Graph) -> Artifact = |graph| => {
 }
 
 let compile_graph_value: fn(nefor.graph.Graph) -> Artifact = |graph| => {
-  let checked = nefor.graph.validate(graph, host_input("factory_contracts", type_tag<List<nefor.graph.FactoryContract>>()))
-  match checked { case Valid(valid) => emit_program(valid), case Invalid(invalid) => fail(invalid.errors) }
+  let checked = nefor.graph.validate(
+    graph,
+    host_input("factory_contracts", type_tag<List<nefor.graph.FactoryContract>>()),
+  )
+  match checked {
+    case Valid(valid) => emit_program(valid),
+    case Invalid(invalid) => fail(invalid.errors),
+  }
 }
 
 let compile: fn(fn(nefor.graph.Graph) -> nefor.graph.Graph) -> Artifact = |transform| =>
   compile_graph_value(transform(nefor.graph.empty_graph))
 
 let output_id_taken<O>: fn(nefor.graph.Node<Unit, O>, String) -> Bool = |terminal, candidate| =>
-  not((=)(count(filter(|node| => nefor.graph.serialized_equal(node.path, [candidate]), terminal.nodes)), 0))
+  not(
+    (=)(
+      count(filter(|node| => nefor.graph.serialized_equal(node.path, [candidate]), terminal.nodes)),
+      0,
+    ),
+  )
 
 let fresh_output_id<O>: fn(nefor.graph.Node<Unit, O>, String) -> String = |terminal, candidate| =>
-  if output_id_taken(terminal, candidate) then fresh_output_id(terminal, str(candidate, "-")) else candidate
+  if output_id_taken(terminal, candidate) then {
+    fresh_output_id(terminal, str(candidate, "-"))
+  } else candidate
 
 // Close one root-capable terminal with an actor-free result boundary.
 let compile_graph<O>: fn(nefor.graph.Node<Unit, O>) -> Artifact = |terminal| => {
@@ -29,4 +42,5 @@ let compile_graph<O>: fn(nefor.graph.Node<Unit, O>) -> Artifact = |terminal| => 
   compile_graph_value(nefor.graph.graph([nefor.graph.edge(terminal, result)]))
 }
 
-let delta: fn(nefor.graph.Delta) -> Artifact = |change| => artifact(nefor.mag.delta_envelope(nefor.graph.lower_delta(change)))
+let delta: fn(nefor.graph.Delta) -> Artifact = |change| =>
+  artifact(nefor.mag.delta_envelope(nefor.graph.lower_delta(change)))

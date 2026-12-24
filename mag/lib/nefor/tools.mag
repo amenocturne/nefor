@@ -13,29 +13,95 @@ type ToolsParams {tools: List<String>, tool_approval_policy: nefor.contracts.Too
 let tool_call: fn(String, String, JsonValue) -> ToolCall = |id, name, args| =>
   ToolCall {id: id, name: name, args: args}
 
-let tools: fn(String, nefor.contracts.Toolset) -> nefor.graph.Node<ToolCalls, ToolHandle> = |id, toolset| => {
+let tools: fn(
+  String, nefor.contracts.Toolset,
+) -> nefor.graph.Node<ToolCalls, ToolHandle> = |id, toolset| => {
   let input = nefor.graph.port(id, type_tag<ToolCalls>(), "nefor.tools.ToolCalls")
   let output = nefor.graph.port(id, type_tag<ToolHandle>(), "generic-tool.ToolHandle")
   let params = ToolsParams {tools: toolset.tools, tool_approval_policy: toolset.policy}
-  let actor = nefor.graph.closed_actor(id, "nefor.factory.run-tool", [], params, nefor.graph.store_port(input), [nefor.graph.store_port(output)], [])
-  nefor.graph.node(id, "ordinary", [nefor.graph.with_stock_toolset(actor, toolset)], [], [], input, output)
+  let actor = nefor.graph.closed_actor(
+    id,
+    "nefor.factory.run-tool",
+    [],
+    params,
+    nefor.graph.store_port(input),
+    [nefor.graph.store_port(output)],
+    [],
+  )
+  nefor.graph.node(
+    id,
+    "ordinary",
+    [nefor.graph.with_stock_toolset(actor, toolset)],
+    [],
+    [],
+    input,
+    output,
+  )
 }
 
 // Opt in to a second, one-shot reply from calls to the named workflow example.
 // Connect workflow_result explicitly; the ToolHandle still carries the ack.
 // The reply arrives later from outside the graph, so it enters through its
 // own input node, <id>.workflow_results, which run-tool names.
-type WorkflowToolsParams {tools: List<String>, tool_approval_policy: nefor.contracts.ToolApprovalPolicy, workflow_start_tool: String, workflow_results: String}
+type WorkflowToolsParams {
+  tools: List<String>,
+  tool_approval_policy: nefor.contracts.ToolApprovalPolicy,
+  workflow_start_tool: String,
+  workflow_results: String,
+}
 type WorkflowResultsParams {}
-let tools_with_workflow_results: fn(String, nefor.contracts.Toolset, String) -> named.NamedNode = |id, toolset, workflow_start_tool| => {
+let tools_with_workflow_results: fn(
+  String, nefor.contracts.Toolset, String,
+) -> named.NamedNode = |id, toolset, workflow_start_tool| => {
   let input = nefor.graph.port(id, type_tag<ToolCalls>(), "nefor.tools.ToolCalls")
   let output = nefor.graph.port(id, type_tag<ToolHandle>(), "generic-tool.ToolHandle")
   let results_id = str(id, ".workflow_results")
-  let results_in = nefor.graph.port(results_id, type_tag<turn.WorkflowResult>(), "nefor.turn.WorkflowResult")
-  let deferred = nefor.graph.port(results_id, type_tag<turn.WorkflowResult>(), "nefor.turn.WorkflowResult")
-  let results = nefor.graph.fed_from_outside(nefor.graph.closed_actor(results_id, "nefor.factory.workflow-results", [], WorkflowResultsParams {}, nefor.graph.store_port(results_in), [nefor.graph.store_port(deferred)], []))
-  let params = WorkflowToolsParams {tools: toolset.tools, tool_approval_policy: toolset.policy, workflow_start_tool: workflow_start_tool, workflow_results: results_id}
-  let actor = nefor.graph.closed_actor(id, "nefor.factory.run-tool", [], params, nefor.graph.store_port(input), [nefor.graph.store_port(output)], [nefor.graph.Relocation {path: ["workflow_results"], shape: "actor_id"}])
-  let node = nefor.graph.node(id, "ordinary", [nefor.graph.with_stock_toolset(actor, toolset), results], [], [], input, output)
-  named.subgraph(node, [named.whole_input("calls", node)], [named.whole_output("handle", node), named.wire_output("workflow_result", deferred)])
+  let results_in = nefor.graph.port(
+    results_id,
+    type_tag<turn.WorkflowResult>(),
+    "nefor.turn.WorkflowResult",
+  )
+  let deferred = nefor.graph.port(
+    results_id,
+    type_tag<turn.WorkflowResult>(),
+    "nefor.turn.WorkflowResult",
+  )
+  let results = nefor.graph.fed_from_outside(nefor.graph.closed_actor(
+    results_id,
+    "nefor.factory.workflow-results",
+    [],
+    WorkflowResultsParams {},
+    nefor.graph.store_port(results_in),
+    [nefor.graph.store_port(deferred)],
+    [],
+  ))
+  let params = WorkflowToolsParams {
+    tools: toolset.tools,
+    tool_approval_policy: toolset.policy,
+    workflow_start_tool: workflow_start_tool,
+    workflow_results: results_id,
+  }
+  let actor = nefor.graph.closed_actor(
+    id,
+    "nefor.factory.run-tool",
+    [],
+    params,
+    nefor.graph.store_port(input),
+    [nefor.graph.store_port(output)],
+    [nefor.graph.Relocation {path: ["workflow_results"], shape: "actor_id"}],
+  )
+  let node = nefor.graph.node(
+    id,
+    "ordinary",
+    [nefor.graph.with_stock_toolset(actor, toolset), results],
+    [],
+    [],
+    input,
+    output,
+  )
+  named.subgraph(
+    node,
+    [named.whole_input("calls", node)],
+    [named.whole_output("handle", node), named.wire_output("workflow_result", deferred)],
+  )
 }

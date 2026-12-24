@@ -18,15 +18,19 @@ type AgentConfig {
 }
 
 // "current" is the runtime snapshot binding, not a workflow model choice.
-let resolve_model: fn(Unit) -> nefor.actors.AuthoredModel = |value| => nefor.actors.AuthoredModel.ModelProfile(nefor.actors.model_profile("current"))
+let resolve_model: fn(Unit) -> nefor.actors.AuthoredModel = |value| =>
+  nefor.actors.AuthoredModel.ModelProfile(nefor.actors.model_profile("current"))
 
 // A task I produces Ok(O), or Error(AgentError) when no result is returned.
-let agent<I, O>: fn(String, AgentConfig) -> nefor.graph.Node<I, core.types.Result<nefor.contracts.AgentError, O>> = |id, config| => nefor.actors.agent<Unit, I, O>(
-  id,
-  resolve_model,
-  nefor.actors.AgentConfig<Unit> {
-    model: nil,
-    system: config.system,
-    toolset: config.toolset,
-  },
-)
+let agent<I, O>: fn(
+  String, AgentConfig,
+) -> nefor.graph.Node<I, core.types.Result<nefor.contracts.AgentError, O>> = |id, config| =>
+  nefor.actors.agent<Unit, I, O>(
+    id,
+    resolve_model,
+    nefor.actors.AgentConfig<Unit> {
+      model: nil,
+      system: config.system,
+      toolset: config.toolset,
+    },
+  )

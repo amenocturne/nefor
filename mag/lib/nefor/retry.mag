@@ -11,5 +11,5 @@ type RetryDecision<T> = Continue(T) | Exhausted(T)
 
 // A node that counts the values passing through it: the first max_retries
 // come out as Continue, all later ones as Exhausted.
-let retry_gate<T>: fn(String, RetryGateConfig) -> nefor.graph.Node<T, RetryDecision<T>> = |id, config| =>
-  nefor.capability.retry_gate<T, RetryDecision<T>>(id, config.max_retries)
+let retry_gate<T>: fn(String, RetryGateConfig) -> nefor.graph.Node<T, RetryDecision<T>> =
+  |id, config| => nefor.capability.retry_gate<T, RetryDecision<T>>(id, config.max_retries)

@@ -1,20 +1,38 @@
-import nefor.{*>, identity, AgentError, TextAnswer, NamedNode, AgentConfig, ModelPorts, AuthoredModel, Into, ResolvedModel, disabled_compaction, no_reasoning_effort, Toolset, ToolApprovalPolicy, source, subgraph, whole_output, whole_input, edge, round_edge, Graph, llm, tools, ToolCalls, ToolHandle, output, compile_topology, add_edges, script, ProcessResult, ShellScriptParams, Timeout}
+import nefor.{
+  *>, identity, AgentError, TextAnswer, NamedNode, AgentConfig, ModelPorts, AuthoredModel, Into,
+  ResolvedModel, disabled_compaction, no_reasoning_effort, Toolset, ToolApprovalPolicy, source,
+  subgraph, whole_output, whole_input, edge, round_edge, Graph, llm, tools, ToolCalls, ToolHandle,
+  output, compile_topology, add_edges, script, ProcessResult, ShellScriptParams, Timeout
+}
 import core.types.{Result}
 
 let pick: fn(Unit) -> AuthoredModel = |_| => AuthoredModel.ResolvedModel(ResolvedModel {
-  model: "opus", provider: "chatgpt-provider", reasoning_effort: no_reasoning_effort, compaction_policy: disabled_compaction,
+  model: "opus",
+  provider: "chatgpt-provider",
+  reasoning_effort: no_reasoning_effort,
+  compaction_policy: disabled_compaction,
 })
 let scope = Toolset {policy: ToolApprovalPolicy.ReadOnly, tools: ["echo"]}
-let model = llm<_, String, TextAnswer>("model", pick, AgentConfig<Unit> {model: nil, system: "Answer briefly.", toolset: scope}, ModelPorts {options: false, completed: false, cancelled: false})
+let model = llm<_, String, TextAnswer>(
+  "model",
+  pick,
+  AgentConfig<Unit> {model: nil, system: "Answer briefly.", toolset: scope},
+  ModelPorts {options: false, completed: false, cancelled: false},
+)
 let executor = tools("execute", scope)
-let execute = subgraph(executor, [whole_input("calls", executor)], [whole_output("results", executor)])
+let execute = subgraph(
+  executor,
+  [whole_input("calls", executor)],
+  [whole_output("results", executor)],
+)
 let prompt: fn(String) -> NamedNode = |name| => {
   let input = source(name, name)
   subgraph(input, [], [whole_output("out", input)])
 }
 // The mock holds the final graph output; model answers remain observable even
 // after the first turn terminates.
-let done = identity<Result<AgentError, TextAnswer>>("done-trigger") *> script("done", ShellScriptParams {script: "true", cwd: ".", timeout: Timeout.Seconds(30)})
+let done = identity<Result<AgentError, TextAnswer>>("done-trigger") *>
+  script("done", ShellScriptParams {script: "true", cwd: ".", timeout: Timeout.Seconds(30)})
 let barrier = subgraph(done, [whole_input("in", done)], [whole_output("out", done)])
 let result = output<ProcessResult>("result")
 let terminal = subgraph(result, [whole_input("in", result)], [])

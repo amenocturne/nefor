@@ -1,4 +1,23 @@
-import nefor.{>>>, AgentConfig, AuthoredModel, ResolvedModel, TextAnswer, Toolset, ToolApprovalPolicy, agent, compile_graph, disabled_compaction, no_reasoning_effort, source}
+import nefor.{
+  >>>, AgentConfig, AuthoredModel, ResolvedModel, TextAnswer, Toolset, ToolApprovalPolicy, agent,
+  compile_graph, disabled_compaction, no_reasoning_effort, source
+}
 
-let pick: fn(Unit) -> AuthoredModel = |_| => AuthoredModel.ResolvedModel(ResolvedModel {model: "mock-model", provider: "mock-provider", reasoning_effort: no_reasoning_effort, compaction_policy: disabled_compaction})
-compile_graph(source("task", "Task") >>> agent<_, String, TextAnswer>("worker", pick, AgentConfig<Unit> {model: nil, system: "Worker", toolset: Toolset {tools: ["mag-apply", "echo"], policy: ToolApprovalPolicy.ReadOnly}}))
+let pick: fn(Unit) -> AuthoredModel = |_| => AuthoredModel.ResolvedModel(ResolvedModel {
+  model: "mock-model",
+  provider: "mock-provider",
+  reasoning_effort: no_reasoning_effort,
+  compaction_policy: disabled_compaction,
+})
+compile_graph(
+  source("task", "Task") >>>
+    agent<_, String, TextAnswer>(
+      "worker",
+      pick,
+      AgentConfig<Unit> {
+        model: nil,
+        system: "Worker",
+        toolset: Toolset {tools: ["mag-apply", "echo"], policy: ToolApprovalPolicy.ReadOnly},
+      },
+    ),
+)

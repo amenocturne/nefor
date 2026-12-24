@@ -4,8 +4,11 @@ import nefor.contracts.{}
 
 type RuntimeTimeout {present: Bool, milliseconds: Int}
 
-let bounded: fn(Int, Int) -> RuntimeTimeout = |value, factor| =>
-  if int_gt(value, 0) then RuntimeTimeout {present: true, milliseconds: int_mul(value, factor)} else fail(["Timeout must be strictly positive"])
+let bounded: fn(Int, Int) -> RuntimeTimeout = |value, factor| => if int_gt(value, 0) then {
+  RuntimeTimeout {present: true, milliseconds: int_mul(value, factor)}
+} else {
+  fail(["Timeout must be strictly positive"])
+}
 
 let normalize: fn(nefor.contracts.Timeout) -> RuntimeTimeout = |timeout| => match timeout {
   case Unlimited => RuntimeTimeout {present: false, milliseconds: 0},

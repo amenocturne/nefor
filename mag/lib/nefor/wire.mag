@@ -4,7 +4,12 @@ type ToolCalls {calls: List<ToolCall>, request_local_tools: List<String>}
 // Returned, Started and Failed carry the id of the call's tool.result. Started
 // is a workflow still running, whose one WorkflowResult comes later. An
 // interrupted or unanswered call has no tool.result, so its error travels here.
-type Settlement = Returned(String) | Started(String) | Failed(String) | Interrupted(String) | Unanswered(String)
+type Settlement =
+  | Returned(String)
+  | Started(String)
+  | Failed(String)
+  | Interrupted(String)
+  | Unanswered(String)
 type Origin = Conversation(String) | Standalone(Unit)
 type ToolReference {origin: Origin, id: String, name: String, settlement: Settlement}
 type ToolHandle {executor: String, firing_id: String, results: List<ToolReference>}

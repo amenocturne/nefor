@@ -1,5 +1,8 @@
 import core.types.{Either}
-import nefor.{Graph, Into, add_edges, compile_topology, edge, edge_into, output, source, subgraph, whole_input, whole_output}
+import nefor.{
+  Graph, Into, add_edges, compile_topology, edge, edge_into, output, source, subgraph, whole_input,
+  whole_output
+}
 import nefor.contracts.{AgentError, TextAnswer}
 import core.types.{Result}
 type ModelAnswer = Result<AgentError, TextAnswer>

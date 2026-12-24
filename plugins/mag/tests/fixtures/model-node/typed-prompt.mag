@@ -1,14 +1,27 @@
 import core.types.{Result}
-import nefor.{&&&, AgentConfig, AgentError, AuthoredModel, Graph, ModelPorts, ResolvedModel, TextAnswer, Toolset, ToolApprovalPolicy, add_edges, compile_topology, disabled_compaction, edge, llm, no_reasoning_effort, output, source, subgraph, whole_input, whole_output}
+import nefor.{
+  &&&, AgentConfig, AgentError, AuthoredModel, Graph, ModelPorts, ResolvedModel, TextAnswer,
+  Toolset, ToolApprovalPolicy, add_edges, compile_topology, disabled_compaction, edge, llm,
+  no_reasoning_effort, output, source, subgraph, whole_input, whole_output
+}
 
 type Task {instruction: String}
 type Context {priority: Int}
 let pick: fn(Unit) -> AuthoredModel = |_| => AuthoredModel.ResolvedModel(ResolvedModel {
-  provider: "chatgpt-provider", model: "opus", reasoning_effort: no_reasoning_effort, compaction_policy: disabled_compaction,
+  provider: "chatgpt-provider",
+  model: "opus",
+  reasoning_effort: no_reasoning_effort,
+  compaction_policy: disabled_compaction,
 })
 let scope = Toolset {policy: ToolApprovalPolicy.ReadOnly, tools: []}
-let model = llm<_, (Task, Context), TextAnswer>("model", pick, AgentConfig<Unit> {model: nil, system: "Answer briefly.", toolset: scope}, ModelPorts {options: false, completed: false, cancelled: false})
-let prompt = source("task", Task {instruction: "Review"}) &&& source("context", Context {priority: 7})
+let model = llm<_, (Task, Context), TextAnswer>(
+  "model",
+  pick,
+  AgentConfig<Unit> {model: nil, system: "Answer briefly.", toolset: scope},
+  ModelPorts {options: false, completed: false, cancelled: false},
+)
+let prompt = source("task", Task {instruction: "Review"}) &&&
+  source("context", Context {priority: 7})
 let terminal = output<Result<AgentError, TextAnswer>>("result")
 compile_topology(|topology| => add_edges(topology, [
   edge(subgraph(prompt, [], [whole_output("out", prompt)]), "out", model, "prompt"),

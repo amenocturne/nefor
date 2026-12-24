@@ -4,12 +4,22 @@ import nefor.contracts as contracts
 type PersonNudge {text: String}
 // Keep the raw body separate from its presentation so truncation byte ranges name the result text, not the frame.
 // A result too long for the model's context names the file holding it whole.
-type WorkflowResult {before: String, text: String, after: String, output_path: contracts.OptionalIdentifier}
+type WorkflowResult {
+  before: String,
+  text: String,
+  after: String,
+  output_path: contracts.OptionalIdentifier,
+}
 type TurnNudge = Person(PersonNudge) | InternalAsyncCompletion(WorkflowResult)
 type Round {feedback: wire.ToolHandle, following: List<TurnNudge>}
 // Already resolved by the author-wired source. Compaction policy belongs to
 // the model node; changing generation settings does not change that policy.
-type GenerationSelection {provider: String, model: String, reasoning_effort: contracts.OptionalIdentifier, provider_options: Map<String, JsonValue>}
+type GenerationSelection {
+  provider: String,
+  model: String,
+  reasoning_effort: contracts.OptionalIdentifier,
+  provider_options: Map<String, JsonValue>,
+}
 type Cancelled {reason: String}
 // A host already has canonical identities and should not encode them in
 // prompt text, the program artifact, or run metadata.
@@ -20,9 +30,24 @@ type PromptMessage {
   input_cause: contracts.OptionalIdentifier,
   authored_prompt: contracts.OptionalIdentifier,
 }
-type TurnStart {occurrence: Int, turn_id: String, messages: List<PromptMessage>, selection: GenerationSelection}
+type TurnStart {
+  occurrence: Int,
+  turn_id: String,
+  messages: List<PromptMessage>,
+  selection: GenerationSelection,
+}
 type TurnSteer {turn_id: String, messages: List<PromptMessage>}
 type TurnCancel {turn_id: String, reason: String}
 type TurnReport<O> = Settled(O) | Cancelled(Cancelled) | Stop(Unit)
 type Projection {messages: List<JsonValue>}
-type ModelInput = Messages(Projection) | Begin(TurnStart) | Steer(TurnSteer) | StopTurn(TurnCancel) | Cancel(String) | Left(String) | Right(Round) | Projected(contracts.ProviderInput) | Followup(List<TurnNudge>) | Options(GenerationSelection)
+type ModelInput =
+  | Messages(Projection)
+  | Begin(TurnStart)
+  | Steer(TurnSteer)
+  | StopTurn(TurnCancel)
+  | Cancel(String)
+  | Left(String)
+  | Right(Round)
+  | Projected(contracts.ProviderInput)
+  | Followup(List<TurnNudge>)
+  | Options(GenerationSelection)

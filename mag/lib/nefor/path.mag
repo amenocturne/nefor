@@ -2,4 +2,5 @@
 
 // Joins two segments with "/". Purely textual: parent traversal and
 // absolute-looking segments are kept as written, not confined or resolved.
-let join: fn(String, String) -> String = |base, segment| => if (=)(base, "") then segment else if (=)(segment, "") then base else str(str(base, "/"), segment)
+let join: fn(String, String) -> String = |base, segment| =>
+  if (=)(base, "") then segment else if (=)(segment, "") then base else str(str(base, "/"), segment)

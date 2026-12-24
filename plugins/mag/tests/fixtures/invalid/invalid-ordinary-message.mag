@@ -7,7 +7,25 @@ import nefor.shell.{}
 // may obtain by placing a message in their record.
 type InitialContent {kind: String}
 let start = nefor.graph.source("start", nil)
-let operation = nefor.shell.script("operation", nefor.shell.ShellScriptParams {script: "true", cwd: ".", timeout: nefor.contracts.Timeout.Unlimited})
-let injected = nefor.graph.node(operation.id, "ordinary", operation.actors, operation.routes, [nefor.graph.message(operation.input, InitialContent {kind: "mag.Unit"})], operation.input, operation.output)
+let operation = nefor.shell.script(
+  "operation",
+  nefor.shell.ShellScriptParams {
+    script: "true",
+    cwd: ".",
+    timeout: nefor.contracts.Timeout.Unlimited,
+  },
+)
+let injected = nefor.graph.node(
+  operation.id,
+  "ordinary",
+  operation.actors,
+  operation.routes,
+  [nefor.graph.message(operation.input, InitialContent {kind: "mag.Unit"})],
+  operation.input,
+  operation.output,
+)
 let result = nefor.graph.output_for("result", injected)
-nefor.artifact.compile(|base| => nefor.graph.add_edges(base, [nefor.graph.edge(start, injected), nefor.graph.edge(injected, result)]))
+nefor.artifact.compile(|base| => nefor.graph.add_edges(
+  base,
+  [nefor.graph.edge(start, injected), nefor.graph.edge(injected, result)],
+))

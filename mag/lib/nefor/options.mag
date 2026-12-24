@@ -7,7 +7,13 @@ type Params {}
 let options: fn(String) -> named.NamedNode = |id| => {
   let input = g.port(id, type_tag<GenerationSelection>(), "nefor.options.Input")
   let changed = g.port(id, type_tag<GenerationSelection>(), "nefor.options.Changed")
-  let actor = g.closed_actor(id, "nefor.factory.options", [], Params {}, g.store_port(input), [g.store_port(changed)], [])
+  let actor = g.closed_actor(
+    id, "nefor.factory.options", [], Params {}, g.store_port(input), [g.store_port(changed)], [],
+  )
   let node = g.node(id, "ordinary", [actor], [], [], input, changed)
-  named.subgraph(node, [named.whole_input("selection", node)], [named.whole_output("changed", node)])
+  named.subgraph(
+    node,
+    [named.whole_input("selection", node)],
+    [named.whole_output("changed", node)],
+  )
 }

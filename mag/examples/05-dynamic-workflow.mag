@@ -1,6 +1,9 @@
 import agents.{}
 import core.types.{Result}
-import nefor.{>>>, AgentError, DynamicList, ProviderInput, ToolApprovalPolicy, Toolset, and_then, compile_graph, context, lift, source, traverse}
+import nefor.{
+  >>>, AgentError, DynamicList, ProviderInput, ToolApprovalPolicy, Toolset, and_then, compile_graph,
+  context, lift, source, traverse
+}
 
 type PlanningRequest {prompt: String}
 type WorkItem {task: String}
@@ -27,7 +30,10 @@ let integrate = result_context >>> integrator
 // The top-level graph is assembled from ordinary typed nodes. >>> is ordinary
 // infix application; and_then continues Ok values and preserves AgentError.
 let planned = task >>> planner
-let workers_in_result = lift<DynamicList<WorkItem>, AgentError, DynamicList<Result<AgentError, WorkResult>>>("workers-result", workers)
+let workers_in_result = lift<DynamicList<WorkItem>, AgentError, DynamicList<Result<AgentError, WorkResult>>>(
+  "workers-result",
+  workers,
+)
 let ran = and_then("ran", planned, workers_in_result)
 let workflow = and_then("workflow", ran, integrate)
 

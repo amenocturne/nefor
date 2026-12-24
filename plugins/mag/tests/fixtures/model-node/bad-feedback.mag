@@ -1,7 +1,18 @@
 import nefor.wire.{Origin, Settlement, ToolReference}
-let rejected: fn(String) -> ToolReference = |id| => ToolReference {id: id, name: "echo", origin: Origin.Standalone(nil), settlement: Settlement.Unanswered("rejected")}
+let rejected: fn(String) -> ToolReference = |id| => ToolReference {
+  id: id,
+  name: "echo",
+  origin: Origin.Standalone(nil),
+  settlement: Settlement.Unanswered("rejected"),
+}
 let first = rejected("first")
 let second = rejected("second")
 let wrong = rejected("wrong")
-let missing = ToolReference {id: "second", name: "echo", origin: Origin.Standalone(nil), settlement: Settlement.Returned("missing")}
-let executor = identity<ToolCalls>("calls-trigger") *> source("execute", ToolHandle {executor: "execute", firing_id: "missing", results: BATCH})
+let missing = ToolReference {
+  id: "second",
+  name: "echo",
+  origin: Origin.Standalone(nil),
+  settlement: Settlement.Returned("missing"),
+}
+let executor = identity<ToolCalls>("calls-trigger") *>
+  source("execute", ToolHandle {executor: "execute", firing_id: "missing", results: BATCH})
