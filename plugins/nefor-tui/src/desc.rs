@@ -220,7 +220,8 @@ pub struct TextInputStyle {
     pub bg: Option<Color>,
     /// The background of the cursor.
     pub cursor: Option<Color>,
-    /// Accepted but not drawn: a selection made with shift does not show.
+    /// The background of what is selected with shift. Without it, the
+    /// selection is drawn with its colors reversed.
     pub selection_bg: Option<Color>,
     pub placeholder: Option<Color>,
 }

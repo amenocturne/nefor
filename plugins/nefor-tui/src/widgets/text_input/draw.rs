@@ -5,7 +5,7 @@ use std::ops::Range;
 use super::rows::{place_of, wrap};
 use super::TextInputState;
 use crate::desc::{Style, TextInputStyle};
-use crate::frame::{char_width, styled, FrameBuffer};
+use crate::frame::{char_width, FrameBuffer, StyledChar};
 use crate::input_protocol::ScrollPosition;
 use crate::layout::{Constraints, Rect, Size};
 
@@ -91,11 +91,32 @@ pub(crate) fn paint_text_input(
         bg: style.bg,
         ..Style::default()
     };
+    let selected = state.draft.selection().filter(|_| focused);
+    let selected = selected.unwrap_or_default();
+    let selected_looks = Style {
+        bg: style.selection_bg.or(looks.bg),
+        reverse: style.selection_bg.is_none(),
+        ..looks
+    };
     let rows = lines.wrap(text, rect.width);
     let shown = rows.iter().skip(state.scroll_y.into());
     for (row, shown) in rect.rows().zip(shown) {
-        let shown = from_column(&text[shown.clone()], state.scroll_x.into());
-        out.write(row, rect.cols(), styled(&shown, looks));
+        // A selected space or line break behind a row is seen as a blank.
+        let behind = text[shown.end..].starts_with(char::is_whitespace);
+        let behind = (behind && selected.contains(&shown.end)).then_some((shown.end, ' '));
+        let chars = (text[shown.clone()].char_indices())
+            .map(|(at, ch)| (shown.start + at, ch))
+            .chain(behind)
+            .map(|(at, ch)| match selected.contains(&at) {
+                true => StyledChar::new(ch, selected_looks),
+                false => StyledChar::new(ch, looks),
+            });
+        out.write(row, rect.cols(), from_column(chars, state.scroll_x.into()));
+    }
+    // Without a color of its own, a selection looks like the cursor, which is
+    // at the end of it that moves.
+    if style.selection_bg.is_none() && !selected.is_empty() {
+        return;
     }
 
     let (row, col) = place_of(text, &rows, state.draft.cursor);
@@ -115,19 +136,20 @@ pub(crate) fn paint_text_input(
     }
 }
 
-/// `text` without its first columns. Of a wide character that is cut in half,
-/// a blank is left.
-fn from_column(text: &str, start: usize) -> String {
-    let mut out = String::new();
+/// `chars` without their first columns. Of a wide character that is cut in
+/// half, a blank is left.
+fn from_column(
+    chars: impl Iterator<Item = StyledChar>,
+    start: usize,
+) -> impl Iterator<Item = StyledChar> {
     let mut col = 0;
-    for ch in text.chars() {
-        let end = col + char_width(ch);
-        if col >= start {
-            out.push(ch);
-        } else if end > start {
-            out.push(' ');
+    chars.filter_map(move |styled| {
+        let is_whole = col >= start;
+        col += char_width(styled.ch);
+        let blank = || StyledChar::new(' ', styled.style);
+        match is_whole {
+            true => Some(styled),
+            false => (col > start).then(blank),
         }
-        col = end;
-    }
-    out
+    })
 }

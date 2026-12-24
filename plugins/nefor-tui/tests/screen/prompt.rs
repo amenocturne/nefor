@@ -81,6 +81,36 @@ fn shift_selects_what_the_next_edit_replaces() {
 }
 
 #[test]
+fn a_selection_made_with_shift_is_seen() {
+    for (max_lines, value, keys, expected) in [
+        (4, "hello", "shift+left shift+left", "hel[lo]"),
+        (4, "hello", "home shift+right", "[h]ello"),
+        (4, "one\ntwo", "shift+up shift+home", "[one ]\n[two]"),
+        // A row that wraps, and an empty one.
+        (
+            4,
+            "hello world",
+            "shift+alt+left shift+left",
+            "hello▮\n[world]",
+        ),
+        (4, "a\n\nb", "up shift+left", "a▮\n\nb"),
+        // An input of one line that is scrolled sideways.
+        (1, "abcdefghijk", "shift+left shift+left", "cdefghi[jk"),
+    ] {
+        let seen = with_cursor(9, prompt(value, max_lines), keys);
+        assert_eq!(seen, expected, "{value:?} {keys}");
+    }
+    let colored = with(
+        prompt("abc", 1),
+        json!({"style": {"selection_bg": {"indexed": 4}}}),
+    );
+    let mut screen = Screen::with(5, 1, colored);
+    screen.press("left shift+left");
+    let bytes = screen.resize(6, 1);
+    assert!(bytes.contains("a\x1b[0;7;48;5;4mb\x1b[0mc"), "{bytes:?}");
+}
+
+#[test]
 fn undo_and_redo_go_through_the_edits() {
     for (keys, expected) in [
         ("! ctrl+z", "hello|"),

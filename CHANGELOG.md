@@ -11,6 +11,7 @@
 - The prompt shows its cursor also behind a row that is full and at a space where a row wraps. It keeps its last column free for that.
 - A word too long for a row, such as a URL, wraps in the prompt wherever it stands; behind other words its end was cut off. In all texts, what follows such a word goes on in the same row.
 - An empty prompt with a placeholder shows its cursor.
+- What you select in the prompt with Shift is highlighted: in the color `selection_bg` of the input, or else with its colors reversed.
 
 - **Breaking:** Session restoration no longer enters the engine bus. Optional actor callback `read_old(rows, saved_count)` rebuilds local state before live delivery; `receive_msg` sees entries appended after the subscription cut. `nefor.bus.on_event` sees only new matching entries. `nefor.bus.on_entry(handler, start_position?)` reads raw entries from an inclusive one-based position when supplied, gives each handler its position, and returns the log end captured at registration. `set_resumed_predicate`, `on_fold`, `entry.historical`, and `before_attachment` are removed. Fresh and saved-session openings use the same `sessions.session_start`; refused openings use `sessions.transition_failed`.
 
