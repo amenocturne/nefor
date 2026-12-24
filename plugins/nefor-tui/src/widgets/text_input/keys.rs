@@ -5,11 +5,20 @@
 //! program. So do Esc, Tab, the function keys and the other chords.
 
 use crate::desc::WidgetDescription;
-use crate::find::{find_focused_path, instance_at_path};
+use crate::find::find_mut;
 use crate::instance::{InstanceState, WidgetInstance};
 use crate::key::KeyMessage;
 use crate::widgets::text_input::rows::{cursor_in_wrap_for, wrap_value};
 use crate::widgets::text_input::{allows_newline_insert, line_end, TextInputState};
+
+/// Whether keys go to a widget. When a view focuses several, the first gets
+/// them.
+pub(crate) fn is_focused(inst: &WidgetInstance) -> bool {
+    match &inst.desc {
+        WidgetDescription::TextInput { focused, key, .. } => *focused && key.is_some(),
+        _ => false,
+    }
+}
 
 /// Unhandled keys bubble to Lua; unhandled paste is discarded.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -208,10 +217,7 @@ pub(crate) fn apply_editing_key(state: &mut TextInputState, key: &KeyMessage) ->
 /// dispatch + reconcile + render — the user sees the text materialise
 /// character-by-character with visible lag (issue #36).
 pub fn route_paste(root: &mut WidgetInstance, text: &str) -> RouteDecision {
-    let Some(path) = find_focused_path(root) else {
-        return RouteDecision::Bubble;
-    };
-    let Some(inst) = instance_at_path(root, &path) else {
+    let Some(inst) = find_mut(root, &is_focused) else {
         return RouteDecision::Bubble;
     };
     let (target_key, on_change, max_lines) = match &inst.desc {
@@ -260,10 +266,7 @@ pub fn route_paste(root: &mut WidgetInstance, text: &str) -> RouteDecision {
 /// whether to bubble or absorb. Mutates the focused instance's state in
 /// place when absorbing.
 pub fn route_key(root: &mut WidgetInstance, key: &KeyMessage) -> RouteDecision {
-    let Some(path) = find_focused_path(root) else {
-        return RouteDecision::Bubble;
-    };
-    let Some(inst) = instance_at_path(root, &path) else {
+    let Some(inst) = find_mut(root, &is_focused) else {
         return RouteDecision::Bubble;
     };
     let WidgetDescription::TextInput {

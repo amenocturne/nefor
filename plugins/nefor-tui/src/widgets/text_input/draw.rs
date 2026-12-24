@@ -2,8 +2,11 @@
 
 use crate::desc::{Style, TextInputStyle, WidgetDescription};
 use crate::frame::{char_width, styled, text_width, FrameBuffer};
+use crate::input_protocol::ScrollPosition;
 use crate::instance::{InstanceState, WidgetInstance};
 use crate::layout::{Constraints, Rect, Size};
+use crate::widgets::text_input::rows::soft_wrapped_line_count;
+use crate::widgets::text_input::TextInputState;
 
 pub(crate) fn layout_text_input(inst: &mut WidgetInstance, c: Constraints) -> Size {
     let WidgetDescription::TextInput {
@@ -138,6 +141,29 @@ pub(crate) fn sync_multi_line_scroll_y(
         new_scroll = cursor_row_u + 1 - visible;
     }
     st.scroll_y = new_scroll.min(u16::MAX as u32) as u16;
+}
+
+/// Look at other rows than the one of the cursor, until the next key.
+pub(crate) fn scroll_rows(
+    state: &mut TextInputState,
+    min_lines: u16,
+    max_lines: u16,
+    rows: i32,
+) -> ScrollPosition {
+    let (value, width) = (&state.last_value, state.viewport_width);
+    let viewport_height = visible_line_count(value, min_lines, max_lines, width);
+    let total = soft_wrapped_line_count(value, width).min(u16::MAX.into()) as u16;
+    let scroll_y_max = total.saturating_sub(viewport_height);
+    if scroll_y_max > 0 {
+        let row = i32::from(state.scroll_y) + rows;
+        state.scroll_y = row.clamp(0, scroll_y_max.into()) as u16;
+        state.manual_scroll = true;
+    }
+    ScrollPosition {
+        scroll_y: state.scroll_y,
+        scroll_y_max,
+        viewport_height,
+    }
 }
 
 pub(crate) fn paint_text_input(inst: &mut WidgetInstance, rect: Rect, out: &mut FrameBuffer) {

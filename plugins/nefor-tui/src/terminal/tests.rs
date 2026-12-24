@@ -360,10 +360,9 @@ fn selection_keeps_its_anchor_outside_the_viewport_during_drag_autoscroll() {
                 edge,
             ),
         ]);
-        assert!(t.engine.has_drag_auto_scroll_latch());
         for _ in 0..7 {
             t.engine.advance_time(Duration::from_secs(1));
-            assert!(t.engine.drive_drag_auto_scroll_tick());
+            t.engine.tick();
             t.paint();
         }
         let anchor = format!("row {:02}", offset + start);
@@ -373,7 +372,6 @@ fn selection_keeps_its_anchor_outside_the_viewport_during_drag_autoscroll() {
             if edge == 0 { 0 } else { 5 },
             edge,
         )]);
-        assert!(!t.engine.has_drag_auto_scroll_latch());
         let events = t.input();
         let release = events.last().unwrap();
         assert_eq!(release["kind"], "mouse.release");
@@ -385,8 +383,8 @@ fn selection_keeps_its_anchor_outside_the_viewport_during_drag_autoscroll() {
                 .collect::<Vec<_>>()
                 .join("\n")
         );
-        t.engine.advance_time(Duration::from_secs(1));
-        assert!(!t.engine.drive_drag_auto_scroll_tick());
+        t.paint();
+        assert!(!t.engine.wants_tick());
     }
 }
 
@@ -460,7 +458,7 @@ fn time_alone_redraws_only_for_the_next_animation_frame() {
     );
     t.paint();
     assert!(t.engine.wants_tick());
-    t.engine.advance_animations();
+    t.engine.tick();
     assert!(t.engine.render_if_dirty().is_none());
     t.engine.advance_time(Duration::from_secs(60));
     t.paint();

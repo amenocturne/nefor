@@ -53,10 +53,7 @@ pub async fn run(
                 pump_terminal_events(&mut engine, &mut tty, &mut last_render, [event])?;
             }
             _ = tick.tick(), if engine.wants_tick() => {
-                engine.advance_animations();
-                if engine.has_drag_auto_scroll_latch() {
-                    engine.drive_drag_auto_scroll_tick();
-                }
+                engine.tick();
             }
         }
         send_input(&mut engine, &out)?;

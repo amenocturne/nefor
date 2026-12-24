@@ -134,7 +134,13 @@ pub(crate) fn paint_scrollable(
         width: state.content_width(scrollbar, rect.width),
         height: state.content_height,
     };
-    let mut window = FrameBuffer::part(content.width, rect.height, state.scroll_y);
+    let mut window = FrameBuffer::part(
+        Size {
+            width: content.width,
+            height: rect.height,
+        },
+        state.scroll_y,
+    );
     paint(child, Rect::whole(content), &mut window);
     let cols = usize::from(rect.col)..usize::from(rect.col + content.width);
     for (row, shown) in rect.rows().zip(&mut window.lines) {

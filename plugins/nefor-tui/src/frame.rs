@@ -6,6 +6,7 @@ use std::sync::Arc;
 use unicode_width::UnicodeWidthChar;
 
 use crate::desc::{Span, Style};
+use crate::layout::Size;
 
 /// One character of a text to draw, or of a row of the screen.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -62,14 +63,14 @@ pub struct FrameBuffer {
 }
 
 impl FrameBuffer {
-    pub fn new(width: u16, height: u16) -> Self {
-        Self::part(width, height, 0)
+    pub fn new(size: Size) -> Self {
+        Self::part(size, 0)
     }
 
-    pub fn part(width: u16, height: u16, first_row: u16) -> Self {
-        let line = vec![StyledChar::blank(); width.into()];
+    pub fn part(size: Size, first_row: u16) -> Self {
+        let line = vec![StyledChar::blank(); size.width.into()];
         Self {
-            lines: vec![line; height.into()],
+            lines: vec![line; size.height.into()],
             first_row: first_row.into(),
         }
     }
