@@ -55,15 +55,10 @@ pub(crate) fn is_table(value: &Value) -> bool {
     matches!(value, Value::Array(_) | Value::Object(_))
 }
 
-/// A JSON number that is an integer, as Lua's `value % 1 == 0` sees it.
+/// The integer a JSON number stands for, by the rule MAG reads an `Int` with.
 pub(crate) fn as_integer(value: &Value) -> Option<i64> {
     match value {
-        Value::Number(number) => number.as_i64().or_else(|| {
-            number
-                .as_f64()
-                .filter(|float| float.fract() == 0.0 && float.is_finite())
-                .map(|float| float as i64)
-        }),
+        Value::Number(number) => mag::json::json_number_to_i64(number),
         _ => None,
     }
 }

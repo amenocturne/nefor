@@ -134,6 +134,14 @@ fn materialize_binds_params_relocates_references_and_names_nodes() {
 }
 
 #[test]
+fn an_integer_parameter_fits_the_range_of_int() {
+    assert_eq!(as_integer(&json!(3.0)), Some(3));
+    assert_eq!(as_integer(&json!(1.5)), None);
+    assert_eq!(as_integer(&json!(1e300)), None);
+    assert_eq!(as_integer(&json!(9_223_372_036_854_775_808_u64)), None);
+}
+
+#[test]
 fn materialize_rejects_duplicate_ids() {
     let local = json!({"constructor": "LocalActorRef", "value": {"slot": "a"}});
     let port = json!({"endpoint": local, "type_id": "S", "wire": "in"});
