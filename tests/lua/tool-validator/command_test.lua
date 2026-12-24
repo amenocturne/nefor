@@ -122,9 +122,9 @@ for problem, changes in pairs { -- what a config forgot is said when it starts
   ["requires a non-empty `classifier` executable path"] = { classifier = false },
   ["`submit` is not defined; it runs the classifier"] = { submit = false },
 } do
-  local ok, err = pcall(build, changes)
-  eq(ok, false, problem)
-  has(err, problem)
+  local built, err = build(changes)
+  eq(built, nil, problem)
+  has(err.message, problem)
 end
 
 -- === A program with its arguments, as a command ===

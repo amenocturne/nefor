@@ -36,18 +36,17 @@
 -- ## Asking the user
 --
 -- The gate asks with `chat.tool.permission_request` when its decision table
--- says so. The actor built here is the only consumer of that envelope and
--- forwards it to the chat surface as `chat.tool.popup_request { id, tool,
--- args, reason?, approval_policy? }`. It decides nothing: which calls are
--- asked about is the gate's table, and what a call means is its tool's
--- decision function. A composition that wants another way of asking replaces
--- this actor.
+-- says so. The actor built here forwards that to the chat as
+-- `chat.tool.popup_request { id, tool, args, reason?, approval_policy? }`. It
+-- decides nothing: which calls are asked about is the gate's table, and what a
+-- call means is its tool's decision function. A composition that wants another
+-- way of asking replaces this actor.
 --
 -- ## Build options
 --
 -- `build{ classifier, classifier_args, submit, command_fastpaths }` returns
--- the actor spec with `classify_command` and `classify_argv` on it. All four
--- are required:
+-- the actor spec with `classify_command` and `classify_argv` on it, or nil and
+-- what is wrong with the options. All four are required:
 --   * `classifier` — the classifier executable, normally resolved by
 --     the package that ships it.
 --   * `classifier_args` — `{ [policy] = { flags } }`, the classifier flags
@@ -69,131 +68,85 @@ local event        = require("core.event")
 local approval     = require("nefor.tool_approval")
 local shell        = require("nefor.shell")
 
-
 local SOURCE_NAME = "tool-validator"
 
-local function copy_list(list)
-  local out = {}
-  for index, value in ipairs(list) do out[index] = value end
-  return out
-end
-
--- The classifier arguments for every policy, exactly as configured. Nothing
--- is supplied for a policy the configuration left out.
-local function classifier_args(opts)
-  local configured = opts.classifier_args
-  if type(configured) ~= "table" then
-    error("tool-validator: `classifier_args` is not defined; it maps every approval policy ("
-      .. table.concat(approval.POLICIES, ", ") .. ") to the classifier's flags", 0)
+local function flags_problem(by_policy)
+  if type(by_policy) ~= "table" then
+    return "`classifier_args` is not defined; it maps every approval policy ("
+      .. table.concat(approval.POLICIES, ", ") .. ") to the classifier's flags"
   end
-  for policy in pairs(configured) do
+  for policy in pairs(by_policy) do
     if not approval.is_policy(policy) then
-      error("tool-validator: `classifier_args` names unknown approval policy `" .. tostring(policy) .. "`", 0)
+      return "`classifier_args` names unknown approval policy `" .. tostring(policy) .. "`"
     end
   end
-  local by_policy = {}
   for _, policy in ipairs(approval.POLICIES) do
-    local args = configured[policy]
-    if type(args) ~= "table" then
-      error("tool-validator: `classifier_args` does not define the " .. policy .. " policy", 0)
-    end
-    for key, argument in pairs(args) do
-      if math.type(key) ~= "integer" or type(argument) ~= "string" then
-        error("tool-validator: `classifier_args." .. policy .. "` must be a list of strings", 0)
+    local flags = by_policy[policy]
+    if type(flags) ~= "table" then return "`classifier_args` does not define the " .. policy .. " policy" end
+    for key, flag in pairs(flags) do
+      if math.type(key) ~= "integer" or type(flag) ~= "string" then
+        return "`classifier_args." .. policy .. "` must be a list of strings"
       end
     end
-    by_policy[policy] = copy_list(args)
   end
-  return by_policy
 end
 
--- build{ classifier, classifier_args, submit, command_fastpaths } -> actor spec.
-local function build(opts)
-  opts = opts or {}
-
-  local command_fastpaths = opts.command_fastpaths
-  if type(command_fastpaths) ~= "table" then
-    error("tool-validator: `command_fastpaths` is not defined; pass a list of predicates, or {} for none", 0)
+local function options_problem(opts)
+  if type(opts.command_fastpaths) ~= "table" then
+    return "`command_fastpaths` is not defined; pass a list of predicates, or {} for none"
   end
-
   if type(opts.classifier) ~= "string" or opts.classifier == "" then
-    error("tool-validator: build requires a non-empty `classifier` executable path", 0)
+    return "build requires a non-empty `classifier` executable path"
   end
-  local args_by_policy = classifier_args(opts)
-  local submit = opts.submit
-  if type(submit) ~= "function" then
-    error("tool-validator: `submit` is not defined; it runs the classifier", 0)
-  end
+  if type(opts.submit) ~= "function" then return "`submit` is not defined; it runs the classifier" end
+  return flags_problem(opts.classifier_args)
+end
 
-  -- What running `command` means for a caller with approval policy `policy`:
-  -- `safe`, `unsure` or `denied`, with a reason for the last two. The exit
-  -- contract is 0 = approve, 1 = defer, 2 = deny. It returns nil and a message
-  -- when there is nothing to decide from: no command text, an unknown policy,
-  -- a classifier that cannot be run, or an exit status outside the contract.
-  -- `command_fastpaths` predicates `function(command, policy) -> bool` get
-  -- first refusal so a config can approve narrow, self-limited commands
-  -- without widening a classifier stack.
+local function build(opts)
+  local problem = options_problem(opts)
+  if problem then return nil, { code = "invalid_classifier_settings", message = "tool-validator: " .. problem } end
+
   local function classify_command(policy, command)
-    local args = args_by_policy[policy]
-    if not args then return nil, "unknown approval policy `" .. tostring(policy) .. "`" end
+    local flags = opts.classifier_args[policy]
+    if not flags then return nil, "unknown approval policy `" .. tostring(policy) .. "`" end
     if type(command) ~= "string" or command == "" then return nil, "there is no command text to classify" end
-    for _, pred in ipairs(command_fastpaths) do
-      if pred(command, policy) then return approval.safe end
+    for _, is_safe in ipairs(opts.command_fastpaths) do
+      if is_safe(command, policy) then return approval.safe end
     end
-    local outcome, detail = submit({ opts.classifier, table.unpack(args) }, command)
+    local outcome, detail = opts.submit({ opts.classifier, table.unpack(flags) }, command)
     if outcome == "safe" then return approval.safe end
     if outcome == "unsure" then
-      if policy == approval.ReadOnly then return approval.unsure, "not shown to be read-only" end
-      return approval.unsure, "not shown to be safe"
+      return approval.unsure, policy == approval.ReadOnly and "not shown to be read-only" or "not shown to be safe"
     end
     if outcome == "denied" then return approval.denied, "forbidden by the command classifier" end
     return nil, "the command could not be classified: " .. (detail or "invalid classifier outcome")
       .. ". Recovery: reinstall or repair the composition-managed command classifier, then retry."
   end
 
-  -- The same question for a program run from an argument vector without a
-  -- shell: the vector is written as the equivalent shell command, every
-  -- element quoted, and classified as that command.
   local function classify_argv(policy, argv)
-    local command, problem = shell.quote_argv(argv)
-    if not command then return nil, "the argument vector cannot be classified: " .. problem end
+    local command, unquotable = shell.quote_argv(argv)
+    if not command then return nil, "the argument vector cannot be classified: " .. unquotable end
     return classify_command(policy, command)
-  end
-
-  -- The gate asks; the chat surface shows the question.
-  local function handle_permission_request(body)
-    local id = body.id
-    if type(id) ~= "string" or #id == 0 then return end
-    local tool = body.tool or body.name
-    if type(tool) ~= "string" or #tool == 0 then return end
-    envelope.emit_as(SOURCE_NAME, nil, approval_protocol.permission_requested {
-      id   = id,
-      tool = tool,
-      args = body.args,
-      reason = body.reason,
-      approval_policy = body.approval_policy,
-    })
   end
 
   local function receive_msg(entry)
     if entry.origin == "step" and entry.target ~= nil then return end
-    local evt = event.decode(entry)
-    if evt == nil then return end
-    local body = evt.body
-    if evt.kind ~= approval_protocol.gate_permission_requested.kind then return end
-    handle_permission_request(body)
+    local message = event.decode(entry)
+    if not message or message.kind ~= approval_protocol.gate_permission_requested.kind then return end
+    local question = message.body
+    envelope.emit_as(SOURCE_NAME, nil, approval_protocol.permission_requested {
+      id = question.id, tool = question.tool, args = question.args,
+      reason = question.reason, approval_policy = question.approval_policy,
+    })
   end
 
   return {
     name        = SOURCE_NAME,
     receive_msg = receive_msg,
-    send_msg    = function(_) end,
 
     classify_command = classify_command,
     classify_argv    = classify_argv,
   }
 end
 
-return {
-  build = build,
-}
+return { build = build }

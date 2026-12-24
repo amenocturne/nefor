@@ -24,14 +24,12 @@ local M = {}
 -- What running a command means. `da`, a classifier that knows shell commands, answers
 -- with the flags of config/classifier.lua.
 local function command_judge(settings, classifier)
-  local ok, judge = pcall(require("libs.tool-validator").build, {
+  return require("libs.tool-validator").build {
     classifier = classifier,
     classifier_args = require("config.classifier"),
     command_fastpaths = {}, -- config/classifier.lua says it all
     submit = require("libs.tool-validator.local-process").submit(nefor.spawn, nefor.process.after, settings.classifier_timeout_ms),
-  })
-  if not ok then return nil, { code = "invalid_classifier_settings", message = tostring(judge) } end
-  return judge
+  }
 end
 
 -- What a step of a workflow means, by its action. Other nodes of a workflow do nothing
