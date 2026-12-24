@@ -56,10 +56,6 @@ function M.new()
       if fault then return nil, fault end
       return projection.conversation(store:peek(id))
     end,
-    accepted_compaction = function(_, id, request_id, sequence)
-      if fault then return nil, fault end
-      return projection.accepted_compaction(store:peek(id), request_id, sequence)
-    end,
   }
 end
 

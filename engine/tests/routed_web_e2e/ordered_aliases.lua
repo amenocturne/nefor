@@ -5,28 +5,18 @@ local emit = require('core.envelope').emit_as
 local protocol = require('nefor.provider_protocol')
 actor.install()
 
-local shared = not OWNED and require('libs.conversation-manager.service').new()
 local selected, model, cid, seq = 'alias-a', 'gpt-test', 'ordered-conversation', 0
 for _, name in ipairs({ 'alias-a', 'alias-b' }) do
   actor.spawn(require('libs.compositors.provider').new(name, function(hooks)
     return require('chatgpt').start { name = name, program = PROVIDER_BINARY, base_url = ENDPOINT,
       token = 'witness-' .. name, on_ready = hooks.on_ready, on_account = hooks.on_account }
-  end, { conversations = shared and shared:reader() or require('libs.provider-history').new {} }))
+  end, { conversations = require('libs.provider-history').new() }))
 end
 
 local function fact(kind, fields)
   seq = seq + 1
-  fields.kind, fields.event_id, fields.conversation_id = kind, 'fact-' .. seq, cid
-  local event
-  if OWNED then
-    fields.sequence = seq
-    event = fields
-  else
-    local state, err, _
-    state, err, _, event = shared:writer():append(fields)
-    assert(state, err and err.code)
-  end
-  emit('conversation-manager', nil, { kind = 'conversation.fact.recorded', session_id = 's', event = event })
+  fields.kind, fields.event_id, fields.conversation_id, fields.sequence = kind, 'fact-' .. seq, cid, seq
+  emit('conversation-manager', nil, { kind = 'conversation.fact.recorded', session_id = 's', event = fields })
 end
 local function message(id, text)
   fact('message_started', { message_id = id, role = 'user' })
@@ -55,9 +45,8 @@ actor.spawn { name = 'ordered-alias-driver', receive_msg = function(entry)
     fact('created', { provenance = { provider = selected, model = model } })
     message('before', 'before first request')
     generate('first')
-    -- In the owned branch the later fact is already on the broker log when
-    -- the first invocation is read; the shared run supplies the exact prefix.
-    if OWNED then message('after', 'after first request') end
+    -- This is on the bus already when the provider reads the first request.
+    message('after', 'after first request')
   elseif b.kind == protocol.event_reported.kind then
     local id = b.request_id
     if not target[id] or b.provider ~= target[id] then finish(1, 'unexpected provider event: ' .. nefor.json.encode(b)); return end
@@ -68,7 +57,6 @@ actor.spawn { name = 'ordered-alias-driver', receive_msg = function(entry)
       assert(observed:flush())
     end
     if b.event == 'completed' and id == 'first' then
-      if not OWNED then message('after', 'after first request') end
       selected = 'alias-b'
       generate('second')
     elseif b.event == 'completed' and id == 'second' then

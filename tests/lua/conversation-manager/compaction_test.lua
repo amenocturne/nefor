@@ -1,85 +1,57 @@
-local manager = require("libs.conversation-manager")
-local domain = manager.domain
-local function eq(a, b) assert(domain.equal(a, b), "values differ: " .. tostring(a) .. " / " .. tostring(b)) end
+-- What a provider is asked to compact: the conversation as it was when it accepted
+-- the compaction. The provider reads the same rows as everybody, in the same order,
+-- so its own copy is just that.
+local T = dofile(_repo_root .. "/tests/lua/conversation-manager/harness.lua")
+local json, eq = nefor.json, T.eq
+local said = {}
+nefor.engine = { now = function() return "t" end, send = function(payload) said[#said + 1] = json.decode(payload).body end }
 
--- What a provider is asked to compact: the conversation as it was when it accepted the
--- compaction, whatever has happened to it since.
-local json = nefor.json
-local parity = dofile(_repo_root .. "/tests/lua/conversation-manager/compaction_parity_fixture.lua")
-local provider = parity.provider
-local published = {}
-local old_engine = nefor.engine
-nefor.engine = {
-  now = function() return "t" end,
-  send = function(payload) published[#published + 1] = json.decode(payload).body end,
-}
-
-for _, compatible in ipairs({ true, false }) do
-  local case = parity.new(compatible, json.decode('{"service_tier":"fast","opaque":{"empty":[]}}'))
-  local id, event, accepted = case.id, case.event, case.accepted
-  local expected = parity.request(case.baseline)
-  eq(expected.options, json.decode('{"service_tier":"fast","opaque":{"empty":[]}}'))
-
-  local function new_actor()
-    local asked = {}
-    local spec = require("libs.compositors.provider").new(provider, function()
-      return { compact = function(_, question, on_event)
-        asked[#asked + 1] = { request = question, on_event = on_event }
-        return { cancel = function() end }
-      end }
-    end, { conversations = case.reader })
-    return spec, asked
-  end
-  local function notify(spec, notification)
-    spec.receive_msg { origin = "step",
-      payload = json.encode { type = "event", from = "conversation-manager", body = notification } }
-  end
-  local function assert_parity(stage)
-    local input = assert(case.reader:accepted_compaction(id, event.request_id, event.sequence))
-    assert(domain.equal(input, case.baseline), id .. ": accepted input changed after " .. stage)
-    local spec, asked = new_actor()
-    notify(spec, accepted)
-    assert(#asked == 1 and domain.equal(asked[1].request, expected), id .. ": request after " .. stage)
-  end
-
-  assert_parity("acceptance")
-  case.add_late_facts()
-  assert(not domain.equal(parity.request(case.live_input()), expected),
-    "the late completion must change the live provider input")
-  assert_parity("late close and tail growth")
-
-  local spec, asked = new_actor()
-  published = {}
-  notify(spec, accepted)
-  eq(#asked, 1)
-  local checkpoint = { provider = provider, model = parity.model, format = parity.format,
-    artifact = { items = { { type = "compaction", encrypted_content = "advanced artifact" } } } }
-  asked[1].on_event { kind = "completed", checkpoint = checkpoint }
-  eq(#published, 1)
-  eq(published[1].kind, "conversation.context.compact.complete")
-  eq(published[1].request_id, event.request_id)
-  case.fact("context_compaction_completed", published[1])
-  eq(case.live().pending_compaction, nil)
-  eq(case.live().compaction.request_id, event.request_id)
-  assert_parity("checkpoint advance")
-  case.replace_branch()
-  eq(case.live().compaction.request_id, "seed")
-  assert_parity("rewind and branch replacement")
-
-  local unreadable = case.recorded(case.admit("unreadable", case.live().history_length))
-  local prefix_msg = case.prefix_message()
-  local completed_sequence = prefix_msg.completed_sequence
-  -- Simulate a missing historical closure after a valid acceptance.
-  prefix_msg.completed_sequence = nil
-  published = {}
-  notify(spec, unreadable)
-  prefix_msg.completed_sequence = completed_sequence
-  eq(#asked, 1)
-  eq(#published, 1)
-  eq(published[1].kind, "conversation.context.compact.failed")
-  eq(published[1].request_id, "unreadable")
-  eq(published[1].error.code, "compaction_prefix_incomplete")
-  case.fact("context_compaction_failed", published[1])
-  eq(case.live().pending_compaction, nil)
+local asked = {}
+local actor = require("libs.compositors.provider").new("p", function()
+  return { compact = function(_, request, on_event)
+    asked[#asked + 1] = { request = request, on_event = on_event }
+    return { cancel = function() end }
+  end }
+end, { conversations = require("libs.provider-history").new() })
+local function record(event)
+  actor.receive_msg(T.row({ kind = "conversation.fact.recorded", event = event }, "conversation-manager"))
 end
-nefor.engine = old_engine
+local function texts(messages)
+  local out = {}
+  for i, message in ipairs(messages) do out[i] = message.content end
+  return out
+end
+
+local chat = T.chat("c", nil, record)
+chat.message("prefix", "user", "prefix")
+local first = chat.compact("first", 1)
+eq(texts(asked[1].request.messages), { "prefix" })
+eq(asked[1].request.shortened, nil)
+chat.add("context_compaction_completed", chat.compacted(first))
+
+-- The second one, while an answer is still coming.
+chat.add("message_started", { message_id = "late", role = "assistant" })
+chat.add("content_chunk_appended", { message_id = "late", chunk = { kind = "text", data = "late" } })
+chat.message("tail", "user", "tail")
+local options = json.decode '{"service_tier":"fast","opaque":{"empty":[]}}'
+chat.compact("second", 2, { provider_options = options })
+chat.add("message_completed", { message_id = "late" })
+chat.message("newer", "user", "newer")
+eq(#asked, 2)
+local request = asked[2].request
+eq({ request.model, request.conversation, request.options, texts(request.messages) }, { "m", "c", options, { "prefix", "tail" } })
+eq({ request.shortened.checkpoint.artifact.data, texts(request.shortened.messages) }, { "first", { "tail" } })
+
+local checkpoint = { provider = "p", model = "m", format = "f", artifact = { data = "second" } }
+asked[2].on_event { kind = "completed", checkpoint = checkpoint }
+eq({ #said, said[1].kind, said[1].request_id, said[1].checkpoint },
+  { 1, "conversation.context.compact.complete", "second", checkpoint })
+said[1].kind = nil
+chat.add("context_compaction_completed", said[1])
+eq(chat.context().compaction.request_id, "second")
+
+-- When its copy has missed something, it says so instead.
+actor.receive_msg(T.row({ kind = "conversation.fact.recorded", event = { kind = "context_compaction_requested", sequence = 9,
+  event_id = "gap", conversation_id = "unknown", request_id = "third", provider = "p", model = "m" } }, "conversation-manager"))
+eq({ #asked, said[2].kind, said[2].request_id, said[2].error.code },
+  { 2, "conversation.context.compact.failed", "third", "noncontiguous_sequence" })

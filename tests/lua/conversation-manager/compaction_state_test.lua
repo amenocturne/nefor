@@ -76,10 +76,6 @@ do
   chat.message("rules", "system", "rules")
   chat.message("first", "user", "first")
   chat.message("second", "user", "second")
-  local function accepted(request_id, sequence)
-    return (T.projection.accepted_compaction(chat.state(), request_id, sequence))
-  end
-
   local stopped = chat.compact("stopped", 3)
   chat.refuses("compaction_pending", "context_compaction_requested", chat.compaction("at once", 3))
   chat.refuses("stale_compaction_binding", "context_compaction_completed", chat.compacted(stopped, { provider = "other" }))
@@ -93,12 +89,8 @@ do
   eq(chat.context({ view = "model" }).safe_history_cutoff, 3)
   chat.refuses("unsafe_history_cutoff", "context_compaction_requested", chat.compaction("unsafe", 4))
   local request = chat.compaction("safe", 3, { trigger = "self", tool_call_id = "self", provider_options = { service_tier = "fast" } })
-  local _, recorded = chat.add("context_compaction_requested", request)
-  local input = assert(accepted("safe", recorded.sequence))
-  eq(T.texts(input.context.messages), { "rules", "first", "second" })
-  eq({ input.request.provider_options.service_tier, input.context.tail_messages }, { "fast" })
-  eq(accepted("safe", recorded.sequence - 1), nil)
-
+  chat.add("context_compaction_requested", request)
+  eq(T.texts(chat.context({ history_cutoff = 3 }).messages), { "rules", "first", "second" })
   chat.add("context_compaction_completed", chat.compacted(request))
   chat.add("tool_result_recorded", { exchange_id = "x:self", result = { status = "compacted" } })
   chat.add("message_started", { message_id = "result", role = "tool", tool_call_id = "self" })
@@ -108,15 +100,13 @@ do
   eq({ #context.messages, #context.tail_messages }, { 5, 2 })
   eq(context.tail_messages[1].tool_calls[1].id, context.tail_messages[2].tool_call_id)
   eq(chat.context { provider = "p", model = "other" }.compaction, nil)
-  eq(accepted("safe", recorded.sequence), input)
 
   chat.add("context_compaction_completed", chat.compacted(chat.compact("again", 5),
     { optional_usage = { kind = "completed_response", total_tokens = 7 } }))
   eq(chat.context().latest_response_usage.total_tokens, 7)
   -- A checkpoint of five messages is no use for the first two.
-  _, recorded = chat.add("context_compaction_requested", chat.compaction("short", 2))
-  local prefix = accepted("short", recorded.sequence).context
-  eq({ #prefix.messages, prefix.compaction, prefix.tail_messages }, { 2 })
+  local prefix = chat.context({ history_cutoff = 2 })
+  eq({ #prefix.messages, prefix.compaction }, { 2 })
   chat.reopens()
 end
 

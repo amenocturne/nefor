@@ -290,16 +290,16 @@ local function compactions(provider)
   local function start(request)
     local failure = unsupported()
     if failure then return fail(request, failure) end
-    -- The conversation as it was when it accepted the compaction. By now it
-    -- can hold a sibling's tool result or a newer checkpoint.
-    local input, unreadable = provider.conversations:accepted_compaction(
-      request.conversation_id, request.request_id, request.sequence)
-    if not input then return fail(request, unreadable) end
+    -- This provider has read as far as this fact, so its copy of the conversation is what
+    -- the compaction was accepted for.
+    local context, unavailable = provider.conversations:context(request.conversation_id,
+      { provider = name, model = request.model, history_cutoff = request.history_cutoff })
+    if not context then return fail(request, unavailable) end
     running[request.request_id] = true
     local handle = client:compact({
       model = request.model,
-      messages = input.context.messages,
-      shortened = shortened(input.context),
+      messages = context.messages,
+      shortened = shortened(context),
       conversation = request.conversation_id,
       -- The service takes them for a part of the conversation. Which of them its agent has
       -- is not known here.

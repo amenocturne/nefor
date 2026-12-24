@@ -398,20 +398,14 @@ fn advertisement_gate_lua_dispatcher_client_and_outer_result_run_cross_process()
 }
 
 #[test]
-fn accepted_compaction_input_has_native_http_byte_parity() {
+fn a_provider_compacts_the_conversation_as_it_was_and_goes_on_from_the_checkpoint() {
     for compatible in [true, false] {
-        assert_native_compaction_parity(compatible, false);
+        compact_and_go_on(compatible);
     }
 }
 
-#[test]
-fn private_provider_history_compacts_the_same_accepted_native_bytes() {
-    for compatible in [true, false] {
-        assert_native_compaction_parity(compatible, true);
-    }
-}
-
-fn assert_native_compaction_parity(compatible: bool, local_history: bool) {
+/// `compatible`: whether the model can read the checkpoint that the conversation has.
+fn compact_and_go_on(compatible: bool) {
     let scratch = root().join("tmp");
     fs::create_dir_all(&scratch).expect("scratch directory");
     let directory = tempfile::tempdir_in(scratch).expect("tempdir");
@@ -424,9 +418,7 @@ fn assert_native_compaction_parity(compatible: bool, local_history: bool) {
     let (done, stop) = mpsc::channel::<()>();
     let server_thread = thread::spawn(move || {
         let mut captured = Vec::new();
-        let expected = if local_history { 4 } else { 2 };
-        while captured.len() < expected && matches!(stop.try_recv(), Err(mpsc::TryRecvError::Empty))
-        {
+        while captured.len() < 3 && matches!(stop.try_recv(), Err(mpsc::TryRecvError::Empty)) {
             let Some(mut request) = server
                 .recv_timeout(Duration::from_millis(100))
                 .expect("receive fixture request")
@@ -452,7 +444,7 @@ fn assert_native_compaction_parity(compatible: bool, local_history: bool) {
                     .read_to_string(&mut raw)
                     .expect("read POST body");
                 captured.push(raw);
-                if captured.len() > 2 {
+                if captured.len() > 1 {
                     (concat!(
                         "data: {\"type\":\"response.output_text.delta\",\"delta\":\"fresh answer\"}\n\n",
                         "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"follow-up\",\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}}\n\n",
@@ -483,7 +475,7 @@ fn assert_native_compaction_parity(compatible: bool, local_history: bool) {
     fs::write(
         config.join("init.lua"),
         format!(
-            "ROOT=\"{}\"\nPROVIDER_BINARY=\"{}\"\nENDPOINT=\"http://{address}\"\nCOMPATIBLE={compatible}\nLOCAL_HISTORY={local_history}\n{}",
+            "ROOT=\"{}\"\nPROVIDER_BINARY=\"{}\"\nENDPOINT=\"http://{address}\"\nCOMPATIBLE={compatible}\n{}",
             lua_string(&root()),
             lua_string(&provider),
             include_str!("routed_web_e2e/compact.lua"),
@@ -497,15 +489,9 @@ fn assert_native_compaction_parity(compatible: bool, local_history: bool) {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
-    if local_history {
-        eprintln!("{}", String::from_utf8_lossy(&output.stderr));
-    }
     let captured = server_thread.join().expect("loopback fixture thread");
-    assert_eq!(captured.len(), if local_history { 4 } else { 2 });
-    let (baseline, reconstructed) = (&captured[0], &captured[1]);
-
-    assert_eq!(baseline.as_bytes(), reconstructed.as_bytes(), "wire parity, compatible={compatible}:\nbaseline: {baseline}\nreconstructed: {reconstructed}");
-    let request: Value = serde_json::from_str(baseline).expect("Responses request");
+    assert_eq!(captured.len(), 3);
+    let request: Value = serde_json::from_str(&captured[0]).expect("Responses request");
     let user = |text| json!({"type":"message", "role":"user", "content":[{"type":"input_text", "text":text}]});
     let first = if compatible {
         json!({"type":"compaction", "encrypted_content":"seed artifact"})
@@ -516,46 +502,37 @@ fn assert_native_compaction_parity(compatible: bool, local_history: bool) {
         request["input"],
         json!([first, user("accepted \"tail\"\\\r\n\t雪 "), {"type":"compaction_trigger"}])
     );
-    assert!(baseline.contains(r#"accepted \"tail\"\\\r\n\t雪 "#));
-    if local_history {
-        let checkpoint_turn: Value =
-            serde_json::from_str(&captured[2]).expect("checkpoint follow-up");
-        // A message opened before acceptance closes later; the stock
-        // context still includes the accepted user tail exactly once along
-        // with the newer turn, not the pre-checkpoint prefix.
-        assert_eq!(
-            checkpoint_turn["input"],
-            json!([
-                {"type":"compaction", "encrypted_content":"sealed"},
-                user("accepted \"tail\"\\\r\n\t雪 "),
-                {"type":"message", "role":"assistant", "content":[{"type":"output_text", "text":"new tail"}]},
-            ]),
-            "{checkpoint_turn}"
-        );
-        let rewound_turn: Value = serde_json::from_str(&captured[3]).expect("rewound follow-up");
-        assert_eq!(
-            rewound_turn["input"][0], first,
-            "rewind follows the chosen branch"
-        );
-        assert!(captured[3].contains("replacement branch"), "{rewound_turn}");
-        assert!(
-            !captured[3].contains("sealed") && !captured[3].contains("new tail"),
-            "discarded branch leaked: {rewound_turn}"
-        );
-    }
+    assert!(captured[0].contains(r#"accepted \"tail\"\\\r\n\t雪 "#));
+    let checkpoint_turn: Value = serde_json::from_str(&captured[1]).expect("checkpoint follow-up");
+    // A message opened before acceptance closes later; the stock
+    // context still includes the accepted user tail exactly once along
+    // with the newer turn, not the pre-checkpoint prefix.
+    assert_eq!(
+        checkpoint_turn["input"],
+        json!([
+            {"type":"compaction", "encrypted_content":"sealed"},
+            user("accepted \"tail\"\\\r\n\t雪 "),
+            {"type":"message", "role":"assistant", "content":[{"type":"output_text", "text":"new tail"}]},
+        ]),
+        "{checkpoint_turn}"
+    );
+    let rewound_turn: Value = serde_json::from_str(&captured[2]).expect("rewound follow-up");
+    assert_eq!(
+        rewound_turn["input"][0], first,
+        "rewind follows the chosen branch"
+    );
+    assert!(captured[2].contains("replacement branch"), "{rewound_turn}");
+    assert!(
+        !captured[2].contains("sealed") && !captured[2].contains("new tail"),
+        "discarded branch leaked: {rewound_turn}"
+    );
 }
 
 #[test]
 fn private_histories_keep_same_model_provider_alias_invocations_distinct() {
-    let (shared, shared_events) = native_ordered_provider_aliases(false);
-    let (owned, owned_events) = native_ordered_provider_aliases(true);
-    assert_eq!(
-        owned, shared,
-        "two native request bodies and physical recipients"
-    );
-    assert_eq!(owned_events, shared_events, "identity and terminal deltas");
-    assert_eq!(owned.len(), 2, "one physical request per invocation");
-    for (index, (authorization, raw)) in owned.iter().enumerate() {
+    let (requests, events) = native_ordered_provider_aliases();
+    assert_eq!(requests.len(), 2, "one physical request per invocation");
+    for (index, (authorization, raw)) in requests.iter().enumerate() {
         let alias = if index == 0 { "alias-a" } else { "alias-b" };
         assert_eq!(authorization, &format!("Bearer witness-{alias}"));
         let request: Value = serde_json::from_str(raw).expect("native request");
@@ -577,7 +554,7 @@ fn private_histories_keep_same_model_provider_alias_invocations_distinct() {
         );
     }
     assert_eq!(
-        owned_events,
+        events,
         vec![
             json!({"provider":"alias-a","request_id":"first","event":"text_delta","text":"reply from alias-a"}),
             json!({"provider":"alias-a","request_id":"first","event":"completed"}),
@@ -587,7 +564,7 @@ fn private_histories_keep_same_model_provider_alias_invocations_distinct() {
     );
 }
 
-fn native_ordered_provider_aliases(owned: bool) -> (Vec<(String, String)>, Vec<Value>) {
+fn native_ordered_provider_aliases() -> (Vec<(String, String)>, Vec<Value>) {
     let scratch = root().join("tmp");
     fs::create_dir_all(&scratch).expect("scratch directory");
     let directory = tempfile::tempdir_in(scratch).expect("tempdir");
@@ -643,16 +620,23 @@ fn native_ordered_provider_aliases(owned: bool) -> (Vec<(String, String)>, Vec<V
     });
     let engine = binaries().join("nefor");
     let provider = binaries().join("chatgpt-provider");
-    fs::write(config.join("init.lua"), format!(
-        "ROOT=\"{}\"\nPROVIDER_BINARY=\"{}\"\nENDPOINT=\"http://{address}\"\nTRACE=\"{}\"\nOWNED={owned}\n{}",
-        lua_string(&root()), lua_string(&provider), lua_string(&trace), include_str!("routed_web_e2e/ordered_aliases.lua"),
-    )).expect("write isolated composition");
+    fs::write(
+        config.join("init.lua"),
+        format!(
+            "ROOT=\"{}\"\nPROVIDER_BINARY=\"{}\"\nENDPOINT=\"http://{address}\"\nTRACE=\"{}\"\n{}",
+            lua_string(&root()),
+            lua_string(&provider),
+            lua_string(&trace),
+            include_str!("routed_web_e2e/ordered_aliases.lua"),
+        ),
+    )
+    .expect("write isolated composition");
     let output = run_engine(config, config, &home, &engine, &trace);
     done.send(()).expect("stop loopback server");
     let captured = server_thread.join().expect("loopback fixture thread");
     assert!(
         output.status.success(),
-        "alias fixture engine failed (owned={owned}):\n{}\n{}",
+        "alias fixture engine failed:\n{}\n{}",
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );

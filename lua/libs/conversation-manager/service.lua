@@ -38,10 +38,6 @@ function M.new()
     return projection.context(store:peek(conversation_id), options)
   end
 
-  function reader:accepted_compaction(conversation_id, request_id, sequence)
-    return projection.accepted_compaction(store:peek(conversation_id), request_id, sequence)
-  end
-
   function reader:watermark(conversation_id)
     local conversation = store:peek(conversation_id)
     return conversation and conversation.last_sequence or nil

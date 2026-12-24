@@ -197,9 +197,8 @@ local function generation_selection_with_compaction(tokens, same_turn)
     assert(accepted, "the hard compaction request must be recorded before another model request")
     assert_eq(accepted.request_id, compact.request_id)
     local op = writer:owned(cid).compaction_by_id[accepted.request_id]
-    local reconstructed = assert(reader:accepted_compaction(cid, op.request_id, op.requested_sequence))
-    assert_eq(reconstructed.request.provider, "q")
-    assert_eq(reconstructed.request.model, "new")
+    assert_eq(op.provider, "q")
+    assert_eq(op.model, "new")
     manager({ kind = "conversation.context.compact.complete", conversation_id = cid,
       request_id = op.request_id, epoch_id = compact.epoch_id, history_id = compact.history_id,
       provider = "q", model = "new", compatibility = { provider = "q", model = "new", format = "fixture" },

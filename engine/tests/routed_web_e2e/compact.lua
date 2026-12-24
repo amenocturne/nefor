@@ -1,3 +1,4 @@
+-- A conversation is compacted and goes on, with the real program behind the provider.
 package.path = table.concat({
   ROOT .. "/lua/?.lua", ROOT .. "/lua/?/init.lua",
   ROOT .. "/plugins/chatgpt/lua/?/init.lua",
@@ -6,97 +7,78 @@ package.path = table.concat({
 
 local actor = require("core.actor")
 actor.install()
-
-local parity = dofile(ROOT .. "/tests/lua/conversation-manager/compaction_parity_fixture.lua")
 local emit = require("core.envelope").emit_as
-local local_history, record
-if LOCAL_HISTORY then
-  local_history = require("libs.provider-history").new()
-  local session_id = "compaction-parity"
-  emit("sessions", nil, { kind = "sessions.session_start", session_id = session_id, producer_id = "native-loopback" })
-  record = function(event)
-    emit("conversation-manager", nil, { kind = "conversation.fact.recorded",
-      session_id = session_id, duplicate = false, event = event })
-  end
-end
-local case = parity.new(COMPATIBLE, { service_tier = "fast" }, record)
-local provider = parity.provider
+local T = dofile(ROOT .. "/tests/lua/conversation-manager/harness.lua")
 
 local function finish(code, reason)
   io.stderr:write(reason, "\n")
   nefor.engine.exit(code)
 end
 
--- What the provider's own copy of the conversation says must be what the shared one says.
-local function checked(client)
-  local equal, stream = require("libs.conversation-manager").domain.equal, client.stream
-  function client:stream(request, on_event)
-    local stock = assert(case.reader:context(request.conversation))
-    assert(equal(request.messages, stock.messages), "messages differ from stock")
-    assert(equal(request.shortened, { checkpoint = stock.compaction.checkpoint, messages = stock.tail_messages }),
-      "the shortened conversation differs from stock")
-    return stream(self, request, on_event)
-  end
-  return client
-end
-
-local client
-actor.spawn(require("libs.compositors.provider").new(provider, function(hooks)
-  client = require("chatgpt").start {
-    name = provider, base_url = ENDPOINT, program = PROVIDER_BINARY, token = "synthetic-test-token",
+local history = require("libs.provider-history").new()
+actor.spawn(require("libs.compositors.provider").new("p", function(hooks)
+  return require("chatgpt").start {
+    name = "p", base_url = ENDPOINT, program = PROVIDER_BINARY, token = "synthetic-test-token",
     on_ready = hooks.on_ready, on_account = hooks.on_account, on_limits = hooks.on_limits,
   }
-  return LOCAL_HISTORY and checked(client) or client
-end, { conversations = local_history or case.reader }))
+end, { conversations = history }))
 
-local function baseline()
-  client:compact(parity.request(case.baseline), function(event)
-    if event.kind ~= "completed" then return finish(1, "acceptance baseline: " .. nefor.json.encode(event)) end
-    -- Delay acceptance until the live head advances to test whether the actor reads the
-    -- original sequence.
-    case.add_late_facts()
-    emit("conversation-manager", nil, case.accepted)
-  end)
+-- The conversation has a checkpoint already when the session opens.
+local opened = false
+local chat = T.chat("c", nil, function(event)
+  local recorded = { kind = "conversation.fact.recorded", session_id = "s", event = event }
+  if opened then return emit("conversation-manager", nil, recorded) end
+  history.observe(T.row(recorded, "conversation-manager"), true)
+end)
+
+local function compact()
+  local format = COMPATIBLE and "chatgpt.responses.compaction.v1" or "opaque.other.v1"
+  chat.message("prefix", "user", "prefix")
+  chat.add("context_compaction_completed", chat.compacted(chat.compact("seed", 1), {
+    compatibility = { provider = "p", model = "m", format = format },
+    checkpoint = { provider = "p", model = "m", format = format,
+      artifact = { items = { { type = "compaction", encrypted_content = "seed artifact" } } } } }))
+  opened = true
+  chat.add("message_started", { message_id = "late", role = "assistant" })
+  chat.add("content_chunk_appended", { message_id = "late", chunk = { kind = "text", data = "late close" } })
+  chat.message("tail", "user", "accepted \"tail\"\\\r\n\t雪 ")
+  chat.compact("target", 2, { provider_options = { service_tier = "fast" } })
+  -- By the time the provider asks, the conversation has gone on.
+  chat.add("message_completed", { message_id = "late" })
+  chat.message("new tail", "assistant", "new tail")
+end
+
+local function generate(id)
+  -- On the bus right behind the facts it is about.
+  emit("conversation-manager", nil, { kind = "conversation.provider.invoke", request_id = id, provider = "p", model = "m",
+    conversation_id = "c", watermark = chat.state().last_sequence, approval_policy = "Default",
+    provider_options = { service_tier = "fast" } })
 end
 
 local started = false
-local function generate(id)
-  -- Deliberately append the invocation in the same pass as its source facts.
-  -- The provider must fold that prefix itself, before facing a later row.
-  local current = case.live()
-  emit("conversation-manager", nil, { kind = "conversation.provider.invoke", request_id = id,
-    provider = provider, model = parity.model, conversation_id = case.id, watermark = current.watermark,
-    approval_policy = "Default", provider_options = { service_tier = "fast" } })
-end
-
 actor.spawn {
-  name = "compaction-parity-driver",
+  name = "compaction-driver",
   receive_msg = function(entry)
-    local env = nefor.json.decode(entry.payload)
-    local body = env.body
+    local body = nefor.json.decode(entry.payload).body
     if type(body) ~= "table" then return end
-    if not started and body.kind == "chat.auth.status" and body.provider == provider and body.state == "connected" then
+    if not started and body.kind == "chat.auth.status" and body.provider == "p" and body.state == "connected" then
       started = true
-      baseline()
-    elseif body.request_id == case.event.request_id then
-      if body.kind == "conversation.context.compact.complete" then
-        if LOCAL_HISTORY then
-          case.fact("context_compaction_completed", body)
-          generate("after-checkpoint")
-        else
-          finish(0, "both native compactions completed")
-        end
-      elseif body.kind == "conversation.context.compact.failed" then
-        finish(1, "reconstruction: " .. nefor.json.encode(body))
-      end
+      compact()
+    elseif body.kind == "conversation.context.compact.complete" and body.request_id == "target" then
+      body.kind = nil
+      chat.add("context_compaction_completed", body)
+      generate("after-checkpoint")
+    elseif body.kind == "conversation.context.compact.failed" and body.request_id == "target" then
+      finish(1, "compaction: " .. nefor.json.encode(body))
     elseif body.kind == "conversation.provider.event.reported" then
       if body.event == "failed" or body.event == "error" then
-        finish(1, "fresh provider request error: " .. nefor.json.encode(body))
+        finish(1, "provider request: " .. nefor.json.encode(body))
       elseif body.event == "completed" and body.request_id == "after-checkpoint" then
-        case.replace_branch()
+        chat.rewind("tail")
+        chat.message("branch", "user", "replacement branch")
         generate("after-rewind")
       elseif body.event == "completed" and body.request_id == "after-rewind" then
-        finish(0, "both compactions and follow-up requests completed")
+        finish(0, "the compaction and both requests after it completed")
       end
     end
   end,
