@@ -35,28 +35,34 @@ function M.resolve_content(content, style)
   return content
 end
 
--- Bordered box around `child`. `key` stamps the outer column so the
--- reconciler can preserve the same instance across layout shifts (e.g.
--- when an autocomplete row opens above an input and pushes the input's
--- position in its parent column).
-function M.bordered_box(child, border_style, key)
+-- The top, the side and the bottom of a box.
+local function borders(style)
   local function rule_row(left, right)
     return tui.constrained {
       max_height = 1,
       child = tui.row {
         gap = 0,
         children = {
-          tui.text { content = left,  style = border_style, wrap = "none" },
-          tui.expanded { child = tui.fill { char = "─", style = border_style } },
-          tui.text { content = right, style = border_style, wrap = "none" },
+          tui.text { content = left,  style = style, wrap = "none" },
+          tui.expanded { child = tui.fill { char = "─", style = style } },
+          tui.text { content = right, style = style, wrap = "none" },
         },
       },
     }
   end
   local side_bar = tui.constrained {
     max_width = 1,
-    child = tui.fill { char = "│", style = border_style },
+    child = tui.fill { char = "│", style = style },
   }
+  return rule_row("╭", "╮"), side_bar, rule_row("╰", "╯")
+end
+
+-- Bordered box around `child`. `key` stamps the outer column so the
+-- reconciler can preserve the same instance across layout shifts (e.g.
+-- when an autocomplete row opens above an input and pushes the input's
+-- position in its parent column).
+function M.bordered_box(child, border_style, key)
+  local top, side_bar, bottom = borders(border_style)
   local body_row = tui.row {
     gap = 0,
     children = {
@@ -72,7 +78,7 @@ function M.bordered_box(child, border_style, key)
   return tui.column {
     gap = 0,
     key = key,
-    children = { rule_row("╭", "╮"), body_row, rule_row("╰", "╯") },
+    children = { top, body_row, bottom },
   }
 end
 
@@ -82,23 +88,7 @@ end
 -- an opaque `tui.fill { char = " " }` behind it so transcript content
 -- doesn't bleed through empty rows.
 function M.bordered_popup_shell(scroll_key, child, border_style, stick_to, header, footer)
-  local function rule_row(left, right)
-    return tui.constrained {
-      max_height = 1,
-      child = tui.row {
-        gap = 0,
-        children = {
-          tui.text { content = left,  style = border_style, wrap = "none" },
-          tui.expanded { child = tui.fill { char = "─", style = border_style } },
-          tui.text { content = right, style = border_style, wrap = "none" },
-        },
-      },
-    }
-  end
-  local side_bar = tui.constrained {
-    max_width = 1,
-    child = tui.fill { char = "│", style = border_style },
-  }
+  local top, side_bar, bottom = borders(border_style)
   local function inset(content)
     return tui.padding {
       left = 1, right = 1, top = 0, bottom = 0,
@@ -139,11 +129,11 @@ function M.bordered_popup_shell(scroll_key, child, border_style, stick_to, heade
       side_bar,
     },
   }
-  local children = { rule_row("╭", "╮") }
+  local children = { top }
   if header ~= nil then children[#children + 1] = framed_row(header) end
   children[#children + 1] = tui.expanded { child = body_row }
   if footer ~= nil then children[#children + 1] = framed_row(footer) end
-  children[#children + 1] = rule_row("╰", "╯")
+  children[#children + 1] = bottom
   local shell = tui.column {
     key = scroll_key .. "_surface",
     selectable = true,

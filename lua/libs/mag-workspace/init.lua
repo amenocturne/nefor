@@ -322,17 +322,6 @@ local function exact_fields(value, required, context)
   return true
 end
 
-local function exact_modification(value, fields, context)
-  if type(value) ~= "table" then return nil, context .. " must be an object" end
-  for key in pairs(value) do
-    if not fields[key] then return nil, context .. " has unknown field " .. tostring(key) end
-  end
-  for key in pairs(fields) do
-    if value[key] == nil then return nil, context .. " requires " .. key end
-  end
-  return copy(value)
-end
-
 local function unpack(value, context)
   local fields = 0
   if type(value) == "table" then
@@ -432,11 +421,12 @@ function M.decode_artifact(artifact)
     if not ok or type(artifact.program.operations) ~= "table" then
       return nil, envelope_error or "program.operations must be a list"
     end
-    local initial, initial_error = exact_modification(artifact.program.initial, {
+    local initial = artifact.program.initial
+    ok, envelope_error = exact_fields(initial, {
       types = true, actors = true, routes = true,
       messages = true, nodes = true, kills = true, result = true,
     }, "program.initial")
-    if not initial then return nil, initial_error end
+    if not ok then return nil, envelope_error end
     local boundary_ok, boundary_error = validate_boundary(initial.result and initial.result.from,
       "program.initial.result.from")
     if not boundary_ok then return nil, boundary_error end
@@ -450,12 +440,12 @@ function M.decode_artifact(artifact)
     local ok, envelope_error = exact_fields(artifact,
       { format = true, version = true, kind = true, delta = true }, "delta envelope")
     if not ok then return nil, envelope_error end
-    local delta, delta_error = exact_modification(artifact.delta, {
+    ok, envelope_error = exact_fields(artifact.delta, {
       types = true, actors = true, routes = true,
       messages = true, nodes = true, kills = true,
     }, "delta")
-    if not delta then return nil, delta_error end
-    local modification, modification_error = unpack_modification(delta, "delta")
+    if not ok then return nil, envelope_error end
+    local modification, modification_error = unpack_modification(artifact.delta, "delta")
     if not modification then return nil, modification_error end
     return { kind = "delta", modification = modification, operations = {} }
   end
