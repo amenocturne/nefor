@@ -18,50 +18,62 @@ const features = lane === "full" ? ["--all-features"] : [];
 // The full lane has tests that measure time, so its programs run alone.
 const programsAtOnce = lane === "full" ? 1 : 4;
 
-type Program = { name: string; command: string[]; cwd: string };
+type TestProgram = { name: string; command: string[]; cwd: string };
 
-function buildTests(): Program[] {
-  const build = Bun.spawnSync([
+function build() {
+  const cargo = Bun.spawnSync([
     "cargo", "build", "--workspace", "--locked", "--lib", "--bins", "--tests", ...features,
     "--message-format=json-render-diagnostics",
   ], { stderr: "inherit" });
-  if (!build.success) process.exit(build.exitCode || 1);
-  return build.stdout.toString().split("\n").filter(Boolean)
+  if (!cargo.success) process.exit(cargo.exitCode || 1);
+  const built = cargo.stdout.toString().split("\n").filter(Boolean)
     .map(line => JSON.parse(line))
-    .filter(message => message.reason === "compiler-artifact" && message.executable && message.profile.test)
-    .map(({ executable, target, manifest_path }) => {
-      const cwd = dirname(manifest_path); // Where Cargo runs them too.
-      return { name: `${basename(cwd)} ${target.kind[0]} ${target.name}`, command: [executable], cwd };
-    })
-    .sort((a, b) => a.name < b.name ? -1 : 1);
+    .filter(message => message.reason === "compiler-artifact" && message.executable);
+  return {
+    tests: built.filter(({ profile }) => profile.test),
+    programs: built.filter(({ profile }) => !profile.test).map(({ executable }) => executable as string),
+  };
 }
 
-const documentation: Program = {
+/** macOS checks a new program when it first starts, longer than some tests wait for it. Get that over with. */
+async function startOnce(programs: string[]) {
+  const quiet = { stdio: ["ignore", "ignore", "ignore"] } as const;
+  await Promise.all(programs.map(program => Bun.spawn([program, "--version"], quiet).exited));
+}
+
+function asTest({ executable, target, manifest_path }): TestProgram {
+  const cwd = dirname(manifest_path); // Where Cargo runs them too.
+  return { name: `${basename(cwd)} ${target.kind[0]} ${target.name}`, command: [executable], cwd };
+}
+
+const documentation: TestProgram = {
   name: "examples in the documentation",
   command: ["cargo", "test", "--workspace", "--locked", "--doc", ...features],
   cwd: process.cwd(),
 };
 
-const waiting = [documentation, ...buildTests()];
+const { tests, programs } = build();
+await startOnce(programs);
+const waiting = [documentation, ...tests.map(asTest).sort((a, b) => a.name < b.name ? -1 : 1)];
 const count = waiting.length;
 const failed: string[] = [];
 let stop = false;
 stopped.then(() => stop = true);
 
-async function run(program: Program) {
+async function run(test: TestProgram) {
   const output: Uint8Array[] = [];
   const start = performance.now();
   const exitCode = await runIsolated({
-    command: program.command,
-    cwd: program.cwd,
+    command: test.command,
+    cwd: test.cwd,
     limitSeconds,
     onOutput: (_, text) => void output.push(text),
   });
   const seconds = ((performance.now() - start) / 1000).toFixed(1);
   const result = exitCode === 0 ? "passed" : `FAILED with exit code ${exitCode}`;
-  if (exitCode !== 0) failed.push(program.name);
-  // Programs overlap, so each one's output is printed whole when it ends.
-  const title = `=== ${program.name}: ${result} after ${seconds} s ===\n`;
+  if (exitCode !== 0) failed.push(test.name);
+  // They overlap, so each one's output is printed whole when it ends.
+  const title = `=== ${test.name}: ${result} after ${seconds} s ===\n`;
   await Bun.write(Bun.stdout, Buffer.concat([Buffer.from(title), ...output]));
 }
 
