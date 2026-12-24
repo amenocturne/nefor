@@ -6,6 +6,7 @@ pub mod clipboard_image;
 pub mod desc;
 pub mod engine;
 pub mod error;
+pub mod frame;
 pub mod input;
 pub mod input_protocol;
 pub mod input_router;
@@ -20,6 +21,8 @@ pub mod scrollable;
 pub mod text_input;
 pub mod tty;
 pub mod view_protocol;
+pub mod widgets;
+pub mod wrap;
 
 mod private_channel;
 mod terminal;

@@ -1,8 +1,11 @@
 use super::*;
-use crate::desc::{Alignment, Anchor, Dimension, MarkdownTheme, WidgetDescription, WrapMode};
+use crate::desc::{
+    Alignment, Anchor, Dimension, FlexFit, MarkdownTheme, Span, Style, WidgetDescription, WrapMode,
+};
+use crate::frame::FrameBuffer;
+use crate::instance::InstanceState;
 use crate::reconciler::Reconciler;
-use crate::render::FrameBuffer;
-use crate::scrollable::ScrollableState;
+use crate::scrollable::{ScrollableState, ScrollbarMode, StickTo};
 
 fn text(content: &str) -> WidgetDescription {
     WidgetDescription::Text {
@@ -24,51 +27,6 @@ fn paint_root(desc: WidgetDescription, w: u16, h: u16) -> FrameBuffer {
     let root = rec.root.as_mut().unwrap();
     layout_and_paint(root, w, h, &mut buf);
     buf
-}
-
-#[test]
-fn ellipsis_marks_end_overflow_with_display_width_accounting() {
-    assert_eq!(
-        wrap_text("semantic-projection", 10, WrapMode::Ellipsis),
-        vec!["semantic-…"]
-    );
-    assert_eq!(
-        wrap_text("语义workflow", 7, WrapMode::Ellipsis),
-        vec!["语义wo…"]
-    );
-    assert_eq!(wrap_text("你", 1, WrapMode::Ellipsis), vec!["…"]);
-}
-
-#[test]
-fn tail_wrap_preserves_the_end_with_display_width_accounting() {
-    assert_eq!(
-        wrap_text("prefix/useful/file.rs", 14, WrapMode::Tail),
-        vec!["useful/file.rs"]
-    );
-    assert_eq!(
-        wrap_text("你你/useful.rs", 11, WrapMode::Tail),
-        vec!["/useful.rs"]
-    );
-}
-
-#[test]
-fn tail_ellipsis_marks_only_overflow_and_uses_its_allocation() {
-    assert_eq!(
-        wrap_text("prefix/useful/file.rs", 15, WrapMode::TailEllipsis),
-        vec!["…useful/file.rs"]
-    );
-    assert_eq!(
-        wrap_text("prefix/useful/file.rs", 21, WrapMode::TailEllipsis),
-        vec!["prefix/useful/file.rs"]
-    );
-    assert_eq!(
-        wrap_text("你/file.rs", 1, WrapMode::TailEllipsis),
-        vec!["…"]
-    );
-    assert_eq!(
-        wrap_text("你你/useful.rs", 12, WrapMode::TailEllipsis),
-        vec!["…/useful.rs"]
-    );
 }
 
 #[test]
@@ -141,29 +99,6 @@ fn padding_layout_returns_inner_plus_padding() {
             height: 5
         }
     );
-}
-
-#[test]
-fn align_offset_for_each_corner() {
-    // 10×4 frame, 2×1 child.
-    let cases = [
-        (Alignment::TopLeft, (0, 0)),
-        (Alignment::Top, (0, 4)),
-        (Alignment::TopRight, (0, 8)),
-        (Alignment::Left, (1, 0)),
-        (Alignment::Center, (1, 4)),
-        (Alignment::Right, (1, 8)),
-        (Alignment::BottomLeft, (3, 0)),
-        (Alignment::Bottom, (3, 4)),
-        (Alignment::BottomRight, (3, 8)),
-    ];
-    for (a, (row, col)) in cases {
-        assert_eq!(
-            align_offset(a, 10, 4, 2, 1),
-            (row, col),
-            "alignment {a:?} mispositions"
-        );
-    }
 }
 
 #[test]
@@ -709,71 +644,6 @@ fn align_bottom_right_paints_at_far_corner() {
     assert_eq!(cell_at(&buf, 2, 9), "Y");
 }
 
-#[test]
-fn wrap_word_splits_on_word_boundary() {
-    let rows = wrap_text("hello world", 6, WrapMode::Word);
-    assert_eq!(rows, vec!["hello ".to_string(), "world".to_string()]);
-}
-
-#[test]
-fn wrap_word_keeps_intact_when_fits() {
-    let rows = wrap_text("hello", 10, WrapMode::Word);
-    assert_eq!(rows, vec!["hello".to_string()]);
-}
-
-#[test]
-fn wrap_word_falls_back_to_char_wrap_for_oversized_word_at_line_start() {
-    // A single word longer than the line should char-wrap instead of
-    // overflowing — this case the old implementation already handled.
-    let rows = wrap_text("abcdefghij", 4, WrapMode::Word);
-    assert_eq!(
-        rows,
-        vec!["abcd".to_string(), "efgh".to_string(), "ij".to_string(),]
-    );
-}
-
-#[test]
-fn wrap_word_char_wraps_oversized_word_after_mid_line_flush() {
-    // Regression: a normal-sized word fills part of the line, then a
-    // word longer than the limit follows. The previous implementation
-    // flushed the line, then extended `current` with the long word
-    // unchanged — producing a row that overflowed `limit`. The fix
-    // reorders the checks so the flushed-to-empty state goes through
-    // the char-wrap fallback.
-    let rows = wrap_text("hi superlongword", 6, WrapMode::Word);
-    assert_eq!(
-        rows,
-        vec![
-            "hi ".to_string(),
-            "superl".to_string(),
-            "ongwor".to_string(),
-            "d".to_string(),
-        ]
-    );
-    // No row exceeds the 6-char limit.
-    for row in &rows {
-        assert!(row.chars().count() <= 6, "row {row:?} exceeded limit");
-    }
-}
-
-#[test]
-fn wrap_char_breaks_anywhere() {
-    let rows = wrap_text("abcdefg", 3, WrapMode::Char);
-    assert_eq!(rows, vec!["abc", "def", "g"]);
-}
-
-#[test]
-fn wrap_none_truncates() {
-    let rows = wrap_text("abcdefghij", 4, WrapMode::None);
-    assert_eq!(rows, vec!["abcd"]);
-}
-
-#[test]
-fn explicit_newline_breaks_line() {
-    let rows = wrap_text("a\nb", 10, WrapMode::Word);
-    assert_eq!(rows, vec!["a", "b"]);
-}
-
 fn anchored(
     child: WidgetDescription,
     anchor: Anchor,
@@ -790,29 +660,6 @@ fn anchored(
         height,
         child: Box::new(child),
         key: None,
-    }
-}
-
-#[test]
-fn anchor_position_for_each_anchor_with_small_child() {
-    // Parent 12×6, child 2×2.
-    let cases = [
-        (Anchor::TopLeft, (0, 0)),
-        (Anchor::Top, (0, 5)),
-        (Anchor::TopRight, (0, 10)),
-        (Anchor::Left, (2, 0)),
-        (Anchor::Center, (2, 5)),
-        (Anchor::Right, (2, 10)),
-        (Anchor::BottomLeft, (4, 0)),
-        (Anchor::Bottom, (4, 5)),
-        (Anchor::BottomRight, (4, 10)),
-    ];
-    for (a, (row, col)) in cases {
-        assert_eq!(
-            anchor_position(a, 12, 6, 2, 2, 0, 0),
-            (row, col),
-            "anchor {a:?} mispositions"
-        );
     }
 }
 

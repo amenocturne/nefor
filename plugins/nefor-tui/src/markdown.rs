@@ -17,7 +17,7 @@ use pulldown_cmark::{Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 use unicode_width::UnicodeWidthChar;
 
 use crate::desc::{HeadingStyle, MarkdownTheme, Style};
-use crate::layout::StyledChar;
+use crate::frame::StyledChar;
 
 /// Render markdown `source` to a flat styled-char run, applying the
 /// caller's `theme`. `theme = None` produces neutral output (no styles

@@ -612,7 +612,7 @@ impl Engine {
         let rows = height
             .min(range.end_row.saturating_add(1))
             .saturating_sub(first);
-        let mut scratch = crate::render::FrameBuffer::with_offset(width, rows, first as usize);
+        let mut scratch = crate::frame::FrameBuffer::with_offset(width, rows, first as usize);
         if let Some(painted) = painted {
             let content = crate::layout::Rect {
                 row: 0,
@@ -905,7 +905,7 @@ impl Engine {
         }
         let value = &state.last_value;
         let viewport_height =
-            crate::layout::visible_line_count(value, *min_lines, *max_lines, width);
+            crate::widgets::text_input::visible_line_count(value, *min_lines, *max_lines, width);
         let scroll_y_max = (crate::text_input::soft_wrapped_line_count(value, width)
             .min(usize::from(u16::MAX)) as u16)
             .saturating_sub(viewport_height);

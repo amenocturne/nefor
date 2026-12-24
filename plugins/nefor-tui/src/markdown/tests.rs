@@ -275,7 +275,7 @@ fn blockquote_marker_emitted_and_themed() {
 #[test]
 fn link_targets_follow_rendered_text_through_wrapping() {
     let chars = render_to_styled_chars("before [click here](https://example.com/path) after", None);
-    let rows = crate::layout::wrap_styled(&chars, 10, crate::desc::WrapMode::Word);
+    let rows = crate::wrap::wrap_styled(&chars, 10, crate::desc::WrapMode::Word);
     let linked: String = rows
         .iter()
         .flatten()

@@ -1,5 +1,6 @@
 use super::*;
 use crate::desc::{WidgetDescription, WrapMode};
+use crate::frame::Cell;
 use crate::reconciler::Reconciler;
 
 fn text_root(content: &str) -> WidgetDescription {

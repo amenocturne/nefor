@@ -1,8 +1,8 @@
 use super::*;
 use crate::desc::{Anchor, Dimension, WidgetDescription, WrapMode};
+use crate::frame::FrameBuffer;
 use crate::layout::layout_and_paint;
 use crate::reconciler::Reconciler;
-use crate::render::FrameBuffer;
 use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 
 fn text(content: &str, key: Option<&str>) -> WidgetDescription {

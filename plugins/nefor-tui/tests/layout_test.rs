@@ -11,9 +11,10 @@
 //! of a long opaque ANSI diff.
 
 use nefor_tui::desc::{Alignment, Anchor, Dimension, FlexFit, WidgetDescription, WrapMode};
+use nefor_tui::frame::FrameBuffer;
 use nefor_tui::layout;
 use nefor_tui::reconciler::Reconciler;
-use nefor_tui::render::{FrameBuffer, Renderer};
+use nefor_tui::render::Renderer;
 
 fn text(s: &str) -> WidgetDescription {
     WidgetDescription::Text {
