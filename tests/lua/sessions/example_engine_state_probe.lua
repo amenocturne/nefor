@@ -134,7 +134,10 @@ local function inspect(path)
   local source_tools, roster = {}, {}
   for name, spec in pairs(actors) do
     roster[name] = spec.command and 'native-wrapper' or 'lua'
-    if spec.source and spec.source.advertisement then source_tools[name] = spec.source.advertisement('tool-gate') end
+    if spec.source and spec.source.tools then
+      source_tools[name] = {}
+      for i, definition in ipairs(spec.source.tools) do source_tools[name][i] = definition.spec() end
+    end
   end
   local f = assert(io.open(path or 'actor-observation.json', 'w'))
   assert(f:write(nefor.json.encode({ session_id = recorder.current_id(), producer_id = recorder.producer_id(),

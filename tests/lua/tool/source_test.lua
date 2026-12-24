@@ -49,7 +49,7 @@ end
 -- === Definitions ===
 
 for problem, fields in pairs { -- a mistake in one is told when the config starts, with the tool and the field
-  ["name must be a non-empty string"] = { name = "" },
+  ["name must not be empty"] = { name = "" },
   ["`echo`: unknown field `access`"] = { access = "read" },
   ["description must be a string"] = { description = 3 },
   ["unsupported keyword `format`"] = { parameters = { type = "object", properties = { x = { type = "string", format = "uri" } } } },
@@ -75,12 +75,6 @@ for problem, fields in pairs { -- a mistake in one is told when the config start
   eq(ok, false, problem)
   has(err, problem)
 end
-for problem, action in pairs { ["valid permission"] = { permission = "typo" }, ["decide(arguments)"] = { permission = "ReadOnly" } } do
-  action.name = "echo"
-  local ok, err = pcall(tool.define_action, action, function() end)
-  eq(ok, false)
-  has(err, problem)
-end
 
 do -- a named set of tools can't have more than its policy allows, or a tool that isn't there
   local files = source("files", { name = "write", permission = "Default" }, { name = "node", workflow_only = true }, { name = "read" })
@@ -103,7 +97,7 @@ do -- the whole definition, and lists stay lists when they are empty
     context = { folders = {} }, execution = { kind = "routed" }, approval = both("safe", "Says no."),
     parameters = { type = "object", properties = {}, required = {} },
   }) }
-  gate.receive_msg { origin = "plugin", payload = json.encode { from = "gate", body = { kind = "gate.hello" } } }
+  gate.receive_msg { origin = "step", payload = json.encode { from = "gate", body = { kind = "gate.hello" } } }
   local advertised = sent[#sent]
   eq({ advertised.kind, advertised.source, #advertised.tools }, { "gate.tools.advertise", "files", 1 })
   local offered = advertised.tools[1]
@@ -119,7 +113,7 @@ end
 
 do -- what a tool says for one policy is added to its description once, for the agents that have it
   local described = tool.define(spec { approval = { ReadOnly = { decide = "safe", describe = "Says no." }, Default = { decide = "safe", describe = tool.nothing } } })
-  eq({ described.describe("ReadOnly"), described.describe("Default") }, { "Says no.", nil })
+  eq(described.spec().policy_descriptions, { ReadOnly = "Says no." })
   local registered = {
     write = { name = "write", owner = "files", description = "Writes.", execution = { kind = "routed" }, policy_descriptions = { ReadOnly = "Not for you." } },
     read = { name = "read", owner = "files", description = "Reads." },
@@ -199,10 +193,10 @@ do -- one can end later, say something meanwhile, and be cancelled
   eq({ result("later").output, result("later").error, result("later").completion_delivery, open.settled() }, { "done", nil, "async", true })
 
   files.invoke { id = "stopped", name = "echo", args = { text = "x" } }
-  eq(files.receive { kind = "files.tool.cancel", id = "stopped" }, true)
+  files.receive { kind = "files.tool.cancel", id = "stopped" }
   open.ok("too late")
   eq({ cancelled, result("stopped") }, { "stopped", {} })
-  eq(files.receive { kind = "files.tool.cancel", id = "stopped" }, false)
+  eq(files.cancel { id = "stopped" }, nil)
   files.invoke { id = "failed", name = "failing", args = { text = "x" } }
   eq(result("failed").error, "file unavailable")
   files.invoke { id = "raised", name = "raising", args = { text = "x" } }
@@ -247,7 +241,7 @@ do -- prepare, then the decision for the caller's policy, and the run when the g
     eq(prepared(decision), { decision, "because" })
   end
   ask("dropped", "fine", "Default")
-  eq(files.receive { kind = "files.tool.cancel", id = "dropped" }, true)
+  eq(files.cancel({ id = "dropped" }).id, "dropped")
   eq(result("dropped"), {})
 end
 

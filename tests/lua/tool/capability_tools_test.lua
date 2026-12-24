@@ -106,7 +106,7 @@ do -- a config has to say what a write means
   local ok, problem = pcall(tools.basic_actor_spec, { gate = "tool-gate", binary = "/bin/basic-tools", max_read_bytes = 1,
     actions = new_actions { name = "actions" } })
   assert(not ok)
-  has(problem, "decide_write is not defined")
+  has(problem, "`write_file`: approval.Default.decide is not defined")
 end
 
 do -- the gate and everyone else hear of the tools once the program is ready

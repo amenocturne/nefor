@@ -79,7 +79,8 @@ fn advertises_six_routed_read_tools_with_closed_schemas_and_content_results() {
     let lua = lua_with_tools();
     lua.load(
         r#"
-        local tools = source.advertisement("tool-gate").tools
+        local tools = {}
+        for i, definition in ipairs(source.tools) do tools[i] = definition.spec() end
         local display = require("nefor.tool_display")
         assert(#tools == 6)
         local expected = {
@@ -232,9 +233,9 @@ fn a_call_gets_what_the_client_found_and_what_went_wrong() {
         assert(failed.error == "HTTP 403" and failed.output == nil and failed.provider_state == nil)
 
         local cancelled = call("cancelled")
-        local cancel = { kind = "chatgpt-web.tool.cancel", id = "cancelled" }
-        assert(source.receive(cancel) and cancelled.cancelled)
-        assert(not source.receive(cancel), "a call is not cancelled twice")
+        source.receive { kind = "chatgpt-web.tool.cancel", id = "cancelled" }
+        assert(cancelled.cancelled)
+        assert(not source.cancel { id = "cancelled" }, "a call is not cancelled twice")
         cancelled.reply(nil, { code = "cancelled", message = "cancelled" })
         assert(last_result("cancelled").error == "web request cancelled")
         "#,
