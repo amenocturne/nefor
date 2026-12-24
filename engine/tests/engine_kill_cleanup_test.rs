@@ -63,10 +63,8 @@ assert(nefor.spawn { command = { "/bin/sh", "-c",
         .unwrap();
     let mut child = Command::new(&engine)
         .arg(engine.with_file_name("nefor-lua-executor"))
-        .arg("--private-executor-child-v1")
         .arg(&root)
         .arg(&root)
-        .arg("--")
         .arg(&root)
         .env("NEFOR_DATA_DIR", &root)
         .env("NEFOR_LOG_STDERR", "1")
@@ -96,10 +94,8 @@ fn engine_with_executor(root: &Path) -> std::process::Child {
         .unwrap();
     Command::new(&engine)
         .arg(engine.with_file_name("nefor-lua-executor"))
-        .arg("--private-executor-child-v1")
         .arg(root)
         .arg(root)
-        .arg("--")
         .arg(root)
         .env("NEFOR_DATA_DIR", root)
         .env("NEFOR_LOG_STDERR", "1")

@@ -182,10 +182,8 @@ fn engine_command(
     let mut command = Command::new(artifacts.engine);
     command
         .arg(artifacts.executor)
-        .arg("--private-executor-child-v1")
         .arg(artifacts.config)
         .arg(artifacts.data)
-        .arg("--")
         .arg("--channel")
         .arg(path)
         .env("NEFOR_CONFIG_DIR", artifacts.config)

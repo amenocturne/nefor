@@ -91,10 +91,8 @@ fn sync_process_refusal_is_opt_in_and_pre_effect() {
         .unwrap();
         let mut child = Command::new(&engine)
             .arg(&executor)
-            .arg("--private-executor-child-v1")
             .arg(&root)
             .arg(&root)
-            .arg("--")
             .arg(mode)
             .arg(&root)
             .env("NEFOR_DATA_DIR", &root)

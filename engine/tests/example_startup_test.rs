@@ -171,12 +171,7 @@ async fn run_example(fixture: &str, args: &[&str]) -> std::process::Output {
         "shared-model-default" | "provider-retry" | "own-sessions-root"
     ) {
         let mut engine = tokio::process::Command::new(executor.with_file_name("nefor-engine"));
-        engine
-            .arg(executor)
-            .arg("--private-executor-child-v1")
-            .arg(&config)
-            .arg(&data)
-            .arg("--");
+        engine.arg(executor).arg(&config).arg(&data);
         if args.is_empty() {
             engine.args(["--exec", "--mode", "auto"]);
         } else {

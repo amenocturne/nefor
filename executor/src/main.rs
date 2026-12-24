@@ -1,4 +1,8 @@
-//! Run a Lua configuration as the initial bus process.
+//! Run a Lua configuration as the initial bus process:
+//!
+//! ```text
+//! nefor-engine nefor-lua-executor <config folder> <data folder> [arguments for init.lua]
+//! ```
 
 #[cfg(unix)]
 use nefor_lua_executor::lua::{executor::ExecutorConfig, executor_child};
@@ -16,14 +20,9 @@ fn run() -> anyhow::Result<i32> {
                 .map_err(|_| anyhow::anyhow!("non-UTF-8 argument"))
         })
         .collect::<anyhow::Result<Vec<_>>>()?;
-    let [role, config, data, separator, argv @ ..] = args.as_slice() else {
-        anyhow::bail!("expected private child role, config, data and --");
+    let [config, data, argv @ ..] = args.as_slice() else {
+        anyhow::bail!("expected a config folder and a data folder");
     };
-    ensure!(
-        role == "--private-executor-child-v1",
-        "expected private child role"
-    );
-    ensure!(separator == "--", "expected private argv separator");
     let (config, data) = (Path::new(config), Path::new(data));
     ensure!(
         config.is_absolute() && data.is_absolute(),

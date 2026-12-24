@@ -103,10 +103,8 @@ mod unix {
         };
         let mut command = vec![
             env!("CARGO_BIN_EXE_nefor-lua-executor").to_owned(),
-            "--private-executor-child-v1".to_owned(),
             config.clone(),
             data.clone(),
-            "--".to_owned(),
         ];
         command.extend(argv.iter().cloned());
         let code = tokio::runtime::Builder::new_multi_thread()
