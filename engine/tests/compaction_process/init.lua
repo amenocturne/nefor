@@ -35,7 +35,7 @@ end
 actor.spawn(require("libs.conversation-manager.runtime").build(manager))
 local provider=require("libs.compositors.translated-provider")
 -- The mock speaks JSON lines whichever provider's translator it stands in for.
-actor.spawn(provider.json_lines(provider.spawn_spec("gpt",{BIN.."/mock-plugin","--script",DIR.."/provider.lua","--lua-root",ROOT.."/lua"},{selected_provider=function() return "gpt" end,translator=require(CASE=="unsupported" and "openai-provider" or "chatgpt-provider").translator,tool_gate="tool-gate",conversations=service:reader()})))
+actor.spawn(provider.json_lines(provider.spawn_spec("gpt",{BIN.."/mock-plugin","--script",DIR.."/provider.lua","--lua-root",ROOT.."/lua"},{selected_provider=function() return "gpt" end,translator=require(CASE=="unsupported" and "libs.compositors.openai-translator" or "chatgpt-provider").translator,tool_gate="tool-gate",conversations=service:reader()})))
 local tool=require("libs.tool")
 local first_call
 local function echo(_, call)
