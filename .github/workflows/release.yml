@@ -87,7 +87,7 @@ jobs:
 
       - uses: extractions/setup-just@v2
 
-      - uses: astral-sh/setup-uv@v6
+      - uses: oven-sh/setup-bun@v2
 
       - name: Build and package native release
         id: bundle
@@ -201,9 +201,16 @@ jobs:
     if: needs.setup.outputs.release_kind == 'stable'
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
+        with:
+          path: nefor
+
+      - uses: oven-sh/setup-bun@v2
+
       - name: Checkout tap
         uses: actions/checkout@v4
         with:
+          path: tap
           repository: amenocturne/homebrew-tap
           token: ${{ secrets.TAP_PUSH_TOKEN }}
           persist-credentials: true
@@ -215,114 +222,10 @@ jobs:
           SHA_MACOS_ARM64: ${{ needs.publish.outputs.sha_macos_arm64 }}
           SHA_LINUX_X86_64: ${{ needs.publish.outputs.sha_linux_x86_64 }}
           SHA_LINUX_ARM64: ${{ needs.publish.outputs.sha_linux_arm64 }}
-        run: |
-          set -euo pipefail
-          BASE="https://github.com/amenocturne/nefor/releases/download/${TAG}"
-          # Replace the four (url, sha256) pairs in the multi-platform
-          # formula. The formula keeps a stable structure (see the
-          # template in the tap repo) so awk can match the marker
-          # comments and substitute the lines beneath.
-          python3 - <<'PY'
-          import os, re, pathlib
-          DESC = 'Agentic runtime with Lua-composed tools, providers, and workflows'
-          path = pathlib.Path("Formula/nefor.rb")
-          src = path.read_text()
-          version = os.environ["VERSION"]
-          base    = "https://github.com/amenocturne/nefor/releases/download/" + os.environ["TAG"]
-          shas = {
-              "MACOS_ARM64":  os.environ["SHA_MACOS_ARM64"],
-              "LINUX_X86_64": os.environ["SHA_LINUX_X86_64"],
-              "LINUX_ARM64":  os.environ["SHA_LINUX_ARM64"],
-          }
-          targets = {
-              "MACOS_ARM64":  "aarch64-apple-darwin",
-              "LINUX_X86_64": "x86_64-unknown-linux-gnu",
-              "LINUX_ARM64":  "aarch64-unknown-linux-gnu",
-          }
-          src = re.sub(r'^(\s*desc\s+)"[^"]*"', rf'\1"{DESC}"', src, count=1, flags=re.MULTILINE)
-          src = re.sub(r'^(\s*version\s+)"[^"]*"', rf'\1"{version}"', src, count=1, flags=re.MULTILINE)
-          for slot, sha in shas.items():
-              target = targets[slot]
-              url = f"{base}/nefor-{target}.tar.gz"
-              # Match the lines following a `# slot: SLOT` marker comment.
-              # Tap formula keeps that marker so we don't have to parse
-              # ruby block structure.
-              pat = re.compile(
-                  rf'(# slot: {slot}\n\s+url\s+)"[^"]*"(\n\s+sha256\s+)"[^"]*"',
-                  re.MULTILINE,
-              )
-              src, n = pat.subn(rf'\1"{url}"\2"{sha}"', src, count=1)
-              if n != 1:
-                  raise SystemExit(f"slot {slot} not found in Formula/nefor.rb (need '# slot: {slot}' marker)")
-          # Neither formula supports building a HEAD keg with an unstamped example.
-          src = re.sub(r'\n(?:  # `brew install --HEAD [^\n]*\n)?  head do\n.*?\n  end\n',
-                       '\n', src, flags=re.DOTALL)
-          if re.search(r'^\s*head\b', src, flags=re.MULTILINE):
-              raise SystemExit("Remove the unsupported HEAD stanza from Formula/nefor.rb")
-          # The tap may still contain caveats that copy an unchecked example.
-          src = re.sub(
-              r'\n  def caveats\n.*?\n  end\n',
-              '\n  def caveats\n    <<~EOS\n'
-              '      From a Nefor checkout, run `just install all latest` to install a matching example.\n'
-              '    EOS\n  end\n',
-              src,
-              count=1,
-              flags=re.DOTALL,
-          )
-          path.write_text(src)
-
-          class_suffix = re.sub(r"\D", "", version)
-          versioned = re.sub(
-              r'^class Nefor < Formula$',
-              f'class NeforAT{class_suffix} < Formula',
-              src,
-              count=1,
-              flags=re.MULTILINE,
-          )
-          versioned = re.sub(
-              r'^(  license "MIT"\n)(?:\n  keg_only :versioned_formula\n)?',
-              r'\1\n  keg_only :versioned_formula\n',
-              versioned,
-              count=1,
-              flags=re.MULTILINE,
-          )
-          versioned = re.sub(
-              r'\n  def install\n.*?\n  end\n',
-              (
-                  '\n  def install\n'
-                  '    bin.install "bin/nefor"\n'
-                  '    (share/"nefor/plugins").install Dir["share/nefor/plugins/*"]\n'
-                  '    (share/"nefor/runtime").install Dir["share/nefor/runtime/*"]\n'
-                  '    (share/"nefor/examples/nefor-agent").install Dir["share/nefor/examples/nefor-agent/*"]\n'
-                  '    share.install "share/nefor/LICENSE", "share/nefor/README.md"\n'
-                  '    share.install "share/nefor/CHANGELOG.md" if File.exist?("share/nefor/CHANGELOG.md")\n'
-                  '  end\n'
-              ),
-              versioned,
-              count=1,
-              flags=re.DOTALL,
-          )
-          versioned = re.sub(
-              r'  def caveats\n    <<~EOS\n.*?    EOS\n  end\n',
-              (
-                  '  def caveats\n'
-                  '    <<~EOS\n'
-                  '      This is a keg-only versioned formula. To use it without linking:\n'
-                  '        #{opt_bin}/nefor\n'
-                  '\n'
-                  '      To scaffold a config for this version, from a Nefor checkout run:\n'
-                  '        just install example safe "#{opt_bin}/nefor" "#{share}/nefor/examples/nefor-agent"\n'
-                  '    EOS\n'
-                  '  end\n'
-              ),
-              versioned,
-              count=1,
-              flags=re.DOTALL,
-          )
-          pathlib.Path(f"Formula/nefor@{version}.rb").write_text(versioned)
-          PY
+        run: bun --no-env-file nefor/tools/update-homebrew-formula.ts tap/Formula
 
       - name: Commit + push
+        working-directory: tap
         env:
           TAG: ${{ needs.setup.outputs.tag_name }}
           VERSION: ${{ needs.publish.outputs.version }}

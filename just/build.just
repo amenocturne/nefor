@@ -17,7 +17,7 @@ clean:
 
 # Build and archive a native runtime from a committed revision into an absent directory.
 package target output revision="HEAD":
-    uv run --no-project python -B tools/package-release.py "{{target}}" "{{output}}" "{{revision}}"
+    bun --no-env-file tools/package-release.ts "{{target}}" "{{output}}" "{{revision}}"
 
 # Build a dependency-only Cargo target for new worktrees (macOS).
 [positional-arguments]

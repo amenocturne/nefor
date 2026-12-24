@@ -53,19 +53,19 @@ No prepared inventory, binary directory or manually managed worktree is needed.
 
 The producer must be clean and committed. It resolves the source to an immutable
 commit, creates and removes its own detached checkout, always runs the locked
-release workspace Cargo build, signs Darwin executables, and invokes the
-canonical bundle/archive primitives. Source payload bytes come only from the
+release workspace Cargo build, signs Darwin executables, and packs what
+`tools/bundle-release.sh` lays out. Source payload bytes come only from the
 selected revision.
 `RUNTIME.json` records separate source and producer commits, target,
 plugin list, exact engine stamp and native minimum OS on macOS. `SHA256SUMS`
-closes the complete file set including metadata; no symlinks are admitted.
+lists every file including the metadata. The only symlink is `bin/nefor`.
 Ad-hoc signatures prove integrity, not publisher authentication.
 
 Supported targets are native-only: `aarch64-apple-darwin`,
 `x86_64-unknown-linux-gnu`, and `aarch64-unknown-linux-gnu`. Host mismatch fails
-before building: the finalizer executes host binaries.
-Install the prerequisites listed above, plus `uv` (the command runner) and `file`
-(and `lipo`, `otool` and `codesign` on Darwin). Packaging never installs host
+before building: packaging runs the built `nefor` to ask for its version.
+Install the prerequisites listed above; on macOS, `otool` and `codesign` come with
+Apple's command-line developer tools. Packaging never installs host
 tools. The normal Rust build environment remains supported. Caller-provided
 `NEFOR_VERSION_OVERRIDE` is rejected; the producer derives a full-commit Git
 description for the build stamp itself, including when building historical
@@ -82,5 +82,5 @@ credentials, user overlays, or destination activation logic. Those belong to
 the consuming distribution. Execution on the build host does not prove
 execution on the oldest OS described by load commands.
 
-`just test package-release` checks inventory closure, command orchestration
-and rejected native dependencies without a native build or public network.
+`just test package-release` checks the metadata, the checksums and the refusal of
+programs that need libraries other Macs don't have, without building nefor.

@@ -151,10 +151,9 @@ source-config config:
 source-prerequisites:
     bun test --timeout 20000 ./tools/source-prerequisites.test.ts
 
-# Offline package command, inventory and native closure checks.
-[positional-arguments]
-package-release *args:
-    tools/test-package-release.sh "$@"
+# Check what a release archive says about itself, with small stand-in programs.
+package-release:
+    bun test --no-env-file --timeout 60000 ./tools/package-release.test.ts
 
 _build-headless:
     "{{just_executable()}}" build headless
