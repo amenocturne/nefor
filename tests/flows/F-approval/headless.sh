@@ -5,11 +5,10 @@ export NEFOR_MOCK_PROVIDER_SCRIPT="$NEFOR_FLOW_PROVIDER"
 # The broker trusts only the attested da (Q12a); the provider picks commands
 # that da allows, defers or denies.
 
-# Nefor reads standard input; without /dev/null it would take the remaining cells.
 run_review() {
   local mode=$1 probe=$2
   "$NEFOR_FLOW_BIN" exec --one-shot --json --permission-mode "$mode" \
-    "Review workflow $probe" < /dev/null > "$NEFOR_FLOW_DATA/$probe.json"
+    "Review workflow $probe" > "$NEFOR_FLOW_DATA/$probe.json"
 }
 
 # Safe needs a person, so all three safe assessments run in the TUI.

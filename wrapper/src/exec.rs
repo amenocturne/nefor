@@ -68,6 +68,10 @@ impl Input {
                 path: path.clone(),
             }));
         }
+        if opts.one_shot {
+            // Its stdin belongs to the caller, such as a shell's `while read` loop.
+            return Ok(Self::Closed);
+        }
         // Tokio's blocking stdin would hold runtime shutdown open until the next keystroke.
         let (tx, rx) = mpsc::unbounded_channel();
         std::thread::Builder::new().spawn(move || {

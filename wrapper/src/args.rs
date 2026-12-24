@@ -87,7 +87,7 @@ pub(crate) struct Exec {
     /// Listen on a local socket instead of reading stdin
     #[arg(long, global = true, value_name = "PATH")]
     pub(crate) control_socket: Option<PathBuf>,
-    /// Exit when the required initial prompt finishes
+    /// Exit when the required initial prompt finishes; stdin is not read
     #[arg(long, global = true)]
     pub(crate) one_shot: bool,
     pub(crate) prompt: Option<String>,

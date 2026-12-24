@@ -66,8 +66,8 @@ reported on stderr and by the exit status only.
 A completion describes a turn, not whether the journal was flushed.
 
 After the session is ready and any saved session has been read, the positional
-prompt goes first. Send further controls as one JSON object per line on stdin,
-not as bare text. Examples:
+prompt goes first. Without `--one-shot`, send further controls as one JSON object
+per line on stdin, not as bare text. Examples:
 
 ```jsonl
 {"type":"prompt","text":"Check the examples"}
@@ -82,6 +82,11 @@ not as bare text. Examples:
 prompt. `cancel` interrupts the turn. `stop` ends the server; wait for
 `turn_finished` before sending it if you want the answer. Malformed input
 produces a diagnostic. EOF stops input, not the server.
+
+`--one-shot` never reads stdin, so it can run inside a shell's `while read`
+loop. The prompt is always the argument; for a prompt from a file, use
+`"$(cat prompt.txt)"`. Controls reach a one-shot run only through
+`--control-socket`.
 
 `--control-socket PATH` selects a local Unix socket instead of stdin. One
 client can attach and send the same controls. It receives the config's current
