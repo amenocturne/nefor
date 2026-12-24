@@ -217,5 +217,4 @@ pub(crate) fn parse(args: Vec<OsString>) -> Result<Launch, clap::Error> {
 }
 
 #[cfg(test)]
-#[path = "args_tests.rs"]
 mod tests;
