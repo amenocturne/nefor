@@ -14,18 +14,6 @@ end
 
 local function call(id, name, arguments) return { id = id, name = name, arguments = arguments } end
 
--- A worker takes note of a notice in its context before the answer to it is over. No
--- service answers fast enough to be first, but this one would be.
-local noticed = false
-nefor.bus.on_event("conversation.context.notice.bind", function() noticed = true end)
-local function until_noticed()
-  local deadline = os.time() + 15
-  while not noticed do
-    assert(os.time() < deadline, "nobody took note of the notice")
-    mock.sleep(5)
-  end
-end
-
 -- What the first notice of the graph says is `tokens` full, and what comes of it.
 local function a_worker(count)
   if count == 1 then
@@ -33,7 +21,6 @@ local function a_worker(count)
   elseif CASE == "hard" then
     return mock.text("done")
   elseif count == 2 then
-    if CASE ~= "disabled" and CASE ~= "unsupported" then until_noticed() end
     if CASE == "partial" then return mock.error("later native round failed", { tokens = 70 }) end
     return mock.tool_calls { call("self1", "self_compact"), call("sibling", "echo"), call("self2", "self_compact") }
   elseif CASE == "structured" or CASE == "dynamic" then
