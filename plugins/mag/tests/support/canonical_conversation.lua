@@ -1,6 +1,6 @@
 local check_frame, log_error = ...
 local host_log = nefor.log
-nefor.log = { error = log_error }
+nefor.log = { error = log_error, warn = function() end }
 if type(host_log) == "function" then
   setmetatable(nefor.log, { __call = function(_, ...) return host_log(...) end })
 end

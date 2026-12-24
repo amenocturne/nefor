@@ -50,8 +50,6 @@ fn write_config(
 local ROOT = "{root}"
 package.path = table.concat({{
   ROOT .. "/lua/?.lua", ROOT .. "/lua/?/init.lua",
-  ROOT .. "/plugins/openai/lua/?.lua",
-  ROOT .. "/plugins/openai/lua/?/init.lua",
   ROOT .. "/plugins/chatgpt-provider/lua/?.lua",
   ROOT .. "/plugins/chatgpt-provider/lua/?/init.lua",
   ROOT .. "/plugins/tool-gate/lua/?.lua",

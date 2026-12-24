@@ -16,10 +16,6 @@ fn lua_dir() -> PathBuf {
     repo_root().join("lua")
 }
 
-fn plugin_lua_dir() -> PathBuf {
-    repo_root().join("plugins/openai/lua")
-}
-
 fn chatgpt_plugin_lua_dir() -> PathBuf {
     repo_root().join("plugins/chatgpt-provider/lua")
 }
@@ -122,14 +118,11 @@ fn install_stub_nefor(lua: &Lua) -> mlua::Result<()> {
 }
 
 fn set_package_path(lua: &Lua) -> mlua::Result<()> {
-    let plugin = plugin_lua_dir();
     let chatgpt_plugin = chatgpt_plugin_lua_dir();
     let core = lua_dir();
     let script = format!(
         r#"
         package.path = table.concat({{
-          "{plugin}/?.lua",
-          "{plugin}/?/init.lua",
           "{chatgpt_plugin}/?.lua",
           "{chatgpt_plugin}/?/init.lua",
           "{core}/?.lua",
@@ -137,7 +130,6 @@ fn set_package_path(lua: &Lua) -> mlua::Result<()> {
           package.path,
         }}, ";")
         "#,
-        plugin = plugin.display(),
         chatgpt_plugin = chatgpt_plugin.display(),
         core = core.display(),
     );

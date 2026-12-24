@@ -1,42 +1,55 @@
-# openai-provider
+# openai
 
-Generic OpenAI-compatible LLM provider, a plain JSON-lines program. One
-binary that talks to any `/v1/chat/completions` endpoint (Ollama, Groq,
-OpenRouter, OpenAI, vLLM, ...). Spawn multiple instances under different
-plugin names to run several providers in parallel.
+Models of any service that speaks OpenAI's chat completions: Ollama, Groq,
+OpenRouter, OpenAI, vLLM. The plugin is a Lua library, `lua/openai/init.lua`, and
+the program it starts, `src/`, which does the HTTP. A config sees only the library:
 
-## I/O
+```lua
+local openai = require("openai")
+local model = openai.start { base_url = "http://localhost:11434/v1", model = "gemma3" }
 
-The process first writes `{"ready":true}`. After that it reads one line per
-message, `{"from": <sender>, "body": {"kind": ..., ...}}` (other top-level
-fields are ignored; a line of another shape is logged and skipped), and writes
-one line per message it sends: the body alone. Its owning actor in the config
-translates between these lines and the bus. `from` names who registered tools
-in `tool.register`; nothing else reads it.
+model:ask({ system = "Be kind.", messages = messages }, function(answer, err) end)
 
-## One binary, N instances
+local running = model:stream({ messages = messages, tools = tools }, function(event)
+  if event.kind == "text_delta" then io.write(event.text) end
+end)
+running:cancel()
 
-Each process uses its `--name` as the prefix for its own messages. For example,
-`--name ollama` consumes `ollama.completion.request` and `ollama.completion.cancel`
-and emits `ollama.completion.event`. A second process with `--name groq` uses `groq.*`.
+model:models(function(list, err) end)
+```
 
-Configuration is via CLI flags (not env vars) because the engine's `nefor.spawn` API does not propagate per-instance env to children -- args ride the command line straight through. `--api-key` is the one exception: it falls back to the `OPENAI_PROVIDER_API_KEY` env var so secrets can stay out of `init.lua`.
+The comments in `lua/openai/init.lua` say what each function takes and gives. In short:
+a request ends with exactly one of `completed`, `failed`, `cancelled` and `lost` (the
+program died). The program starts with the first request, and after it died again with the
+next one. Each `start` has a program of its own, so a config can use several services.
 
-## What it does
+The library knows nothing of a config: no bus, no conversations, no approvals. To test
+what uses it, put a table with the same functions in its place, as
+`tests/lua/nefor-agent/openai_test.lua` does.
 
-Each `<prefix>.completion.request` carries a nonempty `request_id` and the
-messages for one streaming POST to `{base_url}/v1/chat/completions`. The
-provider merges optional `request_additions` into the upstream request and
-rejects collisions with canonical fields. Every completion event carries the
-same `request_id`, so concurrent requests can stream independently.
+A key goes to the program over its input, not as an argument, where everybody on the
+machine could read it. A service that wants the key under a header of its own gets it with
+`arguments = { "--auth-header", "Its-Header" }`.
+
+| Service        | `base_url`                       |
+| -------------- | -------------------------------- |
+| Ollama (local) | `http://localhost:11434/v1`      |
+| Groq           | `https://api.groq.com/openai/v1` |
+| OpenRouter     | `https://openrouter.ai/api/v1`   |
+| OpenAI         | `https://api.openai.com/v1`      |
+| vLLM (local)   | `http://localhost:8000/v1`       |
+
+The `/v1` can be left out.
+
+## What the service must do
 
 Successful completion responses must be SSE (`Content-Type: text/event-stream`); non-stream JSON fails explicitly rather than being mistaken for an empty stream. Connection failures, transient HTTP 429 responses, and every HTTP 5xx response share a bounded retry budget. A 429 body that reports exhausted quota, credits, balance, or a billing hard limit is terminal and is never replayed. An SSE transport failure after HTTP success may use the same budget only before text, reasoning, or tool-call state exists; after that boundary it fails without replay. Usage preserves optional standard token fields, nests every unknown upstream usage member under `usage.extensions`, rejects malformed or duplicate usage payloads, and carries the upstream completion ID when one was supplied.
 
-The provider consumes `tool.register` for model-facing schemas and returns the model’s tool calls to the caller. The caller executes the tools and supplies their results as messages in the next completion request.
-
 ## Native reasoning continuation
 
-Completed reasoning is carried in `provider_context` separately from display text.
+Completed reasoning is carried in `provider_context` separately from display text. Give it
+back with the message of the assistant. Only a client with the same `name`, for the same
+model at the same `base_url`, sends it on.
 Structured `reasoning_details` take precedence over the plaintext `reasoning` and
 `reasoning_content` aliases. During streaming, adjacent text or summary fragments
 with compatible metadata are concatenated without separators into one logical
@@ -48,48 +61,28 @@ Completed arrays restored from history are not reinterpreted as streaming deltas
 ## What it doesn't do
 
 - **Vision / images** -- this provider does not construct multimodal OpenAI message content. Image media returned by tools is converted to an explicit "model does not support image input" error in the text-only flow.
-- **Persistence and resume** -- the caller reconstructs the conversation and sends the messages for each request.
-
-## Configuration
-
-Each native instance requires `--retry-policy <JSON>`; the other flags select its endpoint, model and identity.
-
-| Flag                    | Default                  | Notes                                                                                                                                                                                                                                                                                                                                                                                                         |
-| ----------------------- | ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `--retry-policy <JSON>` | required                 | Explicit eight-field transport budget described below; no native defaults.                                                                                                                                                                                                                                                                                                                                    |
-| `--auth-header <NAME>`  | `Authorization`          | Custom authentication header; nonstandard headers send the key without a Bearer prefix.                                                                                                                                                                                                                                                                                                                       |
-| `--name <NAME>`         | `openai`                 | Per-instance event-kind prefix, e.g. `ollama.completion.event`.                                                                                                                                                                                                                                                                                                                                               |
-| `--base-url <URL>`      | `http://localhost:11434` | OpenAI-compatible base. Trailing slash trimmed automatically; the plugin appends `/v1/chat/completions`.                                                                                                                                                                                                                                                                                                      |
-| `--model <MODEL>`       | --                       | Default model when the completion request omits `model`.                                                                                                                                                                                                                                                                                                                                                      |
-| `--api-key <KEY>`       | --                       | Initial bearer token. Falls back to the `OPENAI_PROVIDER_API_KEY` env var (so secrets can stay out of `init.lua`). When set, plugin starts in `auth_state = connected`; when unset, `login_required` (chat will prompt the user to `/login`). For local providers like Ollama that don't actually need credentials, leave it unset and ignore the `login_required` status -- request still goes through fine. |
-
-Why CLI flags and not env vars: the engine's `nefor.spawn` API does not propagate per-instance env to children. CLI args ride the command line straight through. `--api-key` keeps an env-var fallback because real users want to set secrets through the shell, not by editing `init.lua`.
+- **Persistence and resume** -- the caller has the conversation, and sends the messages for each request.
 
 ## Transport retry policy
 
-Lua configuration owns every value. The example agent chooses the following policy
-once and attaches it to its OpenAI-compatible provider entries; these are example
-settings, not defaults compiled into the plugin:
+`retry` of `start` is a table with these fields. The example agent has its own in
+`config/providers.lua`; without one, a request is tried twice.
 
 ```lua
-local transport_retry = {
+retry = {
   max_attempts = 8, max_rounds = 6,
   backoff_multiplier = 2, initial_delay_ms = 500, max_delay_ms = 30000,
   round_cooldown_ms = 60000, jitter_bps = 1000,
   response_headers_timeout_ms = 120000,
   stream_idle_timeout_ms = 300000, stream_event_timeout_ms = 900000,
 }
-local args = require("openai-provider").retry_args(transport_retry)
--- Append both args to this instance's native command exactly once.
 ```
 
-`retry_args` returns `{ "--retry-policy", nefor.json.encode(policy) }` without
-mutating or filling the table. Native parsing rejects missing/unknown fields,
-noninteger or negative values, zero counts/timeouts, reversed delay bounds,
-jitter outside 0–10000 basis points, and unrepresentable budgets/timers. Zero
-local delays and zero jitter are explicit supported settings. All public Rust
-`run_chat_stream*` functions require a checked `&RetryPolicy` immediately after
-the client; `RetryPolicy::from_json` is the public construction boundary.
+The program takes it as `--retry-policy <JSON>` and has no defaults of its own but for the
+last two. It rejects missing or unknown fields, noninteger or negative values, zero
+counts/timeouts, reversed delay bounds, jitter outside 0–10000 basis points, and
+unrepresentable budgets/timers. Zero local delays and zero jitter are explicit supported
+settings.
 
 Three limits bound a silent server. `response_headers_timeout_ms` covers the wait
 for headers and, for an error response, its whole body. In a stream,
@@ -125,14 +118,13 @@ separate.
 
 Cancellation interrupts both waits, header acquisition, error/non-SSE body
 reads and SSE consumption. Header timeout applies anew to every send.
-`<prefix>.completion.event` with `event="retry"` carries
+The event `retry` carries
 `phase`, `round`, `max_rounds`, `attempt`, `max_attempts`, `next_round`,
 `next_attempt`, `total_attempts`, `delay_ms`, `category`, optional `status`, and a
 safe `message` for the toast plus a separate `failure_message` for diagnostics.
 `status` records the observed HTTP response, including a successful status if
 the failure happened while reading the stream. Categories are `rate_limit`, `server`, `transport`, and
-`stream_transport`; notices never contain raw server bodies. Retry notices
-produce visible toasts only for pending requests in the current session.
+`stream_transport`; notices never contain raw server bodies.
 Budget errors add `retry` metadata with the same counters/category and
 `reason="attempts_exhausted"|"rounds_exhausted"`; cancellation has no exhaustion
 metadata. Nonbudget errors keep their existing classification.
@@ -166,41 +158,12 @@ each byte chunk in arrival order, with both lossy text and exact `body_hex`.
 headers are described only by fixed non-secret content-negotiation headers;
 the request builder and credential headers are never debug-formatted.
 
-## Example configurations
-
-Select the endpoint/model and an explicit transport policy per native instance.
-
-| Provider       | `--base-url`                  | Example `--model`                   | Auth                                    |
-| -------------- | ----------------------------- | ----------------------------------- | --------------------------------------- |
-| Ollama (local) | `http://localhost:11434`      | `qwen2.5-coder:7b`                  | none                                    |
-| Groq           | `https://api.groq.com/openai` | `llama-3.3-70b-versatile`           | `GROQ_API_KEY` env -> `--api-key`       |
-| OpenRouter     | `https://openrouter.ai/api`   | `meta-llama/llama-3.3-70b-instruct` | `OPENROUTER_API_KEY` env -> `--api-key` |
-| OpenAI         | `https://api.openai.com`      | `gpt-4o-mini`                       | `OPENAI_API_KEY` env -> `--api-key`     |
-| vLLM (local)   | `http://localhost:8000`       | (whatever you served)               | none                                    |
-
-Example spawn (Lua):
-
-```lua
-local command = {
-  bin("openai-provider"), "--name", "ollama",
-  "--base-url", "http://localhost:11434", "--model", "phi4-mini:latest",
-}
-for _, arg in ipairs(require("openai-provider").retry_args(transport_retry)) do
-  command[#command + 1] = arg
-end
-local provider = require("libs.compositors.provider")
-actor.spawn(provider.json_lines(provider.spawn_spec("ollama", command, {
-  translator = require("openai-provider").translator,
-  selected_provider = selected_provider, conversations = conversations,
-})))
-```
-
 ## Wire shape -- request
 
 ```json
 POST /v1/chat/completions
 Content-Type: application/json
-Authorization: Bearer <key>   // only when --api-key (or OPENAI_PROVIDER_API_KEY) is set
+Authorization: Bearer <key>   // only when there is a key
 
 {
   "model": "qwen2.5-coder:7b",
@@ -235,71 +198,22 @@ data: [DONE]
 
 Some servers ride multiple semantic fields on the same chunk. The parser preserves content, refusal, reasoning extensions, every tool-call fragment, finish reason, and usage in deterministic order. Standard streamed refusal, malformed JSON, in-band error envelopes, unknown finish reasons, and incomplete tool calls terminate the turn explicitly instead of becoming empty success.
 
-## Events emitted (with `<prefix> = --name .`)
+## Between the library and the program
 
-- `<prefix>.hello` `{ version, provider, model, base_url }` -- once after the `{"ready":true}` line.
-- `<prefix>.ready` -- once after hello.
-- `<prefix>.auth.status` `{ state, message? }` -- once immediately after `ready` (initial auth posture), then on every state transition (`auth.set` accepted, `login_requested` rejected, `logout_requested` handled, HTTP 401 mid-request). `state` is one of `"connected" | "login_required" | "error"`; `message` is present when `state == "error"`.
-- `<prefix>.completion.event` `{ request_id, event, ... }` -- `text_delta`, `reasoning_delta`, `reasoning_end`, `retry`, `usage`, `tool_call`, `completed` or `error`. `completed` includes the accumulated text, reasoning, finish reason, model and duration. `error` carries a message.
-- `<prefix>.models.listed` / `<prefix>.models.list_failed` `{ message }` / `<prefix>.model.set_ack` -- the answers to a model list request and to a selection.
-- `<prefix>.goodbye` `{ reason }` -- on shutdown.
+Only `lua/openai/init.lua` talks to the program. It writes one JSON object per line,
+`{"from": "openai", "body": {"kind": ..., ...}}`:
 
-## Events consumed
+- `key.set` `{ key }`: for the requests that follow.
+- `completion.request` `{ request_id, model, messages, tools?, reasoning_effort?, output_schema?, request_additions? }`.
+  `request_additions` can't have a field the program sets itself.
+- `completion.cancel` `{ request_id }`.
+- `models.list`: answered in the order they were asked.
 
-- `<prefix>.completion.request` `{ request_id, messages, model?, tool_specs?, request_additions?, ... }` -- start one streaming completion.
-- `<prefix>.completion.cancel` `{ request_id }` -- stop that request without a terminal event. Usage already available may still be reported.
-- `<prefix>.model.set`, `<prefix>.models.list_requested` -- model selection/listing.
-- `tool.register` -- maintain the model-facing tool catalog.
-- `<prefix>.auth.set` `{ token }` -- adopt `token` as the bearer for subsequent requests; transition to `connected`; emit `<prefix>.auth.status`. The token's source is recorded as "auth.set" so `<prefix>.logout_requested` knows it can be cleared. Empty tokens are ignored (no state change, no status emitted).
-- `<prefix>.login_requested` -- openai-provider has **no built-in OAuth/device-code flow**. The plugin transitions to `error` and emits `<prefix>.auth.status { state: "error", message: "openai-provider has no built-in login flow -- wire up an auth plugin (e.g. anthropic-auth) and have it push <prefix>.auth.set events" }`. The error stays until something pushes a token via `<prefix>.auth.set`. This is intentional: the plugin tells the user exactly what's needed instead of pretending it can log in.
-- `<prefix>.logout_requested` -- behaviour depends on where the current token came from:
-  - **Token came from `auth.set`** (some auth plugin pushed it): clear the token, transition to `login_required`, emit `<prefix>auth.status { state: "login_required" }`.
-  - **Token came from `--api-key` / `OPENAI_PROVIDER_API_KEY` (or no token at all)**: refuse -- emit `<prefix>auth.status { state: "error", message: "no login to revoke -- credentials come from --api-key (or OPENAI_PROVIDER_API_KEY env var); restart the plugin without it to clear" }`. The stored token is **not** cleared; clearing would just make subsequent requests fail without being able to recover.
+The program writes `{"ready":true}` first, then one body per line:
 
-## Auth state transitions
-
-```
-            startup
-               |
-               v
-   +---------------------------+    --api-key (or OPENAI_PROVIDER_API_KEY) set?
-   | Connected (env)           | <-- yes
-   +---------------------------+
-               |
-               |  no
-               v
-   +---------------------------+
-   | LoginRequired             |
-   +---------------------------+
-               |
-               | <prefix>.auth.set { token }
-               v
-   +---------------------------+
-   | Connected (auth-set)      |
-   +---------------------------+
-               |
-               | <prefix>.logout_requested  ->  back to LoginRequired
-               | HTTP 401 mid-request        ->  Error
-               | <prefix>.login_requested    ->  Error (no flow available)
-
-   Error state recovery: only <prefix>.auth.set returns to Connected.
-```
-
-env-vs-auth-set bookkeeping is what makes logout safe. The plugin tracks `TokenSource::Env` vs `TokenSource::AuthSet` per token; logout only clears `AuthSet` tokens.
-
-## Adapter
-
-`require("openai-provider").translator("ollama")` creates the translator for `ollama.*`.
-The compositor delivers the results of `complete(request, context)` and
-`cancel_completion(request_id)` privately to the process, and reads its
-completion events itself. `complete` returns `nil, err` for a conversation the
-process can't be given.
-
-The adapter tags auth status and model responses with the provider name and
-forwards auth and selection commands only to the matching instance. A hello
-with a model supplies the initial model acknowledgement. The compositor hands
-over a static token when the process says it is ready, without publishing it on
-the bus.
+- With the `request_id` of a request: the events that `init.lua` describes, by their `kind`.
+- `models.listed` `{ models, context_windows?, model_capabilities? }` or `models.failed` `{ message, code? }`.
+  The code is `unauthorized` when the service refused the key.
 
 ## Output and invocation lifetime
 
@@ -312,17 +226,16 @@ invocation failure, not a silent dropped delta. The publisher preserves order
 and stops the invocation on rejected progress, tool calls, or completed output.
 It drops the active HTTP stream and releases only that request's registry entry. Earlier bus output and provider requests are not rolled back or replayed.
 
-With a live writer, a rejected invocation emits at most one small existing error:
-`<prefix>.completion.event` with `event="error"` and the caller's exact
-`request_id`. Callback queue overflow adds `error_category="output_backpressure"`
+With a live writer, a rejected invocation emits at most one small `failed` with the
+caller's exact `request_id`. Callback queue overflow adds `error_category="output_backpressure"`
 and the diagnostic `provider output admission failed; earlier or external effects may have occurred`.
 The error never includes the rejected payload or truncates the request ID.
-Cancellation suppresses terminal output. After local cleanup the request ID
-may be used again; a late task cannot release a newer invocation's slot.
+A cancelled request emits nothing but its usage, if that is known, and then `cancelled`,
+once its cleanup is done. After that the request ID may be used again; a late task cannot release a newer invocation's slot.
 
 If the writer is closed, the plugin stops instead of recursively falling back.
 Terminal stdin UTF-8/I/O faults and writer closure supervise, cancel, and join
 outstanding invocation work before local exit; a malformed line is logged and
 skipped. Capability loss leaves accepted effects unknown to the
 application owner. Trusted task panics remain local process failures, not successful
-completions. No restart or continuation policy is introduced.
+completions.

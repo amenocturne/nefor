@@ -44,21 +44,18 @@ fn lua_with_adapter() -> Lua {
 
     let root = repo_root();
     let shared = root.join("lua");
-    let openai = root.join("plugins/openai/lua");
     let chatgpt = root.join("plugins/chatgpt-provider/lua");
     let tool_gate = root.join("plugins/tool-gate/lua");
     lua.load(format!(
         r#"
         package.path = table.concat({{
           "{chatgpt}/?.lua", "{chatgpt}/?/init.lua",
-          "{openai}/?.lua", "{openai}/?/init.lua",
           "{tool_gate}/?.lua", "{tool_gate}/?/init.lua",
           "{shared}/?.lua", "{shared}/?/init.lua",
           package.path,
         }}, ";")
         "#,
         chatgpt = chatgpt.display(),
-        openai = openai.display(),
         tool_gate = tool_gate.display(),
         shared = shared.display(),
     ))

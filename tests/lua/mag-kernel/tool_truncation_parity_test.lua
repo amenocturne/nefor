@@ -2,7 +2,6 @@
 -- the compositor or translator can drop content after it has been recorded.
 local kernel = assert(package.searchpath("kinds", package.path)):match("^(.*)/")
 local root = kernel .. "/../../../.."
-package.path = root .. "/plugins/openai/lua/?/init.lua;" .. package.path
 local Async = dofile(root .. "/tests/lua/mag-kernel/async_compaction_fixture.lua")
 local boundary = require("factories.provider-boundary")
 local tool_result = require("factories.tool-result")

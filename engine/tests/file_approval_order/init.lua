@@ -1,5 +1,5 @@
 package.path = table.concat({ ROOT .. "/examples/nefor-agent/?.lua", ROOT .. "/lua/?.lua", ROOT .. "/lua/?/init.lua",
-  ROOT .. "/plugins/openai/lua/?/init.lua", ROOT .. "/plugins/tool-gate/lua/?.lua", ROOT .. "/plugins/tool-gate/lua/?/init.lua", package.path }, ";")
+  ROOT .. "/plugins/tool-gate/lua/?.lua", ROOT .. "/plugins/tool-gate/lua/?/init.lua", package.path }, ";")
 local actor = require("core.actor")
 actor.install()
 

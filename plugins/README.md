@@ -5,7 +5,7 @@ Process-isolated plugins. Each plugin is its own crate with a binary entry point
 ## Layout
 
 - `nefor-tui/` — terminal rendering library linked into `nefor`, not a standalone plugin.
-- `openai-provider/` — OpenAI-compatible `/v1/chat/completions` HTTP provider.
+- `openai/` — models of any service with OpenAI's `/v1/chat/completions`: a Lua library, and the program it starts.
 - `chatgpt-provider/` — ChatGPT-subscription Responses API provider with OAuth login.
 - `mag/` — MAG actor kernel: executes compiled `.mag` programs as actor constellations.
 - `tool-gate/` — tool advertisement + permission gate.

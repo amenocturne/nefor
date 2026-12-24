@@ -80,7 +80,7 @@ public clone before an ordinary installed run works. See the
 artifact and Homebrew routes.
 
 The example ships with a deterministic offline mock provider, plus
-`openai-provider` for OpenAI-compatible APIs and `chatgpt-provider` for the
+`plugins/openai` for OpenAI-compatible APIs and `chatgpt-provider` for the
 ChatGPT Responses API.
 
 The example agent's permission modes are documented in

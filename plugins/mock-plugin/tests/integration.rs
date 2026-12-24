@@ -356,9 +356,8 @@ async fn finish(mut child: Child, stdin: tokio::process::ChildStdin, script: Pat
     cleanup(&script);
 }
 
-/// `libs.mock-provider` uses the same stateless direct-completion contract as
-/// openai-provider: history arrives on each correlated request, and a hard
-/// cancellation suppresses that request's terminal result. The cancellation
+/// `libs.mock-provider` remembers nothing between requests: history arrives on
+/// each correlated request, and a hard cancellation suppresses that request's terminal result. The cancellation
 /// handler must nevertheless settle its registry entry immediately so the
 /// correlation id can be reused without racing the detached stream task.
 #[tokio::test]

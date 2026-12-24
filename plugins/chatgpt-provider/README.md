@@ -1,10 +1,10 @@
 # chatgpt-provider
 
 Talks to OpenAI's Responses API using ChatGPT-subscription OAuth
-credentials; a plain JSON-lines program. Same multi-instance shape as `openai-provider` (`--name`
-flag sets the event-kind prefix), but targets the ChatGPT backend
-(`https://chatgpt.com/backend-api/codex`) instead of the standard
-`/v1/chat/completions` path.
+credentials; a plain JSON-lines program. `--name` sets the prefix of its event kinds, so
+several can run beside each other. It talks to the ChatGPT backend
+(`https://chatgpt.com/backend-api/codex`), not to the `/v1/chat/completions` that
+`plugins/openai` is for.
 
 Includes a standalone OAuth PKCE login flow (`chatgpt-provider login`) that
 persists tokens to `$XDG_DATA_HOME/nefor/chatgpt-auth.json`. The plugin

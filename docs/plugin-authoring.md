@@ -158,7 +158,8 @@ Real actors to read:
   [`lua/libs/compositors/tools.lua`](../lua/libs/compositors/tools.lua):
   a plugin with its own request shape;
 - [`lua/libs/compositors/provider.lua`](../lua/libs/compositors/provider.lua):
-  provider translation.
+  model providers. The one of [`plugins/openai`](../plugins/openai/README.md) isn't a process
+  the actor writes to, but a Lua library with functions, which starts its process itself.
 
 Underneath, `actor.spawn` in [`lua/core/actor.lua`](../lua/core/actor.lua)
 starts the command and hands the process's stdout lines, as written, to the

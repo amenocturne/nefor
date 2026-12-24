@@ -1,4 +1,4 @@
-package.path=table.concat({ROOT.."/lua/?.lua",ROOT.."/lua/?/init.lua",ROOT.."/plugins/chatgpt-provider/lua/?.lua",ROOT.."/plugins/chatgpt-provider/lua/?/init.lua",ROOT.."/plugins/openai/lua/?.lua",ROOT.."/plugins/openai/lua/?/init.lua",package.path},";")
+package.path=table.concat({ROOT.."/lua/?.lua",ROOT.."/lua/?/init.lua",ROOT.."/plugins/chatgpt-provider/lua/?.lua",ROOT.."/plugins/chatgpt-provider/lua/?/init.lua",package.path},";")
 local example = ROOT .. "/examples/nefor-agent"
 package.path = example .. "/?.lua;" .. example .. "/?/init.lua;" .. package.path
 local actor=require("core.actor")

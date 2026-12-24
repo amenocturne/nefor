@@ -1,6 +1,6 @@
 -- Provider-shaped mock for the `mock-plugin` script host.
 --
--- Speaks the same direct-completion wire shape as openai-provider and leaves
+-- Speaks the messages of `libs.compositors.openai-translator` and leaves
 -- every answer to the behavior its configuration supplies:
 --
 --   <name>.completion.request { request_id, request = { system?, input = { messages }, tools?, ... } }
@@ -242,8 +242,7 @@ function M.serve(config)
       emit_event(request_id, "reasoning_end", { text = reasoning_text, duration_ms = duration_ms })
     end
 
-    -- Tool-call turns carry their text only in the result, matching
-    -- openai-provider, which streams no deltas for them.
+    -- Tool-call turns carry their text only in the result.
     local text = response.text or ""
     if response.kind == "text" and #text > 0
         and not stream(run, request_id, "text_delta", codepoint_chunks(text, chunk_codepoints), response.hold) then

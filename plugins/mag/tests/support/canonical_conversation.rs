@@ -6,7 +6,7 @@ pub(crate) fn install(lua: &Lua) {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
     let package: Table = lua.globals().get("package").unwrap();
     let current: String = package.get("path").unwrap();
-    package.set("path", format!("{0}/examples/nefor-agent/?.lua;{0}/lua/?.lua;{0}/lua/?/init.lua;{0}/plugins/openai/lua/?.lua;{0}/plugins/openai/lua/?/init.lua;{0}/plugins/chatgpt-provider/lua/?.lua;{0}/plugins/chatgpt-provider/lua/?/init.lua;{current}", root.display())).unwrap();
+    package.set("path", format!("{0}/examples/nefor-agent/?.lua;{0}/lua/?.lua;{0}/lua/?/init.lua;{0}/plugins/openai/lua/?/init.lua;{0}/plugins/chatgpt-provider/lua/?.lua;{0}/plugins/chatgpt-provider/lua/?/init.lua;{current}", root.display())).unwrap();
     let receive: mlua::Function = lua
         .load(
             r#"

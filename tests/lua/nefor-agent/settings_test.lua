@@ -5,8 +5,7 @@ nefor.fs = {
 }
 nefor.log = { warn = function() end, error = function() end }
 local config = root .. "/examples/nefor-agent"
-package.path = config .. "/?.lua;" .. root .. "/plugins/openai/lua/?/init.lua;"
-  .. root .. "/plugins/chatgpt-provider/lua/?/init.lua;" .. package.path
+package.path = config .. "/?.lua;" .. root .. "/plugins/chatgpt-provider/lua/?/init.lua;" .. package.path
 
 local defaults = dofile(config .. "/config/settings.lua")
 local catalog = dofile(config .. "/config/providers.lua")

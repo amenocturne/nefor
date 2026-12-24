@@ -914,8 +914,6 @@ fn set_package_path(lua: &Lua) -> mlua::Result<()> {
     let example_str = example.display().to_string();
     let lua_root = lua_dir();
     let lua_root_str = lua_root.display().to_string();
-    let plugin_lua = repo_root().join("plugins").join("openai").join("lua");
-    let plugin_lua_str = plugin_lua.display().to_string();
     let chatgpt_lua = repo_root()
         .join("plugins")
         .join("chatgpt-provider")
@@ -926,8 +924,6 @@ fn set_package_path(lua: &Lua) -> mlua::Result<()> {
         package.path = table.concat({{
           "{example}/?.lua",
           "{example}/?/init.lua",
-          "{plugin_lua}/?.lua",
-          "{plugin_lua}/?/init.lua",
           "{chatgpt_lua}/?.lua",
           "{chatgpt_lua}/?/init.lua",
           "{lua_root}/?.lua",
@@ -947,7 +943,6 @@ fn set_package_path(lua: &Lua) -> mlua::Result<()> {
         "#,
         example = example_str,
         lua_root = lua_root_str,
-        plugin_lua = plugin_lua_str,
         chatgpt_lua = chatgpt_lua_str,
     );
     lua.load(&script).exec()
