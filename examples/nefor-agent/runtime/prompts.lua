@@ -54,6 +54,7 @@ local function build(root, packages, skills)
 
   local prompts = M.load(root)
   prompts.toolsets = docs.selected_toolsets
+  prompts.workflow_tool = docs.workflow_tool
   prompts.module_roots = {}
   for i, module_root in ipairs(module_roots) do prompts.module_roots[i] = module_root.path end
 

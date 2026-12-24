@@ -186,7 +186,8 @@ end
 -- ["<tool>", ...] }, ... }`. A toolset is its tools together with its
 -- approval policy; one without a policy, with an unknown policy, or with any
 -- other key is an error here, as it is when MAG loads the same file.
--- `starts_workflows`, next to the toolsets, is read by MAG only.
+-- `starts_workflows`, next to the toolsets, is checked by MAG; here it is only
+-- passed on, to be compared with the tools there are.
 -- `names` gives, in display order, the MAG expression an author writes for
 -- each key.
 local function toolsets(opts)
@@ -238,7 +239,7 @@ local function toolsets(opts)
     out[index] = { name = name, policy = set.policy, tools = tools, ambient = entry.ambient }
   end
   if #out == 0 then error(label .. ".names must name at least one toolset", 3) end
-  return out
+  return out, { name = manifest.starts_workflows, file = path }
 end
 
 local TOOLSETS_INTRO = [[An agent is given one toolset: the tools it can call together with the
@@ -330,13 +331,14 @@ function M.new(opts)
   end
 
   local roots = validated_roots(opts.module_roots, "mag-context module_roots")
-  local selected = toolsets(opts.toolsets)
+  local selected, workflow_tool = toolsets(opts.toolsets)
   local ambient = {}
   for _, set in ipairs(selected) do
     if set.ambient ~= false then ambient[#ambient + 1] = set end
   end
   return setmetatable({
     selected_toolsets = selected,
+    workflow_tool = workflow_tool,
     reasoner_intro = reasoner_intro,
     guides = guides,
     book_path = nonempty(opts.book_path, "mag-context book_path"),

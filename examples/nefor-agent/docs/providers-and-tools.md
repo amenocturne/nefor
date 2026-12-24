@@ -13,8 +13,8 @@ have. Each toolset has a policy, `ReadOnly` or `Default`. The lead's is `Default
 start agents that write, although its own list has no `write_file`. Every tool declares the
 `permission` it needs and what it thinks of a call under each policy
 (`approval[policy].decide`). Before anything starts, the example checks that each tool of a
-toolset exists in one of the sources, those of the enabled providers included, and that the
-toolset's policy allows it.
+toolset, and the one in `starts_workflows`, exists in one of the sources, those of the enabled
+providers included, and that the toolset's policy allows it.
 
 `starts_workflows` in the same file is the name of the tool that starts a workflow, here
 `mag-apply`. A workflow agent whose toolset has it gets the results of the workflows it

@@ -125,10 +125,11 @@ return function(root, packages, programs, settings, providers, launch, sessions)
   add(table.unpack(agent.providers))
 
   -- Now every tool is known (ChatGPT brings some to search the web). An agent whose toolset
-  -- names one that doesn't exist would only find out when it calls it.
+  -- names one that doesn't exist would only find out when it calls it. And with a wrong
+  -- name for the tool that starts workflows, no agent would get the results of its own.
   local sources = { agent.workflows.source, table.unpack(tools.sources) }
   for _, provider in ipairs(agent.providers) do sources[#sources + 1] = provider.source end
-  agent.tool_readiness, err = require("libs.tool").validate_toolsets(prompts.toolsets, sources)
+  agent.tool_readiness, err = require("libs.tool").validate_toolsets(prompts.toolsets, sources, prompts.workflow_tool)
   if err then return nil, err end
 
   -- === Graphs ===

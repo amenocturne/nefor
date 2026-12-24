@@ -664,12 +664,19 @@ fn example_rejects_bad_toolset_membership_before_session_activation() {
             "names unregistered tool \x60web_search\x60",
         ),
         ("lead", "read_file", "repeats tool \x60read_file\x60"),
+        (
+            "starts_workflows",
+            "mag-aply",
+            "mag/lib/nefor/toolsets.json: \x60starts_workflows\x60 names unregistered tool \x60mag-aply\x60",
+        ),
     ];
     for (set, member, expected) in cases {
         let dir = isolated_example("bad-toolset-");
         change_startup_toolsets(&dir, |sets| {
             if member == "missing-policy" {
                 sets[set].as_object_mut().unwrap().remove("policy");
+            } else if set == "starts_workflows" {
+                sets[set] = member.into();
             } else {
                 sets[set]["tools"]
                     .as_array_mut()

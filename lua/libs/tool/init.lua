@@ -641,8 +641,10 @@ end
 
 -- Check the composition's named scopes against the same source definitions
 -- that will advertise to the gate. This is not a readiness signal or a verdict.
+-- `workflow_tool` is the tool that starts workflows, { name, file }, with the
+-- file that names it; a name that isn't a string means there is none.
 -- On success return the expected live members, grouped by source for diagnostics.
-function M.validate_toolsets(sets, sources)
+function M.validate_toolsets(sets, sources, workflow_tool)
   local registered = {}
   local function invalid(message)
     return nil, { code = "invalid_toolset", message = message }
@@ -656,6 +658,9 @@ function M.validate_toolsets(sets, sources)
       end
       registered[name] = { definition = definition, source = source.name }
     end
+  end
+  if workflow_tool and type(workflow_tool.name) == "string" and not registered[workflow_tool.name] then
+    return invalid(("%s: `starts_workflows` names unregistered tool `%s`"):format(workflow_tool.file, workflow_tool.name))
   end
   local names, by_source, expected = {}, {}, {}
   for _, set in ipairs(sets) do
