@@ -9,7 +9,7 @@ local eq, json = dofile(_repo_root .. "/tests/lua/conversation-manager/harness.l
 -- === One bus, with what is on it ===
 
 local sent, waiting, actors, losses, running
-local refused = {} -- the kinds that the bus doesn't take
+local refused = {} -- the kinds that can't be encoded, as if they had half a character in them
 
 -- Everyone reads what is published, in order.
 local function run()
@@ -24,12 +24,19 @@ end
 
 nefor.engine.send = function(payload, target)
   local message = json.decode(payload)
-  if refused[message.body.kind] then error("invalid_framing") end
   message.payload = payload
   sent[#sent + 1] = message
   waiting[#waiting + 1] = { origin = "step", target = target, payload = payload }
 end
-nefor.engine.try_send = function(payload) return (pcall(nefor.engine.send, payload)) end
+nefor.engine.try_send = function(payload)
+  nefor.engine.send(payload)
+  return true
+end
+local encode = json.encode
+json.encode = function(value)
+  if type(value) == "table" and value.body and refused[value.body.kind] then return nil, "not UTF-8" end
+  return encode(value)
+end
 
 local function says(from, body)
   nefor.engine.send(json.encode { type = "event", from = from, body = body })

@@ -5,7 +5,6 @@ local function raised(fn, message, ...)
     local result = table.pack(pcall(fn, ...))
     assert(result.n == 2 and result[1] == false)
     assert(tostring(result[2]):find(message, 1, true), tostring(result[2]))
-    return result[2]
 end
 local function sends()
     -- Publication preflight must check native framing without appending or delivering.
@@ -20,8 +19,7 @@ local function sends()
     raised(engine.try_send_indexed, 'target must be a string or nil (got boolean)', payload, false)
     raised(engine.try_send, 'plugin name "engine" is reserved', payload, 'engine')
     raised(engine.try_send_indexed, 'plugin name must not be empty', payload, '')
-    local bad = raised(engine.send, 'invalid_framing: embedded LF', 'a\nb')
-    assert(engine.error_kind(bad) == 'invalid_framing')
+    raised(engine.send, 'invalid_framing: embedded LF', 'a\nb')
     local invalid = table.pack(engine.try_send('a\nb\n', 'peer'))
     assert(invalid.n == 2 and invalid[1] == nil and type(invalid[2]) == 'table')
     assert(invalid[2].code == 'invalid_framing' and invalid[2].message == 'invalid_framing: embedded LF')

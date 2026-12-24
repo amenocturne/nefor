@@ -54,7 +54,6 @@
 ---@field try_send fun(payload: string, target?: string): true?, nefor.DeliveryError? `send` that returns the refusal
 ---@field try_send_indexed fun(payload: string, target?: string): integer?, nefor.DeliveryError? `try_send` that returns the position of the entry
 ---@field check_frame fun(payload: string, target?: string): true?, nefor.DeliveryError? would `try_send` take it? Sends nothing
----@field error_kind fun(value: any): string? the `code` of an error that `send` raised
 ---@field publish fun(entries: nefor.Entry[]): integer?, nefor.LogEntryError? put whole entries on the bus, all or none; returns the last position
 ---@field check_log_entry fun(value: any): true?, nefor.LogEntryError? would `publish` take it?
 ---@field exit fun(code: integer) end the engine, and with it the config

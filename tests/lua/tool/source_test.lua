@@ -4,12 +4,7 @@ local T = dofile(_repo_root .. "/tests/lua/conversation-manager/harness.lua")
 local eq, json = T.eq, nefor.json
 
 local sent = {}
-local refuse -- the kinds that the bus doesn't take
-nefor.engine.send = function(payload)
-  local message = json.decode(payload)
-  if refuse and refuse[message.body.kind] then error("invalid_framing") end
-  sent[#sent + 1] = message.body
-end
+nefor.engine.send = function(payload) sent[#sent + 1] = json.decode(payload).body end
 
 local function has(text, part)
   if not tostring(text):find(part, 1, true) then error(("expected %q in: %s"):format(part, tostring(text)), 2) end
@@ -214,19 +209,13 @@ do -- one can end later, say something meanwhile, and be cancelled
   eq(result("raised").error, "raising: `execute` failed: a mistake in it")
 end
 
-for _, kind in ipairs { "tool.prepared", "tool.stream", "tool.result" } do -- the bus doesn't take what it says, such as half a character: the call still ends
-  local files = source("files", { execute = function(args, call)
-    if kind == "tool.stream" then call.stream("stdout", "\xff") else call.ok(args.text) end
-  end })
-  local tries = 0
-  refuse = setmetatable({}, { __index = function(_, sending)
-    if sending ~= kind then return false end
-    tries = tries + 1
-    return tries == 1
-  end })
-  files.receive { kind = "files.tool." .. (kind == "tool.prepared" and "prepare" or "invoke"), id = kind, name = "echo",
+for kind, tells in pairs { -- what it says isn't JSON, such as half a character: the call still ends
+  ["tool.prepared"] = { approval = both({ "denied", "it writes \xff" }) },
+  ["tool.stream"] = { execute = function(_, call) call.stream("stdout", "\xff") end },
+  ["tool.result"] = { execute = function(_, call) call.ok("\xff") end },
+} do
+  source("files", tells).receive { kind = "files.tool." .. (kind == "tool.prepared" and "prepare" or "invoke"), id = kind, name = "echo",
     args = { text = "x" }, approval_policy = "Default" }
-  refuse = nil
   eq({ result(kind).error, result(kind).error_code }, { "files: response could not be published", "output_rejected" }, kind)
 end
 

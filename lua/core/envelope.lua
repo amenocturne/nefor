@@ -1,4 +1,4 @@
--- Envelope construction and shared ID allocation.
+-- Messages on the bus, and the ids in them.
 
 local chat_protocol = require("nefor.chat_protocol")
 local M = {}
@@ -37,56 +37,29 @@ function M.uuid_lite()
   )
 end
 
--- Stamp outbound envelopes here; the engine carries their payloads without
--- interpreting them. A nil target broadcasts; a peer name requests delivery
--- to that peer.
-local function emit_as(from, target, body, checked)
-  local payload, encode_err = json.encode {
+-- Puts on the bus that `from` says this body. With a target, it is meant for that actor.
+-- Returns true, or nil and why the body isn't JSON, such as a text that isn't UTF-8.
+function M.checked_emit_as(from, target, body)
+  local payload, err = json.encode {
     type = "event",
     from = from,
     ts   = nefor.engine.now(),
     body = body,
   }
-  if not payload then
-    -- Checked callers own invocation cleanup and a small semantic fallback.
-    if checked then return nil, encode_err, "encoding" end
-    local kind = (type(body) == "table" and tostring(body.kind)) or "(unknown)"
-    nefor.log.error("agentic_workflow: json.encode failed — payload not emitted", {
-      kind  = kind,
-      error = encode_err,
-    })
-    local popup = json.encode {
-      type = "event",
-      from = "core.envelope",
-      ts   = nefor.engine.now(),
-      body = chat_protocol.popup {
-        level = "error",
-        text  = "internal error: failed to encode bus event (kind="
-                .. kind .. "); see engine log",
-      },
-    }
-    if popup and nefor.engine and nefor.engine.send then
-      pcall(nefor.engine.send, popup)
-    end
-    return
-  end
-  -- Publish once so the composition can fan out the event without duplicating its log row.
-  if checked then
-    local sent, err = pcall(nefor.engine.send, payload, target)
-    if not sent then return nil, err end
-  else
-    nefor.engine.send(payload, target)
-  end
+  if not payload then return nil, err end
+  nefor.engine.send(payload, target)
   return true
 end
 
+-- The same for a body that is always JSON. If one isn't, the person hears of it.
 function M.emit_as(from, target, body)
-  return emit_as(from, target, body, false)
-end
-
--- A third return value of "encoding" separates JSON errors from executor admission errors.
-function M.checked_emit_as(from, target, body)
-  return emit_as(from, target, body, true)
+  local sent, err = M.checked_emit_as(from, target, body)
+  if sent then return end
+  nefor.log.error("envelope: a message could not be encoded", { from = from, kind = body.kind, error = err })
+  M.emit_as("core.envelope", nil, chat_protocol.popup {
+    level = "error",
+    text  = "internal error: failed to encode bus event (kind=" .. tostring(body.kind) .. "); see engine log",
+  })
 end
 
 return M

@@ -17,16 +17,20 @@ local function finish(line)
 end
 
 -- Wrap the native send: record the request completions the fixture expects,
--- and fail the responses it names, as an unavailable bus would.
+-- and fail the responses it names, as if they weren't JSON.
 local function observe_sends(reject)
   local completions, rejected, losses = {}, {}, {}
-  local send = nefor.engine.send
+  local send, encode = nefor.engine.send, json.encode
+  json.encode = function(value)
+    local body = type(value) == "table" and value.body
+    if body and (body.kind == "tool.result" or body.kind == "action.result") and reject[body.id] then
+      rejected[body.id] = (rejected[body.id] or 0) + 1
+      return nil, "fixture: response unavailable"
+    end
+    return encode(value)
+  end
   nefor.engine.send = function(payload, ...)
     local body = json.decode(payload).body
-    if (body.kind == "tool.result" or body.kind == "action.result") and reject[body.id] then
-      rejected[body.id] = (rejected[body.id] or 0) + 1
-      error("fixture: response unavailable")
-    end
     if body.kind == protocol.capability_lost.kind or body.kind == protocol.mag_lost.kind then
       losses[#losses + 1] = { origin = "step", payload = payload }
       return true

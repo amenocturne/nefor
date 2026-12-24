@@ -15,7 +15,7 @@ nefor = {
   engine = { check_frame = function() return true end,
     now = function() return 'stamp' end,
     send = function(payload, target)
-      assert(target == 'sessions' and decode(payload).body.kind == 'sessions.flush_requested')
+      assert(target == 'sessions' and decode(payload).body.kind == 'sessions.flush_request')
     end },
   bus = { on_entry = function(handler) receive_entry = handler end, on_event = function() end },
   process = { connect_unix_lines = function(channel, receive, closed)

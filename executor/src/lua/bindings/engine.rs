@@ -154,24 +154,6 @@ pub(crate) fn install_send(
             let (target, payload) = parse_send_args("try_send_indexed", args)?;
             admission_result(lua, send(lua, target, payload)?)
         })?,
-    )?;
-    engine.set(
-        "error_kind",
-        lua.create_function(|_, value: Value| {
-            fn classify(error: &mlua::Error) -> Option<&'static str> {
-                match error {
-                    mlua::Error::ExternalError(error) => error
-                        .downcast_ref::<AdmissionError>()
-                        .map(AdmissionError::kind),
-                    mlua::Error::CallbackError { cause, .. } => classify(cause),
-                    _ => None,
-                }
-            }
-            Ok(match value {
-                Value::Error(error) => classify(&error),
-                _ => None,
-            })
-        })?,
     )
 }
 
