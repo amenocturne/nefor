@@ -21,21 +21,10 @@ fn parse_unknown_form_returns_none() {
 }
 
 #[test]
-fn display_location_without_col() {
+fn display_location() {
     let loc = LuaSourceLocation {
         file: PathBuf::from("/x/init.lua"),
         line: 3,
-        col: None,
     };
     assert_eq!(format!("{loc}"), "/x/init.lua:3");
-}
-
-#[test]
-fn display_location_with_col() {
-    let loc = LuaSourceLocation {
-        file: PathBuf::from("/x/init.lua"),
-        line: 3,
-        col: Some(9),
-    };
-    assert_eq!(format!("{loc}"), "/x/init.lua:3:9");
 }

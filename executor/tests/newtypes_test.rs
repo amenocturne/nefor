@@ -22,12 +22,6 @@ fn plugin_name_rejects_step() {
 }
 
 #[test]
-fn plugin_name_accepts_normal() {
-    let n = PluginName::new("mock-plugin").expect("valid");
-    assert_eq!(n.as_str(), "mock-plugin");
-}
-
-#[test]
 fn plugin_name_deserialize_accepts_engine() {
     let n: PluginName = serde_json::from_str(r#""engine""#).expect("engine is valid on the wire");
     assert_eq!(n.as_str(), "engine");

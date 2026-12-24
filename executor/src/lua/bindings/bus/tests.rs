@@ -1,12 +1,6 @@
 use super::*;
 
 #[test]
-fn extract_body_kind_returns_string() {
-    let p = r#"{"type":"event","from":"a","ts":"x","body":{"kind":"chat.input"}}"#;
-    assert_eq!(extract_body_kind(p), Some("chat.input".to_string()));
-}
-
-#[test]
 fn extract_body_kind_missing_returns_none() {
     let p = r#"{"type":"event","from":"a","ts":"x","body":{}}"#;
     assert_eq!(extract_body_kind(p), None);
@@ -27,24 +21,8 @@ fn setup() -> (Lua, SharedSubscriptions) {
 }
 
 #[test]
-fn parse_exact_pattern() {
-    assert_eq!(
-        KindPattern::parse("chat.input"),
-        KindPattern::Exact("chat.input".into())
-    );
-}
-
-#[test]
-fn parse_prefix_pattern() {
-    assert_eq!(
-        KindPattern::parse("chat.*"),
-        KindPattern::Prefix("chat.".into())
-    );
-}
-
-#[test]
 fn matches_exact() {
-    let p = KindPattern::Exact("chat.input".into());
+    let p = KindPattern::parse("chat.input");
     assert!(p.matches("chat.input"));
     assert!(!p.matches("chat.input.x"));
     assert!(!p.matches("chat"));
@@ -53,7 +31,7 @@ fn matches_exact() {
 #[test]
 fn matches_prefix_includes_empty_suffix() {
     // `"chat.*"` accepts the bare prefix `"chat."` (no remaining tail).
-    let p = KindPattern::Prefix("chat.".into());
+    let p = KindPattern::parse("chat.*");
     assert!(p.matches("chat."));
     assert!(p.matches("chat.input"));
     assert!(p.matches("chat.stream.delta"));

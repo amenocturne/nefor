@@ -86,12 +86,6 @@ impl LuaHost {
         Ok(host)
     }
 
-    /// Borrow the underlying Lua VM. Clones are cheap (Arc-like).
-    #[cfg(test)]
-    pub(crate) fn lua(&self) -> &Lua {
-        &self.inner.lua
-    }
-
     /// Prepend `<root>/?.lua;<root>/?/init.lua` to `package.path`.
     pub(crate) fn prepend_package_path(&self, root: &std::path::Path) -> Result<(), MockError> {
         let package: Table = self.inner.lua.globals().get("package")?;
@@ -412,13 +406,6 @@ impl LuaHost {
         })?;
         nefor.set("sleep", f)?;
         Ok(())
-    }
-
-    // Test-only helpers: directly set state for unit tests that skip the
-    // real handshake path.
-    #[cfg(test)]
-    fn set_state_for_test(&self, s: PluginState) {
-        set_state(&self.inner.state, s);
     }
 }
 

@@ -2,23 +2,18 @@
 
 use std::path::PathBuf;
 
-/// `file:line(:col)` location inside a Lua chunk.
+/// `file:line` location inside a Lua chunk.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LuaSourceLocation {
     /// Chunk path or synthetic chunk name passed when loading.
     pub file: PathBuf,
     /// 1-based line number reported by Lua.
     pub line: u32,
-    /// 1-based column number when supplied by callers; `location_from_mlua` leaves this `None`.
-    pub col: Option<u32>,
 }
 
 impl std::fmt::Display for LuaSourceLocation {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self.col {
-            Some(col) => write!(f, "{}:{}:{}", self.file.display(), self.line, col),
-            None => write!(f, "{}:{}", self.file.display(), self.line),
-        }
+        write!(f, "{}:{}", self.file.display(), self.line)
     }
 }
 
@@ -76,7 +71,6 @@ fn parse_line(msg: &str, chunk_file: &std::path::Path) -> Option<LuaSourceLocati
                     return Some(LuaSourceLocation {
                         file: chunk_file.to_path_buf(),
                         line,
-                        col: None,
                     });
                 }
             }
@@ -91,7 +85,6 @@ fn parse_line(msg: &str, chunk_file: &std::path::Path) -> Option<LuaSourceLocati
                     return Some(LuaSourceLocation {
                         file: chunk_file.to_path_buf(),
                         line,
-                        col: None,
                     });
                 }
             }

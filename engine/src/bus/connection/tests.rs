@@ -2,27 +2,6 @@ use super::*;
 use tokio::io::{duplex, AsyncBufReadExt, BufReader};
 
 #[tokio::test]
-async fn writer_drains_lines_verbatim() {
-    let (client, server) = duplex(1024);
-    let (tx, rx) = mpsc::unbounded_channel();
-    let handle = tokio::spawn(async move { run_writer("peer", Box::pin(server), rx).await });
-
-    tx.send(ConnectionOutbound::Send("first\n".into())).unwrap();
-    tx.send(ConnectionOutbound::Send("second\n".into()))
-        .unwrap();
-    tx.send(ConnectionOutbound::Close).unwrap();
-
-    let mut reader = BufReader::new(client);
-    let mut line1 = String::new();
-    reader.read_line(&mut line1).await.unwrap();
-    assert_eq!(line1, "first\n");
-    let mut line2 = String::new();
-    reader.read_line(&mut line2).await.unwrap();
-    assert_eq!(line2, "second\n");
-    handle.await.unwrap().unwrap();
-}
-
-#[tokio::test]
 async fn writer_delivers_every_line_to_a_slow_consumer_then_closes() {
     const LINES: usize = 1_536;
 

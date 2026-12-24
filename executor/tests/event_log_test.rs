@@ -3,71 +3,30 @@ use nefor_lua_executor::{
     newtypes::PluginName,
 };
 
-fn mk_plugin(name: &str) -> PluginName {
-    PluginName::new(name).expect("valid plugin name")
-}
-
+/// Saved sessions hold these lines.
 #[test]
-fn origin_plugin_serializes_as_plain_string() {
-    let entry = LogEntry {
-        ts: "2026-04-23T12:00:00.000Z".into(),
-        origin: Origin::Plugin(mk_plugin("mock-plugin")),
-        target: None,
-        payload: "hi".into(),
-    };
-    let line = serde_json::to_string(&entry).expect("serialize");
-    assert!(
-        line.contains(r#""origin":"mock-plugin""#),
-        "plugin origin should be a bare string: {line}"
-    );
-}
-
-#[test]
-fn origin_step_serializes_as_literal_step() {
-    let entry = LogEntry {
-        ts: "2026-04-23T12:00:00.000Z".into(),
-        origin: Origin::Step,
-        target: None,
-        payload: "hi".into(),
-    };
-    let line = serde_json::to_string(&entry).expect("serialize");
-    assert!(
-        line.contains(r#""origin":"step""#),
-        "step origin should be the literal \"step\": {line}"
-    );
-}
-
-#[test]
-fn origin_target_omitted_when_none() {
-    let entry = LogEntry {
-        ts: "2026-04-23T12:00:00.000Z".into(),
-        origin: Origin::Step,
-        target: None,
-        payload: "hi".into(),
-    };
-    let line = serde_json::to_string(&entry).expect("serialize");
-    assert!(
-        !line.contains("\"target\""),
-        "target=None must be omitted: {line}"
-    );
-}
-
-#[test]
-fn origin_target_present_when_some() {
-    let entry = LogEntry {
-        ts: "2026-04-23T12:00:00.000Z".into(),
-        origin: Origin::Step,
-        target: Some(mk_plugin("nefor-tui")),
-        payload: "hi".into(),
-    };
-    let line = serde_json::to_string(&entry).expect("serialize");
-    assert!(
-        line.contains(r#""target":"nefor-tui""#),
-        "target=Some must serialize: {line}"
-    );
-}
-
-#[test]
-fn plugin_name_reserves_step() {
-    assert!(PluginName::new("step").is_err());
+fn a_row_is_written_as_one_flat_object_and_reads_back() {
+    let name = |name| PluginName::new(name).unwrap();
+    for (origin, target, line) in [
+        (
+            Origin::Step,
+            None,
+            r#"{"ts":"2026-04-23T12:00:00.000Z","origin":"step","payload":"hi"}"#,
+        ),
+        (
+            Origin::Plugin(name("mock-plugin")),
+            Some(name("nefor-tui")),
+            r#"{"ts":"2026-04-23T12:00:00.000Z","origin":"mock-plugin","target":"nefor-tui","payload":"hi"}"#,
+        ),
+    ] {
+        let row = LogEntry {
+            ts: "2026-04-23T12:00:00.000Z".into(),
+            origin,
+            target,
+            payload: "hi".into(),
+        };
+        assert_eq!(serde_json::to_string(&row).unwrap(), line);
+        let read: LogEntry = serde_json::from_str(line).unwrap();
+        assert_eq!(serde_json::to_string(&read).unwrap(), line);
+    }
 }

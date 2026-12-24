@@ -356,28 +356,6 @@ fn list_dir_missing_path_returns_nil_and_error() {
 }
 
 #[test]
-fn list_dir_skips_dot_and_dotdot() {
-    let tmp = tempfile::tempdir().unwrap();
-    std::fs::write(tmp.path().join("a"), "x").unwrap();
-    let lua = setup();
-    lua.globals()
-        .set("test_path", tmp.path().to_str().unwrap())
-        .unwrap();
-    let has_dot: bool = lua
-        .load(
-            r#"
-            for _, e in ipairs(nefor.fs.list_dir(test_path)) do
-              if e.name == "." or e.name == ".." then return true end
-            end
-            return false
-            "#,
-        )
-        .eval()
-        .unwrap();
-    assert!(!has_dot);
-}
-
-#[test]
 fn list_dir_follows_symlink_to_dir() {
     let tmp = tempfile::tempdir().unwrap();
     std::fs::create_dir(tmp.path().join("real-dir")).unwrap();

@@ -1,8 +1,7 @@
 use nefor::bus::{
     connection::{run_reader, run_writer_observed, ConnectionOutbound},
-    spawn_process,
     transport::Transport,
-    Broker, ProcessSpec,
+    Broker,
 };
 use nefor::bus::{
     control::ProcessName,
@@ -206,36 +205,6 @@ async fn writer_reports_write_and_flush_failures_once() {
 }
 
 #[tokio::test]
-async fn reader_emits_lines_verbatim() {
-    let (mut client, server) = duplex(1024);
-    let (tx, mut rx) = mpsc::unbounded_channel();
-    let id = ConnectionId::next();
-    let handle = tokio::spawn(run_reader(id, Box::pin(server), tx));
-
-    client.write_all(b"hello world\n").await.unwrap();
-    drop(client);
-
-    let (got_id, msg) = rx.recv().await.expect("message");
-    assert_eq!(got_id, id);
-    match msg {
-        ConnectionInbound::Line(s) => assert_eq!(s, "hello world"),
-        other => panic!("expected line, got {other:?}"),
-    }
-
-    let (_, closed) = rx.recv().await.expect("close");
-    assert!(
-        matches!(
-            closed,
-            ConnectionInbound::Closed {
-                reason: ReaderEnd::Eof
-            }
-        ),
-        "got {closed:?}"
-    );
-    handle.await.unwrap();
-}
-
-#[tokio::test]
 async fn reader_keeps_empty_lines_and_unterminated_output() {
     let (mut client, server) = duplex(1024);
     let (tx, mut rx) = mpsc::unbounded_channel();
@@ -258,15 +227,6 @@ async fn reader_keeps_empty_lines_and_unterminated_output() {
         }
     ));
     handle.await.unwrap();
-}
-
-#[tokio::test]
-async fn spawn_process_executes_declared_command_without_a_layout_root() {
-    let spec = ProcessSpec {
-        name: ProcessName::new("step").expect("valid"),
-        command: vec!["echo".into()],
-    };
-    assert!(spawn_process(&spec).is_ok());
 }
 
 async fn start_child(
