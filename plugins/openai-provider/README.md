@@ -145,14 +145,14 @@ environment of nefor to see when it starts and what it requests.
 ## Opt-in raw wire logging
 
 Set `NEFOR_OPENAI_WIRE_LOG=1` in the environment inherited by Nefor to emit raw
-OpenAI-provider HTTP/SSE records through the normal plugin stderr -> aggregate
-Nefor log sink. It is disabled by default; `true`, `yes`, `on`, and `enabled`
+OpenAI-provider HTTP/SSE records to stderr. Where they end up is up to the
+config that started it; the example agent keeps them in `logs/programs.log`. It is disabled by default; `true`, `yes`, `on`, and `enabled`
 (case-insensitive) also enable it.
 
 > **Sensitive data warning:** raw wire records contain complete request JSON
 > (prompts, conversation messages, tool definitions/results, continuation
 > shapes) and raw model response bytes. Enable this only for local diagnosis,
-> protect the aggregate log accordingly, and disable it afterward. API keys,
+> protect that log accordingly, and disable it afterward. API keys,
 > Authorization values, cookies, and other credential-bearing headers are never
 > recorded even in this mode.
 

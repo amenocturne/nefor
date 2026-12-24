@@ -63,7 +63,10 @@ A malformed command raises. Failure to start returns `nil, err`. Each call gets
 its own handle even for the same binary. A write queues one line or returns
 `nil, { code, message }`. Close queues EOF after earlier lines. To stop the
 whole process group explicitly, call `child:kill()` before the child is reaped.
-The optional `on_stderr(line)` replaces forwarding to the executor's stderr.
+What a program writes goes only to the config that started it: `on_stdout` gets
+its stdout and `on_stderr` its stderr, line by line. nefor never prints or logs
+either of them. Without a callback the lines are gone, so give a program an
+`on_stderr` if you want to know why it failed.
 Each line callback runs separately; an error doesn't skip later lines.
 
 The engine starts

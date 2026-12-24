@@ -52,6 +52,7 @@ local function let_in(name, command, room)
   room[name] = assert(nefor.spawn {
     command = command,
     on_stdout = function(line) say(name, line) end,
+    on_stderr = function(line) print(name .. " complains: " .. line) end,
     on_exit = say_goodbye,
   })
 end

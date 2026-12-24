@@ -72,11 +72,14 @@ local function start(options)
 
   local function connect()
     if current then return current end
-    local process = { waiting = {} }
+    local process = { waiting = {}, complaint = "" } -- its last words, in case it dies
     local child, err = nefor.spawn {
       command = command(options.base_url),
       on_stdout = function(line) receive(process.waiting, line) end,
-      on_exit = function(code) lost(process, "openai-provider exited: " .. tostring(code)) end,
+      on_stderr = function(line) process.complaint = line end,
+      on_exit = function(code)
+        lost(process, ("openai-provider exited with %d. %s"):format(code, process.complaint))
+      end,
     }
     if not child then return nil, err end
     process.child = child

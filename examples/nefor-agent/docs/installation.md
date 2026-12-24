@@ -129,7 +129,8 @@ After checking `nefor.engine.release_version`, the example loads
 `lua/nefor-pm/init.lua` from that checkout without cloning Nefor.
 Leave `NEFOR_DEV_DIR` unset to use the installed distribution’s pin.
 
-Headless runs keep all diagnostics, including `nefor.log` output, on stderr.
+Headless runs keep nefor's own diagnostics, including `nefor.log` output, on stderr.
+What the programs write to stderr goes to `<data-dir>/logs/programs.log` in every run.
 If the engine fails before the TUI starts, the wrapper also shows the startup
 diagnostics on stderr alongside the log path when logging to a file.
 

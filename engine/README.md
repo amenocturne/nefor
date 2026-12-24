@@ -21,6 +21,6 @@ the engine drains stdout and stderr before reporting exit. An ordinary process e
 does not stop the engine. An explicit `Exit` or termination of the initial
 command does.
 
-The engine writes diagnostics to stderr. The executor forwards child stderr
-unless the config provides a handler. The wrapper normally appends
+The engine writes its own diagnostics to stderr. What a child writes goes only
+to the client that started it. The wrapper normally appends
 engine stderr to a file for the TUI and leaves it on stderr for headless runs.

@@ -1,5 +1,5 @@
 //! Per-child callbacks live until exit, even if Lua drops the handle.
-use std::{io::Write, num::NonZeroU64, path::Path};
+use std::{num::NonZeroU64, path::Path};
 
 use mlua::{Function, Lua, Table, UserData, UserDataMethods, Value};
 use nefor::bus::control::{BusCommand, BusFrame, ProcessName, ProcessObservation};
@@ -172,8 +172,6 @@ pub(super) fn dispatch(
                 if let Err(error) = callback.call::<()>(line) {
                     callback_error::raised(lua, "on_stderr", &error);
                 }
-            } else {
-                let _ = std::io::stderr().write_all(line.as_bytes());
             }
         }
         Exit { outcome, .. } => {

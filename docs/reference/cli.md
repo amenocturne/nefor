@@ -122,7 +122,9 @@ Data:
 
 ## Diagnostics
 
-The engine and Lua executor share stderr, including `nefor.log` output.
+The engine and Lua executor share stderr, including `nefor.log` output. What the
+example agent's programs write to stderr is not part of it: the config appends
+it to `<data-root>/logs/programs.log`, each line with the program's name.
 Headless runs leave it on stderr even when a log file is specified.
 For TUI runs the wrapper selects the destination in this order:
 

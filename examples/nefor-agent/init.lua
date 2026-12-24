@@ -155,6 +155,14 @@ local function exited(name, code)
   end
 end
 
+-- What the programs write on the side, warnings and the like, goes to a file and never to
+-- the terminal.
+local log_folder = nefor.fs.data_root() .. "/logs"
+nefor.fs.mkdir_p(log_folder)
+local program_log, log_err = io.open(log_folder .. "/programs.log", "a")
+if not program_log then return stop { code = "program_log", message = log_err } end
+program_log:setvbuf("line")
+
 -- First everybody listens, and then something is said. So nobody misses the beginning,
 -- and it doesn't matter in which order they start.
 frontend.listen()
@@ -162,7 +170,7 @@ if instructions then instructions.listen() end
 actor.install(saved and saved.rows)
 for _, each in ipairs(agent.all) do
   if each.command then
-    each.on_stderr = function(line) io.stderr:write(each.name, ": ", line, "\n") end
+    each.on_stderr = function(line) program_log:write(each.name, ": ", line, "\n") end
     each.on_exit = function(code) exited(each.name, code) end
   end
   actor.spawn(each)

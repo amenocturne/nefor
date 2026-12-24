@@ -38,6 +38,7 @@ end
 local door = assert(nefor.spawn {
   command = { "uv", "run", "--no-project", "python", NEFOR_CONFIG_DIR .. "/door.py", "/tmp/door.sock" },
   on_stdout = function(line) say("visitor", line) end,
+  on_stderr = function(line) print("the door complains: " .. line) end,
 })
 
 local function on_message(entry)

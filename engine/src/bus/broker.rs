@@ -312,7 +312,8 @@ impl Bus {
             return None;
         }
         let outcome = peer.exit.clone()?;
-        if outcome != ExitOutcome::CleanExit {
+        // The first command hears of every other one, and decides what to say about it.
+        if self.initial == id && outcome != ExitOutcome::CleanExit {
             tracing::warn!(peer = %peer.name, ?outcome, "process exited abnormally");
         }
         peer.writer.abort();
