@@ -118,13 +118,11 @@ impl Calls {
         if let Some(from) = text(body, "from") {
             request["from"] = from.into();
         }
-        for field in ["invocation", "allowlist"] {
+        for field in ["invocation", "allowlist", "approval_policy", "name"] {
             if let Some(value) = body.get(field) {
                 request[field] = value.clone();
             }
         }
-        request["approval_policy"] = body["approval_policy"].clone();
-        request["name"] = name.into();
         request["args"] = body.get("args").cloned().unwrap_or_else(|| json!({}));
         if file_only {
             request["file_approval_id"] = caller_id.into();
@@ -329,13 +327,8 @@ fn tool_names<'a>(body: &'a Value, field: &str) -> Result<Option<Vec<&'a str>>, 
     };
     let names = names
         .as_array()
-        .map(|names| names.iter().map(Value::as_str));
-    names
-        .and_then(Iterator::collect::<Option<Vec<_>>>)
-        .map(Some)
-        .ok_or_else(|| {
-            format!(
-                "tool.invoke field `{field}` must be an array containing only tool-name strings"
-            )
-        })
+        .and_then(|names| names.iter().map(Value::as_str).collect());
+    names.map(Some).ok_or_else(|| {
+        format!("tool.invoke field `{field}` must be an array containing only tool-name strings")
+    })
 }

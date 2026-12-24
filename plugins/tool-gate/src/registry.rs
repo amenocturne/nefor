@@ -1,7 +1,7 @@
 //! The tools the sources advertise, published as the one list that callers
 //! see.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use serde_json::{json, Value};
 
@@ -14,12 +14,20 @@ pub(crate) struct Registry(BTreeMap<String, Tool>);
 
 struct Tool {
     source: String,
-    /// The provider that advertised it also runs it: it is published, and
-    /// never called through the gate.
-    provider_native: bool,
-    /// A step for declared workflows, never offered to an agent.
-    workflow_only: bool,
+    caller: Caller,
     published: Value,
+}
+
+/// Who may call a tool.
+#[derive(PartialEq)]
+enum Caller {
+    /// An agent, through the gate.
+    Agent,
+    /// The provider that advertised it, and runs it too. It is published, and
+    /// never called through the gate.
+    Provider,
+    /// A declared workflow. No agent is offered it.
+    Workflow,
 }
 
 impl Registry {
@@ -35,17 +43,15 @@ impl Registry {
                 return None;
             }
         };
-        Some(match replaced {
-            Ok(()) => self.registered(),
-            Err(message) => {
-                tracing::error!(?source, %message, "tools.advertise rejected");
-                json!({
-                    "kind": "tool-gate.advertise_error",
-                    "source": source.unwrap_or_default(),
-                    "message": message,
-                })
-            }
-        })
+        let Err(message) = replaced else {
+            return Some(self.registered());
+        };
+        tracing::error!(?source, %message, "tools.advertise rejected");
+        Some(json!({
+            "kind": "tool-gate.advertise_error",
+            "source": source.unwrap_or_default(),
+            "message": message,
+        }))
     }
 
     fn replace(&mut self, source: &str, advertised: &[Value]) -> Result<(), String> {
@@ -80,19 +86,19 @@ impl Registry {
     fn registered(&self) -> Value {
         let tools: Vec<_> = self.offered().map(|(_, tool)| &tool.published).collect();
         let mut body = json!({ "kind": "tool.register", "tools": tools });
-        let actions: Vec<_> = self
+        let steps = self
             .0
             .iter()
-            .filter(|(_, tool)| tool.workflow_only)
-            .collect();
-        if !actions.is_empty() {
-            body["workflow_actions"] = actions.iter().map(|(name, _)| name.as_str()).collect();
+            .filter(|(_, tool)| tool.caller == Caller::Workflow);
+        let steps: Vec<_> = steps.map(|(name, _)| name).collect();
+        if !steps.is_empty() {
+            body["workflow_actions"] = json!(steps);
         }
         body
     }
 
     fn offered(&self) -> impl Iterator<Item = (&String, &Tool)> {
-        self.0.iter().filter(|(_, tool)| !tool.workflow_only)
+        self.0.iter().filter(|(_, tool)| tool.is_offered())
     }
 
     /// The source that runs `name` for this caller, or why there is none.
@@ -100,52 +106,58 @@ impl Registry {
     /// A name outside `allowlist` and a name nobody advertises get the same
     /// answer: the caller learns which tools it can call, not which exist.
     /// `request_local` names tools of the caller's own that the gate never
-    /// routes. `libs.tool` words the same message for a single source.
+    /// routes.
     pub(crate) fn source_of(
         &self,
         name: &str,
         allowlist: Option<&[&str]>,
         request_local: &[&str],
     ) -> Result<&str, String> {
-        let offered = |name: &str| self.0.get(name).filter(|tool| !tool.workflow_only);
-        if allowlist.is_none_or(|names| names.contains(&name)) {
-            if let Some(tool) = offered(name) {
-                let source = &tool.source;
-                if tool.provider_native {
-                    return Err(format!(
-                        "tool `{name}` is provider-native to `{source}` and cannot be invoked through tool-gate"
-                    ));
-                }
-                return Ok(source);
-            }
-        }
-        // In the order the caller's model was offered them.
-        let mut callable: Vec<&str> = Vec::new();
-        let routed: Vec<&str> = match allowlist {
-            Some(names) => names
-                .iter()
-                .copied()
-                .filter(|name| offered(name).is_some())
-                .collect(),
-            None => self.offered().map(|(name, _)| name.as_str()).collect(),
+        let allowed = allowlist.is_none_or(|names| names.contains(&name));
+        let tool = self.0.get(name).filter(|tool| tool.is_offered() && allowed);
+        let Some(tool) = tool else {
+            return Err(self.unknown_tool(name, allowlist, request_local));
         };
-        for name in routed.iter().chain(request_local) {
-            if !callable.contains(name) {
-                callable.push(name);
-            }
+        let source = &tool.source;
+        if tool.caller == Caller::Provider {
+            return Err(format!(
+                "tool `{name}` is provider-native to `{source}` and cannot be invoked through tool-gate"
+            ));
         }
-        Err(if callable.is_empty() {
-            format!("unknown tool `{name}`; no tools are available")
-        } else {
-            format!(
-                "unknown tool `{name}`; available tools: {}",
-                callable.join(", ")
-            )
-        })
+        Ok(source)
+    }
+
+    /// Names the tools in the order the caller's model was offered them.
+    /// `libs.tool` words the same message for a single source.
+    fn unknown_tool(
+        &self,
+        name: &str,
+        allowlist: Option<&[&str]>,
+        request_local: &[&str],
+    ) -> String {
+        let mut available: Vec<&str> = self.offered().map(|(name, _)| name.as_str()).collect();
+        if let Some(names) = allowlist {
+            let mut names = names.to_vec();
+            names.retain(|name| available.contains(name));
+            available = names;
+        }
+        available.extend(request_local);
+        let mut listed = HashSet::new();
+        available.retain(|name| listed.insert(*name));
+        if available.is_empty() {
+            return format!("unknown tool `{name}`; no tools are available");
+        }
+        let available = available.join(", ");
+        format!("unknown tool `{name}`; available tools: {available}")
     }
 }
 
 impl Tool {
+    /// Whether an agent may know of it.
+    fn is_offered(&self) -> bool {
+        self.caller != Caller::Workflow
+    }
+
     fn read(source: &str, value: &Value) -> Result<(String, Self), String> {
         let name = text(value, "name")
             .filter(|name| !name.trim().is_empty())
@@ -153,22 +165,28 @@ impl Tool {
         let display = value
             .get("display")
             .ok_or_else(|| format!("tool missing display contract: {name}"))?;
-        let provider_native = provider_native(value.get("execution"), source)
-            .map_err(|problem| format!("invalid execution for {name}: {problem}"))?;
-        let policy_descriptions = policy_descriptions(value.get("policy_descriptions"))
-            .map_err(|problem| format!("invalid policy_descriptions for {name}: {problem}"))?;
-        let workflow_only = match value.get("workflow_only") {
-            None => false,
-            Some(Value::Bool(true)) if provider_native => {
+        let routed = json!({ "kind": "routed" });
+        let execution = value.get("execution").unwrap_or(&routed);
+        let native = json!({ "kind": "provider_native", "provider": source });
+        if *execution != routed && *execution != native {
+            return Err(format!(
+                "invalid execution for {name}: it must be {routed} or {native}"
+            ));
+        }
+        let descriptions = policy_descriptions(name, value)?;
+        let caller = match value.get("workflow_only") {
+            None if *execution == native => Caller::Provider,
+            None => Caller::Agent,
+            Some(Value::Bool(true)) if *execution == native => {
                 return Err(format!(
                     "workflow_only tool `{name}` must use routed execution"
                 ));
             }
-            Some(Value::Bool(true)) => true,
+            Some(Value::Bool(true)) => Caller::Workflow,
             Some(_) => {
                 return Err(format!(
                     "workflow_only for `{name}` must be true when present"
-                ))
+                ));
             }
         };
         let mut published = json!({
@@ -177,68 +195,35 @@ impl Tool {
             "description": text(value, "description").unwrap_or_default(),
             "parameters": value.get("parameters").unwrap_or(&json!({})),
             "display": display,
-            "execution": value.get("execution").unwrap_or(&json!({ "kind": "routed" })),
+            "execution": execution,
         });
-        if let Some(descriptions) = policy_descriptions {
+        if let Some(descriptions) = descriptions {
             published["policy_descriptions"] = descriptions.clone();
         }
         let tool = Self {
             source: source.to_owned(),
-            provider_native,
-            workflow_only,
+            caller,
             published,
         };
         Ok((name.to_owned(), tool))
     }
 }
 
-/// Whether the advertising provider runs the tool itself. A tool that does
-/// not say is routed through the gate.
-fn provider_native(execution: Option<&Value>, source: &str) -> Result<bool, String> {
-    let Some(execution) = execution else {
-        return Ok(false);
-    };
-    let fields = execution.as_object().ok_or("execution must be an object")?;
-    if fields
-        .keys()
-        .any(|field| field != "kind" && field != "provider")
-    {
-        return Err("execution has unknown field".into());
-    }
-    match text(execution, "kind") {
-        Some("routed") if fields.contains_key("provider") => {
-            Err("routed execution must not declare provider".into())
-        }
-        Some("routed") => Ok(false),
-        Some("provider_native") => {
-            let provider = text(execution, "provider")
-                .filter(|provider| !provider.trim().is_empty())
-                .ok_or("provider_native execution requires a non-empty provider")?;
-            if provider != source {
-                return Err(format!(
-                    "provider_native execution provider `{provider}` must match advertising source `{source}`"
-                ));
-            }
-            Ok(true)
-        }
-        _ => Err("execution.kind must be routed or provider_native".into()),
-    }
-}
-
 /// Text a tool adds to its description for an agent with a given approval
 /// policy. Whoever assembles the agent's request appends it.
-fn policy_descriptions(value: Option<&Value>) -> Result<Option<&Value>, String> {
-    let Some(value) = value.filter(|value| !value.is_null()) else {
+fn policy_descriptions<'a>(name: &str, tool: &'a Value) -> Result<Option<&'a Value>, String> {
+    let Some(descriptions) = tool.get("policy_descriptions").filter(|it| !it.is_null()) else {
         return Ok(None);
     };
-    let by_policy = value.as_object().ok_or("must be an object")?;
-    for (policy, text) in by_policy {
-        if ApprovalPolicy::parse(policy).is_none() {
-            return Err(format!("unknown approval policy `{policy}`"));
-        }
-        if text.as_str().is_none_or(str::is_empty) {
-            return Err(format!("text for `{policy}` must be a non-empty string"));
-        }
+    let is_text = |(policy, text): (&String, &Value)| {
+        ApprovalPolicy::parse(policy).is_some() && text.as_str().is_some_and(|it| !it.is_empty())
+    };
+    match descriptions.as_object() {
+        Some(by_policy) if by_policy.is_empty() => Ok(None),
+        Some(by_policy) if by_policy.iter().all(is_text) => Ok(Some(descriptions)),
+        _ => Err(format!(
+            "invalid policy_descriptions for {name}: it must have texts by approval policy, \
+             `ReadOnly` or `Default`"
+        )),
     }
-    Ok((!by_policy.is_empty()).then_some(value))
 }

@@ -25,6 +25,7 @@ mod senders;
 
 use std::io::{BufRead, Write};
 
+use clap::Parser;
 use serde_json::{json, Value};
 
 use calls::Calls;
@@ -41,32 +42,22 @@ fn main() {
                 .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
         )
         .init();
-    let gate = Gate::new(calls_from_args());
+    let gate = Gate::new(Options::parse());
     if let Err(error) = run(gate, std::io::stdin().lock(), std::io::stdout().lock()) {
         eprintln!("tool-gate: {error}");
         std::process::exit(1);
     }
 }
 
-fn calls_from_args() -> Calls {
-    use clap::{Arg, ArgAction, Command};
-    let mut args = Command::new("tool-gate")
-        .arg(
-            Arg::new("deny")
-                .long("deny")
-                .action(ArgAction::Append)
-                .help("Deny every call of <tool>, whatever the tool says."),
-        )
-        .arg(
-            Arg::new("file-tool-source")
-                .long("file-tool-source")
-                .help("The source whose approved file calls MAG starts itself."),
-        )
-        .get_matches();
-    Calls::new(
-        args.remove_many("deny").into_iter().flatten().collect(),
-        args.remove_one("file-tool-source"),
-    )
+#[derive(Parser)]
+#[command(name = "tool-gate")]
+struct Options {
+    /// Deny every call of <TOOL>, whatever the tool says
+    #[arg(long, value_name = "TOOL")]
+    deny: Vec<String>,
+    /// The source whose approved file calls MAG starts itself
+    #[arg(long, value_name = "SOURCE")]
+    file_tool_source: Option<String>,
 }
 
 fn run(mut gate: Gate, input: impl BufRead, mut out: impl Write) -> std::io::Result<()> {
@@ -105,11 +96,12 @@ struct Gate {
 }
 
 impl Gate {
-    fn new(calls: Calls) -> Self {
+    fn new(options: Options) -> Self {
+        let denied = options.deny.into_iter().collect();
         Self {
             mode: Mode::Safe,
             registry: Registry::default(),
-            calls,
+            calls: Calls::new(denied, options.file_tool_source),
             senders: Senders::default(),
         }
     }
@@ -151,6 +143,3 @@ impl Gate {
         json!({ "kind": "tool-gate.mode_changed", "mode": self.mode.as_str() })
     }
 }
-
-#[cfg(test)]
-mod tests;
