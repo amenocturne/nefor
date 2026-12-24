@@ -117,3 +117,8 @@ local unreadable = { tool_calls = { { name = "write_output", id = "w", arguments
 answer = play { unreadable, { tool_calls = { write("[]") } }, unreadable, unreadable }
 assert(answer.constructor == "Error")
 assert(answer.value.reason.value.message:find("2 times in a row", 1, true))
+
+-- A response that hands the answer in and compacts does neither.
+local compact = { name = "self_compact", id = "c", args = {} }
+answer, checks = play { { tool_calls = { write("[]") } }, { tool_calls = { submit, compact } }, { tool_calls = { submit } } }
+assert(answer.constructor == "Ok" and checks == 3)

@@ -75,6 +75,19 @@ local function of_result(result)
   return message
 end
 
+-- A round's replies in the order of its calls. The draft of a typed answer has given some of
+-- them, by the place of the call; the others are the results of the tools.
+function M.in_call_order(calls, draft_replies, results)
+  local replies, next_result = {}, 1
+  for i in ipairs(calls) do
+    replies[i] = draft_replies[i]
+    if not replies[i] then
+      replies[i], next_result = results[next_result], next_result + 1
+    end
+  end
+  return replies
+end
+
 -- The results of a turn's calls and the nudges that came with them, or an error
 -- when they aren't the results of those calls: then the graph is wired wrong.
 function M.of_results(calls, results, nudges)

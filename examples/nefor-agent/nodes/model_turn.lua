@@ -21,9 +21,9 @@
 --                   └────────── Right ─────────┘
 --
 -- A prompt that comes during a turn waits for its end. Everything else acts at once.
-local draft = require("nodes.turn.draft")
-local uuid = require("core.envelope").uuid_lite
+local answer_types = require("nodes.turn.answer_type")
 local compaction = require("nodes.turn.compaction")
+local draft = require("nodes.turn.draft")
 local firings = require("nodes.turn.firing")
 local messages = require("nodes.turn.messages")
 local nodes = require("nodes.node")
@@ -32,6 +32,11 @@ local tool_replies = require("nodes.turn.tool_replies")
 local turns = require("nodes.turn.phases")
 
 local M = { name = "mag-model-turn", kinds = { ["mag.model_turn"] = true, ["mag.schema_result"] = true } }
+
+-- What the model is told when it calls both in one response.
+local SUBMIT_OR_COMPACT = "submit_output and self_compact can't be in the same response, so none of its calls was made. "
+  .. "If your draft is finished, call submit_output alone. "
+  .. "Otherwise call self_compact now, and submit_output in a later response."
 
 local PROMPTS = { Begin = true, Left = true, Messages = true, Followup = true }
 
@@ -72,6 +77,7 @@ end
 -- `max_invalid_answers` is from config/settings.lua.
 function M.new(publish, registered, max_invalid_answers)
   local spec = { name = M.name, kinds = M.kinds, read_calls = read_calls, compaction = compaction.new(publish) }
+  local answer_type = answer_types.new(publish)
 
   -- === Answers ===
 
@@ -89,9 +95,6 @@ function M.new(publish, registered, max_invalid_answers)
   end
 
   -- === Asking ===
-
-  -- What MAG was asked about the type of an answer, by id.
-  local checks = {}
 
   local function start_next(node)
     while not node.turn and #node.queue > 0 do
@@ -138,22 +141,13 @@ function M.new(publish, registered, max_invalid_answers)
 
   -- A typed answer needs the type for the model, and a draft.
   function spec.prepare(node, ready)
-    local params = node.turn.firing.params
-    local function ask(source, done)
-      local id, turn = uuid(), node.turn
-      turn.phase = "schema"
-      function turn.cancel_check() checks[id] = nil end
-      checks[id] = function(reply)
-        checks[id], turn.cancel_check = nil, nil
-        if reply.error then return turns.fail(node, reply.error) end
-        done(reply.validation or reply.json_schema)
-      end
-      publish { kind = "mag.schema", id = id, schema = params.schema, source = source }
-    end
-    ask(nil, function(schema)
-      tools.add_result_tools(node.turn.offer, schema)
-      node.draft = node.draft or draft.new(params.draft_collection, ask)
-      node.turn.draft = node.draft
+    local turn = node.turn
+    answer_type.ask(node, nil, function(schema)
+      tools.add_result_tools(turn.offer, schema)
+      node.draft = node.draft or draft.new(turn.firing.params.draft_collection, function(text, done)
+        answer_type.ask(node, text, done)
+      end)
+      turn.draft = node.draft
       ready(node)
     end)
   end
@@ -181,43 +175,50 @@ function M.new(publish, registered, max_invalid_answers)
 
   -- === Tool calls ===
 
+  -- Handing in the answer ends the turn, and a compaction goes on with it.
+  local function submits_and_compacts(calls)
+    local called = {}
+    for _, call in ipairs(calls) do called[call.name] = true end
+    return called.submit_output and called.self_compact
+  end
+
+  local function refuse_submit_and_compact(node, turn)
+    local replies = {}
+    for i, call in ipairs(turn.calls) do
+      replies[i] = { role = "tool", name = call.name, tool_call_id = call.id,
+        content = "[tool error] " .. SUBMIT_OR_COMPACT, error = SUBMIT_OR_COMPACT }
+    end
+    turn.recorder:retry("compaction_terminal_conflict")
+    ask_again(node, turn.firing, replies)
+  end
+
+  -- The draft was handed in and has the type. `receipt` is the reply to that call.
+  local function take_answer(turn, receipt, result)
+    turn.recorder:message({ role = "tool", name = receipt.name, tool_call_id = receipt.id,
+      content = nefor.json.encode(receipt.output) }, nil, "continuation")
+    turn.calls, turn.phase, turn.result = nil, "answer", result
+  end
+
+  -- `calls` are all of the round. The draft has answered some of them: `draft_replies`, by
+  -- the place of the call. `others` go to the graph, even when there are none, because a
+  -- nudge may wait for the results there.
+  local function hand_to_graph(node, turn, calls, others, draft_replies)
+    turn.phase, turn.calls = "feedback", others
+    turn.ordered, turn.draft_replies = calls, draft_replies
+    answer(turn.firing, "ToolCalls", tools.batch(node, turn))
+  end
+
   function spec.calls(node, turn)
     turn.invalid_answers = 0
-    -- A call to compact the conversation is done here, after the others.
-    if turn.draft then
-      local compact, submit = false, false
-      for _, call in ipairs(turn.calls) do
-        compact = compact or call.name == "self_compact"
-        submit = submit or call.name == "submit_output"
-      end
-      if compact and submit then
-        local conflict = "compaction_terminal_conflict"
-        local replies = {}
-        for i, call in ipairs(turn.calls) do
-          replies[i] = { role = "tool", name = call.name, tool_call_id = call.id,
-            content = "[tool error] " .. conflict, error = conflict }
-        end
-        turn.recorder:retry(conflict)
-        return ask_again(node, turn.firing, replies)
-      end
-    end
-    local others = spec.compaction.split(node, turn.calls)
-    turn.compacts = #others < #turn.calls
-    -- Even an empty list goes through the graph: a nudge may wait for it there.
-    local function dispatch(external, slots, submitted)
-      if submitted then
-        local receipt = slots[1]
-        turn.recorder:message({ role = "tool", name = receipt.name, tool_call_id = receipt.id,
-          content = nefor.json.encode(receipt.output) }, nil, "continuation")
-        turn.calls, turn.phase, turn.result = nil, "answer", submitted
-        return
-      end
-      turn.phase, turn.calls = "feedback", external
-      turn.ordered, turn.slots = others, slots
-      answer(turn.firing, "ToolCalls", tools.batch(node, turn))
-    end
-    if not turn.draft then return dispatch(nefor.json.mark_array(others), {}) end
-    turn.draft(others, dispatch)
+    if turn.draft and submits_and_compacts(turn.calls) then return refuse_submit_and_compact(node, turn) end
+    -- A call to compact the conversation is done here, after the others (spec.after_siblings).
+    local calls = spec.compaction.split(node, turn.calls)
+    turn.compacts = #calls < #turn.calls
+    if not turn.draft then return hand_to_graph(node, turn, calls, calls, {}) end
+    turn.draft(calls, function(others, draft_replies, result)
+      if result then return take_answer(turn, draft_replies[1], result) end
+      hand_to_graph(node, turn, calls, others, draft_replies)
+    end)
   end
 
   function spec.after_siblings(node, turn)
@@ -324,19 +325,16 @@ function M.new(publish, registered, max_invalid_answers)
       return answer(firing, "Finished", turns.failure("no outstanding tool batch"))
     end
     turn.firing = firing
-    local results, told, err
-    results, err = node.replies.take(handle, node.id)
-    if results then
-      local merged, index = {}, 1
-      for i in ipairs(turn.ordered) do
-        merged[i] = turn.slots[i] or results[index]
-        if not turn.slots[i] then index = index + 1 end
-      end
-      if #results ~= #turn.calls then
-        err = ("Tool result batch has %s results than pending calls"):format(#results > #turn.calls and "more" or "fewer")
-      else told, err = messages.of_results(turn.ordered, merged, round.following) end
-      turn.ordered, turn.slots = nil, nil
+    local results, err = node.replies.take(handle, node.id)
+    if results and #results ~= #turn.calls then
+      err = ("Tool result batch has %s results than pending calls"):format(#results > #turn.calls and "more" or "fewer")
     end
+    local told
+    if not err then
+      local replies = messages.in_call_order(turn.ordered, turn.draft_replies, results)
+      told, err = messages.of_results(turn.ordered, replies, round.following)
+    end
+    turn.ordered, turn.draft_replies = nil, nil
     if err then
       -- The graph is wired wrong. That fails the run, and nothing of these results
       -- belongs in the conversation.
@@ -370,8 +368,8 @@ function M.new(publish, registered, max_invalid_answers)
 
   local receive = turns.receiver(publish, spec)
   return function(body)
-    if body.kind ~= "mag.schema_result" then return receive(body) end
-    if checks[body.id] then checks[body.id](body) end
+    if body.kind == "mag.schema_result" then return answer_type.receive(body) end
+    receive(body)
   end
 end
 

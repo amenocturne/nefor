@@ -8,7 +8,7 @@
 --   submit_output ─> the file is checked: a valid one is the answer and ends the turn,
 --                    anything else is just another tool reply
 --
--- The type is MAG's, and so is the check (`mag.schema`, model_turn.lua). An assignment has
+-- The type is MAG's, and so is the check (answer_type.lua). An assignment has
 -- one file, also when a workflow it started brings the model back to it.
 local uuid = require("core.envelope").uuid_lite
 local M = {}
@@ -72,11 +72,9 @@ end
 function M.new(collection, check)
   local directory = nefor.fs.data_root() .. "/output-drafts/" .. uuid()
   local draft = directory .. "/output.json"
-  local function receipt(operation, status, extra)
-    local result = { draft = draft, operation = operation, write = status,
+  local function receipt(operation, status, problem)
+    return { draft = draft, operation = operation, write = status, error = problem,
       validation = { status = "not_requested" } }
-    for key, value in pairs(extra or {}) do result[key] = value end
-    return result
   end
   local function read_draft_text()
     local text, err = nefor.fs.read(draft)
@@ -91,40 +89,62 @@ function M.new(collection, check)
   local function write_draft(args)
     for key in pairs(args) do
       if key ~= "new_string" and key ~= "old_string" and key ~= "validate" then
-        return receipt("write", "failed", { error = { code = "invalid_arguments", message = "Unknown parameter: " .. tostring(key) } })
+        return receipt("write", "failed", {
+          code = "invalid_arguments",
+          message = "Unknown parameter: " .. tostring(key),
+        })
       end
     end
     if type(args.new_string) ~= "string" or (args.old_string ~= nil and type(args.old_string) ~= "string")
         or (args.validate ~= nil and type(args.validate) ~= "boolean") then
-      return receipt("write", "failed", { error = { code = "invalid_arguments", message = "new_string must be a string; old_string optional string; validate optional boolean." } })
+      return receipt("write", "failed", {
+        code = "invalid_arguments",
+        message = "new_string must be a string; old_string optional string; validate optional boolean.",
+      })
     end
     local content = args.new_string
     if args.old_string ~= nil then
       local text, err = read_draft_text()
-      if text == nil then return receipt("edit", "failed", { error = { code = "draft_read_failed", message = err, operation = "read", draft = draft, action = "Create the draft with write_output before editing it." } }) end
+      if text == nil then
+        return receipt("edit", "failed", {
+          code = "draft_read_failed", operation = "read", draft = draft, message = err,
+          action = "Create the draft with write_output before editing it.",
+        })
+      end
       local first, last = text:find(args.old_string, 1, true)
       if args.old_string == "" or not first or text:find(args.old_string, first + 1, true) then
-        return receipt("edit", "failed", { error = { code = first and "non_unique_match" or "missing_match",
+        return receipt("edit", "failed", {
+          code = first and "non_unique_match" or "missing_match",
           message = "old_string must be nonempty and match exactly once; draft unchanged.",
-          excerpt = excerpt(text, first) } })
+          excerpt = excerpt(text, first),
+        })
       end
       content = text:sub(1, first - 1) .. args.new_string .. text:sub(last + 1)
     end
     local created = nefor.fs.mkdir_p(directory)
-    if not created.ok then return receipt("write", "failed", { error = {
-      code = "draft_directory_failed", operation = "mkdir", draft = draft,
-      message = created.error, action = "Repair the draft directory operation and try write_output again." } }) end
+    if not created.ok then
+      return receipt("write", "failed", {
+        code = "draft_directory_failed", operation = "mkdir", draft = draft, message = created.error,
+        action = "Repair the draft directory operation and try write_output again.",
+      })
+    end
     local saved = save(draft, content)
-    if not saved.ok then return receipt("write", "failed", { error = { code = "draft_write_failed", operation = "write", draft = draft, message = saved.error, action = "Restore draft file access and retry write_output." } }) end
-    local result = receipt(args.old_string and "edit" or "write", "saved")
-    return result
+    if not saved.ok then
+      return receipt("write", "failed", {
+        code = "draft_write_failed", operation = "write", draft = draft, message = saved.error,
+        action = "Restore draft file access and retry write_output.",
+      })
+    end
+    return receipt(args.old_string and "edit" or "write", "saved")
   end
 
   local function validate(done)
     local text, err = read_draft_text()
     if not text then
-      return done({ status = "operational_error", error = { code = "draft_read_failed", operation = "read",
-        draft = draft, message = err, action = "Create the draft with write_output, or repair the file operation and try again." } })
+      return done { status = "operational_error", error = {
+        code = "draft_read_failed", operation = "read", draft = draft, message = err,
+        action = "Create the draft with write_output, or repair the file operation and try again.",
+      } }
     end
     check(text, function(checked)
       if checked.ok then return done({ status = "valid" }, checked.value) end
@@ -167,11 +187,17 @@ function M.new(collection, check)
             validation = checked }, answer)
         end
         if #calls ~= 1 then
-          return submit({ status = "not_requested", error = { code = "standalone_submission_required", message =
-            "submit_output must be the sole tool call in its response. No submission occurred; other permitted calls execute normally. Use write_output with validate:true, then submit separately." } })
+          return submit { status = "not_requested", error = {
+            code = "standalone_submission_required",
+            message = "submit_output must be the sole tool call in its response. No submission occurred; "
+              .. "other permitted calls execute normally. "
+              .. "Use write_output with validate:true, then submit separately.",
+          } }
         end
         if next(call.args) then
-          return submit({ status = "not_requested", error = { code = "invalid_arguments", message = "submit_output takes an empty object {}." } })
+          return submit { status = "not_requested", error = {
+            code = "invalid_arguments", message = "submit_output takes an empty object {}.",
+          } }
         end
         return validate(submit)
       end

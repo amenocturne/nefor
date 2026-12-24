@@ -18,7 +18,7 @@
 --   feedback   after.calls          the graph runs the tools; spec.calls has asked for it
 --   answer     answered             the final answer is being written
 --   closing    after.answer, finish the end of the turn is being written, however it ended
---   schema     model_turn.lua       MAG says what the type of the answer is, or checks a draft
+--   schema     answer_type.lua      MAG says what the type of the answer is, or checks a draft
 --
 -- Three more belong to compaction:
 --
@@ -133,8 +133,9 @@ function M.open(node, firing, selection, opening)
     invalid_answers = 0,             -- how many in a row had tool calls that can't be read
     reported = nil,                  -- the lead's host knows already that it was stopped
     draft = nil,                     -- of an answer with a type (draft.lua)
-    cancel_check = nil,              -- MAG was asked something about it
-    ordered = nil, slots = nil,      -- all calls of the round, and the replies of those done here
+    cancel_check = nil,              -- MAG was asked something about it (answer_type.lua)
+    ordered = nil,                   -- the calls of the round, but for the compaction …
+    draft_replies = nil,             -- … and the replies of the draft among them, by their place
   }
   node.turn = turn
   local provenance = { run_id = firing.run_id, actor_id = firing.node_id,

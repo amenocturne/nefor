@@ -42,6 +42,7 @@
 --   tools.lua         the tools it is offered
 --   stream.lua        the answer while it comes
 --   draft.lua         the draft of an answer with a type
+--   answer_type.lua   what MAG says about that type
 --   tool_replies.lua  what the tools returned, until the turn takes it
 --   compaction.lua    keeping the conversation within what the model can read
 --
