@@ -1,61 +1,70 @@
--- The slash commands: their names and hints for the completion and the help
--- popup, and how one is recognised in a line. commands.lua runs them.
-
-local at_path = require("frontend.chat.at_path")
-local quota_policy = require("frontend.chat.quota_policy")
+-- The slash commands: their names and hints for the completion and the help popup, and how one
+-- is recognised in a line. commands.lua runs them.
 local raw_selector = require("frontend.chat.raw_selector")
 
 local M = {}
 
 local COMMANDS = {
-  { name = "new",     aliases = { "clear" }, hint = "start a fresh chat (clears transcript)" },
-  { name = "help",    aliases = {},          hint = "show the help popup" },
-  { name = "stop",    aliases = {},          hint = "stop the active lead turn" },
-  { name = "quit",    aliases = { "exit" },  hint = "exit nefor" },
-  { name = "login",   aliases = {},          hint = "authenticate a provider", takes_args = true },
-  { name = "logout",  aliases = {},          hint = "revoke a provider's auth", takes_args = true },
-  { name = "model",   aliases = {},          hint = "open picker or use /model [<provider>] <model>", takes_args = true },
-  { name = "usage",   aliases = {},          hint = "show configured provider usage" },
-  { name = "effort",  aliases = { "think" }, hint = "set reasoning effort: /effort <level>", takes_args = true },
-  { name = "compact", aliases = {},          hint = "compact active model context" },
-  { name = "resume",  aliases = {},          hint = "open session picker or use /resume <id>", takes_args = true },
-  { name = "safe",    aliases = {},          hint = "ask before unsure calls; deny denied calls" },
-  { name = "auto",    aliases = {},          hint = "run only safe calls without asking" },
-  { name = "yolo",    aliases = {},          hint = "run even denied calls under Default policy (DANGEROUS)" },
-  { name = "raw",     aliases = {},          hint = "reveal a tool receipt: /raw <id>", takes_args = true },
+  { name = "new", alias = "clear", hint = "start a fresh chat (clears transcript)" },
+  { name = "help", hint = "show the help popup" },
+  { name = "stop", hint = "stop the active lead turn" },
+  { name = "quit", alias = "exit", hint = "exit nefor" },
+  { name = "login", hint = "authenticate a provider", takes_args = true },
+  { name = "logout", hint = "revoke a provider's auth", takes_args = true },
+  { name = "model", hint = "open picker or use /model [<provider>] <model>", takes_args = true },
+  { name = "usage", hint = "show configured provider usage" },
+  { name = "effort", alias = "think", hint = "set reasoning effort: /effort <level>", takes_args = true },
+  { name = "compact", hint = "compact active model context" },
+  { name = "resume", hint = "open session picker or use /resume <id>", takes_args = true },
+  { name = "safe", hint = "ask before unsure calls; deny denied calls" },
+  { name = "auto", hint = "run only safe calls without asking" },
+  { name = "yolo", hint = "run even denied calls under Default policy (DANGEROUS)" },
+  { name = "raw", hint = "reveal a tool receipt: /raw <id>", takes_args = true },
 }
 
-local function commands(usage_config)
-  return quota_policy.filter_commands(COMMANDS, usage_config)
+-- /usage is only there when the chat shows what accounts have used.
+local function offered(shows_usage)
+  local list = {}
+  for _, command in ipairs(COMMANDS) do
+    if shows_usage or command.name ~= "usage" then list[#list + 1] = command end
+  end
+  return list
 end
 
-function M.help(usage_config)
+function M.help(shows_usage)
   local lines = { "Slash commands (permission modes never widen ReadOnly):" }
-  for _, cmd in ipairs(commands(usage_config)) do
-    local names = { "/" .. cmd.name }
-    for _, alias in ipairs(cmd.aliases) do names[#names + 1] = "/" .. alias end
-    lines[#lines + 1] = "  " .. table.concat(names, " / ") .. " — " .. cmd.hint
+  for _, command in ipairs(offered(shows_usage)) do
+    local names = "/" .. command.name .. (command.alias and " / /" .. command.alias or "")
+    lines[#lines + 1] = "  " .. names .. " — " .. command.hint
   end
   return table.concat(lines, "\n")
 end
 
--- Split `/cmd args` into both, or return nothing when `text` isn't a command.
+-- `/think high` is the command "effort" with "high" after it. Nothing when `text` isn't a
+-- command.
 function M.parse(text)
   -- `/Users/a.png` starts like a command too. Pasted paths are plain text.
   if text:find("^/%S+/") then return nil end
   local name, args = text:match("^/(%S+)%s*(.*)$")
+  for _, command in ipairs(COMMANDS) do
+    if name and command.alias == name then name = command.name end
+  end
   return name, args ~= "" and args or nil
 end
 
 -- === Completion ===
 
--- Commands whose name or an alias starts with `typed`, the closest first.
-local function matching_commands(typed, usage_config)
+local function starts_with(name, typed)
+  return name ~= nil and name:sub(1, #typed) == typed
+end
+
+-- The commands whose name or alias starts with `typed`, the closest first.
+local function matching(typed, shows_usage)
   local matches, place = {}, {}
-  for index, cmd in ipairs(commands(usage_config)) do
-    local matched = cmd.name:sub(1, #typed) == typed
-    for _, alias in ipairs(cmd.aliases) do matched = matched or alias:sub(1, #typed) == typed end
-    if matched then matches[#matches + 1], place[cmd] = cmd, index end
+  for index, command in ipairs(offered(shows_usage)) do
+    if starts_with(command.name, typed) or starts_with(command.alias, typed) then
+      matches[#matches + 1], place[command] = command, index
+    end
   end
   table.sort(matches, function(a, b)
     if (a.name == typed) ~= (b.name == typed) then return a.name == typed end
@@ -65,35 +74,21 @@ local function matching_commands(typed, usage_config)
   return matches
 end
 
--- After `/raw ` come the numbers of the tool calls. No other command completes
--- its arguments, so the list goes away.
-local function matches_for(typed, state, usage_config)
-  typed = typed:lower()
-  local name, argument = typed:match("^(%S+)%s+(.*)$")
-  if name == "raw" then return raw_selector.candidates(state.entries, argument) end
-  return name and {} or matching_commands(typed, usage_config)
-end
-
--- What the prompt completes (libs/tui/widget/prompt.lua): commands, and files after an `@`.
-local function completions(usage_config, path_options)
+-- For the prompt (libs/tui/widget/prompt.lua).
+function M.completion(shows_usage)
   return {
-    {
-      trigger = "/",
-      anchor = "start",
-      matches = function(typed, state) return matches_for(typed, state, usage_config) end,
-      line = function(cmd) return ("/%-16s  %s"):format(cmd.name, cmd.hint) end,
-      apply = function(cmd) return "/" .. cmd.name .. (cmd.takes_args and " " or "") end,
-    },
-    at_path.completion(path_options),
-  }
-end
-
-function M.bind(usage_config, path_options)
-  local sources = completions(usage_config, path_options)
-  return {
-    help = function() return M.help(usage_config) end,
-    completions = function() return sources end,
-    parse = M.parse,
+    trigger = "/",
+    anchor = "start",
+    matches = function(typed, state)
+      typed = typed:lower()
+      -- After `/raw ` come the numbers of the tool calls. No other command completes what
+      -- follows it.
+      local name, args = typed:match("^(%S+)%s+(.*)$")
+      if name == "raw" then return raw_selector.candidates(state.entries, args) end
+      return name and {} or matching(typed, shows_usage)
+    end,
+    line = function(command) return ("/%-16s  %s"):format(command.name, command.hint) end,
+    apply = function(command) return "/" .. command.name .. (command.takes_args and " " or "") end,
   }
 end
 

@@ -19,13 +19,21 @@
 --   popups           popups.lua, model_picker.lua, questions.lua, session_picker.lua
 --   toasts           toasts.lua
 --   the model        model_selection.lua
---   the status line  statusline.lua, context_bar.lua, usage_view.lua, quota_policy.lua
+--   the status line  statusline.lua, context_bar.lua, usage_view.lua
 --   opening          opening.lua, opening_messages.lua
 --   shared           common.lua, chat_format.lua, clock.lua
 
 local account_usage = require("nefor.account_usage_protocol")
+local at_path = require("frontend.chat.at_path")
+local commands = require("frontend.chat.commands")
+local controller = require("frontend.chat.controller")
 local history = require("frontend.chat.history")
-local quota_policy = require("frontend.chat.quota_policy")
+local keys = require("frontend.chat.keys")
+local opening_screen = require("frontend.chat.opening")
+local slash = require("frontend.chat.slash")
+local new_state = require("frontend.chat.state").new
+local statusline = require("frontend.chat.statusline")
+local view = require("frontend.chat.view")
 
 local presentation = {
   -- One centered line per entry. Use {} to hide the welcome banner.
@@ -44,7 +52,7 @@ local presentation = {
       ["target"] = true, ["__pycache__"] = true,
     },
   },
-  quota = nil, -- "none" hides what an account has used, in the status line and /usage
+  shows_usage = true, -- what the accounts have used, in the status line and with /usage
 }
 
 local M = {}
@@ -54,36 +62,30 @@ local M = {}
 -- of the accounts the providers can report about.
 function M.new(settings, opening, given)
   given = given or {}
-  local ids = given.usage_ids or {}
-  local usage = { command_ids = ids, statusline_ids = ids, quota = presentation.quota }
-  local slash = require("frontend.chat.slash").bind(usage, presentation.path_completion)
-  local submit = require("frontend.chat.commands").build(slash, usage, given.saved_sessions)
-  local reduce = require("frontend.chat.controller").build(submit)
-  reduce = require("frontend.chat.opening").wrap(reduce)
-  local view = require("frontend.chat.view").build {
-    banner = presentation.welcome_banner_lines,
-    statusline = require("frontend.chat.statusline").build(usage),
-    help = function() return require("frontend.chat.keys").help() .. "\n\n" .. slash.help() end,
-  }
+  local shows_usage = presentation.shows_usage
+  local usage_ids = shows_usage and given.usage_ids or {}
 
-  local initial = require("frontend.chat.state").new {
-    opening = opening,
-    popup = given.popup,
-    provider = settings.provider,
-    model = settings.model,
-    reasoning_effort = settings.reasoning_effort,
-    prompt_history = history.load(),
-    completion_sources = slash.completions(),
-  }
-
+  local submit = commands.build { usage_ids = usage_ids, saved_sessions = given.saved_sessions }
+  local reduce = opening_screen.wrap(controller.build(submit))
   return {
-    initial_state = initial,
-    -- Providers may have reported before the session opened, or not at all:
-    -- ask for what the status line shows once it has.
-    on_open = quota_policy.surfaces_enabled(usage)
-      and account_usage.query { usage_ids = usage.statusline_ids } or nil,
+    initial_state = new_state {
+      opening = opening,
+      popup = given.popup,
+      provider = settings.provider,
+      model = settings.model,
+      reasoning_effort = settings.reasoning_effort,
+      prompt_history = history.load(),
+      completion_sources = { slash.completion(shows_usage), at_path.completion(presentation.path_completion) },
+    },
+    -- Providers may have reported before the session opened, or not at all: ask for what the
+    -- status line shows once it has.
+    on_open = shows_usage and account_usage.query { usage_ids = usage_ids } or nil,
     update = function(state, message) return reduce(message, state) end,
-    view = view,
+    view = view.build {
+      banner = presentation.welcome_banner_lines,
+      statusline = function(state) return statusline.view(state, usage_ids) end,
+      help = function() return keys.help() .. "\n\n" .. slash.help(shows_usage) end,
+    },
   }
 end
 

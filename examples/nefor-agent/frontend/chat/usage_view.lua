@@ -1,124 +1,94 @@
--- What an account has used, as text: a short one for the status line, and
--- Markdown for the /usage popup. An account's usage is a plan's windows
--- (`subscription`), a cost (`monetary`), `free` or `unknown`.
+-- What an account has used, as text: a short one for the status line, and Markdown for the
+-- /usage popup. An account's usage is a plan's windows (`subscription`), a cost
+-- (`monetary`), `free` or `unknown`.
 local M = {}
 
-local function clamp_percent(value)
-  local n = tonumber(value)
-  if n == nil then return nil end
-  if n < 0 then return 0 end
-  if n > 100 then return 100 end
-  return math.floor(n + 0.5)
+local UNAVAILABLE = "Usage data is unavailable."
+
+local function used_percent(window)
+  return math.floor(math.max(0, math.min(100, window.used_percent)) + 0.5)
 end
 
-local function available_percent(window)
-  local used = clamp_percent(window.used_percent)
-  return used and (100 - used) or nil
-end
-
-local function gauge(pct)
-  if pct >= 88 then return "●" end
-  if pct >= 63 then return "◕" end
-  if pct >= 38 then return "◑" end
-  if pct >= 13 then return "◔" end
+local function gauge(percent)
+  if percent >= 88 then return "●" end
+  if percent >= 63 then return "◕" end
+  if percent >= 38 then return "◑" end
+  if percent >= 13 then return "◔" end
   return "○"
 end
 
 local MONTHS = { "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec" }
 
-local function format_reset_time(reset, current)
-  local time = string.format("%02d:%02d", reset.hour, reset.min)
-  if reset.year == current.year and reset.yday == current.yday then return time end
-  local date = string.format("%s %d", MONTHS[reset.month], reset.day)
-  return reset.year == current.year and (date .. " " .. time)
-    or string.format("%s, %d %s", date, reset.year, time)
+-- When a window starts again: the time, with the date when that isn't today.
+local function reset_time(window)
+  if (window.reset_at or 0) <= 0 then return nil end
+  local reset, now = os.date("*t", window.reset_at), os.date("*t", os.time())
+  local time = ("%02d:%02d"):format(reset.hour, reset.min)
+  if reset.year == now.year and reset.yday == now.yday then return time end
+  local day = ("%s %d"):format(MONTHS[reset.month], reset.day)
+  if reset.year ~= now.year then day = day .. ", " .. reset.year end
+  return day .. " " .. time
 end
 
-local function reset_time(window, read_clock, local_date)
-  local timestamp = tonumber(window.reset_at)
-  if timestamp == nil or timestamp <= 0 then return nil end
-  local reset = local_date("*t", timestamp)
-  -- Sample for each displayed reset, not once for the whole render.
-  local current = local_date("*t", read_clock())
-  return format_reset_time(reset, current)
+local function cost(usage)
+  return usage.currency == "USD" and "$" .. usage.amount or usage.amount .. " " .. usage.currency
 end
 
--- The status line's text for one account, and the percentage left of a plan.
--- Nothing when the account isn't known.
-function M.footer(usage, read_clock, local_date)
-  if not usage then return nil end
-  if usage.kind == "monetary" then
-    return usage.currency == "USD" and "$" .. usage.amount or usage.amount .. " " .. usage.currency
-  end
+-- The status line's text for one account, and the percentage left of a plan. Nothing when
+-- the account isn't known.
+function M.short(usage)
+  if not usage or usage.kind == "unknown" then return nil end
+  if usage.kind == "monetary" then return cost(usage) end
   if usage.kind == "free" then return "free" end
-  local window = usage.kind == "subscription" and usage.windows[1]
-  local available = window and available_percent(window)
-  if not available then return nil end
-  local text = string.format("%s %d%%", gauge(available), available)
-  local reset = reset_time(window, read_clock, local_date)
-  if reset then text = text .. " until " .. reset end
-  return text, available
+  local window = usage.windows[1]
+  if not window then return nil end
+  local left = 100 - used_percent(window)
+  local text, reset = ("%s %d%%"):format(gauge(left), left), reset_time(window)
+  return reset and text .. " until " .. reset or text, left
 end
 
-local function window_title(window, fallback)
-  local seconds = tonumber(window.window_seconds)
+-- === The /usage popup ===
+
+local function window_title(window, place)
+  local seconds = window.window_seconds
   if seconds == 18000 then return "5-hour window" end
   if seconds == 604800 then return "Weekly window" end
-  if seconds and seconds > 0 and seconds % 3600 == 0 then return tostring(seconds / 3600) .. "-hour window" end
-  return fallback
+  if seconds and seconds % 3600 == 0 then return seconds / 3600 .. "-hour window" end
+  return place == 1 and "Primary window" or "Secondary window"
 end
 
-local function window_markdown(window, fallback, read_clock, local_date)
-  local used, available = clamp_percent(window.used_percent), available_percent(window)
-  if not used then return nil end
-  local lines = { "**" .. window_title(window, fallback) .. "**",
-    string.format("%d%% used · %d%% available", used, available) }
-  local reset = reset_time(window, read_clock, local_date)
-  if reset then lines[#lines + 1] = "Resets at " .. reset end
-  return table.concat(lines, "\n")
-end
-
-local UNAVAILABLE = "Usage data is unavailable."
-
-function M.markdown_value(usage, read_clock, local_date)
-  if usage.kind == "monetary" then return "**Cost**\n" .. M.footer(usage, read_clock, local_date) end
-  if usage.kind == "free" then return "**Free**" end
-  if usage.kind == "unknown" then return UNAVAILABLE end
+local function plan(usage)
   local sections = {}
-  for index, window in ipairs(usage.windows) do
-    sections[#sections + 1] = window_markdown(window, index == 1 and "Primary window" or "Secondary window",
-      read_clock, local_date)
+  for place, window in ipairs(usage.windows) do
+    local used, reset = used_percent(window), reset_time(window)
+    sections[place] = ("**%s**\n%d%% used · %d%% available"):format(window_title(window, place), used, 100 - used)
+      .. (reset and "\nResets at " .. reset or "")
   end
   if usage.plan then sections[#sections + 1] = "Plan: `" .. usage.plan .. "`" end
   return #sections > 0 and table.concat(sections, "\n\n") or UNAVAILABLE
 end
 
--- Each account under its own heading.
-function M.markdown(accounts, read_clock, local_date)
-  local sections = {}
-  for _, account in ipairs(accounts) do
-    sections[#sections + 1] = "### " .. account.usage_id .. "\n\n"
-      .. M.markdown_value(account.usage, read_clock, local_date)
-  end
-  return table.concat(sections, "\n\n")
+local function in_full(usage)
+  if usage.kind == "monetary" then return "**Cost**\n" .. cost(usage) end
+  if usage.kind == "free" then return "**Free**" end
+  return plan(usage)
 end
 
--- The /usage popup. An account is unavailable when its provider is not running
+-- Each account under its own heading. One is unavailable when its provider is not running
 -- here or could not read it, and is awaited until its provider answers.
-function M.popup(ids, usage, providers, read_clock, local_date)
+function M.popup(ids, usage, providers)
   local known, unavailable, waiting = {}, {}, false
   for _, usage_id in ipairs(ids) do
     local value = usage[usage_id]
     if value and value.kind ~= "unknown" then
-      known[#known + 1] = { usage_id = usage_id, usage = value }
+      known[#known + 1] = "### " .. usage_id .. "\n\n" .. in_full(value)
     elseif value or not providers[usage_id:match("^[^/]+")] then
       unavailable[#unavailable + 1] = usage_id
     else
       waiting = true
     end
   end
-  local body = #known > 0 and M.markdown(known, read_clock, local_date)
-    or waiting and "Fetching usage…" or UNAVAILABLE
+  local body = #known > 0 and table.concat(known, "\n\n") or waiting and "Fetching usage…" or UNAVAILABLE
   if #unavailable == 0 then return body end
   return body .. "\n\nUnavailable: `" .. table.concat(unavailable, "`, `") .. "`."
 end

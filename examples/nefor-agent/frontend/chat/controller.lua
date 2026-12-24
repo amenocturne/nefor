@@ -110,7 +110,7 @@ local function usage_answered(msg, state)
   for _, value in ipairs(msg.values) do usage[value.usage_id] = value.usage end
   local popup = state.popup
   if popup and popup.usage_ids then
-    popup = with(popup, { body = usage_view.popup(popup.usage_ids, usage, state.providers, os.time, os.date) })
+    popup = with(popup, { body = usage_view.popup(popup.usage_ids, usage, state.providers) })
   end
   return with(state, { usage = usage, popup = popup }), {}
 end

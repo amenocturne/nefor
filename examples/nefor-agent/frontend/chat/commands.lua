@@ -10,12 +10,12 @@ local at_path = require("frontend.chat.at_path")
 local history = require("frontend.chat.history")
 local transcript = require("frontend.chat.transcript")
 local usage_view = require("frontend.chat.usage_view")
-local quota_policy = require("frontend.chat.quota_policy")
 local Entry = require("frontend.chat.entry")
 local raw_selector = require("frontend.chat.raw_selector")
 local queued_input = require("frontend.chat.queued_input")
 local model_selection = require("frontend.chat.model_selection")
 local opening = require("frontend.chat.opening")
+local slash = require("frontend.chat.slash")
 local escape = require("frontend.chat.escape")
 local quit = require("frontend.chat.quit")
 local with = common.with
@@ -39,10 +39,8 @@ end
 local commands = {}
 
 function commands.new(state) return opening.open(state, "new") end
-commands.clear = commands.new
 
 function commands.quit(state) return quit.now(state) end
-commands.exit = commands.quit
 
 function commands.stop(state) return escape.stop_turn(taken(state)) end
 
@@ -53,8 +51,7 @@ function commands.auto(state) return taken(state), { publish(tool_protocol.set_m
 function commands.yolo(state) return taken(state), { publish(tool_protocol.set_mode { mode = "yolo" }) } end
 
 function commands.usage(state, _args, options)
-  if not quota_policy.surfaces_enabled(options.usage) then return taken(state), {} end
-  local ids = options.usage.command_ids or {}
+  local ids = options.usage_ids
   if #ids == 0 then return warn(state, "/usage", "No configured provider exposes usage.") end
   -- An account that could not be read before is asked again.
   local usage = {}
@@ -66,7 +63,7 @@ function commands.usage(state, _args, options)
     popup = {
       variant = "info",
       title = "usage",
-      body = usage_view.popup(ids, usage, state.providers, os.time, os.date),
+      body = usage_view.popup(ids, usage, state.providers),
       usage_ids = ids,
     },
   }), { publish(account_usage.query { usage_ids = ids }) }
@@ -123,7 +120,6 @@ function commands.effort(state, args)
     publish(session_protocol.reasoning_selected { effort = args, provider = state.provider }),
   }
 end
-commands.think = commands.effort
 
 -- Its entry shows at once. If the lead loop refuses the request, it names it by
 -- this submission id.
@@ -169,8 +165,8 @@ end
 
 local M = {}
 
-function M.build(slash, usage, saved_sessions)
-  local options = { usage = usage, saved_sessions = saved_sessions }
+-- `options` has the `usage_ids` that /usage shows and the `saved_sessions` of /resume.
+function M.build(options)
   return function(msg, state)
     local text = msg.value
     -- With the list of commands open, Enter runs the one under its cursor.
