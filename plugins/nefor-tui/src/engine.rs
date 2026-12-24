@@ -8,26 +8,25 @@ pub mod selection;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use crate::desc::WidgetDescription;
+use crate::desc::{WidgetDescription, WrapMode};
 use crate::error::TuiError;
 use crate::find::{
     find_focused_path, find_path, find_scrollable_by_key, find_widget_by_key, instance_at_path,
 };
 use crate::input_protocol::{Input, ScrollPosition, WidgetInput};
-use crate::instance::{InstanceKind, InstanceState, LayoutResult, WidgetInstance};
+use crate::instance::{InstanceState, WidgetInstance};
 use crate::key::KeyMessage;
-use crate::reconciler::Reconciler;
+use crate::reconciler::{mount, reconcile};
 use crate::render::Renderer;
 use crate::view_protocol::{AppendError, ScrollCommand, ViewUpdate, WidgetKey};
-use crate::widgets::animation::{any_animation, install_render_time_ms, AnimationTest};
-use crate::widgets::scrollable::{reveal_range, scroll_by_signed};
+use crate::widgets::animation::{advance, is_running};
 use crate::widgets::text_input::keys::{route_key, route_paste, RouteDecision};
 use selection::AutoScrollDirection;
 
 pub struct Engine {
     pending_link: Option<Arc<str>>,
-    reconciler: Reconciler,
-    frontend_error: Reconciler,
+    root: Option<WidgetInstance>,
+    frontend_error: Option<WidgetInstance>,
     renderer: Renderer,
     needs_render: bool,
     /// Origin of the engine's monotonic clock. Each frame the engine
@@ -103,8 +102,8 @@ impl Engine {
     pub fn new(width: u16, height: u16) -> Self {
         let mut engine = Self {
             pending_link: None,
-            reconciler: Reconciler::new(),
-            frontend_error: Reconciler::new(),
+            root: None,
+            frontend_error: None,
             renderer: Renderer::new(width, height),
             needs_render: false,
             clock_origin: Instant::now(),
@@ -146,12 +145,10 @@ impl Engine {
 
     /// Redraw if time has moved a mounted animation to another frame.
     pub fn advance_animations(&mut self) {
-        self.needs_render |= self.any_animation(&|drawn, sample| drawn != Some(sample.frame_index));
-    }
-
-    fn any_animation(&self, test: &AnimationTest) -> bool {
-        let root = self.reconciler.root.as_ref();
-        root.is_some_and(|root| any_animation(root, self.now_ms(), test))
+        let now = self.now_ms();
+        if let Some(root) = &mut self.root {
+            self.needs_render |= advance(root, now);
+        }
     }
 
     /// Whether the main loop has to wake up on its own: an animation or a
@@ -159,16 +156,14 @@ impl Engine {
     pub fn wants_tick(&self) -> bool {
         self.needs_render
             || self.has_drag_auto_scroll_latch()
-            || self.any_animation(&|drawn, sample| {
-                !sample.completed || drawn != Some(sample.frame_index)
-            })
+            || (self.root.as_ref()).is_some_and(|root| is_running(root, self.now_ms()))
     }
 
     pub fn update_view(&mut self, update: ViewUpdate) -> Result<(), TuiError> {
         match update {
             ViewUpdate::View { root, .. } => {
-                self.reconciler.reconcile(*root);
-                let root = self.reconciler.root.as_ref();
+                self.root = Some(reconcile(self.root.take(), *root));
+                let root = self.root.as_ref();
                 if root.is_some_and(|root| find_path(root, &is_missing).is_some()) {
                     return Err(TuiError::InvalidDesc(
                         "the view keeps a child that is not on screen".into(),
@@ -176,7 +171,7 @@ impl Engine {
                 }
             }
             ViewUpdate::Append { key, text } => {
-                append_to_instances(self.reconciler.root.as_mut(), key, &text)?;
+                append(self.root.as_mut(), key, &text)?;
             }
         }
         self.needs_render = true;
@@ -186,7 +181,6 @@ impl Engine {
     pub fn handle_key(&mut self, key: KeyMessage) {
         self.pending_link = None;
         let decision = self
-            .reconciler
             .root
             .as_mut()
             .map_or(RouteDecision::Bubble, |root| route_key(root, &key));
@@ -201,7 +195,7 @@ impl Engine {
         if text.is_empty() {
             return;
         }
-        if let Some(root) = self.reconciler.root.as_mut() {
+        if let Some(root) = self.root.as_mut() {
             let decision = route_paste(root, text);
             self.handle_edit(decision);
         }
@@ -245,7 +239,7 @@ impl Engine {
         value: &str,
         expected: Option<&str>,
     ) -> Result<(), TuiError> {
-        let target = self.reconciler.root.as_mut().and_then(|root| {
+        let target = self.root.as_mut().and_then(|root| {
             let path = find_widget_by_key(root, key)?;
             instance_at_path(root, &path)
         });
@@ -262,11 +256,7 @@ impl Engine {
     }
 
     pub fn has_focused_text_input(&self) -> bool {
-        self.reconciler
-            .root
-            .as_ref()
-            .and_then(find_focused_path)
-            .is_some()
+        self.root.as_ref().and_then(find_focused_path).is_some()
     }
 
     pub fn take_inputs(&mut self) -> Vec<Input> {
@@ -276,7 +266,6 @@ impl Engine {
     pub fn apply_scroll_command(&mut self, cmd: ScrollCommand) -> Result<(), TuiError> {
         let key = cmd.key().clone();
         let target = self
-            .reconciler
             .root
             .as_mut()
             .and_then(|root| {
@@ -296,31 +285,10 @@ impl Engine {
         };
         let prev = st.scroll_y;
         match cmd {
-            ScrollCommand::To { y, .. } => {
-                st.reveal_range = None;
-                let max = st.scroll_y_max();
-                st.scroll_y = y.min(max);
-                // Mirror was_at_* so stick_to handling stays consistent
-                // — a programmatic jump to the bottom should re-engage
-                // stick_to=end.
-                st.was_at_end = st.scroll_y == max;
-                st.was_at_start = st.scroll_y == 0;
-            }
-            ScrollCommand::By { delta, .. } => {
-                scroll_by_signed(st, delta);
-                let max = st.scroll_y_max();
-                st.was_at_end = st.scroll_y == max;
-                st.was_at_start = st.scroll_y == 0;
-            }
-            ScrollCommand::IntoView { .. } => {
-                st.reveal_range = None;
-                st.scroll_y = st.scroll_y_max();
-                st.was_at_end = true;
-                st.was_at_start = st.scroll_y == 0;
-            }
-            ScrollCommand::Reveal { start, finish, .. } => {
-                reveal_range(st, start, finish);
-            }
+            ScrollCommand::To { y, .. } => st.scroll_to(y),
+            ScrollCommand::By { delta, .. } => st.scroll_by(delta),
+            ScrollCommand::IntoView { .. } => st.scroll_to(u16::MAX),
+            ScrollCommand::Reveal { start, finish, .. } => st.reveal(start, finish),
         }
         if st.scroll_y != prev {
             self.inputs.push(
@@ -340,7 +308,7 @@ impl Engine {
         self.renderer.resize(width, height);
         self.inputs
             .push(WidgetInput::Resize { width, height }.into());
-        self.needs_render |= self.reconciler.root.is_some() || self.frontend_error.root.is_some();
+        self.needs_render |= self.root.is_some() || self.frontend_error.is_some();
     }
 
     /// Render if dirty. Returns the ANSI bytes; `None` means "no work".
@@ -350,14 +318,14 @@ impl Engine {
                 .chars()
                 .map(|c| if c.is_control() { ' ' } else { c })
                 .collect();
-            self.frontend_error.reconcile(WidgetDescription::Text {
+            self.frontend_error = Some(mount(WidgetDescription::Text {
                 key: None,
                 content: message,
-                wrap: crate::desc::WrapMode::Word,
+                wrap: WrapMode::Word,
                 style: None,
-            });
+            }));
         } else {
-            self.frontend_error.root = None;
+            self.frontend_error = None;
         }
         self.needs_render = true;
     }
@@ -366,12 +334,15 @@ impl Engine {
         if !std::mem::take(&mut self.needs_render) {
             return None;
         }
-        install_render_time_ms(self.now_ms());
+        let now = self.now_ms();
+        if let Some(root) = &mut self.root {
+            advance(root, now);
+        }
         let selection = self.current_selection();
         Some(self.renderer.render_with_overlay(
-            self.reconciler.root.as_mut(),
+            self.root.as_mut(),
             selection,
-            self.frontend_error.root.as_mut(),
+            self.frontend_error.as_mut(),
         ))
     }
 
@@ -400,7 +371,7 @@ impl Engine {
     }
 }
 
-pub(crate) fn append_to_instances(
+fn append(
     root: Option<&mut WidgetInstance>,
     key: WidgetKey,
     text: &str,
@@ -408,56 +379,40 @@ pub(crate) fn append_to_instances(
     fn find<'a>(
         inst: &'a mut WidgetInstance,
         key: &WidgetKey,
-        target: &mut Option<(&'a mut String, &'a mut LayoutResult)>,
-    ) -> Result<(), AppendError> {
-        if let Some(content) = append_target(&mut inst.last_desc, key) {
-            if target.is_some() {
-                return Err(AppendError::AmbiguousTarget(key.clone()));
-            }
-            *target = Some((content, &mut inst.layout));
+        found: &mut Vec<&'a mut WidgetInstance>,
+    ) {
+        if inst.text_mut().is_some() && inst.desc.user_key() == Some(&key.0) {
+            found.push(inst);
+            return;
         }
         for child in &mut inst.children {
-            find(child, key, target)?;
+            find(child, key, found);
         }
-        Ok(())
     }
-    let mut target = None;
+    let mut found = Vec::new();
     if let Some(root) = root {
-        find(root, &key, &mut target)?;
+        find(root, &key, &mut found);
     }
-    let (content, layout) = target.ok_or(AppendError::MissingTarget(key))?;
-    content.push_str(text);
-    layout.leaf_sizes = [None; 2];
-    Ok(())
-}
-
-pub(crate) fn append_target<'a>(
-    node: &'a mut WidgetDescription,
-    key: &WidgetKey,
-) -> Option<&'a mut String> {
-    use WidgetDescription as W;
-    match node {
-        W::Text {
-            key: Some(k),
-            content,
-            ..
+    match &mut found[..] {
+        [] => Err(AppendError::MissingTarget(key)),
+        [target] => {
+            target.text_sizes = [None; 2];
+            if let Some(content) = target.text_mut() {
+                content.push_str(text);
+            }
+            Ok(())
         }
-        | W::Markdown {
-            key: Some(k),
-            source: content,
-            ..
-        } if k == &key.0 => Some(content),
-        _ => None,
+        _ => Err(AppendError::AmbiguousTarget(key)),
     }
 }
 
 /// A kept child that had nothing to keep.
 pub(crate) fn is_missing(inst: &WidgetInstance) -> bool {
-    inst.kind() == InstanceKind::Kept
+    inst.desc == WidgetDescription::Kept
 }
 
 pub(crate) fn scroll_action(widget: &WidgetInstance) -> Option<String> {
-    match &widget.last_desc {
+    match &widget.desc {
         WidgetDescription::Scrollable { on_scroll, .. } => on_scroll.clone(),
         _ => None,
     }

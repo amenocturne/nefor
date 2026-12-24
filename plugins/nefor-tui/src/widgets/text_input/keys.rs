@@ -214,7 +214,7 @@ pub fn route_paste(root: &mut WidgetInstance, text: &str) -> RouteDecision {
     let Some(inst) = instance_at_path(root, &path) else {
         return RouteDecision::Bubble;
     };
-    let (target_key, on_change, max_lines) = match &inst.last_desc {
+    let (target_key, on_change, max_lines) = match &inst.desc {
         WidgetDescription::TextInput {
             key: Some(k),
             on_change,
@@ -273,7 +273,7 @@ pub fn route_key(root: &mut WidgetInstance, key: &KeyMessage) -> RouteDecision {
         max_lines,
         clear_on_submit,
         ..
-    } = &inst.last_desc
+    } = &inst.desc
     else {
         return RouteDecision::Bubble;
     };

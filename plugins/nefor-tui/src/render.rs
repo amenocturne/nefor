@@ -21,7 +21,7 @@ use crate::desc::Style;
 use crate::engine::selection::{apply_selection_highlight_in_content_coords, SelectionHighlight};
 use crate::frame::{char_width, FrameBuffer, StyledChar};
 use crate::instance::WidgetInstance;
-use crate::layout::{self, Constraints, Rect};
+use crate::layout::{self, Constraints, Rect, Size};
 
 #[derive(Debug)]
 pub struct Renderer {
@@ -115,7 +115,12 @@ impl Renderer {
         self.next.clear();
         if let Some(root) = root {
             reset_layout_state(root);
-            layout::layout_and_paint(root, self.width, self.height, &mut self.next);
+            let size = Size {
+                width: self.width,
+                height: self.height,
+            };
+            layout::layout(root, Constraints::up_to(size));
+            layout::paint(root, Rect::whole(size), &mut self.next);
         }
         if let Some(h) = highlight {
             apply_selection_highlight_in_content_coords(&mut self.next, h);
@@ -123,8 +128,14 @@ impl Renderer {
         if let Some(overlay) = overlay {
             reset_layout_state(overlay);
             // Only its own rows: the view stays readable below.
-            let height =
-                layout::layout(overlay, Constraints::loose(self.width, self.height)).height;
+            let height = layout::layout(
+                overlay,
+                Constraints::up_to(Size {
+                    width: self.width,
+                    height: self.height,
+                }),
+            )
+            .height;
             let rows = Rect {
                 row: 0,
                 col: 0,
@@ -185,7 +196,7 @@ impl Renderer {
 /// (which the reconciler preserves verbatim across rebuilds), but it
 /// still lives on each instance and would otherwise leak per-frame data.
 fn reset_layout_state(inst: &mut WidgetInstance) {
-    inst.layout.reset_for_paint();
+    inst.painted = None;
     for c in inst.children.iter_mut() {
         reset_layout_state(c);
     }

@@ -10,45 +10,13 @@ use std::sync::Arc;
 
 use pulldown_cmark::{Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 
-use crate::desc::{HeadingStyle, MarkdownTheme, Style, WidgetDescription};
-use crate::frame::{styled, text_width, FrameBuffer, StyledChar};
-use crate::instance::WidgetInstance;
-use crate::layout::{Constraints, Rect, Size};
-use crate::widgets::text::{measure_styled_rows, paint_styled_rows};
-use crate::wrap::wrap_styled;
+use crate::desc::{HeadingStyle, MarkdownTheme, Style};
+use crate::frame::{styled, text_width, StyledChar};
 use table::Table;
-
-pub(crate) fn layout_markdown(inst: &mut WidgetInstance, c: Constraints) -> Size {
-    let WidgetDescription::Markdown {
-        source,
-        theme,
-        wrap,
-        ..
-    } = &inst.last_desc
-    else {
-        return Size::default();
-    };
-    let chars = render(source, theme.as_ref(), c.max_width.into());
-    measure_styled_rows(&wrap_styled(&chars, c.max_width, *wrap), c)
-}
-
-pub(crate) fn paint_markdown(inst: &mut WidgetInstance, rect: Rect, out: &mut FrameBuffer) {
-    let WidgetDescription::Markdown {
-        source,
-        theme,
-        wrap,
-        ..
-    } = &inst.last_desc
-    else {
-        return;
-    };
-    let chars = render(source, theme.as_ref(), rect.width.into());
-    paint_styled_rows(&wrap_styled(&chars, rect.width, *wrap), rect, out);
-}
 
 /// The text of `source` with a line break after every block. Tables, rules and
 /// the background of code are made to fit `width`; the rest is left to wrap.
-fn render(source: &str, theme: Option<&MarkdownTheme>, width: usize) -> Vec<StyledChar> {
+pub(crate) fn render(source: &str, theme: Option<&MarkdownTheme>, width: usize) -> Vec<StyledChar> {
     let mut walker = Walker::new(theme, width);
     for event in Parser::new_ext(source, Options::all()) {
         walker.handle(event);

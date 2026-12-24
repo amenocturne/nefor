@@ -1,320 +1,174 @@
-//! A window over a child taller than itself, with a scrollbar.
+//! A window over a child that may be taller than it, with a scrollbar.
 
-use crate::desc::{ScrollableStyle, ScrollbarMode, StickTo, Style, WidgetDescription};
+use crate::desc::{ScrollableStyle, ScrollbarMode, StickTo, Style};
 use crate::frame::{FrameBuffer, StyledChar};
-use crate::instance::{InstanceState, WidgetInstance};
+use crate::instance::WidgetInstance;
 use crate::layout::{layout, paint, Constraints, Rect, Size};
 
-/// Per-instance state preserved across `view` rebuilds via the reconciler.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+/// Rows the wheel scrolls at once.
+pub const WHEEL_STEP_ROWS: u16 = 3;
+
+/// Which rows of the content the window shows.
+#[derive(Debug)]
 pub struct ScrollableState {
-    /// Vertical scroll offset, in cells, into the child's content. `0` =
-    /// top of content visible at top of viewport.
     pub scroll_y: u16,
-    /// Child height from the last layout pass.
+    /// Both heights are from when the list was last drawn.
     pub content_height: u16,
-    /// Most recent viewport height (the scrollable's own measured size).
     pub viewport_height: u16,
-    /// Whether the prior render had `scroll_y == scroll_y_max` (i.e. the
-    /// viewport sat at the bottom). Drives `stick_to = "end"` auto-pin
-    /// when content grows. `true` for first paint so chat-style transcripts
-    /// land pinned.
-    pub was_at_end: bool,
-    /// Whether the prior render had `scroll_y == 0` (top). Drives
-    /// `stick_to = "start"` so an explicit start-anchor stays put when
-    /// content grows above what was visible.
-    pub was_at_start: bool,
-    /// Whether the state has been seeded by at least one paint pass. Used
-    /// to detect first-paint so `stick_to = "end"` lands at the bottom on
-    /// initial mount even before the user scrolls.
-    pub seeded: bool,
-    /// Passive reveal anchor maintained across geometry changes. Keyboard
-    /// navigation sets it; direct scrolling clears it so wheel input owns the
-    /// viewport until navigation chooses another row.
-    pub reveal_range: Option<(u16, u16)>,
+    /// Whether the list was at its end or start, so that a sticky one stays
+    /// there when the content grows.
+    at_end: bool,
+    at_start: bool,
+    /// Rows to keep in sight until a person or the config scrolls.
+    revealed: Option<(u16, u16)>,
+}
+
+impl Default for ScrollableState {
+    fn default() -> Self {
+        Self {
+            scroll_y: 0,
+            content_height: 0,
+            viewport_height: 0,
+            at_end: true,
+            at_start: true,
+            revealed: None,
+        }
+    }
 }
 
 impl ScrollableState {
-    /// Current maximum scroll offset given cached geometry. Returns `0`
-    /// when content fits inside the viewport.
     pub fn scroll_y_max(&self) -> u16 {
         self.content_height.saturating_sub(self.viewport_height)
     }
-}
 
-/// Default rows-per-wheel-notch (matches the legacy chat plugin's choice).
-pub const WHEEL_STEP_ROWS: u16 = 3;
-
-/// Apply a wheel notch to `state`, clamping against the cached geometry.
-/// Positive `delta` scrolls down (toward end); negative scrolls up.
-///
-/// Also refreshes the `was_at_end` / `was_at_start` bookkeeping so the
-/// next paint pass observes the user's new position immediately. Without
-/// this, a wheel scroll from the bottom would clamp `scroll_y` correctly
-/// but leave `was_at_end = true` from the prior frame, and the next
-/// `paint_scrollable` would re-pin to the bottom under `stick_to = end`
-/// — making the transcript look "not scrollable" until content grew.
-/// The Lua API path (`apply_scroll_command`) used to mirror this update
-/// itself; sinking it here keeps wheel and `tui.scroll_by` symmetric.
-pub fn scroll_by_signed(state: &mut ScrollableState, delta: i32) {
-    state.reveal_range = None;
-    let max = state.scroll_y_max();
-    let next = (state.scroll_y as i32)
-        .saturating_add(delta)
-        .clamp(0, max as i32);
-    set_scroll_y(state, next as u16);
-}
-
-/// Move the viewport only as far as needed to reveal the half-open content
-/// range `[start, end)`. Callers describe content geometry; this function
-/// remains the single owner of offset, bounds, and sticky-anchor math.
-pub fn reveal_range(state: &mut ScrollableState, start: u16, end: u16) {
-    state.reveal_range = Some((start, end));
-    let viewport_end = state.scroll_y.saturating_add(state.viewport_height);
-    let next = if start < state.scroll_y {
-        start
-    } else if end > viewport_end {
-        end.saturating_sub(state.viewport_height)
-    } else {
-        state.scroll_y
-    };
-    set_scroll_y(state, next);
-}
-
-pub(crate) fn set_scroll_y(state: &mut ScrollableState, offset: u16) {
-    let max = state.scroll_y_max();
-    state.scroll_y = offset.min(max);
-    state.was_at_end = state.scroll_y == max;
-    state.was_at_start = state.scroll_y == 0;
-}
-
-/// Whether this scrollable should reserve a column for the scrollbar
-/// gutter, given its visibility policy + cached geometry. The reserved
-/// column is consistent between layout and paint so the child sees the
-/// same constraints in both passes.
-pub(crate) fn scrollbar_visible(
-    mode: ScrollbarMode,
-    content_height: u16,
-    viewport_height: u16,
-) -> bool {
-    let overflows = content_height > viewport_height;
-    match mode {
-        ScrollbarMode::Always => true,
-        ScrollbarMode::Auto => overflows,
-        ScrollbarMode::Never => false,
-    }
-}
-
-pub(crate) fn layout_scrollable(inst: &mut WidgetInstance, c: Constraints) -> Size {
-    let mode = match &inst.last_desc {
-        WidgetDescription::Scrollable { scrollbar, .. } => *scrollbar,
-        _ => {
-            tracing::warn!("layout_scrollable: kind/desc mismatch");
-            return c.constrain(Size::default());
-        }
-    };
-
-    // The scrollable claims its parent's max bounds. Then we lay the
-    // child out under unbounded vertical extent so its returned size is
-    // the natural content height.
-    let viewport_w = c.max_width;
-    let viewport_h = c.max_height;
-    if viewport_w == 0 || viewport_h == 0 {
-        return c.constrain(Size::default());
+    pub fn scroll_to(&mut self, y: u16) {
+        self.revealed = None;
+        self.move_to(y);
     }
 
-    // Pass 1 — measure child without reserving the gutter so we know if
-    // overflow is real (in `Auto` mode the gutter reservation depends on
-    // whether content actually overflows).
-    let prelim_w = viewport_w;
-    let prelim_constraints = Constraints {
-        min_width: 0,
-        max_width: prelim_w,
-        min_height: 0,
-        max_height: u16::MAX,
-    };
-    let prelim_size = match inst.children.first_mut() {
-        Some(child) => layout(child, prelim_constraints),
-        None => Size::default(),
-    };
-    let show_bar = scrollbar_visible(mode, prelim_size.height, viewport_h);
-
-    // Pass 2 — when the gutter is visible, re-measure the child with the
-    // reduced inner width so wrapping reflects the post-gutter geometry.
-    // (Skipping pass 2 when the gutter is hidden keeps measurement cheap.)
-    let inner_w = if show_bar {
-        viewport_w.saturating_sub(1)
-    } else {
-        viewport_w
-    };
-    let final_size = if show_bar && inner_w != prelim_w {
-        let final_constraints = Constraints {
-            min_width: 0,
-            max_width: inner_w,
-            min_height: 0,
-            max_height: u16::MAX,
-        };
-        match inst.children.first_mut() {
-            Some(child) => layout(child, final_constraints),
-            None => Size::default(),
-        }
-    } else {
-        prelim_size
-    };
-
-    if let InstanceState::Scrollable(s) = &mut inst.state {
-        s.content_height = final_size.height;
-        s.viewport_height = viewport_h;
+    pub fn scroll_by(&mut self, rows: i32) {
+        let y = i32::from(self.scroll_y).saturating_add(rows);
+        self.scroll_to(y.clamp(0, u16::MAX.into()) as u16);
     }
 
-    c.constrain(Size {
-        width: viewport_w,
-        height: viewport_h,
-    })
-}
-
-pub(crate) fn paint_scrollable(inst: &mut WidgetInstance, rect: Rect, out: &mut FrameBuffer) {
-    let (mode, stick_to, style) = match &inst.last_desc {
-        WidgetDescription::Scrollable {
-            scrollbar,
-            stick_to,
-            style,
-            ..
-        } => (*scrollbar, *stick_to, *style),
-        _ => return,
-    };
-    if rect.width == 0 || rect.height == 0 {
-        return;
-    }
-
-    // Read the geometry the layout pass cached, then settle the final
-    // scroll_y (apply stick_to, clamp to max). We mutate state through a
-    // small scope so the borrow doesn't fight the child paint below.
-    let (scroll_y, content_height, show_bar, inner_w) = {
-        let st = match &mut inst.state {
-            InstanceState::Scrollable(s) => s,
-            _ => return,
-        };
-        let viewport_h = rect.height;
-        st.viewport_height = viewport_h;
-        let content_height = st.content_height;
-        let show_bar = scrollbar_visible(mode, content_height, viewport_h);
-        let inner_w = if show_bar {
-            rect.width.saturating_sub(1)
+    /// Scroll only as far as needed to show the rows from `start` up to but
+    /// not including `end`.
+    pub fn reveal(&mut self, start: u16, end: u16) {
+        self.revealed = Some((start, end));
+        if start < self.scroll_y {
+            self.move_to(start);
         } else {
-            rect.width
-        };
-        let max = content_height.saturating_sub(viewport_h);
-
-        // Stick-to handling: pin to the relevant edge before we render
-        // when the stickiness flag is still set. First-paint counts as
-        // sticky in both directions so transcripts mounted at-bottom
-        // stay there before any wheel/key events have moved them.
-        let scroll_y = match stick_to {
-            Some(StickTo::End) if !st.seeded || st.was_at_end => max,
-            Some(StickTo::Start) if !st.seeded || st.was_at_start => 0,
-            _ => st.scroll_y.min(max),
-        };
-        st.scroll_y = scroll_y;
-        if let Some((start, end)) = st.reveal_range {
-            crate::widgets::scrollable::reveal_range(st, start, end);
-        }
-        let scroll_y = st.scroll_y;
-        // Update edge bookkeeping so the next paint pass observes a
-        // fresh `was_at_*` snapshot. Once content settles, content_height
-        // stays small enough to fit, max == 0 so both edges are true.
-        st.was_at_end = max.saturating_sub(scroll_y) <= 1;
-        st.was_at_start = scroll_y <= 1;
-        st.seeded = true;
-        (scroll_y, content_height, show_bar, inner_w)
-    };
-
-    let content_w = inner_w;
-    let viewport_h = rect.height;
-    let scratch_w = content_w.max(1);
-    let scratch_h = viewport_h.min(content_height).max(1);
-    let mut scratch = FrameBuffer::part(scratch_w, scratch_h, scroll_y);
-    if let Some(child) = inst.children.first_mut() {
-        let child_rect = Rect {
-            row: 0,
-            col: 0,
-            width: content_w,
-            height: content_height,
-        };
-        paint(child, child_rect, &mut scratch);
-    }
-
-    // Below a short child the window is blank.
-    let blank = vec![StyledChar::blank(); content_w.into()];
-    let cols = usize::from(rect.col)..usize::from(rect.col) + usize::from(content_w);
-    for (at, row) in rect.rows().enumerate() {
-        if let Some(line) = out.line_mut(row) {
-            let shown = scratch.lines.get(at).unwrap_or(&blank);
-            line[cols.clone()].clone_from_slice(&shown[..content_w.into()]);
+            let first = end.saturating_sub(self.viewport_height);
+            self.move_to(self.scroll_y.max(first));
         }
     }
 
-    if show_bar {
-        paint_scrollbar(rect, out, content_height, viewport_h, scroll_y, &style);
+    fn move_to(&mut self, y: u16) {
+        self.scroll_y = y.min(self.scroll_y_max());
+        self.at_end = self.scroll_y == self.scroll_y_max();
+        self.at_start = self.scroll_y == 0;
+    }
+
+    /// Find the place for this drawing: the content and the window may have
+    /// other heights than in the last one.
+    fn settle(&mut self, stick_to: Option<StickTo>, viewport_height: u16) {
+        self.viewport_height = viewport_height;
+        let max = self.scroll_y_max();
+        self.scroll_y = match stick_to {
+            Some(StickTo::End) if self.at_end => max,
+            Some(StickTo::Start) if self.at_start => 0,
+            _ => self.scroll_y.min(max),
+        };
+        if let Some((start, end)) = self.revealed {
+            self.reveal(start, end);
+        }
+        self.at_end = max - self.scroll_y <= 1;
+        self.at_start = self.scroll_y <= 1;
+    }
+
+    /// Columns for the content: a scrollbar takes one of `width`.
+    pub fn content_width(&self, scrollbar: ScrollbarMode, width: u16) -> u16 {
+        let bar = match scrollbar {
+            ScrollbarMode::Always => true,
+            ScrollbarMode::Auto => self.scroll_y_max() > 0,
+            ScrollbarMode::Never => false,
+        };
+        width.saturating_sub(bar.into())
     }
 }
 
-/// Paint the scrollbar gutter in the rect's last column — track + thumb.
-/// Thumb position is proportional to `scroll_y / scroll_y_max`; size is
-/// proportional to `viewport / content`, with a one-row floor so it stays
-/// visible on tiny viewports.
-pub(crate) fn paint_scrollbar(
+pub(crate) fn layout_scrollable(
+    scrollbar: ScrollbarMode,
+    state: &mut ScrollableState,
+    child: &mut WidgetInstance,
+    c: Constraints,
+) -> Size {
+    let Size { width, height } = c.max;
+    if width == 0 || height == 0 {
+        return c.min;
+    }
+    let of_any_height = |width| {
+        Constraints::up_to(Size {
+            width,
+            height: u16::MAX,
+        })
+    };
+    state.viewport_height = height;
+    state.content_height = layout(child, of_any_height(width)).height;
+    let content_width = state.content_width(scrollbar, width);
+    if content_width < width {
+        state.content_height = layout(child, of_any_height(content_width)).height;
+    }
+    c.max
+}
+
+pub(crate) fn paint_scrollable(
+    (scrollbar, stick_to, style): (ScrollbarMode, Option<StickTo>, ScrollableStyle),
+    state: &mut ScrollableState,
+    child: &mut WidgetInstance,
     rect: Rect,
     out: &mut FrameBuffer,
-    content_height: u16,
-    viewport_height: u16,
-    scroll_y: u16,
-    style: &Option<ScrollableStyle>,
 ) {
-    let col = rect.col + rect.width.saturating_sub(1);
-    let (track_style, thumb_style) = scrollbar_styles(style);
-
-    // Track first — fill every row in the gutter so the thumb overdraws.
-    for r in 0..rect.height as usize {
-        let row = rect.row.saturating_add(r as u16);
-        out.write(row, col..col + 1, [StyledChar::new('│', track_style)]);
+    state.settle(stick_to, rect.height);
+    let content = Size {
+        width: state.content_width(scrollbar, rect.width),
+        height: state.content_height,
+    };
+    let mut window = FrameBuffer::part(content.width, rect.height, state.scroll_y);
+    paint(child, Rect::whole(content), &mut window);
+    let cols = usize::from(rect.col)..usize::from(rect.col + content.width);
+    for (row, shown) in rect.rows().zip(&mut window.lines) {
+        if let Some(line) = out.line_mut(row) {
+            line[cols.clone()].swap_with_slice(shown);
+        }
     }
-
-    if content_height == 0 || viewport_height == 0 {
-        return;
-    }
-    let viewport_h = viewport_height as u32;
-    let content_h = content_height as u32;
-    let scroll_y_u = scroll_y as u32;
-
-    let thumb_h = ((viewport_h * viewport_h) / content_h).max(1) as u16;
-    let thumb_h = thumb_h.min(viewport_height);
-    let track_room = viewport_height.saturating_sub(thumb_h) as u32;
-    let scroll_room = content_h.saturating_sub(viewport_h);
-    let thumb_top = (scroll_y_u * track_room)
-        .checked_div(scroll_room)
-        .unwrap_or(0) as u16;
-
-    for r in 0..thumb_h as usize {
-        let row = rect.row.saturating_add(thumb_top + r as u16);
-        out.write(row, col..col + 1, [StyledChar::new('█', thumb_style)]);
+    if content.width < rect.width {
+        let col = rect.col + content.width;
+        for (row, on_thumb) in rect.rows().zip(thumb_rows(state)) {
+            let (ch, fg) = match on_thumb {
+                true => ('█', style.thumb.or(style.scrollbar_fg)),
+                false => ('│', style.scrollbar_fg),
+            };
+            let bg = style.scrollbar_bg;
+            let style = Style {
+                fg,
+                bg,
+                ..Style::default()
+            };
+            out.write(row, col..col + 1, [StyledChar::new(ch, style)]);
+        }
     }
 }
 
-/// Resolve user style overrides into `(track_style, thumb_style)`. Both
-/// fall back to neutral `Style::default()` when nothing is set, per the
-/// no-default-styling rule.
-pub(crate) fn scrollbar_styles(style: &Option<ScrollableStyle>) -> (Style, Style) {
-    let s = style.unwrap_or_default();
-    let track = Style {
-        fg: s.scrollbar_fg,
-        bg: s.scrollbar_bg,
-        ..Style::default()
-    };
-    let thumb = Style {
-        fg: s.thumb.or(s.scrollbar_fg),
-        bg: s.scrollbar_bg,
-        ..Style::default()
-    };
-    (track, thumb)
+/// For each row of the scrollbar, whether the thumb covers it. The thumb is
+/// to the bar as the window is to the content.
+fn thumb_rows(state: &ScrollableState) -> impl Iterator<Item = bool> {
+    let window = u32::from(state.viewport_height);
+    let height = (window * window)
+        .checked_div(state.content_height.into())
+        .map_or(0, |height| height.clamp(1, window));
+    let top = (u32::from(state.scroll_y) * (window - height))
+        .checked_div(state.scroll_y_max().into())
+        .unwrap_or(0);
+    (0..window).map(move |row| (top..top + height).contains(&row))
 }

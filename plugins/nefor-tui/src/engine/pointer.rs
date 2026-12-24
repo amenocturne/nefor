@@ -9,7 +9,7 @@ use crate::input_protocol::{MouseInput, ScrollPosition, WidgetInput};
 use crate::instance::InstanceState;
 use crate::mouse::{MouseKind, MouseMessage};
 use crate::view_protocol::WidgetKey;
-use crate::widgets::scrollable::{scroll_by_signed, WHEEL_STEP_ROWS};
+use crate::widgets::scrollable::WHEEL_STEP_ROWS;
 
 impl Engine {
     pub fn handle_mouse(&mut self, evt: MouseMessage) {
@@ -30,7 +30,6 @@ impl Engine {
             }
         };
         let hit = self
-            .reconciler
             .root
             .as_ref()
             .and_then(|root| hit_test(root, evt.x, evt.y));
@@ -67,7 +66,7 @@ impl Engine {
                 self.selection_drag_in_content = None;
                 self.selection_auto_scroll_latch = None;
                 self.last_drag_screen_pos = None;
-                self.needs_render |= self.reconciler.root.is_some();
+                self.needs_render |= self.root.is_some();
                 if let Some((key, rect, anchor_content)) =
                     self.resolve_selectable_anchor_at_click(evt.x, evt.y)
                 {
@@ -119,16 +118,16 @@ impl Engine {
     }
 
     fn try_wheel_scroll(&mut self, evt: &MouseMessage) -> Option<WheelScroll> {
-        let root = self.reconciler.root.as_mut()?;
+        let root = self.root.as_mut()?;
         let path = find_scrollable_path(root, evt.x, evt.y)?;
         let target = instance_at_path(root, &path)?;
-        let key = target.last_desc.user_key().map(|key| key.to_owned().into());
+        let key = target.desc.user_key().map(|key| key.to_owned().into());
         let action = scroll_action(target);
         let InstanceState::Scrollable(state) = &mut target.state else {
             return None;
         };
         let prev = state.scroll_y;
-        scroll_by_signed(state, wheel_delta(evt)?);
+        state.scroll_by(wheel_delta(evt)?);
         self.needs_render |= state.scroll_y != prev;
         Some((key, action, ScrollPosition::from(&*state)))
     }
@@ -141,7 +140,7 @@ impl Engine {
     ///
     fn try_wheel_text_input_scroll(&mut self, evt: &MouseMessage) -> Option<WheelScroll> {
         let delta_rows = wheel_delta(evt)?;
-        let root = self.reconciler.root.as_mut()?;
+        let root = self.root.as_mut()?;
         let path = find_focused_multiline_text_input_path(root, evt.x, evt.y)?;
         let target = instance_at_path(root, &path)?;
         let WidgetDescription::TextInput {
@@ -149,7 +148,7 @@ impl Engine {
             min_lines,
             max_lines,
             ..
-        } = &target.last_desc
+        } = &target.desc
         else {
             return None;
         };

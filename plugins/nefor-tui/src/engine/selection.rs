@@ -2,14 +2,13 @@
 //! the list under it scrolls along, and the text that is copied.
 
 use super::Engine;
-use crate::desc::{ScrollbarMode, WidgetDescription};
+use crate::desc::WidgetDescription;
 use crate::find::{
     find_scrollable_by_key, find_selectable_path, find_widget_by_key, instance_at_path,
 };
 use crate::frame::FrameBuffer;
 use crate::instance::{InstanceState, WidgetInstance};
 use crate::layout::{self, Rect};
-use crate::widgets::scrollable::scroll_by_signed;
 
 /// Rows the auto-scroll-while-dragging path advances per fresh `Drag`
 /// event past (or near) the edge. One row keeps the scroll smooth
@@ -91,7 +90,7 @@ impl Engine {
     /// shows up immediately.
     fn captured_widget_scroll_y(&self) -> Option<u16> {
         let key = self.selection_scroll_key.as_ref()?;
-        let root = self.reconciler.root.as_ref()?;
+        let root = self.root.as_ref()?;
         let path = find_widget_by_key(root, key)?;
         let mut cur = root;
         for &i in &path {
@@ -159,7 +158,7 @@ impl Engine {
         anchor: (u16, u16),
         drag: (u16, u16),
     ) -> Option<String> {
-        let root = self.reconciler.root.as_mut()?;
+        let root = self.root.as_mut()?;
         let path = find_widget_by_key(root, key)?;
         let target = instance_at_path(root, &path)?;
 
@@ -210,14 +209,14 @@ impl Engine {
         x: u16,
         y: u16,
     ) -> Option<(String, Rect, (u16, u16))> {
-        let root = self.reconciler.root.as_ref()?;
+        let root = self.root.as_ref()?;
         let path = find_selectable_path(root, x, y)?;
         let mut cur = root;
         for &i in &path {
             cur = cur.children.get(i)?;
         }
-        let key = cur.last_desc.user_key()?.to_string();
-        let rect = cur.layout.painted_rect?;
+        let key = cur.desc.user_key()?.to_string();
+        let rect = cur.painted?;
         // `selectable = true` widget under the cursor; for v1 only
         // scrollables expose the property, so the state-shape check
         // is a guarded extraction rather than a kind dispatch.
@@ -271,7 +270,7 @@ impl Engine {
         let Some(rect) = self.selection_scroll_rect else {
             return;
         };
-        let Some(root) = self.reconciler.root.as_ref() else {
+        let Some(root) = self.root.as_ref() else {
             return;
         };
         // General key lookup — captured selectable may be a Scrollable
@@ -307,7 +306,7 @@ impl Engine {
         // borrow runs through the same scope. Hoisting the read avoids
         // an `&self` / `&mut self` overlap.
         let now = self.now_ms();
-        let Some(root) = self.reconciler.root.as_mut() else {
+        let Some(root) = self.root.as_mut() else {
             return;
         };
         let Some(path) = find_scrollable_by_key(root, &key) else {
@@ -317,7 +316,7 @@ impl Engine {
             return;
         };
         // Read painted rect (immutable reflection of the last layout).
-        let Some(rect) = target.layout.painted_rect else {
+        let Some(rect) = target.painted else {
             return;
         };
         // Edge zones: rows within `DRAG_AUTO_SCROLL_EDGE_ROWS` of the top
@@ -356,7 +355,7 @@ impl Engine {
             None => return,
         };
         if let InstanceState::Scrollable(s) = &mut target.state {
-            scroll_by_signed(s, delta);
+            s.scroll_by(delta);
         }
     }
 
@@ -381,7 +380,7 @@ impl Engine {
         let Some(key) = self.selection_scroll_key.clone() else {
             return false;
         };
-        let Some(root) = self.reconciler.root.as_mut() else {
+        let Some(root) = self.root.as_mut() else {
             return false;
         };
         let Some(path) = find_scrollable_by_key(root, &key) else {
@@ -399,7 +398,7 @@ impl Engine {
             AutoScrollDirection::Down => DRAG_AUTO_SCROLL_STEP as i32,
         };
         if let InstanceState::Scrollable(s) = &mut target.state {
-            scroll_by_signed(s, delta);
+            s.scroll_by(delta);
             // Already-clamped: scroll_y didn't move. Latch stays armed —
             // the user is still pressing past the edge — but we don't
             // pay the re-resolve / dirty cost on a no-op tick.
@@ -438,21 +437,11 @@ impl Engine {
 /// `inner_w` calculation `paint_scrollable` uses each frame so the
 /// content-coord copy path reads the same cells the renderer painted.
 pub(crate) fn scrollable_content_width(inst: &WidgetInstance, rect: Rect) -> u16 {
-    let (mode, content_h, viewport_h) = match (&inst.last_desc, &inst.state) {
-        (WidgetDescription::Scrollable { scrollbar, .. }, InstanceState::Scrollable(s)) => {
-            (*scrollbar, s.content_height, s.viewport_height)
+    match (&inst.desc, &inst.state) {
+        (WidgetDescription::Scrollable { scrollbar, .. }, InstanceState::Scrollable(state)) => {
+            state.content_width(*scrollbar, rect.width)
         }
-        _ => return rect.width,
-    };
-    let bar = match mode {
-        ScrollbarMode::Always => true,
-        ScrollbarMode::Auto => content_h > viewport_h,
-        ScrollbarMode::Never => false,
-    };
-    if bar {
-        rect.width.saturating_sub(1)
-    } else {
-        rect.width
+        _ => rect.width,
     }
 }
 

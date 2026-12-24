@@ -2,7 +2,7 @@
 //! screen. The result is the path of child indices from the root.
 
 use crate::desc::WidgetDescription;
-use crate::instance::{InstanceKind, WidgetInstance};
+use crate::instance::WidgetInstance;
 use crate::layout::Rect;
 
 pub(crate) fn find_path(
@@ -31,12 +31,13 @@ pub(crate) fn find_path(
 }
 
 pub(crate) fn find_widget_by_key(root: &WidgetInstance, key: &str) -> Option<Vec<usize>> {
-    find_path(root, &|inst| inst.last_desc.user_key() == Some(key))
+    find_path(root, &|inst| inst.desc.user_key() == Some(key))
 }
 
 pub(crate) fn find_scrollable_by_key(root: &WidgetInstance, key: &str) -> Option<Vec<usize>> {
     find_path(root, &|inst| {
-        matches!(inst.kind(), InstanceKind::Scrollable) && inst.last_desc.user_key() == Some(key)
+        matches!(inst.desc, WidgetDescription::Scrollable { .. })
+            && inst.desc.user_key() == Some(key)
     })
 }
 
@@ -64,8 +65,8 @@ pub(crate) fn walk_focused(
     found: &mut Option<Vec<usize>>,
     extras: &mut usize,
 ) {
-    if matches!(inst.kind(), InstanceKind::TextInput) {
-        if let WidgetDescription::TextInput { focused, key, .. } = &inst.last_desc {
+    if matches!(inst.desc, WidgetDescription::TextInput { .. }) {
+        if let WidgetDescription::TextInput { focused, key, .. } = &inst.desc {
             if *focused && key.is_some() {
                 if found.is_none() {
                     *found = Some(path.clone());
@@ -107,7 +108,7 @@ pub fn hit_test(root: &WidgetInstance, x: u16, y: u16) -> Option<String> {
 }
 
 pub(crate) fn walk_hit(inst: &WidgetInstance, x: u16, y: u16, out: &mut Option<String>) {
-    let Some(rect) = inst.layout.painted_rect else {
+    let Some(rect) = inst.painted else {
         return;
     };
     if !rect_contains(&rect, x, y) {
@@ -116,7 +117,7 @@ pub(crate) fn walk_hit(inst: &WidgetInstance, x: u16, y: u16, out: &mut Option<S
     // Update the deepest match before recursing — children below will
     // overwrite if they also contain the coord. Only keyed instances
     // contribute (per spec).
-    if let Some(k) = inst.last_desc.user_key() {
+    if let Some(k) = inst.desc.user_key() {
         *out = Some(k.to_string());
     }
     for child in inst.children.iter() {
@@ -149,13 +150,13 @@ pub(crate) fn walk_scrollable(
     path: &mut Vec<usize>,
     out: &mut Option<Vec<usize>>,
 ) {
-    let Some(rect) = inst.layout.painted_rect else {
+    let Some(rect) = inst.painted else {
         return;
     };
     if !rect_contains(&rect, x, y) {
         return;
     }
-    if matches!(inst.kind(), InstanceKind::Scrollable) {
+    if matches!(inst.desc, WidgetDescription::Scrollable { .. }) {
         *out = Some(path.clone());
     }
     for (i, child) in inst.children.iter().enumerate() {
@@ -194,16 +195,16 @@ pub(crate) fn walk_focused_multiline_text_input(
     path: &mut Vec<usize>,
     out: &mut Option<Vec<usize>>,
 ) {
-    let Some(rect) = inst.layout.painted_rect else {
+    let Some(rect) = inst.painted else {
         return;
     };
     if !rect_contains(&rect, x, y) {
         return;
     }
-    if matches!(inst.kind(), InstanceKind::TextInput) {
+    if matches!(inst.desc, WidgetDescription::TextInput { .. }) {
         if let WidgetDescription::TextInput {
             focused, max_lines, ..
-        } = &inst.last_desc
+        } = &inst.desc
         {
             if *focused && *max_lines > 1 {
                 *out = Some(path.clone());
@@ -244,13 +245,13 @@ pub(crate) fn walk_selectable(
     path: &mut Vec<usize>,
     out: &mut Option<Vec<usize>>,
 ) {
-    let Some(rect) = inst.layout.painted_rect else {
+    let Some(rect) = inst.painted else {
         return;
     };
     if !rect_contains(&rect, x, y) {
         return;
     }
-    if is_selectable(&inst.last_desc) {
+    if is_selectable(&inst.desc) {
         *out = Some(path.clone());
     }
     for (i, child) in inst.children.iter().enumerate() {

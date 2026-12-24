@@ -10,14 +10,14 @@ pub(crate) fn layout_text_input(inst: &mut WidgetInstance, c: Constraints) -> Si
         min_lines,
         max_lines,
         ..
-    } = &inst.last_desc
+    } = &inst.desc
     else {
         return Size::default();
     };
     let InstanceState::TextInput(st) = &mut inst.state else {
         return Size::default();
     };
-    let viewport_w = c.max_width;
+    let viewport_w = c.max.width;
     st.viewport_width = viewport_w;
     let visible_lines = visible_line_count(&st.last_value, *min_lines, *max_lines, viewport_w);
     if *max_lines == 1 {
@@ -29,8 +29,8 @@ pub(crate) fn layout_text_input(inst: &mut WidgetInstance, c: Constraints) -> Si
         }
     }
     let raw = Size {
-        width: c.max_width,
-        height: visible_lines.min(c.max_height),
+        width: c.max.width,
+        height: visible_lines.min(c.max.height),
     };
     c.constrain(raw)
 }
@@ -141,7 +141,7 @@ pub(crate) fn sync_multi_line_scroll_y(
 }
 
 pub(crate) fn paint_text_input(inst: &mut WidgetInstance, rect: Rect, out: &mut FrameBuffer) {
-    let (focused, placeholder, style, max_lines) = match &inst.last_desc {
+    let (focused, placeholder, style, max_lines) = match &inst.desc {
         WidgetDescription::TextInput {
             focused,
             placeholder,

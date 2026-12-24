@@ -114,7 +114,7 @@ pub enum WidgetDescription {
         key: Option<String>,
     },
     Anchored {
-        anchor: Anchor,
+        anchor: Alignment,
         offset_x: i16,
         offset_y: i16,
         width: Dimension,
@@ -219,23 +219,6 @@ pub enum Alignment {
     BottomRight,
 }
 
-/// Anchor positions for `tui.anchored`. Mirrors [`Alignment`] but stays a
-/// distinct type so future divergence (e.g. anchor-only "follow-cursor"
-/// variants) doesn't leak into the alignment switch.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Anchor {
-    TopLeft,
-    Top,
-    TopRight,
-    Left,
-    Center,
-    Right,
-    BottomLeft,
-    Bottom,
-    BottomRight,
-}
-
 /// Width / height value for `tui.anchored`. `Intrinsic` lays the child out
 /// against the parent's loose bounds and uses its measured size; `Cells`
 /// pins to an absolute cell count; `Percent` resolves against the parent's
@@ -257,29 +240,6 @@ pub enum FlexFit {
 }
 
 impl WidgetDescription {
-    /// Static type tag used as half of the reconciler's match key.
-    pub fn type_tag(&self) -> &'static str {
-        match self {
-            WidgetDescription::Kept => "kept",
-            WidgetDescription::Text { .. } => "text",
-            WidgetDescription::Spans { .. } => "spans",
-            WidgetDescription::Markdown { .. } => "markdown",
-            WidgetDescription::Animation { .. } => "animation",
-            WidgetDescription::Column { .. } => "column",
-            WidgetDescription::Row { .. } => "row",
-            WidgetDescription::Padding { .. } => "padding",
-            WidgetDescription::Stack { .. } => "stack",
-            WidgetDescription::Expanded { .. } => "expanded",
-            WidgetDescription::Spacer { .. } => "spacer",
-            WidgetDescription::Fill { .. } => "fill",
-            WidgetDescription::Constrained { .. } => "constrained",
-            WidgetDescription::Align { .. } => "align",
-            WidgetDescription::Anchored { .. } => "anchored",
-            WidgetDescription::TextInput { .. } => "text_input",
-            WidgetDescription::Scrollable { .. } => "scrollable",
-        }
-    }
-
     /// User-supplied `key` field, if any.
     pub fn user_key(&self) -> Option<&str> {
         match self {

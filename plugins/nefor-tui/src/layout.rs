@@ -1,67 +1,77 @@
 //! Sizes and places the widgets of a view, and has each draw itself.
 //!
 //! 1. **Measure** ([`layout`]): a parent passes [`Constraints`] to a child and
-//!    the child returns the [`Size`] it takes within them. What the drawing
-//!    needs to know later is kept on the instance.
+//!    the child returns the [`Size`] it takes within them. The child keeps it
+//!    for when it is drawn.
 //! 2. **Draw** ([`paint`]): a parent gives each child its [`Rect`]. No widget
 //!    draws past the columns it was given.
 
 use std::ops::Range;
 
-use crate::frame::FrameBuffer;
-use crate::instance::{InstanceKind, WidgetInstance};
-use crate::widgets::animation::{layout_animation, paint_animation};
-use crate::widgets::fill::{layout_fill, paint_fill};
-use crate::widgets::flex::{
-    layout_column, layout_expanded, layout_row, layout_spacer, paint_column, paint_row,
-};
-use crate::widgets::markdown::{layout_markdown, paint_markdown};
-use crate::widgets::placement::{
-    layout_align, layout_anchored, layout_constrained, layout_padding, layout_stack, paint_align,
-    paint_anchored, paint_padding, paint_passthrough, paint_stack,
-};
+use crate::desc::{WidgetDescription, WrapMode};
+use crate::frame::{styled_spans, FrameBuffer};
+use crate::instance::{InstanceState, WidgetInstance};
+use crate::widgets::flex::{layout_flex, paint_flex, Axis};
+use crate::widgets::placement::{layout_anchored, layout_constrained, layout_stack, place};
 use crate::widgets::scrollable::{layout_scrollable, paint_scrollable};
-use crate::widgets::text::{layout_spans, layout_text, paint_spans, paint_text};
 use crate::widgets::text_input::draw::{layout_text_input, paint_text_input};
+use crate::widgets::{fill, markdown, text};
 
-/// Box constraints flowing down from parent to child during the measure
-/// pass. A child must return a [`Size`] within these bounds.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Constraints {
-    pub min_width: u16,
-    pub max_width: u16,
-    pub min_height: u16,
-    pub max_height: u16,
-}
-
-impl Constraints {
-    /// "Loose" constraints: any size from `0` up to the given maximums.
-    pub fn loose(max_width: u16, max_height: u16) -> Self {
-        Constraints {
-            min_width: 0,
-            max_width,
-            min_height: 0,
-            max_height,
-        }
-    }
-
-    /// Clamp `size` so each axis sits within `[min, max]`.
-    pub fn constrain(&self, size: Size) -> Size {
-        Size {
-            width: size.width.clamp(self.min_width, self.max_width),
-            height: size.height.clamp(self.min_height, self.max_height),
-        }
-    }
-}
-
-/// Result of the measure pass: the actual size the child chose.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Size {
     pub width: u16,
     pub height: u16,
 }
 
-/// A positioned rectangle in the frame buffer, used by the paint pass.
+impl Size {
+    pub fn min(self, other: Self) -> Self {
+        Self {
+            width: self.width.min(other.width),
+            height: self.height.min(other.height),
+        }
+    }
+
+    pub fn max(self, other: Self) -> Self {
+        Self {
+            width: self.width.max(other.width),
+            height: self.height.max(other.height),
+        }
+    }
+
+    pub fn plus(self, other: Self) -> Self {
+        Self {
+            width: self.width.saturating_add(other.width),
+            height: self.height.saturating_add(other.height),
+        }
+    }
+
+    pub fn minus(self, other: Self) -> Self {
+        Self {
+            width: self.width.saturating_sub(other.width),
+            height: self.height.saturating_sub(other.height),
+        }
+    }
+}
+
+/// The sizes a parent lets its child choose from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Constraints {
+    pub min: Size,
+    pub max: Size,
+}
+
+impl Constraints {
+    pub fn up_to(max: Size) -> Self {
+        let min = Size::default();
+        Self { min, max }
+    }
+
+    pub fn constrain(&self, size: Size) -> Size {
+        size.max(self.min).min(self.max)
+    }
+}
+
+/// A rectangle of the frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Rect {
     pub row: u16,
@@ -71,6 +81,33 @@ pub struct Rect {
 }
 
 impl Rect {
+    /// All of a frame of this size.
+    pub fn whole(size: Size) -> Self {
+        Self {
+            row: 0,
+            col: 0,
+            width: size.width,
+            height: size.height,
+        }
+    }
+
+    /// The part of it that `size` takes, `row` and `col` from its corner.
+    pub fn part(&self, row: u16, col: u16, size: Size) -> Self {
+        Self {
+            row: self.row.saturating_add(row),
+            col: self.col.saturating_add(col),
+            width: size.width.min(self.width.saturating_sub(col)),
+            height: size.height.min(self.height.saturating_sub(row)),
+        }
+    }
+
+    pub fn size(&self) -> Size {
+        Size {
+            width: self.width,
+            height: self.height,
+        }
+    }
+
     pub fn rows(&self) -> Range<u16> {
         self.row..self.row.saturating_add(self.height)
     }
@@ -80,93 +117,225 @@ impl Rect {
     }
 }
 
-/// Measure pass — returns the size `inst` would take inside `c`.
-///
-/// Side-effect: stores the measured size and any per-primitive layout
-/// metadata in `inst.layout`, so the paint pass can position children
-/// without re-measuring.
+/// The size `inst` takes within `c`.
 pub fn layout(inst: &mut WidgetInstance, c: Constraints) -> Size {
-    let is_text = matches!(
-        inst.kind(),
-        InstanceKind::Text | InstanceKind::Spans | InstanceKind::Markdown
-    );
-    let mut known = inst.layout.leaf_sizes.into_iter().flatten();
+    let mut known = inst.text_sizes.iter().flatten();
     if let Some((_, size)) = known.find(|(known, _)| *known == c) {
-        inst.layout.size = size;
-        return size;
+        inst.size = *size;
+        return inst.size;
     }
-    let size = match inst.kind() {
-        InstanceKind::Kept => c.constrain(Size::default()),
-        InstanceKind::Text => layout_text(inst, c),
-        InstanceKind::Spans => layout_spans(inst, c),
-        InstanceKind::Markdown => layout_markdown(inst, c),
-        InstanceKind::Animation => layout_animation(inst, c),
-        InstanceKind::Column => layout_column(inst, c),
-        InstanceKind::Row => layout_row(inst, c),
-        InstanceKind::Padding => layout_padding(inst, c),
-        InstanceKind::Stack => layout_stack(inst, c),
-        InstanceKind::Expanded => layout_expanded(inst, c),
-        InstanceKind::Spacer => layout_spacer(inst, c),
-        InstanceKind::Fill => layout_fill(inst, c),
-        InstanceKind::Constrained => layout_constrained(inst, c),
-        InstanceKind::Align => layout_align(inst, c),
-        InstanceKind::Anchored => layout_anchored(inst, c),
-        InstanceKind::TextInput => layout_text_input(inst, c),
-        InstanceKind::Scrollable => layout_scrollable(inst, c),
+    use InstanceState as S;
+    use WidgetDescription as W;
+    let size = match (&inst.desc, &mut inst.state, &mut inst.children[..]) {
+        (W::Text { content, wrap, .. }, ..) => text::measure(content, *wrap, c),
+        (W::Spans { spans, wrap, .. }, ..) => text::measure_styled(&styled_spans(spans), *wrap, c),
+        (
+            W::Markdown {
+                source,
+                theme,
+                wrap,
+                ..
+            },
+            ..,
+        ) => {
+            let chars = markdown::render(source, theme.as_ref(), c.max.width.into());
+            text::measure_styled(&chars, *wrap, c)
+        }
+        (W::Animation { frames, .. }, S::Animation(state), _) => {
+            text::measure_styled(&state.shown(frames), WrapMode::None, c)
+        }
+        (W::Column { gap, .. }, _, children) => layout_flex(Axis::Vertical, *gap, children, c),
+        (W::Row { gap, .. }, _, children) => layout_flex(Axis::Horizontal, *gap, children, c),
+        (W::Expanded { .. }, _, [child]) => layout(child, c),
+        (W::Kept | W::Spacer { .. }, ..) => c.min,
+        (W::Fill { .. }, ..) => c.max,
+        (
+            W::Padding {
+                top,
+                right,
+                bottom,
+                left,
+                ..
+            },
+            _,
+            [child],
+        ) => {
+            let around = Size {
+                width: left.saturating_add(*right),
+                height: top.saturating_add(*bottom),
+            };
+            let inside = Constraints {
+                min: c.min.minus(around),
+                max: c.max.minus(around),
+            };
+            c.constrain(layout(child, inside).plus(around))
+        }
+        (W::Stack { .. }, _, children) => layout_stack(children, c),
+        (
+            W::Constrained {
+                min_width,
+                max_width,
+                min_height,
+                max_height,
+                ..
+            },
+            _,
+            [child],
+        ) => {
+            let min = Size {
+                width: min_width.unwrap_or(0),
+                height: min_height.unwrap_or(0),
+            };
+            let max = Size {
+                width: max_width.unwrap_or(u16::MAX),
+                height: max_height.unwrap_or(u16::MAX),
+            };
+            layout_constrained(Constraints { min, max }, child, c)
+        }
+        (W::Align { .. }, _, [child]) => {
+            layout(child, Constraints::up_to(c.max));
+            c.max
+        }
+        (W::Anchored { width, height, .. }, _, [child]) => {
+            layout_anchored(*width, *height, child, c)
+        }
+        (W::TextInput { .. }, ..) => layout_text_input(inst, c),
+        (W::Scrollable { scrollbar, .. }, S::Scrollable(state), [child]) => {
+            layout_scrollable(*scrollbar, state, child, c)
+        }
+        // Every widget is mounted with its state and its children.
+        (
+            W::Animation { .. }
+            | W::Expanded { .. }
+            | W::Padding { .. }
+            | W::Constrained { .. }
+            | W::Align { .. }
+            | W::Anchored { .. }
+            | W::Scrollable { .. },
+            ..,
+        ) => c.min,
     };
-    if is_text {
-        inst.layout.leaf_sizes = [Some((c, size)), inst.layout.leaf_sizes[0]];
+    if let W::Text { .. } | W::Spans { .. } | W::Markdown { .. } = inst.desc {
+        inst.text_sizes = [Some((c, size)), inst.text_sizes[0]];
     }
-    inst.layout.size = size;
+    inst.size = size;
     size
 }
 
-/// Paint pass — `inst` paints itself into `out` at the given `rect`.
-/// `inst.layout` must have been populated by a prior `layout` call. As a
-/// side effect, the painted rect is recorded on the instance so the
-/// mouse hit-test (and any other post-paint walk) can map a screen
-/// coord to the deepest enclosing instance.
+/// Have `inst` draw itself in `rect`, after [`layout`] has measured it.
 pub fn paint(inst: &mut WidgetInstance, rect: Rect, out: &mut FrameBuffer) {
-    let window = out.rows();
-    let (top, bottom) = (rect.row as usize, rect.row as usize + rect.height as usize);
-    if rect.width == 0 || rect.height == 0 || bottom <= window.start || top >= window.end {
-        // Clipped or scrolled away: clear any prior rect so the hit-test
-        // doesn't see stale geometry from a previous frame.
-        inst.layout.painted_rect = None;
+    let shown = out.rows();
+    let rows = usize::from(rect.row)..usize::from(rect.row) + usize::from(rect.height);
+    if rect.width == 0 || rows.is_empty() || rows.end <= shown.start || rows.start >= shown.end {
+        inst.painted = None;
         return;
     }
-    inst.layout.painted_rect = Some(rect);
-    match inst.kind() {
-        InstanceKind::Text => paint_text(inst, rect, out),
-        InstanceKind::Spans => paint_spans(inst, rect, out),
-        InstanceKind::Markdown => paint_markdown(inst, rect, out),
-        InstanceKind::Animation => paint_animation(inst, rect, out),
-        InstanceKind::Column => paint_column(inst, rect, out),
-        InstanceKind::Row => paint_row(inst, rect, out),
-        InstanceKind::Padding => paint_padding(inst, rect, out),
-        InstanceKind::Stack => paint_stack(inst, rect, out),
-        InstanceKind::Expanded | InstanceKind::Constrained => paint_passthrough(inst, rect, out),
-        InstanceKind::Spacer | InstanceKind::Kept => { /* empty */ }
-        InstanceKind::Fill => paint_fill(inst, rect, out),
-        InstanceKind::Align => paint_align(inst, rect, out),
-        InstanceKind::Anchored => paint_anchored(inst, rect, out),
-        InstanceKind::TextInput => paint_text_input(inst, rect, out),
-        InstanceKind::Scrollable => paint_scrollable(inst, rect, out),
+    inst.painted = Some(rect);
+    use InstanceState as S;
+    use WidgetDescription as W;
+    match (&inst.desc, &mut inst.state, &mut inst.children[..]) {
+        (
+            W::Text {
+                content,
+                style,
+                wrap,
+                ..
+            },
+            ..,
+        ) => text::paint(content, style.unwrap_or_default(), *wrap, rect, out),
+        (W::Spans { spans, wrap, .. }, ..) => {
+            text::paint_styled(&styled_spans(spans), *wrap, rect, out);
+        }
+        (
+            W::Markdown {
+                source,
+                theme,
+                wrap,
+                ..
+            },
+            ..,
+        ) => {
+            let chars = markdown::render(source, theme.as_ref(), rect.width.into());
+            text::paint_styled(&chars, *wrap, rect, out);
+        }
+        (W::Animation { frames, .. }, S::Animation(state), _) => {
+            text::paint_styled(&state.shown(frames), WrapMode::None, rect, out);
+        }
+        (W::Column { gap, .. }, _, children) => {
+            paint_flex(Axis::Vertical, *gap, children, rect, out)
+        }
+        (W::Row { gap, .. }, _, children) => {
+            paint_flex(Axis::Horizontal, *gap, children, rect, out)
+        }
+        (W::Fill { char, style, .. }, ..) => {
+            fill::paint(char, style.unwrap_or_default(), rect, out);
+        }
+        (
+            W::Padding {
+                top,
+                right,
+                bottom,
+                left,
+                ..
+            },
+            _,
+            [child],
+        ) => {
+            let around = Size {
+                width: left.saturating_add(*right),
+                height: top.saturating_add(*bottom),
+            };
+            paint(
+                child,
+                rect.part(*top, *left, rect.size().minus(around)),
+                out,
+            );
+        }
+        // Where children overlap, the later one is on top.
+        (W::Stack { .. } | W::Expanded { .. } | W::Constrained { .. }, _, children) => {
+            for child in children {
+                paint(child, rect.part(0, 0, child.size), out);
+            }
+        }
+        (W::Align { alignment, .. }, _, [child]) => {
+            paint(child, place(*alignment, (0, 0), child.size, rect), out);
+        }
+        (
+            W::Anchored {
+                anchor,
+                offset_x,
+                offset_y,
+                ..
+            },
+            _,
+            [child],
+        ) => {
+            let offset = (*offset_x, *offset_y);
+            paint(child, place(*anchor, offset, child.size, rect), out);
+        }
+        (W::TextInput { .. }, ..) => paint_text_input(inst, rect, out),
+        (
+            W::Scrollable {
+                scrollbar,
+                stick_to,
+                style,
+                ..
+            },
+            S::Scrollable(state),
+            [child],
+        ) => {
+            let looks = (*scrollbar, *stick_to, style.unwrap_or_default());
+            paint_scrollable(looks, state, child, rect, out);
+        }
+        (
+            W::Kept
+            | W::Spacer { .. }
+            | W::Animation { .. }
+            | W::Padding { .. }
+            | W::Align { .. }
+            | W::Anchored { .. }
+            | W::Scrollable { .. },
+            ..,
+        ) => {}
     }
-}
-
-/// Convenience: drive the full two-pass over `root` and paint into `out`.
-/// The renderer calls this; tests use it too.
-pub fn layout_and_paint(root: &mut WidgetInstance, width: u16, height: u16, out: &mut FrameBuffer) {
-    let _ = layout(root, Constraints::loose(width, height));
-    paint(
-        root,
-        Rect {
-            row: 0,
-            col: 0,
-            width,
-            height,
-        },
-        out,
-    );
 }
