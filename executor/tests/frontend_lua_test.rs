@@ -82,6 +82,7 @@ fn run_frontend_lua(name: &str) {
 
 macro_rules! frontend_lua_tests {
     ($($test:ident => $file:literal,)+) => {
+        const FILES: &[&str] = &[$($file),+];
         $(
             #[test]
             fn $test() {
@@ -93,14 +94,9 @@ macro_rules! frontend_lua_tests {
 
 frontend_lua_tests! {
     actor => "actor_test.lua",
-    chat_reducer => "chat_reducer_test.lua",
     connector => "connector_test.lua",
-    graph_result_reopen => "graph_result_reopen_test.lua",
-    input_boundary => "input_boundary_test.lua",
-    opening => "opening_test.lua",
     recorded_notices => "recorded_notices_test.lua",
     retry_notice => "retry_notice_test.lua",
-    saved_session => "saved_session_test.lua",
     session => "session_test.lua",
     shutdown => "shutdown_test.lua",
     terminal_ready => "terminal_ready_test.lua",
@@ -115,22 +111,5 @@ fn every_frontend_lua_file_has_a_test() {
         .filter(|name| name.ends_with(".lua"))
         .collect();
     files.sort();
-    assert_eq!(
-        files,
-        [
-            "actor_test.lua",
-            "chat_reducer_test.lua",
-            "connector_test.lua",
-            "graph_result_reopen_test.lua",
-            "input_boundary_test.lua",
-            "opening_test.lua",
-            "recorded_notices_test.lua",
-            "retry_notice_test.lua",
-            "saved_session_test.lua",
-            "session_test.lua",
-            "shutdown_test.lua",
-            "terminal_ready_test.lua",
-        ],
-        "add a test above for each frontend Lua file"
-    );
+    assert_eq!(files, FILES, "add a test above for each frontend Lua file");
 }

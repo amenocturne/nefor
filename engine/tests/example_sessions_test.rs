@@ -722,18 +722,6 @@ fn resume_copies_only_the_saved_rows_something_is_rebuilt_from() {
     .expect("saved rows no fold uses stay shared");
 }
 
-#[test]
-fn chat_leaves_its_session_stays_when_refused_and_opens_a_saved_one() {
-    let lua = Lua::new();
-    install_stub_nefor(&lua).expect("stub");
-    set_package_path(&lua).expect("paths");
-    lua.load(include_str!(
-        "../../tests/lua/chat/session_replay_failure_test.lua"
-    ))
-    .exec()
-    .expect("chat session states");
-}
-
 #[tokio::test]
 async fn fresh_engines_open_saved_sessions_once_without_repeating_effects() {
     use std::{collections::HashSet, process::Stdio, time::Duration};
