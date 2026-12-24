@@ -16,6 +16,7 @@ mod find;
 mod frame;
 mod instance;
 mod layout;
+mod letters;
 mod reconciler;
 mod render;
 mod terminal;

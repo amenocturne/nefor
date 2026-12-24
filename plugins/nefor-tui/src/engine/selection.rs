@@ -6,7 +6,7 @@ use std::ops::Range;
 use super::Engine;
 use crate::desc::WidgetDescription;
 use crate::find::{find_at, find_mut, find_visible, Visible};
-use crate::frame::{characters, FrameBuffer, StyledChar};
+use crate::frame::{letters_of, FrameBuffer, StyledChar};
 use crate::instance::{InstanceState, WidgetInstance};
 use crate::layout::{paint, Rect, Size};
 
@@ -83,7 +83,7 @@ impl Selection {
             }
             let shown = frame.line_mut(row);
             if let Some(line) = shown.and_then(|line| line.get_mut(rect.col.into()..)) {
-                let columns = whole_characters(line, columns);
+                let columns = whole_letters(line, columns);
                 for styled in &mut line[columns] {
                     styled.style.reverse = !styled.style.reverse;
                 }
@@ -114,24 +114,27 @@ impl Selection {
         paint(drawn, Rect::whole(content), &mut frame);
         let rows = rows.zip(&frame.lines).map(|(row, line)| {
             let columns = self.columns(row, content.width);
-            let line = &line[whole_characters(line, columns)];
-            let text: String = characters(line).map(|(_, styled)| styled.ch).collect();
+            let mut text = String::new();
+            let line = &line[whole_letters(line, columns)];
+            letters_of(line).for_each(|(_, styled)| styled.copy(&mut text));
             text.trim_end_matches(' ').to_owned()
         });
         Some(rows.collect::<Vec<_>>().join("\n"))
     }
 }
 
-/// `columns` and the other half of a wide character that they cut.
-fn whole_characters(line: &[StyledChar], columns: Range<usize>) -> Range<usize> {
-    let mut covered = characters(line)
-        .map(|(taken, _)| taken)
-        .filter(|taken| taken.start < columns.end && columns.start < taken.end);
-    let Some(first) = covered.next() else {
-        return 0..0;
-    };
-    let end = covered.last().map_or(first.end, |last| last.end);
-    first.start..end.min(line.len())
+/// `columns` and the rest of the wide letters and joined emoji that they cut.
+fn whole_letters(line: &[StyledChar], columns: Range<usize>) -> Range<usize> {
+    let mut covered: Option<Range<usize>> = None;
+    let mut start = None;
+    for (taken, styled) in letters_of(line) {
+        let first = start.unwrap_or(taken.start);
+        start = styled.is_joined_to_next().then_some(first);
+        if start.is_none() && first < columns.end && columns.start < taken.end {
+            covered.get_or_insert(first..first).end = taken.end.min(line.len());
+        }
+    }
+    covered.unwrap_or_default()
 }
 
 fn is_selectable(inst: &WidgetInstance) -> bool {

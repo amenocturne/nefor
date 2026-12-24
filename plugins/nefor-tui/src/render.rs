@@ -7,7 +7,7 @@ use crate::ansi::{
     write_move_to, write_style, CLEAR_LINE, CLEAR_SCREEN, HIDE_CURSOR, RESET_STYLE, SYNC_BEGIN,
     SYNC_END,
 };
-use crate::frame::{characters, FrameBuffer, StyledChar};
+use crate::frame::{letters_of, FrameBuffer, StyledChar};
 use crate::layout::Size;
 
 pub(crate) struct Renderer {
@@ -45,7 +45,7 @@ impl Renderer {
 
     pub(crate) fn link_at(&self, x: u16, y: u16) -> Option<Arc<str>> {
         let line = self.shown.lines.get(usize::from(y))?;
-        line.get(usize::from(x))?.link.clone()
+        line.get(usize::from(x))?.link().cloned()
     }
 
     /// A blank frame to draw into, for [`Self::finish`].
@@ -76,13 +76,13 @@ impl Renderer {
 
 fn push_line(out: &mut String, line: &[StyledChar]) {
     let mut style = None;
-    // The terminal itself moves on by the width of a character.
-    for (_, styled) in characters(line) {
+    // The terminal itself moves on by the width of a letter.
+    for (_, styled) in letters_of(line) {
         if style != Some(styled.style) {
             write_style(out, &styled.style);
             style = Some(styled.style);
         }
-        out.push(styled.ch);
+        styled.draw(out);
     }
     out.push_str(RESET_STYLE);
 }

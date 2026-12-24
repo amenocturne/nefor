@@ -4,13 +4,16 @@ use std::borrow::Cow;
 use std::ops::Range;
 
 use crate::desc::WrapMode;
-use crate::frame::{char_width, StyledChar};
+use crate::frame::{Extra, StyledChar};
+use crate::letters::letters;
 
-/// A line to cut: plain text or styled characters.
+/// A line to cut: plain text or styled letters.
 pub(crate) trait Line {
     fn end(&self) -> usize;
-    /// The characters in `range`, each with its position.
-    fn chars(&self, range: Range<usize>) -> impl DoubleEndedIterator<Item = (usize, char)>;
+    /// The first character of each letter in `range`, with its position.
+    fn letters(&self, range: Range<usize>) -> impl Iterator<Item = (usize, char)>;
+    /// The width of each letter in `range`, with its position.
+    fn widths(&self, range: Range<usize>) -> impl Iterator<Item = (usize, usize)>;
 }
 
 impl Line for str {
@@ -18,11 +21,14 @@ impl Line for str {
         self.len()
     }
 
-    fn chars(&self, range: Range<usize>) -> impl DoubleEndedIterator<Item = (usize, char)> {
+    fn letters(&self, range: Range<usize>) -> impl Iterator<Item = (usize, char)> {
         let start = range.start;
-        self[range]
-            .char_indices()
-            .map(move |(at, ch)| (start + at, ch))
+        letters(&self[range]).map(move |letter| (start + letter.at, letter.ch))
+    }
+
+    fn widths(&self, range: Range<usize>) -> impl Iterator<Item = (usize, usize)> {
+        let start = range.start;
+        letters(&self[range]).map(move |letter| (start + letter.at, letter.width()))
     }
 }
 
@@ -31,10 +37,14 @@ impl Line for [StyledChar] {
         self.len()
     }
 
-    fn chars(&self, range: Range<usize>) -> impl DoubleEndedIterator<Item = (usize, char)> {
-        range
-            .clone()
-            .zip(self[range].iter().map(|styled| styled.ch))
+    fn letters(&self, range: Range<usize>) -> impl Iterator<Item = (usize, char)> {
+        let letters = self[range.clone()].iter().map(|styled| styled.ch);
+        range.zip(letters)
+    }
+
+    fn widths(&self, range: Range<usize>) -> impl Iterator<Item = (usize, usize)> {
+        let widths = self[range.clone()].iter().map(StyledChar::width);
+        range.zip(widths)
     }
 }
 
@@ -76,9 +86,9 @@ pub(crate) fn wrap_styled(
     if width == 0 || chars.is_empty() {
         return Vec::new();
     }
-    let dots = |like: &StyledChar| StyledChar {
-        ch: '…',
-        ..like.clone()
+    let dots = |like: &StyledChar| {
+        let link = like.link().cloned().map(Extra::link);
+        StyledChar::new('…', like.style).linked(link.as_ref())
     };
     let mut out = Vec::new();
     for line in chars.split(|styled| styled.ch == '\n') {
@@ -140,14 +150,14 @@ impl Row {
 }
 
 fn width_of<L: Line + ?Sized>(line: &L, range: Range<usize>) -> usize {
-    line.chars(range).map(|(_, ch)| char_width(ch)).sum()
+    line.widths(range).map(|(_, width)| width).sum()
 }
 
 /// The beginning of a line, as much as fits.
 fn head<L: Line + ?Sized>(line: &L, width: usize) -> Range<usize> {
     let mut taken = 0;
-    let cut = line.chars(0..line.end()).find(|&(_, ch)| {
-        taken += char_width(ch);
+    let cut = line.widths(0..line.end()).find(|(_, letter)| {
+        taken += letter;
         taken > width
     });
     0..cut.map_or(line.end(), |(at, _)| at)
@@ -155,16 +165,17 @@ fn head<L: Line + ?Sized>(line: &L, width: usize) -> Range<usize> {
 
 /// The end of a line, as much as fits.
 fn tail<L: Line + ?Sized>(line: &L, width: usize) -> Range<usize> {
-    let mut taken = 0;
-    let fits = line.chars(0..line.end()).rev().take_while(|&(_, ch)| {
-        taken += char_width(ch);
-        taken <= width
+    let mut left = width_of(line, 0..line.end());
+    let first = line.widths(0..line.end()).find(|(_, letter)| {
+        let fits = left <= width;
+        left -= letter;
+        fits
     });
-    fits.last().map_or(line.end(), |(at, _)| at)..line.end()
+    first.map_or(line.end(), |(at, _)| at)..line.end()
 }
 
 /// Rows that break between words. The space a row breaks at is in no row, and
-/// a word wider than a whole row is cut between its characters.
+/// a word wider than a whole row is cut between its letters.
 pub(crate) fn word_rows<L: Line + ?Sized>(
     line: &L,
     width: usize,
@@ -200,13 +211,12 @@ pub(crate) fn word_rows<L: Line + ?Sized>(
     rows
 }
 
-/// Rows that break between any two characters.
+/// Rows that break between any two letters.
 fn char_rows<L: Line + ?Sized>(line: &L, range: Range<usize>, width: usize) -> Vec<Range<usize>> {
     let mut rows = Vec::new();
     let mut start = range.start;
     let mut col = 0;
-    for (at, ch) in line.chars(range.clone()) {
-        let taken = char_width(ch);
+    for (at, taken) in line.widths(range.clone()) {
         if col + taken > width && at > start {
             rows.push(start..at);
             start = at;
@@ -223,7 +233,7 @@ fn char_rows<L: Line + ?Sized>(line: &L, range: Range<usize>, width: usize) -> V
 /// The words of a line and the spaces between them, in order.
 fn words<L: Line + ?Sized>(line: &L) -> Vec<(Range<usize>, bool)> {
     let mut words: Vec<(Range<usize>, bool)> = Vec::new();
-    for (at, ch) in line.chars(0..line.end()) {
+    for (at, ch) in line.letters(0..line.end()) {
         let is_space = ch.is_whitespace();
         if let Some((word, was_space)) = words.last_mut() {
             if *was_space == is_space {

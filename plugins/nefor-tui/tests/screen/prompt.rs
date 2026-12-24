@@ -1,6 +1,6 @@
 use super::*;
 
-fn prompt(value: &str, max_lines: u16) -> Value {
+pub(super) fn prompt(value: &str, max_lines: u16) -> Value {
     json!({"kind": "text_input", "key": "prompt", "value": value, "focused": true,
         "on_change": "changed", "on_submit": "submitted",
         "min_lines": 1, "max_lines": max_lines, "selectable": false})
@@ -199,7 +199,7 @@ fn the_first_focused_prompt_gets_the_keys() {
 }
 
 /// The prompt with the cursor as `▮`, or as `[x]` over a character.
-fn with_cursor(width: u16, prompt: Value, keys: &str) -> String {
+pub(super) fn with_cursor(width: u16, prompt: Value, keys: &str) -> String {
     let mut screen = Screen::with(width + 1, 4, column([prompt]));
     screen.press(keys);
     let bytes = screen.resize(width, 4);

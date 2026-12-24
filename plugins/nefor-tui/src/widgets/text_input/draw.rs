@@ -2,12 +2,15 @@
 
 use std::ops::Range;
 
+use unicode_segmentation::UnicodeSegmentation;
+
 use super::rows::{place_of, wrap};
 use super::TextInputState;
 use crate::desc::{Style, TextInputStyle};
-use crate::frame::{char_width, FrameBuffer, StyledChar};
+use crate::frame::{FrameBuffer, StyledChar};
 use crate::input_protocol::ScrollPosition;
 use crate::layout::{Constraints, Rect, Size};
+use crate::letters::{letters, text_width};
 
 /// How many rows an input may take, from its description.
 #[derive(Clone, Copy)]
@@ -105,14 +108,15 @@ pub(crate) fn paint_text_input(
         // Of the spaces and the line break behind a row, one blank is seen if
         // any is selected.
         let behind = selected.start.max(shown.end);
-        let behind = (behind < selected.end.min(next)).then_some((behind, ' '));
-        let chars = (text[shown.clone()].char_indices())
-            .map(|(at, ch)| (shown.start + at, ch))
-            .chain(behind)
-            .map(|(at, ch)| match selected.contains(&at) {
-                true => StyledChar::new(ch, selected_looks),
-                false => StyledChar::new(ch, looks),
-            });
+        let behind =
+            (behind < selected.end.min(next)).then_some(StyledChar::new(' ', selected_looks));
+        let looks_at = |at| match selected.contains(&at) {
+            true => selected_looks,
+            false => looks,
+        };
+        let chars = letters(&text[shown.clone()])
+            .map(|letter| StyledChar::letter(&letter, looks_at(shown.start + letter.at)))
+            .chain(behind);
         out.write(row, rect.cols(), from_column(chars, state.scroll_x.into()));
     }
     // Without a color of its own, a selection looks like the cursor, which is
@@ -131,7 +135,11 @@ pub(crate) fn paint_text_input(
     let col = col.min(usize::from(rect.width) - 1);
     if focused && row < rect.height.into() {
         let line = out.line_mut(rect.row + row as u16);
-        if let Some(cell) = line.and_then(|line| line.get_mut(usize::from(rect.col) + col)) {
+        let cells = line.into_iter().flatten().take(rect.cols().end.into());
+        // A joined emoji has a cell for each of its parts.
+        let letter = text[state.draft.cursor..].graphemes(true).next();
+        let width = letter.map_or(0, text_width).max(1);
+        for cell in cells.skip(usize::from(rect.col) + col).take(width) {
             cell.style.reverse = true;
             cell.style.bg = style.cursor.or(cell.style.bg);
         }
@@ -147,7 +155,7 @@ fn from_column(
     let mut col = 0;
     chars.filter_map(move |styled| {
         let is_whole = col >= start;
-        col += char_width(styled.ch);
+        col += styled.width();
         let blank = || StyledChar::new(' ', styled.style);
         match is_whole {
             true => Some(styled),

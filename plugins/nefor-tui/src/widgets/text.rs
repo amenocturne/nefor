@@ -1,8 +1,9 @@
 //! Plain text and styled text, wrapped to the width there is.
 
 use crate::desc::{Style, WrapMode};
-use crate::frame::{styled_width, text_width, FrameBuffer, StyledChar};
+use crate::frame::{styled_width, FrameBuffer, StyledChar};
 use crate::layout::{Constraints, Rect, Size};
+use crate::letters::text_width;
 use crate::wrap::{wrap_styled, wrap_text};
 
 pub(crate) fn measure(content: &str, wrap: WrapMode, c: Constraints) -> Size {

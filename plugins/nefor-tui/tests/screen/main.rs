@@ -4,6 +4,7 @@
 mod drawing;
 mod keys;
 mod layout;
+mod letters;
 mod lists;
 mod markdown;
 mod mouse;

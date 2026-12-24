@@ -123,9 +123,9 @@ pub(crate) fn press(root: &mut WidgetInstance, key: &KeyMessage) -> Outcome {
         "enter" if !shift => return input.submit(),
         "enter" if input.has_rows => state.insert("\n"),
         "backspace" if alt => state.delete_to(draft.word_start()),
-        "backspace" => state.erase(draft.previous_char()),
+        "backspace" => state.erase(draft.previous_letter()),
         "delete" if alt => state.delete_to(draft.word_end()),
-        "delete" => state.erase(draft.next_char()),
+        "delete" => state.erase(draft.next_letter()),
         "u" if ctrl => state.delete_to(draft.line_start()),
         "k" if ctrl => state.delete_to(draft.line_end()),
         "w" if ctrl => state.delete_to(draft.word_start()),
@@ -144,9 +144,9 @@ pub(crate) fn press(root: &mut WidgetInstance, key: &KeyMessage) -> Outcome {
 fn destination(draft: &Draft, name: &str, ctrl: bool, alt: bool) -> Option<usize> {
     match name {
         "left" if alt => Some(draft.word_start()),
-        "left" => Some(draft.previous_char()),
+        "left" => Some(draft.previous_letter()),
         "right" if alt => Some(draft.word_end()),
-        "right" => Some(draft.next_char()),
+        "right" => Some(draft.next_letter()),
         "home" => Some(draft.line_start()),
         "end" => Some(draft.line_end()),
         "a" if ctrl => Some(draft.line_start()),

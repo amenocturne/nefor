@@ -1,8 +1,9 @@
 //! One character repeated over the whole rectangle: rules and borders.
 
 use crate::desc::Style;
-use crate::frame::{styled, text_width, FrameBuffer};
+use crate::frame::{styled, FrameBuffer};
 use crate::layout::Rect;
+use crate::letters::text_width;
 
 pub(crate) fn paint(char: &str, style: Style, rect: Rect, out: &mut FrameBuffer) {
     if text_width(char) == 0 {

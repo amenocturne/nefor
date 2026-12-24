@@ -2,7 +2,9 @@
 
 use std::ops::Range;
 
-use crate::frame::{char_width, text_width};
+use unicode_segmentation::UnicodeSegmentation;
+
+use crate::letters::text_width;
 use crate::wrap::word_rows;
 
 /// The rows of `text` in a prompt of `width` columns, as ranges of its bytes.
@@ -37,9 +39,11 @@ pub(super) fn place_of(text: &str, rows: &[Range<usize>], offset: usize) -> (usi
 /// The offset at a column of a row, or at its end if it is shorter.
 pub(super) fn offset_at(text: &str, row: &Range<usize>, col: usize) -> usize {
     let mut taken = 0;
-    let beyond = text[row.clone()].char_indices().find(|(_, ch)| {
-        taken += char_width(*ch);
-        taken > col
-    });
+    let beyond = text[row.clone()]
+        .grapheme_indices(true)
+        .find(|(_, letter)| {
+            taken += text_width(letter);
+            taken > col
+        });
     beyond.map_or(row.end, |(at, _)| row.start + at)
 }

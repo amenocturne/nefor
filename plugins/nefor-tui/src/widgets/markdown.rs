@@ -11,7 +11,8 @@ use std::sync::Arc;
 use pulldown_cmark::{Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 
 use crate::desc::{HeadingStyle, MarkdownTheme, Style};
-use crate::frame::{styled, text_width, StyledChar};
+use crate::frame::{styled, Extra, StyledChar};
+use crate::letters::text_width;
 use table::Table;
 
 /// The text of `source` with a line break after every block. Tables, rules and
@@ -36,7 +37,7 @@ struct Walker {
     bold: u32,
     italic: u32,
     strikethrough: u32,
-    links: Vec<Arc<str>>,
+    links: Vec<Arc<Extra>>,
     /// The number of the next item in each open list, if it has numbers.
     lists: Vec<Option<u64>>,
     in_code_block: bool,
@@ -133,7 +134,7 @@ impl Walker {
             Tag::Strong => self.bold += 1,
             Tag::Emphasis => self.italic += 1,
             Tag::Strikethrough => self.strikethrough += 1,
-            Tag::Link { dest_url, .. } => self.links.push((&*dest_url).into()),
+            Tag::Link { dest_url, .. } => self.links.push(Extra::link((&*dest_url).into())),
             // How wide the columns are is known only after the last cell.
             Tag::Table(_) => {
                 self.start_block();
@@ -236,11 +237,7 @@ impl Walker {
 
     fn push(&mut self, text: &str, style: Style) {
         let link = self.links.last();
-        let chars = text.chars().map(|ch| StyledChar {
-            ch,
-            style,
-            link: link.cloned(),
-        });
+        let chars = styled(text, style).map(|styled| styled.linked(link));
         match self.table.as_mut().and_then(|table| table.cell.as_mut()) {
             Some(cell) => cell.extend(chars),
             None => {

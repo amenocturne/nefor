@@ -12,6 +12,8 @@ mod rows;
 use std::collections::VecDeque;
 use std::ops::Range;
 
+use unicode_segmentation::UnicodeSegmentation;
+
 /// How many edits can be undone.
 const HISTORY: usize = 128;
 
@@ -52,13 +54,13 @@ impl Draft {
         &self.text[self.cursor..]
     }
 
-    fn previous_char(&self) -> usize {
-        let last = self.before().char_indices().next_back();
+    fn previous_letter(&self) -> usize {
+        let last = self.before().grapheme_indices(true).next_back();
         last.map_or(0, |(at, _)| at)
     }
 
-    fn next_char(&self) -> usize {
-        self.cursor + self.after().chars().next().map_or(0, char::len_utf8)
+    fn next_letter(&self) -> usize {
+        self.cursor + self.after().graphemes(true).next().map_or(0, str::len)
     }
 
     fn line_start(&self) -> usize {
@@ -72,19 +74,25 @@ impl Draft {
 
     /// The start of the word before the cursor.
     fn word_start(&self) -> usize {
-        let word = self.before().trim_end_matches(|ch| !is_word(ch));
-        word.trim_end_matches(is_word).len()
+        let letters = self.before().grapheme_indices(true).rev();
+        let word = letters.skip_while(|(_, letter)| !is_in_word(letter));
+        let first = word.take_while(|(_, letter)| is_in_word(letter)).last();
+        first.map_or(0, |(at, _)| at)
     }
 
     /// The end of the word after the cursor.
     fn word_end(&self) -> usize {
-        let word = self.after().trim_start_matches(|ch| !is_word(ch));
-        self.text.len() - word.trim_start_matches(is_word).len()
+        let letters = self.after().grapheme_indices(true);
+        let word = letters.skip_while(|(_, letter)| !is_in_word(letter));
+        let last = word.take_while(|(_, letter)| is_in_word(letter)).last();
+        last.map_or(self.text.len(), |(at, letter)| {
+            self.cursor + at + letter.len()
+        })
     }
 }
 
-fn is_word(ch: char) -> bool {
-    ch.is_alphanumeric() || ch == '_'
+fn is_in_word(letter: &str) -> bool {
+    letter.starts_with(|ch: char| ch.is_alphanumeric() || ch == '_')
 }
 
 impl TextInputState {

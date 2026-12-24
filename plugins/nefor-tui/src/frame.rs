@@ -1,20 +1,37 @@
-//! The screen as rows of styled characters, and writing into them.
+//! The screen as rows of styled letters, and writing into them.
 
 use std::ops::Range;
 use std::sync::Arc;
 
-use unicode_width::UnicodeWidthChar;
-
 use crate::desc::{Span, Style};
 use crate::layout::Size;
+use crate::letters::{char_width, drawn, letter_width, letters, Letter, JOINER};
 
-/// One character of a text to draw, or of a row of the screen.
+/// One letter of a text to draw, or of a row of the screen.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct StyledChar {
     pub(crate) ch: char,
     pub(crate) style: Style,
+    /// Kept apart, so that the usual letter is small: a frame has thousands.
+    extra: Option<Arc<Extra>>,
+}
+
+/// What only few letters have.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Extra {
+    /// All characters of the letter, if there are more than the first.
+    letter: Option<Box<str>>,
     /// Where the Markdown link it belongs to points, as written there.
-    pub(crate) link: Option<Arc<str>>,
+    link: Option<Arc<str>>,
+}
+
+impl Extra {
+    pub(crate) fn link(link: Arc<str>) -> Arc<Self> {
+        Arc::new(Self {
+            letter: None,
+            link: Some(link),
+        })
+    }
 }
 
 impl StyledChar {
@@ -22,17 +39,83 @@ impl StyledChar {
         Self {
             ch,
             style,
-            link: None,
+            extra: None,
         }
     }
 
     pub(crate) fn blank() -> Self {
         Self::new(' ', Style::default())
     }
+
+    pub(crate) fn letter(letter: &Letter<'_>, style: Style) -> Self {
+        let extra = letter.whole.map(|whole| {
+            Arc::new(Extra {
+                letter: Some(whole.into()),
+                link: None,
+            })
+        });
+        Self {
+            ch: letter.ch,
+            style,
+            extra,
+        }
+    }
+
+    pub(crate) fn linked(self, link: Option<&Arc<Extra>>) -> Self {
+        let Some(link) = link else {
+            return self;
+        };
+        let extra = match &self.extra {
+            None => link.clone(),
+            Some(extra) => Arc::new(Extra {
+                letter: extra.letter.clone(),
+                link: link.link.clone(),
+            }),
+        };
+        Self {
+            extra: Some(extra),
+            ..self
+        }
+    }
+
+    pub(crate) fn link(&self) -> Option<&Arc<str>> {
+        self.extra.as_ref()?.link.as_ref()
+    }
+
+    fn characters(&self) -> Option<&str> {
+        self.extra.as_ref()?.letter.as_deref()
+    }
+
+    /// Columns it takes.
+    pub(crate) fn width(&self) -> usize {
+        self.characters()
+            .map_or_else(|| char_width(self.ch), letter_width)
+    }
+
+    pub(crate) fn is_joined_to_next(&self) -> bool {
+        self.characters()
+            .is_some_and(|letter| letter.ends_with(JOINER))
+    }
+
+    /// Write what the terminal gets of it.
+    pub(crate) fn draw(&self, out: &mut String) {
+        match self.characters() {
+            Some(letter) => out.extend(drawn(letter)),
+            None => out.push(self.ch),
+        }
+    }
+
+    /// Write it as it was in the text.
+    pub(crate) fn copy(&self, out: &mut String) {
+        match self.characters() {
+            Some(letter) => out.push_str(letter),
+            None => out.push(self.ch),
+        }
+    }
 }
 
 pub(crate) fn styled(text: &str, style: Style) -> impl Iterator<Item = StyledChar> + '_ {
-    text.chars().map(move |ch| StyledChar::new(ch, style))
+    letters(text).map(move |letter| StyledChar::letter(&letter, style))
 }
 
 /// The text of all spans in one run. A row may break anywhere in it, not only
@@ -44,30 +127,18 @@ pub(crate) fn styled_spans(spans: &[Span]) -> Vec<StyledChar> {
         .collect()
 }
 
-/// Columns a character takes: two for most emoji and East Asian characters,
-/// none for a combining mark. One without columns is not sent to the terminal,
-/// so neither is U+FE0F, which asks for the emoji form of `⚠`: behind it some
-/// terminals move on by two columns and others by one, without it all by one.
-pub(crate) fn char_width(ch: char) -> usize {
-    ch.width().unwrap_or(0)
-}
-
-pub(crate) fn text_width(text: &str) -> usize {
-    text.chars().map(char_width).sum()
-}
-
 pub(crate) fn styled_width(text: &[StyledChar]) -> usize {
-    text.iter().map(|styled| char_width(styled.ch)).sum()
+    text.iter().map(StyledChar::width).sum()
 }
 
-/// The characters of a row of the screen, each with the columns it takes. The
+/// The letters of a row of the screen, each with the columns it takes. The
 /// blanks that fill up wide characters are left out.
-pub(crate) fn characters(line: &[StyledChar]) -> impl Iterator<Item = (Range<usize>, &StyledChar)> {
+pub(crate) fn letters_of(line: &[StyledChar]) -> impl Iterator<Item = (Range<usize>, &StyledChar)> {
     let mut next = 0;
     std::iter::from_fn(move || {
         let styled = line.get(next)?;
         let start = next;
-        next += char_width(styled.ch).max(1);
+        next += styled.width().max(1);
         Some((start..next, styled))
     })
 }
@@ -123,7 +194,7 @@ impl FrameBuffer {
         };
         let end = line.len().min(cols.end.into());
         for styled in text {
-            let width = char_width(styled.ch);
+            let width = styled.width();
             if width == 0 {
                 continue;
             }
