@@ -19,9 +19,9 @@
 -- between two firings is kept by run and node, until it is retired.
 local M = {}
 
-function M.done(firing, wire, value, metadata)
+function M.done(firing, wire, value)
   return { kind = "graph.node.done", run_id = firing.run_id, node_id = firing.node_id, firing_id = firing.firing_id,
-    output = { wire = wire, value = value }, metadata = metadata }
+    output = { wire = wire, value = value } }
 end
 
 function M.failed(firing, message)

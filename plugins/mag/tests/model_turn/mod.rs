@@ -1,16 +1,11 @@
-use std::path::Path;
-
 fn check(case: &str) {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let (_lua, cases) = crate::kernel::load_entry(
-        &root.join("tests/model_turn/actor.lua"),
-        &[
-            root.join("../../examples/nefor-agent"),
-            root.join("../../lua"),
-        ],
-        env!("CARGO_TARGET_TMPDIR").to_owned(),
-    )
-    .unwrap();
+    let lua = crate::config_lua::harness();
+    let cases: mlua::Table = lua
+        .load(include_str!(
+            "../../../../tests/lua/mag-kernel/model_turn_cases.lua"
+        ))
+        .eval()
+        .unwrap();
     let run = cases.get::<mlua::Function>(case).unwrap();
     run.call::<()>(()).unwrap();
 }

@@ -48,6 +48,5 @@ type ModelInput =
   | Cancel(String)
   | Left(String)
   | Right(Round)
-  | Projected(contracts.ProviderInput)
   | Followup(List<TurnNudge>)
   | Options(GenerationSelection)

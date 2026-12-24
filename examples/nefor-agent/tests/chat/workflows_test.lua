@@ -183,7 +183,8 @@ do -- an agent: what it was asked, what it does, and its answer, or why there is
     chat.shows("node · stage / agent")
     chat.shows("Initial assignment\nReview the change.")
     if answered then
-      arrives(chat, "agent.llm", "nefor.agent.Result", { content = "Looks good." }, { semantic_type = { name = "FinalAnswer" } })
+      arrives(chat, "agent.llm", "nefor.llm.TurnOutput",
+        { value = { constructor = "Finished", value = { content = "Looks good." } } }, { semantic_type = { name = "FinalAnswer" } })
     end
     chat.mag("run_failed", { run_id = "run", from = "agent.llm", failure = "actor", error = "provider disconnected" })
     chat.shows(answered and "Result\nLooks good." or "Result\nprovider disconnected")

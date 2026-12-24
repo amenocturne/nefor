@@ -1,8 +1,3 @@
-//! Routing cases ported from `tests/lua/mag-kernel/routing_test.lua`,
-//! `activity_test.lua` and `lazy_construct_test.lua`, and the routing half of
-//! `tests/topology_lua.rs` "kernel status outputs". A fake work host stands in
-//! for work.lua: each factory's behavior answers a firing with its `done`s.
-
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -21,48 +16,11 @@ struct Shared {
     error: Vec<String>,
     /// `open:<id>`, `fire:<id>`, `kill:<id>` in call order.
     calls: Vec<String>,
-    /// `<token>:<reason>` for each tool batch routing dropped.
-    dropped: Vec<String>,
     now: i64,
 }
 
 type State = Rc<RefCell<Shared>>;
 type Behavior = Box<dyn FnMut(&str, &str, &Fire) -> Vec<Done>>;
-
-#[derive(Default)]
-struct FakeHost {
-    state: State,
-    behaviors: HashMap<String, Behavior>,
-    factories: HashMap<String, String>,
-}
-
-impl WorkHost for FakeHost {
-    fn open(&mut self, record: &ActorRecord, _answers: &mut Vec<Done>) -> Result<(), String> {
-        self.state
-            .borrow_mut()
-            .calls
-            .push(format!("open:{}", record.id));
-        self.factories
-            .insert(record.id.clone(), record.factory.clone());
-        Ok(())
-    }
-
-    fn fire(&mut self, id: &str, firing_id: &str, fire: &Fire, answers: &mut Vec<Done>) {
-        self.state.borrow_mut().calls.push(format!("fire:{id}"));
-        let factory = self.factories.get(id).cloned().unwrap_or_default();
-        if let Some(behavior) = self.behaviors.get_mut(&factory) {
-            answers.extend(behavior(id, firing_id, fire));
-        }
-    }
-
-    fn resume(&mut self, id: &str, _firing_id: &str, _message: &Value, _answers: &mut Vec<Done>) {
-        self.state.borrow_mut().calls.push(format!("resume:{id}"));
-    }
-
-    fn kill(&mut self, id: &str) {
-        self.state.borrow_mut().calls.push(format!("kill:{id}"));
-    }
-}
 
 /// Records the spawn and kill events the run's observer publishes.
 struct Observer(State);
@@ -89,7 +47,8 @@ impl InventoryHooks for Observer {
 }
 
 struct Harness {
-    run: Run<'static, FakeHost>,
+    run: Run<'static>,
+    behaviors: HashMap<String, Behavior>,
     state: State,
     actors: HashMap<String, Value>,
 }
@@ -101,7 +60,7 @@ fn approval() -> Value {
 
 fn declaration(name: &str, inputs: Value, outputs: &[&str]) -> Value {
     json!({"name": name, "params": {}, "inputs": inputs, "outputs": outputs,
-        "approval": approval()})
+        "run":{"send":"test.fire"}, "approval": approval()})
 }
 
 fn harness(declarations: Vec<Value>) -> Harness {
@@ -112,9 +71,26 @@ fn harness(declarations: Vec<Value>) -> Harness {
     let registry: &'static Registry = Box::leak(Box::new(registry));
     let state = State::default();
     let hooks = RunHooks {
+        send: {
+            let state = state.clone();
+            Box::new(move |body| {
+                let id = body["node_id"].as_str().unwrap();
+                let action = if body["kind"] == "graph.node.cancel" {
+                    "kill"
+                } else {
+                    "fire"
+                };
+                state.borrow_mut().calls.push(format!("{action}:{id}"));
+            })
+        },
         events: {
             let state = state.clone();
-            Box::new(move |event| state.borrow_mut().events.push(event.to_json()))
+            Box::new(move |event| {
+                if let RunEvent::ActorReady { id } = &event {
+                    state.borrow_mut().calls.push(format!("open:{id}"));
+                }
+                state.borrow_mut().events.push(event.to_json());
+            })
         },
         log: {
             let state = state.clone();
@@ -131,23 +107,11 @@ fn harness(declarations: Vec<Value>) -> Harness {
             let state = state.clone();
             Box::new(move || state.borrow().now)
         },
-        dropped: {
-            let state = state.clone();
-            Box::new(move |Dropped::ToolBatch(token, reason)| {
-                state
-                    .borrow_mut()
-                    .dropped
-                    .push(format!("{}:{reason}", token.0));
-            })
-        },
         ..RunHooks::default()
     };
-    let host = FakeHost {
-        state: state.clone(),
-        ..FakeHost::default()
-    };
     Harness {
-        run: Run::new(Inventory::new(None), registry, host, hooks),
+        run: Run::new(Inventory::new(None), registry, hooks),
+        behaviors: HashMap::new(),
         state,
         actors: HashMap::new(),
     }
@@ -159,9 +123,7 @@ impl Harness {
         factory: &str,
         behavior: impl FnMut(&str, &str, &Fire) -> Vec<Done> + 'static,
     ) {
-        self.run
-            .host_mut()
-            .behaviors
+        self.behaviors
             .insert(factory.to_owned(), Box::new(behavior));
     }
 
@@ -209,7 +171,22 @@ impl Harness {
                 .initial(message)
                 .map_err(|error| error.to_string())?;
         }
+        self.respond();
         Ok(())
+    }
+
+    // Routing tests inspect the assembled inputs before projection onto the bus.
+    fn respond(&mut self) {
+        while !self.run.routing.activations.is_empty() {
+            for (id, firing, fire) in std::mem::take(&mut self.run.routing.activations) {
+                let factory = &self.run.inventory().get(&id).unwrap().factory;
+                if let Some(behavior) = self.behaviors.get_mut(factory) {
+                    for done in behavior(&id, &firing, &fire) {
+                        self.run.on_done(&id, done).unwrap();
+                    }
+                }
+            }
+        }
     }
 
     /// Spawns `id` from its factory's first input and declared outputs plus
@@ -304,6 +281,7 @@ impl Harness {
             ..ArrivalFields::default()
         });
         self.run.deliver(id, arrival).unwrap();
+        self.respond();
     }
 
     fn events(&self) -> Vec<Value> {
@@ -458,7 +436,7 @@ fn two_stub_actors_exchange_a_message_by_id() {
     h.behave("producer", |_, firing_id, _| {
         emit(
             firing_id,
-            vec![json!({"kind": "hop.Ping", "from": "a", "payload": "hello-from-a"})],
+            vec![json!({"kind": "hop.Ping", "value":{"payload":"hello-from-a"}})],
         )
     });
     h.spawn("b", "consumer", &[]);
@@ -474,7 +452,10 @@ fn two_stub_actors_exchange_a_message_by_id() {
         "signed with the sender id"
     );
     assert_eq!(got[0].tag, "hop.Ping", "carries the routed output type");
-    assert_eq!(got[0].message["payload"], "hello-from-a", "payload intact");
+    assert_eq!(
+        got[0].message["value"]["payload"], "hello-from-a",
+        "payload intact"
+    );
 }
 
 #[test]
@@ -536,7 +517,7 @@ fn a_send_to_a_dead_target_drops_with_a_log_entry() {
     h.behave("producer", |_, firing_id, _| {
         emit(
             firing_id,
-            vec![json!({"kind": "hop.Ping", "from": "a", "payload": "x"})],
+            vec![json!({"kind": "hop.Ping", "value":{"payload":"x"}})],
         )
     });
     h.spawn("b", "consumer", &[]);
@@ -577,14 +558,10 @@ fn a_duplicate_or_late_done_routes_nothing() {
     h.spawn("out", "sink", &[]);
     h.spawn("d", "dep", &[]);
     h.spawn("w", "worker", &[("job.Done", "out"), ("mag.Unit", "d")]);
-    let answer = |firing_id: &str, token: u64| {
-        let mut output = Output::new(json!({"kind": "job.Done", "from": "w"}));
-        output.discard_tool_batch = Some(DiscardToken(token));
-        Done {
-            firing_id: Some(firing_id.to_owned()),
-            status: Status::Ok,
-            outputs: vec![output],
-        }
+    let answer = |firing_id: &str| Done {
+        firing_id: Some(firing_id.to_owned()),
+        status: Status::Ok,
+        outputs: vec![Output::new(json!({"kind": "job.Done", "value":{}}))],
     };
     let ignored = |h: &Harness| -> Vec<Value> {
         h.events()
@@ -595,11 +572,13 @@ fn a_duplicate_or_late_done_routes_nothing() {
 
     h.deliver("w", "seed", json!({"kind": "job.Start"}));
     let first = firings.borrow()[0].clone();
-    h.run.on_done("w", answer(&first, 1)).unwrap();
+    h.run.on_done("w", answer(&first)).unwrap();
+    h.respond();
     assert_eq!((got.borrow().len(), units.borrow().len()), (1, 1));
 
     // The same done again: its firing closed with the first.
-    h.run.on_done("w", answer(&first, 2)).unwrap();
+    h.run.on_done("w", answer(&first)).unwrap();
+    h.respond();
     assert_eq!(
         (got.borrow().len(), units.borrow().len()),
         (1, 1),
@@ -612,26 +591,23 @@ fn a_duplicate_or_late_done_routes_nothing() {
             "reason": "no_open_firing"})
         ]
     );
-    assert_eq!(h.state.borrow().dropped, ["2:no_open_firing"]);
 
     // A second firing closes on a bare status; outputs tagged with it later
     // are late.
     h.deliver("w", "seed", json!({"kind": "job.Start"}));
     let second = firings.borrow()[1].clone();
     h.run.on_done("w", ok(&second).remove(0)).unwrap();
+    h.respond();
     assert_eq!((got.borrow().len(), units.borrow().len()), (1, 2));
     assert_eq!(h.kinds_for("w").last().unwrap(), "mag.actor_idle");
-    h.run.on_done("w", answer(&second, 3)).unwrap();
+    h.run.on_done("w", answer(&second)).unwrap();
+    h.respond();
     assert_eq!(
         (got.borrow().len(), units.borrow().len()),
         (1, 2),
         "a late done routes neither its output nor mag.Unit"
     );
     assert_eq!(ignored(&h).len(), 2);
-    assert_eq!(
-        h.state.borrow().dropped,
-        ["2:no_open_firing", "3:no_open_firing"]
-    );
     assert_eq!(
         h.kinds_for("w").last().unwrap(),
         "mag.actor_idle",
@@ -655,8 +631,7 @@ fn a_done_outside_any_firing_routes_nothing() {
     h.spawn("d", "dep", &[]);
     h.spawn("w", "worker", &[("job.Done", "out"), ("mag.Unit", "d")]);
     h.deliver("w", "seed", json!({"kind": "job.Start"}));
-    let mut output = Output::new(json!({"kind": "job.Done", "from": "w"}));
-    output.discard_tool_batch = Some(DiscardToken(4));
+    let output = Output::new(json!({"kind": "job.Done", "value":{}}));
 
     h.run
         .on_done(
@@ -668,6 +643,7 @@ fn a_done_outside_any_firing_routes_nothing() {
             },
         )
         .unwrap();
+    h.respond();
     assert_eq!(
         (got.borrow().len(), units.borrow().len()),
         (0, 0),
@@ -685,7 +661,6 @@ fn a_done_outside_any_firing_routes_nothing() {
             "reason": "no_firing"})
         ]
     );
-    assert_eq!(h.state.borrow().dropped, ["4:no_firing"]);
     assert_eq!(
         h.kinds_for("w").last().unwrap(),
         "mag.actor_busy",
@@ -699,10 +674,11 @@ fn a_done_outside_any_firing_routes_nothing() {
             settle(
                 &firing,
                 Status::Ok,
-                vec![json!({"kind": "job.Done", "from": "w"})],
+                vec![json!({"kind": "job.Done", "value":{}})],
             ),
         )
         .unwrap();
+    h.respond();
     assert_eq!((got.borrow().len(), units.borrow().len()), (1, 1));
     assert_eq!(h.kinds_for("w").last().unwrap(), "mag.actor_idle");
 }
@@ -729,10 +705,11 @@ fn a_failure_outside_any_firing_still_fails_the_run() {
                     failure: Some("mag.Failed".into()),
                     value: Some(json!({"error": "steer broke"})),
                 },
-                outputs: vec![Output::new(json!({"kind": "job.Done", "from": "w"}))],
+                outputs: vec![Output::new(json!({"kind": "job.Done", "value":{}}))],
             },
         )
         .unwrap();
+    h.respond();
     assert_eq!(
         h.run_failures(),
         [
@@ -761,6 +738,7 @@ fn a_failure_outside_any_firing_still_fails_the_run() {
             },
         )
         .unwrap();
+    h.respond();
     assert_eq!(
         h.run_failures().pop().unwrap()["error"],
         "actor 'w' failed outside any firing with mag.Failed"
@@ -796,16 +774,17 @@ fn a_later_answer_routes_the_output_and_settles_the_firing() {
             settle(
                 &firing,
                 Status::Ok,
-                vec![json!({"kind": "job.Done", "from": "w", "answer": 42})],
+                vec![json!({"kind": "job.Done", "value":{"answer":42}})],
             ),
         )
         .unwrap();
+    h.respond();
     assert_eq!(
         last.borrow().len(),
         1,
         "final output produced after the reply"
     );
-    assert_eq!(last.borrow()[0].message["answer"], 42);
+    assert_eq!(last.borrow()[0].message["value"]["answer"], 42);
     assert_eq!(h.kinds_for("w").last().unwrap(), "mag.actor_idle");
 }
 
@@ -835,6 +814,7 @@ fn a_product_input_fires_once_per_complete_slot_set() {
         let firing = format!("firing:{id}:{}", h.events().len());
         h.run.routing.open_firing(id, &firing);
         h.run.on_done(id, ok(&firing).remove(0)).unwrap();
+        h.respond();
     };
 
     // Two values from u1 alone: the second queues in its slot.
@@ -905,8 +885,6 @@ fn a_dependency_edge_delivers_the_runtime_emitted_unit_on_completion() {
 
 #[test]
 fn kill_settles_the_opened_node_and_drops_its_routing_state() {
-    // The routing half of the kill case: correlation cancellation is the work
-    // host's.
     let mut h = harness(vec![declaration(
         "worker",
         json!({"input": "job.Start"}),
@@ -928,11 +906,7 @@ fn kill_settles_the_opened_node_and_drops_its_routing_state() {
         .filter(|call| call.starts_with("kill:"))
         .cloned()
         .collect();
-    assert_eq!(
-        kills,
-        ["kill:w"],
-        "only the opened node is settled by its host"
-    );
+    assert_eq!(kills, ["kill:w", "kill:idle"]);
     assert!(
         !h.run.routing.nodes.machines.contains_key("w"),
         "kill drops firing slots"
@@ -946,6 +920,7 @@ fn kill_settles_the_opened_node_and_drops_its_routing_state() {
             settle("firing:1", Status::Ok, vec![json!({"kind": "job.Done"})]),
         )
         .unwrap();
+    h.respond();
     let ignored: Vec<Value> = h
         .events()
         .into_iter()
@@ -967,7 +942,7 @@ fn kill_settles_the_opened_node_and_drops_its_routing_state() {
         .iter()
         .filter(|c| c.starts_with("kill:"))
         .count();
-    assert_eq!(kill_calls, 1, "a duplicate kill settles nothing again");
+    assert_eq!(kill_calls, 2, "a duplicate kill settles nothing again");
 }
 
 #[test]
@@ -1063,7 +1038,7 @@ fn routed_failures_route_and_unrouted_failures_fail_the_run() {
 }
 
 #[test]
-fn semantic_routing_keeps_turn_messages_and_drops_transport_fields() {
+fn semantic_routing_drops_transport_fields() {
     let provider_input = json!({"kind": "named", "name": "nefor.contracts.ProviderInput",
         "arguments": [], "body": {"kind": "record", "fields": [
             {"name": "content", "type": json_value()}]}});
@@ -1101,8 +1076,6 @@ fn semantic_routing_keeps_turn_messages_and_drops_transport_fields() {
         {"id": "provider", "from": producer_out, "to": consumer_in, "transforms": []}]}))
         .unwrap();
 
-    let turn_messages = json!([{"role": "user",
-        "content": {"value": {"prompt": "inspect the repository"}}}]);
     h.run.routing.open_firing("producer", "firing:producer");
     h.run
         .on_done(
@@ -1113,7 +1086,7 @@ fn semantic_routing_keeps_turn_messages_and_drops_transport_fields() {
                 outputs: vec![Output::new(json!({
                     "kind": "generic-provider.ProviderOut",
                     "value": {"content": {"prompt": "inspect the repository"}},
-                    "messages": turn_messages,
+                    "messages": [{"role": "user"}],
                     "calls": [{"id": "call-1", "name": "read_file", "args": {"path": "README.md"}}],
                     "transcript_delta": [{"role": "assistant", "content": "private transcript"}],
                     "result": {"raw": "private provider response"},
@@ -1121,6 +1094,7 @@ fn semantic_routing_keeps_turn_messages_and_drops_transport_fields() {
             },
         )
         .unwrap();
+    h.respond();
 
     assert!(
         h.state.borrow().error.is_empty(),
@@ -1130,8 +1104,7 @@ fn semantic_routing_keeps_turn_messages_and_drops_transport_fields() {
     let received = received.borrow();
     assert_eq!(received.len(), 1, "provider input routes once");
     let message = &received[0].message;
-    assert_eq!(message["messages"], turn_messages, "turn messages survive");
-    for field in ["calls", "transcript_delta", "result"] {
+    for field in ["messages", "calls", "transcript_delta", "result"] {
         assert!(
             message.get(field).is_none(),
             "{field} stays off the routed input"
@@ -1331,6 +1304,7 @@ fn a_pending_firing_stays_busy_until_a_later_answer_settles_it() {
         h.run
             .on_done("c", settle(&firing, Status::Ok, Vec::new()))
             .unwrap();
+        h.respond();
         let last = h.events_for("c").pop().unwrap();
         assert_eq!(
             last["kind"], "mag.actor_idle",
@@ -1523,10 +1497,8 @@ fn a_kill_before_opening_drops_the_spec_and_later_sends_do_nothing() {
 
     h.apply(json!({"kills": ["x"]})).unwrap();
     assert_eq!(h.run.inventory().state_of("x"), Lifecycle::Dead);
-    assert!(
-        h.state.borrow().calls.is_empty(),
-        "no kill call without an instance"
-    );
+    assert_eq!(h.state.borrow().calls, ["kill:x"]);
+    h.state.borrow_mut().calls.clear();
     assert_eq!(
         h.kinds_for("x"),
         ["mag.actor_spawned", "mag.actor_killed"],

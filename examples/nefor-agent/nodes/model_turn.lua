@@ -1,10 +1,9 @@
 -- The `model-turn` node: the model of an agent. The lead's lives as long as the
--- session (mag/lead.mag); a text agent of a workflow has one of its own. An agent that
--- answers with a value of a type doesn't use it (nodes/init.lua).
+-- session (mag/lead.mag); each worker has its own, with a draft for typed answers.
 --
 -- What reaches the node is one of its inputs, and each gets an answer:
 --
---   Begin, Left, Messages, Projected, Followup    a prompt, in the forms it can have.
+--   Begin, Left, Messages, Followup    a prompt, in the forms it can have.
 --                    It starts a turn. The turn ends with Finished or Cancelled; the
 --                    lead's host hears of its own turns as a Report.
 --   Right            what the tools returned for the calls of the turn. (An edge that can
@@ -22,6 +21,8 @@
 --                   └────────── Right ─────────┘
 --
 -- A prompt that comes during a turn waits for its end. Everything else acts at once.
+local draft = require("nodes.turn.draft")
+local uuid = require("core.envelope").uuid_lite
 local compaction = require("nodes.turn.compaction")
 local firings = require("nodes.turn.firing")
 local messages = require("nodes.turn.messages")
@@ -30,9 +31,9 @@ local tools = require("nodes.turn.tools")
 local tool_replies = require("nodes.turn.tool_replies")
 local turns = require("nodes.turn.phases")
 
-local M = { name = "mag-model-turn", kinds = { ["mag.model_turn"] = true } }
+local M = { name = "mag-model-turn", kinds = { ["mag.model_turn"] = true, ["mag.schema_result"] = true } }
 
-local PROMPTS = { Begin = true, Left = true, Messages = true, Projected = true, Followup = true }
+local PROMPTS = { Begin = true, Left = true, Messages = true, Followup = true }
 
 -- The calls of an answer, or why it can't be used. Providers name the fields of a
 -- call in two ways. Arguments that aren't JSON are the model's mistake, and it can
@@ -55,8 +56,9 @@ local function read_calls(turn, result)
     local args = called.args
     if args == nil then args = called.arguments end
     if type(args) == "string" then
-      args = nefor.json.decode(args)
-      if args == nil then return nil, "invalid JSON arguments for " .. called.name, true end
+      local decoded, problem = nefor.json.decode(args)
+      if decoded == nil then return nil, ("invalid JSON arguments for %s (%s)"):format(called.name, problem), true end
+      args = decoded
     end
     if type(args) ~= "table" or nefor.json.is_array(args) then
       return nil, "expected object arguments for " .. called.name, true
@@ -73,8 +75,8 @@ function M.new(publish, registered, max_invalid_answers)
 
   -- === Answers ===
 
-  local function answer(firing, constructor, value, batch)
-    publish(nodes.done(firing, "nefor.llm.TurnOutput", { constructor = constructor, value = value }, batch))
+  local function answer(firing, constructor, value)
+    publish(nodes.done(firing, "nefor.llm.TurnOutput", { constructor = constructor, value = value }))
   end
 
   -- The end of a turn: its result, or why it was cancelled.
@@ -88,6 +90,9 @@ function M.new(publish, registered, max_invalid_answers)
 
   -- === Asking ===
 
+  -- What MAG was asked about the type of an answer, by id.
+  local checks = {}
+
   local function start_next(node)
     while not node.turn and #node.queue > 0 do
       local waiting = table.remove(node.queue, 1)
@@ -98,6 +103,8 @@ function M.new(publish, registered, max_invalid_answers)
         -- The lead's host sends the person's choice with every prompt. Any other node
         -- keeps its model until Options changes it.
         if firing.input.constructor == "Begin" or not node.selection then node.selection = settings.selection end
+        -- What nudges bring is still about the same assignment.
+        if firing.input.constructor ~= "Followup" then node.draft, node.last_output = nil, nil end
         turns.open(node, firing, node.selection, settings)
         turns.ask(node, firing, node.selection, messages.of(firing))
       end
@@ -122,11 +129,39 @@ function M.new(publish, registered, max_invalid_answers)
       if not bound then return reject(taken) end
       node.is_session = settings.is_session
     end
-    settings.offer, err = tools.offer(firing.params.tools, registered, settings.compaction_policy.kind == "Thresholds")
+    settings.offer, err = tools.offer(firing.params.tools, registered, settings.compaction_policy.kind == "Thresholds", firing.params.schema)
     if not settings.offer then return reject(err) end
     settings.turn_id, settings.occurrence = start.turn_id, occurrence
     node.queue[#node.queue + 1] = { firing = firing, settings = settings }
     start_next(node)
+  end
+
+  -- A typed answer needs the type for the model, and a draft.
+  function spec.prepare(node, ready)
+    local params = node.turn.firing.params
+    local function ask(source, done)
+      local id, turn = uuid(), node.turn
+      turn.phase = "schema"
+      function turn.cancel_check() checks[id] = nil end
+      checks[id] = function(reply)
+        checks[id], turn.cancel_check = nil, nil
+        if reply.error then return turns.fail(node, reply.error) end
+        done(reply.validation or reply.json_schema)
+      end
+      publish { kind = "mag.schema", id = id, schema = params.schema, source = source }
+    end
+    ask(nil, function(schema)
+      tools.add_result_tools(node.turn.offer, schema)
+      node.draft = node.draft or draft.new(params.draft_collection, ask)
+      node.turn.draft = node.draft
+      ready(node)
+    end)
+  end
+
+  -- The model has stopped without handing in its draft.
+  function spec.remind(node, turn)
+    turn.recorder:retry("output_submission_required")
+    ask_again(node, turn.firing, { { role = "system", visibility = "diagnostic", content = draft.reminder } })
   end
 
   -- The model wrote arguments that aren't JSON. None of its calls was made. It may try
@@ -149,11 +184,40 @@ function M.new(publish, registered, max_invalid_answers)
   function spec.calls(node, turn)
     turn.invalid_answers = 0
     -- A call to compact the conversation is done here, after the others.
+    if turn.draft then
+      local compact, submit = false, false
+      for _, call in ipairs(turn.calls) do
+        compact = compact or call.name == "self_compact"
+        submit = submit or call.name == "submit_output"
+      end
+      if compact and submit then
+        local conflict = "compaction_terminal_conflict"
+        local replies = {}
+        for i, call in ipairs(turn.calls) do
+          replies[i] = { role = "tool", name = call.name, tool_call_id = call.id,
+            content = "[tool error] " .. conflict, error = conflict }
+        end
+        turn.recorder:retry(conflict)
+        return ask_again(node, turn.firing, replies)
+      end
+    end
     local others = spec.compaction.split(node, turn.calls)
     turn.compacts = #others < #turn.calls
     -- Even an empty list goes through the graph: a nudge may wait for it there.
-    turn.calls = nefor.json.mark_array(others)
-    answer(turn.firing, "ToolCalls", { calls = turn.calls }, tools.batch(node, turn))
+    local function dispatch(external, slots, submitted)
+      if submitted then
+        local receipt = slots[1]
+        turn.recorder:message({ role = "tool", name = receipt.name, tool_call_id = receipt.id,
+          content = nefor.json.encode(receipt.output) }, nil, "continuation")
+        turn.calls, turn.phase, turn.result = nil, "answer", submitted
+        return
+      end
+      turn.phase, turn.calls = "feedback", external
+      turn.ordered, turn.slots = others, slots
+      answer(turn.firing, "ToolCalls", tools.batch(node, turn))
+    end
+    if not turn.draft then return dispatch(nefor.json.mark_array(others), {}) end
+    turn.draft(others, dispatch)
   end
 
   function spec.after_siblings(node, turn)
@@ -188,7 +252,7 @@ function M.new(publish, registered, max_invalid_answers)
     if not turn or (turn_id and turn.turn_id ~= turn_id) or turn.phase == "closing" or turn.stopping then return end
     if turn.phase ~= "feedback" then return stop_now(node, reason) end
     turn.stopping = reason
-    return { cancel_group = turn.cancel_group, interruption = reason }
+    publish { kind = "mag.cancel_batch", cancel_group = turn.cancel_group, reason = reason }
   end
 
   function spec.interrupt(node) stop(node, "interrupt") end
@@ -224,12 +288,17 @@ function M.new(publish, registered, max_invalid_answers)
   -- === What each input does ===
 
   local on = {}
-  local function acknowledge(firing, batch)
-    answer(firing, "ControlAck", nefor.json.decode("null"), batch)
+  local function acknowledge(firing) answer(firing, "ControlAck", nefor.json.decode("null")) end
+
+  function on.StopTurn(node, firing, which)
+    stop(node, which.reason, which.turn_id)
+    acknowledge(firing)
   end
 
-  function on.StopTurn(node, firing, which) acknowledge(firing, stop(node, which.reason, which.turn_id)) end
-  function on.Cancel(node, firing, reason) acknowledge(firing, stop(node, reason)) end
+  function on.Cancel(node, firing, reason)
+    stop(node, reason)
+    acknowledge(firing)
+  end
 
   function on.Steer(node, firing, which)
     if node.turn and node.turn.turn_id == which.turn_id then steer(node.turn, messages.of(firing)) end
@@ -257,7 +326,17 @@ function M.new(publish, registered, max_invalid_answers)
     turn.firing = firing
     local results, told, err
     results, err = node.replies.take(handle, node.id)
-    if results then told, err = messages.of_results(turn.calls, results, round.following) end
+    if results then
+      local merged, index = {}, 1
+      for i in ipairs(turn.ordered) do
+        merged[i] = turn.slots[i] or results[index]
+        if not turn.slots[i] then index = index + 1 end
+      end
+      if #results ~= #turn.calls then
+        err = ("Tool result batch has %s results than pending calls"):format(#results > #turn.calls and "more" or "fewer")
+      else told, err = messages.of_results(turn.ordered, merged, round.following) end
+      turn.ordered, turn.slots = nil, nil
+    end
     if err then
       -- The graph is wired wrong. That fails the run, and nothing of these results
       -- belongs in the conversation.
@@ -289,7 +368,11 @@ function M.new(publish, registered, max_invalid_answers)
     on[constructor](node, firing, firing.input.value)
   end
 
-  return turns.receiver(publish, spec)
+  local receive = turns.receiver(publish, spec)
+  return function(body)
+    if body.kind ~= "mag.schema_result" then return receive(body) end
+    if checks[body.id] then checks[body.id](body) end
+  end
 end
 
 return M

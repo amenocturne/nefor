@@ -3,7 +3,7 @@ use mlua::{Lua, LuaSerdeExt, Table, Value};
 use std::path::PathBuf;
 
 fn lua_root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("lua/mag-kernel")
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/nefor-agent")
 }
 
 fn harness() -> Lua {
@@ -11,32 +11,16 @@ fn harness() -> Lua {
     let nefor = lua.create_table().unwrap();
     nefor_lua_executor::lua::bindings::install_json(&lua, &nefor).unwrap();
 
-    let typed = lua.create_table().unwrap();
-    typed
+    nefor
         .set(
-            "validate",
+            "check_draft",
             lua.create_function(|lua, (schema, source): (Value, String)| {
-                let value: serde_json::Value = lua.from_value(schema)?;
-                let schema: TypeSchema =
-                    serde_json::from_value(value).map_err(mlua::Error::external)?;
+                let schema: TypeSchema = lua.from_value(schema)?;
                 lua.to_value(&schema.validate_json(&source))
             })
             .unwrap(),
         )
         .unwrap();
-    typed
-        .set(
-            "schema",
-            lua.create_function(|lua, schema: Value| {
-                let value: serde_json::Value = lua.from_value(schema)?;
-                let schema: TypeSchema =
-                    serde_json::from_value(value).map_err(mlua::Error::external)?;
-                lua.to_value(&schema.to_json_schema())
-            })
-            .unwrap(),
-        )
-        .unwrap();
-    nefor.set("typed_json", typed).unwrap();
     lua.globals().set("nefor", nefor).unwrap();
 
     let package: Table = lua.globals().get("package").unwrap();

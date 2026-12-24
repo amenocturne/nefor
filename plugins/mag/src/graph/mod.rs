@@ -1,6 +1,6 @@
 //! The generic graph runtime: readiness, routing, the inventory fold,
 //! operations and the node registry. It schedules a compiled artifact and
-//! passes values between nodes; what a node does is the work host's business.
+//! passes values between nodes.
 
 pub(crate) mod firing;
 pub(crate) mod host_ports;

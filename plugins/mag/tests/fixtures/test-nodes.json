@@ -25,91 +25,10 @@
       "greeting": "string?",
       "value": "data?"
     },
+    "run": {
+      "send": "test.stub"
+    },
     "signals": [],
-    "template": {
-      "relocations": {}
-    }
-  },
-  {
-    "approval": {
-      "cancel": {
-        "kind": "noop"
-      },
-      "judge": {
-        "kind": "noop"
-      },
-      "noun": "collection probe",
-      "permission": {
-        "kind": "noop"
-      }
-    },
-    "inputs": {
-      "items": "probe.In"
-    },
-    "name": "collection-probe",
-    "outputs": [
-      "probe.Out"
-    ],
-    "params": {},
-    "signals": [],
-    "template": {
-      "relocations": {}
-    }
-  },
-  {
-    "approval": {
-      "cancel": {
-        "kind": "noop"
-      },
-      "judge": {
-        "kind": "noop"
-      },
-      "noun": "tool result",
-      "permission": {
-        "kind": "noop"
-      }
-    },
-    "inputs": {
-      "handle": "generic-tool.ToolHandle"
-    },
-    "name": "tool-result",
-    "outputs": [
-      "generic-provider.ProviderOut"
-    ],
-    "params": {},
-    "semantic": {
-      "input": {
-        "arguments": {},
-        "kind": "named",
-        "name": "nefor.wire.ToolHandle"
-      },
-      "inputs": [
-        {
-          "type": {
-            "arguments": {},
-            "kind": "named",
-            "name": "nefor.wire.ToolHandle"
-          },
-          "wire": "generic-tool.ToolHandle"
-        }
-      ],
-      "output": {
-        "arguments": {},
-        "kind": "named",
-        "name": "nefor.contracts.ProviderInput"
-      },
-      "outputs": [
-        {
-          "type": {
-            "arguments": {},
-            "kind": "named",
-            "name": "nefor.contracts.ProviderInput"
-          },
-          "wire": "generic-provider.ProviderOut"
-        }
-      ]
-    },
-    "signals": {},
     "template": {
       "relocations": {}
     }

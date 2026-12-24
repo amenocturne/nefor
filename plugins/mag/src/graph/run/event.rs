@@ -1,15 +1,11 @@
-//! What routing exchanges with the rest of the run: the work host and its
-//! `done` answers, the lifecycle events it emits, and the injected sinks.
-
 use std::collections::HashSet;
 
 use serde_json::{json, Map, Value};
 
 use super::super::firing::Activation;
-use super::super::inventory::{ActorRecord, LogLevel};
+use super::super::inventory::LogLevel;
 use super::super::topology::Topology;
-use super::super::value::{DiscardToken, Observation, TypedArrival};
-use super::super::work::Answer;
+use super::super::value::{Observation, TypedArrival};
 use super::ResultArrival;
 
 /// One assembled activation on its way to a node: the input port that
@@ -18,54 +14,6 @@ use super::ResultArrival;
 pub(crate) struct Fire {
     pub(crate) port: String,
     pub(crate) activation: Activation,
-}
-
-impl Fire {
-    /// The activation's payloads: the one payload of a single value, else the
-    /// list of them.
-    #[cfg(test)]
-    pub(crate) fn observed_value(&self) -> Value {
-        match self.activation.messages.as_slice() {
-            [one] => one.message.clone(),
-            messages => Value::Array(messages.iter().map(|m| m.message.clone()).collect()),
-        }
-    }
-}
-
-/// Where node work runs. Every call may produce `done` answers synchronously;
-/// the host pushes them onto `answers` in the order the node produced them,
-/// and routing applies them as soon as the call returns. Answers that come
-/// later go to [`super::Run::on_done`].
-pub(crate) trait WorkHost {
-    /// Constructs the node instance at its first assembled activation. An
-    /// error fails the run with reason `construct`.
-    fn open(&mut self, record: &ActorRecord, answers: &mut Vec<Done>) -> Result<(), String>;
-
-    fn external_sent(&mut self, _body: &Map<String, Value>) {}
-
-    /// Only the host that knows the external protocol can admit private delivery data.
-    fn external_reply(
-        &mut self,
-        _id: &str,
-        _firing: &str,
-        _output: &Value,
-        metadata: &mut Option<Value>,
-    ) -> Result<Vec<Answer>, String> {
-        if metadata.is_some() {
-            return Err("unexpected external output metadata".into());
-        }
-        Ok(Vec::new())
-    }
-
-    /// Hands one assembled activation to the node.
-    fn fire(&mut self, id: &str, firing_id: &str, fire: &Fire, answers: &mut Vec<Done>);
-
-    /// Hands the node its owner's result: a firing with no arrival.
-    fn resume(&mut self, id: &str, firing_id: &str, message: &Value, answers: &mut Vec<Done>);
-
-    /// The node left the graph: settle and forget it. Called only for nodes
-    /// that opened.
-    fn kill(&mut self, id: &str);
 }
 
 /// The status a node reports for a firing.
@@ -85,7 +33,6 @@ pub(crate) struct Output {
     /// `{kind = <output wire>, value, ...}`.
     pub(crate) message: Value,
     pub(crate) observation: Option<Observation>,
-    pub(crate) discard_tool_batch: Option<DiscardToken>,
 }
 
 impl Output {
@@ -93,7 +40,6 @@ impl Output {
         Self {
             message,
             observation: None,
-            discard_tool_batch: None,
         }
     }
 }
@@ -129,7 +75,6 @@ pub(crate) struct ArrivalFact {
     pub(crate) constructor_id: Option<String>,
     /// The observation when the factory gave one, else the payload.
     pub(crate) value: Value,
-    pub(crate) control_metadata: Option<Value>,
 }
 
 /// The lifecycle events routing emits.
@@ -181,7 +126,6 @@ impl RunEvent {
                 Some(observation) => Value::Object(observation.fields().clone()),
                 None => arrival.payload.clone(),
             },
-            control_metadata: arrival.control_metadata.clone(),
         }))
     }
 
@@ -217,7 +161,6 @@ impl RunEvent {
                     semantic_type,
                     constructor_id,
                     value,
-                    control_metadata,
                 } = fact.as_ref();
                 put("arrival_id", Some(json!(arrival_id)));
                 put("from", from.as_ref().map(|v| json!(v)));
@@ -227,7 +170,6 @@ impl RunEvent {
                 put("semantic_type", Some(semantic_type.clone()));
                 put("constructor_id", constructor_id.as_ref().map(|v| json!(v)));
                 put("value", Some(value.clone()));
-                put("control_metadata", control_metadata.clone());
             }
             RunEvent::Firing {
                 id,
@@ -284,13 +226,6 @@ impl RunEvent {
     }
 }
 
-/// A host token whose value routing dropped.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Dropped {
-    /// The tool batch the value answered, with the reason.
-    ToolBatch(DiscardToken, &'static str),
-}
-
 /// What output observation decided.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Observed {
@@ -303,7 +238,6 @@ pub(crate) enum Observed {
 pub(crate) type EventSink = Box<dyn FnMut(RunEvent)>;
 pub(crate) type LogSink = Box<dyn FnMut(LogLevel, &str)>;
 pub(crate) type ObserveOutput = Box<dyn FnMut(&mut Topology, &mut Occurrence<'_>) -> Observed>;
-pub(crate) type DroppedSink = Box<dyn FnMut(Dropped)>;
 pub(crate) type Clock = Box<dyn FnMut() -> i64>;
 
 /// The sinks routing is wired to. Each defaults to doing nothing, the clock
@@ -314,7 +248,6 @@ pub(crate) struct RunHooks {
     pub(crate) events: EventSink,
     pub(crate) log: LogSink,
     pub(crate) observe_output: ObserveOutput,
-    pub(crate) dropped: DroppedSink,
     /// Stamps the busy windows (`mag.actor_idle`'s `busy_ms`).
     pub(crate) now_ms: Clock,
     /// The run's next DynamicList collection sequence.
@@ -329,7 +262,6 @@ impl Default for RunHooks {
             events: Box::new(|_| {}),
             log: Box::new(|_, _| {}),
             observe_output: Box::new(|_, _| Observed::Accepted),
-            dropped: Box::new(|_| {}),
             now_ms: Box::new(|| 0),
             next_collection_seq: {
                 let mut sequence = 0;
@@ -382,11 +314,6 @@ impl Occurrence<'_> {
     }
 
     pub(crate) fn arrival(&self) -> &TypedArrival {
-        self.arrival
-    }
-
-    /// The arrival about to be routed; observation may withdraw its tokens.
-    pub(crate) fn arrival_mut(&mut self) -> &mut TypedArrival {
         self.arrival
     }
 

@@ -6,9 +6,6 @@
 //! settlement waits until the queue is quiet, so a delta's failure can still
 //! withdraw it.
 
-use std::cell::RefCell;
-use std::rc::Rc;
-
 use serde_json::{json, Map, Value};
 
 use super::super::inventory::LogLevel;
@@ -16,10 +13,7 @@ use super::super::run::{Observed, Occurrence, ResultArrival, Run, RunHooks};
 use super::super::semantic;
 use super::super::topology::Topology;
 use super::super::value::TypedArrival;
-use super::super::work::WorkRun;
-use super::images::image_references;
 use super::services::{RunServices, Trigger};
-use super::HostCell;
 
 /// Where a settlement's value comes from.
 pub(crate) enum Artifact {
@@ -42,7 +36,6 @@ pub(crate) struct Settlement {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Completion {
     pub(crate) result: Value,
-    pub(crate) image_references: Option<Value>,
 }
 
 /// Publishes a reshaped result as a `mag.result` arrival; returns the arrival
@@ -60,12 +53,7 @@ fn event(kind: &str, fields: Value) -> Map<String, Value> {
 
 /// The sole terminal linearization point: the result arrival and the
 /// completion become visible together.
-fn publish_completion<W: WorkRun>(
-    services: &RunServices,
-    host: &Rc<RefCell<W>>,
-    synthesize: Synthesize<'_>,
-    settlement: Settlement,
-) {
+fn publish_completion(services: &RunServices, synthesize: Synthesize<'_>, settlement: Settlement) {
     let Settlement {
         from,
         mut result,
@@ -104,13 +92,8 @@ fn publish_completion<W: WorkRun>(
             }
         }
     }
-    let completion = {
-        let host = host.borrow();
-        let result = host.with_replies(&result);
-        Completion {
-            image_references: image_references(&result, &host.image_bindings()),
-            result,
-        }
+    let completion = Completion {
+        result: result.clone(),
     };
     {
         let mut state = services.state.borrow_mut();
@@ -125,9 +108,8 @@ fn publish_completion<W: WorkRun>(
 
 /// Accepts the first settlement; reports any later one. While operations may
 /// still change the run, the accepted one waits for quiescence.
-pub(crate) fn settle_result<W: WorkRun>(
+pub(crate) fn settle_result(
     services: &RunServices,
-    host: &Rc<RefCell<W>>,
     synthesize: Synthesize<'_>,
     settlement: Settlement,
 ) {
@@ -158,17 +140,13 @@ pub(crate) fn settle_result<W: WorkRun>(
     if wait {
         services.state.borrow_mut().pending_completion = Some(settlement);
     } else {
-        publish_completion(services, host, synthesize, settlement);
+        publish_completion(services, synthesize, settlement);
     }
 }
 
 /// Publishes the waiting settlement once the operation queue is quiet. A
 /// failed operation withdraws it.
-pub(crate) fn settle_quiescent<'r, W: WorkRun + 'static>(
-    services: &RunServices,
-    host: &Rc<RefCell<W>>,
-    run: &mut Run<'r, HostCell<W>>,
-) -> bool {
+pub(crate) fn settle_quiescent<'r>(services: &RunServices, run: &mut Run<'r>) -> bool {
     let pending = {
         let mut state = services.state.borrow_mut();
         if state.operation_failed {
@@ -186,7 +164,6 @@ pub(crate) fn settle_quiescent<'r, W: WorkRun + 'static>(
     };
     publish_completion(
         services,
-        host,
         &mut |arrival| run.synthesize_result(arrival),
         settlement,
     );
@@ -214,9 +191,8 @@ fn on_matches(operation: &Value, actor: &str, wire: &str) -> bool {
 
 /// Host-port outcomes, operation triggers and the result boundary see every
 /// actor output before routing publishes it.
-fn observe_output<W: WorkRun + 'static>(
+fn observe_output(
     services: &RunServices,
-    host: &Rc<RefCell<W>>,
     topology: &mut Topology,
     occurrence: &mut Occurrence<'_>,
 ) -> Observed {
@@ -299,22 +275,9 @@ fn observe_output<W: WorkRun + 'static>(
         };
         settle_result(
             services,
-            host,
             &mut |arrival| occurrence.synthesize_result(arrival),
             settlement,
         );
-    }
-    // An operation consumes the output, so its tool batch stays answered.
-    if occurrence.arrival().transport.discard_tool_batch.is_some() {
-        let consumed = services
-            .state
-            .borrow()
-            .operations
-            .iter()
-            .any(|operation| on_matches(operation, &sender, &wire));
-        if consumed {
-            occurrence.arrival_mut().transport.discard_tool_batch = None;
-        }
     }
     Observed::Accepted
 }
@@ -332,23 +295,16 @@ pub(crate) fn log_hook(scope: String) -> impl FnMut(LogLevel, &str) {
     move |level, message| log(&scope, level, message)
 }
 
-/// Routing's hooks for one run, wired to its services and work host.
-pub(crate) fn hooks<W: WorkRun + 'static>(
-    services: &RunServices,
-    host: &Rc<RefCell<W>>,
-    scope: &str,
-) -> RunHooks {
+/// Routing's hooks for one run, wired to its services.
+pub(crate) fn hooks(services: &RunServices, scope: &str) -> RunHooks {
     let bus = services.clone();
-    let external = host.clone();
     let events = services.clone();
-    let (observe_services, observe_host) = (services.clone(), host.clone());
-    let (dropped_services, dropped_host) = (services.clone(), host.clone());
+    let observe_services = services.clone();
     let clock = services.outbox.clock.clone();
     let collections = services.collections.clone();
     RunHooks {
         context: Map::new(),
         send: Box::new(move |body| {
-            external.borrow_mut().external_sent(&body);
             bus.bus(body);
         }),
         events: Box::new(move |event| {
@@ -358,19 +314,7 @@ pub(crate) fn hooks<W: WorkRun + 'static>(
         }),
         log: Box::new(log_hook(scope.to_owned())),
         observe_output: Box::new(move |topology, occurrence| {
-            observe_output(&observe_services, &observe_host, topology, occurrence)
-        }),
-        dropped: Box::new(move |dropped| {
-            let super::super::run::Dropped::ToolBatch(token, reason) = dropped;
-            let mut answers = Vec::new();
-            dropped_host
-                .borrow_mut()
-                .discard_tool_batch(token, reason, &mut answers);
-            dropped_services
-                .state
-                .borrow_mut()
-                .pending_answers
-                .extend(answers);
+            observe_output(&observe_services, topology, occurrence)
         }),
         now_ms: Box::new(move || clock()),
         next_collection_seq: Box::new(move || collections.next()),

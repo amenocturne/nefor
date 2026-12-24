@@ -18,10 +18,6 @@ fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
-fn kernel_path() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("lua/mag-kernel/work-host.lua")
-}
-
 fn source_files(root: &Path, extension: &str) -> Vec<PathBuf> {
     fn visit(dir: &Path, extension: &str, paths: &mut Vec<PathBuf>) {
         let mut entries = fs::read_dir(dir)
@@ -70,8 +66,6 @@ async fn spawn_mag(data_dir: &Path) -> Child {
             env!("CARGO_MANIFEST_DIR"),
             "/../../examples/nefor-agent/nodes/declarations.json"
         ))
-        .arg("--kernel")
-        .arg(kernel_path())
         .env("NEFOR_DATA_DIR", data_dir)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

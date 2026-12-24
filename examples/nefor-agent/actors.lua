@@ -145,8 +145,6 @@ return function(root, packages, programs, settings, providers, launch, sessions)
     "--nodes", root .. "/nodes/declarations.json",
     "--tool-gate", GATE,
     "--file-tool-source", FILES,
-    "--lua-root", packages.nefor.roots.lua,
-    "--data-root=" .. nefor.fs.data_root(),
   }, settlements, tools.file_replies)
   add(agent.mag)
   add(table.unpack(require("nodes")(agent.mag, ACTIONS, require("nodes.turn.tools").registered(sources),

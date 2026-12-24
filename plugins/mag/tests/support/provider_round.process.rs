@@ -1,5 +1,4 @@
-use crate::canonical_conversation_service::CanonicalConversation;
-use crate::stock_turn::StockTurn;
+use crate::example_nodes::ExampleNodes;
 use mlua::LuaSerdeExt;
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
@@ -26,59 +25,37 @@ pub(crate) fn attach_with_routing(
     let (input, commands) = tokio::io::duplex(1024 * 1024);
     let (output, mut bus) = tokio::io::duplex(1024 * 1024);
     tokio::spawn(async move {
-        let mut peer = CanonicalConversation::new(kind);
-        let lua = &peer.lua.clone();
-        let filter = lua
-            .create_function_mut(move |lua, event: mlua::Value| {
-                Ok(forward(&lua.from_value(event)?))
-            })
-            .unwrap();
-        // Hold selected manager receipts before the actor sees them, not after step drains.
-        lua.load(
-            r#"
-            local forward = ...
-            local install = canonical_stock_install
-            function canonical_stock_install(build, specs, kind)
-              return install(function(ingress, catalog, name, handle)
-                return build(ingress, catalog, name, function(...)
-                  local result = handle(...)
-                  local events = nefor.json.mark_array({})
-                  for _, event in ipairs(result.events) do
-                    if forward(event) then events[#events + 1] = event end
-                  end
-                  result.events = events
-                  return result
-                end)
-              end, specs, kind)
-            end
-        "#,
-        )
-        .call::<()>(filter.clone())
-        .unwrap();
-        let specs = crate::gate_specs(lua);
-        let stock = StockTurn::new(&peer, &specs);
-        // The config's value nodes answer at once; play them with the
-        // example's own actors.
-        let value_nodes: mlua::Function = lua
-            .load(
+        let data = tempfile::tempdir().unwrap();
+        let nodes = ExampleNodes::new(kind, data.path(), |lua| {
+            let filter = lua
+                .create_function_mut(move |lua, event: mlua::Value| {
+                    Ok(forward(&lua.from_value(event)?))
+                })
+                .unwrap();
+            // Hold selected manager receipts before the actor sees them, not after step drains.
+            lua.load(
                 r#"
-                local answers
-                local receivers = {}
-                for i, name in ipairs({ "nodes.options" }) do
-                  local node = require(name)
-                  receivers[i] = node.new(function(body)
-                    answers[#answers + 1] = { from = node.name, body = body }
-                  end)
-                end
-                return function(body)
-                  answers = nefor.json.mark_array({})
-                  for _, receive in ipairs(receivers) do receive(body) end
-                  return answers
+                local forward = ...
+                local install = canonical_stock_install
+                function canonical_stock_install(build, specs, kind)
+                  return install(function(ingress, catalog, name, handle)
+                    return build(ingress, catalog, name, function(...)
+                      local result = handle(...)
+                      local events = nefor.json.mark_array({})
+                      for _, event in ipairs(result.events) do
+                        if forward(event) then events[#events + 1] = event end
+                      end
+                      result.events = events
+                      return result
+                    end)
+                  end, specs, kind)
                 end
             "#,
             )
-            .eval()
+            .call::<()>(filter)
             .unwrap();
+            crate::gate_specs(lua)
+        });
         let mut requests = HashMap::new();
         let mut commands = BufReader::new(commands).lines();
         let mut events = BufReader::new(stdout).lines();
@@ -87,29 +64,23 @@ pub(crate) fn attach_with_routing(
                 command = commands.next_line() => {
                     let Some(text) = command.unwrap() else { break };
                     let mut input: Value = serde_json::from_str(&text).unwrap();
+                    let conversation = input["body"]["request_id"].as_str().and_then(|id| requests.get(id));
+                    let mut source = input["from"].as_str().unwrap().to_owned();
                     let body = &mut input["body"];
-                    let conversation = body["request_id"].as_str().and_then(|id| requests.get(id));
-                    let source = match body["kind"].as_str() {
+                    match body["kind"].as_str() {
                         Some("conversation.provider.event.reported") => {
                             assert!(conversation.is_some(), "unknown provider request: {body}");
-                            body["provider"].as_str().unwrap()
+                            source = body["provider"].as_str().unwrap().to_owned();
                         }
-                        Some("conversation.provider.event" | "conversation.provider.invoke.rejected") if conversation.is_some() => {
-                            body.as_object_mut().unwrap().entry("conversation_id").or_insert_with(|| Value::clone(conversation.unwrap()));
-                            "conversation-manager"
+                        Some("conversation.provider.event" | "conversation.provider.invoke.rejected") => {
+                            if let Some(conversation) = conversation {
+                                body.as_object_mut().unwrap().entry("conversation_id").or_insert_with(|| Value::clone(conversation));
+                            }
+                            source = "conversation-manager".into();
                         }
-                        Some("tool.result") => {
-                            stock.step(&peer, "tool-gate", body.as_object().unwrap());
-                            line(&mut stdin, &text).await;
-                            continue;
-                        }
-                        Some("conversation.fact.recorded") => "conversation-manager",
-                        _ => {
-                            line(&mut stdin, &text).await;
-                            continue;
-                        }
-                    };
-                    stock.step(&peer, source, body.as_object().unwrap())
+                        _ => {}
+                    }
+                    nodes.step(&source, body.as_object().unwrap())
                 }
                 event = events.next_line() => {
                     let Some(text) = event.unwrap() else { break };
@@ -119,53 +90,28 @@ pub(crate) fn attach_with_routing(
                         line(&mut bus, &text).await;
                         continue;
                     }
-                    let mut route = |event: &Value| filter.call::<bool>(lua.to_value(event).unwrap()).unwrap();
                     if let Some(id) = root.take() {
                         let seed = json!({"kind":"conversation.fact.append","fact":{
                             "kind":"created","conversation_id":id,"event_id":format!("{id}:fixture-created")}});
-                        peer.service(seed.as_object().unwrap(), &mut stdin, &mut route).await;
+                        nodes.step("engine", seed.as_object().unwrap());
                     }
-                    if body.get("invocation").and_then(|v| v.get("tool_slot")).is_some() {
-                        stock.step(&peer, "mag", &body);
-                    }
-                    if body["kind"] == "graph.node.cancel" {
-                        assert!(crate::canonical_conversation::nudges(lua, &body).is_none());
-                    }
-                    let answers: Vec<Value> = lua
-                        .from_value(value_nodes.call(lua.to_value(&body).unwrap()).unwrap())
-                        .unwrap();
-                    if !answers.is_empty() {
+                    let rows = nodes.step("mag", &body);
+                    if rows[0]["event"]["body"]["kind"] == "mag.model_turn.pending" {
                         line(&mut bus, &text).await;
-                        for answer in answers {
-                            line(&mut stdin, &answer.to_string()).await;
-                        }
-                        continue;
                     }
-                    if matches!(body["kind"].as_str(), Some("mag.model_turn" | "graph.node.signal" | "graph.node.cancel")) {
-                        line(&mut bus, &text).await;
-                        stock.step(&peer, "mag", &body)
-                    } else {
-                        peer.service(&body, &mut stdin, &mut route).await;
-                        if body["kind"] == "conversation.provider.invoke.request" {
-                            let native = peer.native_request.take().unwrap();
-                            check_native(&body, &native);
-                            observe(&native);
-                        }
-                        line(&mut bus, &text).await;
-                        continue;
-                    }
+                    rows
                 }
             };
-            for row in rows {
-                if let Some(done) = row.get("done") {
-                    let input = json!({"from": done["from"], "body": done["body"]});
-                    line(&mut stdin, &input.to_string()).await;
+            for (i, row) in rows.iter().enumerate() {
+                for message in row["to_mag"].as_array().into_iter().flatten() {
+                    line(&mut stdin, &message.to_string()).await;
                 }
                 if let Some(append) = row.get("private_append") {
                     line(&mut bus, &append.to_string()).await;
+                    continue;
                 }
                 let event = &row["event"];
-                if event["from"] == "mag" || event["from"] == "conversation-manager" {
+                if event["from"] == "conversation-manager" {
                     continue;
                 }
                 let body = event["body"].as_object().unwrap();
@@ -180,7 +126,10 @@ pub(crate) fn attach_with_routing(
                         .insert(id, body["conversation_id"].clone())
                         .is_none());
                 }
-                line(&mut bus, &Value::Object(body.clone()).to_string()).await;
+                // The test knows what it sent.
+                if i > 0 || event["from"] == "mag" {
+                    line(&mut bus, &Value::Object(body.clone()).to_string()).await;
+                }
             }
         }
     });

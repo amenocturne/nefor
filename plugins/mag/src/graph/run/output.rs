@@ -6,7 +6,7 @@ use serde_json::{Map, Value};
 
 use super::super::semantic;
 use super::super::value::ArrivalFields;
-use super::{DynamicRoute, DynamicStream, Routing, WorkHost};
+use super::{DynamicRoute, DynamicStream, Routing};
 
 const DYNAMIC_LIST: &str = "nefor.dynamic.DynamicList";
 
@@ -26,11 +26,7 @@ fn whole_number(value: Option<&Value>) -> Option<f64> {
         .filter(|number| *number >= 0.0 && number.fract() == 0.0)
 }
 
-fn present(payload: &Value, field: &str) -> Option<Value> {
-    payload.get(field).cloned()
-}
-
-impl<H: WorkHost> Routing<'_, H> {
+impl Routing<'_> {
     /// The arrival fields of an output `payload` on `wire`, or the error that
     /// fails the run.
     pub(super) fn factory_output_fields(
@@ -115,14 +111,14 @@ impl<H: WorkHost> Routing<'_, H> {
             }
         }
         let routed_payload = if semantic_strict {
-            // Keep provider turns and dynamic delivery metadata outside the
-            // value, and drop raw result metadata.
+            // Keep dynamic delivery metadata outside the value, and drop raw
+            // result metadata.
             let mut routed = Map::new();
             routed.insert("kind".into(), Value::String(shown_wire.to_owned()));
             if let Some(value) = value {
                 routed.insert("value".into(), value.clone());
             }
-            for field in ["messages", "dynamic", "semantic_value"] {
+            for field in ["dynamic", "semantic_value"] {
                 if let Some(present) = payload.get(field) {
                     routed.insert(field.into(), present.clone());
                 }
@@ -130,12 +126,8 @@ impl<H: WorkHost> Routing<'_, H> {
             Value::Object(routed)
         } else {
             match payload {
-                Value::Object(fields)
-                    if fields.contains_key("control_metadata")
-                        || fields.contains_key("collection_seq") =>
-                {
+                Value::Object(fields) if fields.contains_key("collection_seq") => {
                     let mut routed = fields.clone();
-                    routed.remove("control_metadata");
                     routed.remove("collection_seq");
                     Value::Object(routed)
                 }
@@ -154,7 +146,6 @@ impl<H: WorkHost> Routing<'_, H> {
             protocol_wire: shown_wire.to_owned(),
             product_position: Some(-1),
             payload: routed_payload,
-            control_metadata: present(payload, "control_metadata"),
             collection_seq: payload.get("collection_seq").and_then(Value::as_u64),
             ..ArrivalFields::default()
         })

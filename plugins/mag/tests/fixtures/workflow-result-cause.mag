@@ -7,7 +7,6 @@ import nefor.{
 }
 import core.types.{Result}
 import nefor.tools as tool_nodes
-import nefor.contracts.{ProviderInput}
 
 let pick: fn(Unit) -> AuthoredModel = |_| => AuthoredModel.ResolvedModel(ResolvedModel {
   model: "mock-model",
@@ -24,8 +23,7 @@ let model = llm<_, String, TextAnswer>(
 )
 let runner = tool_nodes.tools_with_workflow_results("tools", scope, "mag-apply")
 let inbox = nudges_until_completion("inbox", NudgeTiming.WithFeedback)
-let start = source("seed", ProviderInput {content: read_json("args.json")}) >>>
-  prompt_projection<ProviderInput>("prompt")
+let start = source("seed", ("Start", 42)) >>> prompt_projection<(String, Int)>("prompt")
 let note = identity<ToolCalls>("note-trigger") *>
   source("note", PersonNudge {text: "From a person"})
 let note_source = subgraph(note, [whole_input("trigger", note)], [whole_output("out", note)])

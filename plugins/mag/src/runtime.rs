@@ -1,7 +1,6 @@
 // mag: the MAG actor-kernel runtime over JSON lines.
 //
-// The process first writes `{"ready":true}`, loads the kernel from the
-// config-resolved Lua path, and writes `mag.hello` with the kernel's
+// The process writes {"ready":true}, then `mag.hello` with the node
 // registry. After that it reads one line per bus message,
 // `{ "from": <sender>, "body": { "kind": ..., ... } }`, and writes one line
 // per message it publishes: the body alone, which its owning actor puts on
@@ -15,7 +14,6 @@
 // Layering:
 // - `runtime.rs`: entry, dispatch loop, execute drive, line encoding.
 // - `rust_runtime.rs`: the graph runtime the dispatch loop drives.
-// - `kernel.rs`: the embedded Lua VM and its host bindings.
 // - `error.rs`: `MagError` domain error hierarchy.
 
 use std::collections::{HashMap, VecDeque};
@@ -99,7 +97,6 @@ async fn handle_host_input(
     in_reply_to: Option<&str>,
     host: &RustRuntime,
     active: &mut ActiveExecutes,
-    bridge: &mut CapabilityBridge,
 ) -> Result<(), MagError> {
     let field = |key| {
         body.get(key)
@@ -125,7 +122,7 @@ async fn handle_host_input(
     };
     let outcome = host.host_input(run_id, session_id, binding, port, packet)?;
     if outcome.ok {
-        return settle_run(out_tx, host, active, bridge, run_id).await;
+        return settle_run(out_tx, host, active, run_id).await;
     }
     send_event(
         out_tx,
@@ -166,33 +163,20 @@ const DEFERRED_REPLY_KIND: &str = "mag.deferred_reply";
 const RESUME_ACTOR_KIND: &str = "mag.resume_actor";
 const ACTOR_RESUMED_KIND: &str = "mag.actor_resumed";
 
-/// Interrupt a live run — the control plane's graceful-interrupt surface. Carries an
-/// optional `terminate` flag selecting the semantics (see `handle_interrupt_run`):
+/// Interrupt a live run. `terminate` selects what that means:
 ///
-/// * `terminate` absent/false — GRACEFUL (the lead's OWN turn): settle every
-///   in-flight capability as "interrupted by user" and cancel the real work,
-///   then let the run wind down normally — the lead llm re-fires with the
-///   interrupted tool result and produces a real final answer, so the turn
-///   completes (`status:"completed"`) and history records itself (no amnesia).
-///   The run's context stays alive.
-/// * `terminate == true` — TERMINATING (a dispatched sub-run): cancel the
-///   in-flight work but deliver no reply, then END the run FAILED
-///   (`status:"failed"`). The run's llm never re-fires; the failure relays to
-///   the lead. A dispatched run is ephemeral, so an interrupt must stop it.
+/// * absent or false: every node is asked to end what it works on. Each still
+///   answers its firing, so the run goes on from there and stays alive.
+/// * true: the run ends as failed at once, and what it was doing is cancelled.
+///   So it is for a workflow, which nobody would go on with.
 ///
-/// An interrupt for a run that is not live is a logged no-op.
+/// For a run that is not live it does nothing.
 const INTERRUPT_RUN_KIND: &str = "mag.interrupt_run";
 
-/// The failure detail an interrupt settles in-flight capabilities with.
+/// Why a terminated run failed.
 const INTERRUPT_FAILURE: &str = "interrupted by user";
 
-/// Correlation id echoed by capability responses (tool.result). The kernel
-/// mints these on `capability.invoke` (work.lua); the reply carries `output`
-/// (tool/provider convention) or `result`, plus an optional `error`. The tool
-/// gate answers its `<gate>.tool.invoke` with exactly this shape, keyed by the
-/// caller's id, so gated tool invocations correlate back through this path.
 const TOOL_RESULT_KIND: &str = "tool.result";
-const BASH_STREAM_KIND: &str = "tool.stream";
 
 /// Fallback tool-gate bus name when the spawn config passes no `--tool-gate`.
 /// The gate's name is composition-owned (examples/nefor-agent/init.lua names the gate when
@@ -220,7 +204,6 @@ async fn main() {
 }
 
 async fn run() -> Result<(), MagError> {
-    let data_root = resolve_data_root()?;
     let (out_tx, writer) = spawn_stdout_writer();
     let (in_tx, mut in_rx) = mpsc::channel::<Input>(CHANNEL_CAP);
     spawn_stdin_reader(in_tx);
@@ -228,13 +211,6 @@ async fn run() -> Result<(), MagError> {
     send_event(&out_tx, Map::from_iter([("ready".into(), Value::Bool(true))])).await?;
     tracing::info!("ready");
 
-    // Load the kernel before `mag.hello`, so the hello truthfully reports the
-    // loaded kernel and its registry. `host` is held for
-    // the whole session — the VM is the kernel's entire world.
-    let lua_root = arg_value("--lua-root").map(PathBuf::from);
-    let kernel_path = resolve_kernel_path(lua_root.as_deref())?;
-    tracing::info!(path = %kernel_path.display(), "loading mag kernel");
-    let lua_trees = shared_lua_trees(&kernel_path, lua_root, &data_root);
     let nodes = arg_value("--nodes").filter(|path| !path.is_empty())
         .ok_or_else(|| MagError::Graph("--nodes <path> is required".into()))?;
     let source = std::fs::read_to_string(&nodes)
@@ -243,7 +219,7 @@ async fn run() -> Result<(), MagError> {
         .map_err(|error| MagError::Graph(format!("--nodes {nodes}: {error}")))?;
     // One immutable registry for the lifetime of the plugin process.
     static NODES: std::sync::OnceLock<crate::graph::registry::Registry> = std::sync::OnceLock::new();
-    let runtime = RustRuntime::load_over(&kernel_path, &lua_trees, data_root, NODES.get_or_init(|| registry))?;
+    let runtime = RustRuntime::new(NODES.get_or_init(|| registry))?;
     let host = &runtime;
 
     // Advertise the registry's factory names on hello so the control plane has
@@ -259,7 +235,7 @@ async fn run() -> Result<(), MagError> {
     send_event(
         &out_tx,
         hello_body(
-            host.kernel_name().as_deref(),
+            Some("mag-kernel"),
             &factories,
             contracts,
             approvals,
@@ -278,89 +254,6 @@ async fn run() -> Result<(), MagError> {
     drop(out_tx);
     let _ = writer.await;
     Ok(())
-}
-
-fn resolve_data_root() -> Result<String, MagError> {
-    let mut root = None;
-    let mut paired_value = false;
-    for arg in std::env::args_os().skip(1) {
-        let arg = arg.to_str().ok_or(MagError::InvalidLaunchArgument)?;
-        if paired_value {
-            paired_value = false;
-            continue;
-        }
-        paired_value = matches!(
-            arg,
-            "--nodes" | "--kernel" | "-k" | "--lua-root" | "--tool-gate"
-        );
-        match arg.strip_prefix("--data-root=") {
-            Some("") => return Err(MagError::MissingDataRoot),
-            Some(path) => {
-                root.get_or_insert_with(|| path.to_owned());
-            }
-            None if arg == "--data-root" => return Err(MagError::MissingDataRoot),
-            None => {}
-        }
-    }
-    Ok(root.unwrap_or_else(standalone_data_root))
-}
-
-/// Direct launches without `--data-root` retain the executable defaults.
-fn standalone_data_root() -> String {
-    if let Some(d) = std::env::var_os("NEFOR_DATA_DIR") {
-        if !d.is_empty() {
-            return d.to_string_lossy().into_owned();
-        }
-    }
-    if let Some(xdg) = std::env::var_os("XDG_DATA_HOME") {
-        if !xdg.is_empty() {
-            return format!("{}/nefor", xdg.to_string_lossy());
-        }
-    }
-    if let Some(home) = std::env::var_os("HOME") {
-        return format!("{}/.local/share/nefor", home.to_string_lossy());
-    }
-    String::from("/tmp/nefor")
-}
-
-/// The Lua entry the plugin loads: the work host the graph runtime drives.
-const KERNEL_ENTRY: &str = "work-host.lua";
-
-/// Resolve where the kernel entry Lua lives, highest precedence first:
-///
-/// 1. `--kernel <path>` (or `-k`) argv — an explicit override for dev
-///    experiments and the plugin's integration tests.
-/// 2. `<lua-root>/../plugins/mag/lua/mag-kernel/work-host.lua` — the
-///    binary's own shipped entry, the DEFAULT. Located via the composition-threaded
-///    `--lua-root` (`NEFOR_ROOT/lua`), whose parent is `NEFOR_ROOT`. That root
-///    carries the whole `plugins/` tree in every install mode — dev checkout,
-///    `NEFOR_LOCAL_DIR` override, or the pm sparse-clone (its cone includes
-///    `plugins`). So configs no longer copy the kernel; the plugin owns it.
-fn resolve_kernel_path(lua_root: Option<&Path>) -> Result<PathBuf, MagError> {
-    if let Some(path) = arg_value("--kernel").or_else(|| arg_value("-k")) {
-        return Ok(PathBuf::from(path));
-    }
-
-    if let Some(nefor_root) = lua_root.and_then(Path::parent) {
-        let candidate = nefor_root.join("plugins/mag/lua/mag-kernel").join(KERNEL_ENTRY);
-        if candidate.exists() {
-            return Ok(candidate);
-        }
-    }
-
-    Err(MagError::NoKernelPath)
-}
-
-/// Preserve the launcher lookup order for shared modules independently of
-/// which file supplied the kernel: explicit Lua tree, kernel's checkout,
-/// then the package-manager tree under the selected data root.
-fn shared_lua_trees(kernel_path: &Path, lua_root: Option<PathBuf>, data_root: &str) -> Vec<PathBuf> {
-    lua_root
-        .into_iter()
-        // Entry layout: <root>/plugins/mag/lua/mag-kernel/work-host.lua.
-        .chain(kernel_path.ancestors().nth(5).map(|root| root.join("lua")))
-        .chain(std::iter::once(Path::new(data_root).join("nefor/lua")))
-        .collect()
 }
 
 /// Resolve the tool gate's bus name from `--tool-gate <name>` argv — how the
@@ -434,7 +327,7 @@ async fn run_dispatch_loop(
     let mut ended: Vec<_> = active.drain().collect();
     ended.sort_by(|a, b| a.0.cmp(&b.0));
     if !out_tx.is_closed() {
-        flush_emits(out_tx, host, &mut bridge).await?;
+        flush_emits(out_tx, host).await?;
         for (run_id, a) in ended {
             send_event(
                 out_tx,
@@ -447,37 +340,14 @@ async fn run_dispatch_loop(
     result
 }
 
-/// Forward everything the kernel emitted since the last drain (capability
-/// requests + lifecycle events) to stdout, in order. Each drained body
-/// passes through the capability bridge first: a provider-class `tool.invoke`
-/// becomes a single-shot completion request, a tool-class `tool.invoke` goes to
-/// the gate's `<gate>.tool.invoke` contract (bridge.rs); everything else
-/// forwards unchanged.
+/// Write everything the graphs have sent since the last time: firings of the nodes that
+/// the config answers, and what happened in the runs.
 async fn flush_emits(
     out_tx: &mpsc::Sender<Line>,
     host: &RustRuntime,
-    bridge: &mut CapabilityBridge,
 ) -> Result<(), MagError> {
-    loop {
-        let emits = host.drain_emits()?;
-        if emits.is_empty() {
-            break;
-        }
-        for body in emits {
-            let id = body.get("id").and_then(Value::as_str).map(str::to_owned);
-            let lines = match bridge.translate_emit(body) {
-                Ok(lines) => lines,
-                Err(reason) => {
-                    if let Some(id) = &id {
-                        host.unanswered(id, reason)?;
-                    }
-                    continue;
-                }
-            };
-            for line in lines {
-                send_event(out_tx, line).await?;
-            }
-        }
+    for body in host.drain_emits()? {
+        send_event(out_tx, body).await?;
     }
     Ok(())
 }
@@ -494,13 +364,12 @@ async fn settle_run(
     out_tx: &mpsc::Sender<Line>,
     host: &RustRuntime,
     active: &mut ActiveExecutes,
-    bridge: &mut CapabilityBridge,
     run_id: &str,
 ) -> Result<(), MagError> {
     if !active.contains_key(run_id) {
         return Ok(());
     }
-    flush_emits(out_tx, host, bridge).await?;
+    flush_emits(out_tx, host).await?;
     // The teardown reason rides the reap's `mag.actor_killed` events so
     // consumers can tell a completed run's bookkeeping sweep from a real
     // termination.
@@ -527,72 +396,39 @@ async fn settle_run(
     // Terminal consumers may immediately query canonical context. Publish the
     // teardown facts before that boundary, just as the explicit kill path does.
     host.end_run(run_id, reason)?;
-    flush_emits(out_tx, host, bridge).await?;
+    flush_emits(out_tx, host).await?;
     send_event(out_tx, reply).await
 }
 
-/// Handle one inbound event body. We answer `mag.ping` (liveness), `mag.load`
-/// (compile a program or delta and reply with its immutable envelope). Everything else on the
-/// broadcast bus is not ours and drops silently.
-fn is_provider_diagnostic_event(event: &str) -> bool {
-    matches!(
-        event,
-        "attempt_discarded"
-            | "retry"
-            | "retry_decision"
-            | "usage"
-            | "response_completed"
-            | "failed"
-            | "error"
-            | "interrupted"
-    )
+/// The answer to `mag.schema`: what JSON a MAG type is, or whether a text is one.
+fn schema_result(body: &Line) -> Line {
+    let mut reply = Map::from_iter([
+        ("kind".into(), Value::from("mag.schema_result")),
+        ("id".into(), body.get("id").cloned().unwrap_or_default()),
+    ]);
+    let schema = body.get("schema").cloned().unwrap_or_default();
+    let (field, result) = match serde_json::from_value::<mag::schema::TypeSchema>(schema) {
+        Err(error) => ("error", Value::from(format!("invalid MAG type schema: {error}"))),
+        Ok(schema) if schema.version != mag::schema::SCHEMA_VERSION => (
+            "error",
+            Value::from(format!("unsupported MAG schema version {}", schema.version)),
+        ),
+        Ok(schema) => match body.get("source") {
+            None => ("json_schema", schema.to_json_schema()),
+            Some(Value::String(source)) => ("validation", kernel::validate_source(&schema, source)),
+            Some(_) => ("error", Value::from("expected draft text")),
+        },
+    };
+    reply.insert(field.into(), result);
+    reply
 }
 
-const PROVIDER_TOOL_ERROR_LIMIT: usize = 160;
-
-fn provider_tool_lifecycle_observation(body: &Map<String, Value>) -> Option<Value> {
-    let event = body.get("event").and_then(Value::as_str)?;
-    if !matches!(
-        event,
-        "tool_execution_started" | "tool_execution_completed" | "tool_execution_failed"
-    ) {
-        return None;
-    }
-    let tool_call_id = body
-        .get("tool_call_id")
-        .and_then(Value::as_str)
-        .filter(|value| !value.is_empty())?;
-    let name = body
-        .get("name")
-        .and_then(Value::as_str)
-        .filter(|value| !value.is_empty())?;
-    let arguments = body.get("arguments").and_then(Value::as_object)?;
-    let mut observation = Map::new();
-    observation.insert("kind".into(), Value::String(event.to_owned()));
-    observation.insert(
-        "tool_call_id".into(),
-        Value::String(tool_call_id.to_owned()),
-    );
-    observation.insert("name".into(), Value::String(name.to_owned()));
-    observation.insert("arguments".into(), Value::Object(arguments.clone()));
-    match event {
-        "tool_execution_completed" => {
-            observation.insert("result".into(), body.get("result")?.clone());
-        }
-        "tool_execution_failed" => {
-            let error = body
-                .get("error")
-                .and_then(Value::as_str)
-                .filter(|value| !value.is_empty())?;
-            let mut bounded = error.chars().take(PROVIDER_TOOL_ERROR_LIMIT).collect::<String>();
-            if error.chars().count() > PROVIDER_TOOL_ERROR_LIMIT {
-                bounded.push('…');
-            }
-            observation.insert("error".into(), Value::String(bounded));
-        }
-        _ => {}
-    }
-    Some(Value::Object(observation))
+/// Tell the node that made a call that no result will come.
+async fn unanswered_tool(out_tx: &mpsc::Sender<Line>, id: &str, error: &str) -> Result<(), MagError> {
+    send_event(out_tx, Map::from_iter([
+        ("kind".into(), TOOL_RESULT_KIND.into()), ("id".into(), id.into()),
+        ("unanswered".into(), true.into()), ("error".into(), error.into()),
+    ])).await
 }
 
 async fn handle_event(
@@ -608,103 +444,12 @@ async fn handle_event(
         Some(k) => k,
         None => return Ok(()),
     };
-    if matches!(
-        kind,
-        "conversation.fact.recorded"
-            | "conversation.fact.rejected"
-            | "conversation.context.snapshot"
-            | "conversation.query.rejected"
-            | "conversation.context.notice.accepted"
-            | "conversation.context.notice.rejected"
-            | "conversation.context.compact.accepted"
-            | "conversation.context.compact.rejected"
-            | "conversation.context.compact.cancelled"
-            | "conversation.compaction.prepared"
-    )
-    {
-        let runs = host.canonical_event(source, body)?;
-        flush_emits(out_tx, host, bridge).await?;
-        for run_id in runs {
-            settle_run(out_tx, host, active, bridge, &run_id).await?;
-        }
-        return Ok(());
-    }
-    if let Some(request_id) = bridge
-        .context_inclusion_request_id(source, kind, body)
-        .map(str::to_owned)
-    {
-        let mut inclusion = body.clone();
-        inclusion.insert("kind".into(), Value::String("context_included".into()));
-        // Keep the actual bus request ID in the value as well as the envelope;
-        // the boundary uses it for canonical inclusion/delivery attestations.
-        let _ = host.bus_observation(
-            &request_id,
-            "append",
-            "conversation",
-            &Value::Object(inclusion),
-        )?;
-        return flush_emits(out_tx, host, bridge).await;
-    }
-    // Canonical provider events correlate themselves by request_id. Terminal
-    // events settle the kernel capability; streaming and other telemetry remain
-    // observational and keep the request open. Unknown and late ids are ignored.
-    if let Some(request_id) = bridge
-        .provider_request_id(source, kind, body)
-        .map(str::to_owned)
-    {
-        if let Some(event @ ("text_delta" | "reasoning_delta")) =
-            body.get("event").and_then(Value::as_str)
-        {
-            if event != "text_delta" || !bridge.is_structured_request(&request_id) {
-                if let Some(text) = body.get("text").and_then(Value::as_str) {
-                    let event_kind = if event == "reasoning_delta" {
-                        "reasoning"
-                    } else {
-                        "assistant"
-                    };
-                    let value = serde_json::json!({ "kind": event_kind, "text": text });
-                    let _ = host.bus_observation(&request_id, "append", "transcript", &value)?;
-                    flush_emits(out_tx, host, bridge).await?;
-                }
-            }
-        }
-        if let Some(observation) = provider_tool_lifecycle_observation(body) {
-            let _ = host.bus_observation(
-                &request_id,
-                "append",
-                "conversation",
-                &observation,
-            )?;
-            flush_emits(out_tx, host, bridge).await?;
-        }
-        if let Some(event) = body
-            .get("event")
-            .and_then(Value::as_str)
-            .filter(|event| is_provider_diagnostic_event(event))
-        {
-            let mut observation = body.clone();
-            observation.insert("kind".into(), Value::String(event.into()));
-            observation.remove("request_id");
-            observation.remove("event");
-            let _ = host.bus_observation(
-                &request_id,
-                "append",
-                "conversation",
-                &Value::Object(observation),
-            )?;
-            flush_emits(out_tx, host, bridge).await?;
-        }
-        if let Some(reply) = bridge.take_reply(kind, body) {
-            return handle_provider_reply(out_tx, reply, host, active, bridge).await;
-        }
-        return Ok(());
-    }
     let in_reply_to = body.get("id").and_then(Value::as_str);
     match kind {
-        "mag.host.input" => handle_host_input(out_tx, body, in_reply_to, host, active, bridge).await,
+        "mag.host.input" => handle_host_input(out_tx, body, in_reply_to, host, active).await,
         "graph.node.done" => {
             if let Some(run_id) = host.external_done(body)? {
-                settle_run(out_tx, host, active, bridge, &run_id).await?;
+                settle_run(out_tx, host, active, &run_id).await?;
             }
             Ok(())
         }
@@ -716,10 +461,26 @@ async fn handle_event(
                 body.get("message"),
             ) {
                 host.signal(run, node, name, message);
-                flush_emits(out_tx, host, bridge).await?;
+                flush_emits(out_tx, host).await?;
             }
             Ok(())
         }
+        "tool.invoke" | "tool.cancel" => {
+            match bridge.translate_emit(body.clone()) {
+                Ok(lines) => {
+                    for line in lines {
+                        send_event(out_tx, line).await?;
+                    }
+                }
+                Err(reason) => {
+                    if let Some(id) = in_reply_to {
+                        unanswered_tool(out_tx, id, reason).await?;
+                    }
+                }
+            }
+            Ok(())
+        }
+        "mag.schema" => send_event(out_tx, schema_result(body)).await,
         PING_KIND => send_event(out_tx, pong_body(in_reply_to)).await,
         EXECUTE_KIND => {
             handle_execute(
@@ -728,7 +489,7 @@ async fn handle_event(
                 body,
                 in_reply_to,
                 kept,
-                (host, active, bridge),
+                (host, active),
             )
             .await
         }
@@ -739,40 +500,31 @@ async fn handle_event(
                 in_reply_to,
                 host,
                 active,
-                bridge,
             )
             .await
         }
-        KILL_RUN_KIND => handle_kill_run(out_tx, body, host, active, bridge).await,
-        KILL_ALL_RUNS_KIND => handle_kill_all_runs(out_tx, host, active, bridge).await,
+        KILL_RUN_KIND => handle_kill_run(out_tx, body, host, active).await,
+        KILL_ALL_RUNS_KIND => handle_kill_all_runs(out_tx, host, active).await,
         DEFERRED_REPLY_KIND => {
             if body.get("id").and_then(Value::as_str).is_none() {
                 return Ok(());
             }
             let advanced = host.bus_deferred_reply(body)?;
-            flush_emits(out_tx, host, bridge).await?;
+            flush_emits(out_tx, host).await?;
             if let Some(run_id) = advanced {
-                settle_run(out_tx, host, active, bridge, &run_id).await?;
+                settle_run(out_tx, host, active, &run_id).await?;
             }
             Ok(())
         }
         RESUME_ACTOR_KIND => {
-            handle_resume_actor(out_tx, body, host, active, bridge).await
+            handle_resume_actor(out_tx, body, host, active).await
         }
         INTERRUPT_RUN_KIND => {
-            handle_interrupt_run(out_tx, body, host, active, bridge).await
-        }
-        // A capability response correlated to a kernel-minted request id.
-        // Unknown ids are dropped inside the kernel (no open correlation), so
-        // forwarding every tool.result while any run is live is safe.
-        BASH_STREAM_KIND if !active.is_empty() => {
-            handle_tool_stream(out_tx, body, host, bridge).await
+            handle_interrupt_run(out_tx, body, host, active).await
         }
         _ if body.contains_key("file_approval_id") => {
             if let Some(id) = bridge.select_file(source, kind, body) {
-                let advanced = host.unanswered(&id, "File service unavailable before approval")?;
-                flush_emits(out_tx, host, bridge).await?;
-                if let Some(run_id) = advanced { settle_run(out_tx, host, active, bridge, &run_id).await?; }
+                unanswered_tool(out_tx, &id, "File service unavailable before approval").await?;
             }
             Ok(())
         }
@@ -792,20 +544,14 @@ async fn handle_event(
                         send_event(out_tx, closed).await?;
                     }
                     if !subscribed { continue; }
-                    let advanced = host.unanswered(&id, "Tool service unavailable; outcome may be unknown")?;
-                    flush_emits(out_tx, host, bridge).await?;
-                    if let Some(run_id) = advanced {
-                        settle_run(out_tx, host, active, bridge, &run_id).await?;
-                    }
+                    unanswered_tool(out_tx, &id, "Tool service unavailable; outcome may be unknown").await?;
                 }
             }
             Ok(())
         }
-        TOOL_RESULT_KIND if !active.is_empty() => {
+        TOOL_RESULT_KIND => {
             if let Some(id) = in_reply_to {
-                if bridge.accept_tool_result(source, id) {
-                    handle_tool_result(out_tx, body, host, active, bridge).await?;
-                }
+                bridge.accept_tool_result(source, id);
             }
             Ok(())
         }
@@ -1235,9 +981,9 @@ async fn handle_execute(
     body: &Map<String, Value>,
     in_reply_to: Option<&str>,
     kept: &KeptPrograms,
-    runtime: (&RustRuntime, &mut ActiveExecutes, &mut CapabilityBridge),
+    runtime: (&RustRuntime, &mut ActiveExecutes),
 ) -> Result<(), MagError> {
-    let (host, active, bridge) = runtime;
+    let (host, active) = runtime;
     let artifact = match (body.get("artifact"), body.get("kept").and_then(Value::as_str)) {
         (Some(artifact), None) => artifact,
         (None, Some(hash)) => match kept.get(hash) {
@@ -1358,10 +1104,10 @@ async fn handle_execute(
         let msg = outcome.error.unwrap_or_else(|| "start failed".into());
         host.end_run(&run_id, TeardownReason::RunFailed)?;
         active.remove(&run_id);
-        flush_emits(out_tx, host, bridge).await?;
+        flush_emits(out_tx, host).await?;
         return send_event(out_tx, run_result_failed(in_reply_to, &run_id, &msg, elapsed_ms(started_at))).await;
     }
-    settle_run(out_tx, host, active, bridge, &run_id).await
+    settle_run(out_tx, host, active, &run_id).await
 }
 
 fn initial_actor_address(id: &str) -> String {
@@ -1412,7 +1158,7 @@ fn actor_inventory(program: &DecodedProgram) -> Vec<(String, &Value)> {
 
 fn is_structured_factory(factory: Option<&str>) -> bool {
     matches!(factory.map(|name| name.strip_prefix("nefor.factory.").unwrap_or(name)),
-        Some("structured-output" | "structured-turn" | "structured-prompt"))
+        Some("structured-turn"))
 }
 
 fn preflight_output_schemas(program: &DecodedProgram) -> Result<(), String> {
@@ -1427,13 +1173,13 @@ fn preflight_output_schemas(program: &DecodedProgram) -> Result<(), String> {
             .get("params")
             .and_then(Value::as_object)
             .and_then(|params| params.get("schema"))
-            .ok_or_else(|| format!("structured-output {address:?}: params.schema is required"))?;
+            .ok_or_else(|| format!("structured-turn {address:?}: params.schema is required"))?;
         let schema: mag::schema::TypeSchema = serde_json::from_value(schema.clone())
             .map_err(|error| {
-                format!("structured-output {address:?}: invalid MAG type schema: {error}")
+                format!("structured-turn {address:?}: invalid MAG type schema: {error}")
             })?;
         if schema.version != mag::schema::SCHEMA_VERSION {
-            return Err(format!("structured-output {address:?}: unsupported MAG schema version {}", schema.version));
+            return Err(format!("structured-turn {address:?}: unsupported MAG schema version {}", schema.version));
         }
     }
     Ok(())
@@ -1453,7 +1199,7 @@ fn apply_actor_patch(address: &str, actor: &mut Value, overlay: &Map<String, Val
             "model_profile", "schema", "output_type", "error_type",
             "provider_error_type",
         ],
-        Some("llm" | "nefor.factory.llm" | "model-turn" | "nefor.factory.model-turn" | "model-prompt" | "nefor.factory.model-prompt") => &["model_profile"],
+        Some("model-turn" | "nefor.factory.model-turn" | "model-prompt" | "nefor.factory.model-prompt") => &["model_profile"],
         _ => &[],
     };
     if let Some(param) = protected_params.iter().find(|param| patch.contains_key(**param)) {
@@ -1472,7 +1218,7 @@ fn apply_actor_patch(address: &str, actor: &mut Value, overlay: &Map<String, Val
 fn validate_assessed_overlay(program: &DecodedProgram, overlay: &Map<String, Value>) -> Result<(), String> {
     let mut contexts = std::collections::HashSet::new();
     let mut allow_model = |actor: &Value, address: String| {
-        if matches!(actor.get("factory").and_then(Value::as_str), Some("nefor.factory.llm" | "nefor.factory.model-turn" | "nefor.factory.model-prompt" | "nefor.factory.structured-output" | "nefor.factory.structured-turn" | "nefor.factory.structured-prompt")) {
+        if matches!(actor.get("factory").and_then(Value::as_str), Some("nefor.factory.model-turn" | "nefor.factory.model-prompt" | "nefor.factory.structured-turn")) {
             contexts.insert(address);
         }
     };
@@ -1566,7 +1312,6 @@ async fn handle_apply(
     in_reply_to: Option<&str>,
     host: &RustRuntime,
     active: &mut ActiveExecutes,
-    bridge: &mut CapabilityBridge,
 ) -> Result<(), MagError> {
     for field in ["model_snapshot", "parent_run_id"] {
         if body.contains_key(field) {
@@ -1652,10 +1397,7 @@ async fn handle_apply(
     tracing::info!(source = %source, run_id = %run_id, "mag.apply accepted");
 
     let state = host.apply(&run_id, &modification)?;
-    // Forward lifecycle events and capability cancellations before acknowledging
-    // the apply. The bridge selects canonical provider or tool-gate cancellation
-    // from its request ownership.
-    flush_emits(out_tx, host, bridge).await?;
+    flush_emits(out_tx, host).await?;
     send_event(
         out_tx,
         applied_body(in_reply_to, state.ok, state.error.as_deref()),
@@ -1663,7 +1405,7 @@ async fn handle_apply(
     .await?;
     // A modification that completes the run (e.g. a send that unblocks the sink)
     // settles that run's in-flight execute reply.
-    settle_run(out_tx, host, active, bridge, &run_id).await
+    settle_run(out_tx, host, active, &run_id).await
 }
 
 /// Kill one live run: end its kernel context — reaping its actors through
@@ -1677,7 +1419,6 @@ async fn handle_kill_run(
     body: &Map<String, Value>,
     host: &RustRuntime,
     active: &mut ActiveExecutes,
-    bridge: &mut CapabilityBridge,
 ) -> Result<(), MagError> {
     let run_id = match body.get("run_id").and_then(Value::as_str) {
         Some(r) => r,
@@ -1691,7 +1432,7 @@ async fn handle_kill_run(
         }
     };
     host.end_run(run_id, TeardownReason::Killed)?;
-    flush_emits(out_tx, host, bridge).await?;
+    flush_emits(out_tx, host).await?;
     send_event(
         out_tx,
         run_result_killed(
@@ -1707,7 +1448,6 @@ async fn handle_kill_all_runs(
     out_tx: &mpsc::Sender<Line>,
     host: &RustRuntime,
     active: &mut ActiveExecutes,
-    bridge: &mut CapabilityBridge,
 ) -> Result<(), MagError> {
     let mut run_ids: Vec<String> = active.keys().cloned().collect();
     run_ids.sort();
@@ -1716,7 +1456,7 @@ async fn handle_kill_all_runs(
             continue;
         };
         host.end_run(&run_id, TeardownReason::Killed)?;
-        flush_emits(out_tx, host, bridge).await?;
+        flush_emits(out_tx, host).await?;
         send_event(
             out_tx,
             run_result_killed(
@@ -1735,7 +1475,6 @@ async fn handle_resume_actor(
     body: &Map<String, Value>,
     host: &RustRuntime,
     active: &mut ActiveExecutes,
-    bridge: &mut CapabilityBridge,
 ) -> Result<(), MagError> {
     let run_id = body.get("run_id").and_then(Value::as_str).unwrap_or("");
     let actor_id = body.get("actor_id").and_then(Value::as_str).unwrap_or("");
@@ -1744,7 +1483,7 @@ async fn handle_resume_actor(
         && !actor_id.is_empty()
         && host.resume_actor(run_id, actor_id, &message)?;
     if accepted {
-        return settle_run(out_tx, host, active, bridge, run_id).await;
+        return settle_run(out_tx, host, active, run_id).await;
     }
     let mut rejection = Map::from_iter([
         ("kind".into(), Value::from(ACTOR_RESUMED_KIND)),
@@ -1758,32 +1497,13 @@ async fn handle_resume_actor(
     send_event(out_tx, rejection).await
 }
 
-/// Interrupt one live run. `mag.interrupt_run` carries an optional `terminate`
-/// flag that selects between two semantics:
-///
-/// * `terminate` absent/false — GRACEFUL (the lead's OWN turn). Settle the
-///   in-flight capabilities as "interrupted by user" and cancel the real work;
-///   the run SURVIVES, so — unlike `handle_kill_run` — the `active` entry is
-///   kept. Flushing forwards the cancels and any re-fire the settle produced
-///   (the lead llm's fresh provider round). A provider-leg interrupt fails the
-///   run synchronously, so `settle_run` after the flush closes it; the tool-leg
-///   case leaves the run pending on its re-fire and `settle_run` is a no-op.
-///
-/// * `terminate == true` — TERMINATING (a dispatched sub-run). The run is
-///   ephemeral, so the interrupt STOPS it: cancel the in-flight work (a
-///   `tool.cancel` per open correlation → bash dies via killpg, a nested
-///   sub-run is interrupted down the chain) but deliver NO reply, then END the
-///   run FAILED. The run's llm never re-fires to a "Completed" answer; the
-///   terminal `mag.run_result status:"failed"` relays "interrupted by user" to
-///   the lead. Mirrors `handle_kill_run`'s reap-then-terminal-reply ordering.
-///
-/// A run that is not live is a logged no-op.
+/// A graceful interrupt sends cancellation to the nodes but leaves the run
+/// open for their replies. A terminating interrupt reaps it immediately.
 async fn handle_interrupt_run(
     out_tx: &mpsc::Sender<Line>,
     body: &Map<String, Value>,
     host: &RustRuntime,
     active: &mut ActiveExecutes,
-    bridge: &mut CapabilityBridge,
 ) -> Result<(), MagError> {
     let run_id = match body.get("run_id").and_then(Value::as_str) {
         Some(r) => r.to_owned(),
@@ -1807,7 +1527,7 @@ async fn handle_interrupt_run(
         };
         host.end_run(&run_id, TeardownReason::RunFailed)?;
         tracing::info!(run_id = %run_id, "mag.interrupt_run(terminate): run ended failed");
-        flush_emits(out_tx, host, bridge).await?;
+        flush_emits(out_tx, host).await?;
         return send_event(
             out_tx,
             run_result_failed(
@@ -1824,94 +1544,9 @@ async fn handle_interrupt_run(
         tracing::info!(run_id = %run_id, "mag.interrupt_run for a run that is not live; no-op");
         return Ok(());
     }
-    let settled = host.interrupt_run(&run_id, INTERRUPT_FAILURE)?;
-    tracing::info!(run_id = %run_id, settled, "mag.interrupt_run: in-flight capabilities settled as interrupted");
-    flush_emits(out_tx, host, bridge).await?;
-    // The run stays alive on the tool leg (re-fire pending); a provider-leg
-    // interrupt may have failed it synchronously — settle if so.
-    settle_run(out_tx, host, active, bridge, &run_id).await
-}
-
-async fn handle_tool_stream(
-    out_tx: &mpsc::Sender<Line>,
-    body: &Map<String, Value>,
-    host: &RustRuntime,
-    bridge: &mut CapabilityBridge,
-) -> Result<(), MagError> {
-    let id = match body.get("id").and_then(Value::as_str) {
-        Some(id) => id,
-        None => return Ok(()),
-    };
-    let stream = match body.get("stream").and_then(Value::as_str) {
-        Some("stdout" | "stderr") => body
-            .get("stream")
-            .and_then(Value::as_str)
-            .unwrap_or("stdout"),
-        _ => return Ok(()),
-    };
-    let text = match body.get("text").and_then(Value::as_str) {
-        Some(text) => text,
-        None => return Ok(()),
-    };
-    let _ = host.bus_observation(
-        id,
-        "append",
-        "terminal_events",
-        &serde_json::json!({ "kind": stream, "text": text }),
-    )?;
-    flush_emits(out_tx, host, bridge).await
-}
-
-/// Route a capability response into the kernel (unblocking a deferred
-/// activation in the owning run's context), forward whatever it produced, and
-/// settle that run if it completed. Correlation ids are run-scoped, so the
-/// kernel names the run the response advanced.
-async fn handle_tool_result(
-    out_tx: &mpsc::Sender<Line>,
-    body: &Map<String, Value>,
-    host: &RustRuntime,
-    active: &mut ActiveExecutes,
-    bridge: &mut CapabilityBridge,
-) -> Result<(), MagError> {
-    let id = match body.get("id").and_then(Value::as_str) {
-        Some(id) => id,
-        None => return Ok(()),
-    };
-    // Providers/tools reply with `output`; some producers use `result`.
-    let result = body.get("output").or_else(|| body.get("result"));
-    let error = body.get("error").and_then(Value::as_str);
-    let completion_delivery = body.get("completion_delivery").and_then(Value::as_str);
-    // The gate may already have stored the full payload before summarizing it.
-    let artifact = body.get("full_tool_output_path").and_then(Value::as_str);
-    let advanced = host.bus_response_with_tool_artifact(id, result, error, completion_delivery, artifact)?;
-    flush_emits(out_tx, host, bridge).await?;
-    if let Some(run_id) = advanced {
-        settle_run(out_tx, host, active, bridge, &run_id).await?;
-    }
-    Ok(())
-}
-
-/// Route one canonical terminal provider event into the kernel as the
-/// correlated capability response. The reply may re-fire the requesting actor
-/// or complete the run, so forward whatever the kernel produced and settle.
-async fn handle_provider_reply(
-    out_tx: &mpsc::Sender<Line>,
-    reply: bridge::ProviderReply,
-    host: &RustRuntime,
-    active: &mut ActiveExecutes,
-    bridge: &mut CapabilityBridge,
-) -> Result<(), MagError> {
-    let advanced = host.bus_response(
-        &reply.request_id,
-        reply.result.as_ref(),
-        reply.error.as_deref(),
-        None,
-    )?;
-    flush_emits(out_tx, host, bridge).await?;
-    match advanced {
-        Some(run_id) => settle_run(out_tx, host, active, bridge, &run_id).await,
-        None => Ok(()),
-    }
+    host.interrupt_run(&run_id)?;
+    flush_emits(out_tx, host).await?;
+    settle_run(out_tx, host, active, &run_id).await
 }
 
 /// A run id for an execute that didn't carry one. Millisecond-stamped; the
@@ -2336,9 +1971,6 @@ fn run_result_ok(
     m.insert("run_id".into(), Value::String(run_id.to_owned()));
     m.insert("status".into(), Value::String("completed".into()));
     m.insert("duration_ms".into(), Value::from(duration_ms));
-    if let Some(references) = &rc.image_references {
-        m.insert("image_references".into(), references.clone());
-    }
     if let Some(result) = &rc.result {
         m.insert("result".into(), result.clone());
     }

@@ -68,9 +68,8 @@ local REQUEST_FAILED = "request-failed"
 
 -- The kinds of node that talk to a model, and so get a system prompt.
 local MODEL_NODES = {
-  ["nefor.factory.llm"] = true, ["nefor.factory.structured-output"] = true,
   ["nefor.factory.model-turn"] = true, ["nefor.factory.model-prompt"] = true,
-  ["nefor.factory.structured-turn"] = true, ["nefor.factory.structured-prompt"] = true,
+  ["nefor.factory.structured-turn"] = true,
 }
 
 local function contains(list, value)
@@ -195,7 +194,7 @@ local function new(opts)
       local run = registry:get(caller.run_id)
       caller.request_ids = run and run.request_ids or {}
       -- Its graph has an input for the result of a workflow that isn't quick.
-      caller.takes_later_result = request.invocation.deferred_reply == true
+      caller.deferred_input = request.invocation.deferred_input
     end
     return caller
   end
@@ -524,7 +523,7 @@ local function new(opts)
   -- the input that its call named.
   local function tell_worker(run, ending, answered)
     local worker = registry.open[run.caller.run_id]
-    if not run.caller.takes_later_result then
+    if not run.caller.deferred_input then
       if not answered then undeliverable(run, OWNER_GONE) end
     elseif not run.has_receipt then
       return -- its call was answered, or cancelled
@@ -532,7 +531,7 @@ local function new(opts)
       local before, text, rest = result_text.deferred_parts(message_of(run, ending))
       local path = long_result_file(run, ending.text)
       run.reply_id = run.caller.call_id
-      publish("mag", graph.deferred_reply { id = run.reply_id, value = { before = before, text = text, after = rest,
+      publish("mag", graph.deferred_reply { id = run.reply_id, run_id = run.caller.run_id, node_id = run.caller.deferred_input, value = { before = before, text = text, after = rest,
         output_path = { present = path ~= nil, value = path or "" } } })
     elseif not worker and not run.stopped_for then
       undeliverable(run, OWNER_GONE)

@@ -1,3 +1,5 @@
+#[path = "support/config_lua.rs"]
+mod config_lua;
 #[path = "../src/graph/mod.rs"]
 mod graph;
 #[path = "consumer/graph_analysis.rs"]
@@ -7,9 +9,6 @@ mod model_turn;
 mod nefor_book;
 #[path = "../src/rust_runtime.rs"]
 mod rust_runtime;
-mod structured_output_lua;
-#[path = "../src/work_bridge.rs"]
-mod work_bridge;
 
 pub mod bridge {
     include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/bridge.rs"));
@@ -21,368 +20,6 @@ pub mod bridge {
 
         fn obj(value: Value) -> Map<String, Value> {
             value.as_object().expect("object").clone()
-        }
-
-        fn provider_invoke(
-            request_id: &str,
-            provider: &str,
-            messages: Value,
-        ) -> Map<String, Value> {
-            obj(json!({
-                "kind": "tool.invoke",
-                "class": "provider",
-                "id": request_id,
-                "name": provider,
-                "args": {
-                    "conversation_id": "conversation-stable",
-                    "model": "opus",
-                    "system": "be helpful",
-                    "tools": [{"name": "read_file"}],
-                    "input": {"messages": messages}
-                }
-            }))
-        }
-
-        fn event(
-            request_id: &str,
-            provider: &str,
-            name: &str,
-            fields: Value,
-        ) -> Map<String, Value> {
-            let mut body = fields.as_object().expect("fields").clone();
-            body.insert("kind".into(), Value::String(PROVIDER_EVENT.into()));
-            body.insert("provider".into(), Value::String(provider.into()));
-            body.insert("request_id".into(), Value::String(request_id.into()));
-            body.insert("event".into(), Value::String(name.into()));
-            body
-        }
-
-        #[test]
-        fn provider_invoke_emits_one_thin_manager_request() {
-            let mut bridge = CapabilityBridge::new("tool-gate");
-            let messages = json!([
-                {"role": "user", "content": "first"},
-                {"role": "assistant", "content": "second"},
-                {"role": "user", "content": "third"}
-            ]);
-            let mut invoke = provider_invoke("req-1", "provider-a", messages.clone());
-            let invocation = json!({"run_id": "run-1", "actor_id": "worker"});
-            invoke.insert("invocation".into(), invocation.clone());
-            let out = bridge.translate_emit(invoke).unwrap();
-
-            assert_eq!(out.len(), 1);
-            assert_eq!(out[0]["kind"], PROVIDER_INVOKE_REQUEST);
-            assert_eq!(out[0]["provider"], "provider-a");
-            assert_eq!(out[0]["request_id"], "req-1");
-            assert_eq!(out[0]["conversation_id"], "conversation-stable");
-            assert_eq!(out[0]["invocation"], invocation);
-            assert!(out[0].get("input").is_none());
-            assert!(out[0].get("messages").is_none());
-            assert!(out[0].get("system").is_none());
-            assert!(out[0].get("tool_specs").is_none());
-            assert!(out[0].get("chat_id").is_none());
-            let wire = serde_json::to_string(&out).expect("serialize");
-            assert!(!wire.contains("first"));
-            assert!(!wire.contains(".chat."));
-            assert!(!wire.contains("history"));
-        }
-
-        #[test]
-        fn request_local_definitions_forward_without_global_registration() {
-            let mut bridge = CapabilityBridge::new("tool-gate");
-            let specs = json!([{"name":"local_result", "owner":"runtime", "description":"scoped",
-                "parameters":{"type":"object", "required":["text"], "properties":{"text":{"type":"string"}}},
-                "execution":{"kind":"routed"}}]);
-            let mut invoke = provider_invoke("scoped", "provider-a", json!([]));
-            invoke["args"]["tool_specs"] = specs.clone();
-            let translated = bridge.translate_emit(invoke).unwrap();
-            assert_eq!(translated[0]["tool_specs"], specs);
-            let ordinary = bridge
-                .translate_emit(provider_invoke("ordinary", "provider-a", json!([])))
-                .unwrap();
-            assert!(ordinary[0].get("tool_specs").is_none());
-        }
-
-        #[test]
-        fn provider_results_correlate_out_of_order() {
-            let mut bridge = CapabilityBridge::new("tool-gate");
-            bridge
-                .translate_emit(provider_invoke("req-a", "provider-a", json!([])))
-                .unwrap();
-            bridge
-                .translate_emit(provider_invoke("req-b", "provider-a", json!([])))
-                .unwrap();
-            let b = event("req-b", "provider-a", "completed", json!({"text": "B"}));
-            let a = event("req-a", "provider-a", "completed", json!({"text": "A"}));
-            assert_eq!(
-                bridge
-                    .take_reply(b["kind"].as_str().unwrap(), &b)
-                    .unwrap()
-                    .request_id,
-                "req-b"
-            );
-            assert_eq!(
-                bridge
-                    .take_reply(a["kind"].as_str().unwrap(), &a)
-                    .unwrap()
-                    .request_id,
-                "req-a"
-            );
-        }
-
-        #[test]
-        fn cancellation_uses_request_id_and_late_output_is_ignored() {
-            let mut bridge = CapabilityBridge::new("tool-gate");
-            bridge
-                .translate_emit(provider_invoke("req-1", "provider-a", json!([])))
-                .unwrap();
-            let cancel = bridge
-                .translate_emit(obj(json!({"kind": "tool.cancel", "id": "req-1"})))
-                .unwrap();
-            assert_eq!(
-                cancel,
-                vec![obj(json!({
-                    "kind": PROVIDER_CANCEL_REQUEST,
-                    "provider": "provider-a",
-                    "request_id": "req-1"
-                }))]
-            );
-            let late = event("req-1", "provider-a", "completed", json!({"text": "late"}));
-            assert!(bridge
-                .take_reply(late["kind"].as_str().unwrap(), &late)
-                .is_none());
-        }
-
-        #[test]
-        fn canonical_events_are_self_correlated_and_only_terminal_settles() {
-            let mut bridge = CapabilityBridge::new("tool-gate");
-            bridge
-                .translate_emit(provider_invoke("req-1", "provider-a", json!([])))
-                .unwrap();
-            for name in ["text_delta", "reasoning_delta", "retry", "usage"] {
-                let body = event("req-1", "provider-a", name, json!({"text": "chunk"}));
-                let kind = body["kind"].as_str().unwrap();
-                assert_eq!(
-                    bridge.provider_request_id(CONVERSATION_MANAGER, kind, &body),
-                    Some("req-1")
-                );
-                assert!(bridge.take_reply(kind, &body).is_none());
-            }
-            let tool = event(
-                "req-1",
-                "provider-a",
-                "tool_call",
-                json!({
-                    "id": "call-1", "name": "read_file", "arguments": {"path": "x"}
-                }),
-            );
-            assert!(bridge
-                .take_reply(tool["kind"].as_str().unwrap(), &tool)
-                .is_none());
-            let done = event("req-1", "provider-a", "completed", json!({"text": ""}));
-            let reply = bridge
-                .take_reply(done["kind"].as_str().unwrap(), &done)
-                .unwrap();
-            assert_eq!(reply.result.unwrap()["tool_calls"][0]["name"], "read_file");
-        }
-
-        #[test]
-        fn provider_native_lifecycle_never_enters_terminal_tool_calls() {
-            let mut bridge = CapabilityBridge::new("tool-gate");
-            bridge
-                .translate_emit(provider_invoke("req-native", "chatgpt", json!([])))
-                .unwrap();
-            for (name, fields) in [
-                (
-                    "tool_execution_started",
-                    json!({
-                        "tool_call_id": "web-1", "name": "web_search",
-                        "arguments": {"action": "search", "query": "rust"}
-                    }),
-                ),
-                (
-                    "tool_execution_completed",
-                    json!({
-                        "tool_call_id": "web-1", "name": "web_search",
-                        "arguments": {"action": "search", "query": "rust"},
-                        "result": {"status": "completed"}
-                    }),
-                ),
-            ] {
-                let lifecycle = event("req-native", "chatgpt", name, fields);
-                let kind = lifecycle["kind"].as_str().unwrap();
-                assert_eq!(
-                    bridge.provider_request_id(CONVERSATION_MANAGER, kind, &lifecycle),
-                    Some("req-native")
-                );
-                assert!(bridge.take_reply(kind, &lifecycle).is_none());
-            }
-            let done = event(
-                "req-native",
-                "chatgpt",
-                "completed",
-                json!({"text": "answer", "finish_reason": "stop"}),
-            );
-            let result = bridge
-                .take_reply(done["kind"].as_str().unwrap(), &done)
-                .unwrap()
-                .result
-                .unwrap();
-            assert_eq!(result["text"], "answer");
-            assert!(result.get("tool_calls").is_none());
-        }
-
-        #[test]
-        fn provider_context_reaches_the_kernel_reply_unchanged() {
-            let mut bridge = CapabilityBridge::new("tool-gate");
-            bridge
-                .translate_emit(provider_invoke("req-1", "chatgpt", json!([])))
-                .unwrap();
-            let context = json!({
-                "provider": "chatgpt",
-                "format": "chatgpt.responses.output_items.v1",
-                "model": "gpt-5.6-sol",
-                "artifact": {"items": [{
-                    "type": "reasoning", "encrypted_content": "sealed"
-                }]}
-            });
-            let done = event(
-                "req-1",
-                "chatgpt",
-                "completed",
-                json!({"text": "", "provider_context": context}),
-            );
-            let result = bridge
-                .take_reply(done["kind"].as_str().unwrap(), &done)
-                .expect("terminal reply")
-                .result
-                .expect("successful result");
-            assert_eq!(result["provider_context"], context);
-        }
-
-        #[test]
-        fn error_event_settles_as_kernel_error_and_unknown_is_ignored() {
-            let mut bridge = CapabilityBridge::new("tool-gate");
-            bridge
-                .translate_emit(provider_invoke("req-1", "provider-a", json!([])))
-                .unwrap();
-            let wrong = event("req-1", "provider-b", "completed", json!({"text": "wrong"}));
-            assert!(bridge
-                .take_reply(wrong["kind"].as_str().unwrap(), &wrong)
-                .is_none());
-            let failed = event(
-                "req-1",
-                "provider-a",
-                "error",
-                json!({"message": "overloaded"}),
-            );
-            let reply = bridge
-                .take_reply(failed["kind"].as_str().unwrap(), &failed)
-                .unwrap();
-            assert_eq!(reply.error.as_deref(), Some("overloaded"));
-            assert!(reply.result.is_none());
-        }
-
-        #[test]
-        fn canonical_nested_result_settles_text_and_tool_calls_once() {
-            let mut bridge = CapabilityBridge::new("tool-gate");
-            bridge
-                .translate_emit(provider_invoke("req-result", "chatgpt", json!([])))
-                .unwrap();
-            let terminal = event(
-                "req-result",
-                "chatgpt",
-                "completed",
-                json!({"result": {
-                    "text": "typed answer",
-                    "finish_reason": "tool_calls",
-                    "tool_calls": [{
-                        "id": "call-1", "name": "read_file", "arguments": {"path": "x"}
-                    }]
-                }}),
-            );
-            let result = bridge
-                .take_reply(terminal["kind"].as_str().unwrap(), &terminal)
-                .expect("nested output settles")
-                .result
-                .expect("successful result");
-            assert_eq!(result["text"], "typed answer");
-            assert_eq!(result["finish_reason"], "tool_calls");
-            assert_eq!(result["tool_calls"][0]["name"], "read_file");
-            assert!(bridge
-                .take_reply(terminal["kind"].as_str().unwrap(), &terminal)
-                .is_none());
-        }
-
-        #[test]
-        fn canonical_nested_result_and_top_level_shapes_settle_once() {
-            let mut bridge = CapabilityBridge::new("tool-gate");
-            bridge
-                .translate_emit(provider_invoke("req-result", "provider-a", json!([])))
-                .unwrap();
-            let result = event(
-                "req-result",
-                "provider-a",
-                "completed",
-                json!({"result": {"text": "nested result", "finish_reason": "stop"}}),
-            );
-            assert_eq!(
-                bridge
-                    .take_reply(result["kind"].as_str().unwrap(), &result)
-                    .unwrap()
-                    .result
-                    .unwrap(),
-                json!({"text": "nested result", "finish_reason": "stop"})
-            );
-
-            bridge
-                .translate_emit(provider_invoke("req-top", "provider-b", json!([])))
-                .unwrap();
-            let top = event(
-                "req-top",
-                "provider-b",
-                "completed",
-                json!({"text": "top-level", "finish_reason": "stop"}),
-            );
-            assert_eq!(
-                bridge
-                    .take_reply(top["kind"].as_str().unwrap(), &top)
-                    .unwrap()
-                    .result
-                    .unwrap(),
-                json!({"text": "top-level", "finish_reason": "stop"})
-            );
-        }
-
-        #[test]
-        fn terminal_tool_calls_do_not_duplicate_aggregated_stream_calls() {
-            let mut bridge = CapabilityBridge::new("tool-gate");
-            bridge
-                .translate_emit(provider_invoke("req-tools", "provider-a", json!([])))
-                .unwrap();
-            let split = event(
-                "req-tools",
-                "provider-a",
-                "tool_call",
-                json!({"id": "call-1", "name": "read_file", "arguments": {"path": "x"}}),
-            );
-            assert!(bridge
-                .take_reply(split["kind"].as_str().unwrap(), &split)
-                .is_none());
-            let done = event(
-                "req-tools",
-                "provider-a",
-                "completed",
-                json!({"result": {"finish_reason": "tool_calls", "tool_calls": [{
-                    "id": "call-1", "name": "read_file", "arguments": {"path": "x"}
-                }]}}),
-            );
-            let result = bridge
-                .take_reply(done["kind"].as_str().unwrap(), &done)
-                .unwrap()
-                .result
-                .unwrap();
-            assert_eq!(result["tool_calls"].as_array().unwrap().len(), 1);
         }
 
         #[test]
@@ -445,97 +82,14 @@ mod error {
 
 pub mod kernel {
     include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/kernel.rs"));
-
-    #[test]
-    fn typed_json_validation_distinguishes_invalid_json_from_type_mismatch() {
-        let lua = Lua::new();
-        let data = tempfile::tempdir().unwrap();
-        install_nefor(&lua, data.path().to_str().unwrap().to_owned()).unwrap();
-        lua.load(
-            r#"
-            local validate = nefor.typed_json.validate
-            local schema = {version = 2, root = {kind = "string"}}
-            local valid = validate(schema, '"hello"')
-            assert(valid.ok == true and valid.value == "hello")
-
-            local mismatch = validate(schema, '42')
-            assert(mismatch.ok == false and not mismatch.error)
-            local violation = mismatch.violations[1]
-            assert(violation.path == "$" and violation.code == "wrong_type")
-            assert(violation.expected == "String" and violation.actual == "int")
-            assert(#violation.message > 0)
-
-            local malformed = validate(schema, '{')
-            assert(malformed.ok == false)
-            local err = malformed.error
-            assert(err.kind == "invalid_json" and err.code == "invalid_json")
-            assert(#err.message > 0 and err.line == 1 and err.column == 1)
-            assert(err.excerpt == "{" and err.excerpt_start_column == 1)
-        "#,
-        )
-        .exec()
-        .unwrap();
-    }
-
-    fn check_invalid_utf8_draft(operation: &str) {
-        let data = tempfile::tempdir().unwrap();
-        let data_root = data.path().to_str().unwrap();
-        let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let lua = Lua::new();
-        set_kernel_path(
-            &lua,
-            &repo.join("plugins/mag/lua/mag-kernel"),
-            &[repo.join("lua")],
-        )
-        .unwrap();
-        install_nefor(&lua, data_root.to_owned()).unwrap();
-        lua.load(include_str!(
-            "../../../tests/lua/mag-kernel/structured_output_test.lua"
-        ))
-        .call::<()>(operation)
-        .unwrap();
-    }
-
-    #[test]
-    fn host_draft_invalid_utf8_submit_is_rejected() {
-        check_invalid_utf8_draft("submit");
-    }
-
-    #[test]
-    fn host_draft_invalid_utf8_matching_edit_is_rejected() {
-        check_invalid_utf8_draft("edit");
-    }
-
-    #[test]
-    fn host_draft_validator_reports_locations_and_preserves_canonical_schema() {
-        let lua = Lua::new();
-        let nefor = lua.create_table().unwrap();
-        install_mag_validation(&lua, &nefor).unwrap();
-        lua.globals().set("nefor", nefor).unwrap();
-        lua.load(r#"
-          local schema = {version=2,root={kind='record',fields={{name='value',schema={kind='int'}}}}}
-          local visible = nefor.typed_json.schema(schema)
-          assert(visible.properties.value.type == 'integer')
-          assert(visible.properties.value.properties == nil)
-          local syntax = nefor.typed_json.validate(schema, '{\n  "value": }')
-          assert(not syntax.ok and syntax.error.code == 'invalid_json')
-          assert(syntax.error.line == 2 and syntax.error.column > 0)
-          assert(syntax.error.excerpt:find('value', 1, true))
-          local semantic = nefor.typed_json.validate(schema, '{"value":"wrong"}')
-          assert(not semantic.ok and semantic.violations[1].path == '$.value')
-          assert(nefor.typed_json.validate(schema, '{"value":3}').ok)
-        "#).exec().unwrap();
-    }
 }
-
 include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/runtime.rs"));
-
-/// The work host the graph runtime loads.
-#[allow(dead_code)]
-fn work_host() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("lua/mag-kernel/work-host.lua")
+fn test_runtime() -> crate::rust_runtime::RustRuntime {
+    crate::rust_runtime::RustRuntime::new(Box::leak(Box::new(
+        crate::graph::registry::Registry::testing().unwrap(),
+    )))
+    .unwrap()
 }
-
 fn artifact_modification(artifact: &Value) -> Result<Value, String> {
     artifact_program(artifact).map(|program| program.initial)
 }
@@ -626,7 +180,7 @@ mod tests {
     #[test]
     fn output_schema_preflight_accepts_canonical_json_without_provider_lowering() {
         let program = DecodedProgram {
-            initial: serde_json::json!({"actors": [{"id":"answer", "factory":"structured-output",
+            initial: serde_json::json!({"actors": [{"id":"answer", "factory":"structured-turn",
                 "params":{"schema":{"version":2,"root":{"kind":"json_value"}}}}]}),
             operations: Vec::new(),
         };
@@ -638,7 +192,7 @@ mod tests {
         let modification = serde_json::json!({
             "actors": [{
                 "id": "answer",
-                "factory": "nefor.factory.structured-output",
+                "factory": "nefor.factory.structured-turn",
                 "params": {
                     "schema": {"version": 2, "root": {"kind": "record", "fields": [{
                         "name": "answer", "schema": {"kind": "int"}
@@ -809,60 +363,6 @@ mod tests {
     }
 
     #[test]
-    fn provider_tool_lifecycle_observation_is_closed_and_sanitized() {
-        let completed = serde_json::json!({
-            "event": "tool_execution_completed",
-            "request_id": "request-1",
-            "tool_call_id": "web-1",
-            "name": "web_search",
-            "arguments": {"action": "search", "query": "rust"},
-            "result": {"status": "completed"},
-            "provider_context": {"artifact": {"encrypted": "sealed"}},
-            "extra": {"response_body": "private"}
-        });
-        assert_eq!(
-            provider_tool_lifecycle_observation(completed.as_object().unwrap()).unwrap(),
-            serde_json::json!({
-                "kind": "tool_execution_completed",
-                "tool_call_id": "web-1",
-                "name": "web_search",
-                "arguments": {"action": "search", "query": "rust"},
-                "result": {"status": "completed"}
-            })
-        );
-
-        let long_error = "x".repeat(PROVIDER_TOOL_ERROR_LIMIT + 20);
-        let failed = serde_json::json!({
-            "event": "tool_execution_failed",
-            "tool_call_id": "web-2",
-            "name": "web_search",
-            "arguments": {},
-            "error": long_error
-        });
-        let observed = provider_tool_lifecycle_observation(failed.as_object().unwrap()).unwrap();
-        let error = observed["error"].as_str().unwrap();
-        assert_eq!(error.chars().count(), PROVIDER_TOOL_ERROR_LIMIT + 1);
-        assert!(error.ends_with('…'));
-
-        for invalid in [
-            serde_json::json!({
-                "event": "tool_execution_started", "tool_call_id": "", "name": "web_search",
-                "arguments": {}
-            }),
-            serde_json::json!({
-                "event": "tool_execution_started", "tool_call_id": "web", "name": "web_search",
-                "arguments": []
-            }),
-            serde_json::json!({
-                "event": "tool_execution_completed", "tool_call_id": "web", "name": "web_search",
-                "arguments": {}
-            }),
-        ] {
-            assert!(provider_tool_lifecycle_observation(invalid.as_object().unwrap()).is_none());
-        }
-    }
-
-    #[test]
     fn hello_body_advertises_version_and_kernel() {
         let contracts = serde_json::json!([{"identity": "nefor.factory.llm"}]);
         let b = hello_body(
@@ -967,14 +467,17 @@ mod tests {
     fn artifact_boundary_preserves_factory_identity() {
         let artifact = serde_json::json!({
             "types": {},
-            "actors": [{"id": "answer", "factory": "nefor.factory.llm", "type_arguments": [], "input":port("answer","in"), "outputs":[port("answer","out")],
+            "actors": [{"id": "answer", "factory": "nefor.factory.model-turn", "type_arguments": [], "input":port("answer","in"), "outputs":[port("answer","out")],
                 "params": {"$mag": "packed-value", "value": {}}}],
             "routes": [], "messages": [], "nodes": [], "kills": [], "result": {"from":boundary("answer", "out")}
         });
         let envelope = serde_json::json!({"format":"nefor.mag","version":4,"kind":"program",
             "program":{"initial":artifact,"operations":[]}});
         let modification = artifact_modification(&envelope).expect("valid artifact");
-        assert_eq!(modification["actors"][0]["factory"], "nefor.factory.llm");
+        assert_eq!(
+            modification["actors"][0]["factory"],
+            "nefor.factory.model-turn"
+        );
         assert_eq!(
             modification["actors"][0]["type_arguments"],
             serde_json::json!([])
@@ -985,7 +488,7 @@ mod tests {
     fn artifact_boundary_preserves_structural_result_metadata() {
         let artifact = serde_json::json!({
             "types": {},
-            "actors": [{"id": "answer", "factory": "nefor.factory.llm", "type_arguments": [], "input":port("answer","in"), "outputs":[port("answer","out")],
+            "actors": [{"id": "answer", "factory": "nefor.factory.model-turn", "type_arguments": [], "input":port("answer","in"), "outputs":[port("answer","out")],
                 "params": {"$mag": "packed-value", "value": {}}}],
             "routes": [], "messages": [], "nodes": [], "kills": [],
             "result": {"from": {
@@ -1024,7 +527,7 @@ mod tests {
     fn assessed_overlay_only_composes_model_context() {
         use serde_json::json;
         let program = DecodedProgram {
-            initial: json!({"actors": [{"id":"a", "factory":"nefor.factory.llm"}]}),
+            initial: json!({"actors": [{"id":"a", "factory":"nefor.factory.model-turn"}]}),
             operations: vec![
                 json!({"id":"op", "template":{"actors":[{"slot":"x","factory":"nefor.factory.run-tool"}]}}),
             ],
@@ -1100,7 +603,7 @@ mod tests {
             "actors": [
                 {
                     "id": "typed",
-                    "factory": "nefor.factory.structured-output",
+                    "factory": "nefor.factory.structured-turn",
                     "params": {
                         "schema": original,
                         "provider": "mock-provider",
@@ -1111,7 +614,7 @@ mod tests {
                 },
                 {
                     "id": "direct",
-                    "factory": "nefor.factory.llm",
+                    "factory": "nefor.factory.model-turn",
                     "params": {
                         "model_profile": {"present": true, "value": "fast"}
                     }
@@ -1315,14 +818,7 @@ mod project_build_tests {
     use serde_json::json;
 
     fn host() -> crate::rust_runtime::RustRuntime {
-        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        crate::rust_runtime::RustRuntime::load(
-            &crate::work_host(),
-            &[root.join("../../lua")],
-            // Kernel factories write drafts under the data root; keep them out of the source tree.
-            concat!(env!("CARGO_TARGET_TMPDIR"), "/mag-data").to_owned(),
-        )
-        .unwrap()
+        crate::test_runtime()
     }
 
     pub(super) async fn build(
@@ -1603,13 +1099,7 @@ mod project_build_tests {
         let registry: &'static crate::graph::registry::Registry = Box::leak(Box::new(
             crate::graph::registry::Registry::example().unwrap(),
         ));
-        let lacking = crate::rust_runtime::RustRuntime::load_with_registry(
-            &crate::work_host(),
-            &[manifest.join("../../lua")],
-            concat!(env!("CARGO_TARGET_TMPDIR"), "/mag-data").to_owned(),
-            registry,
-        )
-        .unwrap();
+        let lacking = crate::rust_runtime::RustRuntime::new(registry).unwrap();
         // The first build under this registry caches the artifact; the
         // second is a hit, and preflight still rejects it.
         let first = build(&lacking, request.clone()).await;
@@ -1679,13 +1169,7 @@ artifact(Envelope {{
 }})"#
     );
     std::fs::write(project.path().join("main.mag"), source).unwrap();
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let host = crate::rust_runtime::RustRuntime::load(
-        &crate::work_host(),
-        &[root.join("../../lua")],
-        concat!(env!("CARGO_TARGET_TMPDIR"), "/mag-data").to_owned(),
-    )
-    .unwrap();
+    let host = crate::test_runtime();
     let request = serde_json::json!({"project_root":project.path(), "entry":"main.mag", "cache_dir":cache.path()});
     let mut hash = None;
     for status in ["miss", "hit"] {
@@ -1707,14 +1191,7 @@ mod execute_tests {
     use serde_json::json;
 
     fn host() -> crate::rust_runtime::RustRuntime {
-        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        crate::rust_runtime::RustRuntime::load(
-            &crate::work_host(),
-            &[root.join("../../lua")],
-            // Kernel factories write drafts under the data root; keep them out of the source tree.
-            concat!(env!("CARGO_TARGET_TMPDIR"), "/mag-data").to_owned(),
-        )
-        .unwrap()
+        crate::test_runtime()
     }
 
     fn compile(host: &crate::rust_runtime::RustRuntime, source: &str) -> Value {
@@ -1746,7 +1223,6 @@ compile_graph(script("pending", ShellScriptParams {script: "true", cwd: ".", tim
         );
         let (tx, mut rx) = mpsc::channel(128);
         let mut active = ActiveExecutes::new();
-        let mut bridge = CapabilityBridge::new("gate");
         for (run_id, parent, source, principal) in [
             ("root", None, "agentic-loop", "lead"),
             ("child", Some("root"), "lead-workflow", "subagent"),
@@ -1768,7 +1244,7 @@ compile_graph(script("pending", ShellScriptParams {script: "true", cwd: ".", tim
                 request.as_object().unwrap(),
                 Some(run_id),
                 &KeptPrograms::new(),
-                (&host, &mut active, &mut bridge),
+                (&host, &mut active),
             )
             .await
             .unwrap();
@@ -1789,16 +1265,9 @@ compile_graph(script("pending", ShellScriptParams {script: "true", cwd: ".", tim
             "artifact": {"format": "nefor.mag", "version": 4, "kind": "delta",
                 "delta": {"types": {}, "actors": [], "routes": [], "messages": [], "nodes": [], "kills": []}}
         }).as_object().unwrap().clone();
-        handle_apply(
-            &tx,
-            &apply,
-            Some("reparent"),
-            &host,
-            &mut active,
-            &mut bridge,
-        )
-        .await
-        .unwrap();
+        handle_apply(&tx, &apply, Some("reparent"), &host, &mut active)
+            .await
+            .unwrap();
         let error = rx.try_recv().unwrap();
         assert_eq!(error["kind"], "mag.error");
         assert_eq!(
@@ -1808,16 +1277,9 @@ compile_graph(script("pending", ShellScriptParams {script: "true", cwd: ".", tim
         assert!(rx.try_recv().is_err());
 
         apply.remove("parent_run_id");
-        handle_apply(
-            &tx,
-            &apply,
-            Some("continue"),
-            &host,
-            &mut active,
-            &mut bridge,
-        )
-        .await
-        .unwrap();
+        handle_apply(&tx, &apply, Some("continue"), &host, &mut active)
+            .await
+            .unwrap();
         let mut applied = false;
         while let Ok(body) = rx.try_recv() {
             assert_ne!(body["kind"], "mag.run_started");
@@ -1876,15 +1338,11 @@ compile_graph(script("pending", ShellScriptParams {script: "true", cwd: ".", tim
     fn config_only_factory_requires_dispatch_at_startup() {
         let mut node = stock_nodes().remove(0);
         node["name"] = json!("config-only");
+        node.as_object_mut().unwrap().remove("run");
         let load = |node: Value| {
             let registry =
                 crate::graph::registry::Registry::from_json(&json!([node]).to_string()).unwrap();
-            crate::rust_runtime::RustRuntime::load_with_registry(
-                &crate::work_host(),
-                &[PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../lua")],
-                concat!(env!("CARGO_TARGET_TMPDIR"), "/mag-data").to_owned(),
-                Box::leak(Box::new(registry)),
-            )
+            crate::rust_runtime::RustRuntime::new(Box::leak(Box::new(registry)))
         };
         let error = load(node.clone()).err().unwrap().to_string();
         assert!(
@@ -1943,16 +1401,9 @@ compile_graph(first_step *> exec("last", ProcessExecParams {argv: ["true"], cwd:
         let registry =
             crate::graph::registry::Registry::from_json(&serde_json::to_string(&nodes).unwrap())
                 .unwrap();
-        let host = crate::rust_runtime::RustRuntime::load_with_registry(
-            &crate::work_host(),
-            &[PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../lua")],
-            concat!(env!("CARGO_TARGET_TMPDIR"), "/mag-data").to_owned(),
-            Box::leak(Box::new(registry)),
-        )
-        .unwrap();
+        let host = crate::rust_runtime::RustRuntime::new(Box::leak(Box::new(registry))).unwrap();
         let (tx, mut rx) = mpsc::channel(128);
         let mut active = ActiveExecutes::new();
-        let mut bridge = CapabilityBridge::new("gate");
         let request = json!({
             "artifact": artifact, "run_id": "missing", "session_id": "registry-test",
             "principal": "lead", "conversation_id": "conversation",
@@ -1964,7 +1415,7 @@ compile_graph(first_step *> exec("last", ProcessExecParams {argv: ["true"], cwd:
             request.as_object().unwrap(),
             Some("exec"),
             &KeptPrograms::new(),
-            (&host, &mut active, &mut bridge),
+            (&host, &mut active),
         )
         .await
         .unwrap();
@@ -1988,14 +1439,13 @@ compile_graph(first_step *> exec("last", ProcessExecParams {argv: ["true"], cwd:
         let host = host();
         let (tx, mut rx) = mpsc::channel(4);
         let mut active = ActiveExecutes::new();
-        let mut bridge = CapabilityBridge::new("gate");
         handle_execute(
             &tx,
             "test",
             json!({"artifact":{}}).as_object().unwrap(),
             Some("rejected"),
             &KeptPrograms::new(),
-            (&host, &mut active, &mut bridge),
+            (&host, &mut active),
         )
         .await
         .unwrap();
@@ -2049,196 +1499,6 @@ compile_graph(first_step *> exec("last", ProcessExecParams {argv: ["true"], cwd:
     }
 }
 
-#[tokio::test]
-async fn mag_data_root_precedence() {
-    use std::{fs, path::Path, process::Stdio, time::Duration};
-    use tokio::io::{AsyncBufReadExt, BufReader};
-    use tokio::process::Command;
-    use tokio::time::timeout;
-
-    let temp = tempfile::tempdir().unwrap();
-    let kernel = temp.path().join("kernel.lua");
-    fs::write(
-        &kernel,
-        r#"
-        return {
-            name = nefor.json.encode({
-                data = nefor.fs.data_root(),
-                module = require("data_root_probe"),
-            }),
-            registry_approvals = function() return {} end,
-        }
-    "#,
-    )
-    .unwrap();
-    let explicit = temp.path().join("explicit data=local");
-    let relative = Path::new("-state");
-    let inherited = temp.path().join("inherited");
-    let xdg = temp.path().join("xdg");
-    let home = temp.path().join("home");
-    let lua = temp.path().join("shared lua");
-    for (tree, marker) in [
-        (temp.path().join(relative).join("nefor/lua"), "relative"),
-        (inherited.join("nefor/lua"), "inherited"),
-        (xdg.join("nefor/nefor/lua"), "xdg"),
-        (home.join(".local/share/nefor/nefor/lua"), "home"),
-        (lua.clone(), "shared"),
-    ] {
-        fs::create_dir_all(&tree).unwrap();
-        fs::write(
-            tree.join("data_root_probe.lua"),
-            format!("return '{marker}'"),
-        )
-        .unwrap();
-    }
-
-    // The path probe has no factory constructors.
-    let nodes = temp.path().join("nodes.json");
-    fs::write(&nodes, "[]").unwrap();
-    let observe = |args: &[&Path], data_env: &Path, xdg_env: &Path| {
-        let mut command = Command::new(crate::PathBuf::from(env!("CARGO_BIN_EXE_mag-plugin")));
-        let mut child = command
-            .current_dir(temp.path())
-            .arg("--nodes")
-            .arg(&nodes)
-            .args(args)
-            .env("NEFOR_DATA_DIR", data_env)
-            .env("XDG_DATA_HOME", xdg_env)
-            .env("HOME", &home)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .kill_on_drop(true)
-            .spawn()
-            .unwrap();
-        async move {
-            timeout(Duration::from_secs(10), async {
-                let mut stdout = BufReader::new(child.stdout.take().unwrap()).lines();
-                let Some(line) = stdout.next_line().await.unwrap() else {
-                    panic!("MAG exited before ready: {}", child.wait().await.unwrap());
-                };
-                assert_eq!(
-                    serde_json::from_str::<serde_json::Value>(&line).unwrap(),
-                    serde_json::json!({"ready": true})
-                );
-                let hello: serde_json::Value =
-                    serde_json::from_str(&stdout.next_line().await.unwrap().unwrap()).unwrap();
-                assert_eq!(hello["kind"], "mag.hello");
-                serde_json::from_str::<serde_json::Value>(hello["kernel"].as_str().unwrap())
-                    .unwrap()
-            })
-            .await
-            .expect("MAG startup timed out")
-        }
-    };
-    let empty = Path::new("");
-    let explicit_arg = format!("--data-root={}", explicit.display());
-    for (args, data_env, xdg_env, data, marker) in [
-        (
-            vec![
-                Path::new("--kernel"),
-                &kernel,
-                Path::new("--data-root=-state"),
-            ],
-            inherited.as_path(),
-            xdg.as_path(),
-            relative.to_owned(),
-            "relative",
-        ),
-        (
-            vec![
-                Path::new("--kernel"),
-                &kernel,
-                Path::new(&explicit_arg),
-                Path::new("--lua-root"),
-                &lua,
-            ],
-            inherited.as_path(),
-            xdg.as_path(),
-            explicit.clone(),
-            "shared",
-        ),
-        (
-            vec![Path::new("--kernel"), &kernel],
-            inherited.as_path(),
-            xdg.as_path(),
-            inherited.clone(),
-            "inherited",
-        ),
-        (
-            vec![
-                Path::new("--kernel"),
-                &kernel,
-                Path::new("--tool-gate"),
-                Path::new("--data-root=other"),
-            ],
-            inherited.as_path(),
-            xdg.as_path(),
-            inherited.clone(),
-            "inherited",
-        ),
-        (
-            vec![Path::new("--kernel"), &kernel],
-            empty,
-            xdg.as_path(),
-            xdg.join("nefor"),
-            "xdg",
-        ),
-        (
-            vec![Path::new("--kernel"), &kernel],
-            empty,
-            empty,
-            home.join(".local/share/nefor"),
-            "home",
-        ),
-    ] {
-        let observed = observe(&args, data_env, xdg_env).await;
-        assert_eq!(
-            observed,
-            serde_json::json!({"data": data, "module": marker})
-        );
-    }
-}
-
-#[tokio::test]
-async fn mag_data_root_invalid_value_is_reported_before_ready() {
-    use std::ffi::OsStr;
-    use std::process::Stdio;
-    use std::time::Duration;
-    use tokio::{process::Command, time::timeout};
-
-    let missing = "--data-root requires a non-empty path in the form --data-root=<path>";
-    let cases = [
-        (OsStr::new("--data-root"), missing),
-        (OsStr::new("--data-root="), missing),
-        #[cfg(unix)]
-        (
-            {
-                use std::os::unix::ffi::OsStrExt;
-                OsStr::from_bytes(b"--data-root=\xFF")
-            },
-            "launch arguments must be valid UTF-8",
-        ),
-    ];
-    for (arg, message) in cases {
-        let output = timeout(
-            Duration::from_secs(10),
-            Command::new(crate::PathBuf::from(env!("CARGO_BIN_EXE_mag-plugin")))
-                .arg(arg)
-                .env("RUST_LOG", "off")
-                .stdin(Stdio::null())
-                .kill_on_drop(true)
-                .output(),
-        )
-        .await
-        .expect("MAG did not reject the argument promptly")
-        .unwrap();
-        assert_eq!(output.status.code(), Some(1));
-        assert!(output.stdout.is_empty());
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(stderr.contains(message), "{arg:?}: {stderr}");
-    }
-}
-
 #[cfg(test)]
 mod contract_snapshot {
     use super::*;
@@ -2248,14 +1508,9 @@ mod contract_snapshot {
     #[test]
     fn exported_contracts_and_approvals_match_the_frozen_snapshot() {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        let host = crate::rust_runtime::RustRuntime::load_with_registry(
-            &crate::work_host(),
-            &[root.join("../../lua")],
-            concat!(env!("CARGO_TARGET_TMPDIR"), "/mag-data").to_owned(),
-            Box::leak(Box::new(
-                crate::graph::registry::Registry::example().unwrap(),
-            )),
-        )
+        let host = crate::rust_runtime::RustRuntime::new(Box::leak(Box::new(
+            crate::graph::registry::Registry::example().unwrap(),
+        )))
         .unwrap();
         let exported = serde_json::json!({
             "contracts": host.registry_contracts().unwrap(),
@@ -2272,3 +1527,22 @@ mod contract_snapshot {
 
 #[path = "../../../tests/mag_checkout.rs"]
 mod mag_checkout;
+
+#[test]
+fn draft_schema_reports_parse_and_type_errors_separately() {
+    let mut request = serde_json::json!({"kind":"mag.schema", "id":"draft",
+        "schema":{"version":mag::schema::SCHEMA_VERSION,"root":{"kind":"bool"}}});
+    let ask = |request: &Value| Value::Object(schema_result(request.as_object().unwrap()));
+    let offer = ask(&request);
+    assert_eq!(offer["kind"], "mag.schema_result");
+    assert_eq!(offer["id"], "draft");
+    assert_eq!(offer["json_schema"]["type"], "boolean");
+    request["source"] = Value::from("[");
+    assert_eq!(ask(&request)["validation"]["error"]["excerpt"], "[");
+    request["source"] = Value::from("123");
+    assert!(ask(&request)["validation"]["violations"][0].is_object());
+    request["source"] = Value::from("false");
+    assert_eq!(ask(&request)["validation"]["value"], false);
+    request["schema"] = Value::Null;
+    assert!(ask(&request)["error"].is_string());
+}

@@ -1,4 +1,5 @@
-package.path = table.concat({ ROOT .. "/examples/nefor-agent/?.lua", ROOT .. "/lua/?.lua", ROOT .. "/lua/?/init.lua",
+package.path = table.concat({ ROOT .. "/examples/nefor-agent/?.lua",
+  ROOT .. "/examples/nefor-agent/?/init.lua", ROOT .. "/lua/?.lua", ROOT .. "/lua/?/init.lua",
   ROOT .. "/plugins/tool-gate/lua/?.lua", ROOT .. "/plugins/tool-gate/lua/?/init.lua", package.path }, ";")
 local actor = require("core.actor")
 actor.install()
@@ -51,7 +52,7 @@ end
 
 local mag = require("nodes.mag_process")({
   BIN .. "/mag-plugin", "--nodes", ROOT .. "/examples/nefor-agent/nodes/declarations.json",
-  "--lua-root", ROOT .. "/lua", "--tool-gate", "tool-gate", "--file-tool-source", "basic-tools",
+  "--tool-gate", "tool-gate", "--file-tool-source", "basic-tools",
 }, settlements, require("libs.compositors.private-tool-replies").new { source = "basic-tools" })
 local delayed_approvals = {}
 local canceled, detached = false, false
@@ -128,8 +129,9 @@ if CASE == "alternate-owner" then
 end
 actor.spawn(basic)
 watch(basic)
-actor.spawn(mag.node(require("nodes.nudges")))
-actor.spawn(mag.node(require("nodes.model_turn"), require("nodes.turn.tools").registered({ advertised })))
+for _, node in ipairs(require("nodes")(mag, actions.name, require("nodes.turn.tools").registered({ advertised }), 5)) do
+  actor.spawn(node)
+end
 
 local popup, ready, registered, started, killed, drained = nil, false, false, false, false, false
 local mixed_first, mixed_sibling, sibling_settled

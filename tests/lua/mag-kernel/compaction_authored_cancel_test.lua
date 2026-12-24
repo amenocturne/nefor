@@ -1,46 +1,35 @@
-local make = dofile(package.searchpath("kinds", package.path):match("^(.*)/") .. "/../../../../tests/lua/mag-kernel/compaction_boundary_fixture.lua")
-local thresholds = { soft_percent = 60, step_percent = 10, hard_percent = 90 }
-local function eq(a, b) assert(a == b, tostring(a) .. " ~= " .. tostring(b)) end
-local function last(out, kind)
-  for i = #out, 1, -1 do if out[i].kind == kind then return out[i] end end
+local turn = dofile(_repo_root .. "/tests/lua/mag-kernel/turn_fixture.lua")
+local t = turn { provider = "mock", tools = {}, live = true, policy = { constructor = "Thresholds",
+  value = { soft_percent = 60, step_percent = 10, hard_percent = 90 } } }
+local function begin(id, occurrence, model)
+  local absent = { present = false, value = "" }
+  t.fire(id, "Begin", { turn_id = id, occurrence = occurrence,
+    selection = { provider = "mock", model = model, reasoning_effort = absent, provider_options = {} },
+    messages = {{ content = id, submission_ids = nefor.json.mark_array({}),
+      delivery_id = absent, input_cause = absent, authored_prompt = { present = true, value = id } }} })
 end
-local function count(out, kind)
-  local n = 0; for _, m in ipairs(out) do if m.kind == kind then n = n + 1 end end; return n
-end
--- An authored StopTurn is not actor teardown. Hold the hard automatic
--- compaction's receipt and prove a stale success cannot revive that turn.
-do
-  local t = make(thresholds, 95, "supported", nil, true)
-  local function deliver(value)
-    return t.transport.raw.deliver({ messages = {{ message = { value = value } }} })
+begin("seed", 1, "offline")
+t.event { event = "completed", result = { text = "answer", usage = { total_tokens = 95 } } }
+assert(#t.operations == 0)
+begin("old", 2, "offline")
+local operation = assert(t.operations[1])
+assert(#t.requests == 1)
+t.fire("unrelated", "StopTurn", { turn_id = "other", reason = "unrelated" })
+assert(#t.operations == 1)
+t.fire("stop", "StopTurn", { turn_id = "old", reason = "addressed stop" })
+assert(t.operations[2].kind == "conversation.context.compact.cancel")
+assert(t.operations[2].request_id == operation.request_id)
+t.step { kind = "conversation.context.compact.accepted", request_id = operation.request_id, conversation_id = "worker" }
+t.step { kind = "conversation.fact.recorded", event = { kind = "context_compaction_completed",
+  conversation_id = "worker", request_id = operation.request_id } }
+assert(#t.requests == 1)
+begin("fresh", 3, "new")
+assert(#t.requests == 2 and t.requests[2].model == "new")
+local interruptions = 0
+for _, fact in ipairs(t.facts) do
+  if fact.kind == "turn_interrupted" then
+    assert(fact.turn_id == "old")
+    interruptions = interruptions + 1
   end
-  local function absent() return { present = false, value = "" } end
-  local function begin(id, text)
-    deliver { constructor = "Begin", value = { turn_id = id, occurrence = id == "old" and 1 or 2,
-      selection = { provider = "p", model = "m", reasoning_effort = absent(), provider_options = {} },
-      messages = {{ content = text, submission_ids = nefor.json.mark_array({}),
-        delivery_id = absent(), input_cause = absent(), authored_prompt = { present = true, value = text } }} } }
-  end
-  begin("old", "old turn waits at hard compaction")
-  t.transport.pump("request_compaction")
-  local stale = assert(t.transport.pending_compact)
-  local operation = assert(t.op())
-  eq(count(t.out, "capability.invoke"), 0)
-  deliver { constructor = "StopTurn", value = { turn_id = "other", reason = "unrelated" } }
-  eq(#t.transport.queue, 0)
-  eq(count(t.facts, "turn_interrupted"), 0)
-  deliver { constructor = "StopTurn", value = { turn_id = "old", reason = "addressed stop" } }
-  local cancel = assert(t.transport.pump("cancel_compaction"))
-  eq(cancel.args.request_id, operation.request_id)
-  eq(count(t.facts, "turn_interrupted"), 1)
-  eq(last(t.facts, "turn_interrupted").turn_id, "old")
-  stale.done({ kind = "Ok", value = { status = "compacted", request_id = operation.request_id } })
-  eq(count(t.out, "capability.invoke"), 0)
-  t.transport.pump() -- manager cancellation accepted in the deferred facet
-  t.view.latest_response_usage = nil
-  begin("fresh", "human submitted a fresh turn")
-  t.transport.pump()
-  eq(count(t.out, "capability.invoke"), 1)
-  eq(count(t.facts, "turn_interrupted"), 1)
-  eq(last(t.facts, "turn_started").turn_id, "fresh")
 end
+assert(interruptions == 1)

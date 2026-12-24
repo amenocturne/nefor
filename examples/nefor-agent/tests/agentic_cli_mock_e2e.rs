@@ -2481,8 +2481,8 @@ fn unusable_tool_call_answers_with_the_callers_available_tools() {
     // Neither unusable first call entered the history the next requests were
     // built from: each model was told, and went on.
     for reason in [
-        "invalid JSON arguments for bash. No calls were executed.",
-        "was not executed because function.arguments must be a JSON object",
+        "invalid JSON arguments for bash (",
+        "expected object arguments for bash. No calls were executed.",
     ] {
         assert!(persisted.contains(reason), "{reason}");
     }
@@ -3740,7 +3740,7 @@ fn verify_deferred_worker(overtake: bool) {
         })
         .expect("deferred reply must retain the originating capability id");
     let owner = &invocation["invocation"];
-    assert_eq!(owner["deferred_reply"], true);
+    assert!(owner["deferred_input"].is_string());
     assert_eq!(owner["principal"], "subagent");
     assert_eq!(owner["session_id"], session);
     let nudges: Vec<_> = bodies
@@ -4206,11 +4206,9 @@ end
                 rows[popup]["id"]
             );
             one("tool-gate.mode_changed");
-            assert!(
-                positions("basic-tools.file.execute").is_empty()
-                    && positions("tool.result").is_empty(),
-                "{trace}"
-            );
+            assert!(positions("basic-tools.file.execute").is_empty(), "{trace}");
+            // The tool never answered; MAG says so to the node that runs it.
+            assert_eq!(rows[one("tool.result")]["unanswered"], true, "{trace}");
             assert_eq!(edited, "seed");
             assert!(feedback.contains("service unavailable"), "{feedback}");
         } else {
@@ -4998,7 +4996,7 @@ fn standalone_image_terminal_resolves_exact_png_from_bus() {
     assert_eq!(decoded, expected);
 
     // A real second engine opens the same session and starts the same local
-    // counters. Reuse the two names but not their bytes.
+    // counters for actions. Reuse the two names but not their bytes.
     let session_id = path.file_stem().unwrap().to_str().unwrap();
     let new_files = ["witness.png", "other/witness.png"];
     for (name, suffix) in new_files.iter().zip([b"third", b"four!"]) {
@@ -5064,7 +5062,6 @@ fn standalone_image_terminal_resolves_exact_png_from_bus() {
     let mut actions = Vec::new();
     let mut repeated_action = None;
     for (offset, (old, new)) in refs.iter().zip(fresh_refs).enumerate() {
-        assert_eq!(old["capability_id"], new["capability_id"]);
         assert_ne!(old["occurrence"], new["occurrence"]);
         let old_source = env(&all[sources[offset]])["body"].clone();
         let new_source = all[rows.len()..new_terminal]
@@ -5083,18 +5080,6 @@ fn standalone_image_terminal_resolves_exact_png_from_bus() {
         if old_source["id"] == new_source["id"] {
             repeated_action = Some((offset, new_source["id"].clone()));
         }
-        let gate_id = |slice: &[Value], reference: &Value| {
-            slice
-                .iter()
-                .map(env)
-                .find(|e| {
-                    e["body"]["kind"] == "basic-tools.file.execute"
-                        && e["body"]["id"] == reference["capability_id"]
-                })
-                .unwrap()["body"]["id"]
-                .clone()
-        };
-        assert_eq!(gate_id(&rows, old), gate_id(&all[rows.len()..], new));
         let old_bytes = old_source["output"]["data"].as_str().unwrap();
         let new_bytes = new_source["output"]["data"].as_str().unwrap();
         assert_ne!(old_bytes, new_bytes);

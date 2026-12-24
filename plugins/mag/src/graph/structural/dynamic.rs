@@ -299,7 +299,6 @@ impl All {
         self.stream.complete(event.sequence);
         ok(vec![json!({
             "kind": PROVIDER_INPUT, "from": id, "value": {"content": content},
-            "messages": [{"role": "user", "content": content}],
         })])
     }
 

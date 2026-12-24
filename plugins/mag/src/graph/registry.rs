@@ -132,7 +132,7 @@ impl Registry {
         })
     }
 
-    /// The event kind for work performed outside the embedded host.
+    /// The event kind for work performed in config.
     pub(crate) fn send(&self, factory: &str) -> Option<&str> {
         self.declaration(factory)?.get("run")?.get("send")?.as_str()
     }

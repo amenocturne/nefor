@@ -1,150 +1,55 @@
 -- Compare what the provider's client is asked, not the recorded facts: the
 -- provider's actor can drop content after it has been recorded.
-local kernel = assert(package.searchpath("kinds", package.path)):match("^(.*)/")
-local root = kernel .. "/../../../.."
-local Async = dofile(root .. "/tests/lua/mag-kernel/async_compaction_fixture.lua")
-local boundary = require("factories.provider-boundary")
-local tool_result = require("factories.tool-result")
+local root = _repo_root
+local turn = dofile(root .. "/tests/lua/mag-kernel/turn_fixture.lua")
+local messages_api = require("nodes.turn.messages")
 local service_lib = require("libs.conversation-manager.service")
-local runtime = require("libs.conversation-manager.runtime")
 local conversation_protocol = require("nefor.conversation_protocol")
-local provider_protocol = require("nefor.provider_protocol")
 local model_context = require("libs.model-context")
 local json = nefor.json
-
-local function turn(message)
-  return { shape = "single", messages = {
-    { from = "upstream", tag = "generic-provider.ProviderOut", message = message },
-  } }
-end
+nefor.log = { warn = function() end }
 
 local function continuation_request(results, label, history, following)
-  local service = service_lib.new()
-  local reader = service:reader()
-  local persisted = {}
-  local requests, errors, facts, replies = {}, {}, {}, {}
-  local provider = require("libs.compositors.provider").agent_side("parity", {
+  local requests, errors, replies = {}, {}, {}
+  local t = turn { history = history, provider = "parity", tools = { "read" }, inspector_transport = {
+    take_request = function(_, env) return env.body.request end,
+    publish_reply = function(reply) replies[#replies + 1] = reply end,
+  } }
+  t.set_provider(require("libs.compositors.provider").agent_side("parity", {
     stream = function(_, request)
       requests[#requests + 1] = request
       return { cancel = function() end }
     end,
-  }, { conversations = reader })
+  }, { conversations = t.reader }))
   local function now() return "test" end
   nefor.engine = {
     now = now,
     send = function(payload) errors[#errors + 1] = payload end,
   }
-  local manager = runtime.build {
-    inspector_transport = {
-      take_request = function(_, env) return env.body.request end,
-      publish_reply = function(reply) replies[#replies + 1] = reply end,
-    },
-    service = service, now = now,    emit = function(payload)
-      local event = json.decode(payload)
-      if event.body.kind == conversation_protocol.fact_recorded.kind then
-        facts[#facts + 1] = event.body.event
-        persisted[#persisted + 1] = payload
-      elseif event.body.kind == conversation_protocol.tool_result_reply.kind then
-        replies[#replies + 1] = event.body
-      elseif event.body.kind == provider_protocol.generate.kind then
-        provider.handle(event.body)
-      elseif event.body.kind == conversation_protocol.fact_rejected.kind
-          or event.body.kind == provider_protocol.invoke_rejected.kind then
-        error(payload)
-      end
-    end,
-  }
-  local function send(body)
-    if body.kind == conversation_protocol.tool_result_request.kind then
-      body = conversation_protocol.inspector_request_pending { request = body }
-    end
-    manager.receive_msg { origin = "mag", payload = json.encode({
-      type = "event", from = "mag", ts = now(), body = body,
-    }) }
+  if history then
+    t.fire("first", "Left", "read")
+    return requests[1].messages
   end
-
-  local id = "parity.llm"
-  local conversation_id = id .. ":conversation"
-  local transport = Async.new({
-    prepare = function() return { kind = "Ready", capability = { kind = "supported" } } end,
-    barrier = function(args) return { watermark = assert(reader:watermark(args.conversation_id)) } end,
-    read = function(args) return reader:context(args.conversation_id, args) end,
-  })
-  local store = require("work-run").result_store()
-  local invocations, calls_event, prepared, observation = {}, nil, nil, nil
-  local instance = assert(boundary.construct(id, {
-    provider = "parity", model = "offline", history = history, output_type = "text-answer-id",
-    error_type = "agent-error-id", provider_error_type = "provider-error-id",
-    tool_approval_policy = { constructor = "Default" }, compaction_policy = { constructor = "Disabled" },
-  }, function(message)
-    if message.kind == "generic-tool.ToolCalls" then calls_event = message end
-    if message.kind ~= "capability.invoke" then return end
-    invocations[#invocations + 1] = message.ref
-    -- Stand in for the MAG process bridge; the context itself travels only
-    -- as facts, and the real manager/compositor build the provider request.
-    local request = provider_protocol.invoke_requested(message.request)
-    request.provider, request.request_id = message.capability, message.ref
-    send(request)
-  end, {
-    full_turn = following ~= nil,
-    conversation = { take_results = store.take_results, id = conversation_id, turn_id = id .. ":turn",
-      provenance = { actor_id = id, run_id = id .. ":run" },
-      emit = function(fact) send(conversation_protocol.fact_append { fact = fact }) end },
-    compaction = transport.facet,
-    on_tool_calls = function(_, _, calls)
-      for i, call in ipairs(calls) do
-        local result = results[i]
-        if result.local_result then
-          call.runtime_result = result.output
-          call.runtime_output_path = result.output_path
-        end
-      end
-    end,
-  }))
-  transport.wrap(instance)
-  if following then instance.deliver(turn({ value = { constructor = "Left", value = "read" } }))
-  else instance.deliver(turn({ messages = { { role = "user", content = "read" } } })) end
-  assert(#requests == 1, label .. ": no initial provider request: " .. table.concat(errors, "\n"))
-
-  if history then return requests[1].messages end
+  t.fire("first", "Left", "read")
+  assert(#requests == 1, table.concat(errors))
   local calls = {}
   for i, result in ipairs(results) do
     calls[i] = { id = result.id, name = result.name, arguments = { path = result.id } }
   end
-  instance.deliver({ kind = "reply", ref = invocations[1], result = { tool_calls = calls } })
-  local adapter = require("tool-result").construct("parity.tool-result", {}, function(message, observed)
-    if message.kind == "generic-provider.ProviderOut" then
-      observation = observed
-      prepared = json.decode(json.encode(message))
-      instance.deliver(turn(prepared))
-    end
-  end, store)
-  local external = {}
-  for _, result in ipairs(results) do
-    if not result.local_result then external[#external + 1] = result end
-  end
-  local handle = { executor = "worker.run-tool", firing_id = "firing:1", results = json.mark_array({}) }
-  for i, result in ipairs(external) do
-    handle.results[i] = { id = result.id, name = result.name, origin = { constructor = "Conversation", value = conversation_id },
-      settlement = { constructor = result.error and "Failed" or "Returned", value = result.id } }
-  end
-  store.remember_results(handle, json.mark_array(external))
-  if following then
-    instance.deliver(turn({ value = { constructor = "Right", value = {
-      feedback = handle, following = following,
-    } } }))
-  else
-    adapter.deliver({ firing_id = "firing:2", messages = { { message = { value = handle } } } })
-  end
-
+  t.event { event = "completed", result = { tool_calls = calls } }
+  local batch = t.done.first.value
+  local handle = t.feedback(results, following)
+  local prepared = assert(messages_api.of_results(batch.calls, results, {}))
+  local function send(body) t.send(conversation_protocol.inspector_request_pending { request = body }) end
+  local invocations = { t.requests[1].request_id, t.requests[2].request_id }
   assert(#requests == 2, label .. ": no unique continuation request: " .. table.concat(errors, "\n"))
   local request = requests[2]
   assert(invocations[2] ~= invocations[1], label .. ": expected a continuation request of its own")
-  if label == "batch" or label == "mixed-error" then
+  if (label == "batch" or label == "mixed-error") then
     dofile(root .. "/tests/lua/mag-kernel/inspector_parity_fixture.lua")(
-      send, replies, id .. ":run", conversation_id, calls_event, external, handle, prepared, request.messages)
+      send, replies, "run", "worker", batch, results, handle, prepared, request.messages)
   end
-  return request.messages, facts, prepared, persisted, conversation_id, observation, send, replies
+  return request.messages, t.facts, prepared, t.persisted, "worker", handle, send, replies
 end
 
 local function result(id, lines)
@@ -156,11 +61,8 @@ local function result(id, lines)
     output_path = "/sessions/parity/mag/runs/run-1/read-" .. id .. ".output" }
 end
 
--- Compact baseline: literal marker and the two zero-based byte offsets in
--- the original input. Rejoin the input slices and marker for whole-string equality.
 local large = result("a", 1600)
 local local_large = result("bb", 1700)
-local_large.local_result = true
 local cases = {
   { label = "single", results = { large }, golden = {
     { 24448, 35050, "[output truncated: original 43200 bytes; omitted 10602 bytes at zero-based half-open range [24448, 35050). Full output: /sessions/parity/mag/runs/run-1/read-a.output]" },
@@ -262,7 +164,7 @@ do
       if message.role == "tool" then replay_rows[message.tool_call_id] = message.content end
     end
     local transport, total = {}, 0
-    for _, message in ipairs(prepared.value.content) do transport[message.tool_call_id] = message end
+    for _, message in ipairs(prepared) do transport[message.tool_call_id] = message end
     for i, r in ipairs(case.results) do
       assert(provider_rows[r.id] == expected[i], "provider bytes changed for " .. r.id)
       assert(replay_rows[r.id] == expected[i], "replay bytes changed for " .. r.id)
@@ -288,9 +190,9 @@ do
     { id = "empty-error", name = "read", error = "" },
     { id = "empty-output", name = "read", output = "" },
   }, "empty-settlements")
-  assert(observation.value.content[1].status == "error" and observation.value.content[2].status == "ok",
+  assert(observation.results[1].settlement.constructor == "Failed" and observation.results[2].settlement.constructor == "Returned",
     "an empty error and an empty success must have different observation statuses")
-  assert(prepared.value.content[1].error == "" and prepared.value.content[1].content == nil)
+  assert(prepared[1].error == "" and prepared[1].content == nil)
   assert(messages[3].content == "[tool error] " and messages[4].content == "",
     "only the empty error must carry the provider-facing error prefix")
   local settlements = {}
@@ -336,7 +238,7 @@ do
   })
   local entries = {}
   for i, peer in ipairs(peers) do
-    entries[i] = require("libs.conversation-facts").tool_context_entry(assert(tool_result.prepare_raw(peer)))
+    entries[i] = require("libs.conversation-facts").tool_context_entry(assert(messages_api.of_results({ peer }, { peer }, {})[1]))
   end
   entries[4] = { value = workflow_a, output_path = "fixture/workflow-a" }
   entries[5] = { value = workflow_b, output_path = "fixture/workflow-b" }

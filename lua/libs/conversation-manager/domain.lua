@@ -10,7 +10,7 @@ local roles = { system = true, user = true, assistant = true, tool = true }
 local completion_deliveries = { sync = true, async = true }
 -- A message's transcript disposition. "transcript" is ordinary conversation;
 -- "diagnostic" is model context that no surface renders as conversation (a
--- rejected structured-output attempt and its correction prompt). "discarded"
+-- rejected attempt at an answer and its correction prompt). "discarded"
 -- is an abandoned provider attempt retained only for audit: it appears in the
 -- conversation projection but never in model context or a surface.
 local visibilities = { transcript = true, diagnostic = true, discarded = true }

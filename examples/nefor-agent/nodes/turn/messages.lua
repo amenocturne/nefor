@@ -55,14 +55,9 @@ function on.Left(text) return { { role = "user", content = text } } end
 function on.Messages(value) return value.messages end
 function on.Followup(nudges) return M.with_nudges({}, nudges) end
 
--- A task that isn't text. The messages it was turned into travel beside it.
-function on.Projected(task, metadata)
-  return metadata[1].messages or { { role = "user", content = task.content } }
-end
-
 -- The prompt a firing brings.
 function M.of(firing)
-  return on[firing.input.constructor](firing.input.value, firing.metadata)
+  return on[firing.input.constructor](firing.input.value)
 end
 
 local function of_result(result)
@@ -83,8 +78,6 @@ end
 -- The results of a turn's calls and the nudges that came with them, or an error
 -- when they aren't the results of those calls: then the graph is wired wrong.
 function M.of_results(calls, results, nudges)
-  if #results < #calls then return nil, "Tool result batch has fewer results than pending calls" end
-  if #results > #calls then return nil, "Tool result batch has more results than pending calls" end
   local messages = {}
   for i, call in ipairs(calls) do
     if results[i].id ~= call.id or results[i].name ~= call.name then

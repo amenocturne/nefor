@@ -1,7 +1,7 @@
 -- Firings and answers that stay off the bus (actors.lua says what else does).
 --
--- What a model or an inbox is given, and what it answers, can be a whole prompt or a
--- list of long results, and only MAG and the node need it. So the bus gets a receipt, and
+-- What the nodes of an agent are given, and what they answer, can be a whole prompt or
+-- a list of long results, and only MAG and the node need it. So the bus gets a receipt, and
 -- the body waits here until its reader comes to the receipt.
 --
 -- It isn't handed over at once: then it would overtake what was said on the bus
@@ -13,7 +13,11 @@ local M = {
   done = "graph.node.done.pending",  -- … and of its answer
 }
 
-local PRIVATE = { ["mag.model_turn"] = true, ["graph.node.nudges"] = true, ["graph.node.completion_nudges"] = true }
+local PRIVATE = {
+  ["mag.model_turn"] = true, ["graph.node.nudges"] = true, ["graph.node.completion_nudges"] = true,
+  ["graph.node.adapter"] = true, ["graph.node.run_tool"] = true,
+  ["mag.schema_result"] = true, -- what MAG says about the type of an answer
+}
 
 function M.new()
   local waiting = {} -- the bodies, by the token of their receipt

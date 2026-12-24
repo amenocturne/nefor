@@ -7,66 +7,20 @@ empty graph. The lead
 writes tiny MAG programs ad-hoc during sessions; this plugin turns them into
 running workflows.
 
-## Tool projection
-
-An agent's toolset names requested capabilities; its `tools` list is not a schema registry.
-MAG snapshots the configured tool gate's owner-qualified `tool.register`
-advertisement and attaches the matching descriptors to each provider request.
-Providers consume that request-local snapshot, while the original names remain
-the immutable allowlist enforced when a model invokes a tool. Names absent from
-the runtime advertisement are omitted from the model surface instead of
-failing the delegated run.
-
-A model that calls a name outside that surface is answered by the tool gate
-with ``unknown tool `x`; available tools: ...``. The run-tool actor sends every
-such call on with the agent's allowlist and `request_local_tools`, the names of
-the request-local tools (a typed agent's `write_output` and `submit_output`)
-its provider actor offered, so the list matches what the model was offered.
-
-Direct providers attach `model` and `duration_ms` to terminal observations and
-to usage observations when token usage exists. MAG projects those fields
-unchanged, so the chat surface can render per-turn model, elapsed time, and
-throughput without knowing which provider produced the response.
-
 ## Kernel
 
 The graph runtime (routing, topology, the actor inventory, operations, run
 contexts and the observer stream) is Rust, under `src/graph/`. The runtime runs
 the structural nodes itself (`src/graph/structural.rs`, declared in
 `src/graph/structural-nodes.json`); a node whose declaration names `run.send`
-runs in a config actor; other node work runs in Lua: the plugin ships that tree at `lua/mag-kernel/` (entry
-`lua/mag-kernel/work-host.lua`: the factory registry, the factories and each
-run's work). The embedded VM loads it at startup — configs no longer carry a
-kernel copy. Resolution order, highest precedence first:
-
-1. `--kernel <path>` (or `-k`) — explicit override for dev experiments and the
-   plugin's integration tests.
-2. `<lua-root>/../plugins/mag/lua/mag-kernel/work-host.lua` — the default. The
-   composition threads `--lua-root` (`NEFOR_ROOT/lua`); its parent is
-   `NEFOR_ROOT`, which carries the whole `plugins/` tree in every install mode
-   (dev checkout, `NEFOR_LOCAL_DIR` override, or the pm sparse-clone whose cone
-   includes `plugins`). No packaging step copies the kernel — it rides the same
-   tree the shared Lua libs do.
-
-The launcher passes the Lua host an ordered list of shared module roots:
-`--lua-root`, the `lua/` tree four levels
-above the kernel directory, then `<data-root>/nefor/lua`. The host searches
-its kernel-local modules before these roots and their `libs/` subdirectories.
-
-Use `--data-root=<path>` to pass an explicit data directory to `mag-plugin`.
-The example agent uses this same form so a relative path like `-state` is passed
-as a value, not a separate option. The path must be non-empty and valid UTF-8;
-a bare `--data-root` is also an error.
-MAG uses it for structured-output drafts and the existing `<data-root>/nefor/lua`
-fallback for shared Lua modules, not to locate the kernel itself. Standalone
-launches without the flag still select `NEFOR_DATA_DIR`, then
-`$XDG_DATA_HOME/nefor`, then `~/.local/share/nefor` (or `/tmp/nefor` when
-`HOME` is unset).
+runs in a config actor. Supply these declarations with `--nodes <path>`.
+The plugin sends each firing to the declared message kind and routes the
+outputs from the matching `graph.node.done`.
 
 ## Docs
 
 - [MAG inside Nefor](<../../mag/book/02. nefor/README.md>) — MAG as applied inside Nefor
-- [../../docs/architecture.md](../../docs/architecture.md) — the four execution layers and what lives where
+- [../../docs/architecture.md](../../docs/architecture.md) — the way from a prompt to its answer, and which file does what
 - [docs/actor-model.md](docs/actor-model.md) — actors, factories, lifecycle, contracts, signals
 - [docs/ir.md](docs/ir.md) — program/delta envelopes, the fold, firing, operations, application semantics
 - [docs/lowering.md](docs/lowering.md) — MAG graph libraries → modification: edges into routes, namespacing, shell defaults
@@ -121,9 +75,8 @@ failed storage lookup/publication instead reports `miss` and preserves successfu
 cold compilation. Diagnostics are outside the artifact and never affect its hash.
 Errors retain the existing error reply shape, without build diagnostics.
 
-Every build fetches fresh factory contracts. Their object keys are sorted at the
-Lua-to-JSON boundary because Lua table iteration order is process-local; contract
-array ordering and all values remain intact. The cache identity includes this
+Every build takes the factory contracts from the declarations MAG was started with,
+with their object keys sorted, so that equal contracts are equal bytes. The cache identity includes this
 complete host input, original project root, relative entry, effective ordered
 roots, manifest version, compiler options, and bytes of the running **mag-plugin**
 executable. Live execution model snapshots are not compile inputs. Cache placement

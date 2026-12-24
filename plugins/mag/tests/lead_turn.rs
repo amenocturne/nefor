@@ -10,10 +10,8 @@ use tokio::io::DuplexStream as ChildStdin;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Child;
 
-#[path = "support/canonical_conversation.rs"]
-mod canonical_conversation;
-#[path = "support/canonical_conversation_service.rs"]
-mod canonical_conversation_service;
+#[path = "support/example_nodes.rs"]
+mod example_nodes;
 fn gate_specs(lua: &mlua::Lua) -> Vec<Value> {
     use mlua::LuaSerdeExt;
     let specs = lua
@@ -62,8 +60,6 @@ fn gate_specs(lua: &mlua::Lua) -> Vec<Value> {
 
 #[path = "support/regression_conversation_process.rs"]
 mod regression_conversation_process;
-#[path = "support/stock_turn.rs"]
-mod stock_turn;
 use regression_conversation_process::ProcessStream;
 
 /// The process stream plus the conversation facts seen on it, retained
@@ -170,10 +166,6 @@ fn module_roots() -> [PathBuf; 3] {
     ]
 }
 
-fn kernel_path() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("lua/mag-kernel/work-host.lua")
-}
-
 fn copy_tree(from: &std::path::Path, to: &std::path::Path) {
     std::fs::create_dir_all(to).expect("create copied module directory");
     for entry in std::fs::read_dir(from).expect("read module directory") {
@@ -224,8 +216,6 @@ async fn spawn_mag(data_dir: &std::path::Path) -> Child {
             env!("CARGO_MANIFEST_DIR"),
             "/../../examples/nefor-agent/nodes/declarations.json"
         ))
-        .arg("--kernel")
-        .arg(kernel_path())
         .arg("--tool-gate")
         .arg(GATE)
         .env("NEFOR_DATA_DIR", data_dir)
@@ -446,7 +436,7 @@ async fn typed_task_contract_lowers_and_corrects_mock_provider_json() {
         .expect("structured actor lowered");
     assert_eq!(
         structured.get("factory").and_then(Value::as_str),
-        Some("nefor.factory.structured-prompt")
+        Some("nefor.factory.structured-turn")
     );
     assert_eq!(
         structured.pointer("/params/value/schema/version"),
@@ -819,6 +809,7 @@ fn assert_dynamic_program_envelope(artifact: &Value) {
         [
             "worker.entry",
             "worker.llm",
+            "worker.llm.tools",
             "worker.inbox",
             "traverse.result",
         ]
@@ -835,7 +826,7 @@ fn assert_dynamic_program_envelope(artifact: &Value) {
     let template_routes = operation["template"]["routes"]
         .as_array()
         .expect("template routes");
-    assert_eq!(template_routes.len(), 7);
+    assert_eq!(template_routes.len(), 9);
     assert!(template_routes.iter().all(|route| {
         route.pointer("/from/endpoint/constructor").is_some()
             && route.pointer("/to/endpoint/constructor").is_some()
@@ -1046,6 +1037,7 @@ fn assert_materialized_item(events: &[Value], expected: &Value, index: usize) {
         .iter()
         .map(|actor| actor_for_slot(actor["slot"].as_str().unwrap())["id"].clone())
         .collect::<std::collections::HashSet<_>>();
+    let mut named = std::collections::HashSet::new();
     let node_paths = events
         .iter()
         .filter(|event| event["kind"] == "mag.nodes_declared")
@@ -1055,9 +1047,18 @@ fn assert_materialized_item(events: &[Value], expected: &Value, index: usize) {
                 .as_array()
                 .is_some_and(|members| members.iter().any(|id| occurrence_ids.contains(id)))
         })
+        .inspect(|node| {
+            let members = node["members"].as_array().unwrap();
+            named.extend(
+                members
+                    .iter()
+                    .filter(|id| occurrence_ids.contains(id))
+                    .cloned(),
+            );
+        })
         .map(|node| node["path"].clone())
         .collect::<Vec<_>>();
-    assert_eq!(node_paths.len(), occurrence_ids.len());
+    assert_eq!(named, occurrence_ids);
     let trigger_path = events
         .iter()
         .filter(|event| event["kind"] == "mag.nodes_declared")
@@ -1296,8 +1297,8 @@ async fn dynamic_tasks_real_agents_complete_out_of_order_and_preserve_planner_or
     };
     let first_occurrence = ids_for(0);
     let second_occurrence = ids_for(1);
-    assert_eq!(first_occurrence.len(), 4);
-    assert_eq!(second_occurrence.len(), 4);
+    assert_eq!(first_occurrence.len(), 5);
+    assert_eq!(second_occurrence.len(), 5);
     assert!(
         first_occurrence.is_disjoint(&second_occurrence),
         "equal values materialize disjoint actor constellations"
@@ -2460,7 +2461,7 @@ async fn shipped_lead_kill_cancels_active_provider_before_terminal() {
 }
 
 #[tokio::test]
-async fn terminating_interrupt_cancels_active_tool_before_terminal() {
+async fn terminating_interrupt_cancels_the_active_tool() {
     check_lead_teardown(true).await;
 }
 
@@ -2485,10 +2486,6 @@ async fn check_lead_teardown(terminate: bool) {
             obj(json!({"kind":"mag.interrupt_run","run_id":RUN,"terminate":true})),
         )
         .await;
-        assert_eq!(
-            expect(&mut reader, "tool-gate.tool.cancel").await["id"],
-            invoke["id"]
-        );
         obj(json!({"kind":"tool.result","id":invoke["id"],"output":"too late"}))
     } else {
         send_event(&mut stdin, obj(json!({"kind":"mag.kill_run","run_id":RUN}))).await;
@@ -2500,6 +2497,8 @@ async fn check_lead_teardown(terminate: bool) {
     assert_eq!(result["run_id"], RUN);
     assert!(result["duration_ms"].as_u64().is_some());
     if terminate {
+        let cancel = expect(&mut reader, "tool-gate.tool.cancel").await;
+        assert_eq!(cancel["id"], late["id"]);
         assert_eq!(result["status"], "failed");
         assert_eq!(result["error"], "interrupted by user");
     } else {

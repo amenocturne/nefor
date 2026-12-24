@@ -1,5 +1,5 @@
 import nefor.llm as model_nodes
-import nefor.contracts.{ProviderInput}
+import nefor.turn.{Projection}
 
 let project_answer: NamedNode = {
   let node = model_nodes.prompt_projection<Result<AgentError, TextAnswer>>("project-answer")

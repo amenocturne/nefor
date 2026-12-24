@@ -84,14 +84,14 @@ fn template_factory_contract_is_closed_to_single_result_workers() {
     for name in [
         "adapter",
         "dynamic-index",
-        "llm",
+        "model-turn",
+        "model-prompt",
         "process-exec",
         "shell-script",
         "run-tool",
         "source",
-        "structured-output",
+        "structured-turn",
         "stub",
-        "tool-result",
         "worktree-create",
         "worktree-open",
     ] {
@@ -113,18 +113,15 @@ fn template_factory_contract_is_closed_to_single_result_workers() {
         assert!(declaration.get("template").is_none(), "{name}");
     }
     assert_eq!(
-        registry.declaration("structured-output").unwrap()["template"]["parameter_equals"]
-            ["dynamic"],
+        registry.declaration("structured-turn").unwrap()["template"]["parameter_equals"]["dynamic"],
         false
     );
     let relocations = registry.declaration("run-tool").unwrap()["template"]["relocations"]
         .as_array()
         .unwrap();
-    assert_eq!(relocations.len(), 2);
+    assert_eq!(relocations.len(), 1);
     assert_eq!(relocations[0]["shape"], "actor_id");
-    assert_eq!(relocations[0]["path"], json!(["conversation_peer"]));
-    assert_eq!(relocations[1]["shape"], "actor_id");
-    assert_eq!(relocations[1]["path"], json!(["workflow_results"]));
+    assert_eq!(relocations[0]["path"], json!(["workflow_results"]));
 }
 
 #[test]

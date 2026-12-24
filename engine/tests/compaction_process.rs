@@ -327,48 +327,45 @@ fn assert_worker_tool_batches(case: &str, events: &[Value]) {
     use serde_json::json;
 
     const TURN: &str = "nefor.llm.TurnOutput";
-    const CALLS: &str = "nefor.tools.ToolCalls";
-    let direct = matches!(case, "structured" | "dynamic");
     let mut batches = Vec::new();
     for event in events {
         let body = &event["body"];
         if body["kind"] != "mag.arrival" || body["from"] != "worker.llm" {
             continue;
         }
-        if direct && body["wire"] == "nefor.agent.Result" {
+        assert_eq!(body["wire"], TURN, "{case}");
+        assert_eq!(body["value"]["kind"], TURN, "{case}");
+        let ty = &body["semantic_type"];
+        assert_eq!(ty["name"], TURN, "{case}");
+        assert_eq!(ty["kind"], "adt", "{case}");
+        let output = &body["value"]["value"];
+        if output["constructor"] != "ToolCalls" {
             continue;
         }
-        let wire = if direct { CALLS } else { TURN };
-        assert_eq!(body["wire"], wire, "{case}");
-        assert_eq!(body["value"]["kind"], wire, "{case}");
-        let ty = &body["semantic_type"];
-        assert_eq!(ty["name"], wire, "{case}");
-        let output = &body["value"]["value"];
-        if direct {
-            batches.push(output);
-        } else {
-            assert_eq!(ty["kind"], "adt", "{case}");
-            if output["constructor"] != "ToolCalls" {
-                continue;
-            }
-            let variant = ty["constructors"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|v| v["name"] == "ToolCalls")
-                .expect("TurnOutput.ToolCalls");
-            assert_eq!(variant["payload"]["name"], CALLS, "{case}");
-            batches.push(&output["value"]);
-        }
+        let variant = ty["constructors"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|v| v["name"] == "ToolCalls")
+            .expect("TurnOutput.ToolCalls");
+        assert_eq!(
+            variant["payload"]["name"], "nefor.tools.ToolCalls",
+            "{case}"
+        );
+        let calls = output["value"]["calls"].as_array().unwrap().iter();
+        let calls: Vec<_> = calls
+            .map(|call| json!({"id": call["id"], "name": call["name"], "args": call["args"]}))
+            .collect();
+        batches.push(calls);
     }
 
-    let empty = json!({"calls": []});
-    let sibling = json!({"calls": [{"id": "sibling", "name": "echo", "args": {}}]});
+    let empty = vec![];
+    let sibling = vec![json!({"id": "sibling", "name": "echo", "args": {}})];
     let expected = match case {
         "missing" => vec![],
-        "hard" | "partial" => vec![&empty],
-        "soft" | "disabled" | "unsupported" | "cancel" => vec![&empty, &sibling],
-        "structured" | "dynamic" => vec![&empty, &sibling, &empty],
+        "hard" | "partial" => vec![empty],
+        "soft" | "disabled" | "unsupported" | "cancel" => vec![empty, sibling],
+        "structured" | "dynamic" => vec![empty.clone(), sibling, empty],
         _ => unreachable!(),
     };
     assert_eq!(batches, expected, "{case}: ordered worker ToolCalls");
@@ -970,11 +967,8 @@ artifacts.compile_graph_value(graph.graph([graph.edge(graph.source("task", "begi
     let stderr = dir.path().join("stderr");
     let mut child =
         Command::new(Path::new(env!("CARGO_BIN_EXE_nefor-engine")).with_file_name("mag-plugin"))
-            .arg("--lua-root")
-            .arg(root.join("lua"))
             .arg("--nodes")
             .arg(root.join("examples/nefor-agent/nodes/declarations.json"))
-            .arg(format!("--data-root={}", dir.path().display()))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(fs::File::create(&stderr).unwrap())

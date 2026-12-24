@@ -12,8 +12,13 @@
       },
       {
         "slot": "worker.llm",
-        "factory": "nefor.factory.structured-prompt",
+        "factory": "nefor.factory.structured-turn",
         "system": "Complete the task. Use its description field as the assignment."
+      },
+      {
+        "slot": "worker.llm.tools",
+        "factory": "nefor.factory.run-tool",
+        "system": null
       },
       {
         "slot": "worker.inbox",
@@ -29,7 +34,7 @@
     "routes": [
       {
         "from": "worker.entry",
-        "from_wire": "generic-provider.ProviderOut",
+        "from_wire": "nefor.turn.Projection",
         "to": "worker.inbox",
         "to_wire": "nefor.nudges.Input",
         "product_position": -1
@@ -38,19 +43,12 @@
         "from": "worker.inbox",
         "from_wire": "nefor.nudges.Decision",
         "to": "worker.llm",
-        "to_wire": "nefor.model.Prompt",
+        "to_wire": "nefor.model.Input",
         "product_position": -1
       },
       {
         "from": "worker.llm",
-        "from_wire": "nefor.agent.Result",
-        "to": "worker.inbox",
-        "to_wire": "nefor.nudges.Input",
-        "product_position": -1
-      },
-      {
-        "from": "worker.llm",
-        "from_wire": "nefor.turn.Cancelled",
+        "from_wire": "nefor.llm.TurnOutput",
         "to": "worker.inbox",
         "to_wire": "nefor.nudges.Input",
         "product_position": -1
@@ -60,6 +58,20 @@
         "from_wire": "nefor.nudges.Decision",
         "to": "traverse.result",
         "to_wire": "nefor.dynamic.IndexInput",
+        "product_position": -1
+      },
+      {
+        "from": "worker.llm",
+        "from_wire": "nefor.llm.TurnOutput",
+        "to": "worker.llm.tools",
+        "to_wire": "nefor.tools.ToolCalls",
+        "product_position": -1
+      },
+      {
+        "from": "worker.llm.tools",
+        "from_wire": "generic-tool.ToolHandle",
+        "to": "worker.llm",
+        "to_wire": "nefor.model.Input",
         "product_position": -1
       }
     ],

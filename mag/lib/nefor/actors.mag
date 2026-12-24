@@ -109,31 +109,6 @@ type Worker<I, O> {
   model: named.NamedNode,
 }
 
-// A revision replaces a whole collection, even when it contains no items.
-// Publication starts a stream only after the inbox releases the answer.
-let publish_collection<O>: fn(String) -> named.NamedNode = |id| => {
-  let input = g.port(
-    id,
-    type_tag<core.types.Result<nefor.contracts.AgentError, nefor.dynamic.Draft<O>>>(),
-    "nefor.dynamic.Draft",
-  )
-  let output = g.port(
-    id,
-    type_tag<core.types.Result<nefor.contracts.AgentError, O>>(),
-    "nefor.agent.Result",
-  )
-  let actor = g.actor(
-    id,
-    "nefor.factory.dynamic-publish",
-    [type_evidence(input.type), type_evidence(output.type)],
-    nefor.dynamic.DynamicParams {},
-    g.store_port(input),
-    [g.store_port(output)],
-  )
-  let node = g.node(id, "ordinary", [actor], [], [], input, output)
-  named.subgraph(node, [named.whole_input("draft", node)], [named.whole_output("answer", node)])
-}
-
 // The typed node keeps the ordinary task/result boundary; named ports expose
 // the same subgraph for explicitly wired nudges and cancellation.
 let assemble_worker<M, I, O>: fn(
@@ -171,7 +146,7 @@ let assemble_worker<M, I, O>: fn(
       cancellation,
     )
   }
-  let publication = if streaming then publish_collection<O>(str(id, ".inbox")) else inbox
+  let publication = if streaming then nefor.llm.publish_collection<O>(str(id, ".inbox")) else inbox
   let toolset = config.toolset
   let workflow_tool = toolsets.workflow_tool(toolset)
   let deferred = match workflow_tool { case Some(_) => true, case None => false }

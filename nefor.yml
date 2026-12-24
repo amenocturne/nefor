@@ -20,6 +20,6 @@ globals:
     property: full-write
   DIR:
     property: full-write
-  # Called from Rust (plugins/mag/tests/support/canonical_conversation.rs).
+  # Set by tests/lua/mag-kernel/canonical_conversation.lua.
   canonical_test_handle:
     property: full-write

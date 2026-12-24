@@ -1,9 +1,4 @@
-//! The graph runtime the plugin's dispatch loop drives: the run lifecycle in
-//! [`Kernel`] over the Lua work host in [`WorkBridge`], holding every live
-//! run.
-
 use std::cell::RefCell;
-use std::path::{Path, PathBuf};
 use std::rc::Rc;
 #[cfg(test)]
 use std::sync::OnceLock;
@@ -17,7 +12,6 @@ use crate::graph::registry::Registry;
 use crate::graph::run::RunError;
 use crate::graph::structural::Structural;
 use crate::kernel::{ApplyOutcome, RunCompletion, RunMetadata, TeardownReason};
-use crate::work_bridge::WorkBridge;
 
 /// The test registry shared by tests.
 #[cfg(test)]
@@ -42,74 +36,21 @@ fn graph(error: RunError) -> MagError {
 }
 
 pub(crate) struct RustRuntime {
-    name: Option<String>,
-    kernel: RefCell<Kernel<'static, WorkBridge>>,
-    /// The work host's Lua state, for `work_lua`.
-    #[cfg(test)]
-    #[allow(dead_code)]
-    lua: mlua::Lua,
+    kernel: RefCell<Kernel<'static>>,
 }
-
 impl RustRuntime {
-    /// Loads the work host at `entry` (`lua/mag-kernel/work-host.lua`).
-    #[cfg(test)]
-    pub(crate) fn load(
-        entry: &Path,
-        lua_trees: &[PathBuf],
-        data_root: String,
-    ) -> Result<Self, MagError> {
-        Self::load_with_registry(entry, lua_trees, data_root, testing()?)
-    }
-
-    /// [`Self::load`] over another registry, as a newer or older plugin
-    /// would see the same work host.
-    #[cfg(test)]
-    pub(crate) fn load_with_registry(
-        entry: &Path,
-        lua_trees: &[PathBuf],
-        data_root: String,
-        registry: &'static Registry,
-    ) -> Result<Self, MagError> {
-        let bridge = WorkBridge::load(entry, lua_trees, data_root)?.with_test_factories()?;
-        Self::over(bridge, registry)
-    }
-
-    pub(crate) fn load_over(
-        entry: &Path,
-        lua_trees: &[PathBuf],
-        data_root: String,
-        registry: &'static Registry,
-    ) -> Result<Self, MagError> {
-        Self::over(WorkBridge::load(entry, lua_trees, data_root)?, registry)
-    }
-
-    fn over(bridge: WorkBridge, registry: &'static Registry) -> Result<Self, MagError> {
+    pub(crate) fn new(registry: &'static Registry) -> Result<Self, MagError> {
         for factory in registry.names() {
-            if registry.send(factory).is_none()
-                && Structural::of(factory).is_none()
-                && !bridge.has_factory(factory)?
-            {
+            if registry.send(factory).is_none() && Structural::of(factory).is_none() {
                 return Err(MagError::Graph(format!(
-                    "factory '{factory}' has no embedded implementation; declare run.send"
+                    "factory '{factory}' must declare run.send"
                 )));
             }
         }
-        let name = bridge.name();
-        tracing::info!(entry = %name.as_deref().unwrap_or("<unnamed>"), "mag work host loaded");
-        #[cfg(test)]
-        let lua = bridge.lua().clone();
-        let kernel = Kernel::new(registry, bridge, Rc::new(now_ms));
+        let kernel = Kernel::new(registry, Rc::new(now_ms));
         Ok(Self {
-            name,
             kernel: RefCell::new(kernel),
-            #[cfg(test)]
-            lua,
         })
-    }
-
-    /// The name `mag.hello` advertises.
-    pub(crate) fn kernel_name(&self) -> Option<String> {
-        self.name.clone()
     }
 
     pub(crate) fn registry_names(&self) -> Result<Vec<String>, MagError> {
@@ -232,59 +173,11 @@ impl RustRuntime {
         Ok(self.kernel.borrow().run_ids())
     }
 
-    /// Gracefully interrupts a run's in-flight work; returns how many
-    /// requests settled.
-    pub(crate) fn interrupt_run(&self, run_id: &str, failure: &str) -> Result<u64, MagError> {
+    /// Asks the nodes of a run to end what they work on.
+    pub(crate) fn interrupt_run(&self, run_id: &str) -> Result<(), MagError> {
         self.kernel
             .borrow_mut()
-            .interrupt_run(run_id, failure)
-            .map_err(graph)
-    }
-
-    /// A correlated observation (a provider stream event); the owning run.
-    pub(crate) fn bus_observation(
-        &self,
-        id: &str,
-        operation: &str,
-        binding: &str,
-        value: &Value,
-    ) -> Result<Option<String>, MagError> {
-        self.kernel
-            .borrow_mut()
-            .bus_observation(id, operation, binding, value)
-            .map_err(graph)
-    }
-
-    /// A correlated capability response; the owning run.
-    pub(crate) fn bus_response_with_tool_artifact(
-        &self,
-        id: &str,
-        result: Option<&Value>,
-        error: Option<&str>,
-        completion_delivery: Option<&str>,
-        artifact: Option<&str>,
-    ) -> Result<Option<String>, MagError> {
-        self.kernel
-            .borrow_mut()
-            .bus_response_with_tool_artifact(id, result, error, completion_delivery, artifact)
-            .map_err(graph)
-    }
-
-    pub(crate) fn bus_response(
-        &self,
-        id: &str,
-        result: Option<&Value>,
-        error: Option<&str>,
-        completion_delivery: Option<&str>,
-    ) -> Result<Option<String>, MagError> {
-        self.bus_response_with_tool_artifact(id, result, error, completion_delivery, None)
-    }
-
-    /// A request that no `tool.result` will answer; the owning run.
-    pub(crate) fn unanswered(&self, id: &str, error: &str) -> Result<Option<String>, MagError> {
-        self.kernel
-            .borrow_mut()
-            .unanswered(id, error)
+            .interrupt_run(run_id)
             .map_err(graph)
     }
 
@@ -312,70 +205,12 @@ impl RustRuntime {
         Ok(self.kernel.borrow_mut().take_run_failed(run_id))
     }
 
-    /// A conversation or compaction event: the runs whose work claimed it.
-    pub(crate) fn canonical_event(
-        &self,
-        source: &str,
-        body: &Map<String, Value>,
-    ) -> Result<Vec<String>, MagError> {
-        self.kernel
-            .borrow_mut()
-            .canonical_event(source, body)
-            .map_err(graph)
-    }
-
-    /// Moves compaction forward, then hands over everything emitted since the
-    /// last drain, in order.
     pub(crate) fn drain_emits(&self) -> Result<Vec<Map<String, Value>>, MagError> {
         self.kernel.borrow_mut().drain_emits().map_err(graph)
     }
-
-    /// The Lua state node code runs in, for tests that reach it directly.
-    /// Not every test target does.
-    #[cfg(test)]
-    #[allow(dead_code)]
-    pub(crate) fn work_lua(&self) -> &mlua::Lua {
-        &self.lua
-    }
 }
-
 #[test]
-fn work_host_leaves_text_model_prompt_and_turn_to_config() {
-    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let data = tempfile::tempdir().unwrap();
-    let bridge = WorkBridge::load(
-        &manifest.join("lua/mag-kernel/work-host.lua"),
-        &[manifest.join("../../lua")],
-        data.path().display().to_string(),
-    )
-    .unwrap();
-    let registry = testing().unwrap();
-    assert_eq!(
-        registry.send("model-prompt"),
-        Some("graph.node.model_prompt")
-    );
-    assert!(!bridge.has_factory("model-prompt").unwrap());
-    assert_eq!(registry.send("model-turn"), Some("mag.model_turn"));
-    assert!(!bridge.has_factory("model-turn").unwrap());
-    for factory in [
-        "llm",
-        "structured-output",
-        "structured-turn",
-        "structured-prompt",
-    ] {
-        assert!(bridge.has_factory(factory).unwrap(), "{factory}");
-    }
-}
-
-#[test]
-fn example_registry_loads_with_the_work_host() {
-    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let data = tempfile::tempdir().unwrap();
-    let runtime = RustRuntime::load(
-        &manifest.join("lua/mag-kernel/work-host.lua"),
-        &[manifest.join("../../lua")],
-        data.path().display().to_string(),
-    )
-    .unwrap();
+fn example_registry_loads() {
+    let runtime = RustRuntime::new(testing().unwrap()).unwrap();
     assert!(!runtime.registry_names().unwrap().is_empty());
 }

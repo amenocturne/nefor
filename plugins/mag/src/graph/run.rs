@@ -7,21 +7,13 @@
 //!
 //! * Firing by input contract. A delivered value feeds the destination's
 //!   firing machine; one assembled activation per complete input.
-//! * Lazy opening. A node is opened in its work host at its first assembled
+//! * Lazy opening. A node is opened at its first assembled
 //!   activation (`mag.actor_ready`); an actor whose contract is never
 //!   satisfied never opens.
 //! * Runtime-emitted status types. When a node reports success the runtime
 //!   emits `mag.Unit` along that node's `mag.Unit` routes; on a failure, the
 //!   failure-typed output, or a run failure when nothing routes it.
 //!
-//! What a node does happens in its [`WorkHost`], or in a config actor when
-//! its declaration names one (`run.send`). Routing hands the host one
-//! activation per firing and gets back [`Done`] answers carrying the node's
-//! outputs, in order, and the status it reported. The structural nodes
-//! ([`Structural`]) answer here, without a host.
-//!
-//! Values may carry opaque tokens from the work host. Routing never
-//! interprets them; it reports a dropped value through `dropped`.
 
 pub(crate) mod event;
 mod external;
@@ -33,8 +25,7 @@ use serde_json::{json, Map, Value};
 
 use event::{publish, EventSink};
 pub(crate) use event::{
-    Done, Dropped, Fire, FiringArrival, Observed, Occurrence, Output, RunEvent, RunHooks, Status,
-    WorkHost,
+    Done, Fire, FiringArrival, Observed, Occurrence, Output, RunEvent, RunHooks, Status,
 };
 
 use super::firing::{FiringMachine, InputKind, SemanticInput};
@@ -43,7 +34,7 @@ use super::registry::Registry;
 use super::shape::Shape;
 use super::structural::{self, Structural};
 use super::topology::{Delivery, InitialMessage, RouteHost, Topology, TopologyError};
-use super::value::{ArrivalFields, DiscardToken, Observation, TypedArrival};
+use super::value::{ArrivalFields, Observation, TypedArrival};
 
 const UNIT: &str = "mag.Unit";
 
@@ -52,9 +43,6 @@ const UNIT: &str = "mag.Unit";
 pub(crate) enum RunError {
     #[error(transparent)]
     Topology(#[from] TopologyError),
-    /// The work host raised an error inside a call that could not return it.
-    #[error("work host failed: {0}")]
-    Host(String),
 }
 
 /// The DynamicList stream one output wire is in.
@@ -100,25 +88,15 @@ impl Nodes {
     }
 }
 
-/// The node left the graph: its work host settles and forgets it, then
-/// routing drops its firing state.
-fn kill_node<H: WorkHost>(host: &mut H, nodes: &mut Nodes, id: &str) {
-    if nodes.ready.contains(id) {
-        host.kill(id);
-    }
-    nodes.forget(id);
-}
-
 /// One run's routing: the topology plus everything that is not topology.
-pub(crate) struct Run<'r, H: WorkHost> {
+pub(crate) struct Run<'r> {
     topology: Topology,
-    routing: Routing<'r, H>,
+    routing: Routing<'r>,
 }
 
-struct Routing<'r, H: WorkHost> {
+struct Routing<'r> {
     inventory: Inventory<'r>,
     registry: &'r Registry,
-    host: H,
     hooks: RunHooks,
     nodes: Nodes,
     /// Arrival ids whose payload became a bus fact.
@@ -127,27 +105,25 @@ struct Routing<'r, H: WorkHost> {
     type_declarations: HashMap<String, Value>,
     arrival_seq: u64,
     firing_seq: u64,
+    #[cfg(test)]
+    activations: Vec<(String, String, Fire)>,
 }
 
-impl<'r, H: WorkHost> Run<'r, H> {
-    pub(crate) fn new(
-        inventory: Inventory<'r>,
-        registry: &'r Registry,
-        host: H,
-        hooks: RunHooks,
-    ) -> Self {
+impl<'r> Run<'r> {
+    pub(crate) fn new(inventory: Inventory<'r>, registry: &'r Registry, hooks: RunHooks) -> Self {
         Self {
             topology: Topology::new(),
             routing: Routing {
                 inventory,
                 registry,
-                host,
                 hooks,
                 nodes: Nodes::default(),
                 published: HashSet::new(),
                 type_declarations: HashMap::new(),
                 arrival_seq: 0,
                 firing_seq: 0,
+                #[cfg(test)]
+                activations: Vec::new(),
             },
         }
     }
@@ -164,14 +140,6 @@ impl<'r, H: WorkHost> Run<'r, H> {
         &self.routing.inventory
     }
 
-    #[cfg(test)]
-    pub(crate) fn host_mut(&mut self) -> &mut H {
-        &mut self.routing.host
-    }
-
-    /// Applies a modification's actors and kills to the inventory. Each kill
-    /// lets the work host settle the dying node and drops its routing state
-    /// before `hooks.killed` sees it.
     pub(crate) fn apply_actors(
         &mut self,
         modification: &Value,
@@ -179,14 +147,13 @@ impl<'r, H: WorkHost> Run<'r, H> {
         hooks: &mut dyn InventoryHooks,
         before_execute: impl FnOnce(),
     ) -> Result<BTreeSet<String>, Rejected> {
-        struct Killing<'a, H: WorkHost> {
+        struct Killing<'a> {
             registry: &'a Registry,
             hooks: &'a RunHooks,
-            host: &'a mut H,
             nodes: &'a mut Nodes,
             inner: &'a mut dyn InventoryHooks,
         }
-        impl<H: WorkHost> InventoryHooks for Killing<'_, H> {
+        impl InventoryHooks for Killing<'_> {
             fn log(&mut self, level: LogLevel, message: &str) {
                 self.inner.log(level, message);
             }
@@ -196,12 +163,8 @@ impl<'r, H: WorkHost> Run<'r, H> {
             fn killed(&mut self, record: &ActorRecord) {
                 if self.registry.send(&record.factory).is_some() {
                     external::cancel(self.hooks, &record.id, "retired");
-                    self.nodes.forget(&record.id);
-                } else if Structural::of(&record.factory).is_some() {
-                    self.nodes.forget(&record.id);
-                } else {
-                    kill_node(self.host, self.nodes, &record.id);
                 }
+                self.nodes.forget(&record.id);
                 self.inner.killed(record);
             }
         }
@@ -209,7 +172,6 @@ impl<'r, H: WorkHost> Run<'r, H> {
         let mut hooks = Killing {
             registry: routing.registry,
             hooks: &routing.hooks,
-            host: &mut routing.host,
             nodes: &mut routing.nodes,
             inner: hooks,
         };
@@ -240,6 +202,7 @@ impl<'r, H: WorkHost> Run<'r, H> {
     /// A node's `done`: route its outputs in order, close the firing it
     /// answers and apply its status. A done from a node the runtime no longer
     /// routes is ignored, each output reported.
+    #[cfg(test)]
     pub(crate) fn on_done(&mut self, id: &str, done: Done) -> Result<(), RunError> {
         self.routing.on_done(&mut self.topology, id, done)
     }
@@ -362,15 +325,11 @@ enum Activate<'a> {
     Resume(&'a Value),
 }
 
-impl<H: WorkHost> RouteHost for Routing<'_, H> {
+impl RouteHost for Routing<'_> {
     type Error = RunError;
 
     fn dispatch(&mut self, topology: &mut Topology, delivery: Delivery) -> Result<(), RunError> {
         self.deliver(topology, &delivery.actor_id, delivery.arrival)
-    }
-
-    fn discard_tool_batch(&mut self, token: DiscardToken, reason: &'static str) {
-        (self.hooks.dropped)(Dropped::ToolBatch(token, reason));
     }
 }
 
@@ -381,7 +340,7 @@ fn kind_of(message: &Value) -> Option<String> {
         .map(str::to_owned)
 }
 
-impl<H: WorkHost> Routing<'_, H> {
+impl Routing<'_> {
     fn emit(&mut self, event: RunEvent) {
         (self.hooks.events)(event);
     }
@@ -392,12 +351,6 @@ impl<H: WorkHost> Routing<'_, H> {
 
     fn alive(&self, id: &str) -> bool {
         self.inventory.state_of(id) == Lifecycle::Alive
-    }
-
-    fn drop_tokens(&mut self, discard: Option<DiscardToken>, reason: &'static str) {
-        if let Some(token) = discard {
-            (self.hooks.dropped)(Dropped::ToolBatch(token, reason));
-        }
     }
 
     #[cfg(test)]
@@ -412,8 +365,8 @@ impl<H: WorkHost> Routing<'_, H> {
             .is_some_and(|open| open.iter().any(|candidate| candidate == firing_id))
     }
 
-    /// Routes nothing from `done`: each output is reported and its tokens
-    /// dropped; a done with no outputs is reported once.
+    /// Routes nothing from `done`: each output is reported; a done with no
+    /// outputs is reported once.
     fn ignore(&mut self, id: &str, done: Done, reason: &'static str) {
         if done.outputs.is_empty() {
             self.emit(RunEvent::EmissionIgnored {
@@ -428,7 +381,6 @@ impl<H: WorkHost> Routing<'_, H> {
                 message_kind: kind_of(&output.message),
                 reason,
             });
-            self.drop_tokens(output.discard_tool_batch, reason);
         }
     }
 
@@ -460,7 +412,6 @@ impl<H: WorkHost> Routing<'_, H> {
                     message_kind: kind_of(&output.message),
                     reason: "actor_dead",
                 });
-                self.drop_tokens(output.discard_tool_batch, "feedback_target_dead");
             }
             return Ok(());
         }
@@ -505,7 +456,6 @@ impl<H: WorkHost> Routing<'_, H> {
                 }
             };
             fields.observation = output.observation;
-            fields.discard_tool_batch = output.discard_tool_batch;
             let tag = fields.protocol_wire.clone();
             self.route_output(topology, id, &tag, output.message, Some(fields))?;
         }
@@ -543,17 +493,6 @@ impl<H: WorkHost> Routing<'_, H> {
                 }
             }
         };
-        // Keep external delivery controls out of the observed result.
-        let mut fields = fields;
-        let private = if self
-            .inventory
-            .get(sender_id)
-            .is_some_and(|actor| self.registry.send(&actor.factory).is_some())
-        {
-            fields.control_metadata.take()
-        } else {
-            None
-        };
         let (mut source, observed) = output_arrival(&mut self.arrival_seq, fields);
         let observed_outcome = {
             let RunHooks {
@@ -575,15 +514,7 @@ impl<H: WorkHost> Routing<'_, H> {
         if observed_outcome == Observed::Rejected {
             return Ok(());
         }
-        // The inspector follows a tool firing back to its input arrival.
-        // Publish only its lookup keys, never cancellation or batch context.
-        if let Some(refs) = private.as_ref().and_then(|m| m.get("tool_result_refs")) {
-            source.control_metadata = Some(json!({"tool_result_refs": refs}));
-        }
         publish(&mut self.published, &mut self.hooks.events, &source);
-        if let Some(metadata) = private {
-            source.control_metadata = Some(metadata);
-        }
         topology.route(self, sender_id, tag, source)
     }
 
@@ -601,7 +532,6 @@ impl<H: WorkHost> Routing<'_, H> {
             Some(state) if state != Lifecycle::Dead
         );
         if !live {
-            self.drop_tokens(arrival.transport.discard_tool_batch, "feedback_target_dead");
             self.log(
                 LogLevel::Info,
                 &format!("send dropped: target '{dest_id}' is dead"),
@@ -724,44 +654,18 @@ impl<H: WorkHost> Routing<'_, H> {
             }
             let firing_id = self.publish_firing(id, &activation);
             self.open_firing(id, &firing_id);
+            #[cfg(test)]
+            if let Activate::Fire(fire) = &activation {
+                self.activations
+                    .push((id.to_owned(), firing_id.clone(), fire.clone()));
+            }
             external::send(&self.hooks, kind, id, &firing_id, params, activation);
             return Ok(true);
         }
         if let Some(structural) = Structural::of(&record.factory) {
             return self.activate_structural(topology, id, structural, activation);
         }
-        if !self.nodes.ready.contains(id) {
-            let factory = record.factory.clone();
-            let mut answers = Vec::new();
-            let opened = self.host.open(record, &mut answers);
-            for done in answers {
-                self.on_done(topology, id, done)?;
-            }
-            if let Err(error) = opened {
-                let detail = format!("construct failed for '{id}' (factory '{factory}'): {error}");
-                self.log(LogLevel::Error, &detail);
-                self.emit(RunEvent::RunFailed {
-                    from: id.to_owned(),
-                    failure: "construct".into(),
-                    error: detail,
-                    value: None,
-                });
-                return Ok(false);
-            }
-            self.nodes.ready.insert(id.to_owned());
-            self.emit(RunEvent::ActorReady { id: id.to_owned() });
-        }
-        let firing_id = self.publish_firing(id, &activation);
-        self.open_firing(id, &firing_id);
-        let mut answers = Vec::new();
-        match &activation {
-            Activate::Fire(fire) => self.host.fire(id, &firing_id, fire, &mut answers),
-            Activate::Resume(message) => self.host.resume(id, &firing_id, message, &mut answers),
-        }
-        for done in answers {
-            self.on_done(topology, id, done)?;
-        }
-        Ok(true)
+        unreachable!("the registry requires run.send for non-structural nodes")
     }
 
     /// Runs one firing of a structural node, opening the node first.

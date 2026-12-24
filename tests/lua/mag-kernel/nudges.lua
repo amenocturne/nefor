@@ -1,9 +1,6 @@
 -- Validate both sides of each config firing against the compiled graph.
-local spec = ...
-local function check(descriptor, value)
-  local validation = nefor.semantic_type.validate_value(descriptor, value)
-  assert(validation.ok, nefor.json.encode(validation))
-end
+local spec, violation = ...
+local function check(descriptor, value) assert(not violation(descriptor, value), violation(descriptor, value)) end
 local emitted = {}
 local unused
 local reply, index = nil, 0
@@ -16,7 +13,7 @@ local function fire(kind, node, params, event)
   index = index + 1
   local firing = "fire:" .. index
   reply = nil
-  receive {kind=kind, run_id="run", node_id=node, firing_id=firing, params=params, input=event, metadata={{messages=event.constructor == "Projected" and event.value.content or nil}}}
+  receive {kind=kind, run_id="run", node_id=node, firing_id=firing, params=params, input=event}
   assert(reply and reply.run_id == "run" and reply.node_id == node and reply.firing_id == firing)
   return reply
 end
@@ -51,7 +48,7 @@ local function ref(id)
 end
 local batch = {executor="tools", firing_id="tools:1", results={ref("one"), ref("two")}}
 local messages = {{role="user", content="B"}, {role="user", content="B continued"}}
-local projected = {content=messages}
+local projected = {messages=messages}
 put("Prompt", "A"); put("Projected", projected); put("Nudge", {text="one"}); put("Prompt", "C"); put("Nudge", {text="two"})
 assert(#emitted == 1 and emitted[1].constructor == "Start" and emitted[1].value == "A")
 put("Results", batch)

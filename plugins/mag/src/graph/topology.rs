@@ -14,9 +14,7 @@ use std::collections::{HashMap, VecDeque};
 use serde_json::{json, Map, Value};
 
 use super::semantic::{self, SemanticError};
-use super::value::{
-    ArrivalFields, DiscardToken, Observation, ObservationShape, ObservationSlot, TypedArrival,
-};
+use super::value::{ArrivalFields, Observation, ObservationShape, ObservationSlot, TypedArrival};
 
 /// Why topology refused or failed.
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
@@ -233,12 +231,6 @@ impl ResultBoundary {
                 .collect::<Result<_, TopologyError>>()?,
         })
     }
-
-    fn has_leaf(&self, actor_id: &str, wire: &str) -> bool {
-        self.leaves
-            .iter()
-            .any(|leaf| leaf.port.actor == actor_id && leaf.port.wire == wire)
-    }
 }
 
 /// A validated modification, ready to install.
@@ -278,9 +270,6 @@ pub(crate) trait RouteHost {
     type Error: From<TopologyError>;
 
     fn dispatch(&mut self, topology: &mut Topology, delivery: Delivery) -> Result<(), Self::Error>;
-
-    /// Rejects the tool batch an arrival answered, for `reason`.
-    fn discard_tool_batch(&mut self, token: DiscardToken, reason: &'static str);
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -694,17 +683,13 @@ impl Derivation {
     }
 }
 
-const TRANSPORT_FIELDS: [&str; 3] = ["messages", "calls", "dynamic"];
-
 fn derived(arrival: &TypedArrival, derivation: Derivation) -> Result<TypedArrival, TopologyError> {
     let wire = arrival.protocol_wire.clone();
     let mut payload = Map::new();
     payload.insert("kind".into(), Value::String(wire.clone()));
     if derivation.preserve {
-        for field in TRANSPORT_FIELDS {
-            if let Some(value) = arrival.payload_field(field) {
-                payload.insert(field.into(), value.clone());
-            }
+        if let Some(value) = arrival.payload_field("dynamic") {
+            payload.insert("dynamic".into(), value.clone());
         }
     }
     if let Some(value) = derivation.value {
@@ -739,13 +724,11 @@ fn derived(arrival: &TypedArrival, derivation: Derivation) -> Result<TypedArriva
         payload: Value::Object(payload),
         observation: derivation.observation,
         observation_shape: derivation.observation_shape,
-        control_metadata: arrival.control_metadata.clone(),
         collection_seq: if derivation.preserve {
             arrival.collection_seq
         } else {
             None
         },
-        ..ArrivalFields::default()
     }))
 }
 
@@ -785,15 +768,6 @@ fn constructor_of(value: Option<&Value>) -> Option<&str> {
 /// Only a single selected consumer may reject the original batch. Pack,
 /// matching Unpack and empty-nudge wrapping keep the batch; assembly and
 /// other reshaping do not transfer it.
-fn batch_preserved(steps: &[Transform]) -> bool {
-    steps.iter().all(|step| {
-        matches!(
-            step,
-            Transform::Pack { .. } | Transform::Unpack { .. } | Transform::EmptyNudgeRound { .. }
-        )
-    })
-}
-
 fn result_handoff(
     arrival: &TypedArrival,
     kind: Option<Value>,
@@ -1346,48 +1320,25 @@ impl Topology {
 
     /// Routes an actor output along every installed route from
     /// `sender_id`/`wire`, in route order, each delivery depth-first.
-    ///
-    /// The arrival's tool batch stays rejectable only by a single selected
-    /// consumer reached through batch-preserving steps; with no consumer and
-    /// no result leaf the host rejects it as `feedback_without_route`.
     pub(crate) fn route<H: RouteHost>(
         &mut self,
         host: &mut H,
         sender_id: &str,
         wire: &str,
-        mut arrival: TypedArrival,
+        arrival: TypedArrival,
     ) -> Result<(), H::Error> {
-        let mut discard = arrival.transport.discard_tool_batch.take();
-        let raw_constructor = constructor_of(arrival.payload_values().0).map(str::to_owned);
-        let dynamic = arrival.dynamic().is_some();
         let selected: Vec<Route> = self
             .routes
             .iter()
             .filter(|route| route.from.actor == sender_id && route.from.wire == wire)
-            // Mutually exclusive case routes aren't fanout for this arrival.
-            .filter(|route| match (discard, route.transforms.first()) {
-                (Some(_), Some(Transform::Unpack { constructor, .. })) => {
-                    dynamic || raw_constructor.as_deref() == Some(constructor.as_str())
-                }
-                _ => true,
-            })
             .cloned()
             .collect();
-        if self.has_result_leaf(sender_id, wire) || selected.len() > 1 {
-            discard = None;
-        }
-        if let (Some(token), true) = (discard, selected.is_empty()) {
-            host.discard_tool_batch(token, "feedback_without_route");
-        }
         for route in &selected {
             let transformed =
                 self.transform(&route.to.address(), arrival.clone(), &route.transforms)?;
             let Some((mut transformed, _)) = transformed else {
                 continue;
             };
-            if batch_preserved(&route.transforms) {
-                transformed.transport.discard_tool_batch = discard;
-            }
             transformed.edge_id = Some(route.id.clone());
             transformed.protocol_wire = route.to.wire.clone();
             transformed.declared_type = route.to.r#type.clone();
@@ -1420,12 +1371,6 @@ impl Topology {
                 .iter()
                 .flat_map(|result| result.leaves.iter().map(|leaf| &leaf.port)),
         )
-    }
-
-    pub(crate) fn has_result_leaf(&self, actor_id: &str, wire: &str) -> bool {
-        self.result
-            .as_ref()
-            .is_some_and(|result| result.has_leaf(actor_id, wire))
     }
 
     pub(crate) fn set_result(&mut self, boundary: Option<ResultBoundary>) {
@@ -1582,7 +1527,6 @@ mod tests {
     #[derive(Default)]
     struct Recorder {
         deliveries: Vec<Delivery>,
-        discards: Vec<(DiscardToken, &'static str)>,
     }
 
     impl Recorder {
@@ -1609,10 +1553,6 @@ mod tests {
         fn dispatch(&mut self, _: &mut Topology, delivery: Delivery) -> Result<(), TopologyError> {
             self.deliveries.push(delivery);
             Ok(())
-        }
-
-        fn discard_tool_batch(&mut self, token: DiscardToken, reason: &'static str) {
-            self.discards.push((token, reason));
         }
     }
 
@@ -1821,7 +1761,6 @@ mod tests {
                     .map(|port| port.type_id.clone()),
                 Some(id(&descriptor))
             );
-            assert!(topology.has_result_leaf("worker", wire));
             let value = failure.then_some("interrupted");
             let settled = topology
                 .observe_result("worker", wire, &status_arrival(wire, &descriptor, value))
@@ -1853,19 +1792,7 @@ mod tests {
     }
 
     #[test]
-    fn feedback_without_route_rejects_the_tool_batch() {
-        let mut topology = Topology::new();
-        let mut host = Recorder::default();
-        let mut arrival = status_arrival(UNIT_WIRE, &unit_type(), None);
-        arrival.transport.discard_tool_batch = Some(DiscardToken(9));
-        topology
-            .route(&mut host, "worker", UNIT_WIRE, arrival)
-            .unwrap();
-        assert_eq!(host.discards, [(DiscardToken(9), "feedback_without_route")]);
-    }
-
-    #[test]
-    fn a_single_consumer_keeps_transport_handles() {
+    fn a_delivery_names_its_route() {
         let out = port("worker", "out", &string());
         let sink_in = port("sink", "in", &string());
         let modification = json!({
@@ -1874,15 +1801,9 @@ mod tests {
         });
         let mut topology = installed(&modification);
         let mut host = Recorder::default();
-        let mut arrival = status_arrival("out", &string(), Some("v"));
-        arrival.transport.discard_tool_batch = Some(DiscardToken(1));
+        let arrival = status_arrival("out", &string(), Some("v"));
         topology.route(&mut host, "worker", "out", arrival).unwrap();
-        assert!(host.discards.is_empty());
         let delivered = host.take("sink");
-        assert_eq!(
-            delivered.transport.discard_tool_batch,
-            Some(DiscardToken(1))
-        );
         assert_eq!(delivered.edge_id.as_deref(), Some("r"));
     }
 

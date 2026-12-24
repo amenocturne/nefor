@@ -26,16 +26,6 @@ pub(crate) enum Lifecycle {
     Dead,
 }
 
-impl Lifecycle {
-    pub(crate) fn as_str(self) -> &'static str {
-        match self {
-            Lifecycle::NeverExisted => "never-existed",
-            Lifecycle::Alive => "alive",
-            Lifecycle::Dead => "dead",
-        }
-    }
-}
-
 /// The part of a spawn that decides whether a repeated spawn is the same one.
 /// Run-owned topology and the id itself are excluded.
 #[derive(Debug, Clone)]
@@ -71,7 +61,6 @@ pub(crate) struct ActorRecord {
     pub(crate) id: String,
     pub(crate) factory: String,
     pub(crate) params: Value,
-    pub(crate) type_arguments: Value,
     pub(crate) input: Option<Value>,
     pub(crate) outputs: Option<Value>,
     pub(crate) semantic_strict: bool,
@@ -274,7 +263,6 @@ impl<'r> Inventory<'r> {
             id: id.to_owned(),
             factory: spec.factory.clone(),
             params: spec.params.clone(),
-            type_arguments: spec.type_arguments.clone(),
             input: spec.input.clone(),
             outputs: spec.outputs.clone(),
             semantic_strict: actor.get("semantic_strict") == Some(&Value::Bool(true)),

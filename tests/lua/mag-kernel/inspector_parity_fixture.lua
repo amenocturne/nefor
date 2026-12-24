@@ -1,5 +1,5 @@
 return function(send, replies, run_id, conversation_id, calls_event, external, handle, prepared, requests)
-  local path = assert(package.searchpath("kinds", package.path)):match("^(.*)/") .. "/../../../../tests/lua/mag-kernel"
+  local path = _repo_root .. "/tests/lua/mag-kernel"
   local dispatch, text_present, state, set_time = dofile(path .. "/inspector_popup_fixture.lua")()
   local function lookup_effects(effects)
     local lookups, timeouts = {}, {}
@@ -20,19 +20,21 @@ return function(send, replies, run_id, conversation_id, calls_event, external, h
     for _, actor in ipairs({ "worker.llm", "worker.run-tool", "worker.inbox", "worker.answer-inbox" }) do
       dispatch("mag.actor_spawned", { run_id = id, id = actor, factory = actor:match("%.(.+)$") })
     end
-    local refs = {}
-    for i, ref in ipairs(calls_event.control_metadata.tool_result_refs) do
-      assert(ref.conversation_id == conversation_id)
-      refs[i] = { conversation_id = conv, index = ref.index, tool_call_id = ref.tool_call_id }
+    local calls = {}
+    for i, call in ipairs(calls_event.calls) do
+      assert(call.caller.value.conversation_id == conversation_id)
+      calls[i] = { id = call.id, name = call.name, args = call.args,
+        caller = { constructor = "Model", value = { conversation_id = conv } } }
     end
-    local function arrival(actor, id_suffix, wire, value, metadata)
+    local function arrival(actor, id_suffix, wire, value)
       assert(next((lookup_effects(dispatch("mag.arrival", { run_id = id, from = actor, arrival_id = id_suffix,
-        wire = wire, value = value, control_metadata = metadata })))) == nil)
+        wire = wire, value = value })))) == nil)
     end
     local function firing(actor, firing_id, input)
       dispatch("mag.firing", { run_id = id, id = actor, firing_id = firing_id, arrivals = { { arrival_id = input } } })
     end
-    arrival("worker.llm", "calls", "generic-tool.ToolCalls", calls_event, { tool_result_refs = refs })
+    arrival("worker.llm", "calls", "nefor.llm.TurnOutput",
+      { value = { constructor = "ToolCalls", value = { calls = calls } } })
     firing("worker.run-tool", "firing:1", "calls")
     for i, result in ipairs(handle.results) do
       local cap = id .. "/cap:" .. i
@@ -42,7 +44,7 @@ return function(send, replies, run_id, conversation_id, calls_event, external, h
       dispatch("tool.stream", { id = cap, stream = "stdout", text = "raw-stream-sentinel" })
       dispatch("tool.result", { id = cap, result = external[i].output })
     end
-    arrival("worker.run-tool", "handle", "generic-tool.ToolHandle", { value = handle }, { firing_id = "firing:1" })
+    arrival("worker.run-tool", "handle", "generic-tool.ToolHandle", { value = handle })
     -- An inbox passes the results on by reference, alone or beside an outcome.
     local send_results = { constructor = "Send", value = { constructor = "Resume", value = { feedback = handle } } }
     arrival("worker.inbox", "dispatch", "nefor.nudges.Dispatch", { value = send_results })
@@ -134,7 +136,7 @@ return function(send, replies, run_id, conversation_id, calls_event, external, h
   local collapsed = lookup_effects(dispatch("key.space"))
   assert(state().popup and state().popup.completed_archive and not next(collapsed))
   local detail = lookup_effects(dispatch("key.ctrl_o"))
-  assert(not text_present(external[1].output) and not text_present(prepared.value.content[1].content, true))
+  assert(not text_present(external[1].output) and not text_present(prepared[1].content, true))
   settle(detail)
   assert(not next((lookup_effects(dispatch("key.ctrl_o")))))
   assert(not text_present(provider_text[first], true))

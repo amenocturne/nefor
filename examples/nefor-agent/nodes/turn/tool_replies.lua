@@ -66,11 +66,13 @@ function M.new()
 end
 
 -- Tell the inspector that no model will read these results.
-function M.report_unused(publish, run_id, handle, reason)
+function M.report_unused(publish, run_id, handle, reason, count)
   local slots = nefor.json.mark_array({})
-  for i, result in ipairs(handle.results) do
-    local how = result.settlement.constructor
-    if how ~= "Interrupted" then
+  -- A retired batch can have a reply for a later call but not the first.
+  for i = 1, count or #handle.results do
+    local result = handle.results[i]
+    local how = result and result.settlement.constructor
+    if how and how ~= "Interrupted" then
       slots[#slots + 1] = { index = i, id = result.id, name = result.name,
         conversation_id = result.origin.constructor == "Conversation" and result.origin.value or nil,
         status = (how == "Returned" or how == "Started") and "ok" or "error" }

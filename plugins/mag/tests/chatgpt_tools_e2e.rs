@@ -22,32 +22,22 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout};
 use tokio::time::timeout;
 
-#[path = "support/canonical_conversation.rs"]
-mod canonical_conversation;
-#[path = "support/canonical_conversation_service.rs"]
-mod canonical_conversation_service;
-#[path = "support/stock_turn.rs"]
-mod stock_turn;
+#[path = "support/example_nodes.rs"]
+mod example_nodes;
 mod support;
 
 struct Peer {
-    canonical: canonical_conversation_service::CanonicalConversation,
-    stock: stock_turn::StockTurn,
+    nodes: example_nodes::ExampleNodes,
+    native_request: Option<Map<String, Value>>,
     facts: Vec<Value>,
 }
 
 impl Peer {
-    fn new(specs: &[Value]) -> Self {
-        let canonical = canonical_conversation_service::CanonicalConversation::new("table");
-        canonical_conversation::handle(
-            &canonical.lua,
-            &object(json!({"kind": "tool.register", "tools": specs})),
-            canonical.kind,
-        );
-        let stock = stock_turn::StockTurn::new(&canonical, specs);
+    fn new(data: &Path, specs: &[Value]) -> Self {
+        let nodes = example_nodes::ExampleNodes::new("table", data, |_| specs.to_vec());
         Self {
-            canonical,
-            stock,
+            nodes,
+            native_request: None,
             facts: Vec::new(),
         }
     }
@@ -59,7 +49,7 @@ impl Peer {
         body: &Map<String, Value>,
     ) -> Option<Map<String, Value>> {
         let mut thin = None;
-        for row in self.stock.step(&self.canonical, from, body) {
+        for row in self.nodes.step(from, body) {
             if let Some(append) = row.get("private_append") {
                 self.facts.push(append["fact"].clone());
             }
@@ -69,23 +59,19 @@ impl Peer {
                     assert!(thin.replace(object(event.clone())).is_none());
                 }
                 Some("conversation.fact.append") => self.facts.push(event["fact"].clone()),
-                Some(kind) if kind.ends_with(".tool.invoke") || kind == "tool.invoke" => {
-                    panic!("stock actor bypassed the graph: {event}");
-                }
                 _ => {}
             }
             for native in row["delivered"].as_array().into_iter().flatten() {
                 assert!(self
-                    .canonical
                     .native_request
                     .replace(object(native.clone()))
                     .is_none());
             }
-            if let Some(done) = row.get("done") {
+            for line in row["to_mag"].as_array().into_iter().flatten() {
                 send(
                     stdin,
-                    done["from"].as_str().unwrap(),
-                    object(done["body"].clone()),
+                    line["from"].as_str().unwrap(),
+                    object(line["body"].clone()),
                 )
                 .await;
             }
@@ -141,8 +127,6 @@ async fn spawn_mag(data_dir: &Path) -> Child {
             env!("CARGO_MANIFEST_DIR"),
             "/../../examples/nefor-agent/nodes/declarations.json"
         ))
-        .arg("--kernel")
-        .arg(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("lua/mag-kernel/work-host.lua"))
         .arg("--tool-gate")
         .arg("tool-gate")
         .env("NEFOR_DATA_DIR", data_dir)
@@ -256,18 +240,10 @@ async fn next_mag_kind(
 ) -> Map<String, Value> {
     loop {
         if let Some(body) = outgoing(reader, kind).await {
-            if matches!(
-                body["kind"].as_str(),
-                Some("mag.model_turn" | "graph.node.signal" | "graph.node.cancel")
-            ) {
-                if let Some(request) = manager.step(stdin, "mag", &body).await {
-                    assert_eq!(request["kind"], kind);
-                    return request;
-                }
-                continue;
+            if let Some(request) = manager.step(stdin, "mag", &body).await {
+                assert_eq!(request["kind"], kind);
+                return request;
             }
-            manager.canonical.service(&body, stdin, &mut |_| true).await;
-            assert_ne!(body["kind"], "conversation.provider.invoke.request");
             if body["kind"] == "mag.run_result" {
                 assert_eq!(kind, "mag.run_result", "early result: {body:?}");
             }
@@ -406,7 +382,7 @@ nefor.artifact.compile(topology)
     }))).await;
 
     let registered = register["tools"].as_array().unwrap();
-    let mut manager = Peer::new(registered);
+    let mut manager = Peer::new(temp.path(), registered);
     let mut companion_conversation_id = None;
     for round in 0..2 {
         let request = next_mag_kind(
@@ -434,7 +410,7 @@ nefor.artifact.compile(topology)
             request.get("system").is_none(),
             "thin invoke has no system prompt"
         );
-        let native = manager.canonical.native_request.take().unwrap();
+        let native = manager.native_request.take().unwrap();
         assert_eq!(request["tools"], json!(["read_file"]));
         if let Some(specs) = request.get("tool_specs") {
             assert_eq!(specs, &json!([]), "registered tools must not be shadowed");
@@ -512,8 +488,6 @@ nefor.artifact.compile(topology)
                 .and_then(Value::as_str)
                 .expect("tool-gate.tool.invoke.id must be a string")
                 .to_owned();
-            // The model joins these bus events when MAG returns the tool handle.
-            assert!(manager.step(&mut mag_in, "mag", &invoke).await.is_none());
             send(&mut gate_in, "mag", invoke).await;
 
             // The gate asks the source what the call means before deciding.
@@ -615,7 +589,6 @@ nefor.artifact.compile(topology)
                 .step(&mut mag_in, "tool-gate", &gated_result)
                 .await
                 .is_none());
-            send(&mut mag_in, "tool-gate", gated_result).await;
         }
     }
 
@@ -683,11 +656,14 @@ nefor.artifact.compile(topology)
     )
     .await;
 
-    let mut manager = Peer::new(&[json!({
-        "name":"web_search", "owner":PROVIDER, "description":"Search the web",
-        "parameters":{"type":"object", "properties":{"query":{"type":"string"}}},
-        "execution":{"kind":"provider"}
-    })]);
+    let mut manager = Peer::new(
+        temp.path(),
+        &[json!({
+            "name":"web_search", "owner":PROVIDER, "description":"Search the web",
+            "parameters":{"type":"object", "properties":{"query":{"type":"string"}}},
+            "execution":{"kind":"provider"}
+        })],
+    );
     let request = next_mag_kind(
         &mut mag_out,
         &mut mag_in,
@@ -726,7 +702,7 @@ nefor.artifact.compile(topology)
             .await;
     }
 
-    let native = manager.canonical.native_request.take().unwrap();
+    let native = manager.native_request.take().unwrap();
     assert_eq!(native["request_id"], request_id);
     let mut facts = std::mem::take(&mut manager.facts);
     let result = loop {
@@ -748,21 +724,8 @@ nefor.artifact.compile(topology)
         {
             panic!("provider-executed observation activated the tools actor: {body:?}");
         }
-        if matches!(
-            kind,
-            Some("graph.node.cancel" | "graph.node.signal" | "mag.model_turn")
-        ) {
-            assert!(manager.step(&mut mag_in, "mag", &body).await.is_none());
-            facts.append(&mut manager.facts);
-            continue;
-        }
-        manager
-            .canonical
-            .service(&body, &mut mag_in, &mut |_| true)
-            .await;
-        if kind == Some("conversation.fact.append") {
-            facts.push(body["fact"].clone());
-        }
+        assert!(manager.step(&mut mag_in, "mag", &body).await.is_none());
+        facts.append(&mut manager.facts);
         if kind == Some("mag.run_result") {
             break body;
         }

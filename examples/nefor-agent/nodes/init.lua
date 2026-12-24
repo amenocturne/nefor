@@ -12,27 +12,23 @@
 -- what a graph's author writes, with the actor that answers each:
 --
 --   node                        actor              what it does
---   model-turn                  model_turn.lua     the model of the lead or of a text agent
+--   model-turn                  model_turn.lua     the model of the lead or of an agent
+--   structured-turn             the same           … whose answer has a type (turn/draft.lua)
 --   model-prompt                model_prompt.lua   one question to a fixed model
 --   nudges, completion-nudges   nudges.lua         an agent's inbox: what the model is
 --                                                  asked next, and when the agent is done
+--   adapter                     adapter.lua        an agent's task as a message for its model
+--   run-tool                    run_tool.lua       the tool calls of a model, or of the graph itself
 --   options                     options.lua        a new choice of model, on its way there
 --   retry-gate                  retry_gate.lua     how often something is tried again
 --   process-exec, shell-script, actions.lua        a program, a script, a Git worktree
 --   worktree-create, -open
 --
--- An agent that answers with a value of a type, and not with text, does NOT use the model
--- nodes of this config: its model is answered inside the process, in plugins/mag. What you
--- change in model_turn.lua or turn/ changes the lead and the text agents only.
---
--- Two more kinds are answered inside the process: the nodes that only route values, and the
--- one that runs an agent's tool calls (run-tool).
---
 -- declarations.json lists every node with the types of its values and says which need an
 -- actor (`run.send`, the kind of the firing). It belongs to nefor's MAG library
 -- (mag/lib/nefor), whose functions make these nodes, and has to match it.
 --
--- One turn of the lead, or of a text agent:
+-- One turn of the lead, or of a worker:
 --
 --   prompt ─> nudges ─> model-turn ─┬─ tool calls ─> run-tool ─> results ─> nudges ─> model-turn …
 --                                   └─ answer ─────> nudges ─> the agent's answer
@@ -45,6 +41,7 @@
 --   messages.lua      prompts, nudges and tool results as messages for the model
 --   tools.lua         the tools it is offered
 --   stream.lua        the answer while it comes
+--   draft.lua         the draft of an answer with a type
 --   tool_replies.lua  what the tools returned, until the turn takes it
 --   compaction.lua    keeping the conversation within what the model can read
 --
@@ -60,6 +57,8 @@
 -- may be offered (turn/tools.lua), and `max_invalid_answers` is from config/settings.lua.
 return function(mag, actions, tools, max_invalid_answers)
   return {
+    mag.node(require("nodes.adapter"), mag.tool_outputs),
+    mag.node(require("nodes.run_tool"), mag.tool_outputs),
     mag.node(require("nodes.model_turn"), tools, max_invalid_answers),
     mag.node(require("nodes.model_prompt")),
     mag.node(require("nodes.nudges")),

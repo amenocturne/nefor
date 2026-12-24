@@ -45,7 +45,8 @@ it says otherwise.
    the turn that runs; a prompt waits for the next one. The loop also knows when a request is over,
    which can take several turns.
 3. **MAG** ([`plugins/mag`](../plugins/mag/README.md)) runs the lead as a graph that stays open for
-   the session. It decides which node is due. Most of the work of a node is done by actors in
+   the session. It decides which node is due and moves values between them. What a node does, such
+   as asking a model or running tool calls, is done by actors in
    [`nodes/`](../examples/nefor-agent/nodes/init.lua).
 4. **The provider** ([`compositors/provider`](../lua/libs/compositors/provider.lua)) is asked by
    the node that needs a model. It builds the messages from its own copy of the conversation and

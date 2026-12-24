@@ -1,10 +1,18 @@
--- The process harness supplies gate advertisements and drives external replies.
--- Keep the private marker bytes intact until the manager takes a settlement.
+-- The nodes of the example config around a `mag` process that a test plays or starts.
+--
+-- Returns a function (source, body) for every message: a line of the process has the
+-- source "mag", everything else is from the bus. It is handed to the config's own actors,
+-- with all that follows from it, and the result is a list of rows, one for every message
+-- on the bus:
+--
+--   event            the message
+--   private_append   the fact that the message is only the receipt of
+--   to_mag           the lines the config wrote to the process meanwhile
+--   delivered        what a provider was sent
 return function(settlements, specs, kind, canonical_test_handle)
   local registered = {}
   for _, spec in ipairs(specs) do registered[spec.name] = true end
-  -- Observe private bodies at admission without replaying them into the fold.
-  local private, answered = {}, nil
+  local private, written = {}, nil
   local mag = require("nodes.mag_process")({}, {
     publish = function(env)
       local sent = settlements.publish(env)
@@ -12,7 +20,7 @@ return function(settlements, specs, kind, canonical_test_handle)
       return sent
     end,
   }, { wire_open = function() return true end })
-  local actor = mag.node(require("nodes.model_turn"), registered)
+  local actors = require("nodes")(mag, "actions", registered)
   local queue
   local function enqueue(payload, target)
     assert(target == nil, "expected a broadcast")
@@ -21,26 +29,13 @@ return function(settlements, specs, kind, canonical_test_handle)
   end
   local engine = nefor.engine
   local send, try_send = engine.send, engine.try_send
-  -- What the config sends the process. Only the node's answers matter here.
   mag.child = {}
   function mag.child:write(line)
-    local message = nefor.json.decode(line)
-    if message.body.kind == "graph.node.done" then answered = message end
+    written = written or {}
+    written[#written + 1] = nefor.json.decode(line)
     return true
   end
-  local request_fires = {}
   return function(source, body)
-    if body.kind == "tool.result" or (body.invocation and body.invocation.tool_slot) then
-      actor.receive_msg { origin = "step", payload = nefor.json.encode { type = "event", from = source, body = body } }
-      return nefor.json.mark_array({})
-    end
-    local fire
-    if body.kind == "mag.model_turn" then
-      fire = { run_id = body.run_id, node_id = body.node_id, firing_id = body.firing_id }
-    elseif body.kind == "conversation.provider.event" then
-      fire = request_fires[body.request_id]
-      request_fires[body.request_id] = nil
-    end
     local rows = nefor.json.mark_array({})
     queue = {}
     engine.try_send = enqueue
@@ -56,16 +51,11 @@ return function(settlements, specs, kind, canonical_test_handle)
       if id then private[id] = nil end
       rows[i] = row
       engine.send = enqueue
-      actor.receive_msg { origin = "step", payload = payload }
+      for _, actor in ipairs(actors) do actor.receive_msg { origin = "step", payload = payload } end
+      mag.receive_msg { origin = "step", payload = payload }
+      row.to_mag, written = written, nil
       engine.send = send
-      if env.body.kind == "graph.node.done.pending" then
-        mag.receive_msg { origin = "step", payload = payload }
-        row.done, answered = assert(answered), nil
-        row.request_fire = fire
-      elseif env.from ~= "conversation-manager" then
-        if env.body.kind == "conversation.provider.invoke.request" then
-          request_fires[env.body.request_id] = fire
-        end
+      if env.from ~= "conversation-manager" and env.body.kind ~= "tool.result" then
         local result = canonical_test_handle(env.from, env.body, kind, payload)
         for _, event in ipairs(result.events) do enqueue(nefor.json.encode(event)) end
         row.delivered = result.delivered

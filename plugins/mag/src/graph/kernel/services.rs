@@ -1,4 +1,4 @@
-//! What one run shares between the kernel, routing's hooks and its work host:
+//! What one run shares between the kernel and routing:
 //! the run-stamped event channel, the bus and the run's DynamicList
 //! collection numbering.
 
@@ -11,7 +11,6 @@ use std::sync::Arc;
 use serde_json::{json, Map, Value};
 
 use super::super::host_ports::HostPorts;
-use super::super::work::Answer;
 use super::settle::{Completion, Settlement};
 
 /// Milliseconds for `at_ms` stamps and busy windows.
@@ -50,16 +49,10 @@ pub(crate) struct RunState {
     pub(crate) terminal_from: Option<String>,
     pub(crate) run_complete: Option<Completion>,
     pub(crate) run_complete_taken: bool,
-    /// Answers the host gave inside a routing hook, applied once routing
-    /// returns.
-    pub(crate) pending_answers: Vec<Answer>,
     /// An error a routing hook could not return.
     pub(crate) hook_error: Option<super::super::run::RunError>,
 }
 
-/// One run's shared services. Its work host gets a clone at creation and
-/// uses it for run-stamped observations, bus envelopes and collection
-/// numbers.
 #[derive(Clone)]
 pub(crate) struct RunServices {
     pub(crate) state: Rc<RefCell<RunState>>,

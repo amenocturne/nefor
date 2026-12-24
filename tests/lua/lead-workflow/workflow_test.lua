@@ -79,11 +79,11 @@ do -- each agent's prompt: the config's, its own, and where its folder is when i
     end,
   }
   local execute = T.apply("a.mag", { program = T.program({
-    { "reader.llm", "llm", { system = "Read.", tools = { "read_file" } } },
-    { "writer.llm", "llm", { system = "Write.", tools = { "mag-apply" } } },
-    { "plain.llm", "structured-output", { system = " " } },
+    { "reader.llm", "model-turn", { system = "Read.", tools = { "read_file" } } },
+    { "writer.llm", "model-turn", { system = "Write.", tools = { "mag-apply" } } },
+    { "plain.llm", "structured-turn", { system = " " } },
     { "tool", "stub", { system = "not an agent" } },
-  }, { { "each", { { "item", "llm", { system = "Item.", tools = { "mag-preview" } } } } } }, { T.agent_tree("writer") }) }).execute
+  }, { { "each", { { "item", "model-turn", { system = "Item.", tools = { "mag-preview" } } } } } }, { T.agent_tree("writer") }) }).execute
   local prompts = {}
   for address, params in pairs(execute.params_overlay) do prompts[address] = params.system end
   local runs = T.sessions_root .. "/" .. T.session_id .. "/mag/runs/" .. execute.run_id
@@ -193,9 +193,9 @@ do -- one that MAG refuses to start ends the calls that started and stopped it
   T.fresh()
   local call = T.apply("refused.mag")
   local stop = T.call("mag-terminate", { run_id = call.run_id })
-  T.mag("error", { in_reply_to = call.run_id, message = "structured-output actor \"worker.llm\": pass only the success type" })
-  eq(call.result().error, "MAG run[run_rejected]: structured-output actor \"worker.llm\": pass only the success type")
-  eq(stop.result().error, "structured-output actor \"worker.llm\": pass only the success type")
+  T.mag("error", { in_reply_to = call.run_id, message = "actor \"worker.llm\" is not in the graph" })
+  eq(call.result().error, "MAG run[run_rejected]: actor \"worker.llm\" is not in the graph")
+  eq(stop.result().error, "actor \"worker.llm\" is not in the graph")
   T.after(3)
   eq(#T.all("tool.result"), 2)
   eq(T.ask("mag-status", { run_id = call.run_id }).run.status, "rejected")

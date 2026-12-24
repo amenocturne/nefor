@@ -2,7 +2,7 @@
 //! beyond routing.
 //!
 //! A run context is created at `begin_run` and dropped at `end_run`. Each has
-//! its own inventory, topology and routing ([`Run`]), its own work host and
+//! its own inventory, topology and routing ([`Run`]), and
 //! the services they share ([`RunServices`]): run-stamped lifecycle events,
 //! terminal settlement, the operation queue and host ports. Nothing crosses contexts.
 //!
@@ -15,7 +15,6 @@
 //! the program's own.
 
 mod apply;
-mod images;
 mod services;
 mod settle;
 
@@ -26,14 +25,14 @@ use std::rc::Rc;
 use serde_json::{json, Map, Value};
 
 use super::host_ports;
-use super::inventory::{ActorRecord, Inventory, Lifecycle};
+use super::inventory::{Inventory, Lifecycle};
 use super::operations::{self, TemplateTopology};
 use super::plain::quote;
 use super::registry::Registry;
-use super::run::{Done, Fire, Run, RunError, WorkHost};
+use super::run::{Run, RunError};
 use super::semantic;
 use super::topology::{InitialMessage, ResultBoundary, Topology};
-use super::work::{Answer, RunMeta, Settled, WorkRun, WorkRuns};
+use super::work::RunMeta;
 use crate::kernel::{ApplyOutcome, RunCompletion, RunMetadata, TeardownReason};
 
 use apply::{event, validate_logical_nodes};
@@ -42,44 +41,9 @@ pub(crate) use services::{Clock, Collections, RunServices};
 pub(crate) use services::{Outbox, RunState};
 use settle::{settle_quiescent, settle_result, synthetic};
 
-/// The run's work host, shared with routing's hooks. Routing never holds it
-/// across a hook, and the host never calls back into the run.
-pub(crate) struct HostCell<W>(Rc<RefCell<W>>);
-
-impl<W: WorkRun> WorkHost for HostCell<W> {
-    fn external_reply(
-        &mut self,
-        id: &str,
-        firing: &str,
-        output: &Value,
-        metadata: &mut Option<Value>,
-    ) -> Result<Vec<Answer>, String> {
-        self.0
-            .borrow_mut()
-            .external_reply(id, firing, output, metadata)
-    }
-
-    fn open(&mut self, record: &ActorRecord, answers: &mut Vec<Done>) -> Result<(), String> {
-        self.0.borrow_mut().open(record, answers)
-    }
-
-    fn fire(&mut self, id: &str, firing_id: &str, fire: &Fire, answers: &mut Vec<Done>) {
-        self.0.borrow_mut().fire(id, firing_id, fire, answers);
-    }
-
-    fn resume(&mut self, id: &str, firing_id: &str, message: &Value, answers: &mut Vec<Done>) {
-        self.0.borrow_mut().resume(id, firing_id, message, answers);
-    }
-
-    fn kill(&mut self, id: &str) {
-        self.0.borrow_mut().kill(id);
-    }
-}
-
-struct RunContext<'r, W: WorkRun + 'static> {
+struct RunContext<'r> {
     meta: RunMeta,
-    run: Run<'r, HostCell<W>>,
-    host: Rc<RefCell<W>>,
+    run: Run<'r>,
     services: RunServices,
     logical_paths: HashSet<String>,
     logical_actors: HashMap<String, Vec<Value>>,
@@ -98,49 +62,14 @@ fn outcome(result: Result<(), String>) -> ApplyOutcome {
     }
 }
 
-impl<'r, W: WorkRun + 'static> RunContext<'r, W> {
-    /// Applies answers the host gave in a routing hook, until none are left,
-    /// and surfaces an error a hook could not return.
-    fn settle_pending(&mut self) -> Result<(), RunError> {
-        loop {
-            let pending = std::mem::take(&mut self.services.state.borrow_mut().pending_answers);
-            if pending.is_empty() {
-                break;
-            }
-            for answer in pending {
-                self.run.on_done(&answer.node, answer.done)?;
-            }
-        }
-        if let Some(error) = self.services.state.borrow_mut().hook_error.take() {
-            return Err(error);
-        }
-        match self.host.borrow_mut().take_failure() {
-            Some(failure) => Err(RunError::Host(failure)),
-            None => Ok(()),
-        }
-    }
-
-    /// Applies the answers of one host call.
-    fn answer(&mut self, answers: Vec<Answer>) -> Result<(), RunError> {
-        for answer in answers {
-            self.run.on_done(&answer.node, answer.done)?;
-            self.settle_pending()?;
-        }
-        self.settle_pending()
-    }
-
-    /// Admits a bus reply's values, then its answers.
-    fn settled(&mut self, settled: Settled) -> Result<(), RunError> {
-        self.answer(settled.answers)?;
-        for admission in settled.admissions {
-            if !self.admit(&admission.actor, &admission.value)? {
-                self.services.bus(event(
-                    "mag.deferred_reply_received",
-                    json!({"id": admission.reply_id, "accepted": false}),
-                ));
-            }
-        }
-        Ok(())
+impl<'r> RunContext<'r> {
+    fn check_hook(&self) -> Result<(), RunError> {
+        self.services
+            .state
+            .borrow_mut()
+            .hook_error
+            .take()
+            .map_or(Ok(()), Err)
     }
 
     /// Materializes and applies queued operation triggers, in order. The
@@ -195,7 +124,7 @@ impl<'r, W: WorkRun + 'static> RunContext<'r, W> {
             }
         }
         self.services.state.borrow_mut().operation_draining = false;
-        settle_quiescent(&self.services, &self.host, &mut self.run);
+        settle_quiescent(&self.services, &mut self.run);
         Ok(!self.services.state.borrow().operation_failed)
     }
 
@@ -207,7 +136,6 @@ impl<'r, W: WorkRun + 'static> RunContext<'r, W> {
             let run = &mut self.run;
             settle_result(
                 &self.services,
-                &self.host,
                 &mut |arrival| run.synthesize_result(arrival),
                 synthetic(settlement.result, transformed),
             );
@@ -215,7 +143,7 @@ impl<'r, W: WorkRun + 'static> RunContext<'r, W> {
         Ok(())
     }
 
-    /// Kills every live actor through the fold, then releases the host.
+    /// Kills every live actor through the fold.
     fn reap(mut self, reason: &str) {
         let mut leftovers: Vec<String> = self
             .run
@@ -234,13 +162,9 @@ impl<'r, W: WorkRun + 'static> RunContext<'r, W> {
 }
 
 /// The run registry and the kernel API the host drives.
-pub(crate) struct Kernel<'r, F: WorkRuns>
-where
-    F::Run: 'static,
-{
+pub(crate) struct Kernel<'r> {
     registry: &'r Registry,
-    hosts: F,
-    runs: BTreeMap<String, RunContext<'r, F::Run>>,
+    runs: BTreeMap<String, RunContext<'r>>,
     run_seq: u64,
     outbox: Rc<Outbox>,
 }
@@ -272,14 +196,10 @@ fn preflight_topology(registry: &Registry, modification: &Value) -> Result<(), S
         .map_err(|error| error.0)
 }
 
-impl<'r, F: WorkRuns> Kernel<'r, F>
-where
-    F::Run: 'static,
-{
-    pub(crate) fn new(registry: &'r Registry, hosts: F, clock: Clock) -> Self {
+impl<'r> Kernel<'r> {
+    pub(crate) fn new(registry: &'r Registry, clock: Clock) -> Self {
         Self {
             registry,
-            hosts,
             runs: BTreeMap::new(),
             run_seq: 0,
             outbox: Rc::new(Outbox {
@@ -301,7 +221,7 @@ where
         self.registry.approvals()
     }
 
-    fn open_context(&mut self, mut meta: RunMeta) -> Result<RunContext<'r, F::Run>, String> {
+    fn open_context(&mut self, mut meta: RunMeta) -> Result<RunContext<'r>, String> {
         self.run_seq += 1;
         meta.scope = format!("r{}", self.run_seq);
         let services = RunServices {
@@ -313,17 +233,10 @@ where
             outbox: self.outbox.clone(),
             collections: Collections::default(),
         };
-        let host = Rc::new(RefCell::new(self.hosts.open(&meta, services.clone())?));
-        let mut hooks = settle::hooks(&services, &host, &meta.scope);
+        let mut hooks = settle::hooks(&services, &meta.scope);
         hooks.context = meta.fire_context();
         Ok(RunContext {
-            run: Run::new(
-                Inventory::new(Some(self.registry)),
-                self.registry,
-                HostCell(host.clone()),
-                hooks,
-            ),
-            host,
+            run: Run::new(Inventory::new(Some(self.registry)), self.registry, hooks),
             services,
             meta,
             logical_paths: HashSet::new(),
@@ -555,7 +468,7 @@ where
             content: message["content"].clone(),
         };
         context.run.initial(&message)?;
-        context.settle_pending()?;
+        context.check_hook()?;
         context.drain_operations()?;
         Ok(outcome(Ok(())))
     }
@@ -589,7 +502,7 @@ where
         if !context.run.external_done(body)? {
             return Ok(None);
         }
-        context.settle_pending()?;
+        context.check_hook()?;
         context.drain_operations()?;
         Ok(Some(id.to_owned()))
     }
@@ -614,7 +527,7 @@ where
             return Ok(false);
         }
         context.run.resume(actor_id, message)?;
-        context.settle_pending()?;
+        context.check_hook()?;
         context.drain_operations()?;
         Ok(true)
     }
@@ -646,105 +559,16 @@ where
 
     /// Gracefully interrupts a run's in-flight work; the run stays alive and
     /// winds down through its nodes' normal failure paths.
-    pub(crate) fn interrupt_run(&mut self, run_id: &str, failure: &str) -> Result<u64, RunError> {
+    pub(crate) fn interrupt_run(&mut self, run_id: &str) -> Result<(), RunError> {
         let Some(context) = self.runs.get_mut(run_id) else {
-            return Ok(0);
+            return Ok(());
         };
-        let mut answers = Vec::new();
         context.run.interrupt_external();
-        let settled = context.host.borrow_mut().interrupt(failure, &mut answers);
-        context.answer(answers)?;
         context.drain_operations()?;
-        context.services.observe(event(
-            "mag.run_interrupted",
-            json!({"interrupted": settled}),
-        ));
-        Ok(settled)
-    }
-
-    /// Offers a bus reply to each run in turn; the first that claims it owns
-    /// it. Returns the owning run's id.
-    fn offer(
-        &mut self,
-        drain: bool,
-        mut reply: impl FnMut(&mut F::Run) -> Settled,
-    ) -> Result<Option<String>, RunError> {
-        for (run_id, context) in self.runs.iter_mut() {
-            let settled = reply(&mut context.host.borrow_mut());
-            if !settled.claimed {
-                continue;
-            }
-            context.settled(settled)?;
-            if drain {
-                context.drain_operations()?;
-            }
-            return Ok(Some(run_id.clone()));
-        }
-        Ok(None)
-    }
-
-    pub(crate) fn bus_observation(
-        &mut self,
-        id: &str,
-        operation: &str,
-        binding: &str,
-        value: &Value,
-    ) -> Result<Option<String>, RunError> {
-        let observation = Map::from_iter([
-            ("id".to_owned(), json!(id)),
-            ("operation".to_owned(), json!(operation)),
-            ("binding".to_owned(), json!(binding)),
-            ("value".to_owned(), value.clone()),
-        ]);
-        self.offer(false, |host| host.bus_observation(&observation))
-    }
-
-    #[cfg(test)]
-    pub(crate) fn bus_response(
-        &mut self,
-        id: &str,
-        result: Option<&Value>,
-        error: Option<&str>,
-        completion_delivery: Option<&str>,
-    ) -> Result<Option<String>, RunError> {
-        self.bus_response_with_tool_artifact(id, result, error, completion_delivery, None)
-    }
-
-    /// Delivers a correlated capability response to the run that asked.
-    pub(crate) fn bus_response_with_tool_artifact(
-        &mut self,
-        id: &str,
-        result: Option<&Value>,
-        error: Option<&str>,
-        completion_delivery: Option<&str>,
-        artifact: Option<&str>,
-    ) -> Result<Option<String>, RunError> {
-        let mut response = Map::new();
-        response.insert("id".into(), json!(id));
-        for (key, value) in [
-            ("full_tool_output_path", artifact.map(|path| json!(path))),
-            ("result", result.cloned()),
-            ("error", error.map(|error| json!(error))),
-            (
-                "completion_delivery",
-                completion_delivery.map(|delivery| json!(delivery)),
-            ),
-        ] {
-            if let Some(value) = value {
-                response.insert(key.into(), value);
-            }
-        }
-        self.offer(true, |host| host.bus_response(&response))
-    }
-
-    /// Settles a request that no `tool.result` will answer.
-    pub(crate) fn unanswered(&mut self, id: &str, error: &str) -> Result<Option<String>, RunError> {
-        let response = Map::from_iter([
-            ("id".to_owned(), json!(id)),
-            ("error".to_owned(), json!(error)),
-            ("unanswered".to_owned(), json!(true)),
-        ]);
-        self.offer(true, |host| host.bus_response(&response))
+        context
+            .services
+            .observe(event("mag.run_interrupted", json!({})));
+        Ok(())
     }
 
     /// A deferred workflow reply. An unclaimed delivery is reported as rejected.
@@ -752,15 +576,24 @@ where
         &mut self,
         reply: &Map<String, Value>,
     ) -> Result<Option<String>, RunError> {
-        let owner = self.offer(true, |host| host.bus_deferred_reply(reply))?;
-        if owner.is_none() {
-            let mut receipt = event("mag.deferred_reply_received", json!({"accepted": false}));
-            if let Some(id) = reply.get("id") {
-                receipt.insert("id".into(), id.clone());
+        if let (Some(run), Some(node), Some(value)) = (
+            reply.get("run_id").and_then(Value::as_str),
+            reply.get("node_id").and_then(Value::as_str),
+            reply.get("value"),
+        ) {
+            if let Some(context) = self.runs.get_mut(run) {
+                if context.admit(node, value)? {
+                    context.drain_operations()?;
+                    return Ok(Some(run.to_owned()));
+                }
             }
-            self.outbox.queue.borrow_mut().push(receipt);
         }
-        Ok(owner)
+        let mut receipt = event("mag.deferred_reply_received", json!({"accepted": false}));
+        if let Some(id) = reply.get("id") {
+            receipt.insert("id".into(), id.clone());
+        }
+        self.outbox.queue.borrow_mut().push(receipt);
+        Ok(None)
     }
 
     /// Takes a run's completion, once.
@@ -774,7 +607,6 @@ where
         state.run_complete_taken = true;
         Some(RunCompletion {
             result: Some(completion.result),
-            image_references: completion.image_references,
         })
     }
 
@@ -785,33 +617,7 @@ where
         failed
     }
 
-    /// A conversation or compaction event: the runs whose work claimed it.
-    pub(crate) fn canonical_event(
-        &mut self,
-        from: &str,
-        body: &Map<String, Value>,
-    ) -> Result<Vec<String>, RunError> {
-        let mut claimed = Vec::new();
-        for (run_id, context) in self.runs.iter_mut() {
-            let mut answers = Vec::new();
-            let mine = context.host.borrow_mut().event(from, body, &mut answers);
-            context.answer(answers)?;
-            if mine {
-                claimed.push(run_id.clone());
-            }
-        }
-        Ok(claimed)
-    }
-
-    /// Moves every run's compaction forward, then hands over everything
-    /// emitted since the last drain.
     pub(crate) fn drain_emits(&mut self) -> Result<Vec<Map<String, Value>>, RunError> {
-        for context in self.runs.values_mut() {
-            let mut answers = Vec::new();
-            context.host.borrow_mut().pump(&mut answers);
-            context.answer(answers)?;
-            context.drain_operations()?;
-        }
         Ok(std::mem::take(&mut *self.outbox.queue.borrow_mut()))
     }
 }

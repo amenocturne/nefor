@@ -51,7 +51,8 @@ A config made from the `starter` of 0.4.0 does not start with this version: prog
 - **An agent is given a `Toolset {policy, tools}`** instead of a list of tools, so its tools and what it may do with them can't be mixed up.
 - **The node that asked a person is gone**, and its `gate` template. What needs a question is asked before the workflow starts.
 - **Commands are `nefor.shell.script` and `nefor.process.exec`**, with a timeout you name and a result that has the output, the error output and how it ended. They replace the Bash helpers.
-- **The config does the work of the nodes for models, inboxes and programs.** Without actors like those in `examples/nefor-agent/nodes/`, no agent begins.
+- **The config does the work of the nodes: models, inboxes, tool calls and programs.** MAG runs no Lua any more and only moves values between them. Without actors like those in `examples/nefor-agent/nodes/`, no agent begins.
+- `mag.run_interrupted` no longer says how many calls were stopped.
 - **Only an agent starts a workflow.** `mag-apply` from an actor of the config is refused.
 - MAG writes no file for each result any more; the session has them. `mag.run_result` and `mag.run_complete` lose `output_path` and `persisted`. A result too long for a model is written once, beside the long outputs of tools, and the text names the file.
 

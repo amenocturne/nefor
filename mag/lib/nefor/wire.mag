@@ -1,6 +1,3 @@
-// Internal runtime wires. Provider batches also carry request-local tool names for the gate.
-type ToolCall {id: String, name: String, args: JsonValue}
-type ToolCalls {calls: List<ToolCall>, request_local_tools: List<String>}
 // Returned, Started and Failed carry the id of the call's tool.result. Started
 // is a workflow still running, whose one WorkflowResult comes later. An
 // interrupted or unanswered call has no tool.result, so its error travels here.

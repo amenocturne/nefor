@@ -1,11 +1,7 @@
-// Capability bridge between the kernel's generic capability protocol and the
-// canonical provider/tool protocols on the bus.
-//
-// Provider calls cross MAG as thin conversation-manager commands. The manager
-// owns durable conversation state and relays public provider events; MAG never
-// serializes a request transcript or provider-specific protocol onto the bus.
-// Model tool calls keep the tool-gate rewrite; a declared action request uses
-// the shared actions endpoint instead.
+// What becomes of a tool call on its way out. A node sends `tool.invoke` and
+// `tool.cancel`; MAG rewrites them for the tool gate. A call to read or write a
+// file goes on from here once the gate allows it, straight to the actor that has
+// the files, so MAG remembers who asked and accepts a result only from there.
 
 use std::collections::{HashMap, HashSet};
 
@@ -13,10 +9,6 @@ use serde_json::{Map, Value};
 
 const TOOL_INVOKE: &str = "tool.invoke";
 const TOOL_CANCEL: &str = "tool.cancel";
-const PROVIDER_INVOKE_REQUEST: &str = "conversation.provider.invoke.request";
-const PROVIDER_CANCEL_REQUEST: &str = "conversation.provider.cancel.request";
-const PROVIDER_EVENT: &str = "conversation.provider.event";
-const CONVERSATION_MANAGER: &str = "conversation-manager";
 
 pub(crate) const FILE_ALLOWED: &str = "tool.file_allowed";
 
@@ -39,23 +31,7 @@ enum FilePhase {
 
 struct FileAssessmentId(String);
 
-struct PendingProvider {
-    provider: String,
-    structured_output: bool,
-    tool_calls: Vec<Value>,
-}
-
-/// A terminal provider response ready for `kernel.bus_response`.
-pub(crate) struct ProviderReply {
-    pub request_id: String,
-    pub result: Option<Value>,
-    pub error: Option<String>,
-}
-
-/// Provider request ownership keyed by canonical correlation id, plus the
-/// composition-owned tool-gate target.
 pub(crate) struct CapabilityBridge {
-    pending_providers: HashMap<String, PendingProvider>,
     gate: String,
     gate_calls: HashSet<String>,
     files: HashMap<String, FileContinuation>,
@@ -69,7 +45,6 @@ pub(crate) struct CapabilityBridge {
 impl CapabilityBridge {
     pub(crate) fn new(gate: impl Into<String>) -> Self {
         Self {
-            pending_providers: HashMap::new(),
             gate: gate.into(),
             gate_calls: HashSet::new(),
             files: HashMap::new(),
@@ -82,7 +57,6 @@ impl CapabilityBridge {
     }
 
     pub(crate) fn clear(&mut self) {
-        self.pending_providers.clear();
         self.gate_calls.clear();
         self.files.clear();
     }
@@ -97,7 +71,6 @@ impl CapabilityBridge {
         Ok(match body.get("kind").and_then(Value::as_str) {
             Some(TOOL_CANCEL) => self.translate_cancel(&body),
             Some(TOOL_INVOKE) if body.contains_key(RETIRED_MARKER) => return Err(REJECTION),
-            Some(TOOL_INVOKE) if is_provider_invoke(&body) => self.translate_provider_invoke(body),
             Some(TOOL_INVOKE) => {
                 if body
                     .get("args")
@@ -289,59 +262,6 @@ impl CapabilityBridge {
         settle
     }
 
-    fn translate_provider_invoke(&mut self, body: Map<String, Value>) -> Vec<Map<String, Value>> {
-        let Some(request_id) = body.get("id").and_then(Value::as_str) else {
-            return vec![body];
-        };
-        let Some(provider) = body.get("name").and_then(Value::as_str) else {
-            return vec![body];
-        };
-        let request_id = request_id.to_owned();
-        let provider = provider.to_owned();
-        let args = body
-            .get("args")
-            .and_then(Value::as_object)
-            .cloned()
-            .unwrap_or_default();
-        let mut request = Map::new();
-        request.insert("kind".into(), Value::String(PROVIDER_INVOKE_REQUEST.into()));
-        request.insert("provider".into(), Value::String(provider.clone()));
-        request.insert("request_id".into(), Value::String(request_id.clone()));
-        for key in [
-            "conversation_id",
-            "model",
-            "reasoning_effort",
-            "provider_options",
-            "tools",
-            "output_schema",
-            "tool_specs",
-            "approval_policy",
-            "context_watermark",
-            "notice_id",
-            "epoch_id",
-        ] {
-            if let Some(value) = args.get(key).filter(|value| !value.is_null()) {
-                request.insert(key.into(), value.clone());
-            }
-        }
-        if let Some(invocation @ Value::Object(_)) = body.get("invocation") {
-            request.insert("invocation".into(), invocation.clone());
-        }
-
-        let structured_output = request
-            .get("output_schema")
-            .is_some_and(|value| !value.is_null());
-        self.pending_providers.insert(
-            request_id,
-            PendingProvider {
-                provider,
-                structured_output,
-                tool_calls: Vec::new(),
-            },
-        );
-        vec![request]
-    }
-
     fn translate_cancel(&mut self, body: &Map<String, Value>) -> Vec<Map<String, Value>> {
         let Some(request_id) = body.get("id").and_then(Value::as_str) else {
             return Vec::new();
@@ -368,157 +288,10 @@ impl CapabilityBridge {
                 }
             }
         }
-        if let Some(pending) = self.pending_providers.remove(request_id) {
-            let mut out = Map::new();
-            out.insert("kind".into(), Value::String(PROVIDER_CANCEL_REQUEST.into()));
-            out.insert("provider".into(), Value::String(pending.provider));
-            out.insert("request_id".into(), Value::String(request_id.to_owned()));
-            return vec![out];
-        }
         self.gate_calls.remove(request_id);
         vec![gate_cancel(&self.gate, request_id)]
     }
-
-    /// Identify an event belonging to an open provider request. This uses the
-    /// exact event channel derived from request ownership, not provider-specific
-    /// event suffixes.
-    pub(crate) fn provider_request_id<'a>(
-        &'a self,
-        source: &str,
-        kind: &str,
-        body: &'a Map<String, Value>,
-    ) -> Option<&'a str> {
-        let request_id = body.get("request_id").and_then(Value::as_str)?;
-        let pending = self.pending_providers.get(request_id)?;
-        let provider_matches =
-            body.get("provider").and_then(Value::as_str) == Some(pending.provider.as_str());
-        (source == CONVERSATION_MANAGER && kind == PROVIDER_EVENT && provider_matches)
-            .then_some(request_id)
-    }
-
-    /// Inclusion is reported by the registered provider edge after lowering,
-    /// not by the manager's normal response relay. It never closes a request.
-    pub(crate) fn context_inclusion_request_id<'a>(
-        &'a self,
-        source: &str,
-        kind: &str,
-        body: &'a Map<String, Value>,
-    ) -> Option<&'a str> {
-        if kind != "conversation.provider.context_included" {
-            return None;
-        }
-        let request_id = body.get("request_id").and_then(Value::as_str)?;
-        let pending = self.pending_providers.get(request_id)?;
-        (source == pending.provider
-            && body.get("provider").and_then(Value::as_str) == Some(pending.provider.as_str()))
-        .then_some(request_id)
-    }
-
-    pub(crate) fn is_structured_request(&self, request_id: &str) -> bool {
-        self.pending_providers
-            .get(request_id)
-            .is_some_and(|pending| pending.structured_output)
-    }
-
-    /// Record non-terminal provider data or consume a terminal event. Unknown,
-    /// late, and cross-provider events are ignored.
-    pub(crate) fn take_reply(
-        &mut self,
-        kind: &str,
-        body: &Map<String, Value>,
-    ) -> Option<ProviderReply> {
-        let request_id = self
-            .provider_request_id(CONVERSATION_MANAGER, kind, body)?
-            .to_owned();
-        let event = body.get("event").and_then(Value::as_str)?;
-
-        if event == "tool_call" {
-            let call = provider_tool_call(body);
-            self.pending_providers
-                .get_mut(&request_id)?
-                .tool_calls
-                .push(call);
-            return None;
-        }
-        if !matches!(
-            event,
-            "completed" | "result" | "failed" | "error" | "interrupted"
-        ) {
-            return None;
-        }
-
-        let pending = self.pending_providers.remove(&request_id)?;
-        if matches!(event, "failed" | "error" | "interrupted") {
-            let error = body
-                .get("error")
-                .and_then(|error| {
-                    error
-                        .as_str()
-                        .or_else(|| error.get("message").and_then(Value::as_str))
-                })
-                .or_else(|| body.get("message").and_then(Value::as_str))
-                .map(str::to_owned)
-                .unwrap_or_else(|| {
-                    if event == "interrupted" {
-                        "provider completion interrupted".to_owned()
-                    } else {
-                        "provider completion error".to_owned()
-                    }
-                });
-            return Some(ProviderReply {
-                request_id,
-                result: None,
-                error: Some(error),
-            });
-        }
-
-        let mut result = body
-            .get("result")
-            .and_then(Value::as_object)
-            .cloned()
-            .unwrap_or_else(|| provider_result(body));
-        if !pending.tool_calls.is_empty() && !result.contains_key("tool_calls") {
-            result.insert("tool_calls".into(), Value::Array(pending.tool_calls));
-        }
-        Some(ProviderReply {
-            request_id,
-            result: Some(Value::Object(result)),
-            error: None,
-        })
-    }
 }
-
-fn is_provider_invoke(body: &Map<String, Value>) -> bool {
-    body.get("class").and_then(Value::as_str) == Some("provider")
-}
-
-fn provider_tool_call(body: &Map<String, Value>) -> Value {
-    let mut call = Map::new();
-    for key in ["id", "name", "arguments"] {
-        if let Some(value) = body.get(key) {
-            call.insert(key.into(), value.clone());
-        }
-    }
-    Value::Object(call)
-}
-
-fn provider_result(body: &Map<String, Value>) -> Map<String, Value> {
-    let mut result = Map::new();
-    for key in [
-        "text",
-        "reasoning",
-        "finish_reason",
-        "tool_calls",
-        "provider_context",
-    ] {
-        if let Some(value) = body.get(key) {
-            result.insert(key.into(), value.clone());
-        }
-    }
-    result
-}
-
-/// Preserve the existing tool-gate invocation translation.
 fn gate_invoke(gate: &str, body: &Map<String, Value>) -> Map<String, Value> {
     let request = body
         .get("args")

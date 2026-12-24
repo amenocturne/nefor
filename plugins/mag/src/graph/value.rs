@@ -6,28 +6,12 @@
 
 use serde_json::{Map, Value};
 
-/// Lets the host reject the tool batch an arrival answers. Topology only
-/// carries it and reports when nothing consumes the arrival.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) struct DiscardToken(pub(crate) u64);
-
-/// Host-owned handles an arrival carries through routing. They are opaque to
-/// the runtime: topology decides which transformed arrival keeps them.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct Transport {
-    pub(crate) discard_tool_batch: Option<DiscardToken>,
-}
-
 /// A factory's status projection of an output (`{kind, value, ...}`),
 /// transformed in parallel with the live value.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Observation(Map<String, Value>);
 
 impl Observation {
-    pub(crate) fn new(fields: Map<String, Value>) -> Self {
-        Self(fields)
-    }
-
     /// An observation of exactly `kind` and `value`; absent parts are omitted.
     pub(crate) fn of(kind: Option<Value>, value: Option<Value>) -> Self {
         let mut fields = Map::new();
@@ -95,9 +79,7 @@ pub(crate) struct TypedArrival {
     pub(crate) payload: Value,
     pub(crate) observation: Option<Observation>,
     pub(crate) observation_shape: Option<ObservationShape>,
-    pub(crate) control_metadata: Option<Value>,
     pub(crate) collection_seq: Option<u64>,
-    pub(crate) transport: Transport,
 }
 
 /// The fields a boundary supplies to build an arrival. `declared_type(_id)`
@@ -117,8 +99,6 @@ pub(crate) struct ArrivalFields {
     pub(crate) payload: Value,
     pub(crate) observation: Option<Observation>,
     pub(crate) observation_shape: Option<ObservationShape>,
-    pub(crate) discard_tool_batch: Option<DiscardToken>,
-    pub(crate) control_metadata: Option<Value>,
     pub(crate) collection_seq: Option<u64>,
 }
 
@@ -147,8 +127,8 @@ impl TypedArrival {
         Self::build(fields)
     }
 
-    /// This arrival re-addressed to a compiled destination. Observation and
-    /// transport handles stay behind with the source.
+    /// This arrival re-addressed to a compiled destination. The observation
+    /// stays behind with the source.
     #[cfg(test)]
     pub(crate) fn routed(&self, destination: &RoutedDestination, declared_type: Value) -> Self {
         let edge_id = destination.edge_id.clone().unwrap_or_else(|| {
@@ -170,7 +150,6 @@ impl TypedArrival {
             protocol_wire: destination.wire.clone(),
             product_position: destination.product_position,
             payload: self.payload.clone(),
-            control_metadata: self.control_metadata.clone(),
             collection_seq: self.collection_seq,
             ..ArrivalFields::default()
         })
@@ -195,11 +174,7 @@ impl TypedArrival {
             payload: fields.payload,
             observation: fields.observation,
             observation_shape: fields.observation_shape,
-            control_metadata: fields.control_metadata,
             collection_seq: fields.collection_seq,
-            transport: Transport {
-                discard_tool_batch: fields.discard_tool_batch,
-            },
         }
     }
 
@@ -265,9 +240,8 @@ mod tests {
     }
 
     #[test]
-    fn routed_arrivals_take_the_destination_and_drop_transport() {
+    fn routed_arrivals_take_the_destination() {
         let mut source = TypedArrival::factory(fields("a1"));
-        source.transport.discard_tool_batch = Some(DiscardToken(3));
         source.observation = Some(Observation::of(Some(json!("status")), None));
         let routed = source.routed(
             &RoutedDestination {
@@ -283,7 +257,6 @@ mod tests {
         assert_eq!(routed.protocol_wire, "in.Pair");
         assert_eq!(routed.declared_type_id, "pair-id");
         assert_eq!(routed.product_position, 1);
-        assert_eq!(routed.transport, Transport::default());
         assert_eq!(routed.observation, None);
     }
 

@@ -5,13 +5,26 @@ import nefor.graph.named as named
 import nefor.turn as turn
 import nefor.wire.{}
 
-type ToolCall {id: String, name: String, args: JsonValue}
+// Who asked for a call: the graph itself, or a model in one of its turns. Then
+// the reply goes back into its conversation, and the calls of the turn can be
+// stopped together.
+type Turn {
+  actor_id: String,
+  conversation_id: String,
+  turn_id: String,
+  provider: String,
+  model: String,
+  cancel_group: String,
+  request_local_tools: List<String>,
+}
+type Caller = Graph(Unit) | Model(Turn)
+type ToolCall {id: String, name: String, args: JsonValue, caller: Caller}
 type ToolCalls {calls: List<ToolCall>}
 type ToolHandle = nefor.wire.ToolHandle
 type ToolsParams {tools: List<String>, tool_approval_policy: nefor.contracts.ToolApprovalPolicy}
 
 let tool_call: fn(String, String, JsonValue) -> ToolCall = |id, name, args| =>
-  ToolCall {id: id, name: name, args: args}
+  ToolCall {id: id, name: name, args: args, caller: Caller.Graph(nil)}
 
 let tools: fn(
   String, nefor.contracts.Toolset,

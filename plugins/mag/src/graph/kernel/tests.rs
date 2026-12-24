@@ -1,258 +1,11 @@
-//! Run-lifecycle cases ported from `tests/lua/mag-kernel/multi_run_test.lua`,
-//! `observability_test.lua` (the observer half), plus the run-lifecycle paths the
-//! Lua suites reached only through the real work host: settlement, operations,
-//! host ports, deferred replies, resume and interrupts. A fake work host
-//! stands in for work.lua: each factory's behavior answers a firing.
-
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use serde_json::{json, Map, Value};
 
-use super::images::image_references;
 use super::*;
-use crate::graph::run::{Output, Status};
-use crate::graph::value::DiscardToken;
-use crate::graph::work::Admission;
-
-// ---- fake work host ---------------------------------------------------------
-
-/// What one run's fake host keeps between calls.
-struct FakeState {
-    run_id: String,
-    scope: String,
-    services: RunServices,
-    /// Open capability requests: id -> (actor, firing, output wire).
-    requests: BTreeMap<String, (String, String, String)>,
-    /// Deferred replies: reply id -> outside-fed input actor.
-    deferred: BTreeMap<String, String>,
-    next_request: u64,
-}
-
-impl FakeState {
-    /// Opens a capability request answered later by `bus_response`.
-    fn request(&mut self, actor: &str, firing_id: &str, wire: &str) -> String {
-        self.next_request += 1;
-        let id = format!("{}/cap-{}", self.scope, self.next_request);
-        self.requests.insert(
-            id.clone(),
-            (actor.to_owned(), firing_id.to_owned(), wire.to_owned()),
-        );
-        self.services
-            .bus(event("tool.invoke", json!({"id": id, "from": actor})));
-        id
-    }
-}
-
-type Behavior = Box<dyn FnMut(&mut FakeState, &str, &str, &Fire) -> Vec<Done>>;
-
-/// One `consumed_outputs` call.
-type Consumed = BTreeSet<(String, String)>;
-
-#[derive(Clone, Default)]
-struct World {
-    open_error: Option<String>,
-    calls: Rc<RefCell<Vec<String>>>,
-    behaviors: Rc<RefCell<HashMap<String, Behavior>>>,
-    bindings: Rc<RefCell<Value>>,
-    consumed: Rc<RefCell<Vec<Consumed>>>,
-}
-
-impl World {
-    fn behave(
-        &self,
-        factory: &str,
-        behavior: impl FnMut(&mut FakeState, &str, &str, &Fire) -> Vec<Done> + 'static,
-    ) {
-        self.behaviors
-            .borrow_mut()
-            .insert(factory.to_owned(), Box::new(behavior));
-    }
-
-    fn calls(&self) -> Vec<String> {
-        self.calls.borrow().clone()
-    }
-
-    fn record(&self, call: String) {
-        self.calls.borrow_mut().push(call);
-    }
-}
-
-struct FakeWork {
-    world: World,
-    state: FakeState,
-    factories: HashMap<String, String>,
-}
-
-impl FakeWork {
-    fn record(&self, call: &str) {
-        self.world.record(format!("{}:{call}", self.state.run_id));
-    }
-}
-
-impl WorkHost for FakeWork {
-    fn open(&mut self, record: &ActorRecord, _answers: &mut Vec<Done>) -> Result<(), String> {
-        self.record(&format!("open:{}", record.id));
-        if record.factory == "broken" {
-            return Err("no constructor".into());
-        }
-        self.factories
-            .insert(record.id.clone(), record.factory.clone());
-        Ok(())
-    }
-
-    fn fire(&mut self, id: &str, firing_id: &str, fire: &Fire, answers: &mut Vec<Done>) {
-        self.record(&format!("fire:{id}"));
-        let factory = self.factories.get(id).cloned().unwrap_or_default();
-        let mut behaviors = self.world.behaviors.borrow_mut();
-        if let Some(behavior) = behaviors.get_mut(&factory) {
-            answers.extend(behavior(&mut self.state, id, firing_id, fire));
-        }
-    }
-
-    fn resume(&mut self, id: &str, firing_id: &str, message: &Value, answers: &mut Vec<Done>) {
-        self.record(&format!("resume:{id}:{message}"));
-        answers.push(Done {
-            firing_id: Some(firing_id.to_owned()),
-            status: Status::Ok,
-            outputs: Vec::new(),
-        });
-    }
-
-    fn kill(&mut self, id: &str) {
-        self.record(&format!("kill:{id}"));
-        self.state.requests.retain(|_, (actor, _, _)| actor != id);
-    }
-}
-
-impl WorkRun for FakeWork {
-    fn discard_tool_batch(&mut self, token: DiscardToken, reason: &str, _: &mut Vec<Answer>) {
-        self.record(&format!("discard:{}:{reason}", token.0));
-    }
-
-    fn consumed_outputs(&mut self, consumed: &BTreeSet<(String, String)>) {
-        self.world.consumed.borrow_mut().push(consumed.clone());
-    }
-
-    fn interrupt(&mut self, failure: &str, answers: &mut Vec<Answer>) -> u64 {
-        let requests = std::mem::take(&mut self.state.requests);
-        for (id, (actor, firing_id, _)) in &requests {
-            self.state
-                .services
-                .bus(event("tool.cancel", json!({"id": id})));
-            answers.push(Answer {
-                node: actor.clone(),
-                done: Done {
-                    firing_id: Some(firing_id.clone()),
-                    status: Status::Failed {
-                        failure: Some("interrupted".into()),
-                        value: Some(json!({"error": failure})),
-                    },
-                    outputs: Vec::new(),
-                },
-            });
-        }
-        requests.len() as u64
-    }
-
-    fn bus_observation(&mut self, observation: &Map<String, Value>) -> Settled {
-        Settled {
-            claimed: self.state.requests.contains_key(
-                observation
-                    .get("id")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default(),
-            ),
-            ..Settled::default()
-        }
-    }
-
-    fn bus_response(&mut self, response: &Map<String, Value>) -> Settled {
-        let id = response
-            .get("id")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-        let Some((actor, firing_id, wire)) = self.state.requests.remove(id) else {
-            return Settled::default();
-        };
-        let value = response.get("result").cloned().unwrap_or(Value::Null);
-        Settled {
-            claimed: true,
-            answers: vec![Answer {
-                node: actor,
-                done: Done {
-                    firing_id: Some(firing_id),
-                    status: Status::Ok,
-                    outputs: vec![Output::new(json!({"kind": wire, "value": value}))],
-                },
-            }],
-            admissions: Vec::new(),
-        }
-    }
-
-    fn bus_deferred_reply(&mut self, reply: &Map<String, Value>) -> Settled {
-        let id = reply.get("id").and_then(Value::as_str).unwrap_or_default();
-        let Some(actor) = self.state.deferred.remove(id) else {
-            return Settled::default();
-        };
-        Settled {
-            claimed: true,
-            answers: Vec::new(),
-            admissions: vec![Admission {
-                reply_id: id.to_owned(),
-                actor,
-                value: reply.get("value").cloned().unwrap_or(Value::Null),
-            }],
-        }
-    }
-
-    fn event(&mut self, from: &str, body: &Map<String, Value>, _: &mut Vec<Answer>) -> bool {
-        self.record(&format!("event:{from}"));
-        body.get("run_id").and_then(Value::as_str) == Some(self.state.run_id.as_str())
-    }
-
-    fn pump(&mut self, _answers: &mut Vec<Answer>) {}
-
-    fn image_bindings(&self) -> Value {
-        self.world.bindings.borrow().clone()
-    }
-
-    fn with_replies(&self, result: &Value) -> Value {
-        result.clone()
-    }
-
-    fn take_failure(&mut self) -> Option<String> {
-        None
-    }
-}
-
-struct FakeRuns(World);
-
-impl WorkRuns for FakeRuns {
-    type Run = FakeWork;
-
-    fn open(&mut self, meta: &RunMeta, services: RunServices) -> Result<FakeWork, String> {
-        if let Some(error) = self.0.open_error.take() {
-            return Err(error);
-        }
-        Ok(FakeWork {
-            world: self.0.clone(),
-            state: FakeState {
-                run_id: meta.run_id.clone(),
-                scope: meta.scope.clone(),
-                services,
-                requests: BTreeMap::new(),
-                deferred: BTreeMap::new(),
-                next_request: 0,
-            },
-            factories: HashMap::new(),
-        })
-    }
-}
-
-// ---- fixtures ---------------------------------------------------------------
-
+use crate::graph::run::{Done, Output, Status};
 fn approval() -> Value {
     json!({"noun": "test node", "permission": {"kind": "noop"},
         "judge": {"kind": "noop"}, "cancel": {"kind": "noop"}})
@@ -260,7 +13,7 @@ fn approval() -> Value {
 
 fn declaration(name: &str, input: &str, outputs: &[&str]) -> Value {
     json!({"name": name, "params": {}, "inputs": {"input": input}, "outputs": outputs,
-        "approval": approval()})
+        "run":{"send":"test.work"},"approval": approval()})
 }
 
 fn registry() -> &'static Registry {
@@ -270,7 +23,11 @@ fn registry() -> &'static Registry {
         declaration("asker", "w.In", &["w.Out", "w.Mid"]),
         declaration("broken", "w.In", &["w.Out", "w.Mid"]),
         declaration("run-tool", "w.In", &["generic-tool.ToolHandle"]),
-        declaration("host-port", "nefor.graph.Value", &["nefor.graph.Value"]),
+        {
+            let mut port = declaration("host-port", "nefor.graph.Value", &["nefor.graph.Value"]);
+            port.as_object_mut().unwrap().remove("run");
+            port
+        },
         {
             let mut grown = declaration("grown", "w.In", &["w.Out"]);
             grown["template"] = json!({"relocations": []});
@@ -341,13 +98,12 @@ fn emit(firing_id: &str, outputs: Vec<Value>) -> Vec<Done> {
 }
 
 struct Harness {
-    kernel: Kernel<'static, FakeRuns>,
-    world: World,
+    kernel: Kernel<'static>,
+
     emitted: Vec<Map<String, Value>>,
 }
 
 fn harness() -> Harness {
-    let world = World::default();
     let now = Rc::new(RefCell::new(1000_i64));
     let clock: Clock = {
         let now = now.clone();
@@ -356,15 +112,41 @@ fn harness() -> Harness {
             *now.borrow()
         })
     };
-    let kernel = Kernel::new(registry(), FakeRuns(world.clone()), clock);
+    let kernel = Kernel::new(registry(), clock);
     Harness {
         kernel,
-        world,
+
         emitted: Vec::new(),
     }
 }
 
+fn answer(run: &str, value: &str) -> Map<String, Value> {
+    event(
+        "graph.node.done",
+        json!({"run_id":run,"node_id":"agent","firing_id":"firing:1","output":{"wire":"w.Out","value":value}}),
+    )
+}
 impl Harness {
+    // Multi-output settlements are internal: one bus reply carries just one output.
+    fn outputs(&mut self, run: &str, outputs: Vec<Value>) {
+        let context = self.kernel.runs.get_mut(run).unwrap();
+        context
+            .run
+            .on_done("agent", emit("firing:1", outputs).remove(0))
+            .unwrap();
+        context.check_hook().unwrap();
+        context.drain_operations().unwrap();
+    }
+    fn answered(&mut self, run: &str, program: &Value) -> Vec<Value> {
+        let mut events = self.launch(run, "s1", program);
+        let input = by_kind(&events, "test.work")[0]["input"].as_str().unwrap();
+        self.kernel
+            .external_done(&answer(run, &format!("done:{input}")))
+            .unwrap();
+        events.retain(|e| e["kind"] != "test.work");
+        events.extend(self.drain());
+        events
+    }
     fn begin(&mut self, run_id: &str, session_id: &str) -> ApplyOutcome {
         self.kernel.begin_run(RunMeta {
             run_id: run_id.into(),
@@ -407,31 +189,11 @@ fn kinds(events: &[Value]) -> Vec<&str> {
 }
 
 /// `worker` answers its firing with `w.Out` carrying "done:<input>".
-fn answering(world: &World) {
-    world.behave("worker", |_, _, firing_id, fire| {
-        let input = fire.observed_value()["value"]
-            .as_str()
-            .unwrap_or_default()
-            .to_owned();
-        emit(firing_id, vec![out("w.Out", &format!("done:{input}"))])
-    });
-}
-
-/// `asker` opens a capability request whose reply becomes its `w.Out`.
-fn asking(world: &World) {
-    world.behave("asker", |state, id, firing_id, _| {
-        state.request(id, firing_id, "w.Out");
-        Vec::new()
-    });
-}
-
-// ---- lifecycle events and settlement ----------------------------------------
-
 #[test]
 fn a_run_stamps_every_lifecycle_event_and_settles_with_its_result() {
     let mut h = harness();
-    answering(&h.world);
-    let events = h.launch("run-A", "s1", &program());
+
+    let events = h.answered("run-A", &program());
     assert_eq!(
         kinds(&events),
         [
@@ -443,9 +205,9 @@ fn a_run_stamps_every_lifecycle_event_and_settles_with_its_result() {
             "mag.actor_ready",
             "mag.firing",
             "mag.actor_busy",
+            "mag.actor_idle",
             "mag.arrival",
             "mag.run_complete",
-            "mag.actor_idle",
         ]
     );
     let mut last_at = 0;
@@ -466,7 +228,7 @@ fn a_run_stamps_every_lifecycle_event_and_settles_with_its_result() {
     assert_eq!(events[3]["spawned"], json!(["agent"]));
     assert_eq!(events[3]["killed"], json!({}), "an empty Lua list");
 
-    let complete = events[9].as_object().unwrap();
+    let complete = events[10].as_object().unwrap();
     assert_eq!(complete["from"], "agent");
     assert_eq!(complete["result"]["value"], "done:go");
     assert_eq!(complete["result"]["kind"], "out");
@@ -482,13 +244,9 @@ fn a_run_stamps_every_lifecycle_event_and_settles_with_its_result() {
 #[test]
 fn a_second_terminal_value_is_reported_and_ignored() {
     let mut h = harness();
-    h.world.behave("worker", |_, _, firing_id, _| {
-        emit(
-            firing_id,
-            vec![out("w.Out", "first"), out("w.Out", "second")],
-        )
-    });
-    let events = h.launch("run-A", "s1", &program());
+    h.launch("run-A", "s1", &program());
+    h.outputs("run-A", vec![out("w.Out", "first"), out("w.Out", "second")]);
+    let events = h.drain();
     let ignored = by_kind(&events, "mag.terminal_settlement_ignored");
     assert_eq!(ignored.len(), 1);
     assert_eq!(ignored[0]["from"], "agent");
@@ -502,24 +260,17 @@ fn a_second_terminal_value_is_reported_and_ignored() {
 #[test]
 fn an_unrouted_failure_fails_the_run_once_and_stops_later_outputs() {
     let mut h = harness();
-    h.world.behave("worker", |_, _, firing_id, _| {
-        vec![
-            Done {
-                firing_id: Some(firing_id.to_owned()),
-                status: Status::Failed {
-                    failure: Some("w.Fail".into()),
-                    value: Some(json!({"error": "boom"})),
-                },
-                outputs: Vec::new(),
-            },
-            Done {
-                firing_id: Some(firing_id.to_owned()),
-                status: Status::Ok,
-                outputs: vec![Output::new(out("w.Out", "late"))],
-            },
-        ]
-    });
-    let events = h.launch("run-A", "s1", &program());
+    h.launch("run-A", "s1", &program());
+    let mut error = answer("run-A", "late");
+    error.remove("output");
+    error.insert("error".into(), json!("boom"));
+    h.kernel.external_done(&error).unwrap();
+    assert!(h
+        .kernel
+        .external_done(&answer("run-A", "late"))
+        .unwrap()
+        .is_none());
+    let events = h.drain();
     let failed = by_kind(&events, "mag.run_failed");
     assert_eq!(failed.len(), 1);
     assert_eq!(failed[0]["error"], "boom");
@@ -536,7 +287,7 @@ fn an_unrouted_failure_fails_the_run_once_and_stops_later_outputs() {
 #[test]
 fn a_reshaped_terminal_value_is_published_from_mag_result_before_completion() {
     let mut h = harness();
-    answering(&h.world);
+
     let string = string_type();
     let wrapped = json!({"kind": "adt", "name": "fixture.Wrapped", "arguments": [],
         "constructors": [{"name": "Wrapped", "payload": string}]});
@@ -547,7 +298,7 @@ fn a_reshaped_terminal_value_is_published_from_mag_result_before_completion() {
         "leaves": [{"port": leaf, "steps": [{"constructor": "Pack",
             "value": {"owner": wrapped, "constructor": "Wrapped", "payload": string}}]}],
         "through": []}});
-    let events = h.launch("run-W", "s1", &program);
+    let events = h.answered("run-W", &program);
     let arrivals = by_kind(&events, "mag.arrival");
     let complete = by_kind(&events, "mag.run_complete")[0];
     let (source, terminal) = (arrivals[1], arrivals[2]);
@@ -586,12 +337,15 @@ fn an_actor_free_result_settles_at_start() {
 #[test]
 fn concurrent_runs_stay_isolated_and_replies_resolve_to_their_run() {
     let mut h = harness();
-    asking(&h.world);
+
     let mut asker = program();
     asker["actors"][0]["factory"] = json!("asker");
     let a_wire = h.launch("run-A", "s1", &asker);
-    let a_invoke = by_kind(&a_wire, "tool.invoke")[0].clone();
-    assert_eq!(a_invoke["id"], "r1/cap-1", "run-A's ids carry its scope");
+    let a_invoke = by_kind(&a_wire, "test.work")[0].clone();
+    assert_eq!(
+        a_invoke["context"]["scope"], "r1",
+        "run-A's ids carry its scope"
+    );
     assert_eq!(a_invoke["run_id"], "run-A");
     assert!(
         a_invoke.get("observation_seq").is_none(),
@@ -599,8 +353,8 @@ fn concurrent_runs_stay_isolated_and_replies_resolve_to_their_run() {
     );
 
     let b_wire = h.launch("run-B", "s1", &asker);
-    let b_invoke = by_kind(&b_wire, "tool.invoke")[0].clone();
-    assert_eq!(b_invoke["id"], "r2/cap-1");
+    let b_invoke = by_kind(&b_wire, "test.work")[0].clone();
+    assert_eq!(b_invoke["context"]["scope"], "r2");
     assert_eq!(by_kind(&b_wire, "mag.run_started")[0]["observation_seq"], 1);
     assert_eq!(
         by_kind(&b_wire, "mag.actor_killed").len(),
@@ -612,7 +366,7 @@ fn concurrent_runs_stay_isolated_and_replies_resolve_to_their_run() {
 
     let owner = h
         .kernel
-        .bus_response("r2/cap-1", Some(&json!("answer-B")), None, None)
+        .external_done(&answer("run-B", "answer-B"))
         .unwrap();
     assert_eq!(owner.as_deref(), Some("run-B"));
     let b_done = h.drain();
@@ -639,7 +393,7 @@ fn concurrent_runs_stay_isolated_and_replies_resolve_to_their_run() {
     assert_eq!(h.kernel.state_of("run-A", "agent"), Lifecycle::Alive);
 
     let c_wire = h.launch("run-C", "s1", &asker);
-    assert_eq!(by_kind(&c_wire, "tool.invoke")[0]["id"], "r3/cap-1");
+    assert_eq!(by_kind(&c_wire, "test.work")[0]["context"]["scope"], "r3");
     let applied = h
         .kernel
         .apply(
@@ -654,19 +408,19 @@ fn concurrent_runs_stay_isolated_and_replies_resolve_to_their_run() {
     assert_eq!(killed.len(), 1);
     assert_eq!(killed[0]["run_id"], "run-A");
     assert_eq!(killed[0]["reason"], "modification");
-    assert!(h.world.calls().contains(&"run-A:kill:agent".to_owned()));
+    assert_eq!(by_kind(&kill, "graph.node.cancel")[0]["node_id"], "agent");
     assert_eq!(h.kernel.state_of("run-C", "agent"), Lifecycle::Alive);
     assert_eq!(h.kernel.state_of("run-A", "agent"), Lifecycle::Dead);
     assert_eq!(
         h.kernel
-            .bus_response("r1/cap-1", Some(&json!("too-late")), None, None)
+            .external_done(&answer("run-A", "too-late"))
             .unwrap(),
         None,
         "a killed actor's late reply resolves nowhere"
     );
     assert_eq!(
         h.kernel
-            .bus_response("r3/cap-1", Some(&json!("answer-C")), None, None)
+            .external_done(&answer("run-C", "answer-C"))
             .unwrap()
             .as_deref(),
         Some("run-C")
@@ -720,7 +474,7 @@ fn runs_live_side_by_side_and_a_live_run_id_is_refused() {
 #[test]
 fn logical_hierarchy_precedes_spawns_and_invalid_paths_reject_without_publishing() {
     let mut h = harness();
-    answering(&h.world);
+
     h.launch("run-A", "s1", &program());
     let duplicate = h
         .kernel
@@ -810,7 +564,7 @@ fn logical_node_validation_matches_the_lua_messages() {
 #[test]
 fn every_apply_is_classified_as_applied_rejected_or_noop() {
     let mut h = harness();
-    answering(&h.world);
+
     h.launch("run-A", "s1", &program());
     let delta = |fields: Value| {
         let mut delta = json!({"types": types(), "messages": []});
@@ -879,11 +633,10 @@ fn every_apply_is_classified_as_applied_rejected_or_noop() {
 #[test]
 fn deltas_must_be_typed_and_leave_the_boundary_and_host_ports_alone() {
     let mut h = harness();
-    answering(&h.world);
+
     h.launch("run-A", "s1", &program());
-    let error = |kernel: &mut Kernel<'static, FakeRuns>, delta: Value| {
-        kernel.apply("run-A", &delta).unwrap().error
-    };
+    let error =
+        |kernel: &mut Kernel<'static>, delta: Value| kernel.apply("run-A", &delta).unwrap().error;
     assert_eq!(
         error(&mut h.kernel, json!([])).as_deref(),
         Some("a typed run requires a delta object")
@@ -958,27 +711,21 @@ fn grow_operation() -> Value {
     })
 }
 
-fn growing(world: &World, mids: &'static [&'static str]) {
-    world.behave("worker", move |_, _, firing_id, _| {
-        let mut outputs: Vec<Value> = mids.iter().map(|mid| out("w.Mid", mid)).collect();
-        outputs.push(out("w.Out", "final"));
-        emit(firing_id, outputs)
-    });
-    world.behave("grown", |_, _, firing_id, _| {
-        emit(firing_id, vec![out("w.Out", "grown")])
-    });
+fn grow(h: &mut Harness, mids: &[&str]) {
+    let mut outputs: Vec<Value> = mids.iter().map(|mid| out("w.Mid", mid)).collect();
+    outputs.push(out("w.Out", "final"));
+    h.outputs("run-O", outputs);
 }
-
 #[test]
 fn an_operation_applies_its_delta_before_the_waiting_completion_publishes() {
     let mut h = harness();
-    growing(&h.world, &["child"]);
     h.begin("run-O", "s1");
     let started = h
         .kernel
         .start_bound_program("run-O", &program(), &[grow_operation()], None)
         .unwrap();
     assert!(started.ok, "{:?}", started.error);
+    grow(&mut h, &["child"]);
     let events = h.drain();
     let spawned = by_kind(&events, "mag.actor_spawned");
     assert_eq!(spawned.len(), 2);
@@ -990,20 +737,20 @@ fn an_operation_applies_its_delta_before_the_waiting_completion_publishes() {
         spawned[1]["observation_seq"].as_u64() < complete[0]["observation_seq"].as_u64(),
         "the completion waited for the operation queue"
     );
-    assert!(h.world.calls().contains(&"run-O:fire:child".to_owned()));
+    assert_eq!(by_kind(&events, "test.work")[1]["node_id"], "child");
     assert_eq!(h.kernel.state_of("run-O", "child"), Lifecycle::Alive);
 }
 
 #[test]
 fn a_rejected_operation_delta_fails_the_run_and_withdraws_the_completion() {
     let mut h = harness();
-    growing(&h.world, &["same", "same"]);
     h.begin("run-O", "s1");
     let started = h
         .kernel
         .start_bound_program("run-O", &program(), &[grow_operation()], None)
         .unwrap();
     assert!(started.ok, "{:?}", started.error);
+    grow(&mut h, &["same", "same"]);
     let events = h.drain();
     assert!(by_kind(&events, "mag.run_complete").is_empty());
     assert!(h.kernel.take_run_complete("run-O").is_none());
@@ -1051,13 +798,12 @@ fn host_packets_enter_in_occurrence_order_and_outcomes_reach_the_bus() {
         .unwrap();
     assert!(started.ok, "{:?}", started.error);
     h.drain();
-    let admit =
-        |kernel: &mut Kernel<'static, FakeRuns>, session: &str, binding: &str, packet: Value| {
-            kernel
-                .host_input("run-H", session, binding, "question", &packet)
-                .unwrap()
-                .error
-        };
+    let admit = |kernel: &mut Kernel<'static>, session: &str, binding: &str, packet: Value| {
+        kernel
+            .host_input("run-H", session, binding, "question", &packet)
+            .unwrap()
+            .error
+    };
     assert_eq!(
         admit(
             &mut h.kernel,
@@ -1167,15 +913,10 @@ fn programs_with_host_ports_need_a_binding() {
 #[test]
 fn an_admitted_deferred_reply_enters_its_input_node_and_is_receipted() {
     let mut h = harness();
-    h.world.behave("worker", |state, id, firing_id, fire| {
-        if fire.observed_value()["value"] == "go" {
-            state.deferred.insert("reply-1".into(), id.to_owned());
-            return Vec::new();
-        }
-        emit(firing_id, vec![out("w.Out", "admitted")])
-    });
     h.launch("run-D", "s1", &program());
     let reply = Map::from_iter([
+        ("run_id".into(), json!("run-D")),
+        ("node_id".into(), json!("agent")),
         ("id".to_owned(), json!("reply-1")),
         ("value".to_owned(), json!("late value")),
     ]);
@@ -1183,6 +924,9 @@ fn an_admitted_deferred_reply_enters_its_input_node_and_is_receipted() {
         h.kernel.bus_deferred_reply(&reply).unwrap().as_deref(),
         Some("run-D")
     );
+    let mut answer = answer("run-D", "admitted");
+    answer.insert("firing_id".into(), json!("firing:2"));
+    h.kernel.external_done(&answer).unwrap();
     let events = h.drain();
     assert!(by_kind(&events, "mag.deferred_reply_received").is_empty());
     assert_eq!(by_kind(&events, "mag.run_complete").len(), 1);
@@ -1191,6 +935,7 @@ fn an_admitted_deferred_reply_enters_its_input_node_and_is_receipted() {
         "late value"
     );
 
+    h.kernel.end_run("run-D", TeardownReason::RunComplete);
     assert_eq!(h.kernel.bus_deferred_reply(&reply).unwrap(), None);
     let unclaimed = h.drain();
     let receipt = by_kind(&unclaimed, "mag.deferred_reply_received")[0];
@@ -1201,7 +946,7 @@ fn an_admitted_deferred_reply_enters_its_input_node_and_is_receipted() {
 #[test]
 fn resume_fires_the_actor_without_an_arrival() {
     let mut h = harness();
-    asking(&h.world);
+
     let mut asker = program();
     asker["actors"][0]["factory"] = json!("asker");
     h.launch("run-R", "s1", &asker);
@@ -1214,10 +959,10 @@ fn resume_fires_the_actor_without_an_arrival() {
     assert_eq!(firing["id"], "agent");
     assert_eq!(firing["arrivals"], json!({}));
     assert!(firing.get("port").is_none() && firing.get("shape").is_none());
-    assert!(h
-        .world
-        .calls()
-        .contains(&r#"run-R:resume:agent:{"owner":"done"}"#.to_owned()));
+    assert_eq!(
+        by_kind(&events, "test.work")[0]["input"],
+        json!({"owner":"done"})
+    );
     assert!(!h
         .kernel
         .resume_actor("run-R", "ghost", &json!(null))
@@ -1229,101 +974,20 @@ fn resume_fires_the_actor_without_an_arrival() {
 }
 
 #[test]
-fn an_interrupt_settles_open_requests_and_is_marked() {
+fn interrupt_requests_cancellation_without_synchronous_settlement() {
     let mut h = harness();
-    asking(&h.world);
+
     let mut asker = program();
     asker["actors"][0]["factory"] = json!("asker");
     h.launch("run-I", "s1", &asker);
-    assert_eq!(h.kernel.interrupt_run("run-I", "stop").unwrap(), 1);
+    h.kernel.interrupt_run("run-I").unwrap();
     let events = h.drain();
-    assert_eq!(by_kind(&events, "tool.cancel")[0]["id"], "r1/cap-1");
-    assert_eq!(by_kind(&events, "mag.run_failed")[0]["error"], "stop");
+    assert_eq!(by_kind(&events, "graph.node.cancel")[0]["node_id"], "agent");
+    assert!(by_kind(&events, "mag.run_failed").is_empty());
     let marker = by_kind(&events, "mag.run_interrupted")[0];
-    assert_eq!(marker["interrupted"], 1);
     assert_eq!(marker["run_id"], "run-I");
-    assert_eq!(h.kernel.interrupt_run("ghost", "stop").unwrap(), 0);
-}
-
-#[test]
-fn host_facing_calls_find_their_run() {
-    let mut h = harness();
-    asking(&h.world);
-    let mut asker = program();
-    asker["actors"][0]["factory"] = json!("asker");
-    h.launch("run-A", "s1", &asker);
-    assert_eq!(
-        h.kernel
-            .bus_observation("r1/cap-1", "op", "b", &json!(1))
-            .unwrap()
-            .as_deref(),
-        Some("run-A")
-    );
-    let claim = Map::from_iter([("run_id".to_owned(), json!("run-A"))]);
-    assert_eq!(
-        h.kernel
-            .canonical_event("conversation-manager", &claim)
-            .unwrap(),
-        ["run-A"]
-    );
-}
-
-#[test]
-fn a_construct_failure_fails_the_run() {
-    let mut h = harness();
-    let mut broken = program();
-    broken["actors"][0]["factory"] = json!("broken");
-    let events = h.launch("run-B", "s1", &broken);
-    let failed = by_kind(&events, "mag.run_failed")[0];
-    assert_eq!(failed["failure"], "construct");
-    assert!(h
-        .kernel
-        .take_run_failed("run-B")
-        .unwrap()
-        .contains("no constructor"));
-}
-
-#[test]
-fn every_applied_modification_reports_the_consumed_outputs() {
-    let mut h = harness();
-    answering(&h.world);
-    let mut program = program();
-    let tool = json!({"id": "tool", "factory": "run-tool", "type_arguments": [], "params": {},
-        "input": port("tool", "w.In", &string_type()),
-        "outputs": [port("tool", "generic-tool.ToolHandle", &string_type())]});
-    program["actors"].as_array_mut().unwrap().push(tool);
-    program["nodes"]
-        .as_array_mut()
-        .unwrap()
-        .push(json!({"path": ["tool"], "members": ["tool"]}));
-    h.launch("run-T", "s1", &program);
-    let consumed = h.world.consumed.borrow().last().cloned().unwrap();
-    assert!(!consumed.contains(&("tool".to_owned(), "generic-tool.ToolHandle".to_owned())));
-    assert!(!consumed.is_empty());
-}
-
-#[test]
-fn image_references_name_bound_occurrences_by_path() {
-    let image = |occurrence: &str| json!({"type": "media", "media_type": "image/png", "occurrence": occurrence});
-    let result = json!({"value": {"items": [image("o1"), {"data": 1}], "other": image("o2")},
-        "inline": {"type": "media", "media_type": "image/png", "occurrence": "o1", "data": "x"}});
-    assert_eq!(image_references(&result, &json!({})), None);
-    let bindings = json!({"o1": {"capability_id": "cap", "tool_call_id": "call"}});
-    assert_eq!(
-        image_references(&result, &bindings),
-        Some(json!([{"path": ["value", "items", 1], "occurrence": "o1",
-            "capability_id": "cap", "tool_call_id": "call"}]))
-    );
-    // Object keys in sorted order, whatever order the result was built in.
-    let result = json!({"zeta": image("o2"), "alpha": image("o1")});
-    let bindings = json!({"o1": {"capability_id": "c1"}, "o2": {"capability_id": "c2"}});
-    assert_eq!(
-        image_references(&result, &bindings),
-        Some(
-            json!([{"path": ["alpha"], "occurrence": "o1", "capability_id": "c1"},
-            {"path": ["zeta"], "occurrence": "o2", "capability_id": "c2"}])
-        )
-    );
+    h.kernel.interrupt_run("ghost").unwrap();
+    assert!(h.drain().is_empty());
 }
 
 fn external_harness() -> Harness {
@@ -1354,7 +1018,7 @@ fn external_work_accepts_only_the_open_firing_once() {
         by_kind(&events, "test.work"),
         [
             &json!({"kind":"test.work","run_id":"r","node_id":"agent","firing_id":"firing:1","input":"go","params":{},
-                "context":{"session_id":"s","scope":by_kind(&events, "mag.run_started")[0]["scope"]},"metadata":[{}]})
+                "context":{"session_id":"s","scope":by_kind(&events, "mag.run_started")[0]["scope"]}})
         ]
     );
     let mut reply = external_answer();
@@ -1368,20 +1032,6 @@ fn external_work_accepts_only_the_open_firing_once() {
     assert_eq!(h.kernel.external_done(&reply).unwrap(), None);
     assert!(h.kernel.take_run_complete("r").is_some());
     assert_eq!(by_kind(&h.drain(), "mag.run_complete").len(), 1);
-}
-
-#[test]
-fn external_output_cannot_issue_a_control_through_metadata() {
-    let mut h = external_harness();
-    h.launch("r", "s", &program());
-    let mut reply = external_answer();
-    reply.insert(
-        "metadata".into(),
-        json!({"cancel_group":"other", "interruption":"stop"}),
-    );
-    assert!(h.kernel.external_done(&reply).unwrap().is_some());
-    assert!(h.kernel.take_run_failed("r").is_some());
-    assert!(by_kind(&h.drain(), "mag.arrival").is_empty());
 }
 
 #[test]
@@ -1430,7 +1080,7 @@ fn external_signal_and_cancel_reach_even_unfired_instances() {
             json!({"kind":"graph.node.signal","run_id":"r","node_id":"agent","name":"update","message":42})
         ]
     );
-    h.kernel.interrupt_run("r", "stop").unwrap();
+    h.kernel.interrupt_run("r").unwrap();
     assert_eq!(
         by_kind(&h.drain(), "graph.node.cancel")[0]["reason"],
         "interrupt"
@@ -1447,7 +1097,7 @@ fn external_signal_and_cancel_reach_even_unfired_instances() {
 fn external_interrupt_leaves_work_open_but_retirement_revokes_it() {
     let mut h = external_harness();
     h.launch("r", "s", &program());
-    h.kernel.interrupt_run("r", "stop").unwrap();
+    h.kernel.interrupt_run("r").unwrap();
     let mut failed = external_answer();
     failed.remove("output");
     failed.insert("error".into(), json!("stopped"));

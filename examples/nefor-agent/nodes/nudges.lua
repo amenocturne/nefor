@@ -76,11 +76,7 @@ local function inbox(params)
 
   function on.Prompt(text) return prompt(variant("Start", text)) end
 
-  -- A task that isn't text. The messages it was turned into travel beside it.
-  function on.Projected(task, metadata)
-    return prompt(variant("Projected",
-      { messages = metadata[1].messages or { { role = "user", content = task.content } } }))
-  end
+  function on.Projected(task) return prompt(variant("Projected", task)) end
 
   function on.Nudge(said) return nudge(variant("Person", said)) end
 
@@ -124,7 +120,7 @@ local function inbox(params)
       return nil, nil, ("nudges '%s' received feedback without an open turn; route the starting input through this node")
         :format(firing.node_id)
     end
-    return on[input.constructor](input.value, firing.metadata)
+    return on[input.constructor](input.value)
   end
 end
 

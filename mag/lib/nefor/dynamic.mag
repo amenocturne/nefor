@@ -292,9 +292,7 @@ let context<T>: fn(
 let audited_relocations: fn(String, String, String, PackedValue) -> List<nefor.graph.Relocation> =
   |factory, actor, input_wire, params| => if (=)(factory, "nefor.factory.run-tool") then {
     (
-      if (=)(input_wire, "generic-tool.ToolCalls") then {
-        [nefor.graph.Relocation {path: ["conversation_peer"], shape: "actor_id"}]
-      } else if packed_record_has_only_keys(params, ["tools", "tool_approval_policy"]) then {
+      if packed_record_has_only_keys(params, ["tools", "tool_approval_policy"]) then {
         []
       } else {
         [nefor.graph.Relocation {path: ["workflow_results"], shape: "actor_id"}]
@@ -307,12 +305,9 @@ let audited_relocations: fn(String, String, String, PackedValue) -> List<nefor.g
         "nefor.factory.nudges",
         "nefor.factory.workflow-results",
         "nefor.factory.adapter",
-        "nefor.factory.llm",
-        "nefor.factory.structured-output",
         "nefor.factory.model-turn",
         "nefor.factory.model-prompt",
         "nefor.factory.structured-turn",
-        "nefor.factory.structured-prompt",
         "nefor.factory.shell-script",
         "nefor.factory.process-exec",
         "nefor.factory.worktree-create",

@@ -1,7 +1,7 @@
 //! Liveness integration test for the mag plugin.
 //!
 //! Spawns the compiled `mag-plugin` binary over stdio JSON lines, waits for
-//! its `{"ready":true}` line, asserts it loaded the stub kernel (via
+//! its `{"ready":true}` line, asserts it loaded its kernel (via
 //! the `mag.hello` advertisement), and round-trips a `mag.ping`/`mag.pong`.
 //! Mirrors the subprocess-driving pattern from
 //! `plugins/basic-tools/tests/concurrency.rs`.
@@ -19,11 +19,7 @@ fn binary_path() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_mag-plugin"))
 }
 
-/// The in-repo stub kernel, resolved relative to this crate.
-fn kernel_path() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("lua/mag-kernel/work-host.lua")
-}
-
+/// The program with the node declarations of the example.
 async fn spawn_mag() -> Child {
     let mut cmd = tokio::process::Command::new(binary_path());
     cmd.arg("--nodes")
@@ -31,8 +27,6 @@ async fn spawn_mag() -> Child {
             env!("CARGO_MANIFEST_DIR"),
             "/../../examples/nefor-agent/nodes/declarations.json"
         ))
-        .arg("--kernel")
-        .arg(kernel_path())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -99,14 +93,13 @@ async fn reports_ready_loads_kernel_and_answers_ping() {
     // 1. Ready: the plugin's first line is `{"ready":true}`.
     expect_ready(&mut reader).await;
 
-    // 2. Kernel loaded: the next event is `mag.hello`, and because the
-    //    stub kernel returns `{ name = "mag-kernel" }`, hello carries it.
+    // 2. Kernel loaded: the next event is `mag.hello`, which names it.
     let hello = read_outgoing(&mut reader, "mag.hello").await;
     assert_eq!(event_kind(&hello), Some("mag.hello"));
     assert_eq!(
         hello.get("kernel").and_then(Value::as_str),
         Some("mag-kernel"),
-        "hello must report the loaded stub kernel name"
+        "hello must name the kernel"
     );
 
     // 3. Liveness: ping -> pong echoing the id.
@@ -145,8 +138,6 @@ async fn named_host_ports_rearm_on_the_real_process_wire() {
             env!("CARGO_MANIFEST_DIR"),
             "/../../examples/nefor-agent/nodes/declarations.json"
         ))
-        .arg("--kernel")
-        .arg(kernel_path())
         .env("NEFOR_DATA_DIR", scratch.path())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

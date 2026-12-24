@@ -1,4 +1,4 @@
-local path = assert(package.searchpath("kinds", package.path)):match("^(.*)/") .. "/../../../../tests/lua/mag-kernel"
+local path = _repo_root .. "/tests/lua/mag-kernel"
 local popup = dofile(path .. "/inspector_popup_fixture.lua")
 local protocol = require("nefor.conversation_protocol")
 local runtime = require("libs.conversation-manager.runtime")
@@ -82,9 +82,10 @@ local function fixture(with_sibling)
   local function batch(n)
     local firing, arrival, cap = "firing:" .. n, "calls:" .. n, "cap:" .. n
     update("mag.arrival", { run_id = run, from = "producer", arrival_id = arrival,
-      wire = "generic-tool.ToolCalls", value = {}, control_metadata = { tool_result_refs = {
-        { conversation_id = conv, tool_call_id = call, index = 1 },
-      } } })
+      wire = "nefor.llm.TurnOutput", value = { value = { constructor = "ToolCalls", value = { calls = {
+        { id = call, name = "fixture", args = {},
+          caller = { constructor = "Model", value = { conversation_id = conv } } },
+      } } } } })
     update("mag.firing", { run_id = run, id = actor, firing_id = firing, arrivals = { { arrival_id = arrival } } })
     update("tool-gate.tool.invoke", { gate = "tool-gate", id = cap, name = "fixture", args = {}, invocation = {
       capability_id = cap, run_id = run, actor_id = actor, tool_slot = { firing_id = firing, index = 1 },

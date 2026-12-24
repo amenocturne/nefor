@@ -133,13 +133,13 @@ function M.tool_result_ref(state, run_id, firing_id, index, actor_id)
   local run = state.runs[run_id]
   for _, input in ipairs(run and run.firings[firing_id] or {}) do
     local arrival = run.arrivals[input.arrival_id]
-    local metadata = arrival and arrival.control_metadata
-    for _, ref in ipairs(type(metadata) == "table" and metadata.tool_result_refs or {}) do
-      if ref.index == index and type(ref.conversation_id) == "string" and ref.conversation_id ~= ""
-          and type(ref.tool_call_id) == "string" and ref.tool_call_id ~= "" then
-        return { run_id = run_id, firing_id = firing_id, index = index,
-          conversation_id = ref.conversation_id, tool_call_id = ref.tool_call_id }
-      end
+    local output = arrival and type(arrival.value) == "table" and arrival.value.value
+    -- A model's calls are one of the things it can answer (nefor.llm.TurnOutput).
+    local batch = type(output) == "table" and (output.constructor == "ToolCalls" and output.value or output)
+    local call = batch and batch.calls and batch.calls[index]
+    if call and call.caller.constructor == "Model" then
+      return { run_id = run_id, firing_id = firing_id, index = index,
+        conversation_id = call.caller.value.conversation_id, tool_call_id = call.id }
     end
   end
 end
@@ -266,10 +266,10 @@ end
 -- What a logical agent answered, or the failure that ended its run first.
 function M.agent_result(state, run_id, group)
   local run = state.runs[run_id]
-  for _, suffix in ipairs({ ".structured-output", ".llm" }) do
-    local node = run.nodes[group .. suffix]
-    local output = node and node.last_output
-    if output and output.wire == "nefor.agent.Result" then return output end
+  local node = run.nodes[group .. ".llm"]
+  local output = node and node.last_output
+  if output and output.wire == "nefor.llm.TurnOutput" and output.value.value.constructor == "Finished" then
+    return shallow_merge(output, { value = output.value.value.value })
   end
   local failure = run.failure
   if failure and (failure.from == group or failure.from:sub(1, #group + 1) == group .. ".") then return failure end

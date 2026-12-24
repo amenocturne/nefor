@@ -1,14 +1,4 @@
-//! Structured-output regression through the shipped MAG actor, conversation-manager boundary,
-//! and real provider dispatchers.
-//!
-//! These tests deliberately route messages between separate plugin processes: MAG over its JSON
-//! lines, the provider plugins over theirs. The MAG
-//! runtime owns canonical draft validation and typed completion, while its public provider request
-//! stays thin. The harness runs the shipped canonical manager and provider compositor in Lua,
-//! services append acknowledgments and preparation/context reads, and delivers the compositor's
-//! native request to the provider process. The providers still own their HTTP
-//! request controls. The local servers only inspect the resulting wire request and return a
-//! deterministic draft-edit and standalone-submission tool calls.
+//! Exercise config turns, MAG schema validation and provider dispatch over local HTTP.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -23,24 +13,20 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::process::{Child, ChildStdin, ChildStdout};
 use tokio::time::timeout;
 
-#[path = "support/canonical_conversation.rs"]
-mod canonical_conversation;
-#[path = "support/canonical_conversation_service.rs"]
-mod canonical_conversation_service;
-#[path = "support/stock_turn.rs"]
-mod stock_turn;
+#[path = "support/example_nodes.rs"]
+mod example_nodes;
 mod support;
 
 async fn stock_step(
-    stock: &stock_turn::StockTurn,
-    manager: &mut canonical_conversation_service::CanonicalConversation,
+    nodes: &example_nodes::ExampleNodes,
+    native: &mut Option<Map<String, Value>>,
     stdin: &mut ChildStdin,
     source: &str,
     body: &Map<String, Value>,
     facts: &mut Vec<Value>,
 ) -> Option<Map<String, Value>> {
     let mut request = None;
-    for row in stock.step(manager, source, body) {
+    for row in nodes.step(source, body) {
         if let Some(append) = row.get("private_append") {
             facts.push(append["fact"].clone());
         }
@@ -52,17 +38,14 @@ async fn stock_step(
             }
             _ => {}
         }
-        for native in row["delivered"].as_array().into_iter().flatten() {
-            assert!(manager
-                .native_request
-                .replace(object(native.clone()))
-                .is_none());
+        for request in row["delivered"].as_array().into_iter().flatten() {
+            assert!(native.replace(object(request.clone())).is_none());
         }
-        if let Some(done) = row.get("done") {
+        for line in row["to_mag"].as_array().into_iter().flatten() {
             send_event(
                 stdin,
-                done["from"].as_str().unwrap(),
-                object(done["body"].clone()),
+                line["from"].as_str().unwrap(),
+                object(line["body"].clone()),
             )
             .await;
         }
@@ -162,10 +145,6 @@ fn provider_binaries() -> &'static HashMap<&'static str, PathBuf> {
     })
 }
 
-fn kernel_path() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("lua/mag-kernel/work-host.lua")
-}
-
 fn example_dir() -> PathBuf {
     repo_root().join("examples/nefor-agent")
 }
@@ -181,8 +160,6 @@ async fn spawn_mag(data_dir: &Path) -> Child {
         env!("CARGO_MANIFEST_DIR"),
         "/../../examples/nefor-agent/nodes/declarations.json"
     ))
-    .arg("--kernel")
-    .arg(kernel_path())
     .arg("--tool-gate")
     .arg("tool-gate")
     .env("NEFOR_DATA_DIR", data_dir)
@@ -307,41 +284,22 @@ async fn next_provider_request_with_facts(
     reader: &mut BufReader<ChildStdout>,
     provider: &str,
     stdin: &mut ChildStdin,
-    manager: &mut canonical_conversation_service::CanonicalConversation,
-    stock: Option<&stock_turn::StockTurn>,
+    nodes: &example_nodes::ExampleNodes,
+    native: &mut Option<Map<String, Value>>,
 ) -> (Map<String, Value>, Vec<Value>) {
     let mut facts = Vec::new();
     loop {
         let body = next_event(reader, "conversation.provider.invoke.request").await;
-        if let Some(stock) = stock {
-            if matches!(
+        assert!(
+            !matches!(
                 body["kind"].as_str(),
-                Some("mag.model_turn" | "graph.node.signal" | "graph.node.cancel")
-            ) {
-                if let Some(request) =
-                    stock_step(stock, manager, stdin, "mag", &body, &mut facts).await
-                {
-                    assert_thin_provider_request(&request, provider);
-                    return (request, facts);
-                }
-                continue;
-            }
-            assert_ne!(body["kind"], "conversation.provider.invoke.request");
-        }
-        assert_ne!(body["kind"], "mag.run_result", "early result: {body:?}");
-        manager.service(&body, stdin, &mut |_| true).await;
-        match body.get("kind").and_then(Value::as_str) {
-            Some("conversation.fact.append") => {
-                facts.push(body.get("fact").cloned().expect("append carries fact"));
-            }
-            Some("conversation.provider.invoke.request") => {
-                assert_thin_provider_request(&body, provider);
-                return (body, facts);
-            }
-            Some("mag.error" | "mag.run_failed") => {
-                panic!("MAG failed while expecting provider request: {body:?}");
-            }
-            _ => {}
+                Some("mag.run_result" | "mag.error" | "mag.run_failed")
+            ),
+            "expected a provider request: {body:?}"
+        );
+        if let Some(request) = stock_step(nodes, native, stdin, "mag", &body, &mut facts).await {
+            assert_thin_provider_request(&request, provider);
+            return (request, facts);
         }
     }
 }
@@ -728,12 +686,12 @@ async fn run_case(kind: ProviderKind, answer: AnswerCase) {
     )
     .await;
 
-    let mut manager = canonical_conversation_service::CanonicalConversation::new(match kind {
+    let mut native = None;
+    let library = match kind {
         ProviderKind::OpenAi => "openai",
         ProviderKind::ChatGpt => "chatgpt",
-    });
-    let stock =
-        matches!(answer, AnswerCase::Text).then(|| stock_turn::StockTurn::new(&manager, &[]));
+    };
+    let nodes = &example_nodes::ExampleNodes::new(library, temp.path(), |_| Vec::new());
     let mut all_facts = Vec::new();
     for round in 0..if matches!(answer, AnswerCase::Text) {
         1
@@ -744,8 +702,8 @@ async fn run_case(kind: ProviderKind, answer: AnswerCase) {
             &mut mag_out,
             kind.name(),
             &mut mag_in,
-            &mut manager,
-            stock.as_ref(),
+            nodes,
+            &mut native,
         )
         .await;
         answer.assert_request(&invocation);
@@ -796,8 +754,7 @@ async fn run_case(kind: ProviderKind, answer: AnswerCase) {
             .expect("provider request id")
             .to_owned();
         all_facts.extend(facts);
-        let private_request = manager
-            .native_request
+        let private_request = native
             .take()
             .expect("actual provider compositor native request");
         // The plugins number their requests themselves, and their programs know nothing of the agent.
@@ -852,22 +809,19 @@ async fn run_case(kind: ProviderKind, answer: AnswerCase) {
             );
             if body.get("event").and_then(Value::as_str) == Some("text_delta") {
                 assert_eq!(body.get("text"), Some(&json!("done")));
-                if stock.is_none() {
-                    continue;
-                }
             }
             if body.get("event").and_then(Value::as_str) == Some("completed") {
                 break body;
             }
             let mut event = manager_event(kind, body);
-            if let Some(stock) = &stock {
+            {
                 event.insert(
                     "conversation_id".into(),
                     invocation["conversation_id"].clone(),
                 );
                 assert!(stock_step(
-                    stock,
-                    &mut manager,
+                    nodes,
+                    &mut native,
                     &mut mag_in,
                     "conversation-manager",
                     &event,
@@ -875,8 +829,6 @@ async fn run_case(kind: ProviderKind, answer: AnswerCase) {
                 )
                 .await
                 .is_none());
-            } else {
-                send_event(&mut mag_in, "conversation-manager", event).await;
             }
         };
         if matches!(answer, AnswerCase::Text) {
@@ -890,14 +842,14 @@ async fn run_case(kind: ProviderKind, answer: AnswerCase) {
         }
         assert!(completed.get("chat_id").is_none());
         let mut event = manager_event(kind, completed);
-        if let Some(stock) = &stock {
+        {
             event.insert(
                 "conversation_id".into(),
                 invocation["conversation_id"].clone(),
             );
             assert!(stock_step(
-                stock,
-                &mut manager,
+                nodes,
+                &mut native,
                 &mut mag_in,
                 "conversation-manager",
                 &event,
@@ -905,31 +857,20 @@ async fn run_case(kind: ProviderKind, answer: AnswerCase) {
             )
             .await
             .is_none());
-        } else {
-            send_event(&mut mag_in, "conversation-manager", event).await;
         }
     }
     let result = loop {
         let body = next_event(&mut mag_out, "mag.run_result").await;
-        if let Some(stock) = &stock {
-            if matches!(
-                body["kind"].as_str(),
-                Some("graph.node.signal" | "graph.node.cancel" | "mag.model_turn")
-            ) {
-                assert!(stock_step(
-                    stock,
-                    &mut manager,
-                    &mut mag_in,
-                    "mag",
-                    &body,
-                    &mut all_facts
-                )
-                .await
-                .is_none());
-                continue;
-            }
-        }
-        manager.service(&body, &mut mag_in, &mut |_| true).await;
+        assert!(stock_step(
+            nodes,
+            &mut native,
+            &mut mag_in,
+            "mag",
+            &body,
+            &mut all_facts
+        )
+        .await
+        .is_none());
         if body["kind"] == "mag.run_result" {
             break body;
         }

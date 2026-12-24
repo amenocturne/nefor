@@ -4,7 +4,7 @@
 
 use std::path::PathBuf;
 
-use mlua::Lua;
+use mlua::{Lua, LuaSerdeExt};
 
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -38,7 +38,15 @@ fn worker_first_request_carries_mag_context_only_when_selected() {
     let lua = Lua::new();
     let root = repo_root().display().to_string();
     let lua_root = format!("{root}/lua");
-    let kernel = format!("{root}/plugins/mag/lua/mag-kernel");
+    let example = format!("{root}/examples/nefor-agent");
+    let nefor = lua.create_table().unwrap();
+    nefor_lua_executor::lua::bindings::install_json(&lua, &nefor).unwrap();
+    nefor
+        .get::<mlua::Table>("json")
+        .unwrap()
+        .set("null", lua.null())
+        .unwrap();
+    lua.globals().set("nefor", nefor).unwrap();
     lua.globals()
         .set("_mag_checkout", mag_checkout::root().display().to_string())
         .unwrap();
@@ -46,7 +54,7 @@ fn worker_first_request_carries_mag_context_only_when_selected() {
         .set("_repo_root", root)
         .expect("set repo root");
     lua.load(format!(
-        r#"package.path = "{lua_root}/?.lua;{lua_root}/?/init.lua;{kernel}/?.lua;{kernel}/?/init.lua;" .. package.path"#
+        r#"package.path = "{lua_root}/?.lua;{lua_root}/?/init.lua;{example}/?.lua;{example}/?/init.lua;" .. package.path"#
     ))
     .exec()
     .expect("set package.path");

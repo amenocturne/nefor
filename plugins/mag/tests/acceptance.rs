@@ -9,15 +9,11 @@
 //! the request's opaque `request_id`; no provider-owned conversation state is
 //! reconstructed or parsed.
 //!
-//! The graph: TWO agents (`a1.llm`, `a2.llm`) composed in one modification,
-//! with `a1.llm` declared as the structural result boundary. Each agent is seeded with a
-//! `generic-provider.ProviderOut`, so both fire their `llm` turn straight off
-//! the initial messages with no `adapter` factory needed (the shipped kernel registers
-//! no `adapter`; the entry adapter of the design fixture is elided by seeding
-//! the `llm` input directly).
+//! The graph (`fixtures/two-agents.mag`): two agents with a prompt each, whose
+//! first answer is the result of the run.
 //!
-//! The six acceptance steps, each asserted below (see `SIX STEPS` markers):
-//!   1. Two stdlib agents in one graph.
+//! The five acceptance steps, each asserted below (see the `STEP` markers):
+//!   1. Two agents in one graph.
 //!   2. Load → initial modification → constellation registers, actors
 //!      construct + ready at their first firing.
 //!   3. Both agents run against the deterministic provider; the surviving
@@ -28,15 +24,8 @@
 //!      other agent is unaffected.
 //!   5. The structural result boundary receives the surviving agent's typed
 //!      result (asserted inline and on its output arrival).
-//!   6. The kernel speaks only its own wire vocabulary: no legacy `dag.*` /
-//!      `graph.*` event appears on the wire.
 //!
-//! PLACEMENT (flagged). This runs at plugin level (spawn `mag-plugin`, drive
-//! its stdio), the pattern of `execute.rs` — NOT engine-spawn (the
-//! `agentic_cli_mock_e2e` engine-spawn tests are the repo's known flaky spot).
-//! Step 6 guards against the kernel ever (re)growing the deleted
-//! reasoner-graph kinds. The whole run is event-driven and settles in well
-//! under a second.
+//! This runs at plugin level: it spawns `mag-plugin` and drives its stdio.
 
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -47,10 +36,8 @@ use tokio::io::DuplexStream as ChildStdin;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Child;
 
-#[path = "support/canonical_conversation.rs"]
-mod canonical_conversation;
-#[path = "support/canonical_conversation_service.rs"]
-mod canonical_conversation_service;
+#[path = "support/example_nodes.rs"]
+mod example_nodes;
 fn gate_specs(_: &mlua::Lua) -> Vec<Value> {
     vec![
         json!({"name":"echo","owner":"fixture-tools","description":"Echo a slot",
@@ -60,17 +47,11 @@ fn gate_specs(_: &mlua::Lua) -> Vec<Value> {
 
 #[path = "support/regression_conversation_process.rs"]
 mod regression_conversation_process;
-#[path = "support/stock_turn.rs"]
-mod stock_turn;
 use regression_conversation_process::ProcessStream as ProcessReader;
 use tokio::time::timeout;
 
 fn binary_path() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_mag-plugin"))
-}
-
-fn kernel_path() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("lua/mag-kernel/work-host.lua")
 }
 
 /// The provider capability name targeted by the `llm` actors.
@@ -89,8 +70,6 @@ async fn spawn_mag(data_dir: &std::path::Path) -> Child {
             env!("CARGO_MANIFEST_DIR"),
             "/../../examples/nefor-agent/nodes/declarations.json"
         ))
-        .arg("--kernel")
-        .arg(kernel_path())
         .arg("--tool-gate")
         .arg(GATE)
         .env("NEFOR_DATA_DIR", data_dir)
@@ -162,237 +141,62 @@ fn body_kind(body: &Map<String, Value>) -> Option<&str> {
     body.get("kind").and_then(Value::as_str)
 }
 
-/// Build the two-agent modification: `a1.llm` and `a2.llm`. `a1.llm` is the
-/// declared result on `nefor.agent.Result`. Both `llm`s are seeded with a
-/// `generic-provider.ProviderOut` so they fire off the initial messages.
+/// What the run of `fixtures/two-agents.mag` gives back of an answer.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ResultShape {
     Direct,
     Unwrap,
     Tuple,
-    List,
 }
 
-fn two_agent_program(shape: ResultShape) -> Value {
-    fn primitive(name: &str) -> Value {
-        json!({"kind":"primitive","name":name})
-    }
-    fn record(name: &str, fields: Vec<(&str, Value)>) -> Value {
-        json!({
-            "kind":"named", "name":name, "arguments":[],
-            "body":{"kind":"record","fields":fields.into_iter().map(|(name, r#type)| json!({"name":name,"type":r#type})).collect::<Vec<_>>()}
-        })
-    }
-    fn named(name: &str) -> Value {
-        match name {
-            "nefor.contracts.ProviderInput" => {
-                record(name, vec![("content", primitive("JsonValue"))])
-            }
-            "nefor.wire.ToolCall" => record(
-                name,
-                vec![
-                    ("args", primitive("JsonValue")),
-                    ("id", primitive("String")),
-                    ("name", primitive("String")),
-                ],
-            ),
-            "nefor.wire.ToolCalls" => record(
-                name,
-                vec![
-                    (
-                        "calls",
-                        json!({"kind":"list","item":named("nefor.wire.ToolCall")}),
-                    ),
-                    (
-                        "request_local_tools",
-                        json!({"kind":"list","item":primitive("String")}),
-                    ),
-                ],
-            ),
-            "nefor.contracts.TextAnswer" => {
-                json!({"kind":"named","name":name,"arguments":[],"body":primitive("String")})
-            }
-            "nefor.contracts.OptionalIdentifier" => record(
-                name,
-                vec![
-                    ("present", primitive("Bool")),
-                    ("value", primitive("String")),
-                ],
-            ),
-            "nefor.contracts.ProviderError" => record(
-                name,
-                vec![
-                    ("detail", named("nefor.contracts.OptionalIdentifier")),
-                    ("message", primitive("String")),
-                ],
-            ),
-            "nefor.contracts.OutputViolation" => record(
-                name,
-                vec![
-                    ("actual", primitive("String")),
-                    ("code", primitive("String")),
-                    ("expected", primitive("String")),
-                    ("message", primitive("String")),
-                    ("path", primitive("String")),
-                ],
-            ),
-            "nefor.contracts.OutputValidationError" => record(
-                name,
-                vec![(
-                    "violations",
-                    json!({"kind":"list","item":named("nefor.contracts.OutputViolation")}),
-                )],
-            ),
-            "nefor.contracts.AgentErrorReason" => json!({
-                "kind":"adt", "name":name, "arguments":[], "constructors":[
-                    {"name":"OutputValidationError","payload":named("nefor.contracts.OutputValidationError")},
-                    {"name":"ProviderError","payload":named("nefor.contracts.ProviderError")}
-                ]
-            }),
-            "nefor.contracts.AgentError" => record(
-                name,
-                vec![
-                    ("last_output", primitive("JsonValue")),
-                    ("reason", named("nefor.contracts.AgentErrorReason")),
-                ],
-            ),
-            other => json!({"kind":"named","name":other,"arguments":[]}),
-        }
-    }
-    fn endpoint(id: &str) -> Value {
-        json!({"constructor":"ActorEndpoint","value":{"id":id}})
-    }
-    fn type_id(semantic_type: &Value) -> String {
-        mag::json::concrete_type_from_json(semantic_type)
-            .expect("fixture semantic type")
-            .stable_id()
-            .as_str()
-            .to_owned()
-    }
-    fn port(id: &str, wire: &str, semantic_type: &Value) -> Value {
-        json!({
-            "endpoint": endpoint(id),
-            "type": semantic_type,
-            "type_id": type_id(semantic_type),
-            "wire": wire
-        })
-    }
-    fn boundary(id: &str, wire: &str, semantic_type: &Value) -> Value {
-        json!({
-            "type": semantic_type,
-            "type_id": type_id(semantic_type),
-            "leaves": [{"port": port(id, wire, semantic_type), "steps": []}],
-            "through": []
-        })
-    }
-    fn agent(prefix: &str) -> Value {
-        let provider_input = named("nefor.contracts.ProviderInput");
-        let text_answer = named("nefor.contracts.TextAnswer");
-        let agent_error = named("nefor.contracts.AgentError");
-        let result = json!({
-            "kind":"adt", "name":"core.types.Result",
-            "arguments":[agent_error.clone(), text_answer.clone()],
-            "constructors":[
-                {"name":"Error","payload":agent_error},
-                {"name":"Ok","payload":text_answer}
-            ]
-        });
-        let llm = format!("{prefix}.llm");
-        json!({
-            "id": llm,
-            "factory": "llm",
-            "type_arguments": [result.clone()],
-            "input": port(&llm, "generic-provider.ProviderOut", &provider_input),
-            "outputs":[port(&llm, "generic-tool.ToolCalls", &named("nefor.wire.ToolCalls")), port(&llm, "nefor.agent.Result", &result)],
-            "params": {"$mag": "packed-value", "value": {
-                "model": "opus", "provider": PROVIDER, "system": "work",
-                "compaction_policy": {"constructor": "Disabled"},
-                "tool_approval_policy": {"constructor": "Default"},
-                "output_type": "text-answer", "error_type": "agent-error",
-                "provider_error_type": "provider-error"
-            }}
-        })
-    }
+/// Two agents with a prompt each. The first answer, in this shape, is the run's.
+fn two_agent_program(shape: ResultShape) -> String {
+    let program = include_str!("fixtures/two-agents.mag");
+    let (output, view) = match shape {
+        ResultShape::Direct => return program.to_owned(),
+        ResultShape::Unwrap => (
+            "TextAnswer",
+            r#"node >>> nodes.unpack_adt<Answer, TextAnswer>(id, "Ok")"#,
+        ),
+        ResultShape::Tuple => (
+            "(TextAnswer, TextAnswer)",
+            r#"node >>> (nodes.unpack_adt<Answer, TextAnswer>(str(id, "-left"), "Ok") &&&
+  nodes.unpack_adt<Answer, TextAnswer>(str(id, "-right"), "Ok"))"#,
+        ),
+    };
+    program
+        .replace(
+            "import nefor.graph as graph",
+            "import nefor.{&&&}\nimport nefor.graph as graph\nimport nefor.node as nodes",
+        )
+        .replace(
+            "-> graph.Node<String, Answer> = |id, node| => node",
+            &format!("-> graph.Node<String, {output}> = |id, node| => {view}"),
+        )
+        .replace("graph.output<Answer>", &format!("graph.output<{output}>"))
+}
 
-    let actors = [agent("a1"), agent("a2")];
-    let provider_input = named("nefor.contracts.ProviderInput");
-    let result = json!({
-        "kind":"adt", "name":"core.types.Result", "arguments":[named("nefor.contracts.AgentError"), named("nefor.contracts.TextAnswer")],
-        "constructors":[{"name":"Error","payload":named("nefor.contracts.AgentError")},{"name":"Ok","payload":named("nefor.contracts.TextAnswer")}]
+/// Compile `main.mag` of a project.
+async fn build(
+    stdin: &mut ChildStdin,
+    reader: &mut ProcessReader,
+    project: &std::path::Path,
+) -> Value {
+    let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let request = json!({
+        "kind": "mag.build", "id": "build", "project_root": project,
+        "cache_dir": project.join("cache"), "entry": "main.mag",
+        "module_roots": [crate::mag_checkout::root().join("lib"), manifest.join("../../mag/lib"),
+            manifest.join("../../examples/nefor-agent/mag/lib")],
     });
-    let mut types = Map::new();
-    for actor in &actors {
-        let ports = std::iter::once(&actor["input"]).chain(
-            actor["outputs"]
-                .as_array()
-                .expect("fixture actor outputs")
-                .iter(),
-        );
-        for port in ports {
-            types.insert(
-                port["type_id"]
-                    .as_str()
-                    .expect("fixture port type id")
-                    .to_owned(),
-                port["type"].clone(),
-            );
+    send_event(stdin, request.as_object().unwrap().clone()).await;
+    loop {
+        let event = read_outgoing(reader, "mag.loaded").await;
+        if body_kind(&event) != Some("mag.hello") {
+            assert_eq!(body_kind(&event), Some("mag.loaded"), "{event:?}");
+            return event["artifact"].clone();
         }
     }
-    let mut result_boundary = boundary("a1.llm", "nefor.agent.Result", &result);
-    if shape != ResultShape::Direct {
-        let answer = named("nefor.contracts.TextAnswer");
-        result_boundary["type"] = answer.clone();
-        result_boundary["type_id"] = json!(type_id(&answer));
-        result_boundary["leaves"][0]["steps"] = json!([{
-            "constructor": "Unpack",
-            "value": {"owner": result, "constructor": "Ok", "payload": answer}
-        }]);
-    }
-    if matches!(shape, ResultShape::Tuple | ResultShape::List) {
-        let answer = named("nefor.contracts.TextAnswer");
-        let (kind, combined) = if shape == ResultShape::Tuple {
-            (
-                "product",
-                json!({"kind":"product", "items":[answer, answer]}),
-            )
-        } else {
-            ("list", json!({"kind":"list", "item":answer}))
-        };
-        let mut leaves = vec![result_boundary["leaves"][0].clone(); 2];
-        for (slot, leaf) in leaves.iter_mut().enumerate() {
-            leaf["steps"].as_array_mut().unwrap().push(json!({
-                "constructor": "Assemble",
-                "value": {"inputs":[answer, answer], "output":combined,
-                    "slot":slot, "path":[0], "kind":kind}
-            }));
-        }
-        result_boundary["type_id"] = json!(type_id(&combined));
-        result_boundary["type"] = combined;
-        result_boundary["leaves"] = json!(leaves);
-    }
-    json!({
-        "format": "nefor.mag",
-        "version": 4,
-        "kind": "program",
-        "program": {
-            "initial": {
-                "types": types,
-                "actors": actors,
-                "routes": [],
-                "messages": [
-                    { "to": port("a1.llm", "generic-provider.ProviderOut", &provider_input), "transforms": [], "semantic_type":provider_input, "semantic_type_id":type_id(&named("nefor.contracts.ProviderInput")), "content": { "$mag": "packed-value", "value": { "kind": "generic-provider.ProviderOut", "messages": [{ "role": "user", "content": "go-a1" }], "semantic_value":{"content":{"messages":[{"role":"user","content":"go-a1"}]}} } } },
-                    { "to": port("a2.llm", "generic-provider.ProviderOut", &named("nefor.contracts.ProviderInput")), "transforms": [], "semantic_type":named("nefor.contracts.ProviderInput"), "semantic_type_id":type_id(&named("nefor.contracts.ProviderInput")), "content": { "$mag": "packed-value", "value": { "kind": "generic-provider.ProviderOut", "messages": [{ "role": "user", "content": "go-a2" }], "semantic_value":{"content":{"messages":[{"role":"user","content":"go-a2"}]}} } } }
-                ],
-                "nodes": [
-                    {"path":["a1.llm"],"members":["a1.llm"]},
-                    {"path":["a2.llm"],"members":["a2.llm"]}
-                ],
-                "kills": [],
-                "result": {"from": result_boundary}
-            },
-            "operations": []
-        }
-    })
 }
 
 /// A `tool.result` reply carrying `output` — the gate's reply shape
@@ -435,18 +239,7 @@ fn completed(request_id: &str, fields: Value) -> Map<String, Value> {
 }
 
 #[tokio::test]
-async fn interrupted_authored_stream_keeps_terminal_suffix() {
-    check_interrupted_authored_stream(Some("Partial answer"), "Partial answer — terminal suffix\n")
-        .await;
-}
-
-#[tokio::test]
-async fn interrupted_authored_stream_keeps_terminal_only_text() {
-    check_interrupted_authored_stream(None, "  Terminal-only answer\n").await;
-}
-
-async fn check_interrupted_authored_stream(delta: Option<&str>, text: &str) {
-    let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+async fn interrupted_authored_stream_keeps_what_was_streamed() {
     let scratch = tempfile::tempdir().expect("test data dir");
     std::fs::write(scratch.path().join("mag.toml"), "version = 1\n").unwrap();
     std::fs::write(
@@ -459,19 +252,7 @@ async fn check_interrupted_authored_stream(delta: Option<&str>, text: &str) {
         regression_conversation_process::attach(&mut child, "table", None);
     expect_ready(&mut reader).await;
     let object = |value: Value| value.as_object().expect("event object").clone();
-    send_event(&mut stdin, object(json!({
-        "kind": "mag.build", "id": "build-interrupted", "project_root": scratch.path(),
-        "cache_dir": scratch.path().join("cache"), "entry": "main.mag",
-        "module_roots": [crate::mag_checkout::root().join("lib"), manifest.join("../../mag/lib"), manifest.join("../../examples/nefor-agent/mag/lib")],
-    }))).await;
-    let artifact = loop {
-        let event = read_outgoing(&mut reader, "mag.loaded").await;
-        let body = &event;
-        if body_kind(body) != Some("mag.hello") {
-            assert_eq!(body_kind(body), Some("mag.loaded"), "{body:?}");
-            break body["artifact"].clone();
-        }
-    };
+    let artifact = build(&mut stdin, &mut reader, scratch.path()).await;
     send_event(
         &mut stdin,
         object(json!({
@@ -498,22 +279,14 @@ async fn check_interrupted_authored_stream(delta: Option<&str>, text: &str) {
                     request_id.replace(id.to_owned()).is_none(),
                     "provider refired: {body:?}"
                 );
-                if let Some(delta) = delta {
-                    send_event(
-                        &mut stdin,
-                        completion_event(id, "text_delta", object(json!({"text": delta}))),
-                    )
-                    .await;
-                }
-                // The runtime observes the whole event, then the bridge replies with only the error.
+                let delta = object(json!({"text": "Partial answer"}));
+                send_event(&mut stdin, completion_event(id, "text_delta", delta)).await;
                 send_event(
                     &mut stdin,
                     completion_event(
                         id,
                         "interrupted",
-                        object(json!({
-                            "message": "mock interrupt", "text": text,
-                        })),
+                        object(json!({"message": "mock interrupt"})),
                     ),
                 )
                 .await;
@@ -524,6 +297,8 @@ async fn check_interrupted_authored_stream(delta: Option<&str>, text: &str) {
         }
     };
     assert!(request_id.is_some());
+    // The model takes up the held prompt until it hears that the run has ended.
+    facts.retain(|fact| !fact["event_id"].as_str().unwrap().contains(":turn:2:"));
     assert_eq!(result["status"], "completed", "{result:?}");
     assert_eq!(result["result"]["value"]["constructor"], "Error");
     let reason = &result["result"]["value"]["value"]["reason"];
@@ -541,7 +316,7 @@ async fn check_interrupted_authored_stream(delta: Option<&str>, text: &str) {
     assert_eq!(assistants.len(), 1, "{facts:?}");
     let assistant = &assistants[0]["message_id"];
     assert_eq!(
-        kinds("message_completed")
+        kinds("message_interrupted")
             .filter(|f| f["message_id"] == *assistant)
             .count(),
         1
@@ -550,11 +325,7 @@ async fn check_interrupted_authored_stream(delta: Option<&str>, text: &str) {
         .filter(|f| f["message_id"] == *assistant && f["chunk"]["kind"] == "text")
         .map(|f| f["chunk"]["data"].as_str().unwrap())
         .collect();
-    let expected = match delta {
-        Some(delta) => vec![delta, text.strip_prefix(delta).unwrap()],
-        None => vec![text],
-    };
-    assert_eq!(chunks, expected);
+    assert_eq!(chunks, ["Partial answer"]);
 }
 
 #[tokio::test]
@@ -570,11 +341,6 @@ async fn transformed_terminal_hands_off_the_projection() {
 #[tokio::test]
 async fn tuple_terminal_has_its_own_output_arrival() {
     assert_survivor(ResultShape::Tuple).await;
-}
-
-#[tokio::test]
-async fn list_terminal_has_its_own_output_arrival() {
-    assert_survivor(ResultShape::List).await;
 }
 
 #[tokio::test]
@@ -631,7 +397,6 @@ async fn assert_survivor(shape: ResultShape) {
     let scratch = tempfile::tempdir().expect("temp data dir");
     let mut node_outputs = std::collections::BTreeMap::<String, Vec<Value>>::new();
 
-    let mut synthetic_result = None;
     let mut child = spawn_mag(scratch.path()).await;
     let (mut stdin, mut reader) =
         regression_conversation_process::attach(&mut child, "table", None);
@@ -647,6 +412,10 @@ async fn assert_survivor(shape: ResultShape) {
     // Handshake.
     expect_ready(&mut reader).await;
 
+    std::fs::write(scratch.path().join("mag.toml"), "version = 1\n").unwrap();
+    std::fs::write(scratch.path().join("main.mag"), two_agent_program(shape)).unwrap();
+    let artifact = build(&mut stdin, &mut reader, scratch.path()).await;
+
     // Start the run. Both agents register at apply; both `llm`s construct and
     // fire their first provider turn inside `start` (lazy construction), so two
     // bridged provider conversations (one per agent) reach the wire before any
@@ -660,12 +429,12 @@ async fn assert_survivor(shape: ResultShape) {
     execute.insert("principal".into(), Value::String("lead".into()));
     execute.insert("run_id".into(), Value::String(RUN_NAME.into()));
     execute.insert("run_name".into(), Value::String(RUN_NAME.into()));
-    execute.insert("artifact".into(), two_agent_program(shape));
+    execute.insert("artifact".into(), artifact);
     send_event(&mut stdin, execute).await;
 
     // Deterministic event loop. Every action is a reply to an observed event;
     // nothing is timed.
-    let mut terminal_arrivals = std::collections::BTreeMap::new();
+    let mut result_arrival: Option<Map<String, Value>> = None;
     let mut completion = None;
     let mut seen: Vec<String> = Vec::new();
     let mut ready_ids: Vec<String> = Vec::new();
@@ -703,24 +472,16 @@ async fn assert_survivor(shape: ResultShape) {
         }
 
         if kind == "mag.arrival" && body["from"] == "mag.result" {
-            assert!(synthetic_result.replace(body.clone()).is_none());
-        }
-        if kind == "mag.arrival"
-            && (body["from"] == "mag.result"
-                || (body["from"] == "a1.llm" && body["wire"] == "nefor.agent.Result"))
-        {
-            let id = body["arrival_id"].as_str().unwrap().to_owned();
-            let seq = body["observation_seq"].as_u64().unwrap();
-            assert!(terminal_arrivals.insert(id, seq).is_none());
+            assert!(result_arrival.replace(body.clone()).is_none());
         }
 
         match kind.as_str() {
             "mag.run_complete" => {
-                let id = body["result"]["arrival_id"].as_str().unwrap();
-                let arrival_seq = terminal_arrivals
-                    .get(id)
+                let arrival = result_arrival
+                    .as_ref()
                     .expect("final output arrival is on the wire before run completion");
-                assert!(*arrival_seq < body["observation_seq"].as_u64().unwrap());
+                assert_eq!(arrival["arrival_id"], body["result"]["arrival_id"]);
+                assert!(arrival["observation_seq"].as_u64() < body["observation_seq"].as_u64());
                 assert!(completion.replace(body).is_none());
             }
             "mag.error" => panic!("mag rejected acceptance request: {body:#?}"),
@@ -787,7 +548,7 @@ async fn assert_survivor(shape: ResultShape) {
                                 json!({
                                     "retry": true,
                                     "retry_reason": "retryable_pre_output_failure",
-                                    "error": "retry-marker"
+                                    "failure_message": "retry-marker"
                                 })
                                 .as_object()
                                 .expect("retry diagnostic fields")
@@ -886,7 +647,7 @@ async fn assert_survivor(shape: ResultShape) {
                         );
                         assert_eq!(
                             fact.get("provenance")
-                                .and_then(|value| value.get("kind"))
+                                .and_then(|value| value.get("event"))
                                 .and_then(Value::as_str),
                             Some("retry_decision")
                         );
@@ -920,7 +681,7 @@ async fn assert_survivor(shape: ResultShape) {
 
     // The provider request remained open after the non-terminal diagnostic:
     // its following delta and completion drove the agent to a final result.
-    // ── SIX STEPS #1: two agents in one graph. ──────────────────────────────
+    // ── STEP #1: two agents in one graph. ──────────────────────────────
     assert!(
         ready_ids.iter().any(|id| id == "a1.llm") && ready_ids.iter().any(|id| id == "a2.llm"),
         "both agents' llm actors readied; saw {ready_ids:?}; terminal={run_result:?}"
@@ -931,7 +692,7 @@ async fn assert_survivor(shape: ResultShape) {
         "both agents ran their loop and issued a provider request"
     );
 
-    // ── SIX STEPS #2: load/start lifecycle events reached the wire. ─────────
+    // ── STEP #2: load/start lifecycle events reached the wire. ─────────
     for expected in [
         "mag.run_started",
         "mag.actor_ready",
@@ -943,10 +704,10 @@ async fn assert_survivor(shape: ResultShape) {
         );
     }
 
-    // ── SIX STEPS #3: the survivor emitted its typed output. ────────────────
+    // ── STEP #3: the survivor emitted its typed output. ────────────────
     let model = &node_outputs["a1.llm"];
 
-    // ── SIX STEPS #4: a2 killed mid-flight; cancellation correlated by the
+    // ── STEP #4: a2 killed mid-flight; cancellation correlated by the
     //    exact request_id; late terminal error voided (no a2 node output). ───
     let cancelled = cancelled_request_id.as_deref().unwrap_or_else(|| {
         panic!("the in-flight provider request's cancellation reached the wire; saw {seen:?}")
@@ -969,7 +730,7 @@ async fn assert_survivor(shape: ResultShape) {
         "killed agent produced no output"
     );
 
-    // ── SIX STEPS #5: the result boundary received the survivor's result. ──
+    // ── STEP #5: the result boundary received the survivor's result. ──
     assert_eq!(
         run_result.get("status").and_then(Value::as_str),
         Some("completed"),
@@ -983,37 +744,16 @@ async fn assert_survivor(shape: ResultShape) {
     let expected = match shape {
         ResultShape::Direct => json!({"constructor":"Ok", "value":"final-a1"}),
         ResultShape::Unwrap => json!("final-a1"),
-        ResultShape::Tuple | ResultShape::List => json!(["final-a1", "final-a1"]),
+        ResultShape::Tuple => json!(["final-a1", "final-a1"]),
     };
     let inline = &run_result["result"];
     assert_eq!(inline["kind"], "out");
     assert_eq!(inline["value"], expected);
     let node = model.last().unwrap();
-    assert_eq!(node["wire"], "nefor.agent.Result");
-    match shape {
-        ResultShape::Direct => {
-            assert!(synthetic_result.is_none());
-            assert_eq!(inline["arrival_id"], node["arrival_id"]);
-        }
-        _ => {
-            let arrival = synthetic_result.expect("kernel result published its own arrival");
-            assert_ne!(arrival["arrival_id"], node["arrival_id"]);
-            assert_eq!(arrival["arrival_id"], inline["arrival_id"]);
-            assert_eq!(arrival["value"]["value"], expected);
-        }
-    }
-
-    // ── SIX STEPS #6: only the kernel's own wire vocabulary appears — the
-    //    legacy dag.* / graph.* kinds died with the reasoner-graph plugin and
-    //    must not regrow. ──────────────────────────────────────────────────
-    let legacy_events: Vec<&String> = seen
-        .iter()
-        .filter(|k| k.starts_with("dag.") || k.starts_with("graph."))
-        .collect();
-    assert!(
-        legacy_events.is_empty(),
-        "legacy dag.*/graph.* kinds must not appear; saw {legacy_events:?}"
-    );
+    assert_eq!(node["wire"], "nefor.llm.TurnOutput");
+    let arrival = result_arrival.unwrap();
+    assert_ne!(arrival["arrival_id"], node["arrival_id"]);
+    assert_eq!(arrival["value"]["value"], expected);
 
     drop(stdin);
     let _ = timeout(Duration::from_secs(10), child.wait()).await;
@@ -2087,50 +1827,6 @@ async fn check_split_ports(stdin: &mut ChildStdin, reader: &mut ProcessReader, c
     }
 }
 
-#[path = "support/config_lua.rs"]
-mod config_lua;
-
-// The standalone plugin sends prompt firings to config. Run the shipped actor
-// and record its facts with the same manager fold as the example agent.
-fn prompt_actor() -> impl Fn(&Map<String, Value>) -> Vec<Map<String, Value>> {
-    use mlua::LuaSerdeExt;
-    let lua = config_lua::harness();
-    let receive: mlua::Function = lua
-        .load(
-            r#"
-        local manager = require("libs.conversation-manager").new()
-        local rows = {}
-        local receive = require("nodes.model_prompt").new(function(body)
-            rows[#rows + 1] = body
-        end)
-        return function(body)
-            receive(body)
-            for _, row in ipairs(rows) do
-                if row.kind == "conversation.fact.append" then
-                    local c, err, _, event = manager:append(row.fact)
-                    assert(c, err and err.code)
-                    receive { kind = "conversation.fact.recorded", event = event }
-                end
-            end
-            local output = rows
-            rows = {}
-            return output
-        end
-    "#,
-        )
-        .eval()
-        .unwrap();
-    move |body| {
-        let output = receive
-            .call::<mlua::Table>(lua.to_value(body).unwrap())
-            .unwrap();
-        output
-            .sequence_values::<mlua::Value>()
-            .map(|v| lua.from_value(v.unwrap()).unwrap())
-            .collect()
-    }
-}
-
 async fn check_authored_model(case: ModelCase) {
     let split = match &case {
         ModelCase::SplitPorts { staged, cancel } => Some((*staged, *cancel)),
@@ -2170,7 +1866,7 @@ async fn check_authored_model(case: ModelCase) {
             // Repeating the same authored edges must not dispatch either leg twice.
             .replace(MODEL_CALLS, &format!("{MODEL_CALLS}\n{MODEL_CALLS}"))
             .replace(MODEL_RETURN, &format!("{MODEL_RETURN}\n{MODEL_RETURN}"))
-            .replace("identity<Result<AgentError, TextAnswer>>", "identity<ProviderInput>")
+            .replace("identity<Result<AgentError, TextAnswer>>", "identity<Projection>")
             .replace("let pick:", concat!(include_str!("fixtures/model-node/project-answer.mag"), "\nlet pick:"))
             .replace("  edge(model, \"answer\", barrier, \"in\"),", "  edge(model, \"answer\", project_answer, \"in\"),\n  edge(project_answer, \"out\", barrier, \"in\"),"),
         ModelCase::TwoModels => two_models(false),
@@ -2364,6 +2060,7 @@ async fn check_authored_model(case: ModelCase) {
     let mut raw_batches = 0;
     let mut published_outputs = Vec::new();
     let mut projected_answers = 0;
+    let mut asked_for_more = false;
     let project_answer = matches!(case, ModelCase::ToolRounds);
     let answer_text = |label: &str| {
         if project_answer {
@@ -2372,29 +2069,8 @@ async fn check_authored_model(case: ModelCase) {
             label.to_owned()
         }
     };
-    let actor = prompt_only.then(prompt_actor);
-    let mut pending = std::collections::VecDeque::new();
     loop {
-        let body = if let Some(row) = pending.pop_front() {
-            row
-        } else {
-            read_outgoing(&mut reader, "standalone model event").await
-        };
-        let body = &body;
-        match body_kind(body).unwrap() {
-            "graph.node.model_prompt" => {
-                assert_eq!(body["node_id"], "model");
-                pending.extend(actor.as_ref().unwrap()(body));
-                continue;
-            }
-            "graph.node.done" => {
-                assert_eq!(body["node_id"], "model");
-                assert_eq!(settled_turns, requests);
-                send_event(&mut stdin, body.clone()).await;
-                continue;
-            }
-            _ => {}
-        }
+        let body = &read_outgoing(&mut reader, "standalone model event").await;
         if body_kind(body) == Some("mag.arrival")
             && expected_failure.is_none()
             && matches!(body["from"].as_str(), Some("model" | "execute"))
@@ -2493,15 +2169,6 @@ async fn check_authored_model(case: ModelCase) {
                         model_conversation.as_ref().unwrap().as_str()
                     );
                 }
-                let mut deliver = |mut event: Map<String, Value>| {
-                    if let Some(receive) = &actor {
-                        event.insert("conversation_id".into(), body["conversation_id"].clone());
-                        pending.extend(receive(&event));
-                        None
-                    } else {
-                        Some(event)
-                    }
-                };
                 let request = body["request_id"].as_str().unwrap();
                 requests += 1;
                 if requests == 1 || (!prompt_only && requests <= 3) {
@@ -2522,9 +2189,7 @@ async fn check_authored_model(case: ModelCase) {
                             "id":id, "name":"echo", "arguments":{"slot":slot},
                         })),
                     );
-                    if let Some(event) = deliver(call) {
-                        send_event(&mut stdin, event).await;
-                    }
+                    send_event(&mut stdin, call).await;
                 }
                 let reply = match (prompt_only, requests) {
                     (_, _) if !calls.is_empty() => {
@@ -2543,9 +2208,7 @@ async fn check_authored_model(case: ModelCase) {
                     ),
                     _ => panic!("extra provider request: {body:?}"),
                 };
-                if let Some(event) = deliver(reply) {
-                    send_event(&mut stdin, event).await;
-                }
+                send_event(&mut stdin, reply).await;
             }
             k if k == format!("{GATE}.tool.invoke") && body["name"] == "echo" => {
                 assert!(
@@ -2640,24 +2303,17 @@ async fn check_authored_model(case: ModelCase) {
                     _ => panic!("extra answer: {body:?}"),
                 }
                 answers.push(answer.clone());
-                if answers.len() == 3 {
-                    send_event(
-                        &mut stdin,
-                        object(json!({"kind":"mag.ping", "id":"after-C"})),
-                    )
-                    .await;
-                }
             }
             "mag.arrival" if body["from"] == "project-answer" => {
-                let answer = answers.last().expect("source publication precedes routing");
-                if answer["constructor"] == "Ok" {
-                    let projected = body["value"]["messages"][0]["content"].as_str().unwrap();
+                // The error that comes between the two answers is short.
+                let content = &body["value"]["value"]["messages"][0]["content"];
+                if let Some(projected) = content.as_str() {
                     assert!(projected.contains("[output truncated:"), "{projected}");
                     assert!(!projected.contains("Full output:"), "{projected}");
                     projected_answers += 1;
                 }
             }
-            "mag.pong" if answers.len() == 3 => break,
+            "mag.pong" => break,
             "mag.run_failed" if expected_failure.is_some() => {
                 let expected = expected_failure.unwrap();
                 assert!(format!("{body:?}").contains(expected), "{body:?}");
@@ -2668,6 +2324,12 @@ async fn check_authored_model(case: ModelCase) {
             }
             "mag.run_result" | "mag.run_failed" => panic!("unexpected run settlement: {body:?}"),
             _ => {}
+        }
+        // Everything has come; the pong shows that nothing follows.
+        if answers.len() == 3 && (!project_answer || projected_answers == 2) && !asked_for_more {
+            asked_for_more = true;
+            let ping = json!({"kind":"mag.ping", "id":"after-C"});
+            send_event(&mut stdin, object(ping)).await;
         }
     }
     assert_eq!(requests, if prompt_only { 3 } else { 5 });

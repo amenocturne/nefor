@@ -4,7 +4,7 @@
 --   local call = T.apply("inspect.mag")      the gate prepares the call, MAG compiles it, the gate runs it
 --   T.ended(call.run_id, "completed", ...)   MAG says how it ended
 --   call.result()                            what the agent got
-package.path = _repo_root .. "/plugins/mag/lua/mag-kernel/?.lua;" .. _repo_root .. "/plugins/tool-gate/lua/?.lua;"
+package.path = _repo_root .. "/plugins/tool-gate/lua/?.lua;"
   .. package.path
 local json = nefor.json
 
@@ -122,7 +122,6 @@ for _, path in ipairs { "/plugins/mag/src/graph/structural-nodes.json",
     "/examples/nefor-agent/nodes/declarations.json", "/plugins/mag/tests/fixtures/test-nodes.json" } do
   local file = assert(io.open(_repo_root .. path))
   for _, declaration in ipairs(json.decode(file:read("*a"))) do
-    assert(require("node-approval").validate(declaration) == nil, declaration.name)
     T.approvals["nefor.factory." .. declaration.name] = declaration.approval
   end
   file:close()
@@ -156,7 +155,7 @@ function T.program(nodes, templates, tree)
   } }
 end
 
-T.READER = T.program { { "worker.llm", "llm", { system = "Answer the task.", tools = { "read_file" } } } }
+T.READER = T.program { { "worker.llm", "model-turn", { system = "Answer the task.", tools = { "read_file" } } } }
 
 -- The tree of an agent as `nefor.llm` declares it, under the nodes named in `above`.
 function T.agent_tree(id, above)
@@ -182,7 +181,7 @@ function T.call_message(name, args, by, policy)
     caller_id = "scope/" .. id, from = by.actor_id, invocation = {
       session_id = T.session_id, principal = by.principal, run_id = by.run_id, actor_id = by.actor_id,
       run_scope = "scope", capability_id = "scope/" .. id, conversation_id = by.actor_id .. ":conversation",
-      creator_policy = policy or "Default", deferred_reply = by.principal == "subagent" or nil } }
+      creator_policy = policy or "Default", deferred_input = by.principal == "subagent" and "worker.tools.workflow_results" or nil } }
 end
 
 local function result_of(id)

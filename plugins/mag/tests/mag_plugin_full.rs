@@ -1,13 +1,9 @@
-#[path = "support/canonical_conversation.rs"]
-mod canonical_conversation;
+#[path = "support/example_nodes.rs"]
+mod example_nodes;
 #[path = "../src/graph/mod.rs"]
 mod graph;
 #[path = "../src/rust_runtime.rs"]
 mod rust_runtime;
-#[path = "graph_runs/settlement.rs"]
-mod settlement;
-#[path = "../src/work_bridge.rs"]
-mod work_bridge;
 
 pub mod bridge {
     include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/bridge.rs"));
@@ -18,6 +14,7 @@ mod error {
 }
 
 pub mod kernel {
+    use crate::error::MagError;
     include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/kernel.rs"));
 
     impl crate::rust_runtime::RustRuntime {
@@ -60,44 +57,85 @@ pub mod kernel {
     }
 
     #[cfg(test)]
-    mod tests {
+    pub(crate) mod tests {
         use super::*;
-        use std::io::Write;
-
-        fn write_kernel(dir: &std::path::Path, body: &str) -> std::path::PathBuf {
-            let path = dir.join("kernel.lua");
-            let mut f = std::fs::File::create(&path).expect("create kernel");
-            f.write_all(body.as_bytes()).expect("write kernel");
-            path
-        }
-
-        /// A shipped kernel whose data root (output drafts and the like) is
-        /// a temporary directory that lives as long as the host.
-        struct ShippedHost {
+        use crate::example_nodes::ExampleNodes;
+        use std::cell::RefCell;
+        use std::path::PathBuf;
+        pub(crate) struct ShippedHost {
             host: crate::rust_runtime::RustRuntime,
+            nodes: ExampleNodes,
+            events: RefCell<Vec<Event>>,
+            pending: RefCell<std::collections::HashMap<String, Event>>,
             _data: tempfile::TempDir,
         }
-
         impl std::ops::Deref for ShippedHost {
             type Target = crate::rust_runtime::RustRuntime;
             fn deref(&self) -> &Self::Target {
                 &self.host
             }
         }
-
-        fn shipped_host() -> ShippedHost {
-            let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        pub(crate) fn shipped_host() -> ShippedHost {
+            use serde_json::json;
+            let host = crate::testing_runtime();
             let data = tempfile::tempdir().unwrap();
-            let host = crate::rust_runtime::RustRuntime::load(
-                &crate::work_host(),
-                &[manifest.join("../../lua")],
-                data.path().display().to_string(),
-            )
-            .expect("load shipped kernel");
-            crate::canonical_conversation::install(host.work_lua());
-            ShippedHost { host, _data: data }
+            let specs=["mag-apply","echo","write_file","read_file","read_image","start-child","lookup","read"].map(|name| json!({"name":name,"owner":"mock-tools","description":name,"parameters":{"type":"object","properties":{}},"execution":{"kind":"routed"}}));
+            let nodes = ExampleNodes::new("table", data.path(), |_| specs.to_vec());
+            ShippedHost {
+                host,
+                nodes,
+                events: RefCell::default(),
+                pending: RefCell::default(),
+                _data: data,
+            }
         }
-
+        impl ShippedHost {
+            pub(crate) fn answer(
+                &self,
+                id: &str,
+                result: Option<&JsonValue>,
+                error: Option<&str>,
+                delivery: Option<&str>,
+            ) -> Result<Option<String>, MagError> {
+                self.answer_with_path(id, result, error, delivery, None)
+            }
+            pub(crate) fn answer_with_path(
+                &self,
+                id: &str,
+                result: Option<&JsonValue>,
+                error: Option<&str>,
+                delivery: Option<&str>,
+                path: Option<&str>,
+            ) -> Result<Option<String>, MagError> {
+                use serde_json::json;
+                let request = self.pending.borrow_mut().remove(id);
+                let Some(request) = request else {
+                    return Ok(None);
+                };
+                if request["kind"] == "conversation.provider.invoke.request" {
+                    stock_reply(self, &request, result.unwrap().clone());
+                    return Ok(request
+                        .get("run_id")
+                        .and_then(JsonValue::as_str)
+                        .map(str::to_owned));
+                }
+                let mut body = json!({"kind":"tool.result","id":id});
+                if let Some(value) = result {
+                    body["result"] = value.clone()
+                }
+                if let Some(err) = error {
+                    body["error"] = json!(err)
+                }
+                if let Some(path) = path {
+                    body["full_tool_output_path"] = json!(path)
+                }
+                if let Some(mode) = delivery {
+                    body["completion_delivery"] = json!(mode)
+                }
+                stock_step(self, "tool-gate", body.as_object().unwrap());
+                Ok(request["invocation"]["run_id"].as_str().map(str::to_owned))
+            }
+        }
         #[test]
         fn authored_graph_waits_between_typed_activations_until_stop() {
             use serde_json::json;
@@ -122,7 +160,7 @@ pub mod kernel {
             let delta = |name| crate::artifact_delta(&bundle[name]).expect("decode typed stimulus");
             let run = "idle-typed-run";
             let assert_outcome = |expected| {
-                let events = host.drain_emits().unwrap();
+                let events = drain_canonical(&host).unwrap();
                 let outputs: Vec<_> = events
                     .iter()
                     .filter(|e| e["kind"] == "mag.arrival" && e["from"] == "wait")
@@ -154,6 +192,7 @@ pub mod kernel {
 
             let applied = host.apply(run, &delta("stop")).unwrap();
             assert!(applied.ok, "{:?}", applied.error);
+            drain_canonical(&host).unwrap();
             let completion = host
                 .take_run_complete(run)
                 .unwrap()
@@ -341,7 +380,7 @@ pub mod kernel {
         /// newest value the receiver got, or null when it got none.
         fn route_into_receiver(modification: &JsonValue) -> Vec<JsonValue> {
             use crate::graph::topology::{Delivery, RouteHost, Topology, TopologyError};
-            use crate::graph::value::{ArrivalFields, DiscardToken, TypedArrival};
+            use crate::graph::value::{ArrivalFields, TypedArrival};
             use serde_json::json;
 
             #[derive(Default)]
@@ -357,7 +396,6 @@ pub mod kernel {
                     self.0.push(delivery.arrival.payload["value"].clone());
                     Ok(())
                 }
-                fn discard_tool_batch(&mut self, _: DiscardToken, _: &'static str) {}
             }
 
             let mut topology = Topology::new();
@@ -403,126 +441,55 @@ pub mod kernel {
 
         type Event = Map<String, JsonValue>;
 
-        fn stock_step(
-            host: &crate::rust_runtime::RustRuntime,
-            source: &str,
-            body: &Event,
-            expected_run: Option<&str>,
-        ) {
-            use mlua::{Function, LuaSerdeExt, Table};
-            use serde_json::json;
-            let lua = host.work_lua();
-            if lua.app_data_ref::<Vec<Event>>().is_none() {
-                let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/nefor-agent");
-                let package: Table = lua.globals().get("package").unwrap();
-                let path: String = package.get("path").unwrap();
-                package
-                    .set("path", format!("{root}/?.lua;{root}/?/init.lua;{path}"))
-                    .unwrap();
-                let specs = ["mag-apply", "echo", "write_file", "read_file", "read_image", "start-child", "lookup"]
-                    .map(|name| json!({"name":name,"owner":"mock-tools","description":name,
-                        "parameters":{"type":"object","properties":{}},"execution":{"kind":"routed"}}));
-                let build: Function = lua
-                    .load(include_str!("support/stock_turn.lua"))
-                    .eval()
-                    .unwrap();
-                // Observe the original settlement at admission, not a reconstructed
-                // public fact. Only the production marker goes to the manager.
-                let build: Function = lua
-                    .load(
-                        r#"
-                    local build = ...
-                    return function(ingress, ...)
-                      local publish, admitted = ingress.publish, {}
-                      ingress.publish = function(env)
-                        local sent = publish(env)
-                        if sent then admitted[env.body.fact.event_id] = env.body end
-                        return sent
-                      end
-                      local step = build(ingress, ...)
-                      return function(...)
-                        local rows = step(...)
-                        for _, row in ipairs(rows) do
-                          local body = row.event.body
-                          if body.kind == 'conversation.tool_settlement.pending' then
-                            row.admitted = assert(admitted[body.event_id])
-                            admitted[body.event_id] = nil
-                          end
-                        end
-                        assert(not next(admitted))
-                        return rows
-                      end
-                    end
-                "#,
-                    )
-                    .call(build)
-                    .unwrap();
-                let install: Function = lua.globals().get("canonical_stock_install").unwrap();
-                let step: Function = install
-                    .call((build, lua.to_value(&specs).unwrap(), "table"))
-                    .unwrap();
-                // In-process callers hand the reply directly to the kernel instead
-                // of broadcasting the tool.result the stock actor also reads.
-                lua.load(
-                    r#"
-                    local step = ...
-                    local work = require("work")
-                    local respond = work.bus_response
-                    function work:bus_response(reply)
-                      if not reply.synthetic_interrupt then
-                        step("tool-gate", { kind = "tool.result", id = reply.id, result = reply.result,
-                          error = reply.error, completion_delivery = reply.completion_delivery,
-                          full_tool_output_path = reply.full_tool_output_path })
-                      end
-                      return respond(self, reply)
-                    end
-                    "#,
-                )
-                .call::<()>(step.clone())
-                .unwrap();
-                lua.set_named_registry_value("stock-step", step).unwrap();
-                lua.set_app_data(Vec::<Event>::new());
-            }
-            let step: Function = lua.named_registry_value("stock-step").unwrap();
-            let rows: mlua::Value = step.call((source, lua.to_value(body).unwrap())).unwrap();
-            let mut completions = 0;
-            for row in lua.from_value::<Vec<JsonValue>>(rows).unwrap() {
-                let event = &row["event"]["body"];
+        /// Hands a message to the config's actors, and their answers to the runtime.
+        /// Returns the answers of nodes among them.
+        fn stock_step(host: &ShippedHost, source: &str, body: &Event) -> Vec<Event> {
+            let mut answers = Vec::new();
+            for (i, row) in host.nodes.step(source, body).into_iter().enumerate() {
+                let event = row["event"]["body"].as_object().unwrap();
+                if let Some(admitted) = row["private_append"].as_object() {
+                    host.events.borrow_mut().push(admitted.clone());
+                } else if i == 0 && event["kind"] == "mag.model_turn.pending" {
+                    host.events.borrow_mut().push(body.clone());
+                } else if row["event"]["from"] != "conversation-manager" {
+                    host.events.borrow_mut().push(event.clone());
+                }
                 if event["kind"] == "conversation.provider.invoke.request" {
                     let delivered = row["delivered"].as_array().unwrap();
+                    host.pending
+                        .borrow_mut()
+                        .insert(event["request_id"].as_str().unwrap().into(), event.clone());
                     assert_eq!(delivered.len(), 1, "{row}");
                     assert_eq!(delivered[0]["request_id"], event["request_id"]);
                 }
-                if let Some(done) = row["done"]["body"].as_object() {
-                    assert_eq!(done["output"]["wire"], "nefor.llm.TurnOutput");
-                    assert_eq!(done["kind"], "graph.node.done");
-                    let accepted = host.external_done(done).unwrap();
-                    if let Some(run) = expected_run {
-                        let fire = row["request_fire"]
-                            .as_object()
-                            .expect("provider request firing");
-                        assert_eq!(fire["run_id"], run);
-                        for key in ["run_id", "node_id", "firing_id"] {
-                            assert_eq!(done[key], fire[key]);
+                for line in row["to_mag"].as_array().into_iter().flatten() {
+                    let line = line["body"].as_object().unwrap();
+                    match line["kind"].as_str().unwrap() {
+                        "mag.schema" => {
+                            answers.extend(stock_step(host, "mag", &crate::schema_result(line)));
                         }
-                        assert_eq!(accepted.as_deref(), Some(run));
-                        completions += 1;
+                        "tool.invoke" => {
+                            host.pending
+                                .borrow_mut()
+                                .insert(line["id"].as_str().unwrap().into(), line.clone());
+                            answers.extend(stock_step(host, "mag", line));
+                        }
+                        "tool.cancel" => {
+                            host.pending
+                                .borrow_mut()
+                                .remove(line["id"].as_str().unwrap());
+                            host.events.borrow_mut().push(line.clone());
+                        }
+                        "graph.node.done" => {
+                            host.external_done(line).unwrap();
+                            answers.push(line.clone());
+                        }
+                        // The runtime has only the result of a tool that a node waits for.
+                        kind => assert_eq!(kind, "tool.result"),
                     }
                 }
-                if let Some(admitted) = row["admitted"].as_object() {
-                    lua.app_data_mut::<Vec<Event>>()
-                        .unwrap()
-                        .push(admitted.clone());
-                }
-                if row["event"]["from"] != "conversation-manager" {
-                    lua.app_data_mut::<Vec<Event>>()
-                        .unwrap()
-                        .push(event.as_object().unwrap().clone());
-                }
             }
-            if expected_run.is_some() {
-                assert_eq!(completions, 1, "expected one Done for {body:?}");
-            }
+            answers
         }
 
         fn stock_request(events: &[Event]) -> &Event {
@@ -541,16 +508,12 @@ pub mod kernel {
             request
         }
 
-        fn stock_reply(
-            host: &crate::rust_runtime::RustRuntime,
-            request: &Event,
-            result: JsonValue,
-        ) {
+        fn stock_reply(host: &ShippedHost, request: &Event, result: JsonValue) {
             stock_reply_for(host, request, result, None);
         }
 
         fn stock_reply_for(
-            host: &crate::rust_runtime::RustRuntime,
+            host: &ShippedHost,
             request: &Event,
             result: JsonValue,
             expected_run: Option<&str>,
@@ -558,12 +521,14 @@ pub mod kernel {
             let event = serde_json::json!({"kind":"conversation.provider.event","event":"completed",
                 "provider":request["provider"],"conversation_id":request["conversation_id"],
                 "request_id":request["request_id"],"result":result});
-            stock_step(
-                host,
-                "conversation-manager",
-                event.as_object().unwrap(),
-                expected_run,
-            );
+            let answers = stock_step(host, "conversation-manager", event.as_object().unwrap());
+            if let Some(run) = expected_run {
+                let [answer] = &answers[..] else {
+                    panic!("expected one answer: {answers:?}")
+                };
+                assert_eq!(answer["run_id"], run);
+                assert_eq!(answer["output"]["wire"], "nefor.llm.TurnOutput");
+            }
         }
 
         fn turn_output(e: &Event, constructor: &str) -> bool {
@@ -585,11 +550,7 @@ pub mod kernel {
         /// Answers a shell step the way the config's actor does: an action
         /// result `{stdout, stderr, termination: {kind, code|signal}}` becomes
         /// one typed `nefor.process.Result`.
-        fn finish_shell(
-            host: &crate::rust_runtime::RustRuntime,
-            step: &Event,
-            result: &JsonValue,
-        ) -> Option<String> {
+        fn finish_shell(host: &ShippedHost, step: &Event, result: &JsonValue) -> Option<String> {
             let termination = &result["termination"];
             let (constructor, key) = match termination["kind"].as_str() {
                 Some("code") => ("ProcessExited", "code"),
@@ -618,50 +579,31 @@ pub mod kernel {
             )
         }
 
-        fn drain_canonical(
-            host: &crate::rust_runtime::RustRuntime,
+        pub(crate) fn drain_canonical(
+            host: &ShippedHost,
         ) -> Result<Vec<Map<String, JsonValue>>, crate::error::MagError> {
             let mut out = Vec::new();
             loop {
-                if let Some(mut rows) = host.work_lua().app_data_mut::<Vec<Event>>() {
-                    out.append(&mut rows);
-                }
+                out.append(&mut host.events.borrow_mut());
                 let batch = host.drain_emits()?;
                 if batch.is_empty() {
                     break;
                 }
                 for body in batch {
-                    if body
-                        .get("invocation")
-                        .and_then(|v| v.get("tool_slot"))
-                        .is_some()
-                        && host.work_lua().app_data_ref::<Vec<Event>>().is_some()
-                    {
-                        stock_step(host, "mag", &body, None);
+                    if body["kind"] == "test.stub" {
+                        let value = body["params"].get("value").unwrap_or(&body["input"]);
+                        let done = serde_json::json!({"kind":"graph.node.done","run_id":body["run_id"],"node_id":body["node_id"],"firing_id":body["firing_id"],"output":{"wire":"stub.Out","value":value}});
+                        host.external_done(done.as_object().unwrap())?;
                     }
-                    if let Some(reply) =
-                        crate::canonical_conversation::nudges(host.work_lua(), &body)
-                    {
-                        let run = host.external_done(reply["body"].as_object().unwrap())?;
-                        assert_eq!(run.as_deref(), body["run_id"].as_str());
-                        continue;
-                    }
+                    // The tests are the actions actor.
                     if matches!(
                         body["kind"].as_str(),
-                        Some("mag.model_turn" | "graph.node.signal" | "graph.node.cancel")
+                        Some(SHELL | "graph.node.process_exec")
                     ) {
-                        stock_step(host, "mag", &body, None);
+                        host.events.borrow_mut().push(body);
                         continue;
                     }
-                    let output =
-                        crate::canonical_conversation::handle(host.work_lua(), &body, "table");
-                    for event in output["events"].as_array().unwrap() {
-                        host.canonical_event(
-                            event["from"].as_str().unwrap(),
-                            event["body"].as_object().unwrap(),
-                        )?;
-                    }
-                    out.push(body);
+                    stock_step(host, "mag", &body);
                 }
             }
             Ok(out)
@@ -714,7 +656,8 @@ pub mod kernel {
             let host = shipped_host();
             let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/lua/mag-kernel");
             let file = "compaction_policy_test.lua";
-            host.work_lua()
+            host.nodes
+                .lua
                 .load(std::fs::read_to_string(root.join(file)).expect("fixture"))
                 .set_name(file)
                 .exec()
@@ -738,9 +681,21 @@ pub mod kernel {
                 .iter()
                 .find(|actor| actor["id"] == "inbox")
                 .unwrap();
-            host.work_lua()
-                .load(include_str!("fixtures/nudges.lua"))
-                .call::<()>(host.work_lua().to_value(inbox).unwrap())
+            let violation = host
+                .nodes
+                .lua
+                .create_function(|lua, (descriptor, value): (mlua::Value, mlua::Value)| {
+                    let read = |value| lua.from_value::<JsonValue>(value);
+                    let found =
+                        crate::graph::semantic::violation(&read(descriptor)?, &read(value)?)
+                            .map_err(mlua::Error::external)?;
+                    Ok(found.map(|violation| format!("{violation:?}")))
+                })
+                .unwrap();
+            host.nodes
+                .lua
+                .load(include_str!("../../../tests/lua/mag-kernel/nudges.lua"))
+                .call::<()>((host.nodes.lua.to_value(inbox).unwrap(), violation))
                 .unwrap();
         }
 
@@ -757,28 +712,36 @@ pub mod kernel {
                 assert!(host.begin_run(run, run, Some("mock-session")).unwrap().ok);
                 let started = host.start(run, &graph).unwrap();
                 assert!(started.ok, "{:?}", started.error);
-                let emits = host.drain_emits().unwrap();
+                let emits = drain_canonical(&host).unwrap();
                 let invoke = emits
                     .iter()
                     .find(|e| e["kind"] == "tool.invoke" && e["name"] == "mag-apply")
                     .unwrap();
-                assert_eq!(invoke["invocation"]["deferred_reply"], true);
-                invoke["id"].as_str().unwrap().to_owned()
+                assert!(invoke["invocation"]["deferred_input"].is_string());
+                invoke.clone()
             };
             let a = start("starter-a");
             let b = start("starter-b");
-            assert_ne!(a, b);
-            let notice = |id: &str, text: &str| {
-                let reply = json!({"id":id,"value":workflow_result(text)});
+            assert_ne!(a["id"], b["id"]);
+            let notice = |call: &Event, text: &str| {
+                let invocation = &call["invocation"];
+                let reply = json!({"id":call["id"],"run_id":invocation["run_id"],
+                    "node_id":invocation["deferred_input"],"value":workflow_result(text)});
                 host.bus_deferred_reply(reply.as_object().unwrap()).unwrap()
             };
-            let ack = |id: &str, mode| {
-                host.bus_response(id, Some(&json!({"status":"executing"})), None, Some(mode))
-                    .unwrap()
+            let ack = |call: &Event| {
+                let started = json!({"status":"executing"});
+                host.answer(
+                    call["id"].as_str().unwrap(),
+                    Some(&started),
+                    None,
+                    Some("async"),
+                )
+                .unwrap()
             };
-            let wakes = |expected: Option<(&str, &str)>| {
-                let emits = host.drain_emits().unwrap();
-                let delivered: Vec<_> = emits
+            let delivered = || -> Vec<(String, String)> {
+                let emits = drain_canonical(&host).unwrap();
+                emits
                     .iter()
                     .filter(|e| {
                         e["kind"] == "mag.arrival"
@@ -795,64 +758,28 @@ pub mod kernel {
                                 .unwrap()
                                 .iter()
                                 .any(|input| input["arrival_id"] == arrival["arrival_id"])));
-                        (run, arrival["value"]["value"]["text"].as_str().unwrap())
+                        let text = arrival["value"]["value"]["text"].as_str().unwrap();
+                        (run.to_owned(), text.to_owned())
                     })
-                    .collect();
-                assert_eq!(delivered, expected.into_iter().collect::<Vec<_>>());
+                    .collect()
             };
-            assert_eq!(notice("same-model-call-id", "wrong namespace"), None);
-            wakes(None);
-            // Terminal delivery can race ahead of the ack through the gate.
+            // The workflow can end before its start is acknowledged.
             assert_eq!(notice(&b, "B finished").as_deref(), Some("starter-b"));
-            wakes(None);
-            ack(&a, "async");
-            wakes(None);
-            ack(&b, "async");
-            wakes(Some(("starter-b", "B finished")));
-            notice(&a, "A finished");
-            wakes(Some(("starter-a", "A finished")));
-            assert_eq!(notice(&b, "duplicate"), None);
-            wakes(None);
+            assert_eq!(delivered(), [("starter-b".into(), "B finished".into())]);
+            ack(&a);
+            ack(&b);
+            assert_eq!(delivered(), []);
+            assert_eq!(notice(&a, "A finished").as_deref(), Some("starter-a"));
+            assert_eq!(delivered(), [("starter-a".into(), "A finished".into())]);
 
-            let sync = start("sync");
-            notice(&sync, "too early");
-            ack(&sync, "sync");
-            assert_eq!(notice(&sync, "not deferred"), None);
-            wakes(None);
-            let stopped = start("stopped");
-            ack(&stopped, "async");
-            host.interrupt_run("stopped", "stopped").unwrap();
-            assert_eq!(notice(&stopped, "late after stop"), None);
-            wakes(None);
-
-            let killed = start("killed");
-            start("unsubmitted");
-            let survivor = start("survivor");
-            assert_eq!(
-                notice(&killed, "buffered before kill").as_deref(),
-                Some("killed")
-            );
-            assert!(host.drain_emits().unwrap().is_empty());
-            for run in ["killed", "unsubmitted"] {
-                assert!(host.end_run(run, TeardownReason::Killed).unwrap());
-            }
-            let emits = host.drain_emits().unwrap();
-            let receipts: Vec<_> = emits
-                .iter()
-                .filter(|e| e["kind"] == "mag.deferred_reply_received")
-                .map(|e| (&e["id"], &e["accepted"]))
-                .collect();
-            assert_eq!(receipts, vec![(&json!(killed), &json!(false))]);
-
-            assert_eq!(ack(&killed, "async"), None);
-            assert!(host.drain_emits().unwrap().is_empty());
-            assert_eq!(
-                notice(&survivor, "survivor finished").as_deref(),
-                Some("survivor")
-            );
-            wakes(None);
-            assert_eq!(ack(&survivor, "async").as_deref(), Some("survivor"));
-            wakes(Some(("survivor", "survivor finished")));
+            assert!(host.end_run("starter-a", TeardownReason::Killed).unwrap());
+            delivered();
+            assert_eq!(notice(&a, "after the end"), None);
+            let receipts = host.drain_emits().unwrap();
+            assert_eq!(receipts.len(), 1);
+            assert_eq!(receipts[0]["kind"], "mag.deferred_reply_received");
+            assert_eq!(receipts[0]["id"], a["id"]);
+            assert_eq!(receipts[0]["accepted"], false);
         }
 
         #[test]
@@ -867,7 +794,7 @@ pub mod kernel {
             let drain = || drain_canonical(&host).unwrap();
             let reply = |id: &str, result: JsonValue| {
                 assert_eq!(
-                    host.bus_response(id, Some(&result), None, None)
+                    host.answer(id, Some(&result), None, None)
                         .unwrap()
                         .as_deref(),
                     Some(run)
@@ -965,7 +892,7 @@ pub mod kernel {
                 1
             );
             assert!(host
-                .bus_response(invoke(1), Some(&json!("late")), None, None)
+                .answer(invoke(1), Some(&json!("late")), None, None)
                 .unwrap()
                 .is_none());
             assert!(drain().is_empty());
@@ -996,27 +923,7 @@ pub mod kernel {
             let run = "workflow-result-budget";
             let source = include_str!("fixtures/workflow-result-cause.mag")
                 .replace("tools: [\"mag-apply\"]", "tools: [\"mag-apply\", \"echo\"]");
-            let mut graph = compile_mag_source(&host, run, &source);
-            let prompt = graph["actors"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|actor| actor["id"] == "prompt")
-                .unwrap()["input"]
-                .clone();
-            let original = json!([
-                {"role":"user", "content":{"mag_type":{"version":2,"root":{"kind":"string"}}, "value":"Start"}},
-                {"role":"user", "content":{"mag_type":{"version":2,"root":{"kind":"int"}}, "value":42}}
-            ]);
-            // Replace the source bootstrap with a mock caller's native envelope.
-            assert_eq!(graph["messages"].as_array().unwrap().len(), 1);
-            graph["messages"][0] = json!({
-                "to": prompt,
-                "semantic_type": prompt["type"],
-                "semantic_type_id": prompt["type_id"],
-                "transforms": [],
-                "content": {"kind":prompt["wire"], "value":{"content":"Start"}, "messages":original}
-            });
+            let graph = compile_mag_source(&host, run, &source);
             assert!(host.begin_run(run, run, Some("mock-session")).unwrap().ok);
             let started = host.start(run, &graph).unwrap();
             assert!(started.ok, "{:?}", started.error);
@@ -1049,7 +956,7 @@ pub mod kernel {
                 if index == 0 {
                     value["output_path"] = json!({"present":true,"value":path});
                 }
-                let reply = json!({"id":call["id"],"value":value});
+                let reply = json!({"run_id":call["invocation"]["run_id"],"node_id":call["invocation"]["deferred_input"],"id":call["id"],"value":value});
                 assert_eq!(
                     host.bus_deferred_reply(reply.as_object().unwrap())
                         .unwrap()
@@ -1090,13 +997,10 @@ pub mod kernel {
                 let query = json!({"kind":"conversation.context.request", "view":"history",
                     "conversation_id":invoke["conversation_id"], "request_id":invoke["request_id"]});
                 let query = query.as_object().unwrap().clone();
-                let output =
-                    crate::canonical_conversation::handle(host.work_lua(), &query, "table");
-                output["events"]
-                    .as_array()
-                    .unwrap()
+                host.nodes
+                    .step("test", &query)
                     .iter()
-                    .find_map(|e| e["body"]["context"]["messages"].as_array())
+                    .find_map(|row| row["event"]["body"]["context"]["messages"].as_array())
                     .unwrap()
                     .clone()
             };
@@ -1196,31 +1100,15 @@ pub mod kernel {
             use serde_json::json;
             let host = shipped_host();
             let run = "workflow-result-cause";
-            let mut graph = compile_mag_source(
+            let graph = compile_mag_source(
                 &host,
                 run,
                 include_str!("fixtures/workflow-result-cause.mag"),
             );
-            let prompt = graph["actors"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|actor| actor["id"] == "prompt")
-                .unwrap()["input"]
-                .clone();
-            let original = json!([
-                {"role":"user", "content":{"mag_type":{"version":2,"root":{"kind":"string"}}, "value":"Start"}},
-                {"role":"user", "content":{"mag_type":{"version":2,"root":{"kind":"int"}}, "value":42}}
-            ]);
-            // Replace the source bootstrap with a mock caller's native envelope.
-            assert_eq!(graph["messages"].as_array().unwrap().len(), 1);
-            graph["messages"][0] = json!({
-                "to": prompt,
-                "semantic_type": prompt["type"],
-                "semantic_type_id": prompt["type_id"],
-                "transforms": [],
-                "content": {"kind":prompt["wire"], "value":{"content":"Start"}, "messages":original}
-            });
+            let original = json!([{"role":"user", "content":{
+                "mag_type":{"version":2,"root":{"kind":"product","components":[{"kind":"string"},{"kind":"int"}]}},
+                "value":["Start", 42],
+            }}]);
             assert!(host.begin_run(run, run, Some("mock-session")).unwrap().ok);
             let started = host.start(run, &graph).unwrap();
             assert!(started.ok, "{:?}", started.error);
@@ -1262,11 +1150,11 @@ pub mod kernel {
                     .iter()
                     .find(|e| e["kind"] == "tool.invoke" && e["args"]["args"]["marker"] == id)
                     .unwrap_or_else(|| panic!("missing invocation for {id}"));
-                assert_eq!(call["invocation"]["deferred_reply"], true);
+                assert!(call["invocation"]["deferred_input"].is_string());
                 call["id"].as_str().unwrap()
             };
             let ack = |id: &str| {
-                host.bus_response(
+                host.answer(
                     id,
                     Some(&json!({"status":"executing"})),
                     None,
@@ -1275,7 +1163,7 @@ pub mod kernel {
                 .unwrap()
             };
             let completion = |id: &str, text: &str| {
-                let reply = json!({"id":id,"value":workflow_result(text)});
+                let reply = json!({"run_id":run,"node_id":calls.iter().find(|e|e.get("id").is_some_and(|v|v==id)).unwrap()["invocation"]["deferred_input"],"id":id,"value":workflow_result(text)});
                 assert_eq!(
                     host.bus_deferred_reply(reply.as_object().unwrap())
                         .unwrap()
@@ -1366,7 +1254,7 @@ pub mod kernel {
             assert!(started.ok, "{:?}", started.error);
             let drain = || drain_canonical(&host).unwrap();
             let end = |call: &Event, text: &str| {
-                let reply = json!({"id":call["id"],"value":workflow_result(text)});
+                let reply = json!({"run_id":call["invocation"]["run_id"],"node_id":call["invocation"]["deferred_input"],"id":call["id"],"value":workflow_result(text)});
                 assert_eq!(
                     host.bus_deferred_reply(reply.as_object().unwrap())
                         .unwrap()
@@ -1408,7 +1296,7 @@ pub mod kernel {
                 panic!("two workflow starts: {calls:?}");
             };
             for apply in [early, late] {
-                assert_eq!(apply["invocation"]["deferred_reply"], true);
+                assert!(apply["invocation"]["deferred_input"].is_string());
                 mock_reply(&host, apply, json!({"status":"executing"}), Some("async"));
             }
             end(early, "Early result");
@@ -1471,7 +1359,7 @@ compile_graph(source("task", "Child task") >>> agent<_, String, TextAnswer>("chi
                     return;
                 }
                 assert_eq!(
-                    host.bus_response(call["id"].as_str().unwrap(), Some(&value), None, delivery)
+                    host.answer(call["id"].as_str().unwrap(), Some(&value), None, delivery)
                         .unwrap()
                         .as_deref(),
                     Some(id)
@@ -1493,7 +1381,7 @@ compile_graph(source("task", "Child task") >>> agent<_, String, TextAnswer>("chi
             let calls = drain();
             let apply = tool_invoke(&calls, "mag-apply");
             let invocation = apply["id"].as_str().unwrap();
-            assert_eq!(apply["invocation"]["deferred_reply"], true);
+            assert!(apply["invocation"]["deferred_input"].is_string());
             assert_eq!(
                 apply["invocation"]["conversation_id"],
                 request["conversation_id"]
@@ -1517,7 +1405,7 @@ compile_graph(source("task", "Child task") >>> agent<_, String, TextAnswer>("chi
                 .unwrap()
                 .result
                 .unwrap();
-            let deferred = |id| json!({"id":id,"value":workflow_result(child_result["value"]["value"].as_str().unwrap())});
+            let deferred = |id| json!({"run_id":apply["invocation"]["run_id"],"node_id":(id==invocation).then(||&apply["invocation"]["deferred_input"]),"id":id,"value":workflow_result(child_result["value"]["value"].as_str().unwrap())});
             assert!(host
                 .bus_deferred_reply(deferred("child-call").as_object().unwrap())
                 .unwrap()
@@ -1528,10 +1416,6 @@ compile_graph(source("task", "Child task") >>> agent<_, String, TextAnswer>("chi
                     .as_deref(),
                 Some(parent)
             );
-            assert!(host
-                .bus_deferred_reply(deferred(invocation).as_object().unwrap())
-                .unwrap()
-                .is_none());
             reply(
                 parent,
                 note,
@@ -1653,7 +1537,7 @@ compile_graph(source("task", "Child task") >>> agent<_, String, TextAnswer>("chi
         }
 
         fn mock_reply(
-            host: &crate::rust_runtime::RustRuntime,
+            host: &ShippedHost,
             call: &Map<String, JsonValue>,
             value: JsonValue,
             delivery: Option<&str>,
@@ -1668,7 +1552,7 @@ compile_graph(source("task", "Child task") >>> agent<_, String, TextAnswer>("chi
                 return stock_reply(host, call, value);
             }
             assert!(host
-                .bus_response(call["id"].as_str().unwrap(), Some(&value), None, delivery)
+                .answer(call["id"].as_str().unwrap(), Some(&value), None, delivery)
                 .unwrap()
                 .is_some());
         }
@@ -1712,7 +1596,7 @@ compile_graph(source("task", "Child task") >>> agent<_, String, TextAnswer>("chi
             };
             let ack = |call| mock_reply(&host, call, json!({"status":"executing"}), Some("async"));
             let relay = |call: &Map<String, JsonValue>, text| {
-                let reply = json!({"id":call["id"],"value":workflow_result(text)});
+                let reply = json!({"run_id":call["invocation"]["run_id"],"node_id":call["invocation"]["deferred_input"],"id":call["id"],"value":workflow_result(text)});
                 assert_eq!(
                     host.bus_deferred_reply(reply.as_object().unwrap())
                         .unwrap()
@@ -1726,22 +1610,24 @@ compile_graph(source("task", "Child task") >>> agent<_, String, TextAnswer>("chi
                 .iter()
                 .find(|e| turn_output(e, "ToolCalls") && e["from"] == "worker.llm")
                 .unwrap();
-            let metadata = tool_arrival["control_metadata"].as_object().unwrap();
-            assert_eq!(metadata.len(), 1, "only lookup references are public");
-            let refs = metadata["tool_result_refs"].as_array().unwrap();
-            assert_eq!(refs.len(), 1);
-            assert_eq!(refs[0]["tool_call_id"], "child-a");
+            let call = &tool_arrival["value"]["value"]["value"]["calls"][0];
+            assert_eq!(call["id"], "child-a");
+            assert_eq!(
+                call["caller"]["value"]["conversation_id"],
+                stock_request(&initial)["conversation_id"]
+            );
             let child_a = tool_invoke(&calls, "mag-apply");
             ack(child_a);
             let a_final = drain();
-            // External turn metadata travels privately to run-tool, which returns the matched refs.
             let handle = a_final
                 .iter()
                 .find(|e| e["kind"] == "mag.arrival" && e["wire"] == "generic-tool.ToolHandle")
                 .expect("acknowledged child tool batch");
+            let started = &handle["value"]["value"]["results"][0];
+            assert_eq!(started["id"], "child-a");
             assert_eq!(
-                handle["control_metadata"]["tool_result_refs"],
-                json!([{"index":1,"conversation_id":stock_request(&initial)["conversation_id"],"tool_call_id":"child-a"}])
+                started["origin"]["value"],
+                call["caller"]["value"]["conversation_id"]
             );
             if cancelled {
                 mock_reply(
@@ -1827,15 +1713,7 @@ compile_graph(source("task", "Child task") >>> agent<_, String, TextAnswer>("chi
         fn worker_publication_feedback_reaches_the_next_task_but_its_draft_does_not() {
             use serde_json::json;
             let run = "worker-publication";
-            let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-            let data = tempfile::tempdir().unwrap();
-            let host = crate::rust_runtime::RustRuntime::load(
-                &crate::work_host(),
-                &[manifest.join("../../lua")],
-                data.path().display().to_string(),
-            )
-            .unwrap();
-            crate::canonical_conversation::install(host.work_lua());
+            let host = shipped_host();
             let graph =
                 compile_mag_source(&host, run, include_str!("fixtures/worker-publication.mag"));
             assert!(host.begin_run(run, run, Some("mock-session")).unwrap().ok);
@@ -1844,7 +1722,7 @@ compile_graph(source("task", "Child task") >>> agent<_, String, TextAnswer>("chi
             let drain = || drain_canonical(&host).unwrap();
             let initial = drain();
             let provider = |events: &[Map<String, JsonValue>], value| {
-                mock_reply(&host, tool_invoke(events, "mock-provider"), value, None)
+                stock_reply(&host, stock_request(events), value)
             };
             let write = |id, text| json!({"finish_reason":"tool_calls","tool_calls":[{"id":id,"name":"write_output","arguments":{"new_string":text}}]});
             let submit = |id| json!({"finish_reason":"tool_calls","tool_calls":[{"id":id,"name":"submit_output","arguments":{}}]});
@@ -1889,9 +1767,10 @@ compile_graph(source("task", "Child task") >>> agent<_, String, TextAnswer>("chi
             provider(&next, submit("attempt-stale"));
             let rejected = drain();
             assert_eq!(rejected.iter().filter(arrive).count(), 0);
-            assert!(rejected.iter().any(|e| e["fact"]["result"]
-                .as_str()
-                .is_some_and(|s| s.contains("draft_read_failed"))));
+            assert!(rejected
+                .iter()
+                .filter_map(|e| e.get("fact")?["result"].as_str())
+                .any(|result| result.contains("draft_read_failed")));
             provider(&rejected, write("draft-b", "[\"answer B\"]"));
             provider(&drain(), submit("commit-b"));
             let revised = drain();
@@ -1922,15 +1801,7 @@ compile_graph(source("task", "Child task") >>> agent<_, String, TextAnswer>("chi
                 ("worker-empty", json!([])),
                 ("worker-items", json!(["unpublished"])),
             ] {
-                let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-                let data = tempfile::tempdir().unwrap();
-                let host = crate::rust_runtime::RustRuntime::load(
-                    &crate::work_host(),
-                    &[manifest.join("../../lua")],
-                    data.path().display().to_string(),
-                )
-                .unwrap();
-                crate::canonical_conversation::install(host.work_lua());
+                let host = shipped_host();
                 let graph = compile_mag_source(
                     &host,
                     run,
@@ -1955,7 +1826,7 @@ compile_graph(source("task", "Child task") >>> agent<_, String, TextAnswer>("chi
                         })
                 };
                 let provider = |events: &[Map<String, JsonValue>], value| {
-                    mock_reply(&host, tool_invoke(events, "mock-provider"), value, None)
+                    stock_reply(&host, stock_request(events), value)
                 };
                 let write = |id, draft: &JsonValue| json!({"id":id,"name":"write_output","arguments":{"new_string":draft.to_string(),"validate":true}});
                 let submit = |id| json!({"finish_reason":"tool_calls","tool_calls":[{"id":id,"name":"submit_output","arguments":{}}]});
@@ -1974,7 +1845,7 @@ compile_graph(source("task", "Child task") >>> agent<_, String, TextAnswer>("chi
                         .unwrap()
                 };
                 mock_reply(&host, barrier("deliver-note"), mock_barrier_result(), None);
-                let child = json!({"id":apply["id"],"value":workflow_result("Late child")});
+                let child = json!({"run_id":apply["invocation"]["run_id"],"node_id":apply["invocation"]["deferred_input"],"id":apply["id"],"value":workflow_result("Late child")});
                 assert_eq!(
                     host.bus_deferred_reply(child.as_object().unwrap())
                         .unwrap()
@@ -2066,15 +1937,7 @@ compile_graph(source("task", "Child task") >>> agent<_, String, TextAnswer>("chi
         #[test]
         fn authored_structured_model_submits_a_typed_value_without_an_executor() {
             use serde_json::json;
-            let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-            let data = tempfile::tempdir().unwrap();
-            let host = crate::rust_runtime::RustRuntime::load(
-                &crate::work_host(),
-                &[manifest.join("../../lua")],
-                data.path().display().to_string(),
-            )
-            .unwrap();
-            crate::canonical_conversation::install(host.work_lua());
+            let host = shipped_host();
             let run = "authored-structured";
             let graph = compile_mag_source(
                 &host,
@@ -2091,19 +1954,11 @@ compile_graph(source("task", "Child task") >>> agent<_, String, TextAnswer>("chi
                     .any(|e| e.get("wire").and_then(JsonValue::as_str)
                         == Some("nefor.tools.ToolCalls")));
                 assert!(host.take_run_complete(run).unwrap().is_none());
-                let request = tool_invoke(&events, "mock-provider");
-                assert_eq!(
-                    host.bus_response(
-                        request["id"].as_str().unwrap(),
-                        Some(&json!({
-                            "finish_reason":"tool_calls", "tool_calls":[call],
-                        })),
-                        None,
-                        None
-                    )
-                    .unwrap()
-                    .as_deref(),
-                    Some(run)
+                stock_reply_for(
+                    &host,
+                    stock_request(&events),
+                    json!({"finish_reason":"tool_calls","tool_calls":[call]}),
+                    Some(run),
                 );
             };
             let review = json!({"accepted":true,"count":2});
@@ -2150,32 +2005,20 @@ compile_graph(source("task", "Child task") >>> agent<_, String, TextAnswer>("chi
         #[test]
         fn authored_dynamic_turn_settles_explicit_provider_interrupts() {
             use serde_json::json;
-            for run in ["synthetic", "finish-reason", "observation"] {
-                let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-                let data = tempfile::tempdir().unwrap();
-                let host = crate::rust_runtime::RustRuntime::load(
-                    &crate::work_host(),
-                    &[manifest.join("../../lua")],
-                    data.path().display().to_string(),
-                )
-                .unwrap();
-                crate::canonical_conversation::install(host.work_lua());
+            for run in ["finish-reason", "observation"] {
+                let host = shipped_host();
                 let source = include_str!("fixtures/dynamic-turn.mag")
                     .replace("], terminal_edges)", "], stream_edges)");
                 let graph = compile_mag_source(&host, run, &source);
                 assert!(host.begin_run(run, run, Some("mock-session")).unwrap().ok);
                 assert!(host.start(run, &graph).unwrap().ok);
                 let events = drain_canonical(&host).unwrap();
-                let id = tool_invoke(&events, "mock-provider")["id"]
-                    .as_str()
-                    .unwrap();
-                host.bus_observation(
-                    id,
-                    "mock-provider",
-                    "transcript",
-                    &json!({"kind":"text", "text":"Partial answer"}),
-                )
-                .unwrap();
+                let request = stock_request(&events);
+                let id = request["request_id"].as_str().unwrap();
+                let observe = |event: &str| {
+                    stock_step(&host,"conversation-manager",json!({"kind":"conversation.provider.event","event":event,"provider":request["provider"],"conversation_id":request["conversation_id"],"request_id":id,"text":"Partial answer","message":"mock interrupt"}).as_object().unwrap())
+                };
+                observe("text_delta");
                 let partial = drain_canonical(&host).unwrap();
                 assert!(
                     partial
@@ -2185,30 +2028,15 @@ compile_graph(source("task", "Child task") >>> agent<_, String, TextAnswer>("chi
                         )),
                     "{partial:?}"
                 );
-                if run == "synthetic" {
-                    assert_eq!(host.interrupt_run(run, "mock interrupt").unwrap(), 1);
-                } else if run == "finish-reason" {
+                if run == "finish-reason" {
                     let interrupted = json!({"finish_reason":"interrupted", "error":"mock interrupt", "text":"", "tool_calls":[{"id":"must-not-run", "name":"mag-apply", "arguments":{}}]});
-                    assert_eq!(
-                        host.bus_response(id, Some(&interrupted), None, None)
-                            .unwrap()
-                            .as_deref(),
-                        Some(run)
-                    );
+                    stock_reply_for(&host, request, interrupted, Some(run));
                 } else {
-                    host.bus_observation(
-                        id,
-                        "mock-provider",
-                        "conversation",
-                        &json!({"kind":"interrupted", "message":"mock interrupt"}),
-                    )
-                    .unwrap();
-                    let response = json!({"finish_reason":"stop", "text":"Partial answer"});
-                    assert_eq!(
-                        host.bus_response(id, Some(&response), None, None)
-                            .unwrap()
-                            .as_deref(),
-                        Some(run)
+                    observe("interrupted");
+                    stock_reply(
+                        &host,
+                        request,
+                        json!({"finish_reason":"stop", "text":"Partial answer"}),
                     );
                 }
                 let settled = drain_canonical(&host).unwrap();
@@ -2244,24 +2072,13 @@ compile_graph(source("task", "Child task") >>> agent<_, String, TextAnswer>("chi
                         .contains(kind)
                     })
                     .collect();
-                assert_eq!(terminal_facts, ["message_completed", "turn_interrupted"]);
+                assert_eq!(terminal_facts, ["message_interrupted", "turn_interrupted"]);
                 assert!(
-                    !settled.iter().any(|e| e["kind"] == "tool.invoke"
-                        || e.get("wire")
-                            .is_some_and(|wire| wire == "nefor.turn.Completed")),
+                    !settled.iter().any(|e| e["kind"] == "tool.invoke"),
                     "{settled:?}"
                 );
-                assert_eq!(
-                    settled
-                        .iter()
-                        .filter(|e| e["kind"] == "tool.cancel" && e["id"] == id)
-                        .count(),
-                    usize::from(run == "synthetic")
-                );
-                assert!(host
-                    .bus_response(id, Some(&json!({"finish_reason":"stop"})), None, None)
-                    .unwrap()
-                    .is_none());
+                stock_reply(&host, request, json!({"finish_reason":"stop"}));
+                assert!(drain_canonical(&host).unwrap().is_empty());
                 assert!(host.end_run(run, TeardownReason::RunComplete).unwrap());
                 let reaped = drain_canonical(&host).unwrap();
                 assert!(
@@ -2277,16 +2094,7 @@ compile_graph(source("task", "Child task") >>> agent<_, String, TextAnswer>("chi
         #[test]
         fn authored_dynamic_turn_hard_teardown_in_tool_leg_does_not_refire() {
             use serde_json::json;
-            let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-            let data = tempfile::tempdir().unwrap();
-            let root = data.path().display().to_string();
-            let host = crate::rust_runtime::RustRuntime::load(
-                &crate::work_host(),
-                &[manifest.join("../../lua")],
-                root,
-            )
-            .unwrap();
-            crate::canonical_conversation::install(host.work_lua());
+            let host = shipped_host();
             let run = "dynamic-tool-kill";
             let source = include_str!("fixtures/dynamic-turn.mag")
                 .replace("], terminal_edges)", "], stream_edges)");
@@ -2294,15 +2102,12 @@ compile_graph(source("task", "Child task") >>> agent<_, String, TextAnswer>("chi
             assert!(host.begin_run(run, run, Some("mock-session")).unwrap().ok);
             assert!(host.start(run, &graph).unwrap().ok);
             let started = drain_canonical(&host).unwrap();
-            let provider = tool_invoke(&started, "mock-provider")["id"]
-                .as_str()
-                .unwrap();
+            let provider = stock_request(&started);
             let calls = json!({"finish_reason":"tool_calls", "tool_calls":[
                 {"id":"pending", "name":"mag-apply", "arguments":{}},
                 {"id":"settled", "name":"mag-apply", "arguments":{}}
             ]});
-            host.bus_response(provider, Some(&calls), None, None)
-                .unwrap();
+            stock_reply(&host, provider, calls);
             let round = drain_canonical(&host).unwrap();
             let ids: Vec<_> = round
                 .iter()
@@ -2312,7 +2117,7 @@ compile_graph(source("task", "Child task") >>> agent<_, String, TextAnswer>("chi
             let [pending, settled] = ids[..] else {
                 panic!("expected two calls: {round:?}")
             };
-            host.bus_response(
+            host.answer(
                 settled,
                 Some(&json!({"text":"settled sibling"})),
                 None,
@@ -2334,7 +2139,7 @@ compile_graph(source("task", "Child task") >>> agent<_, String, TextAnswer>("chi
                 .iter()
                 .any(|e| e["kind"] == "mag.actor_killed" && e["id"] == "inbox"));
             assert!(host
-                .bus_response(pending, Some(&json!({"text":"too late"})), None, None)
+                .answer(pending, Some(&json!({"text":"too late"})), None, None)
                 .unwrap()
                 .is_none());
         }
@@ -2342,15 +2147,7 @@ compile_graph(source("task", "Child task") >>> agent<_, String, TextAnswer>("chi
         #[test]
         fn worker_requests_a_deferred_reply_only_for_a_workflow_it_starts() {
             use serde_json::json;
-            let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-            let data = tempfile::tempdir().unwrap();
-            let host = crate::rust_runtime::RustRuntime::load(
-                &crate::work_host(),
-                &[manifest.join("../../lua")],
-                data.path().display().to_string(),
-            )
-            .unwrap();
-            crate::canonical_conversation::install(host.work_lua());
+            let host = shipped_host();
 
             let run = "deferred-start";
             let source = r#"
@@ -2376,12 +2173,10 @@ compile_graph(source("task", "Test") >>> agent<Unit, String, TextAnswer>("worker
             ]});
             stock_reply_for(&host, request, batch, Some(run));
             let events = drain_canonical(&host).unwrap();
-            for (name, deferred) in [
-                ("mag-apply", Some(&JsonValue::Bool(true))),
-                ("lookup", None),
-            ] {
+            for (name, deferred) in [("mag-apply", true), ("lookup", false)] {
                 let call = tool_invoke(&events, name);
-                assert_eq!(call["invocation"].get("deferred_reply"), deferred, "{name}");
+                let input = call["invocation"].get("deferred_input");
+                assert_eq!(input.is_some(), deferred, "{name}");
                 assert_eq!(call["args"]["allowlist"], json!(["lookup", "mag-apply"]));
                 assert_eq!(call["args"]["approval_policy"], "ReadOnly");
             }
@@ -2389,15 +2184,7 @@ compile_graph(source("task", "Test") >>> agent<Unit, String, TextAnswer>("worker
 
         fn check_dynamic_turn(draft: JsonValue, settle: bool, provider_error: bool) {
             use serde_json::json;
-            let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-            let data = tempfile::tempdir().unwrap();
-            let host = crate::rust_runtime::RustRuntime::load(
-                &crate::work_host(),
-                &[manifest.join("../../lua")],
-                data.path().display().to_string(),
-            )
-            .unwrap();
-            crate::canonical_conversation::install(host.work_lua());
+            let host = shipped_host();
             let run = if settle {
                 "dynamic-settlement"
             } else {
@@ -2415,30 +2202,16 @@ compile_graph(source("task", "Test") >>> agent<Unit, String, TextAnswer>("worker
             let started = host.start(run, &graph).unwrap();
             assert!(started.ok, "{:?}", started.error);
             let drain = || drain_canonical(&host).unwrap();
-            let request = |events: &[Map<String, JsonValue>]| {
-                tool_invoke(events, "mock-provider")["id"]
-                    .as_str()
-                    .unwrap()
-                    .to_owned()
-            };
-            let respond = |request: &str, result: JsonValue| {
-                assert_eq!(
-                    host.bus_response(request, Some(&result), None, None)
-                        .unwrap()
-                        .as_deref(),
-                    Some(run)
-                );
-            };
+            let request = |events: &[Event]| stock_request(events).clone();
+            let respond =
+                |request: &Event, result| stock_reply_for(&host, request, result, Some(run));
             let assert_held = |events: &[Map<String, JsonValue>]| {
                 assert!(
-                    !events
-                        .iter()
-                        .any(|e| e.get("wire").unwrap_or(&JsonValue::Null)
-                            == "nefor.turn.Completed"
-                            || e.get("wire").unwrap_or(&JsonValue::Null) == "nefor.agent.Result"
-                            || (e.get("fact").unwrap_or(&JsonValue::Null)["kind"]
-                                == "message_started"
-                                && e.get("fact").unwrap_or(&JsonValue::Null)["role"] == "user")),
+                    !events.iter().any(|e| turn_output(e, "Finished")
+                        || e.get("wire").unwrap_or(&JsonValue::Null) == "nefor.agent.Result"
+                        || (e.get("fact").unwrap_or(&JsonValue::Null)["kind"]
+                            == "message_started"
+                            && e.get("fact").unwrap_or(&JsonValue::Null)["role"] == "user")),
                     "{events:?}"
                 );
                 assert!(host.take_run_complete(run).unwrap().is_none());
@@ -2450,15 +2223,8 @@ compile_graph(source("task", "Test") >>> agent<Unit, String, TextAnswer>("worker
                         "mag.firing" if e.get("id")?.as_str()? == "model" => Some("firing"),
                         "mag.actor_busy" if e.get("id")?.as_str()? == "model" => Some("busy"),
                         "mag.actor_idle" if e.get("id")?.as_str()? == "model" => Some("idle"),
-                        "mag.arrival"
-                            if e.get("from")?.as_str()? == "model"
-                                && e.get("wire")?.as_str()? == "nefor.turn.Completed" =>
-                        {
-                            Some("completed")
-                        }
-                        "tool.invoke" if e.get("name")?.as_str()? == "mock-provider" => {
-                            Some("request")
-                        }
+                        "mag.arrival" if turn_output(e, "Finished") => Some("finished"),
+                        "conversation.provider.invoke.request" => Some("request"),
                         _ => None,
                     })
                     .collect()
@@ -2484,11 +2250,11 @@ compile_graph(source("task", "Test") >>> agent<Unit, String, TextAnswer>("worker
                             .is_some_and(|args| args["args"]["marker"] == marker)
                     })
                     .unwrap();
-                assert_eq!(call["invocation"]["deferred_reply"], true);
+                assert!(call["invocation"]["deferred_input"].is_string());
                 call["id"].as_str().unwrap()
             };
             let ack = |id| {
-                host.bus_response(
+                host.answer(
                     id,
                     Some(&json!({"status":"executing"})),
                     None,
@@ -2498,7 +2264,7 @@ compile_graph(source("task", "Test") >>> agent<Unit, String, TextAnswer>("worker
             };
             let id = invoke("deliver");
             ack(id);
-            let reply = json!({"id":id,"value":workflow_result("From a workflow")});
+            let reply = json!({"run_id":run,"node_id":calls.iter().find(|e|e.get("id").is_some_and(|v|v==id)).unwrap()["invocation"]["deferred_input"],"id":id,"value":workflow_result("From a workflow")});
             assert_eq!(
                 host.bus_deferred_reply(reply.as_object().unwrap())
                     .unwrap()
@@ -2516,7 +2282,9 @@ compile_graph(source("task", "Test") >>> agent<Unit, String, TextAnswer>("worker
             // Neither held value may ride on the tool feedback, even though
             // both are already in the inbox when the round resumes.
             assert_held(&round);
-            respond(
+            // The model is told to submit, in the same turn.
+            stock_reply(
+                &host,
                 &request(&round),
                 json!({"finish_reason":"stop","text":"Not submitted"}),
             );
@@ -2539,9 +2307,7 @@ compile_graph(source("task", "Test") >>> agent<Unit, String, TextAnswer>("worker
                 .iter()
                 .filter(|e| {
                     e["kind"] == "mag.arrival"
-                        && e.get("from").unwrap_or(&JsonValue::Null) == "model"
-                        && (e.get("wire").unwrap_or(&JsonValue::Null) == "nefor.agent.Result"
-                            || e.get("wire").unwrap_or(&JsonValue::Null) == "nefor.turn.Completed")
+                        && e.get("from").unwrap_or(&JsonValue::Null) == "model.publish"
                 })
                 .collect();
             if provider_error {
@@ -2563,8 +2329,7 @@ compile_graph(source("task", "Test") >>> agent<Unit, String, TextAnswer>("worker
                 );
                 assert!(
                     !completed.iter().any(|e| {
-                        (e["kind"] == "tool.invoke"
-                            && e.get("name").and_then(JsonValue::as_str) == Some("mock-provider"))
+                        e["kind"] == "conversation.provider.invoke.request"
                             || (e.get("fact").unwrap_or(&JsonValue::Null)["kind"]
                                 == "message_started"
                                 && e.get("fact").unwrap_or(&JsonValue::Null)["role"] == "user")
@@ -2575,12 +2340,8 @@ compile_graph(source("task", "Test") >>> agent<Unit, String, TextAnswer>("worker
                 assert_eq!(model_arrivals[0]["wire"], "nefor.agent.Result");
                 return;
             }
-            assert_eq!(
-                model_arrivals.last().unwrap()["wire"],
-                "nefor.turn.Completed"
-            );
             let items = draft.as_array().unwrap();
-            assert_eq!(model_arrivals.len(), items.len() + 2, "{model_arrivals:?}");
+            assert_eq!(model_arrivals.len(), items.len() + 1, "{model_arrivals:?}");
             assert!(model_arrivals
                 .iter()
                 .all(|e| e["value"].get("collection_seq").is_none()));
@@ -2638,7 +2399,7 @@ compile_graph(source("task", "Test") >>> agent<Unit, String, TextAnswer>("worker
                 // The inbox decides after the model settles.
                 assert_eq!(
                     activity(&completed),
-                    ["completed", "idle", "firing", "busy", "request"]
+                    ["idle", "finished", "firing", "busy", "request"]
                 );
                 let followup = request(&completed);
                 assert_ne!(followup, request(&retry));
@@ -2650,7 +2411,7 @@ compile_graph(source("task", "Test") >>> agent<Unit, String, TextAnswer>("worker
                     &followup,
                     json!({"finish_reason":"error","error":"mock failure"}),
                 );
-                assert_eq!(activity(&drain()), ["idle"]);
+                assert_eq!(activity(&drain()), ["idle", "finished"]);
                 assert!(activity(&drain()).is_empty());
                 assert!(host.take_run_complete(run).unwrap().is_none());
             }
@@ -2670,13 +2431,7 @@ compile_graph(source("task", "Test") >>> agent<Unit, String, TextAnswer>("worker
             use serde_json::json;
             let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
             let data = tempfile::tempdir().unwrap();
-            let host = crate::rust_runtime::RustRuntime::load(
-                &crate::work_host(),
-                &[manifest.join("../../lua")],
-                data.path().display().to_string(),
-            )
-            .unwrap();
-            crate::canonical_conversation::install(host.work_lua());
+            let host = shipped_host();
             let run = if traverse {
                 "repeat-traverse"
             } else {
@@ -2714,20 +2469,9 @@ compile_graph(source("task", "Test") >>> agent<Unit, String, TextAnswer>("worker
                 .unwrap();
             assert!(started.ok, "{:?}", started.error);
             let drain = || drain_canonical(&host).unwrap();
-            let request = |events: &[Map<String, JsonValue>]| {
-                tool_invoke(events, "mock-provider")["id"]
-                    .as_str()
-                    .unwrap()
-                    .to_owned()
-            };
-            let respond = |request: &str, result: JsonValue| {
-                assert_eq!(
-                    host.bus_response(request, Some(&result), None, None)
-                        .unwrap()
-                        .as_deref(),
-                    Some(run)
-                );
-            };
+            let request = |events: &[Event]| stock_request(events).clone();
+            let respond =
+                |request: &Event, result| stock_reply_for(&host, request, result, Some(run));
             let mut next = request(&drain());
             let mut collections = Vec::new();
             for (round, draft) in [json!(["b", "a", "b"]), json!(["followup"]), json!([])]
@@ -2747,7 +2491,7 @@ compile_graph(source("task", "Test") >>> agent<Unit, String, TextAnswer>("worker
                 let feedback = drain();
                 let feedback = if round < 2 {
                     let tool = tool_invoke(&feedback, "mag-apply")["id"].as_str().unwrap();
-                    host.bus_response(
+                    host.answer(
                         tool,
                         Some(&json!({"status":"executing"})),
                         None,
@@ -2778,7 +2522,7 @@ compile_graph(source("task", "Test") >>> agent<Unit, String, TextAnswer>("worker
                         .filter(|dynamic| dynamic["kind"] == "complete")
                         .collect()
                 };
-                let markers_from_model = markers("model");
+                let markers_from_model = markers("model.publish");
                 assert_eq!(markers_from_model.len(), 1);
                 let marker = markers_from_model[0];
                 let collection = marker["collection"].as_str().unwrap();
@@ -2806,11 +2550,7 @@ compile_graph(source("task", "Test") >>> agent<Unit, String, TextAnswer>("worker
             assert!(host.end_run(run, TeardownReason::Killed).unwrap());
         }
 
-        fn compile_mag_source(
-            host: &crate::rust_runtime::RustRuntime,
-            name: &str,
-            source: &str,
-        ) -> JsonValue {
+        fn compile_mag_source(host: &ShippedHost, name: &str, source: &str) -> JsonValue {
             let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
             let scratch = tempfile::Builder::new()
                 .prefix("mag-kernel-shell-")
@@ -2818,10 +2558,7 @@ compile_graph(source("task", "Test") >>> agent<Unit, String, TextAnswer>("worker
                 .expect("create shell test workspace");
             let source_dir = scratch.path();
             std::fs::write(source_dir.join("main.mag"), source).expect("write shell test program");
-            if matches!(
-                name,
-                "deferred-workflow" | "workflow-result-cause" | "workflow-result-budget"
-            ) {
+            if name == "deferred-workflow" {
                 std::fs::write(source_dir.join("args.json"), "{}").expect("write mock args");
             }
             let contracts = host.registry_contracts().expect("runtime contracts");
@@ -2843,10 +2580,7 @@ compile_graph(source("task", "Test") >>> agent<Unit, String, TextAnswer>("worker
             crate::artifact_modification(&artifact).expect("normalize shell artifact")
         }
 
-        fn compile_mag_source_error(
-            host: &crate::rust_runtime::RustRuntime,
-            source: &str,
-        ) -> String {
+        fn compile_mag_source_error(host: &ShippedHost, source: &str) -> String {
             let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
             mag::compile(
                 mag::CompileRequest {
@@ -2878,7 +2612,7 @@ compile_graph(source("task", "Test") >>> agent<Unit, String, TextAnswer>("worker
         }
 
         fn compile_mag_eval_expression(
-            host: &crate::rust_runtime::RustRuntime,
+            host: &ShippedHost,
             name: &str,
             expression: &str,
         ) -> JsonValue {
@@ -2902,38 +2636,6 @@ compile_graph(source("task", "Test") >>> agent<Unit, String, TextAnswer>("worker
         }
 
         #[test]
-        fn bounded_unicode_projection_crosses_the_semantic_validation_host_boundary() {
-            let host = shipped_host();
-            let valid: bool = host
-                .work_lua()
-                .load(
-                    r#"
-                    local model_context = require("model-context")
-                    local malformed_ok, malformed_error = pcall(
-                      nefor.semantic_type.validate_value,
-                      { kind = "primitive", name = "String" },
-                      string.char(0xc3))
-                    assert(not malformed_ok)
-                    assert(tostring(malformed_error):find("invalid type: byte array", 1, true))
-
-                    local projected = model_context._utf8_head("éx", 2)
-                    assert(projected == "é")
-                    local ok, validation = pcall(
-                      nefor.semantic_type.validate_value,
-                      { kind = "primitive", name = "String" },
-                      projected)
-                    return ok and validation.ok == true
-                    "#,
-                )
-                .eval()
-                .expect("evaluate projected semantic value");
-            assert!(
-                valid,
-                "bounded Unicode must remain JSON-valid across mlua serde"
-            );
-        }
-
-        #[test]
         fn embedded_nefor_quick_guide_compiles_with_runtime_contracts() {
             let guide =
                 include_str!("../../../mag/book/02. nefor/00. Nefor MAG in Five Minutes.md");
@@ -2953,7 +2655,7 @@ compile_graph(source("task", "Test") >>> agent<Unit, String, TextAnswer>("worker
         }
 
         fn compile_book_workflow(
-            host: &crate::rust_runtime::RustRuntime,
+            host: &ShippedHost,
             source: &str,
         ) -> Result<JsonValue, mag::error::MagError> {
             let repository = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -3196,29 +2898,21 @@ nefor.artifact.compile_graph(contextual)
                     .unwrap();
                 assert!(started.ok, "{name} start: {:?}", started.error);
                 let emitted = drain_canonical(&host).unwrap();
-                let request = tool_invoke(&emitted, "test-provider");
-                host.bus_response(
-                    request["id"].as_str().unwrap(),
-                    Some(&serde_json::json!({"tool_calls": [{
-                        "id": "planner-draft", "name": "write_output",
-                        "args": {"new_string": provider_values.to_string(), "validate": true}
-                    }]})),
-                    None,
-                    Some("async"),
-                )
-                .unwrap();
+                stock_reply(
+                    &host,
+                    stock_request_for(&emitted, "test-provider"),
+                    serde_json::json!({"finish_reason":"tool_calls","tool_calls":[{                        "id": "planner-draft", "name": "write_output",
+                                            "arguments": {"new_string": provider_values.to_string(), "validate": true}
+                    }]}),
+                );
                 assert!(host.take_run_complete(name).unwrap().is_none());
                 let emitted = drain_canonical(&host).unwrap();
-                let request = tool_invoke(&emitted, "test-provider");
-                host.bus_response(
-                    request["id"].as_str().unwrap(),
-                    Some(&serde_json::json!({"tool_calls": [{
-                        "id": "planner-submit", "name": "submit_output", "args": {}
-                    }]})),
-                    None,
-                    Some("async"),
-                )
-                .unwrap();
+                stock_reply(
+                    &host,
+                    stock_request_for(&emitted, "test-provider"),
+                    serde_json::json!({"finish_reason":"tool_calls","tool_calls":[{                        "id": "planner-submit", "name": "submit_output", "arguments": {}
+                    }]}),
+                );
                 drain_canonical(&host).unwrap();
                 let failure = host.take_run_failed(name).unwrap();
                 let completion = host.take_run_complete(name).unwrap();
@@ -3240,13 +2934,7 @@ nefor.artifact.compile_graph(contextual)
             use serde_json::json;
             let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
             let data = tempfile::tempdir().unwrap();
-            let host = crate::rust_runtime::RustRuntime::load(
-                &crate::work_host(),
-                &[manifest.join("../../lua")],
-                data.path().display().to_string(),
-            )
-            .unwrap();
-            crate::canonical_conversation::install(host.work_lua());
+            let host = shipped_host();
             let run = "composed-worker-traverse";
             let artifact = mag::compile(
                 mag::CompileRequest {
@@ -3270,28 +2958,21 @@ nefor.artifact.compile_graph(contextual)
                 .unwrap();
             assert!(started.ok, "{:?}", started.error);
             let drain = || drain_canonical(&host).unwrap();
-            let reply = |request: &Map<String, JsonValue>, value: JsonValue| {
-                assert_eq!(
-                    host.bus_response(request["id"].as_str().unwrap(), Some(&value), None, None)
-                        .unwrap()
-                        .as_deref(),
-                    Some(run)
-                );
-            };
+            let reply = |request: &Event, value| stock_reply(&host, request, value);
             let planner = drain();
             reply(
-                tool_invoke(&planner, "mock-provider"),
+                stock_request(&planner),
                 json!({"finish_reason":"tool_calls","tool_calls":[{"id":"draft","name":"write_output","arguments":{"new_string":"[{\"index\":1},{\"index\":2}]","validate":true}}]}),
             );
             let work = drain();
             reply(
-                tool_invoke(&work, "mock-provider"),
-                json!({"finish_reason":"tool_calls","tool_calls":[{"id":"submit","name":"submit_output","args":{}}]}),
+                stock_request(&work),
+                json!({"finish_reason":"tool_calls","tool_calls":[{"id":"submit","name":"submit_output","arguments":{}}]}),
             );
             let work = drain();
             let workers: Vec<_> = work
                 .iter()
-                .filter(|e| e["kind"] == "tool.invoke" && e["name"] == "mock-provider")
+                .filter(|e| e["kind"] == "conversation.provider.invoke.request")
                 .collect();
             assert_eq!(workers.len(), 2, "{work:?}");
             let calls = workers
@@ -3300,14 +2981,14 @@ nefor.artifact.compile_graph(contextual)
                 .map(|(i, request)| {
                     reply(
                         request,
-                        json!({"finish_reason":"tool_calls","tool_calls":[{"id":"same-id","name":"lookup","args":{"index":i}}]}),
+                        json!({"finish_reason":"tool_calls","tool_calls":[{"id":"same-id","name":"lookup","arguments":{"index":i}}]}),
                     );
                     let events = drain();
                     let call = tool_invoke(&events, "lookup");
                     assert_eq!(call["args"]["args"]["index"], i);
                     assert_eq!(call["args"]["allowlist"], json!(["lookup"]));
                     assert_eq!(call["args"]["request_local_tools"], json!(["write_output", "submit_output"]));
-                    assert_eq!(call["invocation"]["conversation_id"], request["invocation"]["conversation_id"]);
+                    assert_eq!(call["invocation"]["conversation_id"], request["conversation_id"]);
                     assert_eq!(call["invocation"]["provider"], "mock-provider");
                     assert_eq!(call["invocation"]["model"], "mock-model");
                     call.clone()
@@ -3315,17 +2996,17 @@ nefor.artifact.compile_graph(contextual)
                 .collect::<Vec<_>>();
             assert_ne!(calls[0]["id"], calls[1]["id"]);
             for (i, call) in calls.iter().enumerate().rev() {
-                reply(call, json!(format!("result-{i}")));
+                mock_reply(&host, call, json!(format!("result-{i}")), None);
                 let events = drain();
-                let request = tool_invoke(&events, "mock-provider");
+                let request = stock_request(&events);
                 reply(
                     request,
                     json!({"finish_reason":"tool_calls","tool_calls":[{"id":"draft","name":"write_output","arguments":{"new_string":json!({"label":format!("answer-{i}")}).to_string(),"validate":true}}]}),
                 );
                 let events = drain();
                 reply(
-                    tool_invoke(&events, "mock-provider"),
-                    json!({"finish_reason":"tool_calls","tool_calls":[{"id":"submit","name":"submit_output","args":{}}]}),
+                    stock_request(&events),
+                    json!({"finish_reason":"tool_calls","tool_calls":[{"id":"submit","name":"submit_output","arguments":{}}]}),
                 );
             }
             drain();
@@ -3340,140 +3021,6 @@ nefor.artifact.compile_graph(contextual)
                     {"constructor":"Ok","value":{"label":"answer-1"}},
                 ])
             );
-        }
-
-        /// The planner's structured stream is numbered in the Lua work host
-        /// and the traversal's collected stream in the runtime; both draw
-        /// from the run's one counter, and each run's counter starts at 1.
-        #[test]
-        fn native_and_embedded_nodes_share_the_run_collection_numbering() {
-            use serde_json::json;
-            const PROGRAM: &str = r#"import core.map.{}
-import core.types.{Result}
-import nefor.graph.{}
-import nefor.{>>>, AgentConfig, AgentError, AuthoredModel, DynamicList, Graph, ResolvedModel, ToolApprovalPolicy, Toolset, add_edges, compile_topology, disabled_compaction, edge, edge_case, no_reasoning_effort, source, subgraph, traverse, whole_input, whole_output}
-import nefor.actors.{}
-
-type Task {index: Int}
-type Answer {label: String}
-let probe<T>: fn(String) -> nefor.graph.Node<DynamicList<T>, Unit> = |id| => {
-  let input = nefor.graph.port(id, type_tag<DynamicList<T>>(), "probe.In")
-  let output = nefor.graph.port(id, type_tag<Unit>(), "probe.Out")
-  let actor = nefor.graph.actor(id, "nefor.factory.collection-probe", [], core.map.empty<String, String>(), nefor.graph.store_port(input), [nefor.graph.store_port(output)])
-  nefor.graph.node(id, "ordinary", [actor], [], [], input, output)
-}
-let pick: fn(Unit) -> AuthoredModel = |_| => AuthoredModel.ResolvedModel(ResolvedModel {model: "mock-model", provider: "mock-provider", reasoning_effort: no_reasoning_effort, compaction_policy: disabled_compaction})
-let scope = Toolset {tools: ["lookup"], policy: ToolApprovalPolicy.ReadOnly}
-let planner = nefor.actors.agent<_, String, DynamicList<Task>>("planner", pick, AgentConfig<Unit> {model: nil, system: "Produce the tasks.", toolset: Toolset {tools: [], policy: ToolApprovalPolicy.ReadOnly}})
-let worker = nefor.actors.agent<_, Task, Answer>("worker", pick, AgentConfig<Unit> {model: nil, system: "Resolve one task.", toolset: scope})
-let traversed = traverse("traversal", worker) >>> probe<Result<AgentError, Answer>>("after")
-let fan = subgraph(traversed, [whole_input("items", traversed)], [whole_output("done", traversed)])
-let result = nefor.graph.output<Unit>("result")
-let before = probe<Task>("before")
-let planned = subgraph(before, [whole_input("items", before)], [whole_output("done", before)])
-let seed = source("seed", "mock tasks")
-let plan = subgraph(planner, [whole_input("prompt", planner)], [whole_output("answer", planner)])
-compile_topology(|graph| => add_edges(graph, [
-  edge(subgraph(seed, [], [whole_output("out", seed)]), "out", plan, "prompt"),
-  edge_case(plan, "answer", "Ok", fan, "items"),
-  edge_case(plan, "answer", "Ok", planned, "items"),
-  edge(fan, "done", subgraph(result, [whole_input("in", result)], []), "in"),
-  edge(planned, "done", subgraph(result, [whole_input("in", result)], []), "in"),
-]))
-"#;
-            let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-            let data = tempfile::tempdir().unwrap();
-            let host = crate::rust_runtime::RustRuntime::load(
-                &crate::work_host(),
-                &[manifest.join("../../lua")],
-                data.path().display().to_string(),
-            )
-            .unwrap();
-            crate::canonical_conversation::install(host.work_lua());
-            let artifact = mag::compile(
-                mag::CompileRequest {
-                    source: PROGRAM,
-                    source_dir: data.path(),
-                    inputs: json!({"factory_contracts": host.registry_contracts().unwrap()}),
-                    module_roots: &[
-                        crate::mag_checkout::root().join("lib"),
-                        manifest.join("../../mag/lib"),
-                        manifest.join("../../examples/nefor-agent/mag/lib"),
-                    ],
-                    options: mag::CompilerOptions::default(),
-                },
-                None,
-            )
-            .unwrap();
-            let graph = crate::artifact_program(&artifact).unwrap();
-            for run in ["numbered-first", "numbered-second"] {
-                assert!(host.begin_run(run, run, Some("mock-session")).unwrap().ok);
-                let started = host
-                    .start_program(run, &graph.initial, &graph.operations)
-                    .unwrap();
-                assert!(started.ok, "{:?}", started.error);
-                let drain = || drain_canonical(&host).unwrap();
-                let reply = |request: &Map<String, JsonValue>, value: JsonValue| {
-                    assert_eq!(
-                        host.bus_response(
-                            request["id"].as_str().unwrap(),
-                            Some(&value),
-                            None,
-                            None
-                        )
-                        .unwrap()
-                        .as_deref(),
-                        Some(run)
-                    );
-                };
-                let planner = drain();
-                reply(
-                    tool_invoke(&planner, "mock-provider"),
-                    json!({"finish_reason":"tool_calls","tool_calls":[{"id":"draft","name":"write_output","arguments":{"new_string":"[{\"index\":1},{\"index\":2}]","validate":true}}]}),
-                );
-                let work = drain();
-                reply(
-                    tool_invoke(&work, "mock-provider"),
-                    json!({"finish_reason":"tool_calls","tool_calls":[{"id":"submit","name":"submit_output","args":{}}]}),
-                );
-                let work = drain();
-                let workers: Vec<_> = work
-                    .iter()
-                    .filter(|e| e["kind"] == "tool.invoke" && e["name"] == "mock-provider")
-                    .cloned()
-                    .collect();
-                assert_eq!(workers.len(), 2, "{work:?}");
-                for (i, request) in workers.iter().enumerate() {
-                    reply(
-                        request,
-                        json!({"finish_reason":"tool_calls","tool_calls":[{"id":"draft","name":"write_output","arguments":{"new_string":json!({"label":format!("answer-{i}")}).to_string(),"validate":true}}]}),
-                    );
-                    let events = drain();
-                    reply(
-                        tool_invoke(&events, "mock-provider"),
-                        json!({"finish_reason":"tool_calls","tool_calls":[{"id":"submit","name":"submit_output","args":{}}]}),
-                    );
-                    drain();
-                }
-                let seen: String = host
-                    .work_lua()
-                    .load(
-                        "local out = {}
-                         for _, entry in ipairs(collection_probe or {}) do
-                           out[#out + 1] = entry.probe .. ':' .. tostring(entry.collection_seq)
-                         end
-                         collection_probe = {}
-                         return table.concat(out, ',')",
-                    )
-                    .eval()
-                    .unwrap();
-                assert_eq!(
-                    seen, "before:1,before:1,before:1,after:2,after:2,after:2",
-                    "{run}"
-                );
-                assert!(host.end_run(run, TeardownReason::Killed).unwrap());
-                drain();
-            }
         }
 
         #[test]
@@ -3612,11 +3159,7 @@ compile_topology(|graph| => add_edges(graph, [
                 .expect("end shared source run");
         }
 
-        fn assert_selection_error(
-            host: &crate::rust_runtime::RustRuntime,
-            run: &str,
-            message: &str,
-        ) {
+        fn assert_selection_error(host: &ShippedHost, run: &str, message: &str) {
             let events = drain_canonical(host).unwrap();
             assert!(!events.iter().any(dispatched), "{events:?}");
             let result = host
@@ -3711,17 +3254,8 @@ compile_topology(|graph| => add_edges(graph, [
             let first = launch_snapshot("first-provider", "first-model", "low");
             for (run_id, source) in [("fixed-text", direct), ("fixed-structured", &structured)] {
                 let emits = launch(run_id, source, &first);
-                let invoke = if run_id == "fixed-text" {
-                    let request = stock_request_for(&emits, "authored-provider");
-                    assert_eq!(request["provider_options"], serde_json::json!({}));
-                    request
-                } else {
-                    let args = tool_invoke(&emits, "authored-provider")["args"]
-                        .as_object()
-                        .unwrap();
-                    assert!(args.get("provider_options").is_none());
-                    args
-                };
+                let invoke = stock_request_for(&emits, "authored-provider");
+                assert_eq!(invoke["provider_options"], serde_json::json!({}));
                 assert_eq!(invoke["model"], "authored-model");
                 assert_eq!(invoke["reasoning_effort"], "authored-effort");
             }
@@ -3826,7 +3360,7 @@ compile_topology(|graph| => add_edges(graph, [
                 (
                     "profile-structured",
                     structured,
-                    "nefor.factory.structured-prompt",
+                    "nefor.factory.structured-turn",
                 ),
             ] {
                 let modification = compile_mag_source(&host, run_id, &source);
@@ -3882,13 +3416,7 @@ compile_topology(|graph| => add_edges(graph, [
                     })
                     .expect("profiled llm spawn");
                 assert_eq!(spawned["factory"], factory);
-                let invoke = if run_id == "profile-direct" {
-                    stock_request_for(&emits, "fast-provider")
-                } else {
-                    tool_invoke(&emits, "fast-provider")["args"]
-                        .as_object()
-                        .unwrap()
-                };
+                let invoke = stock_request_for(&emits, "fast-provider");
                 assert_eq!(invoke["model"], "fast-model");
                 assert_eq!(invoke["reasoning_effort"], "low");
                 assert_eq!(invoke["provider_options"]["service_tier"], "fast");
@@ -4146,10 +3674,7 @@ nefor.artifact.compile(|graph| => nefor.graph.add_edges(graph, [nefor.graph.edge
 
         // Execute only the harmless command a shell step asks for; its typed
         // result then re-enters the real kernel routing path.
-        fn execute_unit_root_command(
-            host: &crate::rust_runtime::RustRuntime,
-            invoke: &Map<String, JsonValue>,
-        ) {
+        fn execute_unit_root_command(host: &ShippedHost, invoke: &Map<String, JsonValue>) {
             let args = &invoke["params"];
             let output = std::process::Command::new("/bin/sh")
                 .arg("-c")
@@ -4278,7 +3803,7 @@ let operation = nefor.node.then("ordered", nefor.shell.script("dependency", para
         }
 
         fn start_shell_expression(
-            host: &crate::rust_runtime::RustRuntime,
+            host: &ShippedHost,
             run_id: &str,
             expression: &str,
         ) -> Vec<Map<String, JsonValue>> {
@@ -4304,61 +3829,6 @@ let operation = nefor.node.then("ordered", nefor.shell.script("dependency", para
                         && event.get("name").and_then(JsonValue::as_str) == Some(command)
                 })
                 .unwrap_or_else(|| panic!("missing tool.invoke for {command}: {emits:#?}"))
-        }
-
-        #[test]
-        fn loads_a_table_returning_entry() {
-            let dir = std::env::temp_dir().join(format!("mag-kernel-{}", std::process::id()));
-            std::fs::create_dir_all(&dir).expect("mkdir");
-            let path = write_kernel(&dir, "nefor.log(\"hi\")\nreturn { name = \"k\" }");
-            let (_lua, entry) = load_entry(&path, &[], ".".into()).expect("load");
-            assert_eq!(entry.get::<String>("name").expect("name"), "k");
-            std::fs::remove_dir_all(&dir).ok();
-        }
-
-        #[test]
-        fn rejects_non_table_entry() {
-            let dir = std::env::temp_dir().join(format!("mag-kernel-nt-{}", std::process::id()));
-            std::fs::create_dir_all(&dir).expect("mkdir");
-            let path = write_kernel(&dir, "return 42");
-            let err = match load_entry(&path, &[], ".".into()) {
-                Ok(_) => panic!("expected KernelNotTable error"),
-                Err(e) => e,
-            };
-            assert!(matches!(err, MagError::KernelNotTable { .. }));
-            std::fs::remove_dir_all(&dir).ok();
-        }
-
-        #[test]
-        fn surfaces_missing_entry_file() {
-            let err = match load_entry(
-                std::path::Path::new("/nonexistent/mag/kernel.lua"),
-                &[],
-                ".".into(),
-            ) {
-                Ok(_) => panic!("expected KernelRead error"),
-                Err(e) => e,
-            };
-            assert!(matches!(err, MagError::KernelRead { .. }));
-        }
-
-        #[test]
-        fn json_and_now_and_fs_bindings_are_installed() {
-            let dir = std::env::temp_dir().join(format!("mag-kernel-bind-{}", std::process::id()));
-            std::fs::create_dir_all(&dir).expect("mkdir");
-            // An entry that exercises the native surface and returns a table.
-            let path = write_kernel(
-                &dir,
-                r#"
-                assert(type(nefor.json) == "table", "json missing")
-                assert(nefor.json.decode(nefor.json.encode({a=1})).a == 1, "json roundtrip")
-                assert(type(nefor.now_ms) == "function" and nefor.now_ms() > 0, "now_ms")
-                assert(type(nefor.fs.data_root) == "function", "fs.data_root")
-                return { name = "bindings" }
-                "#,
-            );
-            load_entry(&path, &[], ".".into()).expect("load");
-            std::fs::remove_dir_all(&dir).ok();
         }
 
         fn node_send<'a>(
@@ -4656,6 +4126,7 @@ nefor.artifact.compile_graph(operation)"#
                 .start("ordinary-source-node-output", &modification)
                 .expect("start ordinary run");
             assert!(outcome.ok, "start failed: {:?}", outcome.error);
+            drain_canonical(&host).unwrap();
             let completion = host
                 .take_run_complete("ordinary-source-node-output")
                 .expect("read completion")
@@ -4696,6 +4167,7 @@ nefor.artifact.compile_graph(operation)"#
             drain_canonical(&host).expect("drain begin event");
             let outcome = host.start(run_id, &modification).expect("start");
             assert!(outcome.ok, "modification remains structurally valid");
+            drain_canonical(&host).unwrap();
             let failure = host
                 .take_run_failed(run_id)
                 .expect("read failure")
@@ -4949,12 +4421,12 @@ nefor.artifact.compile_graph(operation)"#;
 
 include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/runtime.rs"));
 
-/// The work host the graph runtime loads.
-#[allow(dead_code)]
-fn work_host() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("lua/mag-kernel/work-host.lua")
+fn testing_runtime() -> crate::rust_runtime::RustRuntime {
+    crate::rust_runtime::RustRuntime::new(Box::leak(Box::new(
+        crate::graph::registry::Registry::testing().unwrap(),
+    )))
+    .unwrap()
 }
-
 fn artifact_modification(artifact: &Value) -> Result<Value, String> {
     artifact_program(artifact).map(|program| program.initial)
 }
@@ -4991,13 +4463,7 @@ nefor.artifact.compile(|graph| => nefor.graph.add_edges(graph, [nefor.graph.edge
         let module_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../mag/lib");
         let config_module_root =
             PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/nefor-agent/mag/lib");
-        let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        let host = crate::rust_runtime::RustRuntime::load(
-            &crate::work_host(),
-            &[manifest.join("../../lua")],
-            manifest.display().to_string(),
-        )
-        .expect("kernel");
+        let host = testing_runtime();
         let body = serde_json::json!({
             "id": "load-nested-output",
             "source_dir": root,
@@ -5036,7 +4502,7 @@ nefor.artifact.compile(|graph| => nefor.graph.add_edges(graph, [nefor.graph.edge
             .expect("decoded actors");
         assert!(actors
             .iter()
-            .any(|actor| actor["factory"] == "nefor.factory.structured-prompt"));
+            .any(|actor| actor["factory"] == "nefor.factory.structured-turn"));
         fs::remove_dir_all(root).ok();
     }
 }

@@ -15,7 +15,7 @@ local graph = require("nefor.graph_protocol")
 local json_lines_plugin = require("libs.json-lines-plugin")
 local private_firings = require("nodes.private_firings")
 local private_replies = require("libs.compositors.private-tool-replies")
-local provider = require("nefor.provider_protocol")
+local tool_outputs = require("nodes.tool_outputs")
 local tool = require("nefor.tool_protocol")
 
 local NAME = "mag"
@@ -29,20 +29,18 @@ read_by_mag(graph.load.kind, graph.build.kind, graph.execute.kind, graph.apply.k
   graph.deferred_reply.kind, graph.kill_run.kind, graph.kill_all_runs.kind, graph.interrupt_run.kind,
   graph.resume_actor.kind, "mag.ping", "mag.signal_node", "graph.node.done")
 -- What the tools reply to the nodes that run them.
-read_by_mag(tool.pending_result_kind, tool.result.kind, tool.stream.kind, "tool.file_allowed")
--- Agents that answer with a value of a type, not with text, run inside the process. They
--- do there what nodes/turn/ does here: these are what their requests come back with.
-read_by_mag(provider.context_included.kind, provider.event.kind, conversation.fact_recorded.kind,
-  conversation.fact_rejected.kind, conversation.context_snapshot.kind, conversation.query_rejected.kind,
-  conversation.context_notice_accepted.kind, conversation.context_notice_rejected.kind,
-  conversation.context_compact_accepted.kind, conversation.context_compact_rejected.kind,
-  conversation.context_compact_cancelled.kind, conversation.compaction_prepared.kind)
+read_by_mag(tool.pending_result_kind, tool.result.kind, "tool.file_allowed")
+
+-- What a node asks of it, besides answering: to pass a tool call to the gate or cancel it,
+-- and about the type of an answer.
+local ASKED_OF_MAG = { [tool.invoke.kind] = true, [tool.cancel.kind] = true, ["mag.schema"] = true }
 
 -- `settlements` takes the results of tools on their way into a conversation, and
 -- `file_replies` holds the files that were read until this actor takes them.
 return function(command, settlements, file_replies)
   local bodies = private_firings.new()
   local nodes = {} -- what the node modules do with a message
+  local outputs = tool_outputs.new()
   local mag
 
   local forward = private_replies.mag_egress {
@@ -80,7 +78,11 @@ return function(command, settlements, file_replies)
     local message = event.decode(entry)
     if not message or message.decoded.type ~= "event" or message.decoded.from == NAME then return end
     local body = message.body
-    if body.kind == private_firings.done then body = bodies.take(body) end
+    if body.kind == private_firings.done then
+      local request = bodies.take(body)
+      if request then send { from = message.decoded.from, body = request } end
+      return
+    end
     if not body or not (READ_BY_MAG[body.kind] or body.file_approval_id) then return end
     -- The marker of a file is compared with the row it came in.
     local marker = body.kind == tool.pending_result_kind and entry.payload or nil
@@ -88,6 +90,7 @@ return function(command, settlements, file_replies)
   end
 
   local function from_process(body)
+    outputs.complete(body)
     if bodies.keeps(body.kind) then return bodies.leave(NAME, private_firings.firing, body) end
     if settlements.publish { from = NAME, body = body } then return end
     envelope.emit_as(NAME, nil, body)
@@ -100,10 +103,12 @@ return function(command, settlements, file_replies)
     receive_msg = to_process,
   }
 
+  mag.tool_outputs = outputs
+
   -- The actor of a node module.
   function mag.node(module, ...)
     local function publish(body)
-      if body.kind == "graph.node.done" and bodies.keeps(next(module.kinds)) then
+      if ASKED_OF_MAG[body.kind] or (body.kind == "graph.node.done" and bodies.keeps(next(module.kinds))) then
         return bodies.leave(module.name, private_firings.done, body)
       end
       if body.kind == conversation.fact_append.kind and settlements.publish { from = NAME, body = body } then return end

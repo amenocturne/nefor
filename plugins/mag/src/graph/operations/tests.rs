@@ -272,7 +272,8 @@ fn dynamic_operations_current_behavior_item_delta() {
                 .unwrap()
                 .iter()
                 .map(|actor| actor["slot"].as_str().unwrap())
-                .find(|slot| id.as_str().is_some_and(|id| id.contains(slot)))
+                .filter(|slot| id.as_str().is_some_and(|id| id.contains(slot)))
+                .max_by_key(|slot| slot.len())
         };
         assert_eq!(actors.len(), expected["actors"].as_array().unwrap().len());
         for (actor, wanted) in actors.iter().zip(expected["actors"].as_array().unwrap()) {

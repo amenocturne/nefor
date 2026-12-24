@@ -1242,10 +1242,7 @@ artifact {
         json!({}),
     );
 
-    assert_eq!(
-        artifact["dynamic_factory"],
-        "nefor.factory.structured-prompt"
-    );
+    assert_eq!(artifact["dynamic_factory"], "nefor.factory.structured-turn");
     assert_eq!(artifact["dynamic_params"]["value"]["dynamic"], true);
     let schema = &artifact["dynamic_params"]["value"]["schema"];
     assert_eq!(schema["root"]["kind"], "list");
@@ -1261,7 +1258,7 @@ artifact {
     );
     assert_eq!(
         artifact["lookalike_factory"],
-        "nefor.factory.structured-prompt"
+        "nefor.factory.structured-turn"
     );
     assert_eq!(artifact["lookalike_params"]["value"]["dynamic"], false);
     assert_eq!(
@@ -1384,7 +1381,7 @@ artifact {
     assert_eq!(reuse_slots.len(), unique_reuse_slots.len());
 
     let agent = &artifact["agent"]["template"];
-    assert_eq!(agent["actors"].as_array().unwrap().len(), 4);
+    assert_eq!(agent["actors"].as_array().unwrap().len(), 5);
     assert_eq!(agent["actor_reference_relocations"], json!([]));
     let inbox = agent["actors"]
         .as_array()
@@ -1484,11 +1481,11 @@ import nefor.actors.{}
 import nefor.contracts.{}
 import nefor.dynamic.{}
 import nefor.graph.{}
+import nefor.tools.{}
 import nefor.wire.{}
-import nefor.llm.{}
-let input = nefor.graph.port("worker", type_tag<nefor.wire.ToolCalls>(), "generic-tool.ToolCalls")
+let input = nefor.graph.port("worker", type_tag<nefor.tools.ToolCalls>(), "nefor.tools.ToolCalls")
 let output = nefor.graph.port("worker", type_tag<nefor.wire.ToolHandle>(), "generic-tool.ToolHandle")
-let actor = nefor.graph.closed_actor("worker", "nefor.factory.run-tool", [], nefor.llm.RunToolParams {model: "", provider: "", model_profile: nefor.llm.no_model_profile, conversation_peer: "external", tools: [], tool_approval_policy: nefor.contracts.ToolApprovalPolicy.Default}, nefor.graph.store_port(input), [nefor.graph.store_port(output)], [nefor.graph.Relocation {path: ["conversation_peer"], shape: "actor_id"}])
+let actor = nefor.graph.closed_actor("worker", "nefor.factory.run-tool", [], nefor.tools.WorkflowToolsParams {workflow_start_tool: "start", workflow_results: "external", tools: [], tool_approval_policy: nefor.contracts.ToolApprovalPolicy.Default}, nefor.graph.store_port(input), [nefor.graph.store_port(output)], [nefor.graph.Relocation {path: ["workflow_results"], shape: "actor_id"}])
 let worker = nefor.graph.node("worker", "ordinary", [actor], [], [], input, output)
 artifact(nefor.dynamic.traverse("bad", worker))
 "#,
@@ -1515,12 +1512,12 @@ import nefor.actors.{}
 import nefor.contracts.{}
 import nefor.dynamic.{}
 import nefor.graph.{}
+import nefor.tools.{}
 import nefor.wire.{}
-import nefor.llm.{}
-let input = nefor.graph.port("worker", type_tag<nefor.wire.ToolCalls>(), "generic-tool.ToolCalls")
+let input = nefor.graph.port("worker", type_tag<nefor.tools.ToolCalls>(), "nefor.tools.ToolCalls")
 let output = nefor.graph.port("worker", type_tag<nefor.wire.ToolHandle>(), "generic-tool.ToolHandle")
-let relocation = nefor.graph.Relocation {path: ["conversation_peer"], shape: "actor_id"}
-let actor = nefor.graph.closed_actor("worker", "nefor.factory.run-tool", [], nefor.llm.RunToolParams {model: "", provider: "", model_profile: nefor.llm.no_model_profile, conversation_peer: "worker", tools: [], tool_approval_policy: nefor.contracts.ToolApprovalPolicy.Default}, nefor.graph.store_port(input), [nefor.graph.store_port(output)], [relocation, relocation])
+let relocation = nefor.graph.Relocation {path: ["workflow_results"], shape: "actor_id"}
+let actor = nefor.graph.closed_actor("worker", "nefor.factory.run-tool", [], nefor.tools.WorkflowToolsParams {workflow_start_tool: "start", workflow_results: "worker", tools: [], tool_approval_policy: nefor.contracts.ToolApprovalPolicy.Default}, nefor.graph.store_port(input), [nefor.graph.store_port(output)], [relocation, relocation])
 let worker = nefor.graph.node("worker", "ordinary", [actor], [], [], input, output)
 artifact(nefor.dynamic.traverse("bad", worker))
 "#,
@@ -1798,7 +1795,6 @@ fn nefor_facade_exports_exact_authoring_allowlist() {
         "ToolResult",
         "Approved",
         "ApprovalDecision",
-        "RunToolParams",
         "SettledToolResult",
         "ToolsParams",
         "batch_node",

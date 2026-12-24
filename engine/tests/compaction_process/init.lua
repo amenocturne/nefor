@@ -107,14 +107,14 @@ end
 actor.spawn(gate_actor({ BIN .. "/tool-gate" }))
 local mag = require("nodes.mag_process")({
   BIN .. "/mag-plugin", "--nodes", example .. "/nodes/declarations.json",
-  "--lua-root", ROOT .. "/lua", "--tool-gate", "tool-gate",
+  "--tool-gate", "tool-gate",
 }, settlements, require("libs.compositors.private-tool-replies").new { source = source.name })
 local pressure_exit
 if compile_pressure then mag.on_exit = function(code) pressure_exit(code) end end
 actor.spawn(mag)
-actor.spawn(mag.node(require("nodes.nudges")))
-actor.spawn(mag.node(require("nodes.model_turn"), require("nodes.turn.tools").registered({ source })))
-actor.spawn(mag.node(require("nodes.options")))
+for _, node in ipairs(require("nodes")(mag, "actions", require("nodes.turn.tools").registered({ source }), 5)) do
+  actor.spawn(node)
+end
 -- The tests start on `fixture.ready`: MAG takes work, and the tool gate knows the tools
 -- above. Until then it answers a call with "unknown tool".
 local function announce_ready()

@@ -1,15 +1,6 @@
-//! Runs the mag-kernel Lua unit tests (`tests/lua/mag-kernel/*.lua`) in a
-//! bare Lua VM. Mirrors the harness pattern in
-//! `example_loop_counter_reasoner_test.rs`: install a minimal `nefor` stub
-//! (`nefor.log` as a function, matching the real mag plugin host —
-//! `plugins/mag/src/kernel.rs`, `install_nefor`), point `package.path` at
-//! the kernel directory so bare requires (`require("registry")`,
-//! `require("factories.llm")`) resolve, then exec the test chunk (which
-//! `error()`s on the first failed assertion).
-
 use std::path::PathBuf;
 
-use mlua::{Function, Lua, LuaSerdeExt, Value, Variadic};
+use mlua::{Lua, LuaSerdeExt};
 
 fn repo_root() -> PathBuf {
     let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
@@ -20,17 +11,7 @@ fn repo_root() -> PathBuf {
 }
 
 #[test]
-fn example_mag_kernel_registry() {
-    run_lua_test("tests/lua/mag-kernel/registry_test.lua");
-}
-
-#[test]
-fn example_mag_kernel_plain_data() {
-    run_lua_test("tests/lua/mag-kernel/plain_data_test.lua");
-}
-
-#[test]
-fn example_mag_kernel_llm_factory() {
+fn example_mag_kernel_generation_selection() {
     run_lua_test("tests/lua/mag-kernel/llm_test.lua");
 }
 
@@ -40,7 +21,7 @@ fn example_mag_kernel_provider_round_metadata() {
 }
 
 #[test]
-fn example_mag_kernel_structured_output_factory() {
+fn example_mag_kernel_structured_output() {
     run_lua_test("tests/lua/mag-kernel/structured_output_test.lua");
 }
 
@@ -50,8 +31,13 @@ fn example_mag_kernel_tool_primitives() {
 }
 
 #[test]
-fn example_mag_kernel_adapter_factory() {
+fn example_mag_kernel_adapter() {
     run_lua_test("tests/lua/mag-kernel/adapter_test.lua");
+}
+
+#[test]
+fn example_mag_kernel_run_tool() {
+    run_lua_test("tests/lua/mag-kernel/run_tool_test.lua");
 }
 
 #[test]
@@ -77,150 +63,37 @@ fn run_lua_test(rel_path: &str) {
     }
 }
 
-/// Install the minimal `nefor` global the mag kernel needs at load time:
-/// `nefor.log` as a function (matching the plugin host), captured as a
-/// no-op, plus `nefor.json.{encode, decode}` over serde_json — the same
-/// surface the plugin host installs (`plugins/mag/src/kernel.rs`,
-/// `install_json`), which the llm factory uses to serialize tool-call
-/// arguments for its transcript — plus a deterministic `nefor.opaque_id`
-/// matching the host binding used for provider routing correlation, and the
-/// compiler-owned semantic identity/compatibility operations used by typed
-/// fixture validation. Kernel modules take their
-/// logger by injection.
 fn install_stub_nefor(lua: &Lua) -> mlua::Result<()> {
     let nefor = lua.create_table()?;
-    let log: Function = lua.create_function(|_, _: Variadic<Value>| Ok(()))?;
-    nefor.set("log", log)?;
-
-    let mut opaque_sequence = 0_u64;
-    let opaque_id = lua.create_function_mut(move |_, _: ()| {
-        opaque_sequence += 1;
-        Ok(format!("opaque-test-id-{opaque_sequence}"))
-    })?;
-    nefor.set("opaque_id", opaque_id)?;
-
     nefor_lua_executor::lua::bindings::install_json(lua, &nefor)?;
-    let is_null = lua.create_function(|_, value: Value| Ok(value.is_null()))?;
-    nefor.get::<mlua::Table>("json")?.set("is_null", is_null)?;
-
-    let semantic_type = lua.create_table()?;
-    let id = lua.create_function(|lua, descriptor: Value| {
-        let descriptor: serde_json::Value = lua.from_value(descriptor)?;
-        let descriptor = mag::json::concrete_type_from_json(&descriptor)
-            .map_err(|error| mlua::Error::runtime(error.to_string()))?;
-        Ok(descriptor.stable_id().to_string())
-    })?;
-    semantic_type.set("id", id)?;
-    let constructor = lua.create_function(|lua, (descriptor, name): (Value, String)| {
-        let descriptor: serde_json::Value = lua.from_value(descriptor)?;
-        let descriptor = mag::json::concrete_type_from_json(&descriptor)
-            .map_err(|error| mlua::Error::runtime(error.to_string()))?;
-        let mag::types::ConcreteType::Adt { constructors, .. } = &descriptor else {
-            return Err(mlua::Error::runtime(
-                "constructor lookup requires an ADT owner",
-            ));
-        };
-        let payload = constructors
-            .iter()
-            .find(|candidate| candidate.name == name)
-            .map(|candidate| &candidate.payload)
-            .ok_or_else(|| mlua::Error::runtime(format!("unknown constructor {name}")))?;
-        let result = serde_json::json!({
-            "id": descriptor.constructor_id(&name)
-                .map_err(|error| mlua::Error::runtime(error.to_string()))?
-                .as_str(),
-            "payload": mag::json::concrete_type_to_json(payload)
-                .map_err(|error| mlua::Error::runtime(error.to_string()))?,
-            "payload_id": payload.stable_id().as_str(),
-        });
-        lua.to_value(&result)
-    })?;
-    semantic_type.set("constructor", constructor)?;
-    let validate_declarations = lua.create_function(|lua, declarations: Value| {
-        let declarations: serde_json::Value = lua.from_value(declarations)?;
-        let declarations = declarations
-            .as_object()
-            .ok_or_else(|| mlua::Error::runtime("semantic declarations must be an object"))?;
-        for (id, descriptor) in declarations {
-            let descriptor = mag::json::concrete_type_from_json(descriptor)
-                .map_err(|error| mlua::Error::runtime(error.to_string()))?;
-            let actual = descriptor.stable_id();
-            if actual.as_str() != id {
-                return Err(mlua::Error::runtime(format!(
-                    "semantic declaration key {id} does not match descriptor identity {actual}"
-                )));
-            }
-        }
-        Ok(true)
-    })?;
-    semantic_type.set("validate_declarations", validate_declarations)?;
-    let accepts = lua.create_function(|lua, (target, source): (Value, Value)| {
-        let target: serde_json::Value = lua.from_value(target)?;
-        let source: serde_json::Value = lua.from_value(source)?;
-        let target = mag::json::concrete_type_from_json(&target)
-            .map_err(|error| mlua::Error::runtime(error.to_string()))?;
-        let source = mag::json::concrete_type_from_json(&source)
-            .map_err(|error| mlua::Error::runtime(error.to_string()))?;
-        Ok(target.accepts_edge_source(&source))
-    })?;
-    semantic_type.set("accepts", accepts)?;
-    let input_covered_by = lua.create_function(|lua, (target, sources): (Value, Value)| {
-        let target: serde_json::Value = lua.from_value(target)?;
-        let sources: serde_json::Value = lua.from_value(sources)?;
-        let target = mag::json::concrete_type_from_json(&target)
-            .map_err(|error| mlua::Error::runtime(error.to_string()))?;
-        let sources = sources
-            .as_array()
-            .ok_or_else(|| mlua::Error::runtime("semantic product sources must be a list"))?
-            .iter()
-            .map(mag::json::concrete_type_from_json)
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|error| mlua::Error::runtime(error.to_string()))?;
-        Ok(target.input_is_covered_by(&sources))
-    })?;
-    semantic_type.set("input_covered_by", input_covered_by)?;
-    // Legacy Lua fixtures omit named-type bodies; topology only needs a positive
-    // validation witness after semantic identity and edge compatibility pass.
-    let validate_value = lua.create_function(|lua, _: (Value, Value)| {
-        let result = lua.create_table()?;
-        result.set("ok", true)?;
-        Ok(result)
-    })?;
-    semantic_type.set("validate_value", validate_value)?;
-    nefor.set("semantic_type", semantic_type)?;
-
+    nefor.get::<mlua::Table>("json")?.set("null", lua.null())?;
     lua.globals().set("_repo_root", repo_root())?;
     lua.globals().set("nefor", nefor)?;
     Ok(())
 }
 
 fn set_package_path(lua: &Lua) -> mlua::Result<()> {
-    let kernel_dir = repo_root().join("plugins/mag/lua/mag-kernel");
-    let kernel_dir = kernel_dir.display().to_string();
     let lua_root = repo_root().join("lua");
     let lua_root = lua_root.display().to_string();
     let example_root = concat!(env!("CARGO_MANIFEST_DIR"), "/../examples/nefor-agent");
     let script = format!(
         r#"
         package.path = table.concat({{
-          "{kernel_dir}/?.lua",
-          "{kernel_dir}/?/init.lua",
-          "{kernel_dir}/../../tests/lua/?.lua",
+          "{example_root}/?/init.lua",
           "{example_root}/?.lua",
           "{lua_root}/?.lua",
           "{lua_root}/?/init.lua",
           package.path,
         }}, ";")
         "#,
-        kernel_dir = kernel_dir,
         lua_root = lua_root,
     );
     lua.load(&script).exec()
 }
 
 #[test]
-fn example_mag_kernel_compaction_boundary() {
-    run_lua_test("tests/lua/mag-kernel/compaction_boundary_test.lua");
+fn example_mag_kernel_compaction_policy() {
+    run_lua_test("tests/lua/mag-kernel/compaction_policy_test.lua");
 }
 
 #[test]
@@ -236,4 +109,9 @@ fn example_mag_kernel_tool_truncation_parity() {
 #[test]
 fn example_mag_kernel_inspector_refresh() {
     run_lua_test("tests/lua/mag-kernel/inspector_refresh_test.lua");
+}
+
+#[test]
+fn example_mag_kernel_compaction_boundary() {
+    run_lua_test("tests/lua/mag-kernel/compaction_boundary_test.lua");
 }

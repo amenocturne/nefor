@@ -1,7 +1,4 @@
-local kernel = assert(package.searchpath("kinds", package.path)):match("^(.*)/")
-local root = kernel .. "/../../../.."
-local run_tool = require("factories.run-tool")
-local prepare = require("factories.tool-result").prepare_raw
+local root = _repo_root
 local protocol = require("nefor.conversation_protocol")
 local runtime = require("libs.conversation-manager.runtime")
 local json = nefor.json
@@ -32,7 +29,7 @@ return function(continuation_request, batch)
       end,
     }
     nefor.engine = { now = function() return "fixture" end }
-    nefor.log = { info = function() end }
+    nefor.log = { info = function() end, warn = function() end }
     package.path = root .. "/plugins/tool-gate/lua/?/init.lua;" .. root .. "/plugins/tool-gate/lua/?.lua;" .. package.path
     local input = batch[1]
     local advertised, path = require("tool-gate").maybe_dump_output({ kind = "tool.result", id = input.id,
@@ -42,23 +39,8 @@ return function(continuation_request, batch)
     assert(dump:read("*a") == input.output)
     assert(dump:close())
 
-    local store = require("work-run").result_store()
-    local invocation, slot
-    local runner = assert(run_tool.construct("parity.run-tool", {
-      tools = { input.name }, tool_approval_policy = { constructor = "Default" },
-    }, function(msg)
-      if msg.kind == "capability.invoke" then invocation = msg end
-      if msg.kind == "generic-tool.ToolHandle" then slot = store.take_results(msg.value)[1] end
-    end, store))
-    runner.deliver { firing_id = "artifact-slot", messages = { { tag = "generic-tool.ToolCalls",
-      message = { value = { calls = { { id = input.id, name = input.name, args = {} } } } },
-    } } }
-    runner.deliver { kind = "reply", ref = assert(invocation).ref, result = advertised.output,
+    local slot = { id = input.id, name = input.name, output = advertised.output,
       output_path = advertised.output_path, full_tool_output_path = advertised.full_tool_output_path }
-    assert(slot.full_tool_output_path == path and assert(prepare(slot)).full_tool_output_path == path)
-    assert(assert(prepare { id = input.id, name = input.name, output = "x", full_tool_output_path = "" })
-      .full_tool_output_path == nil)
-
     local results = { slot, batch[2], batch[3], batch[4], batch[5] }
     -- A second successful tool has convincing path-like text but never advertised a file.
     results[3] = { id = batch[3].id, name = batch[3].name, output = advertised.output, output_path = path }

@@ -228,7 +228,7 @@ fn dynamic_all_waits_for_completion_and_preserves_order() {
         outputs,
         [
             json!({"kind": "generic-provider.ProviderOut", "from": "node",
-            "value": {"content": content}, "messages": [{"role": "user", "content": content}]})
+            "value": {"content": content}})
         ]
     );
 

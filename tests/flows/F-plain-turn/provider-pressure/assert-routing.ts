@@ -4,16 +4,12 @@ import assert from "node:assert/strict";
 const trace = readFileSync("provider-pressure.jsonl", "utf8").trim().split("\n")
   .map(line => JSON.parse(line));
 const reported = "conversation.provider.event.reported";
-const validated = "conversation.provider.event";
-const included = "conversation.provider.context_included";
 const pressureId = trace.find(({ peer, body }) => peer === "bus" && body.kind === reported
   && body.text === "Provider burst started")?.body.request_id;
 assert(pressureId, "the mock pressure report must still reach other actors");
-const deltasFor = (peer: string, kind: string) => trace.filter(row => row.peer === peer
-  && row.body.kind === kind && row.body.request_id === pressureId && row.body.event === "text_delta");
-assert(deltasFor("bus", reported).length >= 32, "both halves of the mock burst reached the bus");
-assert.deepEqual(deltasFor("mag", validated).map(row => row.body.text),
-  deltasFor("bus", reported).map(row => row.body.text), "MAG gets all validated deltas in order");
+const deltas = trace.filter(({ peer, body }) => peer === "bus" && body.kind === reported
+  && body.request_id === pressureId && body.event === "text_delta");
+assert(deltas.length >= 32, "both halves of the mock burst reached the bus");
 const bodiesOnBus = trace.filter(row => row.peer === "bus").map(row => row.body);
 const hosts = bodiesOnBus.filter(body => body.kind === "mag.run_started" && body.run_name === "lead");
 assert.equal(hosts.length, 1, "both turns must use one lead host");
@@ -33,6 +29,6 @@ for (const [i, submission] of submissions.entries()) {
   assert.equal(completed[0].status, "success");
   assert(completed[0].answer.includes(i === 0 ? "Pressure turn answered." : "All three terminal submissions answered."));
 }
-const unused = trace.filter(({ peer, body }) => peer === "mag" && body.kind.startsWith("conversation.provider.")
-  && body.kind !== validated && body.kind !== included);
+// The model's node reads what the provider says. MAG only runs the graph.
+const unused = trace.filter(({ peer, body }) => peer === "mag" && body.kind.startsWith("conversation.provider."));
 assert.equal(unused.length, 0, `Unexpected MAG deliveries: ${[...new Set(unused.map(row => row.body.kind))].join(", ")}`);

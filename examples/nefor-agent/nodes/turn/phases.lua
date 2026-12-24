@@ -18,6 +18,7 @@
 --   feedback   after.calls          the graph runs the tools; spec.calls has asked for it
 --   answer     answered             the final answer is being written
 --   closing    after.answer, finish the end of the turn is being written, however it ended
+--   schema     model_turn.lua       MAG says what the type of the answer is, or checks a draft
 --
 -- Three more belong to compaction:
 --
@@ -52,6 +53,7 @@
 --                              the model can correct it
 --   finished(node, turn)       the turn is over, and turn.result says how
 --   calls(node, turn), correct(node, turn, err), after_siblings(node, turn),
+--   prepare(node, ready), remind(node, turn),
 --   signal, compaction         only model_turn.lua has these
 local conversation = require("nefor.conversation_protocol")
 local facts = require("libs.conversation-facts")
@@ -130,6 +132,9 @@ function M.open(node, firing, selection, opening)
     held_nudges = nil,               -- … and these wait for it
     invalid_answers = 0,             -- how many in a row had tool calls that can't be read
     reported = nil,                  -- the lead's host knows already that it was stopped
+    draft = nil,                     -- of an answer with a type (draft.lua)
+    cancel_check = nil,              -- MAG was asked something about it
+    ordered = nil, slots = nil,      -- all calls of the round, and the replies of those done here
   }
   node.turn = turn
   local provenance = { run_id = firing.run_id, actor_id = firing.node_id,
@@ -151,6 +156,7 @@ function M.open(node, firing, selection, opening)
   if node.turns == 1 then
     if not node.is_session then turn.recorder:create(provenance) end
     if opening.system and opening.system ~= "" then turn.recorder:seed_message { role = "system", content = opening.system } end
+    for _, message in ipairs(firing.params.history or {}) do turn.recorder:seed_message(message) end
   end
   turn.recorder:start_turn()
 end
@@ -213,6 +219,8 @@ end
 local function finish(node, reason, ending, detail)
   local turn = node.turn
   turn.result = M.failure(reason)
+  if node.last_output then turn.result.value.last_output = node.last_output end
+  if turn.cancel_check then turn.cancel_check() end
   if turn.phase == "closing" then return end
   turn.phase = "closing"
   local function close()
@@ -290,6 +298,7 @@ local function answered(node, spec, body, measurement)
   local calls, err, correctable = spec.read_calls(turn, result)
   if correctable then return spec.correct(node, turn, err) end
   if err then return M.fail(node, err) end
+  if turn.draft then node.last_output = result end
   -- The person has read the streamed text, so it stays. The final text can go on
   -- from there, or differ from it; then only the graph gets the final one.
   local streamed = table.concat(turn.text)
@@ -307,6 +316,7 @@ local function answered(node, spec, body, measurement)
   })
   turn.message, turn.calls = nil, calls
   turn.phase = calls and "calls" or "answer"
+  if turn.draft and not calls then return spec.remind(node, turn) end
   if not calls then turn.result = { constructor = "Ok", value = text } end
 end
 
@@ -345,7 +355,12 @@ end
 -- What follows when everything a phase has written is in the conversation.
 local after = {}
 
-function after.input(node) prepare_request(node) end
+function after.input(node, spec)
+  if spec.prepare and not node.turn.draft and node.turn.firing.params.schema then
+    return spec.prepare(node, prepare_request)
+  end
+  prepare_request(node)
+end
 
 function after.calls(node, spec)
   node.turn.phase = "feedback"

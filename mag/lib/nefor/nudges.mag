@@ -12,7 +12,7 @@ type PersonNudge = turn.PersonNudge
 type Input<A> =
   | Cancelled(turn.Cancelled)
   | Prompt(String)
-  | Projected(contracts.ProviderInput)
+  | Projected(turn.Projection)
   | Nudge(PersonNudge)
   | Results(wire.ToolHandle)
   | Answer(A)
@@ -122,7 +122,7 @@ let nudges: fn(String) -> named.NamedNode = |id| =>
 type CompletionInput =
   | Cancelled(turn.Cancelled)
   | Prompt(String)
-  | Projected(contracts.ProviderInput)
+  | Projected(turn.Projection)
   | Nudge(PersonNudge)
   | Results(wire.ToolHandle)
   | Completed(Unit)
