@@ -2957,8 +2957,8 @@ compile_graph(source("task", "Test") >>> agent<Unit, String, TextAnswer>("worker
                 count += 1;
             }
             assert_eq!(
-                count, 3,
-                "expected both shell examples and the worked development example"
+                count, 4,
+                "expected both shell examples, the one about written types and the worked development example"
             );
         }
 
