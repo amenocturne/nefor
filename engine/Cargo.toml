@@ -46,10 +46,6 @@ required-features = ["full-tests"]
 workspace = true
 
 [[test]]
-name = "example_lead_workflow_contract_test"
-path = "tests/example_lead_workflow_contract_test.rs"
-
-[[test]]
 name = "logging_output_test"
 path = "tests/logging_output_test.rs"
 
