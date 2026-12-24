@@ -16,7 +16,7 @@ local source = tui.anchored {
   child = tui.padding { value = { top = 2 }, child = tui.column { children = {
     tui.text { content = "text", style = { fg = "#0135ff", bg = "reset" } },
     tui.spans { spans = { { text = "span", fg = 0, bold = true } }, wrap = "tail-ellipsis" },
-    tui.markdown { source = "# title", theme = { h1 = { prefix = "● tail", fg = { g = 35 } } } },
+    tui.markdown { source = "# title", theme = { h1 = { prefix = "● tail", fg = "#002300" } } },
     tui.animation { frames = { "a", { { text = "b" } } }, duration_ms = 80 },
     tui.text_input { key = "prompt", min_lines = 2, on_change = "edit" },
     tui.align { child = tui.expanded { child = tui.constrained { child = tui.fill { char = " " } } } },
@@ -50,22 +50,23 @@ assert(nefor.json.is_array(row.children[3].spans) and #row.children[3].spans == 
 local chat = require("libs.tui.widget.chat")
 local total, calls = 240, 0
 local entries = {}
-for i = 1, total do entries[i] = "message " .. i end
+for i = 1, total do entries[i] = { text = "message " .. i } end
 local transcript = encode(chat.view {
-  entries = function() return entries end,
+  entries = entries,
   key = "transcript",
-  render_entry = function(entry, index)
+  look = function() return "plain" end,
+  draw = function(entry, place)
     calls = calls + 1
-    return tui.markdown { source = entry, key = "message-" .. index }
+    return tui.markdown { source = entry.text, key = "message-" .. place }
   end,
-  append = tui.text { content = "working…" },
+  last = tui.text { content = "working…" },
 })
 assert(calls == total and transcript.virtual_content_height == nil)
 assert(transcript.kind == "scrollable" and transcript.stick_to == "end")
 assert(transcript.scrollbar == "auto" and transcript.selectable == true)
 local children = transcript.child.child.children
 assert(#children == total + 1)
-assert(children[1].children[1].source == entries[1])
+assert(children[1].children[1].source == entries[1].text)
 assert(children[total].children[1].key == "message-" .. total)
 assert(children[total + 1].children[1].content == "working…")
 
@@ -78,9 +79,10 @@ local drawn, look = {}, "collapsed"
 local list = { { text = "one" }, { text = "two" } }
 local function draw()
   return encode(chat.view {
-    entries = function() return list end,
-    entry_look = function() return look end,
-    render_entry = function(entry)
+    key = "transcript",
+    entries = list,
+    look = function() return look end,
+    draw = function(entry)
       drawn[#drawn + 1] = entry.text
       return tui.text { content = entry.text .. " " .. look }
     end,

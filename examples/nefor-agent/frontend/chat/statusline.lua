@@ -1,5 +1,5 @@
 -- The line under the input: permission mode, model, account usage and context
--- (context_bar.lua). Also the banner an empty chat starts with.
+-- (context_bar.lua).
 
 local tui = require("libs.tui.primitives")
 local common = require("frontend.chat.common")
@@ -59,31 +59,6 @@ local function view(state, usage_config)
   } }
 end
 
--- Paint the configured banner on a fresh chat. Each line is centered.
-local function welcome_banner(lines)
-  if #lines == 0 then return nil end
-  local rows = {}
-  for i, line in ipairs(lines) do
-    -- An align takes all the height it can get. Without the limit the first
-    -- line would leave none for the others.
-    rows[i] = tui.constrained {
-      max_height = 1,
-      child = tui.align {
-        alignment = "center",
-        child = tui.text {
-          content = line,
-          style   = STYLE.status_dim,
-          wrap    = "none",
-        },
-      },
-    }
-  end
-  return tui.align {
-    alignment = "center",
-    child = tui.column { gap = 0, children = rows },
-  }
-end
-
 -- Why there is nothing to measure yet, if so.
 local function waiting_for(state)
   if not state.session_id or state.opening then return "Opening session…" end
@@ -93,15 +68,12 @@ local function waiting_for(state)
   if status ~= "connected" then return "Provider not connected" end
 end
 
-function M.build(usage_config, welcome_lines)
-  return {
-    welcome_banner = function() return welcome_banner(welcome_lines) end,
-    view = function(state)
-      local waiting = waiting_for(state)
-      if waiting then return tui.text { content = waiting, style = STYLE.status_dim, wrap = "none" } end
-      return view(state, usage_config)
-    end,
-  }
+function M.build(usage_config)
+  return function(state)
+    local waiting = waiting_for(state)
+    if waiting then return common.text(waiting, STYLE.status_dim) end
+    return view(state, usage_config)
+  end
 end
 
 return M

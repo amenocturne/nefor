@@ -160,7 +160,7 @@ function T.open(opening, given)
 
   -- The part of the screen with this name.
   function chat.widget(key)
-    return find(spec.view(chat.state), key)
+    return find(spec.view(chat.state, error), key)
   end
 
   -- Whether something on screen changes with the time alone.
@@ -196,7 +196,7 @@ function T.open(opening, given)
 
   -- Everything that is written on the screen.
   function chat.screen()
-    return table.concat(texts(spec.view(chat.state), {}), "\n")
+    return table.concat(texts(spec.view(chat.state, error), {}), "\n")
   end
 
   function chat.shows(text)

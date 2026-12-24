@@ -22,7 +22,6 @@ local conversation_protocol = require("nefor.conversation_protocol")
 local chat_protocol = require("nefor.chat_protocol")
 local agentic_loop_protocol = require("nefor.agentic_loop_protocol")
 local session_protocol = require("nefor.session_protocol")
-local picker = require("libs.tui.widget.picker")
 local toast_widget = require("libs.tui.widget.toast")
 
 local common        = require("frontend.chat.common")
@@ -47,7 +46,6 @@ local opening_messages = require("frontend.chat.opening_messages")
 
 local with = common.with
 local NONE = common.NONE
-local publish       = common.publish
 local message_text  = require("frontend.chat.chat_format").message_text
 
 local M = {}
@@ -63,10 +61,6 @@ local function prune_expired(state)
   end
   if runs == state.runs and #shown == #state.toasts then return state end
   return with(state, { runs = runs, toasts = shown })
-end
-
-local function close_popup(state)
-  return with(state, { popup = NONE })
 end
 
 -- === What others report ===
@@ -396,7 +390,7 @@ local sidebar_keys = {
 -- Scrolling moves an open popup, or the transcript when none is open.
 
 local function scroll_target(state)
-  return state.popup and popups.scroll_key(state.popup.variant) or "transcript"
+  return state.popup and popups.scroll_key(state.popup) or "transcript"
 end
 
 local function scrolled_by_line(msg, state)
@@ -465,119 +459,12 @@ function M.key_help()
   return table.concat(lines, "\n")
 end
 
--- What a key does while a popup of each variant is open. Returning nothing
--- leaves the key to scrolling. The keys bound above, such as Esc and Ctrl+O,
--- never get here.
-
-local function dismiss_key(kind, state)
-  if kind == "key.enter" or kind == "key.q" or kind == "key.Q" then return close_popup(state), {} end
-end
-
--- Move the cursor of a picker over `rows`, or hand the picked row to `pick`.
-local function pick_key(msg, state, rows, pick)
-  local result = picker.handle({
-    state = { cursor = state.popup.cursor }, entries = function() return rows end, show_search = false,
-  }, msg)
-  if result == nil then return state, {} end
-  if result.selected and pick then return pick(result.selected) end
-  return with(state, { popup = with(state.popup, result.state) }), {}
-end
-
-local popup_keys = {
-  info = dismiss_key,
-  warning = dismiss_key,
-  error = dismiss_key,
-
-  node_inspector = function(kind, state)
-    if kind == "key.q" or kind == "key.Q" then return close_popup(state), {} end
-  end,
-
-  terminate_workflow = function(kind, state)
-    if kind == "key.n" or kind == "key.N" or kind == "key.q" or kind == "key.Q" then
-      return close_popup(state), {}
-    elseif kind == "key.enter" or kind == "key.y" or kind == "key.Y" then
-      return escape.confirm_termination(close_popup(state), state.popup)
-    end
-    return state, {}
-  end,
-
-  tool_permission = function(kind, state)
-    if kind == "key.a" or kind == "key.A" or kind == "key.enter" then
-      return questions.answer(state, true)
-    elseif kind == "key.d" or kind == "key.D" then
-      return questions.answer(state, false)
-    end
-  end,
-
-  -- Space is the only key that commits a rewind.
-  rewind_picker = function(kind, state, msg)
-    local p = state.popup
-    if kind ~= "key.space" then return pick_key(msg, state, p.prompts) end
-    local selected = p.prompts[p.cursor]
-    if selected == nil then return state, {} end
-    local request_id = "chat-rewind-" .. require("core.envelope").uuid_lite()
-    return with(close_popup(state), {
-      last_esc_ms = NONE,
-      escape_token = NONE,
-      escape_count = NONE,
-      rewind_request = { request_id = request_id, conversation_id = state.conversation_id },
-      rewind_notice = "Rewinding…",
-    }), {
-      publish(conversation_protocol.rewind_request {
-        request_id = request_id,
-        conversation_id = state.conversation_id,
-        message_id = selected.message_id,
-        expected_head = p.expected_head,
-      }),
-    }
-  end,
-
-  -- Typing filters the list.
-  model_picker = function(_kind, state, msg)
-    local function rows_of(from)
-      local _, rows = popups.model_picker_lines(from)
-      return rows
-    end
-    local rows = rows_of(state)
-    local result = picker.handle({
-      state = { cursor = state.popup.cursor, query = state.popup.query },
-      entries = function() return rows end,
-      filter = function(entries) return entries end,
-    }, msg)
-    if result == nil then return nil end
-    if result.selected then
-      return model_selection.request(close_popup(state), result.selected.provider, result.selected.model)
-    end
-    local next_state = with(state, { popup = with(state.popup, result.state) })
-    local row = result.state.cursor and rows_of(next_state)[result.state.cursor]
-    return next_state, {
-      row and common.scroll_reveal(popups.scroll_key("model_picker"), row.visual_start, row.visual_end),
-    }
-  end,
-
-  login_picker = function(_kind, state, msg)
-    return pick_key(msg, state, state.popup.providers, function(provider)
-      local request = state.popup.mode == "logout" and chat_protocol.logout_requested or chat_protocol.login_requested
-      return close_popup(state), {
-        publish(request { provider = provider.name }),
-      }
-    end)
-  end,
-
-  session_picker = function(_kind, state, msg)
-    return pick_key(msg, state, state.popup.sessions, function(saved)
-      return opening.open(state, "resume", saved.id)
-    end)
-  end,
-}
-
 -- A key without a binding of its own: for the popup, else for the completion
 -- list, else for the focused sidebar, else for scrolling.
 local function route_key(msg, state)
   local kind = msg.kind
-  local on_popup = state.popup and kind:sub(1, 4) == "key." and popup_keys[state.popup.variant]
-  if on_popup then
-    local next_state, effects = on_popup(kind, state, msg)
+  if state.popup and kind:sub(1, 4) == "key." then
+    local next_state, effects = popups.key(kind, state)
     if next_state then return next_state, effects end
   end
 

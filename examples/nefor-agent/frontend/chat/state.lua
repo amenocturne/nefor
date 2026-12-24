@@ -48,7 +48,7 @@ function M.new(fields)
     -- === The input ===
     input_value = "",
     completion = nil,            -- the open completion list
-    command_completions = {},    -- where completions come from (slash.lua)
+    completion_sources = {},     -- what can be completed (slash.lua)
     prompt_history = {},         -- the newest first
     history_cursor = nil,        -- the place in it, while going through it
 

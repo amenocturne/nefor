@@ -31,11 +31,6 @@ fn run(file: &str) -> mlua::Result<()> {
 }
 
 #[test]
-fn nefor_tui_widget_tests() -> mlua::Result<()> {
-    run("nefor-tui/widget_test.lua")
-}
-
-#[test]
 fn nefor_tui_primitives() -> mlua::Result<()> {
     run("tui/primitives_test.lua")
 }

@@ -33,31 +33,31 @@ local function list_folder(folder, options)
   return found
 end
 
--- A completion source for the prompt widget (see slash.lua for its fields).
+local function shown_name(entry)
+  return entry.name .. (entry.is_dir and "/" or "")
+end
+
+-- A completion source for the prompt widget (libs/tui/widget/prompt.lua).
 function M.completion(options)
   local listed = {} -- each folder is read once
   return {
     trigger = "@",
     anchor = "word",
-    source = function(typed)
-      local folder = split(typed)
+    matches = function(typed)
+      local folder, name = split(typed)
       listed[folder] = listed[folder] or list_folder(folder, options)
-      return listed[folder]
-    end,
-    filter = function(entries, typed)
-      local _, name = split(typed)
       local matches = {}
-      for _, entry in ipairs(entries) do
+      for _, entry in ipairs(listed[folder]) do
         if entry.name:lower():sub(1, #name) == name:lower() then matches[#matches + 1] = entry end
       end
       return matches
     end,
-    format_entry = function(entry) return entry.name .. (entry.is_dir and "/" or "") end,
-    -- `token` is what is typed so far, `@` included, at the end of `value`.
-    apply = function(entry, typed, value, token)
-      local path = split(typed) .. entry.name .. (entry.is_dir and "/" or "")
+    line = shown_name,
+    -- `typed` is at the end of `value`, after its `@`.
+    apply = function(entry, value, typed)
+      local path = split(typed) .. shown_name(entry)
       if path:find("%s") then path = "\"" .. path:gsub('"', '\\"') .. "\"" end
-      return value:sub(1, #value - #token) .. "@" .. path
+      return value:sub(1, #value - #typed) .. path
     end,
   }
 end

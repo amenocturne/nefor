@@ -1,61 +1,43 @@
+-- A list of entries that scrolls and stays at its end, such as a conversation.
 local tui = require("libs.tui.primitives")
 
 local M = {}
 
--- What entries looked like when they were last drawn, see opts.entry_look. A picture
--- stays for the next frame and goes away with its entry.
+-- How entries looked when they were last drawn. A picture stays for the next screen and
+-- goes away with its entry.
 -- ast-grep-ignore: changing-file-variable
 local pictures = setmetatable({}, { __mode = "k" })
 
--- opts.entry_look(entry) names the way an entry is shown now. Set it when
--- entries are never modified in place: each is then drawn once, and again
--- only when its look or its position changes.
-local function entry_column(opts, entry, i)
-  local look = opts.entry_look and opts.entry_look(entry)
-  local picture = look and pictures[entry]
-  if picture and picture.i == i and picture.look == look then return picture.column end
-  local column = tui.column {
-    key = "e" .. i,
-    children = { opts.render_entry(entry, i, opts.context) },
-  }
-  if look then
-    column = tui.frozen(column)
-    pictures[entry] = { i = i, look = look, column = column }
-  end
-  return column
+local function entry_row(chat, entry, place)
+  local look = chat.look(entry)
+  local picture = pictures[entry]
+  if picture and picture.place == place and picture.look == look then return picture.row end
+
+  local row = tui.frozen(tui.column { key = "e" .. place, children = { chat.draw(entry, place) } })
+  pictures[entry] = { place = place, look = look, row = row }
+  return row
 end
 
-function M.view(opts)
-  opts = opts or {}
-  local entries = (opts.entries and opts.entries()) or {}
-  local key = opts.key or "chat"
-  local gap = opts.gap or 1
-  local widgets = {}
-  for i, entry in ipairs(entries) do
-    widgets[i] = entry_column(opts, entry, i)
-  end
-  local extra = opts.append
-  if type(extra) == "function" then extra = extra() end
-  widgets[#widgets + 1] = tui.column { key = "_append", children = extra and { extra } or {} }
+-- `chat` has:
+--   key      for scrolling it
+--   entries  tables that are never changed: another entry takes the place of one
+--   draw     fn(entry, place): its widget. Called again only when its look or place changes
+--   look     fn(entry): a name for the way it is shown now
+--   last     a widget below the entries, if there is one
+function M.view(chat)
+  local rows = {}
+  for place, entry in ipairs(chat.entries) do rows[place] = entry_row(chat, entry, place) end
+  rows[#rows + 1] = tui.column { key = "_append", children = { chat.last } }
 
-  local scroll_widget = tui.scrollable {
-    key        = key,
-    stick_to   = opts.stick_to or "end",
-    selectable = opts.selectable ~= false,
-    child      = tui.padding {
-      value = opts.padding or { right = 1 },
-      child = tui.column { gap = gap, children = widgets },
+  return tui.scrollable {
+    key = chat.key,
+    stick_to = "end",
+    selectable = true,
+    child = tui.padding {
+      value = { right = 1 },
+      child = tui.column { gap = 1, children = rows },
     },
   }
-
-  if #entries == 0 and opts.append == nil and opts.empty_view ~= nil then
-    local empty = opts.empty_view
-    if type(empty) == "function" then empty = empty() end
-    if empty ~= nil then
-      return tui.stack { children = { scroll_widget, empty } }
-    end
-  end
-  return scroll_widget
 end
 
 return M

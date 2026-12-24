@@ -1,86 +1,50 @@
--- Bordered overlay widget. Floats above the main layout via tui.anchored.
--- View is render-only; the widget owns no state — the caller holds an
--- `open` boolean and gates view + handle on it.
+-- A box over the middle of the screen, with a title and a body that scrolls:
 --
--- Layout opts:
---   child         inner content (tui tree, string, or function)
---   title         optional string row at top
---   border_style  { fg, bold?, italic? }
---   title_style   { fg, bold? }
---   width, height anchored sizing (e.g. "60%", 80, nil)
---   anchor        "center" (default), "top", "bottom", ...
---   scroll_key    inner scrollable key (default "popup")
---   pad, gap      inner padding (default 1) and column gap (default 1)
---   footer        optional content row below the body
---
--- Event opts:
---   keys          { ["key.escape"] = handler, ... }; each handler is
---                  called with an `api` table whose `api.close()`
---                  returns `{ open = false }` for the caller to fold
---                  back into state.
-
+--   title, style    the first row, and the style of it and of the border
+--   header, footer  widgets that stay in place above and below the body
+--   children, gap   the body: widgets below each other, a row apart unless `gap` says
+--                   otherwise
+--   width, height   in cells, or as a part of the screen such as "60%"
+--   scroll_key      the name of the body, for scrolling it
 local tui = require("libs.tui.primitives")
-local util = require("libs.tui.util")
+local box = require("libs.tui.box")
 
 local M = {}
 
-local function build_api()
-  return {
-    close = function() return { open = false } end,
-  }
+local function header(popup)
+  local title = tui.text { content = popup.title, style = popup.style, wrap = "none" }
+  if not popup.header then return title end
+  return tui.column { gap = 1, children = { title, popup.header } }
 end
 
-function M.view(opts)
-  if not opts or opts.open == false then return nil end
-  local child = util.resolve_content(opts.child)
-  local pad = opts.pad
-  if pad == nil then pad = 1 end
-  local body = child and tui.padding { value = pad, child = child } or nil
-  local header = nil
-  if opts.title ~= nil then
-    header = tui.text {
-      content = opts.title,
-      style   = opts.title_style,
-      wrap    = "none",
-    }
-  end
-  if opts.header ~= nil then
-    local supplied = util.resolve_content(opts.header)
-    header = header and tui.column { gap = opts.gap or 1, children = { header, supplied } } or supplied
-  end
-  local footer = util.resolve_content(opts.footer)
+-- What is behind the popup must not show through its empty rows, or be selected with the
+-- mouse. So every row is painted, and the frame is selectable like the body.
+local function body(popup)
+  local content = tui.scrollable {
+    key = popup.scroll_key,
+    selectable = true,
+    child = tui.padding {
+      value = 1,
+      child = tui.column { gap = popup.gap or 1, children = popup.children },
+    },
+  }
+  return tui.stack { children = { tui.fill { char = " " }, content } }
+end
 
+function M.view(popup)
+  local rows = { box.top(popup.style) }
+  local function add(row) rows[#rows + 1] = row end
+  add(box.sides(header(popup), popup.style))
+  add(tui.expanded { child = box.sides(body(popup), popup.style) })
+  if popup.footer then add(box.sides(popup.footer, popup.style)) end
+  add(box.bottom(popup.style))
+
+  local frame = tui.column { key = popup.scroll_key .. "_surface", selectable = true, children = rows }
   return tui.anchored {
-    anchor   = opts.anchor or "center",
-    width    = opts.width,
-    height   = opts.height,
-    offset_x = opts.offset_x,
-    offset_y = opts.offset_y,
-    child    = util.bordered_popup_shell(
-      opts.scroll_key or "popup",
-      body,
-      opts.border_style,
-      opts.stick_to,
-      header,
-      footer
-    ),
+    width = popup.width,
+    height = popup.height,
+    child = tui.stack { children = { tui.fill { char = " " }, frame } },
   }
-end
-
--- Dispatch a message against opts.keys. Returns the handler's return
--- value or nil if no handler matched.
-function M.handle(opts, msg)
-  if not opts or opts.open == false then return nil end
-  if msg == nil or msg.kind == nil then return nil end
-  local keys = opts.keys
-  if keys == nil then return nil end
-  local fn = keys[msg.kind]
-  if fn == nil then return nil end
-  return fn(build_api(), msg)
-end
-
-function M.is_open(opts)
-  return opts ~= nil and opts.open ~= false and opts.open ~= nil
 end
 
 return M

@@ -3,6 +3,7 @@
 -- result (Ctrl+R or /raw).
 
 local tui = require("libs.tui.primitives")
+local box = require("libs.tui.box")
 local common = require("frontend.chat.common")
 local chat_format = require("frontend.chat.chat_format")
 local tool_presentation = require("frontend.chat.tool_presentation")
@@ -35,8 +36,7 @@ end
 
 -- `queued` is set for a prompt that waits for the lead (queued_input.lua).
 local function user_entry(entry, queued)
-  return common.bordered_box(tui.text { content = entry.text, wrap = "word" },
-    queued and STYLE.user_queued or STYLE.user)
+  return box.around(text(entry.text, nil, "word"), queued and STYLE.user_queued or STYLE.user)
 end
 
 -- Reasoning opens by itself while it is all there is of the answer.

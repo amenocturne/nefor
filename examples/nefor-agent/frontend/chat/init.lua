@@ -4,7 +4,7 @@
 -- with those.
 --
 --   the conversation  conversation.lua             what a change of it does
---                     conversations.lua  the chat's own copy of them all
+--                     conversations.lua            the chat's own copy of them all
 --   the transcript    entry.lua, transcript.lua    what is in it, and its changes
 --                     entries.lua                  how it is drawn
 --                     tool_presentation.lua, raw_selector.lua    tool calls in it
@@ -54,13 +54,16 @@ function M.new(settings, opening, given)
   given = given or {}
   local ids = given.usage_ids or {}
   local usage = { command_ids = ids, statusline_ids = ids, quota = presentation.quota }
-  local statusline = require("frontend.chat.statusline").build(usage, presentation.welcome_banner_lines)
   local slash = require("frontend.chat.slash").bind(usage, presentation.path_completion)
   local reduce = require("frontend.chat.controller").build {
     submit = require("frontend.chat.commands").build(slash, usage, given.saved_sessions),
   }
   reduce = require("frontend.chat.opening").wrap(reduce, slash)
-  local view = require("frontend.chat.view").build { statusline = statusline, slash = slash }
+  local view = require("frontend.chat.view").build {
+    banner = presentation.welcome_banner_lines,
+    statusline = require("frontend.chat.statusline").build(usage),
+    help = function() return require("frontend.chat.controller").key_help() .. "\n\n" .. slash.help() end,
+  }
 
   local initial = require("frontend.chat.state").new {
     opening = opening,
@@ -69,7 +72,7 @@ function M.new(settings, opening, given)
     model = settings.model,
     reasoning_effort = settings.reasoning_effort,
     prompt_history = history.load(),
-    command_completions = slash.completions(),
+    completion_sources = slash.completions(),
   }
 
   return {

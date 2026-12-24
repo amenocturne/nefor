@@ -86,10 +86,8 @@ do -- the providers are asked again, and typing looks through the models
   -- The row under the cursor is kept in sight, where it is drawn.
   chat.press("down")
   local row = chat.commands[1]
-  local picker = require("frontend.chat.popups")
-  local lines, rows = picker.model_picker_lines(chat.state)
+  local lines = chat.widget("popup_model_picker").child.child.children
   eq(lines[row.start].content, "  org/small")
-  eq(#rows, 2)
 end
 
 -- === The answer of the provider ===

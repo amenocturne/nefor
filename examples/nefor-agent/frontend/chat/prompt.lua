@@ -1,43 +1,33 @@
--- The input line, with its completion list and the history of prompts. The
--- terminal edits the text itself; the rest is the prompt widget's
--- (libs/tui/widget).
-
-local prompt = require("libs.tui.widget.prompt")
+-- The input line, with its completion list and the earlier prompts. The terminal edits
+-- the text itself; the rest is the prompt widget's (libs/tui/widget).
+local widget = require("libs.tui.widget.prompt")
 local common = require("frontend.chat.common")
 local with = common.with
+local NONE = common.NONE
 
 local M = {}
 
--- The widget keeps its state in `value`, `completion` and
--- `history_cursor`; the screen's state holds them next to everything else.
-local function options(state)
-  return {
+-- Offer a message to the prompt: typing, and the keys of its completion list and of the
+-- earlier prompts. Returns nothing when it isn't for the prompt.
+function M.take(msg, state)
+  local changed = widget.handle({
     state = { value = state.input_value, completion = state.completion, history_cursor = state.history_cursor },
-    on_change = "input.changed",
-    on_submit = "input.submit",
-    completions = state.command_completions,
-    completion_context = state,
-    history = function() return state.prompt_history end,
-  }
-end
-
-local function changed(state, patch)
-  return with(state, {
-    input_value = patch.value, completion = patch.completion, history_cursor = patch.history_cursor,
+    sources = state.completion_sources,
+    context = state,
+    history = state.prompt_history,
+  }, msg)
+  return changed and with(state, {
+    input_value = changed.value,
+    completion = changed.completion or NONE,
+    history_cursor = changed.history_cursor or NONE,
   })
 end
 
--- Offer a message to the prompt: typing, and the keys of its completion list
--- and of its history. Returns nothing when it isn't for the prompt.
-function M.take(msg, state)
-  local result = prompt.handle(options(state), msg)
-  return result and changed(state, result.state)
-end
-
--- The tool calls `/raw` completes to have changed.
+-- The tool calls that `/raw` completes to have changed.
 function M.refresh_completion(state)
-  if state.completion == nil then return state end
-  return changed(state, prompt.refresh_completion(options(state), { value = state.input_value }))
+  if not state.completion then return state end
+  local list = widget.complete(state.input_value, state.completion_sources, state)
+  return with(state, { completion = list or NONE })
 end
 
 return M

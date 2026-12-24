@@ -43,6 +43,7 @@ For any config:
 | [`libs.json-lines-plugin`](libs/json-lines-plugin/init.lua) | An actor for a program that speaks JSON lines. |
 | [`libs.sessions`](libs/sessions/init.lua) | Saves the bus to a file, and reads it when a session is opened again. |
 | [`libs.tui.primitives`](libs/tui/primitives.lua) | Widgets for the terminal, such as text, a column and an input. |
+| [`libs.tui.box`](libs/tui/box.lua) | A border around a widget. |
 | [`libs.tui.widget`](libs/tui/widget) | Larger ones made of them: a prompt, a popup, a picker, a chat and a toast. |
 | [`libs.startup`](libs/startup/init.lua) | Reads the options a config got on the command line. |
 | [`libs.startup-readiness`](libs/startup-readiness/init.lua) | Waits until every program the first request needs has started. |

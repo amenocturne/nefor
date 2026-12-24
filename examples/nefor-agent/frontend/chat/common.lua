@@ -1,7 +1,6 @@
 -- Colors, styles and small helpers the chat modules share.
 
 local tui = require("libs.tui.primitives")
-local util = require("libs.tui.util")
 
 local M = {}
 
@@ -11,7 +10,7 @@ local M = {}
 -- after it can be compared. `with(state, { focus = "prompt", popup = NONE })` is a copy
 -- with another focus and no popup.
 
-M.NONE = util.NIL
+M.NONE = {}
 
 function M.with(old, changes)
   local new = {}
@@ -139,7 +138,5 @@ end
 function M.markdown(source)
   return tui.markdown { source = source, theme = M.MARKDOWN_THEME }
 end
-
-M.bordered_box = util.bordered_box
 
 return M

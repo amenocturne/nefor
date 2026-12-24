@@ -1,8 +1,14 @@
--- Constructors keep the authoring shape available to the config. Only encode
--- translates it to the native WidgetDescription wire shape.
+-- The widgets the terminal knows, as functions:
+--
+--   tui.column { children = { tui.text { content = "Hello" }, tui.fill { char = "─" } } }
+--
+-- What each can have is in plugins/nefor-tui/src/desc.rs. A tree of them stays a Lua table
+-- until `encode` turns it into what the terminal reads. A color is "#rrggbb", "reset", or
+-- the number of one of the terminal's own.
 local M = {}
 
-local defaults = {
+-- Every widget, with the fields that always have a value.
+local DEFAULTS = {
   text = { wrap = "word" },
   spans = { wrap = "word" },
   markdown = { wrap = "word" },
@@ -21,13 +27,25 @@ local defaults = {
   text_input = { value = "", clear_on_submit = false, focused = false, min_lines = 1, selectable = false },
 }
 
-for kind in pairs(defaults) do
-  M[kind] = function(props)
-    props._tui_kind = kind
-    return props
+local HAS_CHILD = {
+  padding = true, expanded = true, constrained = true, align = true, anchored = true, scrollable = true,
+}
+
+for kind in pairs(DEFAULTS) do
+  M[kind] = function(widget)
+    widget._tui_kind = kind
+    return widget
   end
 end
 
+-- === Values ===
+
+local function default(value, fallback)
+  if value == nil then return fallback end
+  return value
+end
+
+-- A list may have gaps: `{ a, b and c or nil }`.
 local function array(items, convert)
   local result = {}
   for i = 1, rawlen(items) do
@@ -39,32 +57,27 @@ end
 local function color(value)
   if value == nil or value == "reset" then return value end
   if type(value) == "number" then return { indexed = value } end
-  if type(value) == "table" then
-    return { rgb = { value.r or 0, value.g or 0, value.b or 0 } }
-  end
   local r, g, b = value:match("^#(%x%x)(%x%x)(%x%x)$")
   assert(r, "expected a #rrggbb color")
   return { rgb = { tonumber(r, 16), tonumber(g, 16), tonumber(b, 16) } }
 end
 
-local function default(value, fallback)
-  if value == nil then return fallback end
-  return value
-end
-
-local function style(props)
+local function style(value)
   return {
-    fg = color(props.fg), bg = color(props.bg),
-    bold = default(props.bold, false), italic = default(props.italic, false),
-    underline = default(props.underline, false), reverse = default(props.reverse, false),
-    strikethrough = default(props.strikethrough, false),
+    fg = color(value.fg),
+    bg = color(value.bg),
+    bold = default(value.bold, false),
+    italic = default(value.italic, false),
+    underline = default(value.underline, false),
+    reverse = default(value.reverse, false),
+    strikethrough = default(value.strikethrough, false),
   }
 end
 
-local function color_fields(props, fields)
-  if props == nil then return nil end
+local function colors(values, names)
+  if values == nil then return nil end
   local result = {}
-  for _, field in ipairs(fields) do result[field] = color(props[field]) end
+  for _, name in ipairs(names) do result[name] = color(values[name]) end
   return result
 end
 
@@ -72,26 +85,30 @@ local function spans(items)
   return array(items, function(span) return { text = span.text, style = style(span) } end)
 end
 
-local function theme(props)
-  if props == nil then return nil end
+local THEME_STYLES = {
+  "bold", "italic", "code", "code_block", "link", "blockquote", "list_marker", "strikethrough",
+}
+local HEADINGS = { "h1", "h2", "h3", "h4", "h5", "h6" }
+
+local function first_letter(text)
+  return text and text:match("^" .. utf8.charpattern)
+end
+
+local function theme(values)
+  if values == nil then return nil end
   local result = {}
-  for _, field in ipairs({ "bold", "italic", "code", "code_block", "link", "blockquote", "list_marker", "strikethrough" }) do
-    if props[field] ~= nil then result[field] = style(props[field]) end
+  for _, name in ipairs(THEME_STYLES) do
+    if values[name] then result[name] = style(values[name]) end
   end
-  for i = 1, 6 do
-    local field = "h" .. i
-    local heading = props[field]
-    if heading ~= nil then
-      local prefix = heading.prefix
-      result[field] = {
-        style = style(heading),
-        prefix = prefix and prefix ~= "" and prefix:sub(1, (utf8.offset(prefix, 2) or (#prefix + 1)) - 1) or nil,
-      }
-    end
+  for _, name in ipairs(HEADINGS) do
+    local heading = values[name]
+    if heading then result[name] = { style = style(heading), prefix = first_letter(heading.prefix) } end
   end
   return result
 end
 
+-- A number of cells or a part of the screen such as "60%". Without one the widget is as
+-- large as what is in it.
 local function dimension(value)
   if value == nil then return "intrinsic" end
   if type(value) == "number" then return { cells = math.floor(value) } end
@@ -100,85 +117,120 @@ local function dimension(value)
   return { percent = percent }
 end
 
-local function enum(value)
+-- "tail-ellipsis" is `tail_ellipsis` for the terminal.
+local function name_of(value)
   return (value:gsub("-", "_"))
 end
 
-local function encode(root)
-  if root._tui_encoded then return root._tui_encoded end
-  local kind = root._tui_kind
-  local props = assert(defaults[kind], "expected a tui primitive")
-  local node = { kind = kind, key = root.key }
-  for field, value in pairs(props) do node[field] = default(root[field], value) end
+-- === Widgets ===
 
-  if kind == "text" or kind == "fill" then
-    if kind == "text" then
-      node.content = root.content
-    else
-      assert(type(root.char) == "string" and root.char ~= "", "tui.fill requires a nonempty char")
-      node.char = root.char
-    end
-    if root.style ~= nil then node.style = style(root.style) end
-  elseif kind == "spans" then
-    node.spans = spans(root.spans)
-  elseif kind == "markdown" then
-    node.source, node.theme = root.source, theme(root.theme)
-  elseif kind == "animation" then
-    assert(#root.frames > 0, "tui.animation requires at least one frame")
-    node.frames = array(root.frames, function(frame)
-      if type(frame) == "string" then return { text = frame } end
-      assert(#frame > 0, "tui.animation span frame must not be empty")
-      return { spans = spans(frame) }
-    end)
-    node.duration_ms, node.iterations = math.floor(root.duration_ms), root.iterations
-    assert(node.duration_ms > 0, "tui.animation requires a positive duration_ms")
-    assert(node.iterations == nil or node.iterations > 0, "tui.animation requires positive iterations or nil")
-  elseif kind == "column" or kind == "row" or kind == "stack" then
-    node.children = array(default(root.children, {}), encode)
-  elseif kind == "padding" then
-    local value = default(root.value, 0)
-    for _, side in ipairs({ "top", "right", "bottom", "left" }) do
-      node[side] = math.floor(type(value) == "table" and default(value[side], 0) or value)
-    end
-  elseif kind == "constrained" then
-    for _, field in ipairs({ "min_width", "max_width", "min_height", "max_height" }) do
-      if root[field] ~= nil then node[field] = math.floor(root[field]) end
-    end
-  elseif kind == "align" then
-    node.alignment = enum(node.alignment)
-  elseif kind == "anchored" then
-    node.anchor = enum(node.anchor)
-    node.offset_x, node.offset_y = math.modf(node.offset_x), math.modf(node.offset_y)
-    node.width, node.height = dimension(root.width), dimension(root.height)
-  elseif kind == "scrollable" then
-    assert(node.key, "tui.scrollable requires a key")
-    node.stick_to, node.on_scroll = root.stick_to, root.on_scroll
-    node.style = color_fields(root.style, { "scrollbar_fg", "scrollbar_bg", "thumb" })
-  elseif kind == "text_input" then
-    assert(node.key, "tui.text_input requires a key")
-    node.min_lines = math.floor(node.min_lines)
-    node.max_lines = math.floor(default(root.max_lines, node.min_lines))
-    assert(node.min_lines >= 1 and node.max_lines >= node.min_lines, "invalid tui.text_input line bounds")
-    node.on_change, node.on_submit, node.placeholder = root.on_change, root.on_submit, root.placeholder
-    node.style = color_fields(root.style, { "fg", "bg", "cursor", "selection_bg", "placeholder" })
+-- What a kind of widget has besides its defaults and its child.
+local fill_in = {}
+local encode
+
+function fill_in.text(widget, node)
+  node.wrap = name_of(node.wrap)
+  node.content = widget.content
+  node.style = widget.style and style(widget.style)
+end
+
+function fill_in.spans(widget, node)
+  node.wrap = name_of(node.wrap)
+  node.spans = spans(widget.spans)
+end
+
+function fill_in.markdown(widget, node)
+  node.wrap = name_of(node.wrap)
+  node.source = widget.source
+  node.theme = theme(widget.theme)
+end
+
+function fill_in.fill(widget, node)
+  assert(type(widget.char) == "string" and widget.char ~= "", "tui.fill requires a nonempty char")
+  node.char = widget.char
+  node.style = widget.style and style(widget.style)
+end
+
+local function animation_frame(frame)
+  if type(frame) == "string" then return { text = frame } end
+  assert(#frame > 0, "tui.animation span frame must not be empty")
+  return { spans = spans(frame) }
+end
+
+function fill_in.animation(widget, node)
+  assert(#widget.frames > 0, "tui.animation requires at least one frame")
+  assert(widget.duration_ms >= 1, "tui.animation requires a positive duration_ms")
+  assert(widget.iterations == nil or widget.iterations > 0, "tui.animation requires positive iterations or nil")
+  node.frames = array(widget.frames, animation_frame)
+  node.duration_ms = math.floor(widget.duration_ms)
+  node.iterations = widget.iterations
+end
+
+local function several(widget, node)
+  node.children = array(widget.children or {}, encode)
+end
+fill_in.column, fill_in.row, fill_in.stack = several, several, several
+
+-- `value` is for every side, or a table with some of them.
+function fill_in.padding(widget, node)
+  local value = default(widget.value, 0)
+  for _, side in ipairs { "top", "right", "bottom", "left" } do
+    node[side] = type(value) == "table" and (value[side] or 0) or value
   end
+end
 
-  if node.wrap then node.wrap = enum(node.wrap) end
-  if node.gap then node.gap = math.floor(node.gap) end
-  if node.flex then node.flex = math.floor(node.flex) end
-  if kind == "padding" or kind == "expanded" or kind == "constrained"
-      or kind == "align" or kind == "anchored" or kind == "scrollable" then
-    node.child = encode(assert(root.child, "tui." .. kind .. " requires a child"))
+function fill_in.constrained(widget, node)
+  for _, limit in ipairs { "min_width", "max_width", "min_height", "max_height" } do
+    node[limit] = widget[limit]
+  end
+end
+
+function fill_in.align(_, node)
+  node.alignment = name_of(node.alignment)
+end
+
+function fill_in.anchored(widget, node)
+  node.anchor = name_of(node.anchor)
+  node.width = dimension(widget.width)
+  node.height = dimension(widget.height)
+end
+
+function fill_in.scrollable(widget, node)
+  assert(node.key, "tui.scrollable requires a key")
+  node.stick_to = widget.stick_to
+  node.on_scroll = widget.on_scroll
+  node.style = colors(widget.style, { "scrollbar_fg", "scrollbar_bg", "thumb" })
+end
+
+function fill_in.text_input(widget, node)
+  assert(node.key, "tui.text_input requires a key")
+  node.max_lines = default(widget.max_lines, node.min_lines)
+  assert(node.min_lines >= 1 and node.max_lines >= node.min_lines, "invalid tui.text_input line bounds")
+  node.on_change = widget.on_change
+  node.on_submit = widget.on_submit
+  node.placeholder = widget.placeholder
+  node.style = colors(widget.style, { "fg", "bg", "cursor", "selection_bg", "placeholder" })
+end
+
+encode = function(widget)
+  if widget._tui_encoded then return widget._tui_encoded end
+  local kind = widget._tui_kind
+  local defaults = assert(DEFAULTS[kind], "expected a tui primitive")
+
+  local node = { kind = kind, key = widget.key }
+  for field, value in pairs(defaults) do node[field] = default(widget[field], value) end
+  if fill_in[kind] then fill_in[kind](widget, node) end
+  if HAS_CHILD[kind] then
+    node.child = encode(assert(widget.child, "tui." .. kind .. " requires a child"))
   end
   return node
 end
-
 M.encode = encode
 
--- Encode a part of the view that will be shown again. Using the returned value
--- in later views costs nothing, however large the part is.
-function M.frozen(root)
-  return { _tui_encoded = encode(root) }
+-- Encode a part of the screen that will be shown again. Using the returned value in later
+-- screens costs nothing, however large the part is.
+function M.frozen(widget)
+  return { _tui_encoded = encode(widget) }
 end
 
 return M

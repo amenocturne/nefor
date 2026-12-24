@@ -175,7 +175,7 @@ function M.build(slash, usage, saved_sessions)
     local text = msg.value
     -- With the list of commands open, Enter runs the one under its cursor.
     local list = state.completion
-    local chosen = list and list.trigger == "/" and list.matches[list.cursor]
+    local chosen = list and list.source.trigger == "/" and list.matches[list.cursor]
     if chosen then text = "/" .. chosen.name end
     if text == "" or state.rewind_request then return state, {} end
 

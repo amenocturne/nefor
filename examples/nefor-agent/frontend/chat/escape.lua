@@ -32,13 +32,13 @@ local DELAY_MS = 600
 
 -- === Stopping ===
 
-local function forget_presses(state)
+function M.forget_presses(state)
   return with(state, { last_esc_ms = NONE, escape_token = NONE, escape_count = NONE })
 end
 
 -- `turn_id` is given when the person was asked about that turn.
 local function stop_lead(state, turn_id)
-  state = transcript.close_lead_unit(forget_presses((queued_input.restore(state))))
+  state = transcript.close_lead_unit(M.forget_presses((queued_input.restore(state))))
   return transcript.flush_graph_results(state), {
     publish(chat_protocol.cancel_requested { drop_queued = true, turn_id = turn_id }),
   }
@@ -91,7 +91,7 @@ end
 function M.timeout(msg, state)
   if msg.token ~= state.escape_token then return state, {} end
   local steer = state.escape_count == 1 and state.queued_entry_id ~= nil
-  return forget_presses(state), steer and { publish(chat_protocol.nudged {}) } or {}
+  return M.forget_presses(state), steer and { publish(chat_protocol.nudged {}) } or {}
 end
 
 -- === One press ===
@@ -108,7 +108,7 @@ local function closed_something(state, before)
     local closed = with(state, { popup = NONE })
     -- The second Esc opened this. A third one means to stop everything.
     if before == 2 then return stop_everything(closed) end
-    return forget_presses(closed), {}
+    return M.forget_presses(closed), {}
   elseif popup or #state.toasts > 0 then
     return with(state, { popup = NONE, toasts = {} }), {}
   end

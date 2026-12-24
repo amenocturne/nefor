@@ -74,29 +74,22 @@ local function matches_for(typed, state, usage_config)
   return name and {} or matching_commands(typed, usage_config)
 end
 
--- What the prompt widget completes. For each source:
---   trigger, anchor  the character that starts it, and where: "start" is at
---                    the start of a line with nothing after the word,
---                    "start-spaced" allows more words, "word" is anywhere
---   source, filter   all there is to offer, and what of it matches what is typed
---   format_entry     the line shown for one
---   apply            the prompt after one is taken
-local function completions(usage_config, path_completion)
-  local function command_source(anchor)
-    return {
+-- What the prompt completes (libs/tui/widget/prompt.lua): commands, and files after an `@`.
+local function completions(usage_config, path_options)
+  return {
+    {
       trigger = "/",
-      anchor = anchor,
-      source = function() return commands(usage_config) end,
-      filter = function(_, typed, state) return matches_for(typed, state, usage_config) end,
-      format_entry = function(cmd) return ("/%-16s  %s"):format(cmd.name, cmd.hint) end,
+      anchor = "start",
+      matches = function(typed, state) return matches_for(typed, state, usage_config) end,
+      line = function(cmd) return ("/%-16s  %s"):format(cmd.name, cmd.hint) end,
       apply = function(cmd) return "/" .. cmd.name .. (cmd.takes_args and " " or "") end,
-    }
-  end
-  return { command_source("start"), command_source("start-spaced"), path_completion }
+    },
+    at_path.completion(path_options),
+  }
 end
 
 function M.bind(usage_config, path_options)
-  local sources = completions(usage_config, at_path.completion(path_options))
+  local sources = completions(usage_config, path_options)
   return {
     help = function() return M.help(usage_config) end,
     completions = function() return sources end,
