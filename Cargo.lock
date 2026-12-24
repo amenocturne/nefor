@@ -1657,18 +1657,15 @@ dependencies = [
  "clap",
  "futures-util",
  "httpdate",
- "mag",
  "mlua",
  "nefor-provider-toolkit",
+ "rand 0.8.6",
  "reqwest",
  "serde",
  "serde_json",
- "thiserror 2.0.18",
  "tokio",
- "tokio-util",
  "tracing",
  "tracing-subscriber",
- "uuid",
 ]
 
 [[package]]

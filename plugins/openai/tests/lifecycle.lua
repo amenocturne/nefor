@@ -132,7 +132,8 @@ local function a_stream_has_one_ending()
 
   model:models(function(list, err) models = { list = list, err = err } end)
   assert(children[2].others[1].kind == "key.set" and children[2].others[2].kind == "models.list")
-  children[2].stdout { kind = "models.failed", code = "unauthorized", message = "HTTP 401" }
+  children[2].stdout { kind = "models.failed", request_id = children[2].others[2].request_id,
+    code = "unauthorized", message = "HTTP 401" }
   assert(models.err.code == "unauthorized")
 end
 

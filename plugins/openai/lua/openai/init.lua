@@ -47,7 +47,8 @@ local _, filename = ...
 local root = filename:match("^(.*)plugins/openai/lua/openai/init%.lua$")
 local json = nefor.json
 
-local ENDINGS = { completed = true, failed = true, cancelled = true, lost = true }
+local ENDINGS = { completed = true, failed = true, cancelled = true, lost = true,
+  ["models.listed"] = true, ["models.failed"] = true }
 
 local default_retry = {
   max_attempts = 2,
@@ -116,17 +117,13 @@ local function receive(program, line, on_ready)
   if type(body) ~= "table" then return end
   if body.ready then
     if on_ready then on_ready() end
-  elseif body.kind == "models.listed" then
-    table.remove(program.lists, 1)(body)
-  elseif body.kind == "models.failed" then
-    table.remove(program.lists, 1)(nil, body)
-  else
-    local on_event = program.streams[body.request_id]
-    if not on_event then return end
-    if ENDINGS[body.kind] then program.streams[body.request_id] = nil end
-    body.request_id = nil
-    on_event(body)
+    return
   end
+  local on_event = program.open[body.request_id]
+  if not on_event then return end
+  if ENDINGS[body.kind] then program.open[body.request_id] = nil end
+  body.request_id = nil
+  on_event(body)
 end
 
 -- `options`:
@@ -151,10 +148,9 @@ local function start(options)
   local function lost(program, message)
     -- Whoever hears of it can ask again at once, and gets a new program.
     if current == program then current = nil end
-    local streams, lists = program.streams, program.lists
-    program.streams, program.lists = {}, {}
-    for _, on_event in pairs(streams) do on_event { kind = "lost", message = message } end
-    for _, reply in ipairs(lists) do reply(nil, { message = message }) end
+    local open = program.open
+    program.open = {}
+    for _, on_event in pairs(open) do on_event { kind = "lost", message = message } end
   end
 
   local function write(program, body)
@@ -164,11 +160,8 @@ local function start(options)
 
   local function connect()
     if current then return current end
-    local program = {
-      streams = {}, -- the `on_event` of each request, by its ID
-      lists = {},   -- who waits for the list of models; the program answers one after the other
-      last_words = "",
-    }
+    -- `open` has the `on_event` of each request, by its ID.
+    local program = { open = {}, last_words = "" }
     local child, err = nefor.spawn {
       command = command(options),
       on_stdout = function(line) receive(program, line, options.on_ready) end,
@@ -187,23 +180,29 @@ local function start(options)
     return program
   end
 
+  -- Gives `body` an ID, and returns the program that has it now.
+  local function send(body, on_event)
+    local program, err = connect()
+    if not program then
+      on_event { kind = "lost", message = err }
+      return nil
+    end
+    number = number + 1
+    body.request_id = tostring(number)
+    program.open[body.request_id] = on_event
+    write(program, body)
+    return program
+  end
+
   function client:stream(request, on_event)
     local body, problem = native_request(request, options.model)
     if not body then
       on_event { kind = "failed", code = "invalid_request", message = problem }
       return { cancel = function() end }
     end
-    local program, err = connect()
-    if not program then
-      on_event { kind = "lost", message = err }
-      return { cancel = function() end }
-    end
-    number = number + 1
-    body.request_id = tostring(number)
-    program.streams[body.request_id] = on_event
-    write(program, body)
+    local program = send(body, on_event)
     return { cancel = function()
-      if program.streams[body.request_id] then
+      if program and program.open[body.request_id] then
         write(program, { kind = "completion.cancel", request_id = body.request_id })
       end
     end }
@@ -225,10 +224,9 @@ local function start(options)
   -- reply { models = names, context_windows = tokens by name, model_capabilities = by name },
   -- or reply(nil, { code, message }). The code is "unauthorized" when the key is wrong.
   function client:models(reply)
-    local program, err = connect()
-    if not program then return reply(nil, { message = err }) end
-    table.insert(program.lists, reply)
-    write(program, { kind = "models.list" })
+    send({ kind = "models.list" }, function(event)
+      if event.kind == "models.listed" then reply(event) else reply(nil, event) end
+    end)
   end
 
   -- For who doesn't want to wait for the first request to see whether the program starts.

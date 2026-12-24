@@ -5,7 +5,7 @@ fn production(source: &str) -> &str {
 #[test]
 fn every_provider_client_is_built_through_shared_trust() {
     let production_sources = [
-        production(include_str!("../../../plugins/openai/src/main.rs")),
+        production(include_str!("../../../plugins/openai/src/service.rs")),
         production(include_str!("../../../plugins/chatgpt/src/main.rs")),
         production(include_str!("../../../plugins/chatgpt/src/auth/oauth.rs")),
         production(include_str!("../../../plugins/chatgpt/src/auth/refresh.rs")),

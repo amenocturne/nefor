@@ -39,13 +39,16 @@ use `arguments = { "--auth-header", "Its-Header" }`.
 
 - **The service has to stream.** An answer that isn't `text/event-stream` fails.
 - **Pictures** are not sent. A tool's picture reaches the model as an error that says so.
+- **An answer is complete** when it has a `finish_reason`, however the connection ends after
+  that. A refusal, an error in the stream and a tool call without a name or ID fail.
 - **Thinking** of a model that gives it back in a form of its own comes as `provider_context`.
   Return it with the assistant's message. Only a client with the same `name`, for the same model
   at the same `base_url`, sends it on.
 - **Usage** has the usual token counts if the service reports them. What else it reports is in
   `usage.extensions`.
-- **Limits of the queue.** Events that the reader can't take fast enough end the request with
-  `failed` and `error_category = "output_backpressure"`; none is dropped silently.
+- **Tools** are left out for a model of Ollama that refuses them, so that it can answer.
+- **A slow reader** loses nothing: the program reads on from the service when its own output has
+  been read.
 
 ## Retries
 
@@ -64,11 +67,11 @@ Each time, a `retry` event says why, and how long it waits.
 
 ## Logs
 
-The program writes warnings and errors to stderr; `RUST_LOG=info` adds each request. Where
-stderr goes is up to the config. The example agent keeps it in `logs/programs.log`.
+The program writes warnings and errors to stderr. Where stderr goes is up to the config. The
+example agent keeps it in `logs/programs.log`.
 
-`NEFOR_OPENAI_WIRE_LOG=1` in nefor's environment logs every request and the raw bytes of every
-answer.
+`RUST_LOG=openai_provider=debug` in nefor's environment logs the body of every request and
+everything that the service answers.
 
 > **This log has your whole conversation in it**, with tool results. Keys and other
 > credentials are left out. Turn it off again and delete the log.
@@ -82,10 +85,14 @@ Only `lua/openai/init.lua` talks to the program. It writes one JSON object per l
 - `completion.request` `{ request_id, model, messages, tools?, reasoning_effort?, output_schema?, request_additions? }`.
   `request_additions` can't have a field the program sets itself.
 - `completion.cancel` `{ request_id }`.
-- `models.list`: answered in the order they were asked.
+- `models.list` `{ request_id }`.
 
-The program writes `{"ready":true}` first, then one body per line:
+The program writes `{"ready":true}` first, then one body per line, each with the `request_id`:
 
-- With the `request_id` of a request: the events that `init.lua` describes, by their `kind`.
+- the events that `init.lua` describes, by their `kind`;
 - `models.listed` `{ models, context_windows?, model_capabilities? }` or `models.failed` `{ message, code? }`.
   The code is `unauthorized` when the service refused the key.
+
+A cancelled request closes its connection and ends with `cancelled`, after its `usage` if that is
+known. The program ends when its input ends or nobody can read it any more. What was still
+running gets no last event from it; `init.lua` reports that as `lost`.

@@ -5,48 +5,16 @@ edition.workspace = true
 authors.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "JSON-lines plugin that talks to any OpenAI-compatible chat-completions endpoint (Ollama, Groq, OpenRouter, OpenAI, vLLM, …), streaming text deltas back as completion events. Spawn N times with different env per instance to wire up multiple providers from one binary."
-
-[lib]
-name = "openai_provider"
-path = "src/lib.rs"
+description = "Streams the answers of any service that speaks OpenAI's chat completions, as JSON lines"
 
 [[bin]]
 name = "openai-provider"
 path = "src/main.rs"
 test = false
 
-[features]
-full-tests = []
-
-[[test]]
-name = "openai_provider_default"
-path = "tests/openai_provider_default.rs"
-
-[[test]]
-name = "openai_provider_full"
-path = "tests/openai_provider_full.rs"
-required-features = ["full-tests"]
-
-[[test]]
-name = "completion_dispatch"
-path = "tests/completion_dispatch.rs"
-required-features = ["full-tests"]
-
-[[test]]
-name = "stream_integration"
-path = "tests/stream_integration.rs"
-required-features = ["full-tests"]
-
-[[test]]
-name = "wire_logging"
-path = "tests/wire_logging.rs"
-required-features = ["full-tests"]
-
 [dependencies]
 nefor-provider-toolkit = { path = "../../crates/nefor-provider-toolkit" }
 tokio = { workspace = true }
-thiserror = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 tracing = { workspace = true }
@@ -54,17 +22,11 @@ tracing-subscriber = { workspace = true }
 reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls"] }
 futures-util = "0.3"
 httpdate = "1"
-tokio-util = { workspace = true }
-uuid = { version = "1", features = ["v4"] }
+rand = "0.8"
 clap = { workspace = true }
 
 [dev-dependencies]
 mlua = { workspace = true }
-mag = { workspace = true }
-tokio = { workspace = true, features = ["test-util"] }
-serde_json = { workspace = true }
-tokio-util = { workspace = true }
-reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls"] }
 
 [lints]
 workspace = true

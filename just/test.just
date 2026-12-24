@@ -63,15 +63,10 @@ provider-lua *args:
 provider:
     bun --no-env-file tools/test-provider.ts
 
-# One OpenAI-provider integration target with optional test-runner filters.
+# The tests of plugins/openai, or those whose names contain one of the arguments.
 [positional-arguments]
-openai-provider target="openai_provider_default" *args:
-    cargo test -p openai-provider --features full-tests --test "$@"
-
-# Focused OpenAI-provider policy/parser and replay-safety unit tests.
-[positional-arguments]
-openai-provider-unit *args:
-    cargo test -p openai-provider --lib "$@"
+openai-provider *args:
+    cargo test -p openai-provider --test program -- "$@"
 
 # Focused ChatGPT-provider dispatcher/parser unit tests.
 [positional-arguments]
