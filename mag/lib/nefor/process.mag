@@ -16,4 +16,4 @@ type ProcessExecParams {argv: List<String>, cwd: String, timeout: nefor.contract
 // A node that runs the program when the workflow reaches it and produces what
 // it printed and how it ended. id names the node in the run.
 let exec: fn(String, ProcessExecParams) -> nefor.graph.Node<Unit, nefor.contracts.ProcessResult> = |id, params| =>
-  nefor.capability.process_exec<nefor.contracts.ProcessResult>(id, get(params, "argv"), get(params, "cwd"), get(params, "timeout"))
+  nefor.capability.process_exec<nefor.contracts.ProcessResult>(id, params.argv, params.cwd, params.timeout)

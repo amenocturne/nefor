@@ -106,7 +106,7 @@ let test_operation<T>: fn(String, nefor.graph.Port<T>) -> nefor.mag.ProgramOpera
 let validation_message: fn(core.validated.Validated<String, nefor.graph.Graph>) -> String = |checked| =>
   match checked {
     case Valid(accepted) => "valid",
-    case Invalid(rejected) => first(get(rejected, "errors")),
+    case Invalid(rejected) => first(rejected.errors),
   }
 let start_base = nefor.graph.source("z-start", MessageContent {content: "start"})
 let middle_input = nefor.graph.port("m-middle", type_tag<MessageContent>(), "test.Value")
@@ -119,38 +119,38 @@ let tail_output = nefor.graph.port("a-tail", type_tag<MessageContent>(), "test.V
 let tail_actor = nefor.graph.actor("a-tail", "test.identity", [type_evidence(type_tag<MessageContent>())], (), nefor.graph.store_port(tail_input), [nefor.graph.store_port(tail_output)])
 let tail = nefor.graph.node("a-tail", "ordinary", [tail_actor], [], [], tail_input, tail_output)
 let middle = nefor.graph.with_operation(
-  nefor.graph.with_operation(middle_base, test_operation("middle-1", get(middle_base, "output"))),
-  test_operation("middle-2", get(middle_base, "output")),
+  nefor.graph.with_operation(middle_base, test_operation("middle-1", middle_base.output)),
+  test_operation("middle-2", middle_base.output),
 )
-let start = nefor.graph.with_operation(start_base, test_operation("start-1", get(start_base, "output")))
+let start = nefor.graph.with_operation(start_base, test_operation("start-1", start_base.output))
 let first_edge = nefor.graph.edge(start, middle)
 let middle_tail = nefor.graph.edge(middle, tail)
 let tail_result = nefor.graph.edge(tail, result)
 let topology = nefor.graph.graph([first_edge, middle_tail, tail_result, first_edge])
 let analysis = nefor.graph.analyze_graph(topology)
-let changed_middle = nefor.graph.node_with_operations_and_nodes("m-middle", "ordinary", get(middle, "actors"), get(middle, "routes"), get(middle, "messages"), [test_operation("changed", get(middle, "output"))], get(middle, "nodes"), get(middle, "input"), get(middle, "output"))
+let changed_middle = nefor.graph.node_with_operations_and_nodes("m-middle", "ordinary", middle.actors, middle.routes, middle.messages, [test_operation("changed", middle.output)], middle.nodes, middle.input, middle.output)
 let changed_definition = nefor.graph.graph([first_edge, nefor.graph.edge(start, changed_middle), middle_tail, tail_result])
 let changed_analysis = nefor.graph.analyze_graph(changed_definition)
 let reordered_middle = nefor.graph.with_operation(
-  nefor.graph.with_operation(middle_base, test_operation("middle-2", get(middle_base, "output"))),
-  test_operation("middle-1", get(middle_base, "output")),
+  nefor.graph.with_operation(middle_base, test_operation("middle-2", middle_base.output)),
+  test_operation("middle-1", middle_base.output),
 )
 let reordered_definition = nefor.graph.graph([first_edge, nefor.graph.edge(start, reordered_middle), middle_tail, tail_result])
 let plain = nefor.graph.graph([first_edge, middle_tail, tail_result])
-let stored_node_id: fn(nefor.graph.StoredNode) -> String = |candidate| => get(candidate, "id")
-let actor_id: fn(nefor.graph.Actor) -> String = |candidate| => get(candidate, "id")
-let message_target: fn(nefor.graph.Message) -> String = |candidate| => nefor.graph.endpoint_id(get(get(candidate, "to"), "endpoint"))
-let operation_id: fn(nefor.mag.ProgramOperation) -> String = |candidate| => get(candidate, "id")
+let stored_node_id: fn(nefor.graph.StoredNode) -> String = |candidate| => candidate.id
+let actor_id: fn(nefor.graph.Actor) -> String = |candidate| => candidate.id
+let message_target: fn(nefor.graph.Message) -> String = |candidate| => nefor.graph.endpoint_id(candidate.to.endpoint)
+let operation_id: fn(nefor.mag.ProgramOperation) -> String = |candidate| => candidate.id
 artifact {
-  edge_count: count(get(analysis, "edges")),
-  node_ids: map(stored_node_id, get(analysis, "nodes")),
-  middle_occurrences: count(core.map.get(get(analysis, "nodes_by_id"), "m-middle")),
-  actor_ids: map(actor_id, get(analysis, "actors")),
-  message_targets: map(message_target, get(analysis, "messages")),
-  rule_ids: map(operation_id, get(analysis, "graph_operations")),
+  edge_count: count(analysis.edges),
+  node_ids: map(stored_node_id, analysis.nodes),
+  middle_occurrences: count(core.map.get(analysis.nodes_by_id, "m-middle")),
+  actor_ids: map(actor_id, analysis.actors),
+  message_targets: map(message_target, analysis.messages),
+  rule_ids: map(operation_id, analysis.graph_operations),
   duplicate_lowers_identically: (=)(canonical(nefor.graph.lower(topology)), canonical(nefor.graph.lower(plain))),
   reordered_definition: validation_message(nefor.graph.validate(reordered_definition, host_input("factory_contracts", type_tag<List<nefor.graph.FactoryContract>>()))),
-  changed_rule_ids: map(operation_id, get(changed_analysis, "graph_operations")),
+  changed_rule_ids: map(operation_id, changed_analysis.graph_operations),
   changed_definition: validation_message(nefor.graph.validate(changed_definition, host_input("factory_contracts", type_tag<List<nefor.graph.FactoryContract>>())))
 }
 "#,
@@ -204,12 +204,12 @@ let branched = nefor.node.fanout("branched", left, right)
 let result = nefor.graph.output<(Int, Int)>("result")
 let topology = nefor.graph.graph([nefor.graph.edge(branched, result)])
 let analysis = nefor.graph.analyze_graph(topology)
-let actor_id: fn(nefor.graph.Actor) -> String = |candidate| => get(candidate, "id")
+let actor_id: fn(nefor.graph.Actor) -> String = |candidate| => candidate.id
 artifact {
-  actor_ids: map(actor_id, get(analysis, "actors")),
-  shared_actor_count: count(filter(((|candidate| => (=)(get(candidate, "id"), "shared")) : fn(nefor.graph.Actor) -> Bool), get(analysis, "actors"))),
-  messages: count(get(analysis, "messages")),
-  conflicts: get(analysis, "identity_conflicts")
+  actor_ids: map(actor_id, analysis.actors),
+  shared_actor_count: count(filter(((|candidate| => (=)(candidate.id, "shared")) : fn(nefor.graph.Actor) -> Bool), analysis.actors)),
+  messages: count(analysis.messages),
+  conflicts: analysis.identity_conflicts
 }
 "#,
         json!({}),
@@ -235,8 +235,8 @@ import nefor.shell.{}
 
 let first_base = nefor.shell.script("operation", nefor.shell.ShellScriptParams {script: "printf first", cwd: ".", timeout: nefor.contracts.Timeout.Unlimited})
 let second_base = nefor.shell.script("operation", nefor.shell.ShellScriptParams {script: "printf second", cwd: ".", timeout: nefor.contracts.Timeout.Unlimited})
-let first = nefor.graph.node_with_operations_and_nodes("left-child", "ordinary", get(first_base, "actors"), get(first_base, "routes"), get(first_base, "messages"), get(first_base, "operations"), [nefor.graph.logical_node(["left-child"], ["operation"])], get(first_base, "input"), get(first_base, "output"))
-let second = nefor.graph.node_with_operations_and_nodes("right-child", "ordinary", get(second_base, "actors"), get(second_base, "routes"), get(second_base, "messages"), get(second_base, "operations"), [nefor.graph.logical_node(["right-child"], ["operation"])], get(second_base, "input"), get(second_base, "output"))
+let first = nefor.graph.node_with_operations_and_nodes("left-child", "ordinary", first_base.actors, first_base.routes, first_base.messages, first_base.operations, [nefor.graph.logical_node(["left-child"], ["operation"])], first_base.input, first_base.output)
+let second = nefor.graph.node_with_operations_and_nodes("right-child", "ordinary", second_base.actors, second_base.routes, second_base.messages, second_base.operations, [nefor.graph.logical_node(["right-child"], ["operation"])], second_base.input, second_base.output)
 let left_peer = nefor.shell.script("left-peer", nefor.shell.ShellScriptParams {script: "printf peer", cwd: ".", timeout: nefor.contracts.Timeout.Unlimited})
 let right_peer = nefor.shell.script("right-peer", nefor.shell.ShellScriptParams {script: "printf peer", cwd: ".", timeout: nefor.contracts.Timeout.Unlimited})
 let left = nefor.node.fanout("left-wrapper", first, left_peer)
@@ -286,7 +286,7 @@ let message = nefor.graph.typed_message(a, 1)
 let other_message = nefor.graph.typed_message(a, 2)
 let message_node = nefor.graph.node_with_operations_and_nodes("message-node", "ordinary", [], [], [message, message, other_message], [], [], a, b)
 let boundary = nefor.graph.identity<Int>("boundary")
-let changed_boundary = nefor.graph.node_with_operations_and_nodes("boundary", "source", get(boundary, "actors"), get(boundary, "routes"), get(boundary, "messages"), get(boundary, "operations"), get(boundary, "nodes"), get(boundary, "input"), get(boundary, "output"))
+let changed_boundary = nefor.graph.node_with_operations_and_nodes("boundary", "source", boundary.actors, boundary.routes, boundary.messages, boundary.operations, boundary.nodes, boundary.input, boundary.output)
 let start = nefor.graph.source("start", 1)
 let result = nefor.graph.output<Int>("result")
 let topology = nefor.graph.graph([nefor.graph.edge(start, boundary), nefor.graph.edge(start, changed_boundary), nefor.graph.edge(boundary, result)])
@@ -295,8 +295,8 @@ artifact {
   generated_route: nefor.graph.node_identity_conflicts(generated_route_node),
   operation: nefor.graph.node_identity_conflicts(operation_node),
   logical: nefor.graph.node_identity_conflicts(logical_node),
-  node: get(nefor.graph.analyze_graph(topology), "identity_conflicts"),
-  message_count: count(get(message_node, "messages"))
+  node: nefor.graph.analyze_graph(topology).identity_conflicts,
+  message_count: count(message_node.messages)
 }
 "#,
         json!({}),
@@ -352,8 +352,8 @@ import nefor.graph.{}
 let input = nefor.graph.port("actor", type_tag<Int>(), "input")
 let output = nefor.graph.port("actor", type_tag<Int>(), "output")
 let base = nefor.graph.closed_actor("actor", "test.identity", [], 1, nefor.graph.store_port(input), [nefor.graph.store_port(output)], [])
-let input_port = get(base, "input")
-let output_port = first(get(base, "outputs"))
+let input_port = base.input
+let output_port = first(base.outputs)
 let string_type = type_evidence(type_tag<String>())
 let variants: List<nefor.graph.Actor> = [
   (assoc(base, "factory", "test.other"): nefor.graph.Actor),
@@ -420,16 +420,16 @@ let result = nefor.graph.output<MessageContent>("result")
 let topology = nefor.graph.graph([nefor.graph.edge(start, composite), nefor.graph.edge(composite, result)])
 let analysis = nefor.graph.analyze_graph(topology)
 let input_key = nefor.graph.port_address_key(nefor.graph.store_port(join_input))
-let sorted_bucket = core.map.get(get(analysis, "routes_by_input"), input_key)
+let sorted_bucket = core.map.get(analysis.routes_by_input, input_key)
 let lowered = nefor.graph.lower(topology)
-let from_emitter: fn(nefor.graph.LowerRoute) -> Bool = |candidate| => (=)(nefor.graph.endpoint_id(get(get(candidate, "from"), "endpoint")), "emitter")
-let destinations = filter(from_emitter, get(lowered, "routes"))
-let route_id: fn(nefor.graph.StoredRoute) -> String = |candidate| => get(candidate, "id")
-let destination_id: fn(nefor.graph.LowerRoute) -> String = |candidate| => get(candidate, "id")
+let from_emitter: fn(nefor.graph.LowerRoute) -> Bool = |candidate| => (=)(nefor.graph.endpoint_id(candidate.from.endpoint), "emitter")
+let destinations = filter(from_emitter, lowered.routes)
+let route_id: fn(nefor.graph.StoredRoute) -> String = |candidate| => candidate.id
+let destination_id: fn(nefor.graph.LowerRoute) -> String = |candidate| => candidate.id
 artifact {
   bucket_ids: map(route_id, sorted_bucket),
   lowered_edge_ids: map(destination_id, destinations),
-  transforms: map(((|candidate| => get(candidate, "transforms")) : fn(nefor.graph.LowerRoute) -> List<nefor.mag.Transform>), destinations)
+  transforms: map(((|candidate| => candidate.transforms) : fn(nefor.graph.LowerRoute) -> List<nefor.mag.Transform>), destinations)
 }
 "#,
         json!({}),
@@ -514,7 +514,7 @@ let test_operation<T>: fn(String, nefor.graph.Port<T>) -> nefor.mag.ProgramOpera
 let validation_message: fn(core.validated.Validated<String, nefor.graph.Graph>) -> String = |checked| =>
   match checked {
     case Valid(accepted) => "valid",
-    case Invalid(rejected) => first(get(rejected, "errors")),
+    case Invalid(rejected) => first(rejected.errors),
   }
 let contracts = host_input("factory_contracts", type_tag<List<nefor.graph.FactoryContract>>())
 let start = nefor.graph.source("start", (MessageContent {content: "start"}, MessageContent {content: "start"}))
@@ -541,7 +541,7 @@ let branch_input = nefor.graph.port("branch", type_tag<MessageContent>(), "test.
 let branch_output = nefor.graph.port("branch", type_tag<MessageContent>(), "test.Value")
 let branch_actor = nefor.graph.actor("branch", "test.cycle", [type_evidence(type_tag<MessageContent>())], (), nefor.graph.store_port(branch_input), [nefor.graph.store_port(branch_output)])
 let branch_base = nefor.graph.node("branch", "ordinary", [branch_actor], [], [], branch_input, branch_output)
-let branch = nefor.graph.with_operation(branch_base, test_operation("observe-branch", get(branch_base, "output")))
+let branch = nefor.graph.with_operation(branch_base, test_operation("observe-branch", branch_base.output))
 let dead_start = nefor.graph.source("dead-start", MessageContent {content: "dead-start"})
 let dead_branch = nefor.graph.graph([nefor.graph.edge(start, result), nefor.graph.edge(dead_start, branch)])
 artifact {
@@ -588,11 +588,11 @@ import nefor.node.{}
 let validation_message: fn(core.validated.Validated<String, nefor.graph.Graph>) -> String = |checked| =>
   match checked {
     case Valid(accepted) => "valid",
-    case Invalid(rejected) => first(get(rejected, "errors")),
+    case Invalid(rejected) => first(rejected.errors),
   }
 let start = nefor.graph.source("start", MessageContent {content: "start"})
 let result = nefor.graph.output<MessageContent>("result")
-let duplicated_result = nefor.graph.node("result", "output", concat(get(start, "actors"), get(result, "actors")), get(result, "routes"), get(result, "messages"), get(result, "input"), get(result, "output"))
+let duplicated_result = nefor.graph.node("result", "output", concat(start.actors, result.actors), result.routes, result.messages, result.input, result.output)
 let duplicate_actor_graph = nefor.graph.graph([nefor.graph.edge(start, duplicated_result)])
 let no_output = nefor.graph.graph([nefor.graph.edge(start, nefor.graph.identity<MessageContent>("ordinary"))])
 let first_contract = nefor.graph.FactoryContract {identity: "nefor.factory.source", type_scheme: nefor.graph.FactoryTypeScheme {input_tags: ["wrong"], outputs: ["nefor.graph.Value"]}}
@@ -601,14 +601,14 @@ let valid_graph = nefor.graph.graph([nefor.graph.edge(start, result)])
 let first_child = nefor.graph.source("first-child", MessageContent {content: "first"})
 let second_child = nefor.graph.source("second-child", MessageContent {content: "second"})
 let sequence = nefor.node.sequence([first_child, second_child])
-let actor_id: fn(nefor.graph.Actor) -> String = |candidate| => get(candidate, "id")
+let actor_id: fn(nefor.graph.Actor) -> String = |candidate| => candidate.id
 artifact {
   duplicate_actor: validation_message(nefor.graph.validate(duplicate_actor_graph, host_input("factory_contracts", type_tag<List<nefor.graph.FactoryContract>>()))),
   no_output: validation_message(nefor.graph.validate(no_output, host_input("factory_contracts", type_tag<List<nefor.graph.FactoryContract>>()))),
   first_contract: validation_message(nefor.graph.validate(valid_graph, [first_contract, second_contract])),
-  sequence_id: get(sequence, "id"),
-  sequence_actors: map(actor_id, get(sequence, "actors")),
-  sequence_output: nefor.graph.store_boundary(get(sequence, "output"))
+  sequence_id: sequence.id,
+  sequence_actors: map(actor_id, sequence.actors),
+  sequence_output: nefor.graph.store_boundary(sequence.output)
 }
 "#,
         contracts(json!([])),
@@ -786,7 +786,7 @@ import core.types.{}
 import nefor
 let input = identity<core.types.Result<String, Int>>("input")
 let mapper = identity<String>("mapper")
-artifact(get(map_error(input, mapper), "id"))
+artifact(map_error(input, mapper).id)
 "#,
         json!({}),
     );
@@ -912,9 +912,9 @@ type Arm {text: String}
 let unit = nefor.graph.source("unit", nil)
 let sum = nefor.graph.source("sum", nil)
 let base = nefor.graph.merge_delta(nefor.graph.node_delta(unit), nefor.graph.node_delta(sum))
-let actual = get(unit, "input")
+let actual = unit.input
 let unrelated = nefor.graph.port("unit", type_tag<Unit>(), "other-wire")
-let routed = nefor.graph.delta_route(base, get(sum, "output"), actual)
+let routed = nefor.graph.delta_route(base, sum.output, actual)
 artifact {
   base: nefor.graph.lower_delta(base),
   authored: nefor.graph.lower_delta(nefor.graph.delta_message(base, actual, ())),
@@ -977,7 +977,7 @@ let operation = nefor.graph.instantiate_delta_template("explicit-arm", on,
   })
 let validation = nefor.graph.validate_with_operations(graph, [operation], [factory_contract])
 artifact(match validation {
-  case Invalid(invalid) => get(invalid, "errors"),
+  case Invalid(invalid) => invalid.errors,
   case Valid(valid) => [],
 })
 "#,
@@ -1017,21 +1017,21 @@ let target_input = nefor.graph.port("target", type_tag<(Unit, Unit)>(), "in")
 let target_output = nefor.graph.port("target", type_tag<Unit>(), "out")
 let target_actor = nefor.graph.actor("target", "test.target", [], (), nefor.graph.store_port(target_input), [nefor.graph.store_port(target_output)])
 let target = nefor.graph.node("target", "ordinary", [target_actor], [], [], target_input, target_output)
-let first_route = (assoc(nefor.graph.stored_route(nefor.graph.port("raw-first", type_tag<Unit>(), "out"), get(target, "input")), "id", "z"): nefor.graph.StoredRoute)
-let second = (assoc(nefor.graph.stored_route(nefor.graph.port("raw-second", type_tag<Unit>(), "out"), get(target, "input")), "id", "a"): nefor.graph.StoredRoute)
+let first_route = (assoc(nefor.graph.stored_route(nefor.graph.port("raw-first", type_tag<Unit>(), "out"), target.input), "id", "z"): nefor.graph.StoredRoute)
+let second = (assoc(nefor.graph.stored_route(nefor.graph.port("raw-second", type_tag<Unit>(), "out"), target.input), "id", "a"): nefor.graph.StoredRoute)
 let third = (assoc(second, "id", "b"): nefor.graph.StoredRoute)
-let node = nefor.graph.node_with_operations_and_nodes("wrapper", "ordinary", get(target, "actors"), [first_route, second, third], [], [], get(target, "nodes"), get(target, "input"), get(target, "output"))
+let node = nefor.graph.node_with_operations_and_nodes("wrapper", "ordinary", target.actors, [first_route, second, third], [], [], target.nodes, target.input, target.output)
 let graph = nefor.graph.graph([nefor.graph.edge(start, node)])
 let analysis = nefor.graph.analyze_graph(graph)
-let actor = first(get(target, "actors"))
-let input = get(actor, "input")
+let actor = first(target.actors)
+let input = actor.input
 let message = (assoc(nefor.graph.stored_message(input, nefor.graph.MessageContent<Unit> {kind: "nefor.graph.Value", value: ()}), "semantic_type", type_evidence(type_tag<Unit>())): nefor.graph.Message)
-let with_message = (assoc(analysis, "messages_by_input", core.map.put(get(analysis, "messages_by_input"), nefor.graph.port_address_key(input), [message])): nefor.graph.GraphAnalysis)
-let route_id: fn(nefor.graph.StoredRoute) -> String = |r| => get(r, "id")
+let with_message = (assoc(analysis, "messages_by_input", core.map.put(analysis.messages_by_input, nefor.graph.port_address_key(input), [message])): nefor.graph.GraphAnalysis)
+let route_id: fn(nefor.graph.StoredRoute) -> String = |r| => r.id
 artifact {
   sources: nefor.graph.actor_input_sources(with_message, actor),
   covered: nefor.graph.actor_input_coverage_valid(with_message, actor),
-  assignment_order: map(route_id, core.map.get_or(get(analysis, "routes_by_input"), nefor.graph.port_address_key(input), ([]: List<nefor.graph.StoredRoute>)))
+  assignment_order: map(route_id, core.map.get_or(analysis.routes_by_input, nefor.graph.port_address_key(input), ([]: List<nefor.graph.StoredRoute>)))
 }
 "#,
         json!({}),
@@ -1115,21 +1115,21 @@ let resolve_model: fn(String) -> nefor.actors.AuthoredModel = |model| => nefor.a
 let agent = nefor.actors.agent<String, Input, Output>("agent", resolve_model, nefor.actors.AgentConfig<String> {model: "mock", system: "test", toolset: nefor.contracts.Toolset {policy: policy, tools: ["lookup"]}})
 let dynamic_agent = nefor.actors.agent<String, Input, nefor.dynamic.DynamicList<Output>>("dynamic-agent", resolve_model, nefor.actors.AgentConfig<String> {model: "mock", system: "test", toolset: nefor.contracts.Toolset {policy: no_policy, tools: []}})
 let retry = nefor.retry.retry_gate<Input>("retry", nefor.retry.RetryGateConfig {max_retries: 2})
-let agent_actors: List<nefor.graph.Actor> = get(agent, "actors")
-let run_tool_actor = first(filter(((|candidate| => (=)(get(candidate, "id"), "agent.tools")): fn(nefor.graph.Actor) -> Bool), agent_actors))
+let agent_actors: List<nefor.graph.Actor> = agent.actors
+let run_tool_actor = first(filter(((|candidate| => (=)(candidate.id, "agent.tools")): fn(nefor.graph.Actor) -> Bool), agent_actors))
 
 artifact {
-  source_type_matches: (=)(canonical(type_id(type_evidence(get(get(source, "output"), "type")))), canonical(type_id(type_evidence(type_tag<Input>())))),
-  compose_ids: [get(explicit_compose, "id"), get(operator_compose, "id")],
-  then_ids: [get(explicit_then, "id"), get(operator_then, "id"), get(operator_before, "id")],
-  fanout_ids: [get(explicit_fanout, "id"), get(operator_fanout, "id")],
-  parallel_ids: [get(explicit_parallel, "id"), get(operator_parallel, "id")],
-  choose_ids: [get(explicit_choose, "id"), get(operator_choose, "id")],
-  sequence_ids: [get(nonempty_sequence, "id"), get(repeated_sequence, "id"), get(reordered_sequence, "id"), get(collision_sequence_left, "id"), get(collision_sequence_right, "id")],
-  result_ids: [get(lifted, "id"), get(mapped, "id"), get(mapped_error, "id"), get(bound, "id"), get(operator_bound, "id")],
-  map_error_output_matches: (=)(canonical(type_id(type_evidence(get(get(mapped_error, "output"), "type")))), canonical(type_id(type_evidence(type_tag<core.types.Result<Unit, Int>>())))),
-  actor_ids: [get(agent, "id"), get(dynamic_agent, "id"), get(retry, "id")],
-  run_tool_params: get(run_tool_actor, "params"),
+  source_type_matches: (=)(canonical(type_id(type_evidence(source.output.type))), canonical(type_id(type_evidence(type_tag<Input>())))),
+  compose_ids: [explicit_compose.id, operator_compose.id],
+  then_ids: [explicit_then.id, operator_then.id, operator_before.id],
+  fanout_ids: [explicit_fanout.id, operator_fanout.id],
+  parallel_ids: [explicit_parallel.id, operator_parallel.id],
+  choose_ids: [explicit_choose.id, operator_choose.id],
+  sequence_ids: [nonempty_sequence.id, repeated_sequence.id, reordered_sequence.id, collision_sequence_left.id, collision_sequence_right.id],
+  result_ids: [lifted.id, mapped.id, mapped_error.id, bound.id, operator_bound.id],
+  map_error_output_matches: (=)(canonical(type_id(type_evidence(mapped_error.output.type))), canonical(type_id(type_evidence(type_tag<core.types.Result<Unit, Int>>())))),
+  actor_ids: [agent.id, dynamic_agent.id, retry.id],
+  run_tool_params: run_tool_actor.params,
   policy: policy
 }
 "#,
@@ -1194,7 +1194,7 @@ let configs = agent_shaped("configs")
 let workers = [runtime, configs]
 let task = nefor.graph.source("task", InvestigationInput {{prompt: "Investigate"}})
 let work = nefor.node.then("task-traces", task, nefor.node.sequence({nodes}))
-let actual_id = str(type_id(type_evidence(get(get(work, "output"), "type"))))
+let actual_id = str(type_id(type_evidence(work.output.type)))
 let expected_id = str(type_id(type_evidence(type_tag<List<core.types.Result<nefor.contracts.AgentError, nefor.contracts.TextAnswer>>>())))
 artifact((=)(actual_id, expected_id))
 "#);
@@ -1225,18 +1225,18 @@ let dynamic = nefor.actors.agent<String, Unit, nefor.dynamic.DynamicList<RecordA
 let lookalike = nefor.actors.agent<String, Unit, DynamicList<Record>>("lookalike", resolve, config)
 let ordinary = nefor.actors.agent<String, Unit, Record>("ordinary", resolve, config)
 let text = nefor.actors.agent<String, Unit, nefor.contracts.TextAnswer>("text", resolve, config)
-let actor_for: fn(nefor.graph.Node<Unit, core.types.Result<nefor.contracts.AgentError, nefor.dynamic.DynamicList<RecordAlias>>>, String) -> nefor.graph.Actor = |node, id| => first(filter(((|actor| => (=)(get(actor, "id"), id)): fn(nefor.graph.Actor) -> Bool), get(node, "actors")))
+let actor_for: fn(nefor.graph.Node<Unit, core.types.Result<nefor.contracts.AgentError, nefor.dynamic.DynamicList<RecordAlias>>>, String) -> nefor.graph.Actor = |node, id| => first(filter(((|actor| => (=)(actor.id, id)): fn(nefor.graph.Actor) -> Bool), node.actors))
 let dynamic_actor = actor_for(dynamic, "dynamic.llm")
-let lookalike_actor = first(filter(((|actor| => (=)(get(actor, "id"), "lookalike.llm")): fn(nefor.graph.Actor) -> Bool), get(lookalike, "actors")))
-let ordinary_actor = first(filter(((|actor| => (=)(get(actor, "id"), "ordinary.llm")): fn(nefor.graph.Actor) -> Bool), get(ordinary, "actors")))
-let text_actor = first(filter(((|actor| => (=)(get(actor, "id"), "text.llm")): fn(nefor.graph.Actor) -> Bool), get(text, "actors")))
+let lookalike_actor = first(filter(((|actor| => (=)(actor.id, "lookalike.llm")): fn(nefor.graph.Actor) -> Bool), lookalike.actors))
+let ordinary_actor = first(filter(((|actor| => (=)(actor.id, "ordinary.llm")): fn(nefor.graph.Actor) -> Bool), ordinary.actors))
+let text_actor = first(filter(((|actor| => (=)(actor.id, "text.llm")): fn(nefor.graph.Actor) -> Bool), text.actors))
 artifact {
-  dynamic_factory: get(dynamic_actor, "factory"),
-  dynamic_params: get(dynamic_actor, "params"),
-  lookalike_factory: get(lookalike_actor, "factory"),
-  lookalike_params: get(lookalike_actor, "params"),
-  ordinary_params: get(ordinary_actor, "params"),
-  text_factory: get(text_actor, "factory")
+  dynamic_factory: dynamic_actor.factory,
+  dynamic_params: dynamic_actor.params,
+  lookalike_factory: lookalike_actor.factory,
+  lookalike_params: lookalike_actor.params,
+  ordinary_params: ordinary_actor.params,
+  text_factory: text_actor.factory
 }
 "#,
         json!({}),
@@ -1301,7 +1301,7 @@ let reuse_left = nefor.node.compose("reuse-left", shared, nefor.graph.identity<I
 let reuse_right = nefor.node.compose("reuse-right", shared, nefor.graph.identity<Input>("reuse-right-value"))
 let reuse = nefor.dynamic.traverse("reuse-traverse", nefor.node.fanout("reuse-worker", reuse_left, reuse_right))
 let agent = nefor.dynamic.traverse("agent-traverse", nefor.actors.agent<String, Input, Output>("agent", resolve, config))
-let only_operation<I, O>: fn(nefor.graph.Node<nefor.dynamic.DynamicList<I>, nefor.dynamic.DynamicList<O>>) -> nefor.mag.ProgramOperation = |node| => first(get(node, "operations"))
+let only_operation<I, O>: fn(nefor.graph.Node<nefor.dynamic.DynamicList<I>, nefor.dynamic.DynamicList<O>>) -> nefor.mag.ProgramOperation = |node| => first(node.operations)
 artifact {
   identity: only_operation(identity),
   composition: only_operation(composition),
@@ -1472,7 +1472,7 @@ import nefor.dynamic.{}
 import nefor.graph.{}
 import nefor.mag.{}
 let worker = nefor.graph.source("worker", "value")
-let operation = nefor.graph.instantiate_delta_template("nested", get(worker, "output"), (core.map.empty<String, nefor.mag.TypedCapture>(): Map<String, nefor.mag.TypedCapture>), [], nefor.mag.DeltaTemplate {types: (core.map.empty<String, TypeDescriptor>(): Map<String, TypeDescriptor>), actors: [], routes: [], messages: [], nodes: [], actor_reference_relocations: []})
+let operation = nefor.graph.instantiate_delta_template("nested", worker.output, (core.map.empty<String, nefor.mag.TypedCapture>(): Map<String, nefor.mag.TypedCapture>), [], nefor.mag.DeltaTemplate {types: (core.map.empty<String, TypeDescriptor>(): Map<String, TypeDescriptor>), actors: [], routes: [], messages: [], nodes: [], actor_reference_relocations: []})
 artifact(nefor.dynamic.traverse("bad", nefor.graph.with_operation(worker, operation)))
 "#,
             "nested worker operations are unsupported",
@@ -1589,7 +1589,7 @@ import nefor
 let duration = Timeout.{construction}
 let process = exec("process", ProcessExecParams {{argv: ["true"], cwd: ".", timeout: duration}})
 let shell = script("shell", ShellScriptParams {{script: "true", cwd: ".", timeout: duration}})
-artifact([get(first(get(process, "actors")), "params"), get(first(get(shell, "actors")), "params")])
+artifact([first(process.actors).params, first(shell.actors).params])
 "#
             ),
             json!({}),
@@ -1752,7 +1752,7 @@ let policies = [ToolApprovalPolicy.ReadOnly, ToolApprovalPolicy.Default]
 let config: fn(ToolApprovalPolicy) -> AgentConfig<String> = |policy| => AgentConfig<String> {model: "test", system: "", toolset: Toolset {policy: policy, tools: ["lookup"]}}
 let configs = map(config, policies)
 let nodes = map(((|settings| => agent<String, String, TextAnswer>("worker", resolver, settings)): fn(AgentConfig<String>) -> Node<String, core.types.Result<AgentError, TextAnswer>>), configs)
-artifact {configs: configs, actors: map(((|node| => get(node, "actors")): fn(Node<String, core.types.Result<AgentError, TextAnswer>>) -> List<nefor.graph.Actor>), nodes)}
+artifact {configs: configs, actors: map(((|node| => node.actors): fn(Node<String, core.types.Result<AgentError, TextAnswer>>) -> List<nefor.graph.Actor>), nodes)}
 "#.replace("import core.map.{}", "import core.map.{}\nimport core.types.{}\nimport nefor.graph.{}").as_str(), json!({}));
     // The policy is one value from authoring to the actor that makes the
     // agent's tool calls: nothing normalizes or reinterprets it on the way.
@@ -2057,8 +2057,8 @@ type Input {value: String}
 let fanout = nefor.dynamic.traverse("fanout", nefor.node.fanout("worker", nefor.graph.identity<Input>("left"), nefor.graph.identity<Input>("right")))
 let sequence = nefor.dynamic.traverse("sequence", nefor.node.sequence([nefor.graph.identity<Input>("first"), nefor.graph.identity<Input>("second")]))
 artifact {
-  fanout: get(first(get(fanout, "operations")), "template"),
-  sequence: get(first(get(sequence, "operations")), "template"),
+  fanout: first(fanout.operations).template,
+  sequence: first(sequence.operations).template,
 }
 "#,
         json!({}),

@@ -21,9 +21,9 @@ let turn = named.subgraph(raw, [], [named.wire_output("calls", calls)])
 let execute = named.subgraph(executor, [named.whole_input("calls", executor)], [])
 let call_route = named.edge(turn, "calls", execute, "calls")
 let prompt = named.input_alternative("prompt", raw, "Left")
-let entry = g.input_with_steps(type_tag<String>(), get(prompt, "steps"), input)
+let entry = g.input_with_steps(type_tag<String>(), prompt.steps, input)
 // Route calls into the real executor; join its ToolHandle with the answer
 // at the terminal instead of returning the handle to the model.
 let pair = raw *** executor
-let joined = g.node_with_operations_and_nodes("joined", "ordinary", get(pair, "actors"), named.routes(call_route), [], [], get(pair, "nodes"), entry, get(pair, "output"))
+let joined = g.node_with_operations_and_nodes("joined", "ordinary", pair.actors, named.routes(call_route), [], [], pair.nodes, entry, pair.output)
 compile_graph(source("prompt", "A") >>> joined)

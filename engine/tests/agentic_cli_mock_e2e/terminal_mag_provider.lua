@@ -6,7 +6,7 @@ let first_step = script("runtime-warmup", ShellScriptParams {script: "true", cwd
 let second = script("runtime-warmup-check", ShellScriptParams {script: "true", cwd: ".", timeout: Timeout.Seconds(3)})
 let pair = first_step *> second
 // Declare the two actual shell actors as one authored leaf, with no logical children.
-let warmup = assoc(pair, "nodes", [nefor.graph.logical_node(["setup"], nefor.graph.actor_ids(get(pair, "actors")))])
+let warmup = assoc(pair, "nodes", [nefor.graph.logical_node(["setup"], nefor.graph.actor_ids(pair.actors))])
 let prepare = rename("prepare-label", warmup)
 let produce = rename("publish-label", script("runtime-output", ShellScriptParams {
   script: "printf 'terminal-witness-body'",

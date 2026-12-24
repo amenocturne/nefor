@@ -33,7 +33,7 @@ let starts_workflows: Option<String> = if not(contains_string(keys(manifest), "s
 
 // The tool of this toolset that starts workflows, if it has it.
 let workflow_tool: fn(nefor.contracts.Toolset) -> Option<String> = |toolset| => match starts_workflows {
-  case Some(name) => if contains_string(get(toolset, "tools"), name) then Option<String>.Some(name) else Option<String>.None,
+  case Some(name) => if contains_string(toolset.tools, name) then Option<String>.Some(name) else Option<String>.None,
   case None => Option<String>.None,
 }
 

@@ -18,7 +18,7 @@ let and_then_anonymous<I, E, A, B>: fn(String, nefor.graph.Node<I, core.types.Re
 let and_then<I, E, A, B>: fn(String, nefor.graph.Node<I, core.types.Result<E, A>>, nefor.graph.Node<A, core.types.Result<E, B>>) -> nefor.graph.Node<I, core.types.Result<E, B>> = |id, left, right| => nefor.node.named(id, and_then_anonymous(id, left, right))
 let map_anonymous<I, E, A, B>: fn(String, nefor.graph.Node<I, core.types.Result<E, A>>, nefor.graph.Node<A, B>) -> nefor.graph.Node<I, core.types.Result<E, B>> = |id, result_node, value_node| => and_then_anonymous(id, result_node, lift_anonymous<A, E, B>(id, value_node))
 let map_named<I, E, A, B>: fn(String, nefor.graph.Node<I, core.types.Result<E, A>>, nefor.graph.Node<A, B>) -> nefor.graph.Node<I, core.types.Result<E, B>> = |id, result_node, value_node| => nefor.node.named(id, map_anonymous(id, result_node, value_node))
-let map<I, E, A, B>: fn(nefor.graph.Node<I, core.types.Result<E, A>>, nefor.graph.Node<A, B>) -> nefor.graph.Node<I, core.types.Result<E, B>> = |result_node, value_node| => map_anonymous(get(result_node, "id"), result_node, value_node)
+let map<I, E, A, B>: fn(nefor.graph.Node<I, core.types.Result<E, A>>, nefor.graph.Node<A, B>) -> nefor.graph.Node<I, core.types.Result<E, B>> = |result_node, value_node| => map_anonymous(result_node.id, result_node, value_node)
 
 let map_error_anonymous<I, E, F, A>: fn(String, nefor.graph.Node<I, core.types.Result<E, A>>, nefor.graph.Node<E, F>) -> nefor.graph.Node<I, core.types.Result<F, A>> = |id, result_node, error_node| => {
   let mapped_error = nefor.node.compose(id, error_node, nefor.node.pack_adt<F, core.types.Result<F, A>>(id, "Error"))
@@ -27,5 +27,5 @@ let map_error_anonymous<I, E, F, A>: fn(String, nefor.graph.Node<I, core.types.R
   nefor.node.compose(id, result_node, branch)
 }
 let map_error_named<I, E, F, A>: fn(String, nefor.graph.Node<I, core.types.Result<E, A>>, nefor.graph.Node<E, F>) -> nefor.graph.Node<I, core.types.Result<F, A>> = |id, result_node, error_node| => nefor.node.named(id, map_error_anonymous(id, result_node, error_node))
-let map_error<I, E, F, A>: fn(nefor.graph.Node<I, core.types.Result<E, A>>, nefor.graph.Node<E, F>) -> nefor.graph.Node<I, core.types.Result<F, A>> = |result_node, error_node| => map_error_anonymous(get(result_node, "id"), result_node, error_node)
-let `>=>`<I, E, A, B>: fn(nefor.graph.Node<I, core.types.Result<E, A>>, nefor.graph.Node<A, core.types.Result<E, B>>) -> nefor.graph.Node<I, core.types.Result<E, B>> = |left, right| => and_then_anonymous(get(left, "id"), left, right)
+let map_error<I, E, F, A>: fn(nefor.graph.Node<I, core.types.Result<E, A>>, nefor.graph.Node<E, F>) -> nefor.graph.Node<I, core.types.Result<F, A>> = |result_node, error_node| => map_error_anonymous(result_node.id, result_node, error_node)
+let `>=>`<I, E, A, B>: fn(nefor.graph.Node<I, core.types.Result<E, A>>, nefor.graph.Node<A, core.types.Result<E, B>>) -> nefor.graph.Node<I, core.types.Result<E, B>> = |left, right| => and_then_anonymous(left.id, left, right)

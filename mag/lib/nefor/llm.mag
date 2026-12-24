@@ -57,18 +57,18 @@ let output_contract: fn(TypeDescriptor) -> OutputContract = |descriptor| => {
 }
 
 let llm_params: fn(AgentSpec, TypeDescriptor) -> LlmParams = |config, output| =>
-  LlmParams {root_conversation: false, live_report: false, compaction_policy: get(config, "compaction_policy"), model: get(config, "model"), provider: get(config, "provider"), reasoning_effort: get(config, "reasoning_effort"), model_profile: get(config, "model_profile"), system: get(config, "system"), tools: get(get(config, "toolset"), "tools"), tool_approval_policy: get(get(config, "toolset"), "policy"), output_type: type_id(output), error_type: type_id(type_evidence(type_tag<nefor.contracts.AgentError>())), provider_error_type: type_id(type_evidence(type_tag<nefor.contracts.ProviderError>()))}
+  LlmParams {root_conversation: false, live_report: false, compaction_policy: config.compaction_policy, model: config.model, provider: config.provider, reasoning_effort: config.reasoning_effort, model_profile: config.model_profile, system: config.system, tools: config.toolset.tools, tool_approval_policy: config.toolset.policy, output_type: type_id(output), error_type: type_id(type_evidence(type_tag<nefor.contracts.AgentError>())), provider_error_type: type_id(type_evidence(type_tag<nefor.contracts.ProviderError>()))}
 
 let structured_params: fn(AgentSpec, TypeDescriptor, OutputContract) -> StructuredOutputParams = |config, output, contract| => {
   let base = llm_params(config, output)
-  let schema = match contract {case Ordinary(value) => get(value, "schema"), case Dynamic(value) => get(value, "schema")}
+  let schema = match contract {case Ordinary(value) => value.schema, case Dynamic(value) => value.schema}
   let dynamic = match contract {case Ordinary(_) => false, case Dynamic(_) => true}
-  let item = match contract {case Ordinary(value) => get(value, "descriptor"), case Dynamic(value) => get(value, "item")}
+  let item = match contract {case Ordinary(value) => value.descriptor, case Dynamic(value) => value.item}
   StructuredOutputParams {
-    compaction_policy: get(base, "compaction_policy"), model: get(base, "model"), provider: get(base, "provider"),
-    reasoning_effort: get(base, "reasoning_effort"), model_profile: get(base, "model_profile"), system: get(base, "system"),
-    tools: get(base, "tools"), tool_approval_policy: get(base, "tool_approval_policy"), schema: schema,
-    output_type: get(base, "output_type"), error_type: get(base, "error_type"), provider_error_type: get(base, "provider_error_type"),
+    compaction_policy: base.compaction_policy, model: base.model, provider: base.provider,
+    reasoning_effort: base.reasoning_effort, model_profile: base.model_profile, system: base.system,
+    tools: base.tools, tool_approval_policy: base.tool_approval_policy, schema: schema,
+    output_type: base.output_type, error_type: base.error_type, provider_error_type: base.provider_error_type,
     dynamic: dynamic, draft_collection: (=)(type_constructor(output), type_constructor(type_evidence(type_tag<nefor.dynamic.Draft<Unit>>()))), dynamic_item_type: type_id(item), dynamic_item_descriptor: item,
   }
 }
@@ -127,14 +127,14 @@ let model_with_contract<I, O>: fn(String, AgentSpec, ModelPorts, OutputContract)
   let output = type_evidence(type_tag<O>())
   let outcome = type_tag<core.types.Result<nefor.contracts.AgentError, O>>()
   let text = (=)(canonical(type_id(output)), canonical(type_id(type_evidence(type_tag<nefor.contracts.TextAnswer>()))))
-  let toolset = get(config, "toolset")
-  let has_tools = not((=)(count(get(toolset, "tools")), 0))
+  let toolset = config.toolset
+  let has_tools = not((=)(count(toolset.tools), 0))
   // Profiles carry a placeholder Disabled policy until the run resolves them.
   // Projected products still carry their ordered messages on the adapter envelope.
-  let direct = if not(literal) then false else if get(get(config, "model_profile"), "present") then false else
-    if (=)(get(config, "provider"), "") then false else if (=)(get(config, "model"), "") then false else
-    if get(ports, "options") then false else if get(ports, "completed") then false else if get(ports, "cancelled") then false else
-    match get(config, "compaction_policy") {case Disabled(_) => true, case Thresholds(_) => false}
+  let direct = if not(literal) then false else if config.model_profile.present then false else
+    if (=)(config.provider, "") then false else if (=)(config.model, "") then false else
+    if ports.options then false else if ports.completed then false else if ports.cancelled then false else
+    match config.compaction_policy {case Disabled(_) => true, case Thresholds(_) => false}
   let feedback = if has_tools then true else if text then not(direct) else false
   let input = nefor.graph.port(id, type_tag<ModelInput>(), if feedback then "nefor.model.Input" else "nefor.model.Prompt")
   let stock_turn = if text then feedback else false
@@ -144,11 +144,11 @@ let model_with_contract<I, O>: fn(String, AgentSpec, ModelPorts, OutputContract)
   let applied = branch<_, nefor.turn.GenerationSelection>(event, "OptionsApplied")
   let completed = if stock_turn then successful_completion<O>(event) else nefor.graph.port(id, type_tag<Unit>(), "nefor.turn.Completed")
   let cancelled = if stock_turn then branch<_, nefor.turn.Cancelled>(event, "Cancelled") else nefor.graph.port(id, type_tag<nefor.turn.Cancelled>(), "nefor.turn.Cancelled")
-  let selected = get(ports, "options")
+  let selected = ports.options
   // Only a stock turn answers an options input with a value.
   let acknowledged = if selected then stock_turn else false
-  let completion = get(ports, "completed")
-  let cancellation = get(ports, "cancelled")
+  let completion = ports.completed
+  let cancellation = ports.cancelled
   let outputs = if stock_turn then [nefor.graph.store_port(event)] else concat([nefor.graph.store_port(answer)], concat(if cancellation then [nefor.graph.store_port(cancelled)] else ([]: List<nefor.graph.StoredPort>), concat(
     if completion then [nefor.graph.store_port(completed)] else ([]: List<nefor.graph.StoredPort>),
     if feedback then [nefor.graph.store_port(calls)] else ([]: List<nefor.graph.StoredPort>))))
@@ -168,15 +168,15 @@ let model_with_contract<I, O>: fn(String, AgentSpec, ModelPorts, OutputContract)
     let tools = nefor.tools.tools(str(id, ".tools"), toolset)
     let executor = named.subgraph(tools, [named.whole_input("calls", tools)], [named.whole_output("handle", tools)])
     let edges = [named.edge(model_ports, "calls", executor, "calls"), round_edge(executor, "handle", model_ports, "results")]
-    nefor.graph.node(id, "ordinary", concat([actor], get(tools, "actors")), flat_map(named.routes, edges), [], input, answer)
+    nefor.graph.node(id, "ordinary", concat([actor], tools.actors), flat_map(named.routes, edges), [], input, answer)
   } else turn
   let literal = (=)(canonical(type_id(type_evidence(type_tag<I>()))), canonical(type_id(type_evidence(type_tag<String>()))))
   let step = nefor.graph.into_pack(type_evidence(type_tag<ModelInput>()), if literal then "Left" else "Projected")
   let scope: nefor.graph.Node<I, core.types.Result<nefor.contracts.AgentError, O>> = if literal then {
-    nefor.graph.node(id, "ordinary", get(body, "actors"), get(body, "routes"), [], nefor.graph.input_with_steps(type_tag<I>(), [step], input), answer)
+    nefor.graph.node(id, "ordinary", body.actors, body.routes, [], nefor.graph.input_with_steps(type_tag<I>(), [step], input), answer)
   } else {
     let projection = prompt_projection<I>(str(id, ".prompt"))
-    let entry = nefor.graph.node(id, "ordinary", get(body, "actors"), get(body, "routes"), [], nefor.graph.input_with_steps(type_tag<nefor.contracts.ProviderInput>(), [step], input), answer)
+    let entry = nefor.graph.node(id, "ordinary", body.actors, body.routes, [], nefor.graph.input_with_steps(type_tag<nefor.contracts.ProviderInput>(), [step], input), answer)
     compose(id, projection, entry)
   }
   let inputs = concat([named.whole_input("prompt", scope), named.input_alternative("begin", turn, "Begin"), named.input_alternative("projected", turn, "Messages"), named.input_alternative("followup", turn, "Followup")], concat(if cancellation then [named.input_alternative("cancel", turn, "Cancel")] else ([]: List<named.InputPort>), concat(
@@ -199,7 +199,7 @@ let live_text_model_with_conversation: fn(String, AgentSpec, Bool) -> named.Name
   let base = llm_params(config, type_evidence(type_tag<nefor.contracts.TextAnswer>()))
   let params = assoc(assoc(base, "root_conversation", root_conversation), "live_report", true)
   let raw = nefor.graph.actor(id, "nefor.factory.model-turn", [type_evidence(type_tag<ModelAnswer>())], params, nefor.graph.store_port(input), [nefor.graph.store_port(event)])
-  let actor = nefor.graph.with_stock_toolset(raw, get(config, "toolset"))
+  let actor = nefor.graph.with_stock_toolset(raw, config.toolset)
   let node = nefor.graph.node(id, "ordinary", [actor], [], [], input, report)
   named.subgraph(node, [named.input_alternative("begin", node, "Begin"), named.input_alternative("steer", node, "Steer"), named.input_alternative("cancel", node, "StopTurn"), named.input_alternative("tool_results", node, "Right")], [named.whole_output("report", node), named.wire_output("tool_calls", calls)])
 }

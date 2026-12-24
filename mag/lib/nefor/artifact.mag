@@ -6,19 +6,19 @@ import nefor.mag.{}
 
 let emit_program: fn(nefor.graph.Graph) -> Artifact = |graph| => {
   let initial = nefor.graph.lower_program(graph)
-  artifact(nefor.mag.program_envelope(initial, get(nefor.graph.analyze_graph(graph), "graph_operations")))
+  artifact(nefor.mag.program_envelope(initial, nefor.graph.analyze_graph(graph).graph_operations))
 }
 
 let compile_graph_value: fn(nefor.graph.Graph) -> Artifact = |graph| => {
   let checked = nefor.graph.validate(graph, host_input("factory_contracts", type_tag<List<nefor.graph.FactoryContract>>()))
-  match checked { case Valid(valid) => emit_program(valid), case Invalid(invalid) => fail(get(invalid, "errors")) }
+  match checked { case Valid(valid) => emit_program(valid), case Invalid(invalid) => fail(invalid.errors) }
 }
 
 let compile: fn(fn(nefor.graph.Graph) -> nefor.graph.Graph) -> Artifact = |transform| =>
   compile_graph_value(transform(nefor.graph.empty_graph))
 
 let output_id_taken<O>: fn(nefor.graph.Node<Unit, O>, String) -> Bool = |terminal, candidate| =>
-  not((=)(count(filter(((|node| => nefor.graph.serialized_equal(get(node, "path"), [candidate])) : fn(nefor.graph.LogicalNode) -> Bool), get(terminal, "nodes"))), 0))
+  not((=)(count(filter(((|node| => nefor.graph.serialized_equal(node.path, [candidate])) : fn(nefor.graph.LogicalNode) -> Bool), terminal.nodes)), 0))
 
 let fresh_output_id<O>: fn(nefor.graph.Node<Unit, O>, String) -> String = |terminal, candidate| =>
   if output_id_taken(terminal, candidate) then fresh_output_id(terminal, str(candidate, "-")) else candidate
