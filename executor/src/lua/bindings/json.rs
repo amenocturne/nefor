@@ -11,7 +11,7 @@
 //!
 //! Invalid JSON and a value JSON cannot hold are errors to check, not raised.
 //! JSON `null` decodes to a sentinel, so `nil` always means an error. The
-//! MAG kernel and the mock plugin install the same contract in their VMs.
+//! MAG kernel installs the same contract in its VM.
 
 use mlua::{Lua, LuaSerdeExt, Table, Value};
 
