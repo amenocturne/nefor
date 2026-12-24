@@ -6,10 +6,7 @@
 
 use mag::schema::{SchemaField, SchemaType, TypeSchema, SCHEMA_VERSION};
 use openai_provider::openai::{Message, ReasoningContinuation};
-use openai_provider::stream::{
-    list_models, run_chat_stream, run_chat_stream_with_retry_progress,
-    run_chat_stream_with_retry_progress_and_format, RetryProgress, StreamError,
-};
+use openai_provider::stream::{list_models, run_chat_stream, ChatCall, RetryProgress, StreamError};
 use std::net::SocketAddr;
 use std::sync::{
     atomic::{AtomicUsize, Ordering},
@@ -45,16 +42,14 @@ async fn successful_non_sse_json_response_fails_clearly() {
     });
 
     let error = run_chat_stream(
-        &reqwest::Client::new(),
-        &retry_policy(),
-        &format!("http://{addr}/v1/chat/completions"),
-        None,
-        "Authorization",
-        "fixture-model",
-        &[Message::user("fixture")],
-        None,
-        None,
-        CancellationToken::new(),
+        ChatCall::new(
+            &reqwest::Client::new(),
+            &retry_policy(),
+            &format!("http://{addr}/v1/chat/completions"),
+            "fixture-model",
+            &[Message::user("fixture")],
+        ),
+        |_| {},
         |_| {},
         |_| {},
     )
@@ -139,18 +134,17 @@ async fn structured_request_has_object_root_and_decodes_successful_response() {
         }
     });
     let client = reqwest::Client::new();
-    let outcome = run_chat_stream_with_retry_progress_and_format(
-        &client,
-        &retry_policy(),
-        &format!("http://{addr}/v1/chat/completions"),
-        None,
-        "Authorization",
-        "fake-model",
-        &[Message::user("answer")],
-        None,
-        None,
-        Some(&response_format),
-        CancellationToken::new(),
+    let outcome = run_chat_stream(
+        ChatCall {
+            response_format: Some(&response_format),
+            ..ChatCall::new(
+                &client,
+                &retry_policy(),
+                &format!("http://{addr}/v1/chat/completions"),
+                "fake-model",
+                &[Message::user("answer")],
+            )
+        },
         |_| {},
         |_| {},
         |_| {},
@@ -204,17 +198,9 @@ async fn chat_stream_retries_transient_500_then_succeeds() {
 
     let mut deltas: Vec<String> = Vec::new();
     let outcome = run_chat_stream(
-        &client,
-        &retry_policy(),
-        &endpoint,
-        None,
-        "Authorization",
-        "test-model",
-        &messages,
-        None,
-        None,
-        CancellationToken::new(),
+        ChatCall::new(&client, &retry_policy(), &endpoint, "test-model", &messages),
         |d| deltas.push(d.to_owned()),
+        |_| {},
         |_| {},
     )
     .await
@@ -266,17 +252,14 @@ async fn chat_stream_retries_sse_transport_loss_before_output() {
 
     let mut deltas = Vec::new();
     let mut progress = Vec::new();
-    let outcome = run_chat_stream_with_retry_progress(
-        &reqwest::Client::new(),
-        &retry_policy(),
-        &format!("http://{addr}/v1/chat/completions"),
-        None,
-        "Authorization",
-        "fixture-model",
-        &[Message::user("fixture")],
-        None,
-        None,
-        CancellationToken::new(),
+    let outcome = run_chat_stream(
+        ChatCall::new(
+            &reqwest::Client::new(),
+            &retry_policy(),
+            &format!("http://{addr}/v1/chat/completions"),
+            "fixture-model",
+            &[Message::user("fixture")],
+        ),
         |text| deltas.push(text.to_owned()),
         |_| {},
         |retry| progress.push(retry),
@@ -341,17 +324,14 @@ async fn silent_response_is_reported_and_retried() {
         let mut progress = Vec::new();
         let outcome = tokio::time::timeout(
             std::time::Duration::from_secs(5),
-            run_chat_stream_with_retry_progress(
-                &reqwest::Client::new(),
-                &policy,
-                &format!("http://{addr}/v1/chat/completions"),
-                None,
-                "Authorization",
-                "test-model",
-                &[Message::user("hello")],
-                None,
-                None,
-                CancellationToken::new(),
+            run_chat_stream(
+                ChatCall::new(
+                    &reqwest::Client::new(),
+                    &policy,
+                    &format!("http://{addr}/v1/chat/completions"),
+                    "test-model",
+                    &[Message::user("hello")],
+                ),
                 |_| {},
                 |_| {},
                 |notice| progress.push(notice.failure_message),
@@ -405,17 +385,8 @@ async fn chat_stream_retries_429_then_succeeds_and_reports_progress() {
     let messages = vec![Message::user("hello")];
 
     let mut progress = Vec::new();
-    let outcome = run_chat_stream_with_retry_progress(
-        &client,
-        &retry_policy(),
-        &endpoint,
-        None,
-        "Authorization",
-        "test-model",
-        &messages,
-        None,
-        None,
-        CancellationToken::new(),
+    let outcome = run_chat_stream(
+        ChatCall::new(&client, &retry_policy(), &endpoint, "test-model", &messages),
         |_| {},
         |_| {},
         |p| progress.push(p),
@@ -461,17 +432,14 @@ async fn chat_stream_does_not_retry_quota_denial() {
     });
 
     let mut progress = Vec::new();
-    let error = run_chat_stream_with_retry_progress(
-        &reqwest::Client::new(),
-        &retry_policy(),
-        &format!("http://{addr}/v1/chat/completions"),
-        None,
-        "Authorization",
-        "fixture-model",
-        &[Message::user("fixture")],
-        None,
-        None,
-        CancellationToken::new(),
+    let error = run_chat_stream(
+        ChatCall::new(
+            &reqwest::Client::new(),
+            &retry_policy(),
+            &format!("http://{addr}/v1/chat/completions"),
+            "fixture-model",
+            &[Message::user("fixture")],
+        ),
         |_| {},
         |_| {},
         |retry| progress.push(retry),
@@ -525,17 +493,8 @@ async fn chat_stream_429_retry_respects_retry_after_seconds() {
 
     let mut progress: Vec<RetryProgress> = Vec::new();
     let started = std::time::Instant::now();
-    let outcome = run_chat_stream_with_retry_progress(
-        &client,
-        &retry_policy(),
-        &endpoint,
-        None,
-        "Authorization",
-        "test-model",
-        &messages,
-        None,
-        None,
-        CancellationToken::new(),
+    let outcome = run_chat_stream(
+        ChatCall::new(&client, &retry_policy(), &endpoint, "test-model", &messages),
         |_| {},
         |_| {},
         |p| progress.push(p),
@@ -593,17 +552,8 @@ async fn chat_stream_429_past_retry_after_does_not_shorten_local_backoff() {
     let messages = vec![Message::user("hello")];
 
     let mut progress: Vec<RetryProgress> = Vec::new();
-    let outcome = run_chat_stream_with_retry_progress(
-        &client,
-        &retry_policy(),
-        &endpoint,
-        None,
-        "Authorization",
-        "test-model",
-        &messages,
-        None,
-        None,
-        CancellationToken::new(),
+    let outcome = run_chat_stream(
+        ChatCall::new(&client, &retry_policy(), &endpoint, "test-model", &messages),
         |_| {},
         |_| {},
         |p| progress.push(p),
@@ -651,17 +601,11 @@ async fn chat_stream_cancellation_during_backoff_interrupts_without_second_reque
 
     let outcome = tokio::time::timeout(
         std::time::Duration::from_secs(5),
-        run_chat_stream_with_retry_progress(
-            &client,
-            &retry_policy(),
-            &endpoint,
-            None,
-            "Authorization",
-            "test-model",
-            &messages,
-            None,
-            None,
-            cancel,
+        run_chat_stream(
+            ChatCall {
+                cancel,
+                ..ChatCall::new(&client, &retry_policy(), &endpoint, "test-model", &messages)
+            },
             |_| {},
             |_| {},
             move |_| cancel_from_progress.cancel(),
@@ -706,17 +650,9 @@ async fn streaming_emits_deltas_then_end() {
 
     let mut deltas: Vec<String> = Vec::new();
     let outcome = run_chat_stream(
-        &client,
-        &retry_policy(),
-        &endpoint,
-        None,
-        "Authorization",
-        "test-model",
-        &messages,
-        None,
-        None,
-        CancellationToken::new(),
+        ChatCall::new(&client, &retry_policy(), &endpoint, "test-model", &messages),
         |d| deltas.push(d.to_owned()),
+        |_| {},
         |_| {},
     )
     .await
@@ -756,17 +692,9 @@ async fn completed_chunked_stream_tolerates_missing_http_terminator() {
 
     let mut deltas: Vec<String> = Vec::new();
     let outcome = run_chat_stream(
-        &client,
-        &retry_policy(),
-        &endpoint,
-        None,
-        "Authorization",
-        "test-model",
-        &messages,
-        None,
-        None,
-        CancellationToken::new(),
+        ChatCall::new(&client, &retry_policy(), &endpoint, "test-model", &messages),
         |d| deltas.push(d.to_owned()),
+        |_| {},
         |_| {},
     )
     .await
@@ -799,16 +727,8 @@ async fn incomplete_chunked_stream_still_errors_without_finish_reason() {
     let messages = vec![Message::user("hello")];
 
     let err = run_chat_stream(
-        &client,
-        &retry_policy(),
-        &endpoint,
-        None,
-        "Authorization",
-        "test-model",
-        &messages,
-        None,
-        None,
-        CancellationToken::new(),
+        ChatCall::new(&client, &retry_policy(), &endpoint, "test-model", &messages),
+        |_| {},
         |_| {},
         |_| {},
     )
@@ -848,16 +768,14 @@ async fn request_failure_emits_turn_error() {
     let messages = vec![Message::user("hi")];
 
     let err = run_chat_stream(
-        &client,
-        &retry_policy(),
-        &endpoint,
-        None,
-        "Authorization",
-        "nonexistent",
-        &messages,
-        None,
-        None,
-        CancellationToken::new(),
+        ChatCall::new(
+            &client,
+            &retry_policy(),
+            &endpoint,
+            "nonexistent",
+            &messages,
+        ),
+        |_| {},
         |_| {},
         |_| {},
     )
@@ -928,16 +846,14 @@ async fn chat_completion_uses_passed_in_model_not_a_default() {
     let endpoint = format!("http://{}/v1/chat/completions", addr);
     let messages = vec![Message::user("hi")];
     let _ = run_chat_stream(
-        &client,
-        &retry_policy(),
-        &endpoint,
-        None,
-        "Authorization",
-        "the-active-model",
-        &messages,
-        None,
-        None,
-        CancellationToken::new(),
+        ChatCall::new(
+            &client,
+            &retry_policy(),
+            &endpoint,
+            "the-active-model",
+            &messages,
+        ),
+        |_| {},
         |_| {},
         |_| {},
     )
@@ -1032,16 +948,11 @@ async fn unauthorized_response_yields_unauthorized_variant() {
     let messages = vec![Message::user("hi")];
 
     let err = run_chat_stream(
-        &client,
-        &retry_policy(),
-        &endpoint,
-        Some("badkey"),
-        "Authorization",
-        "any-model",
-        &messages,
-        None,
-        None,
-        CancellationToken::new(),
+        ChatCall {
+            api_key: Some("badkey"),
+            ..ChatCall::new(&client, &retry_policy(), &endpoint, "any-model", &messages)
+        },
+        |_| {},
         |_| {},
         |_| {},
     )
@@ -1088,16 +999,8 @@ async fn streaming_assembles_tool_call_from_fragmented_deltas() {
     let messages = vec![Message::user("read /tmp/foo.txt")];
 
     let outcome = run_chat_stream(
-        &client,
-        &retry_policy(),
-        &endpoint,
-        None,
-        "Authorization",
-        "test-model",
-        &messages,
-        None,
-        None,
-        CancellationToken::new(),
+        ChatCall::new(&client, &retry_policy(), &endpoint, "test-model", &messages),
+        |_| {},
         |_| {},
         |_| {},
     )
@@ -1183,16 +1086,11 @@ async fn request_body_carries_tools_array_when_present() {
     })];
 
     let _ = run_chat_stream(
-        &client,
-        &retry_policy(),
-        &endpoint,
-        None,
-        "Authorization",
-        "any-model",
-        &messages,
-        Some(&tools_array),
-        None,
-        CancellationToken::new(),
+        ChatCall {
+            tools: Some(&tools_array),
+            ..ChatCall::new(&client, &retry_policy(), &endpoint, "any-model", &messages)
+        },
+        |_| {},
         |_| {},
         |_| {},
     )
@@ -1274,16 +1172,8 @@ async fn request_body_omits_tools_when_none_attached() {
     let messages = vec![Message::user("hi")];
 
     let _ = run_chat_stream(
-        &client,
-        &retry_policy(),
-        &endpoint,
-        None,
-        "Authorization",
-        "any-model",
-        &messages,
-        None,
-        None,
-        CancellationToken::new(),
+        ChatCall::new(&client, &retry_policy(), &endpoint, "any-model", &messages),
+        |_| {},
         |_| {},
         |_| {},
     )
@@ -1334,16 +1224,17 @@ async fn http_400_with_tools_unsupported_signature_yields_dedicated_variant() {
     })];
 
     let err = run_chat_stream(
-        &client,
-        &retry_policy(),
-        &endpoint,
-        None,
-        "Authorization",
-        "translategemma",
-        &messages,
-        Some(&tools_array),
-        None,
-        CancellationToken::new(),
+        ChatCall {
+            tools: Some(&tools_array),
+            ..ChatCall::new(
+                &client,
+                &retry_policy(),
+                &endpoint,
+                "translategemma",
+                &messages,
+            )
+        },
+        |_| {},
         |_| {},
         |_| {},
     )
@@ -1389,16 +1280,8 @@ async fn http_400_without_tools_in_request_falls_through_to_http_error() {
     let messages = vec![Message::user("hi")];
 
     let err = run_chat_stream(
-        &client,
-        &retry_policy(),
-        &endpoint,
-        None,
-        "Authorization",
-        "some-model",
-        &messages,
-        None,
-        None,
-        CancellationToken::new(),
+        ChatCall::new(&client, &retry_policy(), &endpoint, "some-model", &messages),
+        |_| {},
         |_| {},
         |_| {},
     )
@@ -1448,16 +1331,11 @@ async fn http_400_with_unrelated_message_falls_through_to_http_error() {
     })];
 
     let err = run_chat_stream(
-        &client,
-        &retry_policy(),
-        &endpoint,
-        None,
-        "Authorization",
-        "any-model",
-        &messages,
-        Some(&tools_array),
-        None,
-        CancellationToken::new(),
+        ChatCall {
+            tools: Some(&tools_array),
+            ..ChatCall::new(&client, &retry_policy(), &endpoint, "any-model", &messages)
+        },
+        |_| {},
         |_| {},
         |_| {},
     )
@@ -1498,22 +1376,20 @@ async fn run_scripted_stream(
     let mut deltas = Vec::new();
     let mut reasoning = Vec::new();
     let result = run_chat_stream(
-        &reqwest::Client::new(),
-        &retry_policy(),
-        &format!("http://{addr}/v1/chat/completions"),
-        None,
-        "Authorization",
-        "fixture-model",
-        &[Message::user("fixture")],
-        None,
-        None,
-        CancellationToken::new(),
+        ChatCall::new(
+            &reqwest::Client::new(),
+            &retry_policy(),
+            &format!("http://{addr}/v1/chat/completions"),
+            "fixture-model",
+            &[Message::user("fixture")],
+        ),
         |text| deltas.push(text.to_owned()),
         |event| {
             if let openai_provider::stream::ReasoningEvent::Delta(text) = event {
                 reasoning.push(text.to_owned());
             }
         },
+        |_| {},
     )
     .await;
     server.await.expect("server");
@@ -1582,17 +1458,18 @@ async fn cancellation_before_usage_does_not_fabricate_accounting() {
     let cancel = CancellationToken::new();
     let cancel_after_delta = cancel.clone();
     let outcome = run_chat_stream(
-        &reqwest::Client::new(),
-        &retry_policy(),
-        &format!("http://{addr}/v1/chat/completions"),
-        None,
-        "Authorization",
-        "fixture-model",
-        &[Message::user("fixture")],
-        None,
-        None,
-        cancel,
+        ChatCall {
+            cancel,
+            ..ChatCall::new(
+                &reqwest::Client::new(),
+                &retry_policy(),
+                &format!("http://{addr}/v1/chat/completions"),
+                "fixture-model",
+                &[Message::user("fixture")],
+            )
+        },
         move |_| cancel_after_delta.cancel(),
+        |_| {},
         |_| {},
     )
     .await
@@ -1632,16 +1509,17 @@ async fn terminal_usage_and_completion_id_survive_cancellation_before_done() {
         cancel_after_usage.cancel();
     });
     let outcome = run_chat_stream(
-        &reqwest::Client::new(),
-        &retry_policy(),
-        &format!("http://{addr}/v1/chat/completions"),
-        None,
-        "Authorization",
-        "fixture-model",
-        &[Message::user("fixture")],
-        None,
-        None,
-        cancel,
+        ChatCall {
+            cancel,
+            ..ChatCall::new(
+                &reqwest::Client::new(),
+                &retry_policy(),
+                &format!("http://{addr}/v1/chat/completions"),
+                "fixture-model",
+                &[Message::user("fixture")],
+            )
+        },
+        |_| {},
         |_| {},
         |_| {},
     )
@@ -1989,17 +1867,14 @@ async fn scripted_retry_ledger(
     let (progress_tx, mut progress_rx) = tokio::sync::mpsc::unbounded_channel();
     let start = tokio::time::Instant::now();
     let mut completion = tokio::spawn(async move {
-        run_chat_stream_with_retry_progress(
-            &reqwest::Client::new(),
-            &rounds_policy(attempts_per_round, rounds),
-            &format!("http://{addr}/v1/chat/completions"),
-            None,
-            "Authorization",
-            "fixture-model",
-            &[Message::user("same logical request")],
-            None,
-            None,
-            CancellationToken::new(),
+        run_chat_stream(
+            ChatCall::new(
+                &reqwest::Client::new(),
+                &rounds_policy(attempts_per_round, rounds),
+                &format!("http://{addr}/v1/chat/completions"),
+                "fixture-model",
+                &[Message::user("same logical request")],
+            ),
             |_| {},
             |_| {},
             move |notice| {
@@ -2257,17 +2132,17 @@ async fn cancellation_interrupts_stalled_headers_error_body_and_wrong_content_ty
             }
         });
         let completion = tokio::spawn(async move {
-            run_chat_stream_with_retry_progress(
-                &reqwest::Client::new(),
-                &rounds_policy(2, 2),
-                &format!("http://{addr}/v1/chat/completions"),
-                None,
-                "Authorization",
-                "fixture-model",
-                &[Message::user("cancel stalled request")],
-                None,
-                None,
-                token,
+            run_chat_stream(
+                ChatCall {
+                    cancel: token,
+                    ..ChatCall::new(
+                        &reqwest::Client::new(),
+                        &rounds_policy(2, 2),
+                        &format!("http://{addr}/v1/chat/completions"),
+                        "fixture-model",
+                        &[Message::user("cancel stalled request")],
+                    )
+                },
                 |_| panic!("no semantic output"),
                 |_| {},
                 |_| panic!("no retry after cancellation"),
@@ -2306,17 +2181,17 @@ async fn cancellation_during_outer_cooldown_has_no_next_send() {
     let cancel = CancellationToken::new();
     let cancel_from_progress = cancel.clone();
     let mut progress = Vec::new();
-    let outcome = run_chat_stream_with_retry_progress(
-        &reqwest::Client::new(),
-        &rounds_policy(1, 6),
-        &format!("http://{addr}/v1/chat/completions"),
-        None,
-        "Authorization",
-        "fixture-model",
-        &[Message::user("cancel cooldown")],
-        None,
-        None,
-        cancel,
+    let outcome = run_chat_stream(
+        ChatCall {
+            cancel,
+            ..ChatCall::new(
+                &reqwest::Client::new(),
+                &rounds_policy(1, 6),
+                &format!("http://{addr}/v1/chat/completions"),
+                "fixture-model",
+                &[Message::user("cancel cooldown")],
+            )
+        },
         |_| {},
         |_| {},
         |notice| {
@@ -2378,18 +2253,17 @@ async fn semantic_state_blocks_transport_replay_even_when_structured_text_is_hid
         });
         let format = serde_json::json!({"type":"json_object"});
         let mut deltas = Vec::new();
-        let result = run_chat_stream_with_retry_progress_and_format(
-            &reqwest::Client::new(),
-            &rounds_policy(2, 6),
-            &format!("http://{addr}/v1/chat/completions"),
-            None,
-            "Authorization",
-            "fixture-model",
-            &[Message::user("do not replay partial output")],
-            None,
-            None,
-            structured.then_some(&format),
-            CancellationToken::new(),
+        let result = run_chat_stream(
+            ChatCall {
+                response_format: structured.then_some(&format),
+                ..ChatCall::new(
+                    &reqwest::Client::new(),
+                    &rounds_policy(2, 6),
+                    &format!("http://{addr}/v1/chat/completions"),
+                    "fixture-model",
+                    &[Message::user("do not replay partial output")],
+                )
+            },
             |text| {
                 if !structured {
                     deltas.push(text.to_owned());
@@ -2505,17 +2379,14 @@ async fn semantic_fragments_never_replay_on_clean_or_chunked_eof() {
                     "no resend after semantic state"
                 );
             });
-            let result = run_chat_stream_with_retry_progress(
-                &reqwest::Client::new(),
-                &rounds_policy(2, 6),
-                &format!("http://{addr}/v1/chat/completions"),
-                None,
-                "Authorization",
-                "fixture-model",
-                &[Message::user("no replay")],
-                None,
-                None,
-                CancellationToken::new(),
+            let result = run_chat_stream(
+                ChatCall::new(
+                    &reqwest::Client::new(),
+                    &rounds_policy(2, 6),
+                    &format!("http://{addr}/v1/chat/completions"),
+                    "fixture-model",
+                    &[Message::user("no replay")],
+                ),
                 |_| {},
                 |_| {},
                 |_| panic!("no retry"),

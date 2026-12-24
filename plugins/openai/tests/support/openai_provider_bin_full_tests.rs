@@ -337,7 +337,11 @@
         let (wire, mut output) = mpsc::channel(8);
         let client = reqwest::Client::new();
         let result = tokio::time::timeout(Duration::from_secs(2), publisher.run(&wire, input, &CancellationToken::new(), async {
-            let _ = run_completion_attempt(&client, &config, None, "test-model", &[Message::user("answer")], None, None, None, None, publisher.cancellation_token(), &publisher, "req").await;
+            let endpoint = config.chat_endpoint();
+            let messages = [Message::user("answer")];
+            let call = ChatCall { cancel: publisher.cancellation_token(),
+                ..ChatCall::new(&client, &config.retry_policy, &endpoint, "test-model", &messages) };
+            let _ = run_completion_attempt(call, &publisher, "req").await;
             let _ = publisher.send(completion_event_body("req", "completed", [])).await;
         })).await.expect("publisher termination");
         assert!(matches!(result, Err(publisher::OutputFailure::Full)));

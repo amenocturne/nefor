@@ -242,154 +242,63 @@ impl RetryProgress {
     }
 }
 
-/// Drive a single chat-completions streaming call.
+/// One question to a service.
+pub struct ChatCall<'a> {
+    pub client: &'a reqwest::Client,
+    pub retry_policy: &'a RetryPolicy,
+    pub endpoint: &'a str,
+    pub api_key: Option<&'a str>,
+    /// The header that carries the key.
+    pub auth_header: &'a str,
+    pub model: &'a str,
+    pub messages: &'a [Message],
+    pub tools: Option<&'a [serde_json::Value]>,
+    pub reasoning_effort: Option<&'a str>,
+    pub response_format: Option<&'a serde_json::Value>,
+    /// Fields for the service that nothing here knows.
+    pub request_additions: Option<&'a serde_json::Map<String, serde_json::Value>>,
+    pub cancel: CancellationToken,
+    pub wire: WireTrace,
+}
+
+impl<'a> ChatCall<'a> {
+    pub fn new(
+        client: &'a reqwest::Client,
+        retry_policy: &'a RetryPolicy,
+        endpoint: &'a str,
+        model: &'a str,
+        messages: &'a [Message],
+    ) -> Self {
+        Self {
+            client,
+            retry_policy,
+            endpoint,
+            api_key: None,
+            auth_header: "Authorization",
+            model,
+            messages,
+            tools: None,
+            reasoning_effort: None,
+            response_format: None,
+            request_additions: None,
+            cancel: CancellationToken::new(),
+            wire: WireTrace::from_env(),
+        }
+    }
+}
+
+/// Asks a model and follows its answer.
 ///
 /// `on_delta` receives each content chunk. `on_reasoning` receives each
 /// reasoning chunk followed by `End`. Tool calls are assembled across
 /// chunks and returned in `StreamOutcome.tool_calls`.
-#[allow(clippy::too_many_arguments)]
-pub async fn run_chat_stream<F, R>(
-    client: &reqwest::Client,
-    retry_policy: &RetryPolicy,
-    endpoint: &str,
-    api_key: Option<&str>,
-    auth_header: &str,
-    model: &str,
-    messages: &[Message],
-    tools: Option<&[serde_json::Value]>,
-    reasoning_effort: Option<&str>,
-    cancel: CancellationToken,
-    on_delta: F,
-    on_reasoning: R,
-) -> Result<StreamOutcome, StreamError>
-where
-    F: FnMut(&str),
-    R: FnMut(ReasoningEvent<'_>),
-{
-    run_chat_stream_with_retry_progress(
-        client,
-        retry_policy,
-        endpoint,
-        api_key,
-        auth_header,
-        model,
-        messages,
-        tools,
-        reasoning_effort,
-        cancel,
-        on_delta,
-        on_reasoning,
-        |_| {},
-    )
-    .await
-}
-
-#[allow(clippy::too_many_arguments)]
-pub async fn run_chat_stream_with_retry_progress<F, R, P>(
-    client: &reqwest::Client,
-    retry_policy: &RetryPolicy,
-    endpoint: &str,
-    api_key: Option<&str>,
-    auth_header: &str,
-    model: &str,
-    messages: &[Message],
-    tools: Option<&[serde_json::Value]>,
-    reasoning_effort: Option<&str>,
-    cancel: CancellationToken,
-    on_delta: F,
-    on_reasoning: R,
-    on_retry_progress: P,
-) -> Result<StreamOutcome, StreamError>
-where
-    F: FnMut(&str),
-    R: FnMut(ReasoningEvent<'_>),
-    P: FnMut(RetryProgress),
-{
-    run_chat_stream_with_retry_progress_and_format(
-        client,
-        retry_policy,
-        endpoint,
-        api_key,
-        auth_header,
-        model,
-        messages,
-        tools,
-        reasoning_effort,
-        None,
-        cancel,
-        on_delta,
-        on_reasoning,
-        on_retry_progress,
-    )
-    .await
-}
-
-#[allow(clippy::too_many_arguments)]
-pub async fn run_chat_stream_with_retry_progress_and_format<F, R, P>(
-    client: &reqwest::Client,
-    retry_policy: &RetryPolicy,
-    endpoint: &str,
-    api_key: Option<&str>,
-    auth_header: &str,
-    model: &str,
-    messages: &[Message],
-    tools: Option<&[serde_json::Value]>,
-    reasoning_effort: Option<&str>,
-    response_format: Option<&serde_json::Value>,
-    cancel: CancellationToken,
-    on_delta: F,
-    on_reasoning: R,
-    on_retry_progress: P,
-) -> Result<StreamOutcome, StreamError>
-where
-    F: FnMut(&str),
-    R: FnMut(ReasoningEvent<'_>),
-    P: FnMut(RetryProgress),
-{
-    run_chat_stream_with_retry_progress_and_format_and_additions(
-        client,
-        retry_policy,
-        endpoint,
-        api_key,
-        auth_header,
-        model,
-        messages,
-        tools,
-        reasoning_effort,
-        response_format,
-        None,
-        cancel,
-        on_delta,
-        on_reasoning,
-        on_retry_progress,
-    )
-    .await
-}
-
-#[allow(clippy::too_many_arguments)]
-pub async fn run_chat_stream_with_retry_progress_and_format_and_additions<F, R, P>(
-    client: &reqwest::Client,
-    retry_policy: &RetryPolicy,
-    endpoint: &str,
-    api_key: Option<&str>,
-    auth_header: &str,
-    model: &str,
-    messages: &[Message],
-    tools: Option<&[serde_json::Value]>,
-    reasoning_effort: Option<&str>,
-    response_format: Option<&serde_json::Value>,
-    request_additions: Option<&serde_json::Map<String, serde_json::Value>>,
-    cancel: CancellationToken,
-    on_delta: F,
-    on_reasoning: R,
-    on_retry_progress: P,
-) -> Result<StreamOutcome, StreamError>
-where
-    F: FnMut(&str),
-    R: FnMut(ReasoningEvent<'_>),
-    P: FnMut(RetryProgress),
-{
-    run_chat_stream_with_retry_progress_and_format_and_additions_and_wire(
+pub async fn run_chat_stream(
+    call: ChatCall<'_>,
+    mut on_delta: impl FnMut(&str),
+    mut on_reasoning: impl FnMut(ReasoningEvent<'_>),
+    mut on_retry_progress: impl FnMut(RetryProgress),
+) -> Result<StreamOutcome, StreamError> {
+    let ChatCall {
         client,
         retry_policy,
         endpoint,
@@ -402,82 +311,8 @@ where
         response_format,
         request_additions,
         cancel,
-        on_delta,
-        on_reasoning,
-        on_retry_progress,
-        WireTrace::from_env(),
-    )
-    .await
-}
-
-#[allow(clippy::too_many_arguments)]
-pub async fn run_chat_stream_with_retry_progress_and_format_and_wire<F, R, P>(
-    client: &reqwest::Client,
-    retry_policy: &RetryPolicy,
-    endpoint: &str,
-    api_key: Option<&str>,
-    auth_header: &str,
-    model: &str,
-    messages: &[Message],
-    tools: Option<&[serde_json::Value]>,
-    reasoning_effort: Option<&str>,
-    response_format: Option<&serde_json::Value>,
-    cancel: CancellationToken,
-    on_delta: F,
-    on_reasoning: R,
-    on_retry_progress: P,
-    wire: WireTrace,
-) -> Result<StreamOutcome, StreamError>
-where
-    F: FnMut(&str),
-    R: FnMut(ReasoningEvent<'_>),
-    P: FnMut(RetryProgress),
-{
-    run_chat_stream_with_retry_progress_and_format_and_additions_and_wire(
-        client,
-        retry_policy,
-        endpoint,
-        api_key,
-        auth_header,
-        model,
-        messages,
-        tools,
-        reasoning_effort,
-        response_format,
-        None,
-        cancel,
-        on_delta,
-        on_reasoning,
-        on_retry_progress,
-        wire,
-    )
-    .await
-}
-
-#[allow(clippy::too_many_arguments)]
-pub async fn run_chat_stream_with_retry_progress_and_format_and_additions_and_wire<F, R, P>(
-    client: &reqwest::Client,
-    retry_policy: &RetryPolicy,
-    endpoint: &str,
-    api_key: Option<&str>,
-    auth_header: &str,
-    model: &str,
-    messages: &[Message],
-    tools: Option<&[serde_json::Value]>,
-    reasoning_effort: Option<&str>,
-    response_format: Option<&serde_json::Value>,
-    request_additions: Option<&serde_json::Map<String, serde_json::Value>>,
-    cancel: CancellationToken,
-    mut on_delta: F,
-    mut on_reasoning: R,
-    mut on_retry_progress: P,
-    mut wire: WireTrace,
-) -> Result<StreamOutcome, StreamError>
-where
-    F: FnMut(&str),
-    R: FnMut(ReasoningEvent<'_>),
-    P: FnMut(RetryProgress),
-{
+        mut wire,
+    } = call;
     let req = ChatRequest {
         model,
         messages,

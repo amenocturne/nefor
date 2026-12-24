@@ -27,12 +27,10 @@ use openai_provider::openai::{
 };
 use openai_provider::state::CompletionRuns;
 use openai_provider::stream::{
-    list_models, run_chat_stream_with_retry_progress_and_format_and_additions, ReasoningEvent,
-    StreamError, StreamOutcome,
+    list_models, run_chat_stream, ChatCall, ReasoningEvent, StreamError, StreamOutcome,
 };
 use serde_json::{Map, Value};
 use tokio::sync::mpsc;
-use tokio_util::sync::CancellationToken;
 
 use self::error::LlmError;
 
@@ -329,46 +327,28 @@ async fn dispatch_completion_request(
             let started = Instant::now();
             let tools_supported = completions.model_supports_tools(&model).await;
             let attempted_tools = tools_supported && tools.is_some();
-            let mut result = run_completion_attempt(
-                &client,
-                &config,
-                key.as_deref(),
-                &model,
-                &messages,
-                if tools_supported {
-                    tools.as_deref()
-                } else {
-                    None
-                },
-                reasoning_effort.as_deref(),
-                response_format.as_ref(),
-                request_additions.as_ref(),
-                out_tx.cancellation_token(),
-                &out_tx,
-                &request_id,
-            )
-            .await;
+            let endpoint = config.chat_endpoint();
+            let ask = |tools| {
+                let call = ChatCall {
+                    api_key: key.as_deref(),
+                    auth_header: &config.auth_header,
+                    tools,
+                    reasoning_effort: reasoning_effort.as_deref(),
+                    response_format: response_format.as_ref(),
+                    request_additions: request_additions.as_ref(),
+                    cancel: out_tx.cancellation_token(),
+                    ..ChatCall::new(&client, &config.retry_policy, &endpoint, &model, &messages)
+                };
+                run_completion_attempt(call, &out_tx, &request_id)
+            };
+            let mut result = ask(tools.as_deref().filter(|_| tools_supported)).await;
 
             if attempted_tools
                 && matches!(result, Err(StreamError::ToolsUnsupported { .. }))
                 && !cancel.is_cancelled()
             {
                 completions.mark_model_tools_unsupported(&model).await;
-                result = run_completion_attempt(
-                    &client,
-                    &config,
-                    key.as_deref(),
-                    &model,
-                    &messages,
-                    None,
-                    reasoning_effort.as_deref(),
-                    response_format.as_ref(),
-                    request_additions.as_ref(),
-                    out_tx.cancellation_token(),
-                    &out_tx,
-                    &request_id,
-                )
-                .await;
+                result = ask(None).await;
             }
 
             let cancelled = cancel.is_cancelled();
@@ -490,43 +470,22 @@ async fn dispatch_completion_request(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn run_completion_attempt(
-    client: &reqwest::Client,
-    config: &Config,
-    token: Option<&str>,
-    model: &str,
-    messages: &[Message],
-    tools: Option<&[Value]>,
-    reasoning_effort: Option<&str>,
-    response_format: Option<&Value>,
-    request_additions: Option<&Map<String, Value>>,
-    cancel: CancellationToken,
+    call: ChatCall<'_>,
     out_tx: &Publisher,
     request_id: &str,
 ) -> Result<StreamOutcome, StreamError> {
     let id_for_text = request_id.to_owned();
     let tx_for_text = out_tx.clone();
-    let suppress_text_deltas = response_format.is_some();
+    let suppress_text_deltas = call.response_format.is_some();
     let id_for_reasoning = request_id.to_owned();
     let tx_for_reasoning = out_tx.clone();
     let id_for_retry = request_id.to_owned();
     let tx_for_retry = out_tx.clone();
     let mut reasoning_started_at: Option<Instant> = None;
 
-    run_chat_stream_with_retry_progress_and_format_and_additions(
-        client,
-        &config.retry_policy,
-        &config.chat_endpoint(),
-        token,
-        &config.auth_header,
-        model,
-        messages,
-        tools,
-        reasoning_effort,
-        response_format,
-        request_additions,
-        cancel,
+    run_chat_stream(
+        call,
         move |text| {
             if !suppress_text_deltas {
                 let _ = tx_for_text.try_send(completion_event_body(

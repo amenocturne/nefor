@@ -1,13 +1,10 @@
 use std::sync::{Arc, Mutex};
 
 use openai_provider::openai::Message;
-use openai_provider::stream::{
-    run_chat_stream_with_retry_progress_and_format_and_wire, StreamError,
-};
+use openai_provider::stream::{run_chat_stream, ChatCall, StreamError};
 use openai_provider::wire::{WireRecord, WireSink, WireTrace};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
-use tokio_util::sync::CancellationToken;
 
 #[derive(Default)]
 struct Capture(Mutex<Vec<WireRecord>>);
@@ -31,22 +28,22 @@ async fn server(response: &'static [u8]) -> String {
 
 async fn run(endpoint: &str, trace: WireTrace) -> Result<String, StreamError> {
     let mut deltas = String::new();
-    let outcome = run_chat_stream_with_retry_progress_and_format_and_wire(
-        &reqwest::Client::new(),
-        &retry_policy(),
-        endpoint,
-        Some("never-log-this-token"),
-        "X-Secret-Auth",
-        "model",
-        &[Message::user("sensitive prompt")],
-        None,
-        None,
-        None,
-        CancellationToken::new(),
+    let outcome = run_chat_stream(
+        ChatCall {
+            api_key: Some("never-log-this-token"),
+            auth_header: "X-Secret-Auth",
+            wire: trace,
+            ..ChatCall::new(
+                &reqwest::Client::new(),
+                &retry_policy(),
+                endpoint,
+                "model",
+                &[Message::user("sensitive prompt")],
+            )
+        },
         |delta| deltas.push_str(delta),
         |_| {},
         |_| {},
-        trace,
     )
     .await?;
     assert_eq!(deltas, outcome.full_text);
@@ -172,24 +169,26 @@ async fn retry_after_deadline_counts_body_time_and_overrides_inner_cap_or_outer_
         }).to_string()).unwrap();
         let started = tokio::time::Instant::now();
         let completion = tokio::spawn(async move {
-            run_chat_stream_with_retry_progress_and_format_and_wire(
-                &reqwest::Client::new(),
-                &policy,
-                &format!("http://{addr}/v1/chat/completions"),
-                None,
-                "Authorization",
-                "fixture",
-                &[Message::user("same request")],
-                None,
-                None,
-                None,
-                CancellationToken::new(),
+            run_chat_stream(
+                ChatCall {
+                    wire: WireTrace::enabled_with_ids(
+                        Arc::new(Observe(records_tx)),
+                        "session",
+                        "deadline",
+                    ),
+                    ..ChatCall::new(
+                        &reqwest::Client::new(),
+                        &policy,
+                        &format!("http://{addr}/v1/chat/completions"),
+                        "fixture",
+                        &[Message::user("same request")],
+                    )
+                },
                 |_| {},
                 |_| {},
                 move |notice| {
                     progress_tx.send(notice).unwrap();
                 },
-                WireTrace::enabled_with_ids(Arc::new(Observe(records_tx)), "session", "deadline"),
             )
             .await
         });
