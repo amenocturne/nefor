@@ -15,9 +15,6 @@ use crate::error::ToolError;
 const MAX_PREPARATIONS: usize = 16;
 const MAX_ID_BYTES: usize = 1024;
 
-#[cfg(test)]
-type WorkHook = std::sync::Arc<dyn Fn(&str) + Send + Sync>;
-
 fn preparation_limit() -> usize {
     let mut limit = libc::rlimit {
         rlim_cur: 0,
@@ -41,8 +38,6 @@ pub(crate) struct WritePreparations {
     queue: VecDeque<(String, Work)>,
     active: Option<(String, Active)>,
     worker: JoinSet<Completion>,
-    #[cfg(test)]
-    pub(crate) before_work: Option<WorkHook>,
 }
 
 enum Work {
@@ -71,8 +66,6 @@ impl Default for WritePreparations {
             queue: VecDeque::new(),
             active: None,
             worker: JoinSet::new(),
-            #[cfg(test)]
-            before_work: None,
         }
     }
 }
@@ -162,22 +155,14 @@ impl WritePreparations {
             Work::Prepare(_) => Active::Preparing,
             Work::Execute(..) => Active::Executing,
         };
-        #[cfg(test)]
-        let hook = self.before_work.clone().map(|hook| (hook, id.clone()));
         if matches!(&work, Work::Execute(..)) {
             tracing::debug!(target: "basic_tools::invocation", id, "prepared write worker dispatched");
         }
         self.active = Some((id, state));
-        self.worker.spawn_blocking(move || {
-            #[cfg(test)]
-            if let Some((hook, id)) = hook {
-                hook(&id);
-            }
-            match work {
-                Work::Prepare(request) => Completion::Prepared(request.resolve()),
-                Work::Execute(write, args) => {
-                    Completion::Executed(write.execute_edited(&args).map(Value::String))
-                }
+        self.worker.spawn_blocking(move || match work {
+            Work::Prepare(request) => Completion::Prepared(request.resolve()),
+            Work::Execute(write, args) => {
+                Completion::Executed(write.execute_edited(&args).map(Value::String))
             }
         });
     }

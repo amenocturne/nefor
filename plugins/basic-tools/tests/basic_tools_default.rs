@@ -843,31 +843,26 @@ mod prepared_write_wire {
 
     const TEST_WAIT: Duration = Duration::from_secs(3);
 
-    // Dropping release also unblocks the worker on an assertion failure.
-    fn pause_work(
-        test_id: &'static str,
-        skip: usize,
-    ) -> (
-        WritePreparations,
-        oneshot::Receiver<()>,
-        std::sync::mpsc::Sender<()>,
-    ) {
+    /// Runs a test with one thread for file work, so that it can keep it busy.
+    fn with_one_worker(test: impl std::future::Future<Output = ()>) {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .max_blocking_threads(1)
+            .build()
+            .unwrap()
+            .block_on(test);
+    }
+
+    /// Keeps that thread busy until the returned sender is used or dropped.
+    async fn hold_worker() -> std::sync::mpsc::Sender<()> {
         let (started, waiting) = oneshot::channel();
-        let (release, paused) = std::sync::mpsc::channel();
-        let gate = Mutex::new((skip, Some(started), paused));
-        let mut writes = WritePreparations::default();
-        writes.before_work = Some(Arc::new(move |id| {
-            if id == test_id {
-                let mut gate = gate.lock().unwrap();
-                if gate.0 > 0 {
-                    gate.0 -= 1;
-                } else if let Some(started) = gate.1.take() {
-                    started.send(()).unwrap();
-                    let _ = gate.2.recv_timeout(Duration::from_secs(10));
-                }
-            }
-        }));
-        (writes, waiting, release)
+        let (release, held) = std::sync::mpsc::channel();
+        tokio::task::spawn_blocking(move || {
+            started.send(()).unwrap();
+            let _ = held.recv_timeout(Duration::from_secs(10));
+        });
+        waiting.await.unwrap();
+        release
     }
 
     struct Backend {
@@ -878,10 +873,7 @@ mod prepared_write_wire {
 
     impl Backend {
         fn new() -> Self {
-            Self::with_writes(WritePreparations::default())
-        }
-
-        fn with_writes(writes: WritePreparations) -> Self {
+            let writes = WritePreparations::default();
             let (input, mut envelopes) = mpsc::channel(8);
             let (out, output) = mpsc::channel(8);
             let task =
@@ -942,147 +934,141 @@ mod prepared_write_wire {
         }
     }
 
-    #[tokio::test]
-    async fn discard_while_prepare_is_blocked_releases_late_pins() {
-        let dir = tempfile::tempdir().unwrap();
-        let cwd = dir.path();
-        let args = json!({"path":"leaf", "new_string":"untouched"});
-        let (writes, waiting, release) = pause_work("late", 0);
-        let mut backend = Backend::with_writes(writes);
-        backend
-            .send(json!({"id":"late", "operation":"write.prepare", "cwd":cwd, "args":args}))
-            .await;
-        tokio::time::timeout(TEST_WAIT, waiting)
-            .await
-            .unwrap()
-            .unwrap();
-        backend
-            .send(json!({"id":"late", "operation":"write.discard"}))
-            .await;
-        backend.ingress_barrier().await;
-        release.send(()).unwrap();
-        assert!(backend.prepare(cwd, "later", args.clone()).await["output"].is_object());
-        assert!(backend.prepare(cwd, "late", args).await["output"].is_object());
-        assert!(!cwd.join("leaf").exists());
-        backend.finish().await;
-    }
-
-    #[tokio::test]
-    async fn admitted_writes_stay_in_order_while_discard_and_control_progress() {
-        let dir = tempfile::tempdir().unwrap();
-        let cwd = dir.path();
-        let leaf = cwd.join("leaf");
-        fs::write(&leaf, "start").unwrap();
-        let first = json!({"path":"leaf", "old_string":"start", "new_string":"mid"});
-        let second = json!({"path":"leaf", "old_string":"mid", "new_string":"done"});
-        let (writes, waiting, release) = pause_work("first", 1);
-        let mut backend = Backend::with_writes(writes);
-        let a = backend.prepare(cwd, "first", first.clone()).await;
-        let b = backend.prepare(cwd, "second", second.clone()).await;
-        let a = json!({"id":"first", "operation":"write.execute", "handle":a["output"]["handle"], "args":first});
-        backend.send(a.clone()).await;
-        tokio::time::timeout(TEST_WAIT, waiting)
-            .await
-            .unwrap()
-            .unwrap();
-        backend.send(json!({"id":"second", "operation":"write.execute", "handle":b["output"]["handle"], "args":second})).await;
-        backend.send(a).await;
-        for id in ["first", "second"] {
+    #[test]
+    fn discard_while_prepare_is_blocked_releases_late_pins() {
+        with_one_worker(async {
+            let dir = tempfile::tempdir().unwrap();
+            let cwd = dir.path();
+            let args = json!({"path":"leaf", "new_string":"untouched"});
+            let release = hold_worker().await;
+            let mut backend = Backend::new();
             backend
-                .send(json!({"id":id, "operation":"write.discard"}))
+                .send(json!({"id":"late", "operation":"write.prepare", "cwd":cwd, "args":args}))
                 .await;
-        }
-        backend.ingress_barrier().await;
-        assert_eq!(fs::read_to_string(&leaf).unwrap(), "start");
-        release.send(()).unwrap();
-        for id in ["first", "second"] {
-            assert!(backend.receive(json!(id)).await["output"].is_string());
-        }
-        assert_eq!(fs::read_to_string(&leaf).unwrap(), "done");
-        backend.finish().await;
+            backend.ingress_barrier().await;
+            backend
+                .send(json!({"id":"late", "operation":"write.discard"}))
+                .await;
+            backend.ingress_barrier().await;
+            release.send(()).unwrap();
+            assert!(backend.prepare(cwd, "later", args.clone()).await["output"].is_object());
+            assert!(backend.prepare(cwd, "late", args).await["output"].is_object());
+            assert!(!cwd.join("leaf").exists());
+            backend.finish().await;
+        });
     }
 
-    #[tokio::test]
-    async fn writer_loss_does_not_wait_for_the_blocked_native_worker() {
-        let dir = tempfile::tempdir().unwrap();
-        let cwd = dir.path();
-        let (writes, waiting, release) = pause_work("slow", 0);
-        let backend = Backend::with_writes(writes);
-        backend.send(json!({"id":"slow", "operation":"write.prepare", "cwd":cwd, "args":{"path":"leaf","new_string":"unused"}})).await;
-        tokio::time::timeout(TEST_WAIT, waiting)
-            .await
-            .unwrap()
-            .unwrap();
-        drop(backend.output);
-        assert!(matches!(
+    #[test]
+    fn admitted_writes_stay_in_order_while_discard_and_control_progress() {
+        with_one_worker(async {
+            let dir = tempfile::tempdir().unwrap();
+            let cwd = dir.path();
+            let leaf = cwd.join("leaf");
+            fs::write(&leaf, "start").unwrap();
+            let first = json!({"path":"leaf", "old_string":"start", "new_string":"mid"});
+            let second = json!({"path":"leaf", "old_string":"mid", "new_string":"done"});
+            let mut backend = Backend::new();
+            let a = backend.prepare(cwd, "first", first.clone()).await;
+            let b = backend.prepare(cwd, "second", second.clone()).await;
+            let release = hold_worker().await;
+            let a = json!({"id":"first", "operation":"write.execute", "handle":a["output"]["handle"], "args":first});
+            backend.send(a.clone()).await;
+            backend.ingress_barrier().await;
+            backend.send(json!({"id":"second", "operation":"write.execute", "handle":b["output"]["handle"], "args":second})).await;
+            backend.send(a).await;
+            for id in ["first", "second"] {
+                backend
+                    .send(json!({"id":id, "operation":"write.discard"}))
+                    .await;
+            }
+            backend.ingress_barrier().await;
+            assert_eq!(fs::read_to_string(&leaf).unwrap(), "start");
+            release.send(()).unwrap();
+            for id in ["first", "second"] {
+                assert!(backend.receive(json!(id)).await["output"].is_string());
+            }
+            assert_eq!(fs::read_to_string(&leaf).unwrap(), "done");
+            backend.finish().await;
+        });
+    }
+
+    #[test]
+    fn writer_loss_does_not_wait_for_the_blocked_native_worker() {
+        with_one_worker(async {
+            let dir = tempfile::tempdir().unwrap();
+            let cwd = dir.path();
+            let release = hold_worker().await;
+            let mut backend = Backend::new();
+            backend.send(json!({"id":"slow", "operation":"write.prepare", "cwd":cwd, "args":{"path":"leaf","new_string":"unused"}})).await;
+            backend.ingress_barrier().await;
+            drop(backend.output);
+            assert!(matches!(
+                tokio::time::timeout(TEST_WAIT, backend.task)
+                    .await
+                    .unwrap()
+                    .unwrap(),
+                Err(error) if error.kind() == io::ErrorKind::BrokenPipe
+            ));
+            release.send(()).unwrap();
+            assert!(!cwd.join("leaf").exists());
+        });
+    }
+
+    #[test]
+    fn stdin_eof_does_not_wait_for_a_blocked_prepare() {
+        with_one_worker(async {
+            let dir = tempfile::tempdir().unwrap();
+            let release = hold_worker().await;
+            let mut backend = Backend::new();
+            backend.send(json!({"id":"slow", "operation":"write.prepare", "cwd":dir.path(), "args":{"path":"leaf","new_string":"unused"}})).await;
+            backend.ingress_barrier().await;
+            drop(backend.input);
             tokio::time::timeout(TEST_WAIT, backend.task)
                 .await
                 .unwrap()
-                .unwrap(),
-            Err(error) if error.kind() == io::ErrorKind::BrokenPipe
-        ));
-        release.send(()).unwrap();
-        assert!(!cwd.join("leaf").exists());
+                .unwrap()
+                .unwrap();
+            release.send(()).unwrap();
+            assert!(!dir.path().join("leaf").exists());
+        });
     }
 
-    #[tokio::test]
-    async fn stdin_eof_does_not_wait_for_a_blocked_prepare() {
-        let dir = tempfile::tempdir().unwrap();
-        let (writes, waiting, release) = pause_work("slow", 0);
-        let backend = Backend::with_writes(writes);
-        backend.send(json!({"id":"slow", "operation":"write.prepare", "cwd":dir.path(), "args":{"path":"leaf","new_string":"unused"}})).await;
-        tokio::time::timeout(TEST_WAIT, waiting)
-            .await
-            .unwrap()
-            .unwrap();
-        drop(backend.input);
-        tokio::time::timeout(TEST_WAIT, backend.task)
-            .await
-            .unwrap()
-            .unwrap()
-            .unwrap();
-        release.send(()).unwrap();
-        assert!(!dir.path().join("leaf").exists());
-    }
-
-    #[tokio::test]
-    async fn stdin_eof_lets_a_started_write_finish() {
-        let dir = tempfile::tempdir().unwrap();
-        let cwd = dir.path();
-        let leaf = cwd.join("leaf");
-        fs::write(&leaf, "start").unwrap();
-        let args = json!({"path":"leaf", "old_string":"start", "new_string":"done"});
-        // Skip the prepare; hold the execute once it has started.
-        let (writes, waiting, release) = pause_work("slow", 1);
-        let mut backend = Backend::with_writes(writes);
-        let prepared = backend.prepare(cwd, "slow", args.clone()).await;
-        backend.send(json!({"id":"slow", "operation":"write.execute", "handle":prepared["output"]["handle"], "args":args})).await;
-        tokio::time::timeout(TEST_WAIT, waiting)
-            .await
-            .unwrap()
-            .unwrap();
-        let Backend {
-            input,
-            mut output,
-            task,
-        } = backend;
-        drop(input);
-        tokio::time::sleep(Duration::from_millis(100)).await;
-        assert!(!task.is_finished(), "quit must wait for the started write");
-        release.send(()).unwrap();
-        let reply = tokio::time::timeout(TEST_WAIT, output.recv())
-            .await
-            .unwrap()
-            .unwrap();
-        let reply = Value::Object(reply);
-        assert_eq!(reply["id"], "slow");
-        assert!(reply["output"].is_string(), "{reply}");
-        tokio::time::timeout(TEST_WAIT, task)
-            .await
-            .unwrap()
-            .unwrap()
-            .unwrap();
-        assert_eq!(fs::read_to_string(&leaf).unwrap(), "done");
+    #[test]
+    fn stdin_eof_lets_a_started_write_finish() {
+        with_one_worker(async {
+            let dir = tempfile::tempdir().unwrap();
+            let cwd = dir.path();
+            let leaf = cwd.join("leaf");
+            fs::write(&leaf, "start").unwrap();
+            let args = json!({"path":"leaf", "old_string":"start", "new_string":"done"});
+            let mut backend = Backend::new();
+            let prepared = backend.prepare(cwd, "slow", args.clone()).await;
+            let release = hold_worker().await;
+            backend.send(json!({"id":"slow", "operation":"write.execute", "handle":prepared["output"]["handle"], "args":args})).await;
+            backend.ingress_barrier().await;
+            let Backend {
+                input,
+                mut output,
+                task,
+            } = backend;
+            drop(input);
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            assert!(!task.is_finished(), "quit must wait for the started write");
+            release.send(()).unwrap();
+            let reply = tokio::time::timeout(TEST_WAIT, output.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            let reply = Value::Object(reply);
+            assert_eq!(reply["id"], "slow");
+            assert!(reply["output"].is_string(), "{reply}");
+            tokio::time::timeout(TEST_WAIT, task)
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            assert_eq!(fs::read_to_string(&leaf).unwrap(), "done");
+        });
     }
 
     #[tokio::test]
