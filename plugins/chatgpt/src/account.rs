@@ -1,205 +1,294 @@
-//! The person's ChatGPT account: signing in and out, credentials for each
-//! request, and what is left of the plan.
+//! The person's account at ChatGPT: signing in and out, and a login for each request.
 
-use std::sync::Arc;
+use std::future::Future;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use serde_json::{json, Value};
+use serde_json::json;
+use tokio_util::sync::CancellationToken;
 
-use crate::auth::store::AccessToken;
-use crate::auth::{refresh, AuthSnapshot, AuthState, LoginStartOutcome};
-use crate::dispatcher::{field, Events, Provider, Sent};
-use crate::error::{ChatgptError, Stop};
-use crate::responses::UsageSnapshot;
+use crate::login::{Login, Tokens};
+use crate::oauth::{self, OAuth};
+use crate::service::Failure;
+use crate::Events;
 
-/// Says how the sign-in stands.
-pub(crate) async fn report(provider: &Provider) -> Sent {
-    let auth = provider.auth.snapshot().await;
-    let mut body = json!({ "state": auth.state.wire_str() });
-    if let AuthState::Error(message) = &auth.state {
-        body["message"] = message.as_str().into();
-    }
-    if let Some(source) = auth.source {
-        body["source"] = source.wire_str().into();
-    }
-    provider.send("account", body).await
+pub(crate) struct Account {
+    state: Mutex<State>,
+    /// One at a time renews the login: it can use up the refresh token.
+    renewing: tokio::sync::Mutex<()>,
+    stopping: CancellationToken,
+    oauth: OAuth,
+    file: PathBuf,
+    events: Events,
 }
 
-pub(crate) async fn set_token(provider: &Arc<Provider>, body: &Value) -> Sent {
-    let Some(token) = field(body, "token") else {
-        tracing::warn!("token.set without a token; ignoring");
-        return Ok(());
-    };
-    provider.auth.apply_auth_set(token.to_owned()).await;
-    report(provider).await
+struct State {
+    login: Option<Login>,
+    standing: Standing,
+    /// Grows with whatever makes a login that is still in progress too late.
+    changes: u64,
 }
 
-pub(crate) async fn sign_in(provider: &Arc<Provider>) -> Sent {
-    let started = provider.auth.begin_login().await;
-    report(provider).await?;
-    let LoginStartOutcome::Started(lease) = started else {
-        return Ok(());
-    };
-    let provider = provider.clone();
-    provider.clone().spawn(async move {
-        let failure = match provider.auth.oauth.sign_in().await {
-            Ok(tokens) => match provider.auth.apply_login_result(lease, tokens).await {
-                Ok(true) => return report(&provider).await,
-                // A logout or another login came first.
-                Ok(false) => return Ok(()),
-                Err(error) => format!("apply login: {error}"),
-            },
-            Err(error) => format!("login: {error}"),
+#[derive(Clone)]
+enum Standing {
+    Connected,
+    LoginRequired,
+    LoginInProgress,
+    Error(String),
+}
+
+fn not_connected() -> String {
+    "auth not connected; sign in to ChatGPT first".into()
+}
+
+impl Account {
+    pub(crate) fn new(oauth: OAuth, file: PathBuf, events: Events) -> Result<Arc<Self>, String> {
+        let login = Login::load(&file)?;
+        let standing = match login {
+            Some(_) => Standing::Connected,
+            None => Standing::LoginRequired,
         };
-        match provider.auth.apply_login_error(lease, failure).await {
-            Some(_) => report(&provider).await,
-            None => Ok(()),
-        }
-    });
-    Ok(())
-}
-
-pub(crate) async fn sign_out(provider: &Arc<Provider>) -> Sent {
-    provider.signed_out.notify_waiters();
-    let tokens = provider.auth.snapshot().await.tokens;
-    provider.auth.apply_logout().await;
-    // The service is told in the background, and need not agree: this side
-    // has forgotten the login. A token from `token.set` has no refresh token.
-    if let Some(tokens) = tokens.filter(|tokens| !tokens.refresh_token.0.is_empty()) {
-        let url = provider.auth.oauth.url("revoke");
-        provider.spawn(async move {
-            if let Err(error) = refresh::revoke_tokens(&tokens.refresh_token, &url).await {
-                tracing::warn!(%error, "logout: the refresh token was not revoked");
-            }
-            Ok(())
-        });
+        Ok(Arc::new(Self {
+            state: Mutex::new(State {
+                login,
+                standing,
+                changes: 0,
+            }),
+            renewing: tokio::sync::Mutex::default(),
+            stopping: CancellationToken::new(),
+            oauth,
+            file,
+            events,
+        }))
     }
-    report(provider).await
-}
 
-/// Valid credentials, refreshed when they are about to expire.
-pub(crate) async fn credentials(provider: &Provider) -> Result<AuthSnapshot, ChatgptError> {
-    if provider.auth.snapshot().await.state != AuthState::Connected {
-        return Err(ChatgptError::NotConnected);
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
-    let auth = provider.auth.clone();
-    finish_refresh(provider, async move { auth.current_access_token().await }).await?;
-    Ok(provider.auth.snapshot().await)
-}
 
-/// A refresh can use up the refresh token, so once it has started its answer
-/// has to be saved, even when the request that needed it is cancelled or the
-/// process stops.
-async fn finish_refresh(
-    provider: &Provider,
-    refresh: impl std::future::Future<Output = Result<AccessToken, ChatgptError>> + Send + 'static,
-) -> Result<(), ChatgptError> {
-    match provider.finish(refresh).await {
-        Ok(token) => token.map(drop),
-        Err(stopped) => Err(ChatgptError::RefreshTransient(stopped.to_string())),
+    pub(crate) fn is_connected(&self) -> bool {
+        matches!(self.state().standing, Standing::Connected)
     }
-}
 
-/// [`credentials`] for a request someone waits for: when there are none, the
-/// person is shown why, and the request fails with the text in `Err`.
-pub(crate) async fn credentials_for(
-    provider: &Provider,
-    purpose: &str,
-) -> Result<AuthSnapshot, Stop> {
-    match credentials(provider).await {
-        Ok(auth) => Ok(auth),
-        Err(ChatgptError::NotConnected) => {
-            report(provider).await?;
-            Err(format!("auth not connected; cannot {purpose}").into())
-        }
-        Err(error) => Err(refresh_failed(provider, error).await),
+    /// Says how the sign-in stands.
+    pub(crate) async fn report(&self) {
+        let account = {
+            let state = self.state();
+            let (standing, message) = match &state.standing {
+                Standing::Connected => ("connected", None),
+                Standing::LoginRequired => ("login_required", None),
+                Standing::LoginInProgress => ("login_in_progress", None),
+                Standing::Error(message) => ("error", Some(message)),
+            };
+            let source = state.login.as_ref().map(|login| match login.is_given() {
+                true => "auth_set",
+                false => "oauth",
+            });
+            json!({"state": standing, "message": message, "source": source})
+        };
+        self.events.send("account", account).await;
     }
-}
 
-async fn refresh_failed(provider: &Provider, error: ChatgptError) -> Stop {
-    if matches!(error, ChatgptError::RefreshFailed(_)) {
-        provider.auth.apply_error(format!("refresh: {error}")).await;
+    async fn fail(&self, message: String) {
+        self.state().standing = Standing::Error(message);
+        self.report().await;
     }
-    match report(provider).await {
-        Ok(()) => format!("token refresh failed: {error}").into(),
-        Err(error) => Stop::Unheard(error),
-    }
-}
 
-/// The service refused `refused` with a 401. Credentials another login left on
-/// the disk may do, or else a refresh; when a refresh did not help either, the
-/// person has to log in. Returns whether the request can be sent again.
-pub(crate) async fn recover(
-    provider: &Provider,
-    refused: &AuthSnapshot,
-    refreshed: &mut bool,
-) -> Result<bool, Stop> {
-    if let (false, Some(tokens)) = (*refreshed, &refused.tokens) {
-        match provider.auth.adopt_disk_credentials().await {
-            Ok(true) => return Ok(true),
-            Ok(false) => {}
-            Err(error) => tracing::warn!(%error, "could not reload auth file after 401"),
-        }
-        *refreshed = true;
-        let (auth, token) = (provider.auth.clone(), tokens.access_token.clone());
-        return match finish_refresh(
-            provider,
-            async move { auth.force_refresh_after(&token).await },
-        )
-        .await
+    pub(crate) async fn take_token(&self, token: &str) {
+        let tokens = Tokens {
+            id_token: String::new(),
+            access_token: token.to_owned(),
+            refresh_token: String::new(),
+            account_id: None,
+        };
         {
-            Ok(()) => Ok(true),
-            Err(error) => Err(refresh_failed(provider, error).await),
+            let mut state = self.state();
+            state.changes += 1;
+            state.login = Some(Login::new(tokens));
+            state.standing = Standing::Connected;
+        }
+        self.report().await;
+    }
+
+    /// Returns what waits for the person, unless somebody has signed in already or is about
+    /// to.
+    pub(crate) async fn sign_in(
+        self: &Arc<Self>,
+    ) -> Option<impl Future<Output = ()> + Send + 'static> {
+        let begun = {
+            let mut state = self.state();
+            let free = matches!(state.standing, Standing::LoginRequired | Standing::Error(_));
+            free.then(|| {
+                state.standing = Standing::LoginInProgress;
+                state.changes += 1;
+                state.changes
+            })
         };
+        self.report().await;
+        let begun = begun?;
+        let account = self.clone();
+        Some(async move {
+            let tokens = account.oauth.sign_in().await;
+            {
+                let mut state = account.state();
+                // Somebody has signed out since, or given a token.
+                if state.changes != begun {
+                    return;
+                }
+                let saved = tokens.and_then(|tokens| {
+                    let login = Login::new(tokens);
+                    let saved = login.save(&account.file);
+                    saved.map(|()| login).map_err(|error| error.to_string())
+                });
+                match saved {
+                    Ok(login) => {
+                        state.login = Some(login);
+                        state.standing = Standing::Connected;
+                    }
+                    Err(error) => state.standing = Standing::Error(format!("login: {error}")),
+                }
+            }
+            account.report().await;
+        })
     }
-    let message = "auth failed (HTTP 401) — re-login via chatgpt-provider login";
-    provider.auth.apply_error(message.into()).await;
-    report(provider).await?;
-    Ok(false)
-}
 
-/// What is left of the plan.
-pub(crate) async fn limits(events: Events, _body: Value) -> Result<Value, Stop> {
-    let provider = &events.provider;
-    let read = async {
-        let auth = credentials(provider).await?;
-        provider.client.usage(&auth).await
-    };
-    match read.await {
-        Ok(usage) => Ok(limits_from(&usage)),
-        Err(ChatgptError::NotConnected) => Err("ChatGPT login required".to_owned().into()),
-        Err(error) => Err(error.to_string().into()),
+    /// Forgets the login. Returns what tells the service, which need not agree.
+    pub(crate) async fn sign_out(
+        self: &Arc<Self>,
+    ) -> Option<impl Future<Output = ()> + Send + 'static> {
+        let saved = {
+            let mut state = self.state();
+            state.changes += 1;
+            state.standing = Standing::LoginRequired;
+            let saved = state.login.take().filter(|login| !login.is_given());
+            if saved.is_some() {
+                if let Err(error) = std::fs::remove_file(&self.file) {
+                    tracing::warn!(%error, "the file of the login is still there");
+                }
+            }
+            saved
+        };
+        self.report().await;
+        let account = self.clone();
+        saved.map(|login| async move {
+            let revoked = account.oauth.revoke(&login.tokens.refresh_token).await;
+            if let Err(failure) = revoked {
+                tracing::warn!(error = failure.message, "the login was not revoked");
+            }
+        })
     }
-}
 
-pub(crate) fn limits_from(usage: &UsageSnapshot) -> Value {
-    let limit = usage.rate_limit.as_ref();
-    let mut windows = Vec::new();
-    for (id, window) in [
-        (
-            "primary",
-            limit.and_then(|limit| limit.primary_window.as_ref()),
-        ),
-        (
-            "secondary",
-            limit.and_then(|limit| limit.secondary_window.as_ref()),
-        ),
-    ] {
-        let Some(window) = window else { continue };
-        let mut told = json!({ "id": id, "used_percent": window.used_percent });
-        if let Some(seconds) = window.limit_window_seconds {
-            told["window_seconds"] = seconds.into();
+    /// The login for a request, renewed if it is about to end.
+    pub(crate) async fn login(self: &Arc<Self>) -> Result<Tokens, Failure> {
+        let login = self.state().login.clone();
+        match login.filter(|_| self.is_connected()) {
+            None => {
+                self.report().await;
+                Err(not_connected().into())
+            }
+            Some(login) if login.ends_soon() => self.renew(login.tokens.access_token).await,
+            Some(login) => Ok(login.tokens),
         }
-        if let Some(at) = window.reset_at {
-            told["reset_at"] = at.into();
+    }
+
+    /// The service has refused this token. Says whether to ask again, with another one.
+    /// `renewed` says whether that has already been tried.
+    pub(crate) async fn refused(
+        self: &Arc<Self>,
+        token: &str,
+        renewed: &mut bool,
+    ) -> Result<bool, Failure> {
+        if *renewed {
+            let message = "auth failed (HTTP 401) — re-login via chatgpt-provider login";
+            self.fail(message.into()).await;
+            return Ok(false);
         }
-        windows.push(told);
+        let newer = self.newer_than(&mut self.state(), token)?;
+        if newer.is_none() {
+            *renewed = true;
+            self.renew(token.to_owned()).await?;
+        }
+        Ok(true)
     }
-    let mut limits = json!({ "windows": windows });
-    if let Some(plan) = &usage.plan_type {
-        limits["plan"] = plan.as_str().into();
+
+    async fn renew(self: &Arc<Self>, old: String) -> Result<Tokens, Failure> {
+        // A task of its own, which goes on when the request is cancelled: the answer of the
+        // service has to be saved, because the refresh token can be used up.
+        let account = self.clone();
+        let renewing = tokio::spawn(async move { account.renew_now(&old).await });
+        let failure = match renewing.await {
+            Ok(Ok(tokens)) => return Ok(tokens),
+            Ok(Err(failure)) => failure,
+            Err(panic) => std::panic::resume_unwind(panic.into_panic()),
+        };
+        // Somebody has signed out meanwhile.
+        if self.state().login.is_none() {
+            return Err(not_connected().into());
+        }
+        let message = if oauth::is_over(&failure) {
+            self.fail(format!("refresh: {}", failure.message)).await;
+            format!("token refresh failed: {}", failure.message)
+        } else {
+            format!("token refresh temporarily unavailable: {}", failure.message)
+        };
+        Err(message.into())
     }
-    if let Some(credits) = &usage.credits {
-        limits["credits"] = json!(credits);
+
+    async fn renew_now(&self, old: &str) -> Result<Tokens, Failure> {
+        let _one = self.renewing.lock().await;
+        let current = {
+            let mut state = self.state();
+            if let Some(newer) = self.newer_than(&mut state, old)? {
+                return Ok(newer);
+            }
+            state.login.clone().ok_or_else(not_connected)?
+        };
+        if current.is_given() {
+            return Ok(current.tokens);
+        }
+        let renewed = self.oauth.renew(&current.tokens, &self.stopping).await;
+        let mut state = self.state();
+        // Meanwhile somebody can have signed out, or in again, here or in another program.
+        if let Some(newer) = self.newer_than(&mut state, old)? {
+            return Ok(newer);
+        }
+        let login = Login::new(renewed?);
+        let saved = login.save(&self.file);
+        saved.map_err(|error| format!("{}: {error}", self.file.display()))?;
+        state.standing = Standing::Connected;
+        Ok(state.login.insert(login).tokens.clone())
     }
-    limits
+
+    /// The login, if it is no longer the one with this token. Another program can have saved
+    /// a new one for the same account.
+    fn newer_than(&self, state: &mut State, old: &str) -> Result<Option<Tokens>, String> {
+        let Some(login) = &state.login else {
+            return Err(not_connected());
+        };
+        if login.tokens.access_token != old {
+            return Ok(Some(login.tokens.clone()));
+        }
+        if login.is_given() {
+            return Ok(None);
+        }
+        let Some(saved) = Login::load(&self.file)? else {
+            return Ok(None);
+        };
+        if saved.tokens.access_token == old {
+            return Ok(None);
+        }
+        let account = &login.tokens.account_id;
+        if account.is_none() || *account != saved.tokens.account_id {
+            tracing::warn!("the saved login is one of another account");
+            return Ok(None);
+        }
+        state.standing = Standing::Connected;
+        Ok(Some(state.login.insert(saved).tokens.clone()))
+    }
+
+    /// Waits for a renewal that has begun, and lets no other begin.
+    pub(crate) async fn stop(&self) {
+        self.stopping.cancel();
+        let _ = self.renewing.lock().await;
+    }
 }

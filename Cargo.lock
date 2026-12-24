@@ -242,14 +242,11 @@ checksum = "613afe47fcd5fac7ccf1db93babcb082c5994d996f20b8b159f2ad1658eb5724"
 name = "chatgpt-provider"
 version = "0.4.0"
 dependencies = [
- "anyhow",
  "base64",
- "bytes",
  "chrono",
  "clap",
  "dirs",
- "futures",
- "mag",
+ "mlua",
  "nefor-provider-toolkit",
  "rand 0.8.6",
  "reqwest",
@@ -257,7 +254,6 @@ dependencies = [
  "serde_json",
  "sha2",
  "tempfile",
- "thiserror 2.0.18",
  "tiny_http",
  "tokio",
  "tokio-util",
@@ -266,7 +262,6 @@ dependencies = [
  "urlencoding",
  "uuid",
  "webbrowser",
- "windows-sys 0.61.2",
 ]
 
 [[package]]

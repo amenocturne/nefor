@@ -72,8 +72,9 @@ some the library knows the window, because the service doesn't say it.
 
 Every request asks for reasoning, with its effort if it has one, as Codex does. A model that
 refuses the field is asked again without it, and never again while the program runs. The
-effort is sent as it is: if the service refuses it, the request fails with what the service
-says. Codex's catalog of December 2026 lists no model with `none` or `minimal`.
+effort is sent as it is, only `off` as `none` and `x-high` as `xhigh`: if the service refuses
+it, the request fails with what the service says. Codex's catalog of December 2026 lists no
+model with `none` or `minimal`.
 
 What a model returns beside its text, such as encrypted reasoning, is in the
 `provider_context` of `completed`. Give it back with the message of the assistant. Only a
@@ -85,7 +86,7 @@ fails and says so.
 The service knows of Codex versions, and lists some models only for newer ones. When a new
 model is missing, look up the version in `codex-rs/Cargo.toml` of the newest `rust-v*`
 release of Codex, check in `codex-rs/models-manager/src` how it is sent, set
-`responses::CODEX_COMPAT_CLIENT_VERSION` to it, and run `just test provider`.
+`CODEX_VERSION` in `src/models.rs` to it, and run `just test provider`.
 
 ## The web
 

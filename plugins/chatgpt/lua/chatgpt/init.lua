@@ -56,7 +56,7 @@
 -- and then with exactly one of these, which is the last:
 --
 --   completed        { text, reasoning, finish_reason, model, provider_context, … }
---   failed           { message, code }
+--   failed           { message, … }
 --   cancelled        after `cancel`, unless the answer came first
 --   lost             { message }: the program died, and nobody knows what the service did
 --
@@ -67,7 +67,7 @@
 -- === Everything else ===
 --
 -- The other functions have one answer. They call `reply(result)`, or `reply(nil, { code,
--- message })`, where the code can be "cancelled" or "lost". All return what can `:cancel()`.
+-- message })`, where the code is "failed", "cancelled" or "lost". All return what can `:cancel()`.
 --
 --   models(reply)                  { models = names, context_windows = tokens by name, … }
 --   limits(reply)                  what is left of the plan: { plan, credits, windows }, each
@@ -145,7 +145,7 @@ local function only_the_end(reply)
     if event.kind == "completed" then
       reply(event)
     elseif ENDINGS[event.kind] then
-      local err = { code = event.code or event.kind, message = event.message or event.kind }
+      local err = { code = event.kind, message = event.message or event.kind }
       -- A failed look at the web can have a text all the same.
       reply(event.text and event or nil, err)
     end

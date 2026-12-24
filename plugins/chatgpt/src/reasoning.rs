@@ -5,7 +5,7 @@
 //! indented below it, while the summary still streams.
 
 #[derive(Default)]
-pub(super) struct Steps {
+pub(crate) struct Steps {
     /// What has arrived and could still be the start of something.
     pending: String,
     titles: usize,
@@ -13,13 +13,13 @@ pub(super) struct Steps {
 }
 
 impl Steps {
-    pub(super) fn push(&mut self, delta: &str) -> Vec<String> {
+    pub(crate) fn push(&mut self, delta: &str) -> Vec<String> {
         self.pending.push_str(delta);
         self.take(false)
     }
 
     /// Nothing more comes: what is pending is all there is of it.
-    pub(super) fn finish(&mut self) -> Vec<String> {
+    pub(crate) fn finish(&mut self) -> Vec<String> {
         self.take(true)
     }
 
@@ -76,38 +76,5 @@ impl Steps {
         }
         self.in_text = true;
         Some(format!("{indent}{}", text.replace('\n', "\n   ")))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn titles_are_numbered_and_their_text_is_indented() {
-        for (deltas, streamed, rest) in [
-            (
-                vec!["**Reading****Planning**I'm working\nthrough it.**Writing**"],
-                "1. Reading\n2. Planning\n   I'm working\n   through it.\n3. Writing\n",
-                "",
-            ),
-            (
-                vec!["**Split", " title*", "*text"],
-                "1. Split title\n   text",
-                "",
-            ),
-            (
-                vec!["**Done**text**Part"],
-                "1. Done\n   text",
-                "\n2. Part\n",
-            ),
-            (vec!["just text*"], "   just text", "*"),
-            (vec![" ", "** **"], "", ""),
-        ] {
-            let mut steps = Steps::default();
-            let lines: Vec<_> = deltas.iter().flat_map(|delta| steps.push(delta)).collect();
-            assert_eq!(lines.concat(), streamed, "{deltas:?}");
-            assert_eq!(steps.finish().concat(), rest, "{deltas:?}");
-        }
     }
 }

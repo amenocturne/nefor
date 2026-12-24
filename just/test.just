@@ -68,15 +68,10 @@ provider:
 openai-provider *args:
     cargo test -p openai-provider --test program -- "$@"
 
-# Focused ChatGPT-provider dispatcher/parser unit tests.
+# The tests of plugins/chatgpt, or those whose names contain one of the arguments.
 [positional-arguments]
-chatgpt-provider-unit *args:
-    cargo test -p chatgpt-provider --lib "$@"
-
-# One ChatGPT-provider integration target with optional filters.
-[positional-arguments]
-chatgpt-provider target *args:
-    cargo test -p chatgpt-provider --features full-tests --test "$@"
+chatgpt-provider *args:
+    cargo test -p chatgpt-provider --test program -- "$@"
 
 # Exercise routed web requests against a local endpoint.
 routed-web-e2e:
