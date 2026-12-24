@@ -56,6 +56,7 @@ local function respond(request)
     if notice then notices[#notices + 1] = notice end
   end
   local applied = last.role == 'tool' and last.name == 'mag-apply'
+  local worker_finished = last.role == 'user' and contains(last.content, '[mag_run(run_name=skills-worker,')
   local want = reads >= (worker and 1 or 2) and 'project-a:alpha-probe' or ''
   if not worker and reads == 4 then want = want .. ',project-b:beta-probe' end
   if table.concat(notices, ',') ~= want then
@@ -65,8 +66,10 @@ local function respond(request)
     return mock.tool_call('read_file', {path = plan[reads + 1][1]})
   end
   if worker then return mock.text('Worker own project-a notice alpha-probe') end
-  if not applied then return mock.tool_call('mag-apply', {file = 'skills-worker.mag', content = worker_source}) end
+  if not applied and not worker_finished then return mock.tool_call('mag-apply', {file = 'skills-worker.mag', content = worker_source}) end
   local result = type(last.content) == 'string' and last.content or nefor.json.encode(last.content)
+  -- On a busy machine the worker is still running when mag-apply answers; its result comes as a message then.
+  if applied and contains(result, '"status":"executing"') then return mock.text('Waiting for the worker') end
   if not contains(result, 'Worker own project-a notice alpha-probe') then
     return mock.error('Worker did not verify its independent notice: ' .. result)
   end
