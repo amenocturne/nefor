@@ -17,14 +17,14 @@ function M.new()
     fault = fault or refused
   end
 
-  -- As the functions of the store with these names; after a fault nil and what it was.
+  -- As the functions of the store with these names, but after a fault the context is nil
+  -- and what it was.
   function history:context(conversation_id, options)
     if fault then return nil, fault end
     return store:context(conversation_id, options)
   end
 
   function history:peek(conversation_id)
-    if fault then return nil, fault end
     return store:peek(conversation_id)
   end
 

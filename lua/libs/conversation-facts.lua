@@ -5,7 +5,6 @@
 -- everything its id and hands each fact to `emit`. What the facts mean is in
 -- conversation-manager/domain.lua.
 
-local context_usage = require("nefor.context_usage")
 local model_context = require("libs.model-context")
 local tool_protocol = require("nefor.tool_protocol")
 
@@ -77,7 +76,6 @@ function M.new(options)
   -- How full the model's context was with an answer that isn't recorded, because its calls
   -- couldn't be read. Any other answer has this in its message_completed.
   function recorder:response_usage(request_id, provider, model, measurement)
-    if not context_usage.measurement(measurement) then return end
     record(turn_id, "response_usage_recorded", { request_id = request_id, provider = provider, model = model,
       latest_response_usage = measurement })
   end

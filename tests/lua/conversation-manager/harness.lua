@@ -9,8 +9,16 @@ local function show(value)
   return type(value) == "table" and json.encode(value) or tostring(value)
 end
 
+-- Not domain.equal, because these tests test that too.
+local function same(a, b)
+  if type(a) ~= "table" or type(b) ~= "table" then return a == b end
+  for key, value in pairs(a) do if not same(value, b[key]) then return false end end
+  for key in pairs(b) do if a[key] == nil then return false end end
+  return true
+end
+
 function T.eq(actual, expected, what)
-  if not domain.equal(actual, expected) then
+  if not same(actual, expected) then
     error((what and what .. ": " or "") .. "expected " .. show(expected) .. ", got " .. show(actual), 2)
   end
 end
@@ -47,7 +55,7 @@ function T.chat(id, store, heard)
     local before = domain.copy(chat.state())
     local conversation, err = chat.store:append(fact(kind, fields))
     if conversation then error(kind .. " was taken, expected " .. code, 2) end
-    T.eq(err.code, code, kind)
+    T.eq({ err.code, type(err.context) }, { code, "table" }, kind)
     T.eq(chat.state(), before, kind .. " was refused and still changed the conversation")
   end
 

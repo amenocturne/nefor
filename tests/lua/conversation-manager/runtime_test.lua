@@ -88,7 +88,14 @@ do
   eq({ again.duplicate, again.event.sequence }, { true, committed.event.sequence })
   eq(rewind("back", "missing").code, "event_id_conflict")
   local stale = rewind("late", "edit")
-  eq({ stale.kind, stale.code }, { "conversation.rewind.rejected", "stale_rewind_target" })
+  eq({ stale.kind, stale.code, stale.context },
+    { "conversation.rewind.rejected", "stale_rewind_target", { expected_head = "edit", actual_head = "kept" } })
+  bus.create("another agent")
+  eq(bus.ask(nil, { scope = "active_lead" }).conversation_id, "c")
+  -- The one of the session is still known when it opens again.
+  local reopened = T.bus()
+  reopened.actor.read_old(bus.rows, #bus.rows)
+  eq(reopened.ask(nil, { scope = "active_lead" }).conversation_id, "c")
 end
 
 -- A model request goes to the provider by way of the manager, once the facts
@@ -133,12 +140,17 @@ do
     { "conversation.provider.event", "c", "hello", true })
   reported("usage", { model = "m", latest_response_usage = { kind = "completed_response", total_tokens = 55 } })
   eq(tokens(), 55)
+  reported("usage", { latest_response_usage = { kind = "completed_response", total_tokens = 56 } })
+  eq(tokens(), 56, "a request can be measured again")
   local other = { kind = "completed_response", total_tokens = 999 }
   reported("usage", { request_id = "old", model = "m", latest_response_usage = other })
   reported("usage", { model = "another", latest_response_usage = other })
-  eq(reported("failed", { result = { text = "hello" } }).kind, "conversation.provider.event")
-  eq(tokens(), 55)
-  eq(reported("text_delta", { text = "late" }), nil)
+  for _, last in ipairs { "completed", "error", "failed" } do
+    eq(reported(last).kind, "conversation.provider.event")
+    eq(reported("text_delta", { text = "late" }), nil)
+    invoke({ request_id = "r", conversation_id = "c" })
+  end
+  eq(tokens(), 56)
 
   invoke({ request_id = "r2", conversation_id = "c" })
   local cancelled = bus.send { kind = "conversation.provider.cancel.request", request_id = "r2", provider = "p" }
@@ -171,6 +183,10 @@ do
   bus.send(proposal)
   eq(bus.send(proposal).duplicate, true)
   assert(runtime.validate_import(bus.rows))
+  local second = T.row({ kind = "conversation.fact.recorded", event = { kind = "wat", event_id = "bad", conversation_id = "c" } },
+    "conversation-manager")
+  eq({ runtime.validate_import { bus.rows[1], second } },
+    { nil, "conversation fact rejected at line 3: unknown_event_kind" }) -- the first line is the header
   local reopened = T.bus()
   reopened.actor.read_old(bus.rows, #bus.rows)
   eq(#reopened.said, 0, "a reopened session says nothing again")

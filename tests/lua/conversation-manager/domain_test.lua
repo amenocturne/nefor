@@ -45,9 +45,11 @@ do
   local value, err = store:apply_recorded { event_id = "m", conversation_id = "c", kind = "message_started",
     sequence = 3, message_id = "m", role = "user" }
   eq(value, nil); eq(err.code, "noncontiguous_sequence")
-  value, err = store:apply_recorded { event_id = "created", conversation_id = "c", kind = "created", sequence = 1,
-    provenance = { session = "other" } }
-  eq(value, nil); eq(err.code, "event_id_conflict")
+  for _, other in ipairs { { provenance = { session = "other" } }, { provenance = "none" }, {}, { provenance = {}, more = 1 } } do
+    other.event_id, other.conversation_id, other.kind, other.sequence = "created", "c", "created", 1
+    value, err = store:apply_recorded(other)
+    eq(value, nil); eq(err.code, "event_id_conflict")
+  end
   eq(store:peek("c").last_sequence, 1)
 end
 
@@ -144,6 +146,10 @@ do
     { "invalid_content_chunk", "content_chunk_appended", { message_id = "a", chunk = { kind = "tool_call", data = "{}" } } },
     { "message_not_open", "content_chunk_appended", { message_id = "u", chunk = text } },
     { "exchange_id_conflict", "tool_exchange_started", { exchange_id = "x", message_id = "a", tool_name = "t" } },
+    { "message_not_open", "message_completed", { message_id = "u" } },
+    { "message_not_open", "message_interrupted", { message_id = "u" } },
+    { "message_not_open", "tool_exchange_started", { exchange_id = "y", message_id = "u", tool_name = "t" } },
+    { "exchange_not_found", "tool_call_completed", { exchange_id = "missing", call = {} } },
     { "exchange_not_found", "tool_result_recorded", { exchange_id = "missing", result = {} } },
     { "tool_exchange_not_waiting", "tool_result_recorded", { exchange_id = "x", result = {} } },
   } do open().refuses(table.unpack(case)) end
@@ -151,6 +157,10 @@ do
   local store = manager.new()
   local value, err = store:append { event_id = "e", conversation_id = "c", kind = "message_started", message_id = "m", role = "user" }
   eq(value, nil); eq(err.code, "conversation_not_found")
+  for _, fact in ipairs { { kind = "created", event_id = "e" }, { kind = "created", conversation_id = "c" } } do
+    value, err = store:append(fact)
+    eq(value, nil); eq(err.code, "fact_without_id")
+  end
 end
 
 -- Two conversations with the same message and exchange ids stay apart.
@@ -216,9 +226,17 @@ do
   eq(chat.state().head, "answer")
   eq(chat.state().pending_edit.text, "second\nline")
   chat.refuses("stale_rewind_target", "rewind_committed", { target_history_id = "first", expected_head = "left" })
+  chat.add("turn_started", { turn_id = "t" })
+  chat.refuses("rewind_while_active", "rewind_committed", { target_history_id = "first", expected_head = "answer" })
+  chat.add("turn_completed", { turn_id = "t" })
+  chat.refuses("invalid_rewind_target", "rewind_committed", { target_history_id = "left", expected_head = "answer" })
+  chat.refuses("invalid_rewind_target", "rewind_committed", { target_history_id = "second", expected_head = "answer" })
+  chat.message("hint", "system", "about the project")
+  eq(chat.state().pending_edit.text, "second\nline")
   chat.message("instead", "user", "replacement")
-  eq(chat.state().message_by_id.instead.parent, "answer")
-  eq(T.texts(chat.context().messages), { "rules", "first", "answer one", "replacement" })
+  eq(chat.state().pending_edit, nil)
+  eq(chat.state().message_by_id.hint.parent, "answer")
+  eq(T.texts(chat.context().messages), { "rules", "first", "answer one", "about the project", "replacement" })
   eq(chat.state().message_by_id.second.chunks[1].data, "second\nline")
   chat.reopens()
 end
@@ -266,5 +284,14 @@ do
   eq(tokens(), nil)
   measured(0)
   eq(tokens(), 0)
+  -- An answer brings its own. One that wasn't measured changes nothing.
+  local function answer(id, completion)
+    chat.add("message_started", { message_id = id, role = "assistant" })
+    chat.add("message_completed", { message_id = id, model = "m", completion = completion })
+  end
+  answer("counted", { provider = "p", latest_response_usage = { kind = "completed_response", total_tokens = 300 } })
+  answer("other", { provider = "q", latest_response_usage = { kind = "completed_response", total_tokens = 1 } })
+  answer("uncounted")
+  eq(tokens(), 300)
   chat.reopens()
 end

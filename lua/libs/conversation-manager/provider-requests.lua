@@ -13,7 +13,7 @@ local domain = require("libs.conversation-manager.domain")
 
 local M = {}
 
-local LAST = { completed = true, result = true, failed = true, error = true, interrupted = true }
+local LAST = { completed = true, failed = true, error = true }
 
 local function why_not(conversation, body)
   if not conversation then return "conversation_not_found" end

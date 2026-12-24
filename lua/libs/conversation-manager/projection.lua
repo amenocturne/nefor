@@ -21,7 +21,6 @@ end
 local function result_of(call)
   if call.status == "result" then return call.result end
   if call.error_format == "prefixed" then return "[tool error] " .. call.error end
-  if call.error_format == "verbatim" then return call.error end
   return call.error_content
 end
 

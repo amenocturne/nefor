@@ -45,7 +45,7 @@ end
 local function last_generation(conversation)
   for i = #conversation.turns, 1, -1 do
     local chosen = conversation.turns[i].provenance
-    if chosen.provider and chosen.model then
+    if chosen.provider then
       return { provider = chosen.provider, model = chosen.model, reasoning_effort = chosen.reasoning_effort }
     end
   end
@@ -58,7 +58,6 @@ end
 --                        (settlement-ingress.lua)
 --   store, emit, now     for tests: the store to use, and what to send with
 function M.build(options)
-  options = options or {}
   local store = options.store or manager.new()
   local now, emit = options.now or nefor.engine.now, options.emit or nefor.engine.send
   local session_id = options.session_id

@@ -95,6 +95,23 @@ do
   eq({ T.projection.tool_result_text(bus.state("c"), "read") }, { "a part • café", nil, "/full-output.txt" })
 end
 
+-- A tool that the provider ran itself shares no room with others.
+do
+  local bus = manager()
+  bus.calls("batch", { "search", "read" })
+  bus.add("c", "tool_result_recorded", { exchange_id = "x:search", result = "found" })
+  eq({ bus.look("search"), bus.look("read") }, { "found", "tool_result_not_settled" })
+end
+
+-- However little room there is, a long text keeps to it, and says so between its two ends.
+do
+  local text = "start" .. ("\u{2000}"):rep(40000) .. "end"
+  for budget = 250, 1300 do
+    local shown = model_context.render_tool_text_at_budget({ value = text }, budget)
+    assert(#shown <= budget and utf8.len(shown) and shown:find("^start.*%[output truncated.*end$"), budget .. ": " .. shown)
+  end
+end
+
 -- MAG can say how much room a result has, in bytes.
 do
   local chat = T.chat()

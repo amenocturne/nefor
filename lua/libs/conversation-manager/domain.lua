@@ -38,7 +38,6 @@
 
 local json_data = require("nefor.json_copy")
 local chat_text = require("nefor.chat_text")
-local context_usage = require("nefor.context_usage")
 local policy = require("nefor.compaction_policy")
 
 local M = {}
@@ -46,13 +45,9 @@ local M = {}
 local copy = json_data.copy
 M.copy = copy
 
-local function equal(a, b, seen)
-  if type(a) ~= type(b) then return false end
-  if type(a) ~= "table" then return a == b end
-  seen = seen or {}
-  if seen[a] == b then return true end
-  seen[a] = b
-  for key, value in pairs(a) do if not equal(value, b[key], seen) then return false end end
+local function equal(a, b)
+  if type(a) ~= "table" or type(b) ~= "table" then return a == b end
+  for key, value in pairs(a) do if not equal(value, b[key]) then return false end end
   for key in pairs(b) do if a[key] == nil then return false end end
   return true
 end
@@ -114,9 +109,7 @@ end
 
 -- The person switched models in the middle of the turn.
 function handlers.generation_pair_selected(c, event)
-  local turn, refused = open_turn(c, event.turn_id)
-  if not turn then return nil, refused end
-  turn.generation_pair = { provider = event.provider, model = event.model }
+  c.turn_by_id[event.turn_id].generation_pair = { provider = event.provider, model = event.model }
   return c
 end
 
@@ -177,7 +170,7 @@ function handlers.message_started(c, event)
     authored_prompt = event.authored_prompt, input_cause = event.input_cause,
     submission_ids = event.submission_ids or {}, delivery_id = event.delivery_id,
   })
-  if event.role == "user" and c.message_by_id[id].visibility == "transcript" then c.pending_edit = nil end
+  if event.role == "user" then c.pending_edit = nil end
   return c
 end
 
@@ -191,27 +184,21 @@ function handlers.content_chunk_appended(c, event)
   return c
 end
 
-local function add_usage(c, message, event)
-  local completion = event.completion or {}
-  message.terminal = {
-    model = event.model, provider = event.provider or completion.provider,
-    duration_ms = event.duration_ms, usage = event.usage, finish_reason = event.finish_reason,
-    latest_response_usage = event.latest_response_usage or completion.latest_response_usage,
-  }
-  local measured = context_usage.measurement(message.terminal.latest_response_usage)
-  if not measured or message.visibility == "discarded" then return end
-  local turn = c.turn_by_id[message.turn_id]
-  c.usages[#c.usages + 1] = { history_id = message.id, model = event.model, latest_response_usage = measured,
-    provider = message.terminal.provider or turn and turn.provenance.provider or c.provenance.provider }
-end
-
 function handlers.message_completed(c, event)
   local message, refused = open_message(c, event.message_id)
   if not message then return nil, refused end
   message.status, message.visibility = "completed", event.visibility or message.visibility
   -- What the provider wants to get back with this message.
   message.provider_context = event.provider_context
-  add_usage(c, message, event)
+  local completion = event.completion or {}
+  message.terminal = {
+    model = event.model, provider = completion.provider, duration_ms = event.duration_ms, usage = event.usage,
+    finish_reason = event.finish_reason, latest_response_usage = completion.latest_response_usage,
+  }
+  if completion.latest_response_usage then
+    c.usages[#c.usages + 1] = { history_id = message.id, provider = completion.provider, model = event.model,
+      latest_response_usage = completion.latest_response_usage }
+  end
   return c
 end
 
@@ -260,7 +247,7 @@ end
 
 -- What is recorded of a result, besides itself. An `error` is the text of what went
 -- wrong; the model reads it with "[tool error] " before it if `error_format` is prefixed,
--- as it is if that is verbatim, and otherwise it reads `error_content`.
+-- and otherwise it reads `error_content`.
 --
 -- The results of one answer share the room that a request has (`allocation` is
 -- "continuation" for those), so a long one is cut. The conversation keeps its two ends,
@@ -298,7 +285,7 @@ function handlers.rewind_committed(c, event)
   end
   local target = c.message_by_id[event.target_history_id]
   local prompt = target and chat_text.text(target)
-  if not prompt or target.visibility ~= "transcript" or target.status ~= "completed" or not c.branch[target.id] then
+  if not prompt or not c.branch[target.id] then
     return err("invalid_rewind_target", { target_history_id = event.target_history_id })
   end
   c.head, c.branch = target.parent, { [""] = true }
@@ -346,10 +333,8 @@ end
 -- compaction, and the first one that of the fact that created the conversation.
 
 function handlers.response_usage_recorded(c, event)
-  local measured = context_usage.measurement(event.latest_response_usage)
-  if not measured then return err("invalid_response_usage") end
   c.usages[#c.usages + 1] = { history_id = c.head, provider = event.provider, model = event.model,
-    latest_response_usage = measured }
+    latest_response_usage = event.latest_response_usage }
   return c
 end
 
@@ -465,7 +450,6 @@ function M.safe_history_cutoff(messages, limit)
 end
 
 function handlers.context_compaction_requested(c, event)
-  if c.compaction_by_id[event.request_id] then return err("compaction_request_conflict") end
   local pending = M.pending_compaction(c)
   if pending then return err("compaction_pending", { request_id = pending.request_id }) end
   if event.epoch_id ~= current_epoch(c) or event.history_id ~= c.head or not pair_matches(c, event) then

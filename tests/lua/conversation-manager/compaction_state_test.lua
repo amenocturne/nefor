@@ -50,6 +50,8 @@ do
   eq({ allowed == nil, code }, { true, "compaction_notification_required" })
   chat.add("context_notice_delivered", retry)
   eq({ state().delivered_notice_id, state().outstanding_notice }, { "n" })
+  chat.message("later", "assistant", "goes on")
+  asks.history_id = context().history_id
   eq(policy.self_eligibility(thresholds, state(), asks).kind, "Allowed")
   eq(decide(81).kind, "Allow")
 
@@ -77,6 +79,7 @@ do
   chat.message("second", "user", "second")
   local stopped = chat.compact("stopped", 3)
   chat.refuses("compaction_pending", "context_compaction_requested", chat.compaction("at once", 3))
+  chat.refuses("compaction_pending", "rewind_committed", { target_history_id = "first", expected_head = "second" })
   chat.add("context_compaction_failed", chat.failed(stopped))
   chat.refuses("compaction_request_not_pending", "context_compaction_completed", chat.compacted(stopped))
 
@@ -86,6 +89,10 @@ do
   chat.add("message_completed", { message_id = "calls" })
   eq(chat.context().safe_history_cutoff, 3)
   chat.refuses("unsafe_history_cutoff", "context_compaction_requested", chat.compaction("unsafe", 4))
+  chat.refuses("stale_context_watermark", "context_compaction_requested", chat.compaction("late", 3, { context_watermark = 1 }))
+  for field, value in pairs { provider = "q", model = "other", epoch_id = "old", history_id = "second" } do
+    chat.refuses("stale_compaction_binding", "context_compaction_requested", chat.compaction("late", 3, { [field] = value }))
+  end
   local request = chat.compaction("safe", 3, { trigger = "self", tool_call_id = "self", provider_options = { service_tier = "fast" } })
   chat.add("context_compaction_requested", request)
   eq(T.texts(chat.context({ history_cutoff = 3 }).messages), { "rules", "first", "second" })

@@ -34,7 +34,6 @@ local function head_of(text, bytes)
 end
 
 local function tail_of(text, bytes)
-  if #text <= bytes then return text end
   local start = #text - bytes + 1
   while start <= #text and text:byte(start) >= 0x80 and text:byte(start) < 0xC0 do start = start + 1 end
   return text:sub(start)
@@ -60,7 +59,6 @@ end
 local function render(text, budget, path, size)
   size = size or #text
   if size <= budget then return text end
-  if budget <= 0 then return "" end
   local kept, shown = budget, nil
   -- The note says which bytes are left out. How many digits that takes depends on how many
   -- are left out, and that depends on how long the note is; so try until it fits.

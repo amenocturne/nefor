@@ -94,7 +94,7 @@ function M.handlers(store, record, send)
     if not op or op.status ~= "pending" then
       return reply(protocol.context_compact_rejected, body, { code = "compaction_request_not_pending" })
     end
-    compaction(op, "failed", { error = { code = "compaction_interrupted", message = body.reason or "Compaction interrupted" } })
+    compaction(op, "failed", { error = { code = "compaction_interrupted", message = body.reason } })
     reply(protocol.context_compact_cancelled, body, {})
   end
 

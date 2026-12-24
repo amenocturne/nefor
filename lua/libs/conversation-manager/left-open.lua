@@ -22,7 +22,6 @@ function M.close(conversation, record)
   local compaction = domain.pending_compaction(conversation)
   if compaction then
     add("context_compaction_failed", compaction.request_id, { request_id = compaction.request_id,
-      provider = compaction.provider, model = compaction.model, epoch_id = compaction.epoch_id, history_id = compaction.history_id,
       error = { code = "compaction_interrupted", message = WHY .. "this compaction finished. The full conversation is kept." } })
   end
 
