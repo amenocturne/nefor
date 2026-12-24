@@ -1,215 +1,267 @@
-tui = { now_ms = function() return 1000 end }
-local transcript = require("frontend.chat.transcript")
+-- What the transcript shows of a conversation: while it happens, after a rewind,
+-- and when its session is opened again.
+local T = dofile(_repo_root .. "/tests/lua/chat/harness.lua")
+local eq = T.eq
 
-local function eq(actual, expected, message)
-  if actual ~= expected then
-    error((message or "values differ") .. ": expected " .. tostring(expected)
-      .. ", got " .. tostring(actual), 2)
+-- A session with a bit of everything. Its file opens to the same transcript.
+do
+  local chat = T.open()
+  local lead = chat.lead()
+  lead.message("rules", "system", "system prompt")
+  lead.add("turn_started", { turn_id = "one", run_id = "run" })
+  lead.message("first", "user", "read both", { turn_id = "one" })
+  lead.add("message_started", { message_id = "calls", role = "assistant", turn_id = "one" })
+  lead.add("content_chunk_appended", { message_id = "calls", chunk = { kind = "reasoning", data = "why" } })
+  eq(chat.lines(), { "> read both", "[why] ..." })
+  lead.add("content_chunk_appended", { message_id = "calls", chunk = { kind = "text", data = "reading" } })
+  lead.add("tool_exchange_started", { message_id = "calls", exchange_id = "x:unnamed" })
+  eq(#chat.lines(), 2, "a call shows once its tool is known")
+  lead.add("tool_call_completed", { exchange_id = "x:unnamed", call = { id = "unnamed", name = "read", arguments = { path = "a" } } })
+  lead.call("calls", "wrong", "write", { path = "b" })
+  eq(chat.entry("x:unnamed").arguments, { path = "a" })
+  lead.add("message_completed", { message_id = "calls", model = "m" })
+  lead.add("tool_result_recorded", { exchange_id = "x:unnamed", result = { summary = "found" }, completion_delivery = "async" })
+  lead.add("tool_error_recorded", { exchange_id = "x:wrong", error = "denied" })
+  eq(chat.lines(), { "> read both", "[why] reading -- m", 'read: {"summary":"found"}', "write failed: denied" })
+  eq(chat.entry("x:unnamed").completion_delivery, "async")
+  chat.workflow_ends("early")
+  lead.message("answer", "assistant", "done", { turn_id = "one" })
+  eq(#chat.lines(), 5, "a workflow's result waits for the end of the turn")
+  lead.add("turn_completed", { turn_id = "one", run_id = "run", terminal = { model = "m2", duration_ms = 42, usage = { output_tokens = 3 } } })
+  eq({ chat.entry("answer").duration_ms, chat.entry("answer").output_tokens }, { 42, 3 })
+
+  lead.message("told", "user", "[mag_run(run_id=early) result]", { input_cause = "internal_async_completion" })
+  lead.add("context_compaction_completed", lead.compacted(lead.compact("compact", 2)))
+  lead.add("turn_started", { turn_id = "two", run_id = "run" })
+  lead.message("second", "user", "again", { turn_id = "two" })
+  lead.add("turn_interrupted", { turn_id = "two", run_id = "run", detail = { reason = "stopped by the person" } })
+  lead.add("turn_started", { turn_id = "three", run_id = "run" })
+  lead.message("third", "user", "and again", { turn_id = "three" })
+  lead.add("turn_failed", { turn_id = "three", run_id = "run", detail = { error = "no quota" } })
+  eq(chat.busy(), false)
+  local lines = { "> read both", "[why] reading -- m", 'read: {"summary":"found"}', "write failed: denied", "done -- m2",
+    "workflow early", "compaction complete", "> again", "stopped by the person", "> and again",
+    "error: Conversation failed: no quota" }
+  eq(chat.lines(), lines)
+  eq(T.reopen(chat.rows).lines(), lines)
+end
+
+-- The results of one answer show together, as the model reads them, when the last
+-- of them is in. Of an image the chat says only that there is one.
+do
+  local model_context = require("libs.model-context")
+  local chat = T.open()
+  local lead = chat.lead()
+  local calls = { "image", "long", "longer", "empty", "failed" }
+  lead.add("message_started", { message_id = "calls", role = "assistant" })
+  for _, id in ipairs(calls) do lead.call("calls", id, id) end
+  lead.add("message_completed", { message_id = "calls" })
+  local function ends(id, fields, kind)
+    fields.exchange_id, fields.allocation = "x:" .. id, "continuation"
+    lead.add("message_started", { message_id = "r:" .. id, role = "tool", tool_call_id = id })
+    lead.add(kind or "tool_result_recorded", fields)
+    lead.add("message_completed", { message_id = "r:" .. id })
   end
+  local function long(letter)
+    local cut, size = model_context.prepare_text(letter:rep(model_context.ITEM_LIMIT + 1000))
+    return { result = cut, original_size = size, output_path = "full/" .. letter }
+  end
+  ends("longer", long("b"))
+  ends("failed", { error = "no such file", error_format = "prefixed" }, "tool_error_recorded")
+  ends("image", { result = { type = "media", media_type = "image/png", data = "YQ==" } })
+  ends("long", long("a"))
+  for _, id in ipairs(calls) do eq(chat.entry("x:" .. id).output, nil, id) end
+  ends("empty", { result = "" })
+  local reopened = T.reopen(chat.rows)
+  for _, id in ipairs(calls) do
+    local shown = id == "image" and "[Image result: image/png]" or require("libs.conversation-manager.projection").tool_result_text(lead.state(), id)
+    eq(chat.entry("x:" .. id).output, shown, id)
+    eq(reopened.entry("x:" .. id).output, shown, id .. " in a reopened session")
+  end
+  assert(chat.entry("x:long").output:find("Full output: full/a", 1, true))
+  eq({ chat.entry("x:empty").output, chat.entry("x:failed").error }, { "", true })
 end
 
-local initial = {
-  entries = {},
-  in_flight = nil,
-  awaiting_answer = true,
-  turn_started_at = 900,
-}
-local ended = transcript.finalize_assistant(initial, "validated answer", "structured-model", 75)
-eq(#ended.entries, 1)
-eq(ended.entries[1].text, "validated answer")
-eq(ended.entries[1].model, "structured-model")
+-- An answer that was taken back leaves nothing, and neither does what the model
+-- was told about it.
+do
+  local chat = T.open()
+  local lead = chat.lead()
+  lead.add("turn_started", { turn_id = "turn", run_id = "run" })
+  lead.message("question", "user", "question", { turn_id = "turn" })
+  for _, ending in ipairs { "message_completed", "message_interrupted" } do
+    lead.add("message_started", { message_id = ending, role = "assistant", turn_id = "turn" })
+    lead.add("content_chunk_appended", { message_id = ending, chunk = { kind = "text", data = "no JSON" } })
+    eq(chat.lines(), { "> question", "no JSON..." })
+    lead.add(ending, { message_id = ending, visibility = ending == "message_completed" and "diagnostic" or "discarded" })
+    eq(chat.lines(), { "> question" })
+  end
+  lead.message("correction", "user", "your answer was no JSON", { visibility = "diagnostic" })
+  lead.message("answer", "assistant", "right", { turn_id = "turn" })
+  lead.add("turn_completed", { turn_id = "turn", run_id = "run" })
+  eq(chat.lines(), { "> question", "right" })
+  eq(T.reopen(chat.rows).lines(), { "> question", "right" })
 
-local with_stats = transcript.attach_latest_assistant_terminal(ended, {
-  model = "late-model",
-  duration_ms = 80,
-  usage = { output_tokens = 42 },
-})
-eq(with_stats.entries[1].output_tokens, 42)
-eq(with_stats.entries[1].duration_ms, 80)
-eq(with_stats.entries[1].model, "late-model",
-  "late turn metadata updates the completed assistant footer")
-
-local ordinary = transcript.push_entry({ entries = {} }, {
-  role = "assistant", kind = "text", text = "ordinary answer",
-})
-eq(#ordinary.entries, 1, "append without projection creates a new entry")
-eq(ordinary.entries[1].text, "ordinary answer")
-eq(ordinary.entries[1].kind, "text")
-
-local function graph(run_id)
-  return { role = "graph", kind = "graph_result", run_id = run_id }
+  -- With nothing in its place, the turn has no answer at all.
+  lead.add("turn_started", { turn_id = "next", run_id = "run" })
+  lead.add("message_started", { message_id = "gone", role = "assistant", turn_id = "next" })
+  lead.add("content_chunk_appended", { message_id = "gone", chunk = { kind = "text", data = "partial" } })
+  lead.add("message_interrupted", { message_id = "gone", visibility = "discarded" })
+  lead.add("turn_failed", { turn_id = "next", run_id = "run", terminal = { model = "m", error = "unreadable" } })
+  eq(chat.lines(), { "> question", "right", "error: Conversation failed: unreadable" })
 end
 
-local streaming = transcript.append_assistant_delta({ entries = {}, awaiting_answer = true }, "lead answer")
-streaming = transcript.append_graph_result(streaming, graph("first"))
-streaming = transcript.append_graph_result(streaming, graph("second"))
-eq(#streaming.entries, 1, "results stay buffered during a provider stream")
-eq(#streaming.held_graph_results, 2, "multiple results retain completion order")
-streaming = transcript.finalize_assistant(streaming, nil, "test-model", 10)
-streaming = transcript.flush_graph_results_if_stable(streaming)
-eq(#streaming.entries, 3)
-eq(streaming.entries[2].run_id, "first", "buffer flushes FIFO")
-eq(streaming.entries[3].run_id, "second", "buffer flushes FIFO")
+-- Results of workflows come in the order the workflows ended, never inside a turn
+-- or while a tool runs.
+do
+  local chat = T.open()
+  local lead = chat.lead()
+  chat.workflow_ends("idle")
+  eq(chat.lines(), { "workflow idle" })
+  chat.shows("◆ mag result [async] · Label · 0s")
+  chat.press("ctrl_o")
+  chat.shows("nodes:  1 node")
+  chat.shows("node  llm")
+  chat.press("ctrl_o")
+  chat.sends("go")
+  local sent = chat.published[1]
+  chat.workflow_ends("first")
+  lead.add("turn_started", { turn_id = "turn", run_id = "run" })
+  lead.message("go", "user", "go", { turn_id = "turn", submission_ids = { sent.submission_id } })
+  chat.workflow_ends("second")
+  lead.add("message_started", { message_id = "calls", role = "assistant", turn_id = "turn" })
+  lead.call("calls", "tool")
+  lead.add("message_completed", { message_id = "calls" })
+  eq(chat.lines(), { "workflow idle", "> go", "read..." })
+  eq(chat.press("escape"), {})
+  eq(chat.press("escape"), { "chat.interrupt" })
+  eq(chat.lines(), { "workflow idle", "> go", "read failed: interrupted", "workflow first", "workflow second" })
+end
 
-local open_tool = transcript.push_entry({ entries = {}, awaiting_answer = false }, {
-  role = "tool", kind = "tool_call", id = "tool-1", name = "mag", v = 1,
-})
-open_tool = transcript.append_graph_result(open_tool, graph("tool-result"))
-eq(#open_tool.entries, 1, "result stays buffered while a tool is open")
-open_tool = transcript.attach_tool_end(open_tool, "tool-1", "done", false)
-open_tool = transcript.flush_graph_results_if_stable(open_tool)
-eq(open_tool.entries[2].run_id, "tool-result", "tool completion is a stable boundary")
+-- Going back to a prompt.
+do
+  local chat = T.open()
+  local lead = chat.lead()
+  lead.add("turn_started", { turn_id = "one", run_id = "run" })
+  lead.message("first", "user", "first", { turn_id = "one" })
+  lead.message("answer", "assistant", "answer", { turn_id = "one" })
+  lead.add("turn_completed", { turn_id = "one", run_id = "run", terminal = { duration_ms = 42 } })
+  lead.add("response_usage_recorded", { request_id = "r1", provider = "p", model = "m",
+    latest_response_usage = { kind = "completed_response", total_tokens = 30 } })
+  lead.message("typed", "user", "second\nline")
+  lead.add("message_started", { message_id = "open", role = "user" })
+  lead.add("message_interrupted", { message_id = "open" })
+  lead.message("reply", "assistant", "more")
+  lead.add("response_usage_recorded", { request_id = "r2", provider = "p", model = "m",
+    latest_response_usage = { kind = "completed_response", total_tokens = 110 } })
+  eq(chat.state.current_context_tokens, 110)
 
-local between_provider_rounds = transcript.push_entry({
-  entries = {}, active_turn_id = "turn-1", awaiting_answer = false,
-}, {
-  role = "tool", kind = "tool_call", id = "fast-mag", name = "mag",
-  output = "executing", v = 1,
-})
-between_provider_rounds = transcript.append_graph_result(
-  between_provider_rounds, graph("fast-result"))
-eq(#between_provider_rounds.entries, 1,
-  "a fast result waits while the canonical conversation turn remains open")
-between_provider_rounds = transcript.append_assistant_delta(
-  between_provider_rounds, "I've started it")
-eq(between_provider_rounds.entries[2].text, "I've started it",
-  "provider text keeps its causal position before the deferred result")
-between_provider_rounds = transcript.finalize_assistant(between_provider_rounds)
-between_provider_rounds.active_turn_id = nil
-between_provider_rounds = transcript.flush_graph_results_if_stable(between_provider_rounds)
-eq(between_provider_rounds.entries[3].run_id, "fast-result",
-  "the turn terminal boundary releases the result after prior provider output")
+  chat.press("escape", "escape")
+  chat.shows("second line")
+  eq(chat.press("up", "down", "space"), { "conversation.rewind.request" })
+  local asked = chat.published[1]
+  eq({ asked.message_id, asked.expected_head }, { "typed", "reply" })
+  lead.rewind("typed")
+  eq(chat.lines(), { "> first", "answer" })
+  eq({ chat.state.input_value, chat.state.current_context_tokens, chat.entry("answer").duration_ms }, { "second\nline", 30, 42 })
+  chat.shows("Rewound")
+  local reopened = T.reopen(chat.rows)
+  eq({ reopened.lines(), reopened.state.input_value }, { { "> first", "answer" }, "" })
+  eq(reopened.commands, {}, "it stays at its newest message")
+  eq(reopened.press("escape", "escape", "space"), { "conversation.rewind.request" })
+  eq(reopened.published[1].expected_head, "answer")
 
-local idle = transcript.append_graph_result({ entries = {}, awaiting_answer = false }, graph("idle"))
-eq(idle.entries[1].run_id, "idle", "idle results append immediately")
-eq(idle.held_graph_results, nil)
+  lead.message("instead", "user", "other")
+  eq({ chat.lines()[3], chat.state.input_value }, { "> other", "" })
+  chat.wait(1000)
+  chat.press("escape", "escape", "space")
+  chat.hears({ kind = "conversation.rewind.rejected", request_id = chat.published[1].request_id, code = "stale_rewind_target" })
+  chat.shows("The conversation changed before this rewind could be applied.")
+end
 
-local completed_round = transcript.finalize_assistant({
-  entries = {}, awaiting_answer = true, turn_started_at = 900,
-}, "final answer", "structured-model", 10)
-completed_round = transcript.append_graph_result(completed_round, graph("completed"))
-eq(completed_round.entries[1].text, "final answer")
-eq(completed_round.entries[2].run_id, "completed",
-  "completed canonical answer is stable before later graph results")
+-- Wherever the file ends, the session opens, shows what there is and waits for the
+-- person. What was still running doesn't run any more, and its result is not made up.
+do
+  local chat = T.open()
+  local lead = chat.lead()
+  lead.add("turn_started", { turn_id = "one", run_id = "run" })
+  lead.message("first", "user", "question", { turn_id = "one" })
+  lead.add("message_started", { message_id = "answer", role = "assistant", turn_id = "one" })
+  lead.add("content_chunk_appended", { message_id = "answer", chunk = { kind = "reasoning", data = "why" } })
+  lead.add("content_chunk_appended", { message_id = "answer", chunk = { kind = "text", data = "partial" } })
+  lead.call("answer", "tool")
+  chat.workflow_ends("early")
+  lead.add("message_interrupted", { message_id = "answer" })
+  for count = 1, #chat.rows do
+    local reopened = T.reopen(table.move(chat.rows, 1, count, 1, {}))
+    eq({ reopened.busy(), reopened.state.opening }, { false }, count)
+    for _, shown in ipairs(reopened.lines()) do assert(not shown:find("partial..", 1, true), shown) end
+  end
+  local reopened = T.reopen(chat.rows)
+  eq(reopened.lines(), { "> question", "[why] partial", "read...", "workflow early" })
+  reopened.workflow_ends("new")
+  eq(reopened.lines()[5], "workflow new")
+  local later = reopened.conversation("later")
+  later.add("active_selected")
+  eq(reopened.lines(), {}, "another conversation starts empty")
+end
 
-local cancelled = transcript.push_entry({ entries = {}, awaiting_answer = true }, {
-  role = "tool", kind = "tool_call", id = "cancelled-tool", name = "mag", v = 1,
-})
-cancelled = transcript.append_graph_result(cancelled, graph("cancelled"))
-cancelled = transcript.close_lead_unit(cancelled)
-cancelled = transcript.flush_graph_results(cancelled)
-eq(cancelled.entries[1].output, "interrupted", "cancellation closes an open tool")
-eq(cancelled.entries[1].error, true, "cancelled tool is visibly interrupted")
-eq(cancelled.entries[2].run_id, "cancelled", "cancellation preserves buffered results")
+-- The file can end when the model was just told that its context gets full.
+do
+  local chat = T.open()
+  local lead = chat.lead()
+  lead.message("first", "user", "question")
+  chat.workflow_ends("early")
+  local now = lead.context { provider = "p", model = "m" }
+  lead.add("context_notice_appended", { notice_id = "notice", message_id = "notice", text = "nearly full", provider = "p", model = "m",
+    epoch_id = now.policy_state.epoch_id, history_id = now.history_id, expected_watermark = now.watermark,
+    milestone_percent = 60, measured_percent = 60, total_tokens = 60, regular_window = 100 })
+  local reopened = T.reopen(chat.rows)
+  eq(reopened.press("escape", "escape", "space"), { "conversation.rewind.request" })
+  eq(reopened.published[1].expected_head, "notice")
+end
 
-local terminal = transcript.finalize_assistant({
-  entries = {}, awaiting_answer = true, turn_started_at = 900,
-}, "provider answer", "structured-model", 10)
-terminal = transcript.push_entry(terminal, {
-  role = "assistant", kind = "text", text = "durable answer", v = 999,
-})
-terminal = transcript.close_lead_unit(terminal)
-eq(terminal.awaiting_answer, false, "terminal close clears the thinking placeholder")
-eq(terminal.entries[1].text, "provider answer", "terminal close retains streamed content")
-eq(terminal.entries[2].text, "durable answer", "terminal close retains durable content")
-local terminal_again = transcript.close_lead_unit(terminal)
-eq(#terminal_again.entries, 2, "terminal close is idempotent")
-eq(terminal_again.entries[1].text, "provider answer")
-eq(terminal_again.entries[2].text, "durable answer")
+-- The numbers for /raw go on where the saved session stopped.
+do
+  local chat = T.open()
+  local lead = chat.lead()
+  lead.add("message_started", { message_id = "calls", role = "assistant" })
+  lead.call("calls", "old")
+  local reopened = T.reopen(chat.rows)
+  eq(reopened.entry("x:old").raw_number, 1)
+  reopened.hears { kind = "conversation.projection.delta", conversation_id = "lead", change = {
+    kind = "tool_call_completed", exchange = { id = "new", name = "read", arguments = {} } } }
+  eq(reopened.entry("new").raw_number, 2)
+end
 
-local reasoning_only = transcript.append_reasoning_delta({
-  entries = {}, awaiting_answer = true, turn_started_at = 900,
-}, "partial reasoning")
-reasoning_only = transcript.finalize_assistant(reasoning_only, nil, "reasoning-model")
-reasoning_only = transcript.attach_latest_assistant_stats(reasoning_only, 7, nil)
-reasoning_only = transcript.close_lead_unit(reasoning_only)
-eq(reasoning_only.in_flight, nil, "abnormal close clears reasoning-only in-flight ownership")
-eq(reasoning_only.entries[1].text, "", "abnormal close does not synthesize provider text")
-eq(reasoning_only.entries[1].reasoning.text, "partial reasoning")
-eq(reasoning_only.entries[1].reasoning.streaming, false, "reasoning no longer renders as active")
-eq(reasoning_only.entries[1].streaming, false, "reasoning-only assistant no longer streams")
-eq(reasoning_only.entries[1].model, "reasoning-model")
-eq(reasoning_only.entries[1].output_tokens, 7)
-local reasoning_again = transcript.close_lead_unit(reasoning_only)
-eq(reasoning_again.entries[1], reasoning_only.entries[1],
-  "duplicate abnormal close does not rewrite a settled reasoning entry")
+-- A call shows while it runs. One that starts a workflow waits until it is known
+-- how that goes on.
+do
+  local chat = T.open()
+  local lead = chat.lead()
+  local function offers(name, lifecycle)
+    local display = require("nefor.tool_display").generic(name .. " a thing")
+    display.lifecycle = lifecycle
+    return { name = name, display = display }
+  end
+  chat.hears({ kind = "tool.register", tools = { offers("read"), offers("mag-apply", "delayed") } }, "tool-gate")
+  lead.add("message_started", { message_id = "calls", role = "assistant" })
+  lead.call("calls", "one", "read")
+  lead.call("calls", "two", "mag-apply")
+  chat.shows("read a thing …")
+  assert(not chat.screen():find("mag-apply", 1, true))
+  lead.add("tool_result_recorded", { exchange_id = "x:two", result = "running", completion_delivery = "async" })
+  chat.shows("mag-apply a thing")
+end
 
-local partial_text = transcript.append_reasoning_delta({
-  entries = {}, awaiting_answer = true, turn_started_at = 900,
-}, "why")
-partial_text = transcript.append_assistant_delta(partial_text, "partial answer")
-partial_text = transcript.attach_latest_assistant_stats(partial_text, 3, 12)
-partial_text = transcript.finalize_assistant(partial_text, nil, "partial-model")
-partial_text = transcript.close_lead_unit(partial_text)
-eq(partial_text.entries[1].text, "partial answer", "partial provider text is preserved")
-eq(partial_text.entries[1].reasoning.text, "why", "partial reasoning is preserved")
-eq(partial_text.entries[1].reasoning.streaming, false)
-eq(partial_text.entries[1].streaming, false)
-eq(partial_text.entries[1].model, "partial-model")
-eq(partial_text.entries[1].duration_ms, 12)
-eq(partial_text.entries[1].output_tokens, 3)
-
--- Retracting a provisional provider round removes exactly its entries and
--- releases the in-flight slot, so the next attempt streams into the position
--- the retracted one occupied.
-local Entry = require("frontend.chat.entry")
-local discardable = { entries = {}, awaiting_answer = true, turn_started_at = 900 }
-discardable = transcript.push_entry(discardable,
-  Entry.bind_canonical(Entry.assistant_stream(), "kept", "turn"))
-discardable = transcript.append_reasoning_delta(discardable, "provisional", "attempt-1", "turn")
-eq(discardable.in_flight, 2, "the provisional attempt owns the in-flight slot")
-local discarded = transcript.discard_message(discardable, "attempt-1")
-eq(#discarded.entries, 1, "the retracted attempt's entry is removed")
-eq(discarded.entries[1].message_id, "kept", "unrelated entries are untouched")
-eq(discarded.in_flight, nil, "retracting the in-flight attempt releases the slot")
-eq(transcript.discard_message(discarded, "attempt-1").entries, discarded.entries,
-  "retracting an unknown message is a no-op")
-eq(transcript.discard_message(discarded, "").entries, discarded.entries,
-  "an empty message id retracts nothing")
-
-local shifted = { entries = {}, awaiting_answer = true }
-shifted = transcript.push_entry(shifted,
-  Entry.bind_canonical(Entry.assistant_stream(), "gone", "turn"))
-shifted = transcript.push_entry(shifted,
-  Entry.bind_canonical(Entry.assistant_stream(), "later", "turn"))
-shifted.in_flight = 2
-local reindexed = transcript.discard_message(shifted, "gone")
-eq(reindexed.in_flight, 1, "removing an earlier entry keeps the in-flight index aligned")
-
--- Canonical identity, rather than equal content or the global live slot,
--- distinguishes a rejected structured-output attempt from its correction.
-local corrected = { entries = {}, awaiting_answer = true }
-corrected = transcript.append_assistant_delta(
-  corrected, "same answer", "attempt-a", "turn-corrected")
-corrected = transcript.discard_message(corrected, "attempt-a")
-corrected = transcript.append_assistant_delta(
-  corrected, "same answer", "attempt-b", "turn-corrected")
-corrected = transcript.finalize_assistant(
-  corrected, "same answer", "model", 10, "attempt-b", "turn-corrected")
-eq(#corrected.entries, 1, "only the accepted assistant lifecycle remains")
-eq(corrected.entries[1].message_id, "attempt-b")
-eq(corrected.entries[1].text, "same answer")
-eq(corrected.entries[1].streaming, false)
-
--- Concurrent canonical lifecycles may interleave. Completing one must neither
--- absorb nor clear another message's live reasoning entry.
-local overlapping = { entries = {}, awaiting_answer = true }
-overlapping = transcript.append_assistant_delta(
-  overlapping, "lead response", "lead-message", "lead-turn")
-overlapping = transcript.append_reasoning_delta(
-  overlapping, "child thinking", "child-message", "child-turn")
-eq(#overlapping.entries, 2, "a different message gets a distinct live entry")
-eq(overlapping.entries[1].message_id, "lead-message")
-eq(overlapping.entries[2].message_id, "child-message")
-overlapping = transcript.finalize_assistant(
-  overlapping, "lead response", "lead-model", 12, "lead-message", "lead-turn")
-eq(overlapping.entries[1].streaming, false, "the completed lead entry settles")
-eq(overlapping.entries[2].reasoning.streaming, true,
-  "completing the lead does not settle the child reasoning lifecycle")
-eq(overlapping.in_flight, 2, "the overlapping lifecycle retains its live ownership")
-overlapping = transcript.discard_message(overlapping, "child-message")
-eq(#overlapping.entries, 1, "closing the child lifecycle leaves no orphan reasoning entry")
-eq(overlapping.entries[1].message_id, "lead-message")
-eq(overlapping.in_flight, nil)
-
-print("transcript_test: all assertions passed")
+-- Only the conversation on screen is shown.
+do
+  local chat = T.open()
+  local worker = chat.conversation("worker")
+  worker.message("m", "assistant", "not the lead")
+  local lead = chat.lead()
+  lead.message("m", "assistant", "the lead")
+  worker.message("m2", "assistant", "still not the lead")
+  eq(chat.lines(), { "the lead" })
+  eq(T.reopen(chat.rows).lines(), { "the lead" })
+end
