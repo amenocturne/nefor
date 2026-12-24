@@ -513,17 +513,15 @@ where
         .map_err(|error| StreamError::Request(error.to_string()))?;
     let body_json = serde_json::to_string(&request_value)
         .map_err(|error| StreamError::Request(error.to_string()))?;
-    if tracing::enabled!(tracing::Level::INFO) {
-        tracing::info!(
-            target: "openai_provider::http",
-            endpoint = endpoint,
-            model = model,
-            messages_len = messages.len(),
-            tools_len = tools.map(|t| t.len()).unwrap_or(0),
-            body = %body_json,
-            "POST chat completion",
-        );
-    }
+    tracing::info!(
+        target: "openai_provider::http",
+        endpoint = endpoint,
+        model = model,
+        messages_len = messages.len(),
+        tools_len = tools.map(|t| t.len()).unwrap_or(0),
+        "POST chat completion",
+    );
+    tracing::debug!(target: "openai_provider::http", body = %body_json, "Chat completion request");
     wire.begin("POST", endpoint);
 
     let mut total_attempts = 0;
