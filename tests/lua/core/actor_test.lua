@@ -19,10 +19,9 @@ local function assert_true(cond, msg)
 end
 
 do
-  local evt, err = event.decode({
+  local evt = event.decode({
     payload = json.encode({ type = "event", body = { kind = "tool.result", id = "x" } }),
   })
-  assert_true(evt ~= nil, "valid event decodes: " .. tostring(err))
   assert_eq(evt.kind, "tool.result", "decoded kind")
   assert_eq(evt.body.id, "x", "decoded body preserved")
 end

@@ -20,7 +20,6 @@
 local graph_protocol = require("nefor.graph_protocol")
 local input_cause = require("nefor.conversation_protocol").input_cause
 local envelope = require("core.envelope")
-local ids = require("core.ids")
 local compile_request = require("libs.mag-workspace.program").compile_request
 local json = nefor.json
 
@@ -87,7 +86,7 @@ function M.new(opts, session_id)
 
   function program.start(snapshot, conversation_id)
     program.phase = "starting"
-    program.run_id = ids.mint_chat_run_id()
+    program.run_id = envelope.chat_run_id()
     binding = "lead-opening-" .. envelope.uuid_lite()
     publish(graph_protocol.execute {
       id = program.run_id, run_id = program.run_id, run_name = "lead", principal = "lead", kept = hash,

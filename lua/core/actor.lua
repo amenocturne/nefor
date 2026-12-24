@@ -58,8 +58,7 @@ function M.install(rows)
   M.installed = true
 end
 
--- Test-only: clear all registered actors and reset draining state.
--- Production code should not call this.
+-- For tests that start actors one after another.
 function M._reset()
   M.saved = nil
   M.actors = {}

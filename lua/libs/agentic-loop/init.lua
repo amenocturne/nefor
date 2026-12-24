@@ -23,7 +23,6 @@ local session_protocol = require("nefor.session_protocol")
 local error_value = require("nefor.error")
 local result_text = require("nefor.mag_result_text")
 local envelope = require("core.envelope")
-local ids = require("core.ids")
 local json_decode = require("core.json_decode")
 local settings = require("core.settings")
 local mag_folders = require("libs.mag-workspace")
@@ -217,7 +216,7 @@ function M.new(opts)
   end
 
   local function begin_turn(snapshot)
-    local id = ids.mint_chat_run_id()
+    local id = envelope.chat_run_id()
     turn = { id = id, holder = "turn:" .. id, request_ids = {}, unrecorded = waiting.take() }
     for _, message in ipairs(turn.unrecorded) do
       work_on(message.request_ids)

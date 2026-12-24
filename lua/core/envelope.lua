@@ -9,10 +9,15 @@ local json = nefor.json
 -- ast-grep-ignore: changing-file-variable
 local id_seq = 0
 
-function M.next_seq()
+-- The VM's random seed differs between processes that start in the same second.
+local function unique(prefix)
   id_seq = id_seq + 1
-  return id_seq
+  return ("%s-%d-%d-%d"):format(prefix, os.time(), id_seq, math.random(0, 2 ^ 31 - 1))
 end
+
+function M.uuid_lite() return unique("rg") end
+
+function M.chat_run_id() return unique("chat-run") end
 
 -- These ids start over whenever a session is opened, so a saved one can come back. They
 -- have a counter of their own: with the one above, how many uuids were made before would
@@ -21,20 +26,10 @@ end
 local last_id = 0
 
 -- An id for something that ends with this process. What must differ from everything saved
--- takes uuid_lite.
+-- takes `uuid_lite`.
 function M.next_id(prefix)
   last_id = last_id + 1
   return prefix .. "-" .. last_id
-end
-
--- Use the VM’s random seed so processes started in the same second do not share an ID sequence.
-function M.uuid_lite()
-  return string.format(
-    "rg-%d-%d-%d",
-    os.time(),
-    M.next_seq(),
-    math.random(0, 2 ^ 31 - 1)
-  )
 end
 
 -- Puts on the bus that `from` says this body. With a target, it is meant for that actor.

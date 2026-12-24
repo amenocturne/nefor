@@ -1,51 +1,26 @@
--- Bus event decoding helpers.
---
--- Actors receive raw session-log entries. This module is the boundary
--- where that untrusted shape becomes a trusted event body.
+-- Reads the messages on the bus.
 
 local json_decode = require("core.json_decode")
+
 local M = {}
+
+local function body_of(message)
+  local body = type(message) == "table" and message.body
+  if type(body) == "table" and type(body.kind) == "string" then return body end
+end
+
+-- What an entry of the bus says: its `body` with the `kind`, and all of it as `decoded`. Nil
+-- for one that isn't such a message, as some of the engine's own are.
+function M.decode(entry)
+  local message = json_decode.owned(entry.payload)
+  local body = body_of(message)
+  return body and { decoded = message, body = body, kind = body.kind }
+end
 
 -- An entry's kind alone, for a reader that has no use for most entries.
 function M.kind(entry)
-  local decoded = json_decode.shared(entry.payload)
-  local body = type(decoded) == "table" and decoded.body
-  return type(body) == "table" and body.kind or nil
-end
-
-function M.decode(entry)
-  if type(entry) ~= "table" then
-    return nil, "entry is not a table"
-  end
-
-  local payload = entry.payload
-  if type(payload) ~= "string" or payload == "" then
-    return nil, "entry.payload is not a non-empty string"
-  end
-
-  local decoded, err = json_decode.owned(payload)
-  if decoded == nil then
-    return nil, "entry.payload is not valid JSON: " .. err
-  end
-  if type(decoded) ~= "table" then
-    return nil, "decoded payload is not a table"
-  end
-
-  local body = decoded.body
-  if type(body) ~= "table" then
-    return nil, "decoded.body is not a table"
-  end
-
-  local kind = body.kind
-  if type(kind) ~= "string" or kind == "" then
-    return nil, "decoded.body.kind is not a non-empty string"
-  end
-
-  return {
-    decoded = decoded,
-    body    = body,
-    kind    = kind,
-  }, nil
+  local body = body_of((json_decode.shared(entry.payload)))
+  return body and body.kind
 end
 
 return M
