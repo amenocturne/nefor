@@ -20,16 +20,17 @@ local tool = require("nefor.tool_protocol")
 
 local NAME = "mag"
 
-local READ_BY_MAG = {}
-local function read_by_mag(...)
-  for _, kind in ipairs({ ... }) do READ_BY_MAG[kind] = true end
-end
--- What others ask of it, and what the nodes answer.
-read_by_mag(graph.load.kind, graph.build.kind, graph.execute.kind, graph.apply.kind, graph.host_input.kind,
-  graph.deferred_reply.kind, graph.kill_run.kind, graph.kill_all_runs.kind, graph.interrupt_run.kind,
-  graph.resume_actor.kind, "mag.ping", "mag.signal_node", "graph.node.done")
--- What the tools reply to the nodes that run them.
-read_by_mag(tool.pending_result_kind, tool.result.kind, "tool.file_allowed")
+local READ_BY_MAG = {
+  -- What others ask of it.
+  [graph.load.kind] = true, [graph.build.kind] = true, [graph.execute.kind] = true,
+  [graph.apply.kind] = true, [graph.host_input.kind] = true, [graph.deferred_reply.kind] = true,
+  [graph.kill_run.kind] = true, [graph.kill_all_runs.kind] = true, [graph.interrupt_run.kind] = true,
+  [graph.resume_actor.kind] = true, ["mag.ping"] = true, ["mag.signal_node"] = true,
+  -- What the nodes answer.
+  ["graph.node.done"] = true,
+  -- What the tools reply to the nodes that run them.
+  [tool.pending_result_kind] = true, [tool.result.kind] = true, ["tool.file_allowed"] = true,
+}
 
 -- What a node asks of it, besides answering: to pass a tool call to the gate or cancel it,
 -- and about the type of an answer.

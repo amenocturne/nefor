@@ -15,8 +15,6 @@ labels:
   CHANGE: {style: secondary, message: changes here}
 ignores:
   - "**/tests/**"
-  # TODO: remove once the current work on nodes/ is on main; give READ_BY_MAG its value where it is declared.
-  - examples/nefor-agent/nodes/mag_process.lua
 
 rule:
   kind: identifier
