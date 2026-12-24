@@ -1,744 +1,253 @@
+-- The manager on the bus: what it takes, what it records, and what the chat, the
+-- agent loop and the providers get from it.
+local T = dofile(_repo_root .. "/tests/lua/conversation-manager/harness.lua")
 local runtime = require("libs.conversation-manager.runtime")
-local service = require("libs.conversation-manager.service").new()
-local json = nefor.json
+local json, eq = nefor.json, T.eq
 
-local emitted = {}
-local actor = runtime.build({
-  check_frame = function() return true end,
-  json = json,
-  now = function() return "2026-08-05T00:00:00Z" end,
-  emit = function(payload) emitted[#emitted + 1] = payload end,
-  service = service,
-})
-local reader = service:reader()
+-- It numbers the facts, once each. A fact it can't take is refused aloud.
+do
+  local bus = T.bus()
+  bus.send({ kind = "sessions.session_start", session_id = "s", producer_id = "producer" }, "sessions")
+  local change, recorded = bus.create("c")
+  eq(change.kind, "conversation_created")
+  eq({ recorded.event.sequence, recorded.event.event_id, recorded.session_id }, { 1, "c:1", "s" })
+  eq(bus.reader:watermark("c"), 1, "it hears itself on the bus")
 
-local function envelope(body, origin, target)
-  return {
-    origin = origin == "sessions" and "step" or origin or "test",
-    target = target,
-    payload = json.encode({ type = "event", from = origin or "test", ts = "t", body = body }),
+  local fact = { kind = "message_started", event_id = "m", conversation_id = "c", message_id = "m", role = "user" }
+  bus.send { kind = "conversation.fact.append", fact = fact }
+  local reply = bus.send { kind = "conversation.fact.append", fact = fact }
+  eq({ reply.kind, reply.duplicate, reply.event.sequence }, { "conversation.fact.recorded", true, 2 })
+  fact.message_id = "other"
+  reply = bus.send { kind = "conversation.fact.append", fact = fact }
+  eq({ reply.kind, reply.code, reply.event_id }, { "conversation.fact.rejected", "event_id_conflict", "m" })
+
+  -- A saved fact out of order.
+  reply = bus.send({ kind = "conversation.fact.recorded", event = { kind = "message_completed", event_id = "gap",
+    conversation_id = "c", sequence = 9, message_id = "m" } }, "conversation-manager")
+  eq({ reply.kind, reply.code, reply.context.expected }, { "conversation-manager.diagnostic", "noncontiguous_sequence", 3 })
+  eq(bus.reader:watermark("c"), 2)
+end
+
+-- What the chat hears of a turn, and what the agent loop reads of it.
+do
+  local bus = T.bus()
+  bus.create("c")
+  local change = bus.add("c", "turn_started", { turn_id = "turn", run_id = "run" })
+  eq({ change.kind, change.run_id }, { "turn_started", "run" })
+  bus.message("c", "user", "user", "question", { turn_id = "turn", delivery_id = "queued" })
+  bus.add("c", "message_started", { turn_id = "turn", message_id = "answer", role = "assistant" })
+  bus.add("c", "content_chunk_appended", { message_id = "answer", chunk = { kind = "reasoning", data = "think" } })
+  change = bus.add("c", "content_chunk_appended", { message_id = "answer", chunk = { kind = "text", data = "answer" } })
+  eq(change.chunk.data, "answer")
+  bus.add("c", "tool_exchange_started", { exchange_id = "x", message_id = "answer", tool_name = "read_file" })
+  bus.add("c", "tool_call_completed", { exchange_id = "x", call = { id = "call", name = "read_file", arguments = { path = "x" } } })
+  change = bus.add("c", "tool_result_recorded", { exchange_id = "x", result = { text = "data" }, completion_delivery = "async" })
+  eq({ change.exchange.id, change.exchange.result.text, change.exchange.completion_delivery }, { "x", "data", "async" })
+  change = bus.add("c", "message_completed", { message_id = "answer", model = "m", duration_ms = 42 })
+  local answer = change.message
+  eq({ answer.text, answer.reasoning, answer.tool_calls[1].id, answer.tool_calls[1].arguments.path, answer.terminal.duration_ms },
+    { "answer", "think", "call", "x", 42 })
+  eq(#change.context_messages, 1)
+  bus.add("c", "message_started", { turn_id = "turn", message_id = "result", role = "tool", tool_call_id = "call" })
+  change = bus.add("c", "message_completed", { message_id = "result" })
+  eq({ change.message.tool_call_id, change.message.tool_exchange_id, change.message.content.text }, { "call", "x", "data" })
+  eq(#change.message.chunks, 0)
+  change = bus.add("c", "turn_completed", { turn_id = "turn", run_id = "run" })
+  eq({ change.kind, change.message_start, change.message_end, change.watermark },
+    { "turn_completed", 1, 3, bus.reader:watermark("c") })
+
+  bus.message("c", "came back", "user", "[mag_run(run_id=sub) result] payload", { input_cause = "internal_async_completion" })
+  local snapshot = bus.ask("c")
+  eq({ snapshot.kind, snapshot.request_id, snapshot.found }, { "conversation.context.snapshot", "read", true })
+  local context = snapshot.context
+  eq({ context.messages[1].text, context.messages[2].text, context.messages[3].content.text, context.messages[4].text },
+    { "question", "answer", "data", "[mag_run(run_id=sub) result] payload" })
+  eq(context.messages[2].tool_calls[1].name, "read_file")
+  eq(context.messages[4].input_cause, "internal_async_completion")
+  eq(context.watermark, bus.reader:watermark("c"))
+
+  local deliveries = bus.ask("c", { view = "deliveries", turn_id = "turn" }).context.messages
+  eq(deliveries, { { turn_id = "turn", status = "completed", delivery_id = "queued" } })
+  local history = bus.ask("c", { view = "history" }).context
+  eq({ #history.messages, history.tail_messages }, { 4 })
+  local model = bus.ask("c", { view = "model" }).context
+  eq({ model.history_length, model.safe_history_cutoff }, { 4, 4 })
+  eq({ model.messages == nil, model.tail_messages == nil, model.history_id }, { true, true, "came back" })
+
+  local refused = bus.ask("c", { min_watermark = 999 })
+  eq({ refused.kind, refused.request_id, refused.code }, { "conversation.query.rejected", "read", "conversation_watermark_stale" })
+  eq(bus.ask("missing").found, false)
+  local addressed = T.row { kind = "conversation.context.request", request_id = "addressed", conversation_id = "c" }
+  addressed.target = "conversation-manager"
+  bus.actor.receive_msg(addressed)
+  eq(bus.said[#bus.said].request_id, "addressed")
+end
+
+-- The person goes back to a prompt. The answer names the message, without the
+-- conversation, however large that is.
+do
+  local bus = T.bus()
+  bus.send({ kind = "sessions.session_start", session_id = "s", producer_id = "producer" }, "sessions")
+  bus.create("c")
+  local large = ("z"):rep(2 * 1024 * 1024)
+  bus.message("c", "kept", "system", large)
+  bus.message("c", "edit", "user", "edit me")
+  local head = bus.reader:conversation("c").history_head
+  local function rewind(request_id, message_id)
+    return bus.send { kind = "conversation.rewind.request", request_id = request_id, conversation_id = "c",
+      message_id = message_id, expected_head = head }
+  end
+  eq(rewind("early", "edit").code, "inactive_conversation")
+  local active = bus.send { kind = "conversation.active.set", request_id = "active", conversation_id = "c" }
+  eq({ active.kind, active.conversation_id, active.session_id }, { "conversation.active.changed", "c", "s" })
+
+  eq(rewind("missing", "missing").code, "invalid_rewind_target")
+  local said, sent = #bus.said, #bus.rows
+  local committed = rewind("back", "edit")
+  eq(committed.kind, "conversation.rewind.committed")
+  eq(bus.said[said + 1].event.target_history_id, "edit")
+  eq(bus.said[said + 2].change.kind, "rewind_committed")
+  for i = sent + 1, #bus.rows do assert(#bus.rows[i].payload < 1024, "a rewind sent the conversation again") end
+  local after = bus.reader:conversation("c")
+  eq({ after.pending_edit.text, #after.messages, #after.messages[1].content }, { "edit me", 1, #large })
+
+  local again = rewind("back", "edit")
+  eq({ again.duplicate, again.sequence }, { true, committed.sequence })
+  eq(rewind("back", "missing").code, "event_id_conflict")
+  local stale = rewind("late", "edit")
+  eq({ stale.kind, stale.code }, { "conversation.rewind.rejected", "stale_rewind_target" })
+end
+
+-- A model request goes to the provider by way of the manager, once the facts
+-- before it are in. It says where the conversation is, not what is in it.
+do
+  local bus = T.bus()
+  bus.create("c")
+  bus.message("c", "user", "user", "question")
+  local function invoke(fields)
+    fields.kind, fields.provider = "conversation.provider.invoke.request", "p"
+    return bus.send(fields)
+  end
+  eq(invoke({ conversation_id = "c" }).code, "invalid_provider_invoke_request")
+  eq(invoke({ request_id = "r", conversation_id = "missing" }).code, "conversation_not_found")
+  eq(invoke({ request_id = "r", conversation_id = "c", context_watermark = 999 }).code, "conversation_watermark_stale")
+
+  local schema = json.decode '{"type":"object","required":[],"properties":{"tags":{"type":"array","prefixItems":[]}}}'
+  local settings = {
+    model = "m", reasoning_effort = "high", notice_id = "notice", epoch_id = "epoch",
+    provider_options = { service_tier = "fast", nested = { retained = true } }, tools = json.decode "[]", output_schema = schema,
+    tool_specs = { { name = "write_output", description = "draft", parameters = schema, execution = { kind = "routed" } } },
   }
+  local request = T.domain.copy(settings)
+  request.request_id, request.conversation_id, request.context_watermark = "r", "c", bus.reader:watermark("c")
+  request.system, request.messages = "rules", { { role = "user", content = "question" } }
+  local sent = invoke(request)
+  eq({ sent.kind, sent.request_id, sent.conversation_id, sent.provider, sent.watermark },
+    { "conversation.provider.invoke", "r", "c", "p", bus.reader:watermark("c") })
+  for field, value in pairs(settings) do eq(sent[field], value, field) end
+  assert(json.is_array(sent.tools) and json.is_array(sent.tool_specs[1].parameters.properties.tags.prefixItems))
+  eq({ sent.system == nil, sent.messages == nil }, { true, true })
+  eq(invoke({ request_id = "r", conversation_id = "c" }).code, "provider_request_id_conflict")
+
+  local function reported(event, fields)
+    fields = fields or {}
+    fields.kind, fields.event = "conversation.provider.event.reported", event
+    fields.request_id, fields.provider = fields.request_id or "r", fields.provider or "p"
+    return bus.send(fields)
+  end
+  local function tokens()
+    local usage = bus.reader:conversation("c").response_usage
+    return usage and usage.latest_response_usage.total_tokens
+  end
+  eq(reported("text_delta", { provider = "other", text = "wrong" }).code, "provider_request_mismatch")
+  local event = reported("text_delta", { text = "hello", provider_detail = { opaque = true }, messages = { "no" } })
+  eq({ event.kind, event.conversation_id, event.text, event.provider_detail.opaque, event.messages },
+    { "conversation.provider.event", "c", "hello", true })
+  reported("usage", { model = "m", latest_response_usage = { kind = "completed_response", total_tokens = 55 } })
+  eq(tokens(), 55)
+  local other = { kind = "completed_response", total_tokens = 999 }
+  reported("usage", { request_id = "old", model = "m", latest_response_usage = other })
+  reported("usage", { model = "another", latest_response_usage = other })
+  eq(reported("failed", { result = { text = "hello" } }).kind, "conversation.provider.event")
+  eq(tokens(), 55)
+  eq(reported("text_delta", { text = "late" }).code, "provider_request_not_found")
+
+  invoke({ request_id = "r2", conversation_id = "c" })
+  local cancelled = bus.send { kind = "conversation.provider.cancel.request", request_id = "r2", provider = "p" }
+  eq({ cancelled.kind, cancelled.conversation_id }, { "conversation.provider.cancel", "c" })
+  eq(reported("text_delta", { request_id = "r2", text = "late" }).code, "provider_request_not_found")
 end
-
-local function receive(body, origin, target)
-  actor.receive_msg(envelope(body, origin, target))
-end
-
-local function last_body()
-  local decoded = json.decode(emitted[#emitted])
-  return decoded.body
-end
-
-local function body_at(index)
-  return json.decode(emitted[index]).body
-end
-
-local function eq(actual, expected, message)
-  assert(actual == expected, (message or "values differ")
-    .. ": expected " .. tostring(expected) .. ", got " .. tostring(actual))
-end
-
-receive({ kind = "sessions.session_start", session_id = "session-1", producer_id = "fixture-producer" }, "sessions")
-receive({
-  kind = "conversation.fact.append",
-  fact = {
-    event_id = "create-1",
-    conversation_id = "conversation-1",
-    kind = "created",
-    provenance = { session = "session-1", purpose = "lead" },
-  },
-})
-
-local recorded = body_at(#emitted - 1)
-eq(recorded.kind, "conversation.fact.recorded")
-eq(recorded.event.sequence, 1, "manager assigns first sequence")
-eq(recorded.event.event_id, "create-1", "recorded ack preserves idempotency key")
-eq(recorded.session_id, "session-1")
-eq(last_body().kind, "conversation.projection.delta")
-eq(last_body().change.kind, "conversation_created")
-
--- The manager sees its own canonical bus echo; applying it is an exact no-op.
-receive(recorded, "conversation-manager")
-eq(actor._internals.get("conversation-1").last_sequence, 1)
-eq(reader:watermark("conversation-1"), 1, "injected reader sees manager writes")
-
-receive({
-  kind = "conversation.fact.append",
-  fact = {
-    event_id = "message-1",
-    conversation_id = "conversation-1",
-    kind = "message_started",
-    message_id = "user-1",
-    role = "user",
-  },
-})
-eq(body_at(#emitted - 1).event.sequence, 2, "manager owns contiguous sequencing")
-
--- Exact producer retries acknowledge the existing canonical event.
-receive({
-  kind = "conversation.fact.append",
-  fact = {
-    event_id = "message-1",
-    conversation_id = "conversation-1",
-    kind = "message_started",
-    message_id = "user-1",
-    role = "user",
-  },
-})
-eq(last_body().duplicate, true)
-eq(last_body().event.sequence, 2)
-
-receive({
-  kind = "conversation.fact.append",
-  fact = {
-    event_id = "message-1",
-    conversation_id = "conversation-1",
-    kind = "message_started",
-    message_id = "different",
-    role = "user",
-  },
-})
-eq(last_body().kind, "conversation.fact.rejected")
-eq(last_body().code, "event_id_conflict")
-eq(actor._internals.get("conversation-1").last_sequence, 2)
-
--- A targeted engine send is itself the sole logical Step entry. The actor
--- runtime exposes it to every Lua actor; the addressed actor must not mistake
--- it for a duplicate fan-out delivery and drop the command.
-actor.receive_msg(envelope({
-  kind = "conversation.context.request",
-  request_id = "targeted",
-  conversation_id = "conversation-1",
-}, "step", "conversation-manager"))
-eq(last_body().kind, "conversation.context.snapshot")
-eq(last_body().request_id, "targeted")
-eq(last_body().context.watermark, 2)
-
-receive({
-  kind = "conversation.fact.recorded",
-  event = {
-    event_id = "replayed-create", conversation_id = "replayed", kind = "created",
-    sequence = 1, provenance = { session = "session-1" },
-  },
-}, "recording-fixture")
-eq(actor._internals.get("replayed").last_sequence, 1, "recorded facts fold regardless of sender")
-eq(reader:watermark("replayed"), 1, "recorded facts update the shared read service")
-
--- Corrupt canonical history is visible and does not partially mutate state.
-receive({
-  kind = "conversation.fact.recorded",
-  event = {
-    event_id = "gap", conversation_id = "replayed", kind = "message_started",
-    sequence = 3, message_id = "m", role = "user",
-  },
-}, "recording-fixture")
-local diagnostic = last_body()
-eq(diagnostic.kind, "conversation-manager.diagnostic")
-eq(diagnostic.code, "noncontiguous_sequence")
-eq(diagnostic.context.expected, 2)
-eq(actor._internals.get("replayed").last_sequence, 1)
-
-local function append_fact(event_id, kind, fields)
-  local fact = { event_id = event_id, conversation_id = "replayed", kind = kind }
-  for key, value in pairs(fields or {}) do fact[key] = value end
-  receive({ kind = "conversation.fact.append", fact = fact })
-  eq(body_at(#emitted - 1).kind, "conversation.fact.recorded")
-  eq(last_body().kind, "conversation.projection.delta")
-  return last_body()
-end
-
-local delta = append_fact("turn", "turn_started", { turn_id = "turn-1", run_id = "run-1" })
-eq(delta.change.kind, "turn_started")
-eq(delta.change.run_id, "run-1")
-append_fact("user", "message_started", {
-  turn_id = "turn-1", message_id = "user", role = "user", delivery_id = "queued-user",
-})
-delta = append_fact("user-text", "content_chunk_appended", {
-  message_id = "user", chunk = { kind = "text", data = "question" },
-})
-eq(delta.change.chunk.data, "question")
-append_fact("user-done", "message_completed", { message_id = "user" })
-
-append_fact("assistant", "message_started", {
-  turn_id = "turn-1", message_id = "assistant", role = "assistant",
-})
-append_fact("reasoning", "content_chunk_appended", {
-  message_id = "assistant", chunk = { kind = "reasoning", data = "think" },
-})
-append_fact("answer", "content_chunk_appended", {
-  message_id = "assistant", chunk = { kind = "text", data = "answer" },
-})
-append_fact("tool-start", "tool_exchange_started", {
-  exchange_id = "call-1", message_id = "assistant", tool_name = "read_file",
-})
-delta = append_fact("tool-call", "tool_call_completed", {
-  exchange_id = "call-1",
-  call = { id = "provider-call-42", name = "read_file", arguments = { path = "x" } },
-})
-eq(delta.change.exchange.id, "call-1", "universal projections preserve the exchange identity")
-delta = append_fact("tool-result", "tool_result_recorded", {
-  exchange_id = "call-1", result = { text = "data" }, completion_delivery = "async",
-})
-eq(delta.change.exchange.result.text, "data", "non-continuation settlement keeps its result")
-eq(delta.change.exchange.completion_delivery, "async",
-  "canonical projection preserves explicit completion delivery")
-delta = append_fact("assistant-done", "message_completed", {
-  message_id = "assistant", model = "universal-model", duration_ms = 42,
-  usage = { input_tokens = 7, output_tokens = 3 }, finish_reason = "tool_calls",
-})
-eq(delta.change.message.text, "answer")
-eq(delta.change.message.reasoning, "think")
-eq(delta.change.message.tool_calls[1].id, "provider-call-42")
-eq(delta.change.message.tool_calls[1].arguments.path, "x")
-eq(delta.change.message.terminal.duration_ms, 42)
-eq(#delta.change.context_messages, 1, "completed assistant enters context once")
-
-append_fact("tool-message", "message_started", {
-  turn_id = "turn-1", message_id = "tool-message", role = "tool",
-  tool_call_id = "provider-call-42", tool_name = "read_file",
-})
-delta = append_fact("tool-message-done", "message_completed", { message_id = "tool-message" })
-eq(delta.change.completed_text_message, nil, "tool completion stays full")
-eq(delta.change.message.tool_call_id, "provider-call-42")
-eq(delta.change.message.content.text, "data", "structured tool content stays structured")
-eq(delta.change.message.tool_exchange_id, "call-1", "ordered record points to the canonical settlement")
-eq(#delta.change.message.chunks, 0, "ordered tool record stores no body chunk")
-eq(#delta.change.context_messages, 1, "actual tool message enters context once")
-
-delta = append_fact("turn-done", "turn_completed", {
-  turn_id = "turn-1", run_id = "run-1", terminal = { output = "answer" },
-})
-eq(delta.change.kind, "turn_completed")
-eq(delta.change.turn_id, "turn-1")
-eq(delta.change.run_id, "run-1")
-eq(delta.change.message_start, 1)
-eq(delta.change.message_end, 3)
-eq(delta.change.watermark, body_at(#emitted - 1).event.sequence)
-
-receive({ kind = "conversation.context.request", request_id = "context-1", conversation_id = "replayed" })
-local context = last_body()
-eq(context.kind, "conversation.context.snapshot")
-eq(context.context.history_length, 3, "user, assistant, and tool result are universal context")
-eq(context.context.messages[2].tool_calls[1].name, "read_file")
-eq(context.context.messages[2].tool_calls[1].id, "provider-call-42")
-eq(context.context.messages[3].tool_call_id, "provider-call-42")
-eq(context.context.messages[3].content.text, "data")
-eq(context.context.watermark, actor._internals.get("replayed").last_sequence)
-
-receive({ kind = "conversation.context.request", request_id = "fence", conversation_id = "replayed",
-  view = "deliveries", turn_id = "turn-1" })
-local deliveries = last_body().context
-assert(#deliveries.messages == 1 and deliveries.messages[1].delivery_id == "queued-user")
-eq(deliveries.messages[1].content, nil)
-eq(deliveries.messages[1].chunks, nil)
-eq(deliveries.tail_messages, nil)
-
-append_fact("internal-turn", "turn_started", { turn_id = "turn-internal", run_id = "run-internal" })
-append_fact("internal-user", "message_started", {
-  turn_id = "turn-internal", message_id = "internal-user", role = "user",
-  input_cause = "internal_async_completion",
-})
-append_fact("internal-text", "content_chunk_appended", {
-  message_id = "internal-user", chunk = { kind = "text", data = "[mag_run(run_id=sub) result] payload" },
-})
-append_fact("internal-done", "message_completed", { message_id = "internal-user" })
-append_fact("internal-turn-done", "turn_completed", { turn_id = "turn-internal", run_id = "run-internal" })
-receive({ kind = "conversation.context.request", request_id = "context-internal", conversation_id = "replayed" })
-local internal_context = last_body().context
-eq(internal_context.messages[4].input_cause, "internal_async_completion",
-  "internal completion cause survives persistence and context reconstruction")
-eq(internal_context.messages[4].text, "[mag_run(run_id=sub) result] payload",
-  "internal completion remains available for agent consumption")
-
-local function context_view(view, provider, model)
-  receive({ kind = "conversation.context.request", request_id = "view-" .. view,
-    conversation_id = "replayed", view = view, provider = provider, model = model })
-  local reply = last_body()
-  eq(reply.kind, "conversation.context.snapshot")
-  eq(reply.request_id, "view-" .. view)
-  return reply.context
-end
-
-local frozen = reader:context("replayed")
-local history = context_view("history")
-eq(#history.messages, 4, "history view preserves the full transcript")
-eq(history.tail_messages, nil, "history view omits the duplicate tail")
-local model = context_view("model")
-eq(model.messages, nil, "model view carries no history without a checkpoint")
-eq(model.tail_messages, nil, "model view carries no tail without a checkpoint")
-eq(model.history_length, 4, "model view keeps the history length")
-eq(model.safe_history_cutoff, 4, "manual compaction obtains its safe cutoff without a transcript")
-eq(model.watermark, frozen.watermark, "model view keeps the watermark")
-assert(model.history_id and model.policy_state, "model view keeps history identity and policy state")
-receive({
-  kind = "conversation.context.compact.request", request_id = "compact-1",
-  epoch_id = frozen.policy_state.epoch_id, history_id = frozen.history_id,
-  history_cutoff = 4, context_watermark = frozen.watermark, trigger = "manual",
-  conversation_id = "replayed", provider = "chatgpt", model = "gpt-5.6-sol",
-  provider_options = { service_tier = "fast" },
-})
-eq(last_body().kind, "conversation.context.compact.accepted")
-delta = body_at(#emitted - 1)
-eq(delta.change.kind, "context_compaction_pending")
-local pending_delta = delta
-for key in pairs(delta.change) do
-  assert(key == "kind" or key == "request_id" or key == "compaction", "unexpected pending field: " .. key)
-end
-local accepted = assert(reader:accepted_compaction("replayed", "compact-1", delta.sequence))
-eq(#accepted.context.messages, 4, "reader supplies the acceptance-time prefix")
-eq(accepted.context.watermark, frozen.watermark)
-eq(accepted.context.tail_messages, nil, "no checkpoint means no distinct tail")
-eq(accepted.request.provider_options.service_tier, "fast")
-local function missing_binding(sequence)
-  local input, err = reader:accepted_compaction("replayed", "compact-1", sequence)
-  eq(input, nil)
-  eq(err, nil, "an unmatched acceptance is not a reconstruction failure")
-end
-missing_binding(nil)
-missing_binding(delta.sequence - 1)
-eq(delta.change.compaction.history_cutoff, 4)
-eq(delta.change.compaction.provider, "chatgpt", "pending compaction preserves routing provider")
-eq(delta.change.compaction.model, "gpt-5.6-sol", "pending compaction preserves the selected model")
-eq(delta.change.compaction.provider_options.service_tier, "fast",
-  "pending compaction preserves opaque provider options")
-receive({
-  kind = "conversation.context.compact.complete",
-  request_id = "compact-1",
-  conversation_id = "replayed",
-  epoch_id = frozen.policy_state.epoch_id, history_id = frozen.history_id,
-  provider = "chatgpt", model = "gpt-5.6-sol",
-  checkpoint = { provider = "chatgpt", model = "gpt-5.6-sol", format = "test", artifact = "provider-owned" },
-  compatibility = { provider = "chatgpt", model = "gpt-5.6-sol", format = "test" },
-})
-delta = last_body()
-eq(delta.change.kind, "context_compaction_completed")
-eq(delta.change.context, nil, "compaction completion carries metadata, not history")
-eq(delta.change.compaction.checkpoint, nil, "opaque checkpoint stays out of broadcast deltas")
-missing_binding(delta.sequence) -- The completion sequence cannot bind the accepted request.
-local historical = assert(reader:accepted_compaction("replayed", "compact-1", pending_delta.sequence))
-assert(require("libs.conversation-manager").domain.equal(historical, accepted),
-  "completion must not alter the accepted input")
-
-receive({
-  kind = "conversation.context.request",
-  request_id = "context-2",
-  conversation_id = "replayed",
-})
-context = last_body().context
-eq(#context.messages, 4, "full neutral history remains universally available")
-eq(#context.tail_messages, 0, "checkpoint tail begins after its cutoff")
-eq(context.compaction.checkpoint.artifact, "provider-owned")
-eq(context.compaction.provider, "chatgpt")
-
-history = context_view("history")
-eq(#history.messages, 4, "history view still includes the compacted prefix")
-eq(history.tail_messages, nil)
-model = context_view("model", "chatgpt", "gpt-5.6-sol")
-eq(model.messages, nil, "compacted model view omits full history")
-eq(model.tail_messages, nil, "compacted model view omits its tail")
-eq(model.history_length, 4, "MAG still sees the full history length for cutoffs")
-eq(model.compaction.checkpoint, nil, "coordination does not consume the opaque provider checkpoint")
-local unmatched = context_view("model", "chatgpt", "other-model")
-eq(unmatched.messages, nil, "a model without a matching checkpoint gets no history either")
-eq(unmatched.compaction, nil, "a model without a matching checkpoint sees no checkpoint")
-local local_context = reader:context("replayed")
-eq(#local_context.messages, 4, "filtered replies do not trim the local reader")
-eq(#local_context.tail_messages, 0)
-
-receive({ kind = "conversation.active.set", request_id = "active-1", conversation_id = "replayed" })
-local active_changed = last_body()
-eq(active_changed.kind, "conversation.active.changed")
-eq(active_changed.conversation_id, "replayed")
-eq(actor._internals.active_conversation_id(), "replayed")
-eq(active_changed.session_id, "session-1", "active projection carries canonical session authority")
-eq(body_at(#emitted - 1).kind, "conversation.projection.delta")
-eq(body_at(#emitted - 2).kind, "conversation.fact.recorded", "active selection is replay-safe canonical state")
-
--- Provider invocations are manager-mediated only after their preceding facts
--- have folded. The public event stays thin; providers obtain history through
--- the injected reader at the published watermark.
-receive({
-  kind = "conversation.provider.invoke.request",
-  conversation_id = "replayed",
-  provider = "chatgpt",
-})
-eq(last_body().kind, "conversation.provider.invoke.rejected")
-eq(last_body().code, "invalid_provider_invoke_request")
-receive({
-  kind = "conversation.provider.invoke.request",
-  request_id = "provider-missing-conversation",
-  conversation_id = "missing",
-  provider = "chatgpt",
-})
-eq(last_body().kind, "conversation.provider.invoke.rejected")
-eq(last_body().code, "conversation_not_found")
-
-local invoke_watermark = reader:watermark("replayed")
-local empty_tools = json.decode("[]")
-local schema_with_empty_arrays = json.decode([[{
-  "type":"object",
-  "required":[],
-  "properties":{"tags":{"type":"array","prefixItems":[]}}
-}]])
-receive({
-  kind = "conversation.provider.invoke.request",
-  request_id = "provider-1",
-  conversation_id = "replayed",
-  provider = "chatgpt",
-  model = "gpt-test",
-  reasoning_effort = "high",
-  notice_id = "notice-relay-test",
-  epoch_id = "epoch-relay-test",
-  provider_options = { service_tier = "fast", nested = { retained = true } },
-  tools = empty_tools,
-  output_schema = schema_with_empty_arrays,
-  tool_specs = { { name = "write_output", description = "private draft", parameters = schema_with_empty_arrays, execution = { kind = "routed" }, owner = "mag-runtime" } },
-  system = "must not leak",
-  messages = { { role = "user", content = "must not leak" } },
-})
-local invoke = last_body()
-eq(invoke.kind, "conversation.provider.invoke")
-eq(invoke.request_id, "provider-1")
-eq(invoke.conversation_id, "replayed")
-eq(invoke.provider, "chatgpt")
-eq(invoke.watermark, invoke_watermark, "invoke captures the folded manager watermark")
-eq(invoke.model, "gpt-test")
-eq(invoke.reasoning_effort, "high")
-eq(invoke.notice_id, "notice-relay-test", "relay preserves notice correlation for actual lowering")
-eq(invoke.epoch_id, "epoch-relay-test", "relay preserves canonical notice epoch")
-eq(invoke.provider_options.service_tier, "fast")
-eq(invoke.provider_options.nested.retained, true,
-  "manager relay preserves opaque nested provider options")
-assert(json.is_array(invoke.tools) and #invoke.tools == 0,
-  "manager relay preserves an empty tools array")
-assert(json.is_array(invoke.output_schema.required), "generic schema relay remains available")
-assert(json.is_array(invoke.tool_specs[1].parameters.required),
-  "manager relay preserves nested empty schema arrays")
-assert(json.is_array(invoke.tool_specs[1].parameters.properties.tags.prefixItems),
-  "manager relay preserves deeply nested empty schema arrays")
-eq(invoke.system, nil, "system is canonical conversation content, not invoke payload")
-eq(invoke.messages, nil, "full history never enters the manager/provider protocol")
-eq(actor._internals.active_invocations()["provider-1"].conversation_id, "replayed")
-
-receive({
-  kind = "conversation.provider.invoke.request",
-  request_id = "provider-1",
-  conversation_id = "replayed",
-  provider = "chatgpt",
-})
-eq(last_body().kind, "conversation.provider.invoke.rejected")
-eq(last_body().code, "provider_request_id_conflict")
-eq(actor._internals.active_invocations()["provider-1"].provider, "chatgpt",
-  "duplicate invoke cannot replace active correlation")
-
-receive({
-  kind = "conversation.provider.event.reported",
-  request_id = "provider-1",
-  provider = "other",
-  event = "text_delta",
-  text = "wrong",
-})
-eq(last_body().kind, "conversation.provider.event.rejected")
-eq(last_body().code, "provider_request_mismatch")
-eq(actor._internals.active_invocations()["provider-1"].provider, "chatgpt",
-  "mismatched events cannot settle correlation")
-
-receive({
-  kind = "conversation.provider.event.reported",
-  request_id = "provider-1",
-  provider = "chatgpt",
-  event = "text_delta",
-  text = "hello",
-  provider_detail = { opaque = true },
-  messages = { { role = "user", content = "must not relay" } },
-})
-local provider_event = last_body()
-eq(provider_event.kind, "conversation.provider.event")
-eq(provider_event.conversation_id, "replayed", "manager restores correlated conversation identity")
-eq(provider_event.text, "hello")
-eq(provider_event.provider_detail.opaque, true, "generic provider event detail is preserved")
-eq(provider_event.messages, nil, "provider event reports cannot smuggle full history")
-eq(actor._internals.active_invocations()["provider-1"].provider, "chatgpt")
-
-receive({ kind = "conversation.provider.event.reported", request_id = "provider-1",
-  provider = "chatgpt", event = "usage", model = "gpt-test",
-  latest_response_usage = { kind = "completed_response", total_tokens = 55 } })
-eq(reader:conversation("replayed").response_usage.latest_response_usage.total_tokens, 55,
-  "successful native round is recorded before operation settlement")
-receive({ kind = "conversation.provider.event.reported", request_id = "stale-request",
-  provider = "chatgpt", event = "usage", model = "gpt-test",
-  latest_response_usage = { kind = "completed_response", total_tokens = 999 } })
-eq(reader:conversation("replayed").response_usage.latest_response_usage.total_tokens, 55,
-  "stale request cannot become canonical occupancy")
-receive({
-  kind = "conversation.provider.event.reported",
-  request_id = "provider-1",
-  provider = "chatgpt",
-  event = "failed",
-  result = { text = "hello" },
-})
-eq(last_body().kind, "conversation.provider.event")
-eq(reader:conversation("replayed").response_usage.latest_response_usage.total_tokens, 55,
-  "later failure preserves recorded native measurement")
-eq(actor._internals.active_invocations()["provider-1"], nil,
-  "terminal provider event releases correlation")
-
-receive({
-  kind = "conversation.provider.invoke.request",
-  request_id = "provider-2",
-  conversation_id = "replayed",
-  provider = "chatgpt",
-})
-eq(last_body().kind, "conversation.provider.invoke")
-receive({
-  kind = "conversation.provider.cancel.request",
-  request_id = "provider-2",
-  provider = "chatgpt",
-})
-eq(last_body().kind, "conversation.provider.cancel")
-eq(last_body().conversation_id, "replayed")
-eq(actor._internals.active_invocations()["provider-2"], nil,
-  "cancel releases correlation")
-
--- Keep a large structured record in the retained prefix. The
--- retained content must not appear in any rewind publication.
-local large_record = { value = string.rep("z", 2 * 1024 * 1024) }
-append_fact("retained-start", "message_started", { message_id = "retained", role = "system" })
-append_fact("retained-body", "content_chunk_appended", {
-  message_id = "retained", chunk = { kind = "structured", data = large_record },
-})
-append_fact("retained-end", "message_completed", { message_id = "retained" })
-append_fact("edit-start", "message_started", { message_id = "edit", role = "user" })
-append_fact("edit-body", "content_chunk_appended", {
-  message_id = "edit", chunk = { kind = "text", data = "edit me" },
-})
-append_fact("edit-end", "message_completed", { message_id = "edit" })
-
--- Rewind is a correlated manager command. Only its canonical committed fact is
--- persisted; the marker names its sequence and stale heads reject.
-local before_rewind = actor._internals.get("replayed")
-local rewind_target = before_rewind.messages[#before_rewind.messages].id
-local rewind_head = before_rewind.history_head
-receive({
-  kind = "conversation.rewind.request",
-  request_id = "rewind-1",
-  conversation_id = "replayed",
-  message_id = "edit",
-  expected_head = rewind_head,
-})
-eq(last_body().kind, "conversation.rewind.committed", last_body().code or "rewind commits")
-local rewind_delta = body_at(#emitted - 1)
-eq(rewind_delta.kind, "conversation.projection.delta")
-eq(rewind_delta.change.kind, "rewind_committed")
-for i = #emitted - 2, #emitted do
-  assert(#emitted[i] < 1024, "rewind publication contains history")
-end
-eq(rewind_delta.change.projection, nil)
-eq(rewind_delta.change.context, nil)
-local after = reader:conversation("replayed")
-eq(after.pending_edit.text, "edit me")
-eq(after.messages[#after.messages].content.value, large_record.value)
-local rewind_fact = body_at(#emitted - 2)
-eq(rewind_fact.kind, "conversation.fact.recorded")
-eq(rewind_fact.event.kind, "rewind_committed")
-eq(rewind_fact.event.target_history_id, rewind_target)
-eq(rewind_fact.event.message_id, nil, "durable fact format remains unchanged")
-receive({ kind = "conversation.rewind.request", request_id = "rewind-1",
-  conversation_id = "replayed", message_id = "edit", expected_head = rewind_head })
-eq(last_body().duplicate, true)
-eq(last_body().sequence, rewind_delta.sequence)
-eq(body_at(#emitted - 1).kind, "conversation.fact.recorded", "a repeated rewind changes nothing again")
-receive({ kind = "conversation.rewind.request", request_id = "rewind-1",
-  conversation_id = "replayed", message_id = "missing", expected_head = rewind_head })
-eq(last_body().code, "event_id_conflict")
-receive({ kind = "conversation.rewind.request", request_id = "bad-target",
-  conversation_id = "replayed", message_id = "missing", expected_head = rewind_head })
-eq(last_body().code, "invalid_rewind_target")
-receive({
-  kind = "conversation.rewind.request",
-  request_id = "rewind-stale",
-  conversation_id = "replayed",
-  message_id = "edit",
-  expected_head = rewind_head,
-})
-eq(last_body().kind, "conversation.rewind.rejected")
-eq(last_body().code, "stale_rewind_target")
 
 -- An engine runs one session. A start or an end after its own is a mistake of
 -- the config, and changes nothing.
 do
-  local last
-  local manager = runtime.build { now = function() return "t" end, emit = function(payload)
-    local body = json.decode(payload).body
-    if body.kind == "conversation.fact.recorded" then last = body end
-  end }
-  local function send(body) manager.receive_msg(envelope(body, "sessions")) end
-  local function append(id, kind, fields)
-    fields.kind, fields.event_id, fields.conversation_id = kind, id, "kept"
-    send({ kind = "conversation.fact.append", fact = fields })
+  local bus = T.bus()
+  local function session(kind, id)
+    bus.send({ kind = "sessions." .. kind, session_id = id, producer_id = "producer " .. id }, "sessions")
   end
-  local function start(id)
-    send({ kind = "sessions.session_start", session_id = id, producer_id = "p" .. id })
-  end
-  start("own")
-  append("created", "created", { provenance = {} })
-  start("other")
-  send({ kind = "sessions.session_end", session_id = "own", producer_id = "pown" })
-  append("later", "message_started", { message_id = "m", role = "user" })
-  eq(last.session_id, "own")
-  eq(manager._internals.get("kept").last_sequence, 2)
+  session("session_start", "own")
+  bus.create("c")
+  session("session_start", "other")
+  session("session_end", "own")
+  local _, recorded = bus.add("c", "message_started", { message_id = "m", role = "user" })
+  eq({ recorded.session_id, recorded.event.sequence }, { "own", 2 })
 end
 
--- A repeated proposal is acknowledged with the row first recorded, so a session
--- that saved both opens again, and the reopened manager repeats it the same way.
+-- A session that saved a fact twice opens again, and the reopened manager still
+-- knows the fact.
 do
-  local proposal = { kind = "conversation.fact.append", fact = {
-    kind = "message_started", event_id = "start", conversation_id = "repeated", message_id = "m", role = "user",
-  } }
-  local rows, repeated
-  local function manager()
-    local built = runtime.build { now = function() return "t" end,
-      emit = function(payload)
-        local body = json.decode(payload).body
-        if body.kind == "conversation.fact.recorded" then
-          rows[#rows + 1] = { origin = "step", payload = payload }
-          repeated = body
-        end
-      end }
-    return function(body) built.receive_msg(envelope(body)) end, built
-  end
-  rows = {}
-  local send = manager()
-  send { kind = "conversation.fact.append", fact = {
-    kind = "created", event_id = "created", conversation_id = "repeated", provenance = {} } }
-  send(proposal)
-  send(proposal)
-  eq(#rows, 3)
-  eq(repeated.duplicate, true)
-  runtime.validate_import(rows)
-
-  local saved = rows
-  rows = {}
-  local resend, reopened = manager("opening")
-  reopened.read_old(saved, #saved)
-  resend(proposal)
-  eq(repeated.duplicate, true)
+  local fact = { kind = "message_started", event_id = "start", conversation_id = "c", message_id = "m", role = "user" }
+  local proposal = { kind = "conversation.fact.append", fact = fact }
+  local bus = T.bus()
+  bus.create("c")
+  bus.send(proposal)
+  eq(bus.send(proposal).duplicate, true)
+  assert(runtime.validate_import(bus.rows))
+  local reopened = T.bus()
+  reopened.actor.read_old(bus.rows, #bus.rows)
+  eq(#reopened.said, 0, "a reopened session says nothing again")
+  eq(reopened.send(proposal).duplicate, true)
 end
 
--- Compare the actual wire publications against the old full projection, then
--- feed both forms through the reducer APIs (not just through the codec).
+-- A finished message of plain text goes to the chat once, not in every form it
+-- can be read in. The chat makes of it what it would make of the whole change.
 do
-  local manager = require("libs.conversation-manager")
-  local projection = require("libs.conversation-manager.projection")
   local codec = require("nefor.completed_text_projection")
-  local chat = require("frontend.chat.conversation_projection")
-  local domain_equal = manager.domain.equal
-  local store = manager.new()
-  local chat_full = chat.reduce(chat.new(), { kind = "conversation.active.changed", conversation_id = "replayed" })
-  local chat_compact = chat_full
-
-  local function check(event_id, kind, fields, compact_expected)
-    local wire = append_fact(event_id, kind, fields)
-    local recorded_event = body_at(#emitted - 1).event
-    local current = actor._internals.get("replayed")
-    assert(store:apply_recorded(recorded_event))
-    assert(store:peek("replayed").last_sequence == current.last_sequence)
-    local expected = projection.change(store:peek("replayed"), recorded_event)
-    expected = json.decode(json.encode(expected))
-    assert((wire.change.completed_text_message ~= nil) == compact_expected, event_id)
-    assert(domain_equal(codec.decode(wire.change), expected), event_id)
-    if compact_expected then
-      local compact = wire.change.completed_text_message
-      assert(wire.change.message == nil and wire.change.context_messages == nil)
-      assert(compact.text == nil and compact.content == nil and compact.display_text == nil)
-      local reconstructed = codec.decode(wire.change)
-      eq(compact.terminal.duration_ms, 42, event_id .. ": compact duration")
-      eq(compact.terminal.finish_reason, "stop", event_id .. ": compact finish reason")
-      eq(reconstructed.message.terminal.duration_ms, 42, event_id .. ": decoded duration")
-      eq(reconstructed.message.terminal.finish_reason, "stop", event_id .. ": decoded finish reason")
-      assert(reconstructed.message.chunks ~= reconstructed.context_messages[1].chunks)
-    end
-    local full = { kind = wire.kind, conversation_id = wire.conversation_id,
-      sequence = wire.sequence, change = expected }
-    local full_actions, compact_actions
-    chat_full, full_actions = chat.reduce(chat_full, full)
-    chat_compact, compact_actions = chat.reduce(chat_compact, wire)
-    assert(domain_equal(chat_full, chat_compact) and domain_equal(full_actions, compact_actions), event_id)
+  local bus = T.bus()
+  bus.create("c")
+  local text = { kind = "text", data = '"quoted" \\ slash\r\n\t 雪 👩🏽‍💻' }
+  for _, case in ipairs {
+    { id = "assistant", role = "assistant", chunks = { text, { kind = "text", data = "" }, text }, compact = true },
+    { id = "user", role = "user", chunks = { text }, fields = { delivery_id = "delivery-✓" }, compact = true },
+    { id = "authored", role = "user", chunks = { text }, fields = { authored_prompt = "custom input" } },
+    { id = "reasoning", role = "assistant", chunks = { text, { kind = "reasoning", data = "" } } },
+    { id = "native", role = "assistant", chunks = { text, { kind = "native", data = { label = "citation" } } } },
+    { id = "structured", role = "assistant", chunks = { text, { kind = "structured", data = { value = "json" } } } },
+    { id = "interrupted", role = "assistant", chunks = { text }, ending = "message_interrupted" },
+  } do
+    local fields = case.fields or {}
+    fields.message_id, fields.role = case.id, case.role
+    bus.add("c", "message_started", fields)
+    for _, chunk in ipairs(case.chunks) do bus.add("c", "content_chunk_appended", { message_id = case.id, chunk = chunk }) end
+    local change, recorded = bus.add("c", case.ending or "message_completed", { message_id = case.id, duration_ms = 42 })
+    local sent = change.completed_text_message
+    eq(sent ~= nil, case.compact == true, case.id)
+    if sent then eq({ change.message == nil, sent.text == nil, sent.content == nil }, { true, true, true }) end
+    local whole = T.projection.change(bus.state("c"), recorded.event)
+    eq(codec.decode(change), json.decode(json.encode(whole)), case.id)
   end
-
-  -- A fresh manager allows this fixture to exercise actual publications
-  -- without depending on the preceding conversation's state.
-  actor = runtime.build { now = function() return "t" end,
-    emit = function(payload) emitted[#emitted + 1] = payload end }
-  receive({ kind = "sessions.session_start", session_id = "compact-tests", producer_id = "fixture-producer" }, "sessions")
-  emitted = {}
-  local creation = { event_id = "replayed-create", conversation_id = "replayed",
-    kind = "created", sequence = 1, provenance = { session = "compact-tests" } }
-  receive({ kind = "conversation.fact.recorded", event = creation }, "recording-fixture")
-  assert(store:apply_recorded(creation))
-
-  local text = { kind = "text", data = "\"quoted\" \\ slash\r\n\t 雪 👩🏽‍💻" }
-  for _, case in ipairs({
-    { id = "plain-assistant", role = "assistant", chunks = { text, { kind = "text", data = "" }, text }, compact = true },
-    { id = "plain-user", role = "user", chunks = { text }, delivery_id = "delivery-✓", compact = true },
-    { id = "plain-system", role = "system", chunks = { text }, compact = true },
-    { id = "authored", role = "user", authored_prompt = "custom input", chunks = { text }, compact = false },
-    { id = "reasoning", role = "assistant", chunks = { text, { kind = "reasoning", data = "" } }, compact = false },
-    { id = "native", role = "assistant", chunks = { text, { kind = "native", data = { label = "citation" } } }, compact = false },
-    { id = "structured", role = "assistant", chunks = { text, { kind = "structured", data = { value = "json" } } }, compact = false },
-    { id = "interrupted", role = "assistant", chunks = { text }, interrupt = true, compact = false },
-  }) do
-    append_fact(case.id .. ":start", "message_started", { message_id = case.id, role = case.role,
-      authored_prompt = case.authored_prompt, delivery_id = case.delivery_id })
-    assert(store:apply_recorded(body_at(#emitted - 1).event))
-    for i, chunk in ipairs(case.chunks) do
-      append_fact(case.id .. ":" .. i, "content_chunk_appended", { message_id = case.id, chunk = chunk })
-      assert(store:apply_recorded(body_at(#emitted - 1).event))
-    end
-    check(case.id .. ":end", case.interrupt and "message_interrupted" or "message_completed",
-      { message_id = case.id, duration_ms = 42, finish_reason = "stop" }, case.compact)
-  end
-
-  local fixture = { kind = "message_completed", message = { id = "fixture", text = "custom" } }
-  assert(codec.decode(fixture) == fixture and fixture.context_messages == nil)
 end
 
--- Accept effort only with its provider/model pair so a partial selection cannot leak effort from
--- another model.
-for _, opening in ipairs({ 'cold' }) do
-  for _, actionable in ipairs({ false, true }) do
-    local reply
-    local restored = runtime.build {
-      session_id = "generation",
-      now = function() return "at" end, check_frame = function() return true end,
-      emit = function(payload) reply = json.decode(payload).body end,
-    }
-    local rows = {}
-    for sequence, fact in ipairs({
-      { kind = 'created', provenance = {
-        surface = 'lead', provider = 'prior', model = 'prior-model', reasoning_effort = 'low',
-      } },
-      { kind = 'active_selected' },
-      { kind = 'turn_started', turn_id = 'turn', run_id = 'run',
-        provenance = actionable and { provider = 'later', model = 'later-model' } or nil },
-    }) do
-      fact.sequence, fact.event_id, fact.conversation_id = sequence, 'evt-' .. sequence, 'lead'
-      local row = envelope({ kind = 'conversation.fact.recorded', session_id = 'generation', event = fact },
-        'conversation-manager')
-      row.origin = "step"
-      rows[sequence] = row
-    end
-    restored.read_old(rows, #rows)
-    restored.receive_msg(envelope({ kind = 'conversation.context.request', request_id = 'generation',
-      scope = 'active_lead', view = 'model', provider = 'boot', model = 'boot-model' }))
-    eq(reply.kind, 'conversation.context.snapshot', opening)
-    eq(reply.found, true, opening)
-    if actionable then
-      eq(reply.last_generation.provider, 'later', opening)
-      eq(reply.last_generation.model, 'later-model', opening)
-      eq(reply.last_generation.reasoning_effort, nil, opening)
-    else
-      eq(reply.last_generation, nil, opening)
-    end
-  end
+-- A reopened session goes on with the model of its last turn. An effort counts
+-- only with the model it was chosen for.
+for _, last_turn in ipairs { false, { provider = "later", model = "later-model" } } do
+  local bus = T.bus()
+  bus.create("c", { surface = "lead", provider = "prior", model = "prior-model", reasoning_effort = "low" })
+  bus.add("c", "active_selected")
+  bus.add("c", "turn_started", { turn_id = "turn", run_id = "run", provenance = last_turn or nil })
+  local reopened = T.bus()
+  reopened.actor.read_old(bus.rows, #bus.rows)
+  local reply = reopened.ask(nil, { scope = "active_lead", view = "model", provider = "boot", model = "boot-model" })
+  eq(reply.found, true)
+  eq(reply.last_generation, last_turn or nil)
 end

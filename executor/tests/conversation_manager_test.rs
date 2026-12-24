@@ -1,381 +1,54 @@
-//! Domain and runtime tests for the canonical conversation manager.
+//! The library that keeps the conversations.
 
-use std::path::PathBuf;
+#[path = "support/lua_file.rs"]
+mod lua_file;
 
-use mlua::Lua;
-
-fn repo_root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .expect("repo root is one level above engine")
-        .to_path_buf()
+#[test]
+fn facts() {
+    lua_file::run("conversation-manager/domain_test.lua");
 }
 
 #[test]
-fn conversation_manager_domain_laws() {
-    let lua = Lua::new();
-    let nefor = lua.create_table().expect("create nefor table");
-    nefor_lua_executor::lua::bindings::install_json(&lua, &nefor).expect("install json binding");
-    lua.globals().set("nefor", nefor).expect("set nefor global");
-
-    let root = repo_root();
-    let lua_root = root.join("lua").display().to_string();
-    let example_root = concat!(env!("CARGO_MANIFEST_DIR"), "/../examples/nefor-agent");
-    lua.load(format!(
-        r#"package.path = table.concat({{
-          "{example_root}/?.lua",
-          "{lua_root}/?.lua",
-          "{lua_root}/?/init.lua",
-          package.path,
-        }}, ";")"#,
-    ))
-    .exec()
-    .expect("set package.path");
-
-    let test_path = root.join("tests/lua/conversation-manager/domain_test.lua");
-    let src = std::fs::read_to_string(&test_path)
-        .unwrap_or_else(|error| panic!("read {}: {error}", test_path.display()));
-    lua.load(&src)
-        .set_name(test_path.display().to_string())
-        .exec()
-        .unwrap_or_else(|error| panic!("domain_test.lua failed:\n{error}"));
-    lua.load(include_str!(
-        "../../tests/lua/conversation-manager/saved_positions_test.lua"
-    ))
-    .set_name("saved_positions_test.lua")
-    .exec()
-    .unwrap_or_else(|error| panic!("saved_positions_test.lua failed:\n{error}"));
+fn manager_on_the_bus() {
+    lua_file::run("conversation-manager/runtime_test.lua");
 }
 
 #[test]
-fn conversation_manager_shared_service_contract() {
-    let lua = Lua::new();
-    let nefor = lua.create_table().expect("create nefor table");
-    nefor_lua_executor::lua::bindings::install_json(&lua, &nefor).expect("install json binding");
-    lua.globals().set("nefor", nefor).expect("set nefor global");
-
-    let root = repo_root();
-    let lua_root = root.join("lua").display().to_string();
-    let example_root = concat!(env!("CARGO_MANIFEST_DIR"), "/../examples/nefor-agent");
-    lua.load(format!(
-        r#"package.path = table.concat({{
-          "{example_root}/?.lua",
-          "{lua_root}/?.lua",
-          "{lua_root}/?/init.lua",
-          package.path,
-        }}, ";")"#,
-    ))
-    .exec()
-    .expect("set package.path");
-
-    let test_path = root.join("tests/lua/conversation-manager/service_test.lua");
-    let src = std::fs::read_to_string(&test_path)
-        .unwrap_or_else(|error| panic!("read {}: {error}", test_path.display()));
-    lua.load(&src)
-        .set_name(test_path.display().to_string())
-        .exec()
-        .unwrap_or_else(|error| panic!("service_test.lua failed:\n{error}"));
+fn notices_and_compaction() {
+    lua_file::run("conversation-manager/compaction_state_test.lua");
 }
 
 #[test]
-fn conversation_manager_runtime_contract() {
-    let lua = Lua::new();
-    let nefor = lua.create_table().expect("create nefor table");
-    nefor_lua_executor::lua::bindings::install_json(&lua, &nefor).expect("install json binding");
-    lua.globals().set("nefor", nefor).expect("set nefor global");
-
-    let root = repo_root();
-    let lua_root = root.join("lua").display().to_string();
-    let example_root = concat!(env!("CARGO_MANIFEST_DIR"), "/../examples/nefor-agent");
-    lua.load(format!(
-        r#"package.path = table.concat({{
-          "{example_root}/?.lua",
-          "{lua_root}/?.lua",
-          "{lua_root}/?/init.lua",
-          package.path,
-        }}, ";")"#,
-    ))
-    .exec()
-    .expect("set package.path");
-
-    let test_path = root.join("tests/lua/conversation-manager/runtime_test.lua");
-    let src = std::fs::read_to_string(&test_path)
-        .unwrap_or_else(|error| panic!("read {}: {error}", test_path.display()));
-    lua.load(&src)
-        .set_name(test_path.display().to_string())
-        .exec()
-        .unwrap_or_else(|error| panic!("runtime_test.lua failed:\n{error}"));
+fn compaction_request_to_the_provider() {
+    lua_file::run("conversation-manager/compaction_test.lua");
 }
 
 #[test]
-fn conversation_manager_compaction_contract() {
-    let lua = Lua::new();
-    let nefor = lua.create_table().expect("create nefor table");
-    nefor_lua_executor::lua::bindings::install_json(&lua, &nefor).expect("install json binding");
-    lua.globals().set("nefor", nefor).expect("set nefor global");
-
-    let root = repo_root();
-    let lua_root = root.join("lua").display().to_string();
-    let example_root = concat!(env!("CARGO_MANIFEST_DIR"), "/../examples/nefor-agent");
-    let plugins = root.join("plugins");
-    let chatgpt = plugins.join("chatgpt-provider/lua");
-    let openai = plugins.join("openai/lua");
-    lua.load(format!(
-        r#"package.path = table.concat({{
-          "{example_root}/?.lua",
-          "{lua_root}/?.lua",
-          "{lua_root}/?/init.lua",
-          "{chatgpt}/?/init.lua",
-          "{openai}/?/init.lua",
-          package.path,
-        }}, ";")"#,
-        chatgpt = chatgpt.display(),
-        openai = openai.display(),
-    ))
-    .exec()
-    .expect("set package.path");
-
-    let test_path = root.join("tests/lua/conversation-manager/compaction_test.lua");
-    let src = std::fs::read_to_string(&test_path)
-        .unwrap_or_else(|error| panic!("read {}: {error}", test_path.display()));
-    lua.load(&src)
-        .set_name(test_path.display().to_string())
-        .call::<()>(
-            test_path
-                .parent()
-                .expect("fixture directory")
-                .display()
-                .to_string(),
-        )
-        .unwrap_or_else(|error| panic!("compaction_test.lua failed:\n{error}"));
+fn tool_results() {
+    lua_file::run("conversation-manager/tool_results_test.lua");
 }
 
 #[test]
-fn conversation_manager_async_wire_contract() {
-    let lua = Lua::new();
-    let nefor = lua.create_table().expect("create nefor table");
-    nefor_lua_executor::lua::bindings::install_json(&lua, &nefor).expect("install json binding");
-    lua.globals().set("nefor", nefor).expect("set nefor global");
-
-    let root = repo_root();
-    let lua_root = root.join("lua").display().to_string();
-    let example_root = concat!(env!("CARGO_MANIFEST_DIR"), "/../examples/nefor-agent");
-    lua.load(format!(
-        r#"package.path = table.concat({{
-          "{example_root}/?.lua",
-          "{lua_root}/?.lua",
-          "{lua_root}/?/init.lua",
-          package.path,
-        }}, ";")"#,
-    ))
-    .exec()
-    .expect("set package.path");
-
-    let test_path = root.join("tests/lua/conversation-manager/async_wire_test.lua");
-    let src = std::fs::read_to_string(&test_path)
-        .unwrap_or_else(|error| panic!("read {}: {error}", test_path.display()));
-    lua.load(&src)
-        .set_name(test_path.display().to_string())
-        .exec()
-        .unwrap_or_else(|error| panic!("async_wire_test.lua failed:\n{error}"));
+fn images() {
+    lua_file::run("conversation-manager/images_test.lua");
 }
 
 #[test]
-fn conversation_manager_provider_operation_contract() {
-    let lua = Lua::new();
-    let nefor = lua.create_table().expect("create nefor table");
-    nefor_lua_executor::lua::bindings::install_json(&lua, &nefor).expect("install json binding");
-    lua.globals().set("nefor", nefor).expect("set nefor global");
-
-    let root = repo_root();
-    let lua_root = root.join("lua").display().to_string();
-    let example_root = concat!(env!("CARGO_MANIFEST_DIR"), "/../examples/nefor-agent");
-    lua.load(format!(
-        r#"package.path = table.concat({{
-          "{example_root}/?.lua",
-          "{lua_root}/?.lua",
-          "{lua_root}/?/init.lua",
-          package.path,
-        }}, ";")"#,
-    ))
-    .exec()
-    .expect("set package.path");
-
-    let test_path = root.join("tests/lua/conversation-manager/provider_operation_test.lua");
-    let src = std::fs::read_to_string(&test_path)
-        .unwrap_or_else(|error| panic!("read {}: {error}", test_path.display()));
-    lua.load(&src)
-        .set_name(test_path.display().to_string())
-        .exec()
-        .unwrap_or_else(|error| panic!("provider_operation_test.lua failed:\n{error}"));
+fn texts_past_the_bus() {
+    lua_file::run("conversation-manager/private_text_test.lua");
 }
 
 #[test]
-fn conversation_manager_provider_history_contract() {
-    let lua = Lua::new();
-    let nefor = lua.create_table().expect("create nefor table");
-    nefor_lua_executor::lua::bindings::install_json(&lua, &nefor).expect("install json binding");
-    lua.globals().set("nefor", nefor).expect("set nefor global");
-
-    let root = repo_root();
-    let lua_root = root.join("lua").display().to_string();
-    let example_root = concat!(env!("CARGO_MANIFEST_DIR"), "/../examples/nefor-agent");
-    lua.load(format!(
-        r#"package.path = table.concat({{
-          "{example_root}/?.lua",
-          "{lua_root}/?.lua",
-          "{lua_root}/?/init.lua",
-          package.path,
-        }}, ";")"#,
-    ))
-    .exec()
-    .expect("set package.path");
-
-    let test_path = root.join("tests/lua/conversation-manager/provider_history_test.lua");
-    let src = std::fs::read_to_string(&test_path)
-        .unwrap_or_else(|error| panic!("read {}: {error}", test_path.display()));
-    lua.load(&src)
-        .set_name(test_path.display().to_string())
-        .exec()
-        .unwrap_or_else(|error| panic!("provider_history_test.lua failed:\n{error}"));
+fn saved_positions() {
+    lua_file::run("conversation-manager/saved_positions_test.lua");
 }
 
 #[test]
-fn conversation_manager_tool_result_lookup_contract() {
-    let lua = Lua::new();
-    let nefor = lua.create_table().expect("create nefor table");
-    nefor_lua_executor::lua::bindings::install_json(&lua, &nefor).expect("install json binding");
-    lua.globals().set("nefor", nefor).expect("set nefor global");
-
-    let root = repo_root();
-    let lua_root = root.join("lua").display().to_string();
-    let example_root = concat!(env!("CARGO_MANIFEST_DIR"), "/../examples/nefor-agent");
-    lua.load(format!(
-        r#"package.path = table.concat({{
-          "{example_root}/?.lua",
-          "{lua_root}/?.lua",
-          "{lua_root}/?/init.lua",
-          package.path,
-        }}, ";")"#,
-    ))
-    .exec()
-    .expect("set package.path");
-
-    let test_path = root.join("tests/lua/conversation-manager/tool_result_lookup_test.lua");
-    let src = std::fs::read_to_string(&test_path)
-        .unwrap_or_else(|error| panic!("read {}: {error}", test_path.display()));
-    lua.load(&src)
-        .set_name(test_path.display().to_string())
-        .exec()
-        .unwrap_or_else(|error| panic!("tool_result_lookup_test.lua failed:\n{error}"));
-    lua.load(include_str!(
-        "../../tests/lua/conversation-manager/tool_context_budget_test.lua"
-    ))
-    .set_name("tool_context_budget_test.lua")
-    .exec()
-    .unwrap_or_else(|error| panic!("tool_context_budget_test.lua failed:\n{error}"));
-    for (name, source) in [
-        (
-            "settlement_ingress_test.lua",
-            include_str!("../../tests/lua/conversation-manager/settlement_ingress_test.lua"),
-        ),
-        (
-            "private_inspector_transport_test.lua",
-            include_str!(
-                "../../tests/lua/conversation-manager/private_inspector_transport_test.lua"
-            ),
-        ),
-    ] {
-        lua.load(source)
-            .set_name(name)
-            .exec()
-            .unwrap_or_else(|error| panic!("{name} failed:\n{error}"));
-    }
-}
-
-fn image_producer_scenario(scenario: &str) {
-    let lua = Lua::new();
-    let nefor = lua.create_table().expect("create nefor table");
-    nefor_lua_executor::lua::bindings::install_json(&lua, &nefor).expect("install json binding");
-    lua.globals().set("nefor", nefor).expect("set nefor global");
-    lua.load(format!(
-        r#"package.path = "{0}/?.lua;{0}/?/init.lua"
-        package.searchers = {{ package.searchers[2] }}
-        package.cpath = ''"#,
-        repo_root().join("lua").display(),
-    ))
-    .exec()
-    .expect("file-only loader");
-    lua.load(include_str!(
-        "../../tests/lua/conversation-manager/image_producer_test.lua"
-    ))
-    .set_name("image_producer_test.lua")
-    .call::<()>(scenario)
-    .unwrap_or_else(|error| panic!("image producer scenario {scenario} failed:\n{error}"));
+fn provider_operation() {
+    lua_file::run("conversation-manager/provider_operation_test.lua");
 }
 
 #[test]
-fn image_producer_live_handoff() {
-    image_producer_scenario("live");
-}
-
-#[test]
-fn image_producer_cold_import_and_seeded_reconstruction() {
-    image_producer_scenario("seeded");
-}
-
-#[test]
-fn image_producer_cold_fresh_append_can_reuse_pending_event_id() {
-    image_producer_scenario("cold-fresh");
-}
-
-#[test]
-fn image_producer_cold_late_outcome_cannot_settle_old_append() {
-    image_producer_scenario("cold-late-outcome");
-}
-
-#[test]
-fn image_producer_cold_unused_action_cannot_authorize_append() {
-    image_producer_scenario("cold-unused-action");
-}
-
-#[test]
-fn image_producer_cold_partial_action_does_not_contaminate_fresh_receipt() {
-    image_producer_scenario("cold-partial-action");
-}
-
-#[test]
-fn image_producer_cold_duplicate_append_identity_is_still_global() {
-    image_producer_scenario("cold-duplicate-append");
-}
-
-#[test]
-fn image_producer_cold_duplicate_unused_token_is_still_global() {
-    image_producer_scenario("cold-duplicate-token");
-}
-
-#[test]
-fn inspection_availability_uses_native_filesystem_without_changing_canonical_preview() {
-    use nefor_lua_executor::lua::bindings::{install_fs, install_json};
-    use nefor_lua_executor::paths::DataDir;
-
-    let data = tempfile::tempdir().unwrap();
-    let lua = Lua::new();
-    let nefor = lua.create_table().unwrap();
-    install_json(&lua, &nefor).unwrap();
-    install_fs(&lua, &nefor, DataDir::new(data.path().to_path_buf())).unwrap();
-    lua.globals().set("nefor", nefor).unwrap();
-    let lua_root = repo_root().join("lua");
-    lua.load(format!(
-            "package.path = \"{0}/?.lua;{0}/?/init.lua\"; package.searchers = {{ package.searchers[2] }}; package.cpath = ''",
-            lua_root.display(),
-    ))
-    .exec()
-    .expect("use file-only loader");
-    lua.load(include_str!(
-        "../../tests/lua/conversation-manager/inspection_native_artifact_test.lua"
-    ))
-    .set_name("inspection_native_artifact_test.lua")
-    .exec()
-    .expect("native fs probe must change the indicator, not replayed provider text");
+fn provider_history() {
+    lua_file::run("conversation-manager/provider_history_test.lua");
 }
