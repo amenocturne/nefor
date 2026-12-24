@@ -116,7 +116,7 @@ function M.start(reader, resumed_sessions, opening, saved_session_id)
   actor.spawn { name = "seeded-session-driver", receive_msg = function(entry)
     local message = nefor.json.decode(entry.payload)
     local b = message.body
-    if b.kind == "mag.hello" then
+    if b.kind == "fixture.ready" then
       submit("initial")
     elseif b.kind == "conversation.context.compact.request" then
       assert(b.trigger == "manual" and b.conversation_id == conversation_id)

@@ -3,7 +3,7 @@ local actor = require('core.actor')
 local emit = require('core.envelope').emit_as
 local mag = require('nefor.graph_protocol')
 local events, request = {}, nil
-local booted, started = false, false
+local started = false
 local fresh_answer, fresh_settled
 local function absent() return { present = false, value = '' } end
 local function host(outer, occurrence, tag, value)
@@ -33,8 +33,7 @@ actor.spawn { name = 'test-driver', receive_msg = function(entry)
   if type(b) ~= 'table' then return end
   events[#events + 1] = b
   local f = assert(io.open(DIR .. '/trace.jsonl', 'a')); assert(f:write(nefor.json.encode(b), '\n')); assert(f:close())
-  if b.kind == 'mag.hello' and not booted then
-    booted = true
+  if b.kind == 'fixture.ready' then
     emit('test-driver', nil, { kind = 'conversation.fact.append', fact = { kind = 'created',
       event_id = 'authored-conversation-created', conversation_id = 'authored-conversation',
       provenance = { surface = 'lead', provider = 'gpt', model = 'gpt-test' } } })

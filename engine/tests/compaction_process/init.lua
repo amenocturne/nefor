@@ -101,6 +101,27 @@ actor.spawn(mag)
 actor.spawn(mag.node(require("nodes.nudges")))
 actor.spawn(mag.node(require("nodes.model_turn"), require("nodes.turn.tools").registered({ source })))
 actor.spawn(mag.node(require("nodes.options")))
+-- The tests start on `fixture.ready`: MAG takes work, and the tool gate knows the tools
+-- above. Until then it answers a call with "unknown tool".
+local function announce_ready()
+  local mag_ready, tools_ready, announced = false, false, false
+  actor.spawn { name = "readiness", receive_msg = function(entry)
+    local body = nefor.json.decode(entry.payload).body
+    if announced or type(body) ~= "table" then return end
+    if body.kind == "mag.hello" then
+      mag_ready = true
+    elseif body.kind == "tool.register" then
+      for _, registered in ipairs(body.tools) do
+        if registered.name == "echo" then tools_ready = true end
+      end
+    end
+    if mag_ready and tools_ready then
+      announced = true
+      require("core.envelope").emit_as("readiness", nil, { kind = "fixture.ready" })
+    end
+  end }
+end
+announce_ready()
 if authored_cancel then return dofile(ROOT .. "/engine/tests/compaction_process/authored-cancel.lua") end
 if compile_pressure then
   pressure_exit = dofile(ROOT .. "/engine/tests/compaction_process/compile-pressure.lua")
@@ -130,7 +151,7 @@ actor.spawn{name="test-driver",receive_msg=function(entry)
   if type(b)~="table" then return end
   events[#events+1]={from=entry.origin,body=b}
   local f=assert(io.open(DIR.."/trace.jsonl","a")); f:write(nefor.json.encode(events[#events]),"\n"); f:close()
-  if b.kind=="mag.hello" then
+  if b.kind=="fixture.ready" then
     emit{kind="mag.load",id="load",source_dir=DIR,entry="program.mag",module_roots={MAG .. "/lib", ROOT.."/mag/lib",ROOT.."/examples/nefor-agent/mag/lib"}}
   elseif b.kind=="mag.loaded" then
     local policy=not (CASE=="disabled" or CASE=="unsupported") and {soft_percent=60,step_percent=10,hard_percent=90} or {kind="Disabled"}

@@ -30,7 +30,7 @@ actor.spawn{name="test-driver",receive_msg=function(entry)
     events[#events+1] = {from=env.from,body=b}
   end
 
-  if kind == "mag.hello" then
+  if kind == "fixture.ready" then
     emit{kind="mag.load",id="initialize",source_dir=DIR,entry="program.mag",module_roots=roots}
   elseif kind == "mag.loaded" and b.in_reply_to == "initialize" then
     emit{kind="mag.execute",id="execute",run_id="pressure",run_name="pressure",session_id="test-session",principal="lead",artifact=b.artifact,model_snapshot={provider="gpt",model="gpt-test",compaction_policy={kind="Disabled"},profiles={worker={provider="gpt",model="gpt-test",compaction_policy={kind="Disabled"}}}}}
