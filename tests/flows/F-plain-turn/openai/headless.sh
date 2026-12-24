@@ -17,7 +17,7 @@ flow_assert F-plain-turn-06 flow_answer '.answer == "You have said 2 things."' r
 ask 'Are you busy?' > busy.json
 flow_assert F-plain-turn-06 flow_answer '.answer == "You have said 1 things."' busy.json
 
-ends_in_error() { ask "$1" > "$2" || true; flow_turn "$2" | jq -e '.status == "error"'; }
+ends_in_error() { ask "$1" --screen > "$2" || true; flow_turn "$2" | jq -e '.status == "error"'; }
 flow_assert F-plain-turn-06 ends_in_error 'Something forbidden' forbidden.json
 flow_assert F-plain-turn-06 grep -Fq 'this model is not for you' forbidden.json
 flow_assert F-plain-turn-06 ends_in_error 'Be silent' silent.json
