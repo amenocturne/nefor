@@ -1908,9 +1908,7 @@ async fn a_kept_program_runs_by_its_own_hash_and_no_other() {
 async fn shipped_lead_graph_keeps_distinct_turns_after_provider_error() {
     const PROVIDER: &str = "mock-provider";
     const RUN: &str = "hosted-model-run";
-    let scratch = example_dir().join("../../tmp");
-    std::fs::create_dir_all(&scratch).unwrap();
-    let data = tempfile::tempdir_in(scratch).unwrap();
+    let data = tempfile::tempdir().unwrap();
     let mut child = spawn_mag(data.path()).await;
     let (tx, mut native) = tokio::sync::mpsc::unbounded_channel();
     let (mut stdin, mut reader) =
@@ -2207,9 +2205,7 @@ fn begin(turn_id: &str, occurrence: i32, model: &str, effort: &str) -> Map<Strin
 }
 
 async fn check_hosted_model_stop_turn(b_tokens: Option<u64>, tool: bool) {
-    let scratch = example_dir().join("../../tmp");
-    std::fs::create_dir_all(&scratch).unwrap();
-    let data = tempfile::tempdir_in(scratch).unwrap();
+    let data = tempfile::tempdir().unwrap();
     let mut child = spawn_mag(data.path()).await;
     let (receipt_tx, receipt_rx) = tokio::sync::oneshot::channel();
     let mut receipt_tx = Some(receipt_tx);
@@ -2466,7 +2462,7 @@ async fn terminating_interrupt_cancels_the_active_tool() {
 }
 
 async fn check_lead_teardown(terminate: bool) {
-    let data = tempfile::tempdir_in(example_dir().join("../../tmp")).unwrap();
+    let data = tempfile::tempdir().unwrap();
     let mut child = spawn_mag(data.path()).await;
     let (mut stdin, mut reader) = ProcessReader::new(regression_conversation_process::attach(
         &mut child,

@@ -129,9 +129,7 @@ async fn named_host_ports_rearm_on_the_real_process_wire() {
     use serde_json::json;
 
     let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let scratch = manifest.join("../../tmp");
-    std::fs::create_dir_all(&scratch).unwrap();
-    let scratch = tempfile::tempdir_in(scratch).unwrap();
+    let scratch = tempfile::tempdir().unwrap();
     let mut child = tokio::process::Command::new(binary_path())
         .arg("--nodes")
         .arg(concat!(
