@@ -137,7 +137,7 @@ run_example() {
 run_example --prepare-packages
 run_example exec --one-shot --permission-mode auto 'count to 3'
 find "$home/.local/share/nefor-example/sessions" -name '*.jsonl' -size +0c -print
-test -s "$home/.local/share/nefor-example/logs/nefor.log"
+test -s "$home/.local/share/nefor-example/logs/programs.log"
 test ! -e "$home/.local/share/nefor"
 ```
 
@@ -145,7 +145,7 @@ test ! -e "$home/.local/share/nefor"
    default mock. Do not inject a provider, model, mock script, or credentials.
 2. **F-startup-02:** The `find` command lists a nonempty session file under
    the example data root; the personal data root does not exist.
-3. **F-startup-03:** The nonempty `logs/nefor.log` is under that same example
+3. **F-startup-03:** The nonempty `logs/programs.log` is under that same example
    data root.
 
 Inspect the artifacts before removing the disposable HOME. Do not pass config,

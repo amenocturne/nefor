@@ -3095,9 +3095,10 @@ end
     let reason = "Tool advertisement rejected: extra: Invalid display for broken";
     assert!(stderr.contains(&format!("nefor: {reason}")), "{stderr}");
     assert!(!answer.contains("rejected"), "stdout has only the answer");
-    assert!(
-        !stderr.contains("ERROR"),
-        "a good run reports no error of its own: {stderr}"
+    assert_eq!(
+        stderr.lines().count(),
+        1,
+        "a good run says nothing of its own: {stderr}"
     );
 
     let json = run(&dir, &["exec", "--one-shot", "--json", "hello"]);

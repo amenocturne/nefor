@@ -127,10 +127,13 @@ Data:
 
 ## Diagnostics
 
-The engine and Lua executor share stderr, including `nefor.log` output. What the
-example agent's programs write to stderr is not part of it: the config appends
-it to `<data-root>/logs/programs.log`, each line with the program's name.
-Headless runs leave it on stderr even when a log file is specified.
+The engine and Lua executor share stderr, including `nefor.log` output. They log
+only warnings and errors unless `RUST_LOG` says otherwise: `RUST_LOG=info` adds
+session openings and the end of each turn. What the example agent's programs
+write to stderr is not part of it: the config appends it to
+`<data-root>/logs/programs.log`, each line with the program's name.
+Headless runs leave the engine and executor on stderr even when a log file is
+specified.
 For TUI runs the wrapper selects the destination in this order:
 
 1. non-empty `NEFOR_LOG_STDERR` selects stderr;

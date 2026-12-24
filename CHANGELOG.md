@@ -3,6 +3,7 @@
 ## v0.5.0
 
 - **Breaking:** `nefor exec --one-shot` no longer reads stdin, so a shell loop such as `while read x; do nefor exec --one-shot "$x"; done` runs for every line. Send controls to a one-shot run through `--control-socket`. Without `--one-shot`, `exec` reads them from stdin as before.
+- The engine and the Lua executor log only warnings and errors unless `RUST_LOG` says otherwise, so `nefor exec` leaves stderr empty when nothing is wrong. The same goes for `logs/nefor.log` in the terminal; `RUST_LOG=info` brings the rest back.
 - **Breaking:** Session restoration no longer enters the engine bus. Optional actor callback `read_old(rows, saved_count)` rebuilds local state before live delivery; `receive_msg` sees entries appended after the subscription cut. `nefor.bus.on_event` sees only new matching entries. `nefor.bus.on_entry(handler, start_position?)` reads raw entries from an inclusive one-based position when supplied, gives each handler its position, and returns the log end captured at registration. `set_resumed_predicate`, `on_fold`, `entry.historical`, and `before_attachment` are removed. Fresh and saved-session openings use the same `sessions.session_start`; refused openings use `sessions.transition_failed`.
 
 - **Breaking:** Remove `deliver` from custom provider translators. The provider actor wraps translated messages and writes to its own process. Translator factories no longer receive `opts.send`.
