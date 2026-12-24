@@ -1,14 +1,16 @@
 # nefor-pm
 
-nefor-pm is nefor's package manager: a plain Lua library, like any other in
-`lua/`, that a config runs before anything else so it can install and find its
-packages. It is bootstrapped the way lazy.nvim is: the config clones nefor at a
-pinned commit into its data directory if that checkout is missing (or uses a
-local nefor checkout it names), then loads `lua/nefor-pm/init.lua` from it with
-`loadfile`, because nothing is requirable yet. The example agent's
-`runtime/packages.lua` does exactly that. `host.lua` here is what it passes as `host`.
-nefor-pm has no engine version policy, no lock file and no native Lua
-dependencies: the pins in the config are the whole record of what is installed.
+nefor-pm installs the packages a config names, each at a fixed commit or tag. A config
+runs it before anything else. Nothing can be required yet at that time, so the config clones
+nefor itself, or uses a checkout, and loads `lua/nefor-pm/init.lua` from it with
+`loadfile`. The example agent's
+[`runtime/packages.lua`](../../examples/nefor-agent/runtime/packages.lua) does that;
+[`host.lua`](host.lua) is what it passes as `host`. There is no lock file: the config's list is
+the whole record of what is installed.
+
+For a small config there is a shorter one with the same name,
+[`plugins/nefor-pm`](../../plugins/nefor-pm/lua/nefor-pm/init.lua).
+[`examples/doorman/plugins.lua`](../../examples/doorman/plugins.lua) shows how to use it.
 
 The caller chooses an absolute install root and supplies an ordered list of
 specs. Every spec requires a non-empty `name` stable for that package. A spec

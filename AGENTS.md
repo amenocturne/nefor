@@ -13,7 +13,7 @@ A small engine that carries messages and runs processes, plus Lua code that a co
 - Errors: `thiserror` for domain errors, `anyhow` only at the top boundary (`main.rs`).
 - No `unwrap()` / `expect()` outside tests.
 - Tests live beside the code, not in it. What a crate makes public is tested under its `tests/`; tests that need private items have a file of their own (`#[cfg(test)] mod tests;`).
-- Newtype every domain ID (`PluginId`, `SessionId`, `RunId`, `NodeId`, `FiringId`, `ChatId`, `ConfigDir`, `DataDir`).
+- Newtype what must not be mixed up, such as `ProcessName`, `ConfigDir` and `DataDir`.
 - Enums (ADTs) for state; no boolean flags alongside sentinel variants.
 - Immutability by default; I/O only at boundaries.
 - No YAML/TOML/JSON config schema in core — config is `init.lua`.
@@ -96,7 +96,7 @@ for full debugger information, use `CARGO_PROFILE_DEV_DEBUG=2`.
 
 ## Docs
 
-[`docs/architecture.md`](docs/architecture.md) is the current architecture and ownership guide; [`docs/principles.md`](docs/principles.md) the design principles; [`docs/testing.md`](docs/testing.md) how the tests run.
+[`README.md`](README.md) lists the documents. [`docs/architecture.md`](docs/architecture.md) says what belongs where, [`docs/principles.md`](docs/principles.md) how to decide and how to write documentation, [`docs/testing.md`](docs/testing.md) how the tests run.
 
 ## Compatibility policy (pre-public)
 

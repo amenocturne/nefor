@@ -9,8 +9,7 @@
 --
 -- Compilation itself lives in the mag plugin: the lead emits `mag.load`
 -- and reads the modification off the `mag.loaded` reply
--- (examples/nefor-agent/lead-workflow/init.lua). The `mag` CLI binary remains a dev
--- tool for humans; nothing here shells out to it.
+-- (lua/libs/lead-workflow/init.lua). Nothing here runs the `mag` program.
 
 local graph_protocol = require("nefor.graph_protocol")
 

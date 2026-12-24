@@ -7,11 +7,9 @@
 --                core.envelope, core.actor, ...
 --   * Granular:  local envelope = require("core.envelope")
 --
--- `core/` holds the primitives every consumer of the bus depends on:
--- envelope construction, the actor runtime, ID minting,
--- history-replay helpers (which also own the replay-window flag).
--- Independent generic libs live under `libs/`; plugin-specific helpers
--- live alongside the plugin.
+-- `core/` holds what every consumer of the bus depends on: envelopes, the
+-- actor runtime and IDs. Independent generic libs live under `libs/`;
+-- plugin-specific helpers live alongside the plugin.
 
 local M = {}
 M.envelope       = require("core.envelope")
