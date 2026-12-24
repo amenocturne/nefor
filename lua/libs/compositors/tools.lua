@@ -139,10 +139,7 @@ function M.gate_spec(gate_name, command, opts)
   end
 
   local function still_live(invocation)
-    local session = active_session
-    return function()
-      return session == active_session and run_bindings.validate(invocation)
-    end
+    return function() return run_bindings.validate(invocation) end
   end
 
   local function observe_tool_dispatch(body)
