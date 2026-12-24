@@ -4,10 +4,6 @@
 -- traffic, and cold startup resume. A resume reads the journal once and
 -- gives its rows to the config separately from the live bus.
 --
--- The explicit test-only escape-hatch module (`require("sessions.test")`)
--- lives under `tests/lua/sessions/test.lua` and is on package.path only
--- in the Rust test harness.
---
 -- ## Public bus protocol
 --
 -- Control events. Live controls are recorded, not re-executed.
@@ -54,7 +50,7 @@ end
 -- Stable across opens in this Lua VM, where the action and run producers live.
 local producer_id = uuid_v4()
 
-local function new(options, test_hooks)
+local function new(options)
   local sessions_dir = type(options) == "table" and options.root
   if type(sessions_dir) ~= "string" or sessions_dir == "" then
     return nil, { code = "invalid_sessions_config", message = "sessions.new: root must be a non-empty string" }
@@ -476,7 +472,7 @@ local function new(options, test_hooks)
 
   end
 
-  local actor = {
+  return {
     -- actor contract
     name        = "sessions",
     receive_msg = receive_msg,
@@ -491,31 +487,6 @@ local function new(options, test_hooks)
     current_path     = function() return state.current_session_path end,
     finish_after_flush = finish_after_flush,
   }
-
-  if test_hooks then
-    -- Internal handle for the test escape-hatch module only. Production
-    -- code must not reach for this; it exists so the test surface can
-    -- live in a separate module without duplicating private helpers.
-    actor._internals = {
-      state              = state,
-      persist_envelope   = function(entry)
-        local saved = event.decode(entry)
-        persist_envelope(entry, saved and saved.kind)
-      end,
-      do_shutdown        = do_shutdown,
-      reset_state        = function()
-        local closed, err = close_session_file()
-        if not closed then return nil, err end
-        persistence_error = nil
-        state.pending = {}
-        state.current_session_id    = nil
-        state.current_session_path  = nil
-        state.should_prune_session  = true
-        state.shutting_down         = false
-      end,
-    }
-  end
-  return actor
 end
 
 return { new = new }
