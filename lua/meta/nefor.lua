@@ -15,7 +15,7 @@
 ---@field on_exit? fun(code: integer) after the last line; 128 plus the signal's number when a signal ended it
 
 ---@class nefor.DeliveryError
----@field code 'invalid_framing'|'unavailable'|'writer_closed'|'failed' a line feed inside the line; stdin is closed; the writer is gone; anything else
+---@field code 'invalid_framing'|'unavailable'|'failed' a line feed inside the line; its stdin is closed, or it ended; anything else
 ---@field message string
 
 --- Every call only queues what it does. `true` says it was queued, not that the program
@@ -103,7 +103,7 @@
 ---@field mkdir_p fun(path: string): nefor.FileResult
 ---@field temp_dir fun(parent: string): string?, string? a new empty folder in `parent`; removing it is up to you
 ---@field remove_dir_all fun(path: string): nefor.FileResult
----@field write_file fun(path: string, content: string): nefor.FileResult replaces what is there; the text is UTF-8
+---@field write_file fun(path: string, content: string): nefor.FileResult replaces what is there
 ---@field create_file fun(path: string, content: string): nefor.FileResult fails when something is there; never leaves half a file
 ---@field open_append fun(path: string): nefor.AppendFile?, string?
 ---@field open_verified_append fun(path: string, chunks: string[]): nefor.AppendFile?, string? only if the file has exactly these bytes, one chunk after another

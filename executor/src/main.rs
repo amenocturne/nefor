@@ -1,18 +1,43 @@
-//! Run a Lua configuration as the initial bus process:
-//!
-//! ```text
-//! nefor-engine nefor-lua-executor <config folder> <data folder> [arguments for init.lua]
-//! ```
+//! `nefor-engine nefor-lua-executor <config folder> <data folder> [arguments]`:
+//! run the `init.lua` of that folder. It finds the arguments in
+//! `nefor.runtime.argv`.
 
-#[cfg(unix)]
-use nefor_lua_executor::lua::{executor_child, owner::ExecutorConfig, LuaError};
+use std::{
+    fs::File,
+    io,
+    os::fd::{AsFd, AsRawFd},
+    path::Path,
+};
 
-#[cfg(unix)]
-fn run() -> anyhow::Result<i32> {
-    use anyhow::ensure;
-    use nefor_lua_executor::paths::DataDir;
-    use std::path::Path;
+use anyhow::Context;
+use nefor_lua_executor::{paths::DataDir, ConfigError, RunError};
+use tokio::net::UnixStream;
 
+/// The exit status for a mistake in the config, also when it finds it itself.
+const CONFIG_MISTAKE: i32 = 2;
+
+fn main() -> anyhow::Result<()> {
+    let code = match run() {
+        Err(error)
+            if matches!(
+                error.downcast_ref(),
+                Some(RunError::Config(
+                    ConfigError::Unreadable(_) | ConfigError::Raised(_)
+                ))
+            ) =>
+        {
+            eprintln!("nefor: {error}");
+            CONFIG_MISTAKE
+        }
+        result => {
+            result?;
+            0
+        }
+    };
+    std::process::exit(code);
+}
+
+fn run() -> anyhow::Result<()> {
     let args = std::env::args_os()
         .skip(1)
         .map(|arg| {
@@ -24,7 +49,7 @@ fn run() -> anyhow::Result<i32> {
         anyhow::bail!("expected a config folder and a data folder");
     };
     let (config, data) = (Path::new(config), Path::new(data));
-    ensure!(
+    anyhow::ensure!(
         config.is_absolute() && data.is_absolute(),
         "expected absolute config and data directories"
     );
@@ -45,37 +70,41 @@ fn run() -> anyhow::Result<i32> {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
-    runtime.block_on(executor_child::run_composition(
-        config.join("init.lua"),
-        argv.to_vec(),
-        ExecutorConfig {
-            data_dir: DataDir::new(data.to_path_buf()),
-            engine_executable: std::env::current_exe()?.with_file_name("nefor-engine"),
-        },
-    ))?;
-    Ok(0)
-}
-
-#[cfg(unix)]
-fn main() -> anyhow::Result<()> {
-    let code = match run() {
-        // The same status as a config that finds a mistake in itself and exits.
-        Err(error)
-            if matches!(
-                error.downcast_ref(),
-                Some(LuaError::InitLuaRead(_) | LuaError::InitLuaExec { .. })
-            ) =>
-        {
-            eprintln!("nefor: {error}");
-            2
-        }
-        result => result?,
+    let Some(socket) = take_socket()
+        .context("nefor-engine starts this program, with a socket as its standard input")?
+    else {
+        return Ok(());
     };
-    std::process::exit(code);
+    runtime.block_on(async {
+        nefor_lua_executor::run(
+            UnixStream::from_std(socket)?,
+            config.join("init.lua"),
+            argv.to_vec(),
+            DataDir::new(data.to_path_buf()),
+        )
+        .await?;
+        Ok(())
+    })
 }
 
-#[cfg(not(unix))]
-fn main() {
-    eprintln!("the private executor requires Unix");
-    std::process::exit(1);
+/// The socket of the engine. Whoever reads stdin after this finds it empty, so
+/// a program the config starts can't take the engine's messages.
+fn take_socket() -> io::Result<Option<std::os::unix::net::UnixStream>> {
+    let stdin = io::stdin();
+    let socket = std::os::unix::net::UnixStream::from(stdin.as_fd().try_clone_to_owned()?);
+    match socket.peer_addr() {
+        // Stopped while starting: the engine is gone, and there is nobody to
+        // run a config for. macOS says EINVAL for it.
+        Err(error) if matches!(error.raw_os_error(), Some(libc::EINVAL | libc::ENOTCONN)) => {
+            return Ok(None)
+        }
+        peer => peer?,
+    };
+    socket.set_nonblocking(true)?;
+    let null = File::open("/dev/null")?;
+    // SAFETY: both descriptors are open.
+    if unsafe { libc::dup2(null.as_raw_fd(), libc::STDIN_FILENO) } == -1 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(Some(socket))
 }

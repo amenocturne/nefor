@@ -1,214 +1,208 @@
-use std::collections::VecDeque;
-use std::sync::{Arc, Mutex};
+//! `nefor.engine`: send messages, defer work, run a program and wait for it,
+//! exit, and what the engine is.
 
-use mlua::{Lua, RegistryKey, Table, Value};
-use nefor::frame::{normalize_line, AdmissionError};
+use mlua::{Function, Lua, LuaSerdeExt, MultiValue, Table, Value, Variadic};
+use nefor::protocol::{one_line, NotOneLine};
 
-pub type CooperativeTasks = Arc<Mutex<VecDeque<RegistryKey>>>;
-use crate::log_entry::LogEntry;
-use crate::newtypes::{PluginName, Timestamp};
-use mlua::LuaSerdeExt;
+use super::{super::host::publish, exec::install_exec};
+use crate::{
+    log_entry::{now, LogEntry, Name},
+    lua::host::{host, host_mut, Phase, SyncProcesses, Task},
+};
 
-/// Routing selected by Lua for an outbound publication.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SendTarget {
-    /// Broadcast to all connected plugins.
-    Broadcast,
-    /// Deliver only to the named plugin.
-    Targeted(PluginName),
-}
-
-pub(crate) fn admission_result<T>(
-    lua: &Lua,
-    result: Result<T, AdmissionError>,
-) -> mlua::Result<(Option<T>, Option<Table>)> {
-    match result {
-        Ok(value) => Ok((Some(value), None)),
-        Err(error) => {
-            let value = lua.create_table()?;
-            value.set("code", error.kind())?;
-            value.set("message", error.to_string())?;
-            Ok((None, Some(value)))
-        }
-    }
-}
-
-fn parse_send_args(
-    binding: &str,
-    args: mlua::Variadic<Value>,
-) -> mlua::Result<(SendTarget, String)> {
-    let payload = match args.first() {
-        Some(Value::String(s)) => s.to_str()?.to_owned(),
-        Some(other) => {
-            return Err(mlua::Error::runtime(format!(
-                "nefor.engine.{binding}: payload must be a string (got {})",
-                other.type_name(),
-            )));
-        }
-        None => {
-            return Err(mlua::Error::runtime(format!(
-                "nefor.engine.{binding}: payload required (first argument must be a string)",
-            )));
-        }
-    };
-    let target = match args.get(1) {
-        None | Some(Value::Nil) => SendTarget::Broadcast,
-        Some(Value::String(s)) => {
-            let name = PluginName::new(s.to_str()?.to_owned())
-                .map_err(|e| mlua::Error::runtime(format!("nefor.engine.{binding}: {e}")))?;
-            SendTarget::Targeted(name)
-        }
-        Some(other) => {
-            return Err(mlua::Error::runtime(format!(
-                "nefor.engine.{binding}: target must be a string or nil (got {})",
-                other.type_name(),
-            )));
-        }
-    };
-    Ok((target, payload))
-}
-
-pub(crate) fn install_local_engine(
-    lua: &Lua,
-    engine: &Table,
-    engine_executable: impl Fn() -> std::io::Result<std::path::PathBuf> + Send + Sync + 'static,
-) -> mlua::Result<()> {
-    super::exec::install_exec(lua, engine)?;
-    let version = lua.create_function(|_, _: ()| Ok(env!("NEFOR_FULL_VERSION")))?;
-    engine.set("version", version)?;
+pub(crate) fn install(lua: &Lua, nefor: &Table) -> mlua::Result<()> {
+    let engine = lua.create_table()?;
+    install_exec(lua, &engine)?;
+    engine.set(
+        "version",
+        lua.create_function(|_, ()| Ok(env!("NEFOR_FULL_VERSION")))?,
+    )?;
     engine.set("release_version", env!("CARGO_PKG_VERSION"))?;
-    engine.set(
-        "executable",
-        lua.create_function(move |_, _: ()| match engine_executable() {
-            Ok(path) => Ok((path.into_os_string().into_string().ok(), None)),
-            Err(err) => Ok((None, Some(err.to_string()))),
-        })?,
-    )?;
-    // Return the local clock in the timestamp format used by wire envelopes.
-    let now_fn = lua.create_function(|_, _: ()| Ok(Timestamp::now().to_iso8601()))?;
-    engine.set("now", now_fn)?;
+    engine.set("executable", lua.create_function(executable)?)?;
+    engine.set("now", lua.create_function(|_, ()| Ok(now()))?)?;
+    engine.set("cwd", lua.create_function(cwd)?)?;
+    engine.set("defer", lua.create_function(defer)?)?;
+    engine.set("send", lua.create_function(send)?)?;
+    engine.set("try_send", lua.create_function(try_send)?)?;
+    engine.set("try_send_indexed", lua.create_function(try_send_indexed)?)?;
+    engine.set("check_frame", lua.create_function(check_frame)?)?;
+    engine.set("check_log_entry", lua.create_function(check_log_entry)?)?;
+    engine.set("publish", lua.create_function(publish_batch)?)?;
+    engine.set("exit", lua.create_function(exit)?)?;
+    install_sync_process_refusal(lua, &engine)?;
+    nefor.set("engine", engine)
+}
 
-    engine.set(
-        "cwd",
-        lua.create_function(|_, _: ()| {
-            Ok(std::env::current_dir()
-                .ok()
-                .map(|path| path.to_string_lossy().into_owned()))
-        })?,
-    )?;
+fn executable(_: &Lua, (): ()) -> mlua::Result<(Option<String>, Option<String>)> {
+    let path = std::env::current_exe()
+        .and_then(|executor| executor.with_file_name("nefor-engine").canonicalize());
+    Ok(match path {
+        Ok(path) => (path.into_os_string().into_string().ok(), None),
+        Err(error) => (None, Some(error.to_string())),
+    })
+}
 
+fn cwd(_: &Lua, (): ()) -> mlua::Result<Option<String>> {
+    let folder = std::env::current_dir().ok();
+    Ok(folder.map(|folder| folder.to_string_lossy().into_owned()))
+}
+
+fn defer(lua: &Lua, callback: Value) -> mlua::Result<()> {
+    let Value::Function(callback) = callback else {
+        return Err(mlua::Error::runtime(
+            "nefor.engine.defer: callback must be a function",
+        ));
+    };
+    host_mut(lua)?.tasks.push_back(Task::Deferred(callback));
     Ok(())
 }
 
-pub(crate) fn install_defer(
-    lua: &Lua,
-    engine: &Table,
-    cooperative_tasks: CooperativeTasks,
-) -> mlua::Result<()> {
-    let task_lua = lua.clone();
-    let defer_fn = lua.create_function(move |_, callback: Value| {
-        let Value::Function(callback) = callback else {
-            return Err(mlua::Error::runtime(
-                "nefor.engine.defer: callback must be a function",
-            ));
-        };
-        let key = task_lua.create_registry_value(callback)?;
-        let mut tasks = cooperative_tasks
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        tasks.push_back(key);
-        Ok(())
-    })?;
-    engine.set("defer", defer_fn)
+/// What a function returns for a failure to check: nothing, and `code` and
+/// `message` beside it.
+pub(super) type Failure = Table;
+
+pub(super) fn failure(lua: &Lua, code: &str, message: impl ToString) -> mlua::Result<Failure> {
+    let failure = lua.create_table()?;
+    failure.set("code", code)?;
+    failure.set("message", message.to_string())?;
+    Ok(failure)
 }
 
-pub(crate) fn install_send(
-    lua: &Lua,
-    engine: &Table,
-    send: impl Fn(&Lua, SendTarget, String) -> mlua::Result<Result<usize, AdmissionError>>
-        + Send
-        + Sync
-        + 'static,
-) -> mlua::Result<()> {
-    let send = Arc::new(send);
-    let plain = Arc::clone(&send);
-    engine.set(
-        "send",
-        lua.create_function(move |lua, args: mlua::Variadic<Value>| {
-            let (target, payload) = parse_send_args("send", args)?;
-            plain(lua, target, payload)?.map_err(mlua::Error::external)?;
-            Ok(())
-        })?,
-    )?;
-    let boolean = Arc::clone(&send);
-    engine.set(
-        "try_send",
-        lua.create_function(move |lua, args: mlua::Variadic<Value>| {
-            let (target, payload) = parse_send_args("try_send", args)?;
-            admission_result(lua, boolean(lua, target, payload)?.map(|_| true))
-        })?,
-    )?;
-    engine.set(
-        "try_send_indexed",
-        lua.create_function(move |lua, args: mlua::Variadic<Value>| {
-            let (target, payload) = parse_send_args("try_send_indexed", args)?;
-            admission_result(lua, send(lua, target, payload)?)
-        })?,
-    )
-}
-
-fn log_entry(lua: &Lua, row: Value) -> mlua::Result<Result<LogEntry, Table>> {
-    match lua.from_value(row) {
-        Ok(entry) => Ok(Ok(entry)),
-        Err(mlua::Error::DeserializeError(message)) => {
-            let error = lua.create_table()?;
-            error.set("code", "invalid_log_entry")?;
-            error.set("message", message)?;
-            Ok(Err(error))
+/// The line a send function was called with, and whom it is for.
+fn message(
+    function: &str,
+    args: &[Value],
+) -> mlua::Result<Result<(Option<Name>, String), NotOneLine>> {
+    let wrong = |what: &str| mlua::Error::runtime(format!("nefor.engine.{function}: {what}"));
+    let payload = match args.first() {
+        Some(Value::String(payload)) => payload.to_str()?.to_owned(),
+        Some(other) => {
+            let got = other.type_name();
+            return Err(wrong(&format!("payload must be a string (got {got})")));
         }
-        Err(error) => Err(error),
+        None => return Err(wrong("payload required (first argument must be a string)")),
+    };
+    let target = match args.get(1) {
+        None | Some(Value::Nil) => None,
+        Some(Value::String(name)) => Some(
+            Name::try_from(name.to_str()?.to_owned()).map_err(|error| wrong(&error.to_string()))?,
+        ),
+        Some(other) => {
+            let got = other.type_name();
+            return Err(wrong(&format!(
+                "target must be a string or nil (got {got})"
+            )));
+        }
+    };
+    Ok(one_line(payload).map(|payload| (target, payload)))
+}
+
+/// Send the message; returns its position in the log.
+fn send_message(
+    lua: &Lua,
+    function: &str,
+    args: &[Value],
+) -> mlua::Result<Result<usize, NotOneLine>> {
+    match message(function, args)? {
+        Ok((target, payload)) => publish(lua, &[LogEntry::now(target, payload)]).map(Ok),
+        Err(error) => Ok(Err(error)),
     }
 }
 
-pub(crate) fn install_publish(
+fn checked<T>(
     lua: &Lua,
-    engine: &Table,
-    publish: impl Fn(&Lua, Vec<LogEntry>) -> mlua::Result<usize> + Send + 'static,
-) -> mlua::Result<()> {
-    engine.set(
-        "check_log_entry",
-        lua.create_function(|lua, row: Value| Ok(log_entry(lua, row)?.map(|_| true)))?,
-    )?;
-
-    engine.set(
-        "publish",
-        lua.create_function(move |lua, rows: Table| {
-            let mut entries = Vec::with_capacity(rows.raw_len());
-            for row in rows.sequence_values::<Value>() {
-                match log_entry(lua, row?)? {
-                    Ok(entry) => entries.push(entry),
-                    Err(error) => return Ok(Err(error)),
-                }
-            }
-            // Sequence iteration stops at the first hole, even with later rows.
-            if rows.pairs::<Value, Value>().count() != entries.len() {
-                return Err(mlua::Error::runtime("publish expects a dense array"));
-            }
-            Ok(Ok(publish(lua, entries)?))
-        })?,
-    )
+    result: Result<T, NotOneLine>,
+) -> mlua::Result<(Option<T>, Option<Failure>)> {
+    Ok(match result {
+        Ok(value) => (Some(value), None),
+        Err(error) => (None, Some(failure(lua, NotOneLine::CODE, error)?)),
+    })
 }
 
-// A local framing check only: the broker still owns publication.
-pub(crate) fn install_check_frame(lua: &Lua, engine: &Table) -> mlua::Result<()> {
-    engine.set(
-        "check_frame",
-        lua.create_function(|lua, args: mlua::Variadic<Value>| {
-            let (_, payload) = parse_send_args("check_frame", args)?;
-            admission_result(lua, normalize_line(payload).map(|_| true))
-        })?,
-    )
+fn send(lua: &Lua, args: Variadic<Value>) -> mlua::Result<()> {
+    send_message(lua, "send", &args)?.map_err(mlua::Error::external)?;
+    Ok(())
 }
 
-#[cfg(test)]
-mod tests;
+fn try_send(lua: &Lua, args: Variadic<Value>) -> mlua::Result<(Option<bool>, Option<Failure>)> {
+    checked(lua, send_message(lua, "try_send", &args)?.map(|_| true))
+}
+
+fn try_send_indexed(
+    lua: &Lua,
+    args: Variadic<Value>,
+) -> mlua::Result<(Option<usize>, Option<Failure>)> {
+    checked(lua, send_message(lua, "try_send_indexed", &args)?)
+}
+
+fn check_frame(lua: &Lua, args: Variadic<Value>) -> mlua::Result<(Option<bool>, Option<Failure>)> {
+    checked(lua, message("check_frame", &args)?.map(|_| true))
+}
+
+fn log_entry(lua: &Lua, row: Value) -> mlua::Result<Result<LogEntry, Failure>> {
+    Ok(match lua.from_value(row) {
+        Ok(entry) => Ok(entry),
+        Err(mlua::Error::DeserializeError(message)) => {
+            Err(failure(lua, "invalid_log_entry", message)?)
+        }
+        Err(error) => return Err(error),
+    })
+}
+
+fn check_log_entry(lua: &Lua, row: Value) -> mlua::Result<Result<bool, Failure>> {
+    Ok(log_entry(lua, row)?.map(|_| true))
+}
+
+fn publish_batch(lua: &Lua, rows: Table) -> mlua::Result<Result<usize, Failure>> {
+    let mut entries = Vec::with_capacity(rows.raw_len());
+    for row in rows.sequence_values::<Value>() {
+        match log_entry(lua, row?)? {
+            Ok(entry) => entries.push(entry),
+            Err(failure) => return Ok(Err(failure)),
+        }
+    }
+    // The loop stops at the first hole, even with rows behind it.
+    if rows.pairs::<Value, Value>().count() != entries.len() {
+        return Err(mlua::Error::runtime("publish expects a dense array"));
+    }
+    publish(lua, &entries).map(Ok)
+}
+
+fn exit(lua: &Lua, code: i32) -> mlua::Result<()> {
+    host_mut(lua)?.phase = Phase::Exiting;
+    host(lua)?.engine.exit(code)
+}
+
+/// `refuse_sync_processes`, and the three functions it switches off.
+fn install_sync_process_refusal(lua: &Lua, engine: &Table) -> mlua::Result<()> {
+    let globals = lua.globals();
+    // They are replaced before init.lua runs, so a copy a config or library
+    // keeps of one is switched off too.
+    for (table, key, name) in [
+        (engine, "exec", "nefor.engine.exec"),
+        (&globals.get("os")?, "execute", "os.execute"),
+        (&globals.get("io")?, "popen", "io.popen"),
+    ] {
+        let original = table.raw_get::<Function>(key)?;
+        let guarded = lua.create_function(move |lua, args: MultiValue| {
+            if host(lua)?.sync_processes == SyncProcesses::Refused {
+                return Err(mlua::Error::runtime(format!(
+                    "{name}: synchronous subprocess calls are disabled by this standalone composition"
+                )));
+            }
+            original.call::<MultiValue>(args)
+        })?;
+        table.raw_set(key, guarded)?;
+    }
+    let refuse = lua.create_function(|lua, ()| {
+        let mut host = host_mut(lua)?;
+        if host.phase != Phase::Init {
+            return Err(mlua::Error::runtime(
+                "nefor.engine.refuse_sync_processes: must opt in during config boot",
+            ));
+        }
+        host.sync_processes = SyncProcesses::Refused;
+        Ok(())
+    })?;
+    engine.raw_set("refuse_sync_processes", refuse)
+}

@@ -1,544 +1,369 @@
-//! The in-memory bus and the pipes it serves. Only the initial command’s
-//! exit ends the engine without an explicit exit request.
+//! The log, the programs and the one client that is told of both.
 
 use std::{
     collections::{HashMap, VecDeque},
+    future::Future,
+    io,
     num::NonZeroUsize,
+    pin::pin,
+    time::Instant,
 };
 
-use crate::{
-    frame::{
-        normalize_line, read_frames, ConnectionId, ConnectionInbound, Framing, ReaderEnd, WriterEnd,
-    },
-    protocol::{BusCommand, BusFrame, ProcessError, ProcessName, ProcessObservation},
-};
 use futures::{
-    future::BoxFuture,
-    future::{Fuse, FusedFuture},
+    future::{BoxFuture, Fuse, FusedFuture},
     stream::FuturesUnordered,
     FutureExt, StreamExt,
 };
 use tokio::{
+    io::AsyncRead,
+    net::UnixStream,
     sync::{mpsc, oneshot},
-    task::JoinHandle,
 };
 
 use crate::{
-    lines::{run_writer_observed, ConnectionOutbound},
-    process::{self, ChildIo},
-    transport::{ExitOutcome, ProcessGroup, Transport},
-    BrokerError, ProcessSpec,
+    lines::{read_lines, write_lines, Stream, Waiting},
+    messages::{write_messages, MessageReader, Outbound},
+    process::{self, ProcessGroup, SpawnError},
+    protocol::{one_line, BusCommand, BusFrame, ProcessError, ProcessName, ProcessObservation},
 };
 
-struct Peer {
-    name: ProcessName,
-    input: mpsc::UnboundedSender<ConnectionOutbound>,
-    input_closed: bool,
-    readers: usize,
-    group: Option<ProcessGroup>,
-    exit: Option<ExitOutcome>,
-    writer: JoinHandle<()>,
-    writer_failure: oneshot::Receiver<WriterEnd>,
+/// Start this command as the client and serve it. Returns the exit code for the
+/// engine.
+///
+/// Programs that still run are not killed: they see the end of their input
+/// once the runtime is dropped.
+pub async fn run(command: &[String]) -> Result<i32, SpawnError> {
+    let (socket, exit) = process::start_client(command)?;
+    Ok(serve(socket, exit).await)
+}
+
+/// Serve the client at the other end of this socket until it asks to exit or
+/// ends by itself. `exit` resolves to its exit code.
+pub async fn serve(client: UnixStream, exit: impl Future<Output = i32>) -> i32 {
+    let (from_client, to_client) = client.into_split();
+    let (events, mut happened) = mpsc::unbounded_channel();
+    let (frames, queued_frames) = mpsc::unbounded_channel();
+    tokio::spawn(read_commands(
+        MessageReader::new(from_client),
+        events.clone(),
+    ));
+    tokio::spawn(write_messages(to_client, queued_frames));
+    let mut bus = Bus {
+        log: Vec::new(),
+        client: frames,
+        written: Fuse::terminated(),
+        read_next: None,
+        observations: VecDeque::new(),
+        programs: HashMap::new(),
+        exits: FuturesUnordered::new(),
+        events,
+    };
+
+    let mut exit = pin!(exit);
+    let mut client_code = None;
+    let mut commands_ended = false;
+    loop {
+        // The client's last commands may still be on the way when it has ended.
+        if let (Some(code), true) = (client_code, commands_ended) {
+            if code != 0 {
+                tracing::warn!(code, "the client ended without asking the engine to exit");
+            }
+            return code;
+        }
+        bus.tell_next();
+        tokio::select! {
+            Some(event) = happened.recv() => match event {
+                Event::Command(command) => if let Some(code) = bus.obey(command) {
+                    return code;
+                },
+                Event::CommandsEnded => commands_ended = true,
+                Event::Line { program, stream, line } => bus.wrote(program, stream, line),
+                Event::OutputEnded { program, broken } => bus.output_ended(program, broken),
+            },
+            // Only this loop waits for the programs, so none can end, and its
+            // process group ID get another owner, while a command kills it.
+            Some((program, code)) = bus.exits.next() => bus.ended(program, code),
+            code = &mut exit, if client_code.is_none() => client_code = Some(code),
+            _ = &mut bus.written, if !bus.written.is_terminated() => {}
+        }
+    }
+}
+
+enum Event {
+    /// An error is a line that is no command.
+    Command(io::Result<BusCommand>),
+    CommandsEnded,
+    Line {
+        program: ProcessName,
+        stream: Stream,
+        line: String,
+    },
+    /// The last of one stream. A program whose messages can't be read is broken.
+    OutputEnded {
+        program: ProcessName,
+        broken: bool,
+    },
 }
 
 struct Bus {
     log: Vec<String>,
-    peers: HashMap<ConnectionId, Peer>,
-    inbound: mpsc::UnboundedReceiver<((ConnectionId, Framing), ConnectionInbound)>,
-    inbound_tx: mpsc::UnboundedSender<((ConnectionId, Framing), ConnectionInbound)>,
-    exits: FuturesUnordered<BoxFuture<'static, (ConnectionId, ExitOutcome)>>,
-    writer_errors: mpsc::UnboundedReceiver<ConnectionId>,
-    writer_errors_tx: mpsc::UnboundedSender<ConnectionId>,
-    initial: ConnectionId,
-    next: Option<NonZeroUsize>,
-    flush: Fuse<oneshot::Receiver<()>>,
+    client: mpsc::UnboundedSender<Outbound<BusFrame>>,
+    /// Pending while a row or an observation is being written to the client.
+    /// The next one waits for it, so an answer has at most one ahead of it.
+    written: Fuse<oneshot::Receiver<()>>,
+    /// The next row for the client, once it reads the log.
+    read_next: Option<NonZeroUsize>,
+    /// What programs did, each with the length of the log at that moment.
     observations: VecDeque<(usize, ProcessObservation)>,
+    programs: HashMap<ProcessName, Program>,
+    exits: FuturesUnordered<BoxFuture<'static, (ProcessName, i32)>>,
+    events: mpsc::UnboundedSender<Event>,
 }
 
-#[derive(Default)]
-pub struct Broker {
-    initial: Option<(Transport, ProcessName)>,
+struct Program {
+    /// Nothing once its stdin is closed.
+    input: Option<mpsc::UnboundedSender<Waiting>>,
+    /// Stdout and stderr, while they are open.
+    open_outputs: u8,
+    state: State,
 }
 
-impl Broker {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    pub fn start(&mut self, command: Vec<String>) -> Result<(), BrokerError> {
-        if self.initial.is_some() {
-            return Err(BrokerError::Io(std::io::Error::other(
-                "initial command already started",
-            )));
-        }
-        let spec = ProcessSpec {
-            name: ProcessName::new("initial")?,
-            command,
-        };
-        let transport = process::spawn(&spec, ChildIo::BusSocket)?;
-        *self = Self::from_transport(transport, spec.name);
-        Ok(())
-    }
-
-    pub fn from_transport(transport: Transport, name: ProcessName) -> Self {
-        Self {
-            initial: Some((transport, name)),
-        }
-    }
-
-    pub async fn run(self) -> Result<i32, BrokerError> {
-        let (transport, name) = self
-            .initial
-            .ok_or_else(|| BrokerError::Io(std::io::Error::other("missing initial command")))?;
-        Bus::new(transport, name).run().await
-    }
+enum State {
+    Running(ProcessGroup),
+    /// It has ended, but its output may still be open.
+    Ended(i32),
 }
 
 impl Bus {
-    fn new(transport: Transport, name: ProcessName) -> Self {
-        let (inbound_tx, inbound) = mpsc::unbounded_channel();
-
-        let (writer_errors_tx, writer_errors) = mpsc::unbounded_channel();
-        let mut bus = Self {
-            log: Vec::new(),
-            peers: HashMap::new(),
-            inbound,
-            inbound_tx,
-            exits: FuturesUnordered::new(),
-            writer_errors,
-            writer_errors_tx,
-            initial: ConnectionId::next(),
-            next: None,
-            flush: Fuse::terminated(),
-            observations: VecDeque::new(),
+    /// Do it and answer. Returns the exit code when the engine is to exit.
+    fn obey(&mut self, command: io::Result<BusCommand>) -> Option<i32> {
+        let result = |result: Result<(), ProcessError>| BusFrame::ProcessResult {
+            error: result.err(),
         };
-        bus.attach(bus.initial, transport, name);
-        bus
-    }
-
-    fn attach(&mut self, id: ConnectionId, transport: Transport, name: ProcessName) {
-        let (input, rx) = mpsc::unbounded_channel();
-        let (failure_tx, writer_failure) = oneshot::channel();
-        let writer = tokio::spawn(run_writer_observed(
-            id,
-            name.to_string(),
-            transport.writer,
-            rx,
-            failure_tx,
-            self.writer_errors_tx.clone(),
-        ));
-        let stream = if id == self.initial {
-            Framing::Command
-        } else {
-            Framing::Stdout
-        };
-        tokio::spawn(read_frames(
-            (id, stream),
-            transport.reader,
-            self.inbound_tx.clone(),
-            stream,
-        ));
-        let readers = 1 + usize::from(transport.stderr.is_some());
-        if let Some(stderr) = transport.stderr {
-            tokio::spawn(read_frames(
-                (id, Framing::Stderr),
-                stderr,
-                self.inbound_tx.clone(),
-                Framing::Stderr,
-            ));
-        }
-        // Only this loop reaps children, so a kill cannot race group ID reuse.
-        self.exits
-            .push(async move { (id, transport.exit.await) }.boxed());
-        self.peers.insert(
-            id,
-            Peer {
-                name,
-                input,
-                input_closed: false,
-                readers,
-                group: transport.group,
-                exit: None,
-                writer,
-                writer_failure,
-            },
-        );
-    }
-
-    /// Run until an explicit exit command, or until the initial command exits
-    /// without one; the caller drops the runtime to close the pipes. Direct
-    /// children are not killed in place of EOF.
-    async fn run(mut self) -> Result<i32, BrokerError> {
-        loop {
-            self.pump()?;
-            tokio::select! {
-                Some((id, message)) = self.inbound.recv() => {
-                    if let Some(code) = self.handle_inbound(id, message)? {
-                        return Ok(self.close(code));
-                    }
-                }
-                Some((id, outcome)) = self.exits.next(), if !self.exits.is_empty() => {
-                    if let Some(peer) = self.peers.get_mut(&id) {
-                        peer.group = None;
-                        peer.exit = Some(outcome);
-                    }
-                    if let Some(code) = self.finish_exit(id) {
-                        return Ok(self.close(code));
-                    }
-                }
-                Some(id) = self.writer_errors.recv() => {
-                    // Fold stdout already accepted by the reader before the
-                    // writer fault reaches the observer.
-                    for _ in 0..self.inbound.len() {
-                        if let Ok((id, message)) = self.inbound.try_recv() {
-                            if let Some(code) = self.handle_inbound(id, message)? {
-                                return Ok(self.close(code));
-                            }
-                        }
-                    }
-                    self.writer_failed(id);
-                }
-                _ = &mut self.flush, if !self.flush.is_terminated() => {}
-            }
-        }
-    }
-
-    fn close(&self, code: i32) -> i32 {
-        for peer in self.peers.values() {
-            peer.writer.abort();
-        }
-        code
-    }
-
-    fn handle_inbound(
-        &mut self,
-        (id, stream): (ConnectionId, Framing),
-        message: ConnectionInbound,
-    ) -> Result<Option<i32>, BrokerError> {
-        let Some(peer) = self.peers.get(&id) else {
-            return Ok(None);
-        };
-        match message {
-            ConnectionInbound::Line(line) if stream == Framing::Command => {
-                match serde_json::from_str::<BusCommand>(&line) {
-                    Ok(BusCommand::Exit { code }) => return Ok(Some(code)),
-                    Ok(command) => {
-                        let frame = self.command(command);
-                        if let Some(peer) = self.peers.get(&id) {
-                            let _ = peer.input.send(ConnectionOutbound::Send(encode(&frame)?));
-                        }
-                    }
-                    Err(error) => tracing::warn!(peer = %peer.name, %error, "invalid bus command"),
+        let answer = match command {
+            Err(error) => result(Err(ProcessError::Failed {
+                message: format!("invalid bus command: {error}"),
+            })),
+            Ok(BusCommand::Exit { code }) => return Some(code),
+            Ok(BusCommand::Publish { batch }) => {
+                self.log.extend(batch);
+                BusFrame::Published {
+                    through: self.log.len(),
                 }
             }
-            ConnectionInbound::Line(line) if stream == Framing::Stderr => {
-                self.observe(
-                    id,
-                    ProcessObservation::Stderr {
-                        peer: peer.name.clone(),
-                        line,
-                    },
-                );
-            }
-            ConnectionInbound::Line(line) => {
-                self.observe(
-                    id,
-                    ProcessObservation::Stdout {
-                        peer: peer.name.clone(),
-                        lines: vec![line],
-                    },
-                );
-            }
-            ConnectionInbound::Closed { reason } => {
-                let Some(peer) = self.peers.get_mut(&id) else {
-                    return Ok(None);
-                };
-                peer.readers -= 1;
-                if reason != ReaderEnd::Eof && stream == Framing::Stdout {
-                    peer.input_closed = true;
-                    peer.writer.abort();
+            Ok(BusCommand::ReadFrom { position }) => {
+                self.read_next = Some(position);
+                BusFrame::Reading {
+                    through: self.log.len(),
                 }
-                self.writer_failed(id);
-                let kind = match reason {
-                    ReaderEnd::Eof => None,
-                    ReaderEnd::IoError => Some("read_io"),
-                    ReaderEnd::InvalidUtf8 => Some("invalid_utf8"),
-                };
-                if let Some(kind) = kind {
-                    let phase = if stream == Framing::Stderr {
-                        "stderr"
-                    } else {
-                        "read"
-                    };
-                    self.transport_error(id, phase, kind);
-                }
-                return Ok(self.finish_exit(id));
             }
-        }
-        Ok(None)
-    }
-
-    fn writer_failed(&mut self, id: ConnectionId) -> bool {
-        let Some(peer) = self.peers.get_mut(&id) else {
-            return false;
+            Ok(BusCommand::Spawn { peer, command }) => result(self.start(peer, &command)),
+            Ok(BusCommand::Deliver { peer, line }) => result(self.write(peer, line)),
+            Ok(BusCommand::CloseInput { peer }) => result(self.close_input(peer)),
+            Ok(BusCommand::Kill { peer }) => result(self.kill(peer)),
         };
-        let Ok(reason) = peer.writer_failure.try_recv() else {
-            return false;
+        self.send(answer, None);
+        None
+    }
+
+    fn send(&self, message: BusFrame, written: Option<oneshot::Sender<()>>) -> bool {
+        self.client.send(Outbound { message, written }).is_ok()
+    }
+
+    /// Give the client the next row or observation, in the order they happened.
+    fn tell_next(&mut self) {
+        let Some(position) = self.read_next else {
+            return;
         };
-        peer.input_closed = true;
-        self.transport_error(id, reason.phase(), reason.kind());
-        true
-    }
-
-    fn transport_error(&mut self, id: ConnectionId, phase: &str, kind: &str) {
-        let name = self.peers[&id].name.clone();
-        let reason = serde_json::json!({"kind": kind});
-        tracing::warn!(peer = %name, phase, %reason, "process transport failed");
-        self.observe(
-            id,
-            ProcessObservation::TransportError {
-                peer: name,
-                phase: phase.into(),
-                reason,
-            },
-        );
-    }
-
-    /// Returns the engine's exit code when the exited peer was the initial
-    /// command.
-    fn finish_exit(&mut self, id: ConnectionId) -> Option<i32> {
-        let peer = self.peers.get(&id)?;
-        if peer.readers != 0 {
-            return None;
-        }
-        let outcome = peer.exit.clone()?;
-        // The first command hears of every other one, and decides what to say about it.
-        if self.initial == id && outcome != ExitOutcome::CleanExit {
-            tracing::warn!(peer = %peer.name, ?outcome, "process exited abnormally");
-        }
-        peer.writer.abort();
-        self.writer_failed(id);
-        let peer = self.peers.get(&id)?;
-        let code = (self.initial == id).then(|| exit_code(&outcome));
-        self.observe(
-            id,
-            ProcessObservation::Exit {
-                peer: peer.name.clone(),
-                outcome: process_outcome_body(outcome),
-            },
-        );
-        self.peers.remove(&id);
-        code
-    }
-
-    fn observe(&mut self, id: ConnectionId, observation: ProcessObservation) {
-        if id == self.initial {
+        if !self.written.is_terminated() {
             return;
         }
-        let through = self.log.len();
-        // Batch adjacent stdout frames at the same bus position. A
-        // terminal observation remains a separate ordered callback.
-        if let ProcessObservation::Stdout { peer, lines } = &observation {
-            if let Some((
-                tail,
-                ProcessObservation::Stdout {
-                    peer: previous,
-                    lines: queued,
-                },
-            )) = self.observations.back_mut()
-            {
-                if *tail == through && previous == peer {
-                    queued.extend(lines.iter().cloned());
-                    return;
-                }
+        let rows_first = self
+            .observations
+            .front()
+            .map_or(self.log.len(), |(through, _)| *through);
+        let frame = if position.get() <= rows_first {
+            self.read_next = position.checked_add(1);
+            BusFrame::Entry {
+                position,
+                row: self.log[position.get() - 1].clone(),
             }
+        } else if let Some((through, observation)) = self.observations.pop_front() {
+            BusFrame::Observation {
+                through,
+                observation,
+            }
+        } else {
+            return;
+        };
+        let (written, is_written) = oneshot::channel();
+        if self.send(frame, Some(written)) {
+            self.written = is_written.fuse();
         }
-        self.observations.push_back((through, observation));
     }
 
-    fn pump(&mut self) -> Result<(), BrokerError> {
-        let peer = &self.peers[&self.initial];
-        if !self.flush.is_terminated() || peer.input_closed {
-            return Ok(());
+    fn start(&mut self, name: ProcessName, command: &[String]) -> Result<(), ProcessError> {
+        let failed = |message| ProcessError::Failed { message };
+        if self.programs.contains_key(&name) {
+            return Err(failed(format!("process already exists: {name}")));
         }
-        let observation = self.observations.front().map(|(through, _)| *through);
-        let frame = match self.next {
-            Some(position) if position.get() <= observation.unwrap_or(self.log.len()) => {
-                let row = self.log[position.get() - 1].clone();
-                self.next = position.get().checked_add(1).and_then(NonZeroUsize::new);
-                BusFrame::Entry { position, row }
+        let started =
+            process::start_program(&name, command).map_err(|error| failed(error.to_string()))?;
+        self.read(&name, Stream::Stdout, started.stdout);
+        self.read(&name, Stream::Stderr, started.stderr);
+        let (input, lines) = mpsc::unbounded_channel();
+        let program = name.clone();
+        tokio::spawn(async move {
+            if let Err(error) = write_lines(&program, started.stdin, lines).await {
+                tracing::warn!(%program, %error, "can't write to a program any more");
             }
-            Some(_) => match self.observations.pop_front() {
-                Some((through, observation)) => BusFrame::Observation {
-                    through,
-                    observation,
-                },
-                None => return Ok(()),
+        });
+        let ended = name.clone();
+        self.exits
+            .push(started.exit.map(move |code| (ended, code)).boxed());
+        self.programs.insert(
+            name,
+            Program {
+                input: Some(input),
+                open_outputs: 2,
+                state: State::Running(started.group),
             },
-            None => return Ok(()),
-        };
-        let (credit, flushed) = oneshot::channel();
-        let line = encode(&frame)?;
-        if peer
-            .input
-            .send(ConnectionOutbound::SendTracked(line, credit))
-            .is_ok()
-        {
-            self.flush = flushed.fuse();
-        }
+        );
         Ok(())
     }
 
-    fn command(&mut self, command: BusCommand) -> BusFrame {
-        match command {
-            BusCommand::Publish { request_id, batch } => {
-                self.log.extend(batch);
-                BusFrame::Published {
-                    request_id,
-                    through: self.log.len(),
-                }
-            }
-            BusCommand::ReadFrom {
-                request_id,
-                position,
-            } => {
-                self.next = Some(position);
-                BusFrame::Reading {
-                    request_id,
-                    through: self.log.len(),
-                }
-            }
-            BusCommand::Spawn {
-                request_id,
-                peer,
-                command,
-            } => {
-                let result = if self
-                    .peers
-                    .iter()
-                    .any(|(&id, p)| id != self.initial && p.name == peer)
-                {
-                    Err(ProcessError::Failed {
-                        message: format!("process already exists: {peer}"),
-                    })
-                } else {
-                    let spec = ProcessSpec {
-                        name: peer.clone(),
-                        command,
-                    };
-                    process::spawn_process(&spec)
-                        .map(|transport| {
-                            self.attach(ConnectionId::next(), transport, peer);
-                        })
-                        .map_err(|error| ProcessError::Failed {
-                            message: error.to_string(),
-                        })
-                };
-                BusFrame::ProcessResult {
-                    request_id,
-                    error: result.err(),
-                }
-            }
-            BusCommand::Deliver {
-                request_id,
-                peer,
-                lines,
-            } => {
-                let result = lines
-                    .into_iter()
-                    .map(normalize_line)
-                    .collect::<Result<Vec<_>, _>>()
-                    .map_err(|err| ProcessError::Failed {
-                        message: err.to_string(),
-                    })
-                    .and_then(|lines| {
-                        let target = self.input_peer(&peer)?;
-                        for mut line in lines {
-                            line.push('\n');
-                            target
-                                .input
-                                .send(ConnectionOutbound::Send(line))
-                                .map_err(|_| ProcessError::WriterClosed { peer: peer.clone() })?;
-                        }
-                        Ok(())
-                    });
-                BusFrame::ProcessResult {
-                    request_id,
-                    error: result.err(),
-                }
-            }
-            BusCommand::CloseInput { request_id, peer } => {
-                let result = self.input_peer(&peer).and_then(|target| {
-                    target.input_closed = true;
-                    target
-                        .input
-                        .send(ConnectionOutbound::Close)
-                        .map_err(|_| ProcessError::WriterClosed { peer: peer.clone() })
+    fn read(
+        &self,
+        name: &ProcessName,
+        stream: Stream,
+        from: impl AsyncRead + Unpin + Send + 'static,
+    ) {
+        let program = name.clone();
+        let events = self.events.clone();
+        tokio::spawn(async move {
+            let pass_on = |line| {
+                let _ = events.send(Event::Line {
+                    program: program.clone(),
+                    stream,
+                    line,
                 });
-                BusFrame::ProcessResult {
-                    request_id,
-                    error: result.err(),
-                }
+            };
+            let read = read_lines(from, stream, pass_on).await;
+            if let Err(error) = &read {
+                tracing::warn!(%program, ?stream, %error, "can't read a program's output any more");
             }
-            BusCommand::Kill { request_id, peer } => {
-                let result = self
-                    .child(&peer)
-                    .and_then(|target| target.group.as_ref())
-                    .ok_or(ProcessError::Unavailable { peer })
-                    .and_then(|group| {
-                        group.kill().map_err(|error| ProcessError::Failed {
-                            message: error.to_string(),
-                        })
-                    });
-                BusFrame::ProcessResult {
-                    request_id,
-                    error: result.err(),
-                }
-            }
-            BusCommand::Exit { .. } => unreachable!("exit needs no receipt"),
+            let _ = events.send(Event::OutputEnded {
+                program,
+                broken: read.is_err() && stream == Stream::Stdout,
+            });
+        });
+    }
+
+    fn write(&mut self, name: ProcessName, line: String) -> Result<(), ProcessError> {
+        let line = one_line(line)?;
+        let since = Instant::now();
+        // It can't be sent once the program has stopped reading.
+        self.input_of(&name)
+            .and_then(|input| input.as_ref()?.send(Waiting { since, line }).ok())
+            .ok_or(ProcessError::Unavailable { peer: name })
+    }
+
+    /// What was already sent is still written, and then the pipe closes.
+    fn close_input(&mut self, name: ProcessName) -> Result<(), ProcessError> {
+        self.input_of(&name)
+            .and_then(Option::take)
+            .map(drop)
+            .ok_or(ProcessError::Unavailable { peer: name })
+    }
+
+    /// The input of a program that runs. Nothing is in it once it was closed.
+    fn input_of(
+        &mut self,
+        name: &ProcessName,
+    ) -> Option<&mut Option<mpsc::UnboundedSender<Waiting>>> {
+        self.programs
+            .get_mut(name)
+            .filter(|program| matches!(program.state, State::Running(_)))
+            .map(|program| &mut program.input)
+    }
+
+    fn kill(&mut self, name: ProcessName) -> Result<(), ProcessError> {
+        match self.programs.get(&name).map(|program| &program.state) {
+            Some(State::Running(group)) => group.kill().map_err(|error| ProcessError::Failed {
+                message: error.to_string(),
+            }),
+            Some(State::Ended(_)) | None => Err(ProcessError::Unavailable { peer: name }),
         }
     }
 
-    fn child(&mut self, name: &ProcessName) -> Option<&mut Peer> {
-        self.peers
-            .iter_mut()
-            .find_map(|(&id, p)| (id != self.initial && &p.name == name).then_some(p))
+    fn wrote(&mut self, program: ProcessName, stream: Stream, line: String) {
+        if stream == Stream::Stderr {
+            return self.observe(ProcessObservation::Stderr {
+                peer: program,
+                line,
+            });
+        }
+        // Lines that follow each other go to the client together.
+        if let Some((through, ProcessObservation::Stdout { peer, lines })) =
+            self.observations.back_mut()
+        {
+            if *through == self.log.len() && *peer == program {
+                lines.push(line);
+                return;
+            }
+        }
+        self.observe(ProcessObservation::Stdout {
+            peer: program,
+            lines: vec![line],
+        });
     }
 
-    fn input_peer(&mut self, name: &ProcessName) -> Result<&mut Peer, ProcessError> {
-        self.child(name)
-            .filter(|p| !p.input_closed && p.exit.is_none() && !p.input.is_closed())
-            .ok_or_else(|| ProcessError::Unavailable { peer: name.clone() })
+    fn observe(&mut self, observation: ProcessObservation) {
+        self.observations.push_back((self.log.len(), observation));
+    }
+
+    fn output_ended(&mut self, name: ProcessName, broken: bool) {
+        if let Some(program) = self.programs.get_mut(&name) {
+            program.open_outputs -= 1;
+            if broken {
+                program.input = None;
+            }
+        }
+        self.forget_if_done(name);
+    }
+
+    fn ended(&mut self, name: ProcessName, code: i32) {
+        if let Some(program) = self.programs.get_mut(&name) {
+            program.state = State::Ended(code);
+        }
+        self.forget_if_done(name);
+    }
+
+    /// A program is done when it has ended and all of its output was read.
+    fn forget_if_done(&mut self, name: ProcessName) {
+        let Some(Program {
+            open_outputs: 0,
+            state: State::Ended(code),
+            ..
+        }) = self.programs.get(&name)
+        else {
+            return;
+        };
+        let code = *code;
+        self.programs.remove(&name);
+        self.observe(ProcessObservation::Exit { peer: name, code });
     }
 }
 
-fn encode(frame: &BusFrame) -> Result<String, serde_json::Error> {
-    let mut line = serde_json::to_string(frame)?;
-    line.push('\n');
-    Ok(line)
-}
-
-// The status a shell would report for the initial command.
-fn exit_code(outcome: &ExitOutcome) -> i32 {
-    match outcome {
-        ExitOutcome::CleanExit => 0,
-        ExitOutcome::ExitCode(code) => *code,
-        ExitOutcome::Signal(signal) => 128 + signal,
-        _ => 1,
-    }
-}
-
-fn process_outcome_body(outcome: ExitOutcome) -> serde_json::Value {
-    match outcome {
-        ExitOutcome::CleanExit => serde_json::json!({ "kind": "clean_exit" }),
-        ExitOutcome::ExitCode(code) => serde_json::json!({ "kind": "exit_code", "code": code }),
-        ExitOutcome::Signal(signal) => serde_json::json!({ "kind": "signal", "signal": signal }),
-        ExitOutcome::Crash => serde_json::json!({ "kind": "crash" }),
-        ExitOutcome::Unknown { reason } => {
-            serde_json::json!({ "kind": "unknown", "reason": reason })
+async fn read_commands<R: AsyncRead + Unpin>(
+    mut commands: MessageReader<R>,
+    events: mpsc::UnboundedSender<Event>,
+) {
+    while let Some(command) = commands.next().await.transpose() {
+        let ended = matches!(&command, Err(error) if error.kind() != io::ErrorKind::InvalidData);
+        if ended || events.send(Event::Command(command)).is_err() {
+            break;
         }
     }
+    let _ = events.send(Event::CommandsEnded);
 }
-
-#[cfg(test)]
-mod tests;

@@ -136,7 +136,7 @@ function M.new(opts)
         if ok then
           if opts.on_dispatch then opts.on_dispatch(env) end
         else
-          local unavailable = fault.code == "unavailable" or fault.code == "writer_closed"
+          local unavailable = fault.code == "unavailable"
           settle(entry, { error = "Capability invocation refused: " .. fault.message,
             error_code = entry.root_query and unavailable and "backend_unavailable" or nil })
         end

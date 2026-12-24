@@ -6,6 +6,43 @@ fn nefor() -> std::path::PathBuf {
     Path::new(env!("CARGO_BIN_EXE_nefor-engine")).with_file_name("nefor")
 }
 
+#[test]
+fn what_a_config_prints_goes_out_byte_for_byte_and_its_log_only_to_stderr() {
+    let root = tempfile::tempdir().expect("temp root");
+    std::fs::write(
+        root.path().join("init.lua"),
+        r#"
+            assert(io.stdin:read(1) == nil, "the engine's messages are not on stdin")
+            assert(io.stdout:write('{"op":"exit","code":3}\n lua\0\255') and io.stdout:flush())
+            assert(io.stderr:write("lua diagnostic\r\n") and io.stderr:flush())
+            assert(os.execute([[printf tail; printf 'native\000' >&2; read line || printf ' no input']]))
+            nefor.log.error("in the log")
+            nefor.engine.exit(17)
+        "#,
+    )
+    .expect("write init.lua");
+    let engine = Path::new(env!("CARGO_BIN_EXE_nefor-engine"));
+    let run = |level: &str| {
+        Command::new(engine)
+            .arg(engine.with_file_name("nefor-lua-executor"))
+            .arg(root.path())
+            .arg(root.path())
+            .env("RUST_LOG", level)
+            .output()
+            .expect("run the engine")
+    };
+    let quiet = run("off");
+    assert_eq!(quiet.status.code(), Some(17), "{quiet:?}");
+    let printed = b"{\"op\":\"exit\",\"code\":3}\n lua\0\xfftail no input";
+    assert_eq!(quiet.stdout, printed, "{quiet:?}");
+    assert_eq!(quiet.stderr, b"lua diagnostic\r\nnative\0");
+
+    let logged = run("nefor::lua=error");
+    assert_eq!(logged.stdout, quiet.stdout);
+    let stderr = String::from_utf8_lossy(&logged.stderr);
+    assert_eq!(stderr.matches("in the log").count(), 1, "{stderr}");
+}
+
 fn write_config(root: &Path) -> std::path::PathBuf {
     let config = root.join("config");
     std::fs::create_dir_all(&config).expect("create config");

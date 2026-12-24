@@ -1,70 +1,77 @@
-//! Application rows encoded and decoded by the Lua executor.
+//! A row of the bus as the executor writes and reads it. To the engine it is a
+//! string.
 
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use serde_json::Value;
+use serde::{Deserialize, Serialize};
 
-use crate::newtypes::{PluginName, Timestamp};
-
-/// Where a given line in the log came from.
-///
-/// `Origin::Plugin(name)` serializes as the plugin's name; `Origin::Step`
-/// serializes as the literal `"step"`. `PluginName` construction reserves
-/// `"step"` so the two wire forms can never collide.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Origin {
-    /// Named origin supplied by the publisher.
-    Plugin(PluginName),
-    /// A Lua emission, serialized as `step`.
-    Step,
-}
-
-const STEP_ORIGIN: &str = "step";
-
-impl Serialize for Origin {
-    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        match self {
-            Origin::Plugin(name) => s.serialize_str(name.as_str()),
-            Origin::Step => s.serialize_str(STEP_ORIGIN),
-        }
-    }
-}
-
-impl<'de> Deserialize<'de> for Origin {
-    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        let raw = String::deserialize(d)?;
-        if raw == STEP_ORIGIN {
-            return Ok(Origin::Step);
-        }
-        // A stored origin may be `engine`, a name spawns cannot take.
-        let pn: PluginName =
-            serde_json::from_value(Value::String(raw)).map_err(serde::de::Error::custom)?;
-        Ok(Origin::Plugin(pn))
-    }
-}
-
-/// A row as seen by Lua subscribers, not the bus wire format.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct LogEntry {
-    /// Wall-clock timestamp (ISO-8601 UTC, ms precision).
-    pub ts: String,
-    /// Who produced the line.
-    pub origin: Origin,
-    /// For `Origin::Step` emissions, the intended plugin target (if any).
-    /// `None` means broadcast or untargeted.
+pub(crate) struct LogEntry {
+    /// ISO 8601, UTC, with milliseconds.
+    pub(crate) ts: String,
+    /// `step` for what Lua sends; a config that publishes rows says what it
+    /// wants.
+    pub(crate) origin: Name,
+    /// The actor it is meant for, if not for all.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub target: Option<PluginName>,
-    /// Raw line text — verbatim, with no trailing newline.
-    pub payload: String,
+    pub(crate) target: Option<Name>,
+    pub(crate) payload: String,
 }
 
 impl LogEntry {
-    /// A row Lua or the executor appends now.
-    pub(crate) fn step(target: Option<PluginName>, payload: String) -> Self {
+    /// What Lua or the executor sends now.
+    pub(crate) fn now(target: Option<Name>, payload: String) -> Self {
         Self {
-            ts: Timestamp::now().to_iso8601(),
-            origin: Origin::Step,
+            ts: now(),
+            origin: Name("step".into()),
             target,
             payload,
         }
     }
 }
+
+/// An actor's name, or `step`. Not empty.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String")]
+pub(crate) struct Name(String);
+
+#[derive(Debug, thiserror::Error)]
+#[error("a name must not be empty")]
+pub(crate) struct EmptyName;
+
+impl TryFrom<String> for Name {
+    type Error = EmptyName;
+
+    fn try_from(name: String) -> Result<Self, EmptyName> {
+        if name.is_empty() {
+            return Err(EmptyName);
+        }
+        Ok(Self(name))
+    }
+}
+
+impl Name {
+    pub(crate) fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// The time as rows and messages have it.
+pub(crate) fn now() -> String {
+    iso8601(time::OffsetDateTime::now_utc())
+}
+
+fn iso8601(at: time::OffsetDateTime) -> String {
+    // The formatter of `time` leaves out zeros at the end of the fraction.
+    format!(
+        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.{:03}Z",
+        at.year(),
+        u8::from(at.month()),
+        at.day(),
+        at.hour(),
+        at.minute(),
+        at.second(),
+        at.millisecond()
+    )
+}
+
+#[cfg(test)]
+mod tests;

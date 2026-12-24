@@ -66,7 +66,7 @@ return function(command, settlements, file_replies)
   local function send(message)
     local sent, err = forward({ message })
     -- When the process is gone, its exit is reported on its own.
-    if err and err.code ~= "unavailable" and err.code ~= "writer_closed" then
+    if err and err.code ~= "unavailable" then
       nefor.log.warn("MAG delivery refused", {
         kind = message.body.kind, id = message.body.id, code = err.code, error = err.message,
       })

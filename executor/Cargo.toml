@@ -46,12 +46,6 @@ required-features = ["full-tests"]
 workspace = true
 
 [[test]]
-name = "owned_lua_executor"
-path = "tests/owned_lua_executor.rs"
-harness = false
-required-features = ["full-tests"]
-
-[[test]]
 name = "example_startup_test"
 path = "../examples/nefor-agent/tests/example_startup_test.rs"
 

@@ -514,7 +514,7 @@ do -- what MAG is told stays in order, and stops at the first line that it doesn
     return { ok or false, table.concat(told, " ") }
   end
   eq(deliver(nil, nil, "x", "a", "y", "b"), { true, "x a y b" })
-  eq(deliver("x", "writer_closed", "x", "a"), { false, "" })
+  eq(deliver("x", "unavailable", "x", "a"), { false, "" })
   eq(deliver("a", "unavailable", "x", "a", "b"), { false, "x" })
   eq(deliver("a", "invalid_framing", "a", "b"), { true, "an error b" })
 end

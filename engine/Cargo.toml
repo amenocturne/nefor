@@ -54,10 +54,6 @@ name = "native_lua_module_test"
 path = "tests/native_lua_module_test.rs"
 
 [[test]]
-name = "lag"
-path = "tests/lag.rs"
-
-[[test]]
 name = "engine_kill_cleanup_test"
 path = "tests/engine_kill_cleanup_test.rs"
 

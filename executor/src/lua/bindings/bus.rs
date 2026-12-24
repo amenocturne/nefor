@@ -1,242 +1,159 @@
-//! Subscribe Lua handlers to the canonical bus, with or without a kind pattern.
-//!
-//! Raw readers can request an inclusive one-based starting position. Otherwise
-//! readers start after the last append, even when delivery is behind. Handlers
-//! run outside the log lock and may append or register more readers.
+//! `nefor.bus`: functions that get the rows of the log, each in order.
 
-use std::sync::{Arc, Mutex};
+use mlua::{Function, Lua, Table, Value};
 
-use mlua::{Function, Lua, RegistryKey, Table, Value};
-
+use super::super::{
+    callback_error::raised_for_row,
+    host::{host, host_mut},
+};
 use crate::log_entry::LogEntry;
 
-use super::super::{callback_error::raised_for_row, log::log_entry_to_lua_table_with};
-
-/// One subscription kept in the registry. The function lives in the Lua
-/// registry so its lifetime tracks the VM, not Rust references; we hold
-/// the key. Pattern is parsed once at registration.
-#[derive(Debug, Clone)]
-pub struct Subscription {
-    /// Match shape (exact or prefix).
-    pub pattern: Option<KindPattern>,
-    /// Lua function to invoke. Borrowed back into a `Function` via the
-    /// VM at dispatch time.
-    pub handler: Arc<RegistryKey>,
-    /// Zero-based index of the next entry to consider, matching or not.
-    pub next_entry: usize,
+#[derive(Clone)]
+pub(crate) struct Reader {
+    /// The kinds it wants. Without one it gets every row, with its position.
+    kinds: Option<Kinds>,
+    handler: Function,
+    /// How many rows it has passed.
+    passed: usize,
 }
 
-/// Only these pattern shapes can be compiled; dispatch does not parse patterns.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum KindPattern {
-    /// Exact equality: `body.kind == s`.
-    Exact(String),
-    /// Trailing-`*` wildcard: `body.kind` starts with `prefix`.
-    Prefix(String),
+#[derive(Clone)]
+enum Kinds {
+    One(String),
+    StartingWith(String),
 }
 
-impl KindPattern {
-    /// Parse a pattern string. Trailing `*` becomes [`KindPattern::Prefix`];
-    /// anything else is [`KindPattern::Exact`]. We don't reject mid-pattern
-    /// `*` here — they fall through to exact match against the literal,
-    /// which is the right "do nothing surprising" behaviour.
-    pub fn parse(pattern: &str) -> Self {
-        if let Some(prefix) = pattern.strip_suffix('*') {
-            KindPattern::Prefix(prefix.to_owned())
-        } else {
-            KindPattern::Exact(pattern.to_owned())
+impl Kinds {
+    /// A star has a meaning only at the end.
+    fn new(pattern: &str) -> Self {
+        match pattern.strip_suffix('*') {
+            Some(start) => Self::StartingWith(start.into()),
+            None => Self::One(pattern.into()),
         }
     }
 
-    /// Returns true iff `kind` matches this pattern.
-    pub fn matches(&self, kind: &str) -> bool {
+    fn has(&self, kind: &str) -> bool {
         match self {
-            KindPattern::Exact(s) => kind == s.as_str(),
-            KindPattern::Prefix(p) => kind.starts_with(p.as_str()),
+            Self::One(one) => kind == one,
+            Self::StartingWith(start) => kind.starts_with(start),
         }
     }
 }
 
-/// Shared subscription registry. Wrapped in an `Arc<Mutex<...>>` so the
-/// `nefor.bus.on_event` binding (which writes) and the executor's
-/// post-step dispatch (which reads) can share it without ownership
-/// gymnastics.
-#[derive(Debug, Default)]
-pub struct EventSubscriptions {
-    subs: Vec<Subscription>,
-}
-
-impl EventSubscriptions {
-    /// Empty registry.
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Earliest entry still owed to any subscription.
-    pub fn next_entry(&self) -> Option<usize> {
-        self.subs.iter().map(|s| s.next_entry).min()
-    }
-
-    /// Snapshot pending subscriptions in registration order. Advance them
-    /// before calling Lua: errors do not retry, and new registrations are
-    /// picked up separately.
-    pub fn take_pending(&mut self, end: usize) -> Vec<Subscription> {
-        self.subs
-            .iter_mut()
-            .filter(|s| s.next_entry < end)
-            .map(|s| {
-                let pending = s.clone();
-                s.next_entry = end;
-                pending
-            })
-            .collect()
-    }
-
-    /// Append a subscription.
-    pub fn push(&mut self, sub: Subscription) {
-        self.subs.push(sub);
-    }
-}
-
-/// Shared handle alias.
-pub type SharedSubscriptions = Arc<Mutex<EventSubscriptions>>;
-
-/// Install the bus subscription functions onto `nefor_tbl`.
-pub(crate) fn install_bus_with_attachment(
-    lua: &Lua,
-    nefor_tbl: &Table,
-    subscriptions: SharedSubscriptions,
-    attachment: impl Fn(&Lua) -> mlua::Result<usize> + Send + Clone + 'static,
-) -> mlua::Result<()> {
+pub(crate) fn install(lua: &Lua, nefor: &Table) -> mlua::Result<()> {
     let bus = lua.create_table()?;
+    bus.set("on_event", lua.create_function(on_event)?)?;
+    bus.set("on_entry", lua.create_function(on_entry)?)?;
+    nefor.set("bus", bus)
+}
 
-    let register = move |lua: &Lua, pattern, handler: Function, start: Option<usize>| {
-        let end = attachment(lua)?;
-        let next_entry = match start {
-            None => end,
-            Some(0) => return Err(mlua::Error::runtime("bus positions start at 1")),
-            Some(position) => position - 1,
-        };
-        let sub = Subscription {
-            pattern,
-            handler: Arc::new(lua.create_registry_value(handler)?),
-            next_entry,
-        };
-        subscriptions
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .push(sub);
-        Ok(end)
+fn on_event(lua: &Lua, (pattern, handler): (Value, Value)) -> mlua::Result<()> {
+    let wrong = |what: &str, value: &Value| {
+        let got = value.type_name();
+        mlua::Error::runtime(format!("nefor.bus.on_event: {what} (got {got})"))
     };
-    let register_event = register.clone();
-    let on_event = lua.create_function(move |lua, (pattern, handler): (Value, Value)| {
-        let pattern = match pattern {
-            Value::String(s) => s.to_str()?.to_owned(),
-            other => {
-                return Err(mlua::Error::runtime(format!(
-                    "nefor.bus.on_event: pattern must be a string (got {})",
-                    other.type_name(),
-                )));
-            }
-        };
-        let handler: Function = match handler {
-            Value::Function(f) => f,
-            other => {
-                return Err(mlua::Error::runtime(format!(
-                    "nefor.bus.on_event: handler must be a function (got {})",
-                    other.type_name(),
-                )));
-            }
-        };
-        register_event(lua, Some(KindPattern::parse(&pattern)), handler, None)?;
-        Ok(())
-    })?;
-    bus.set("on_event", on_event)?;
-    bus.set(
-        "on_entry",
-        lua.create_function(move |lua, (handler, start): (Function, Option<usize>)| {
-            register(lua, None, handler, start)
-        })?,
-    )?;
-
-    nefor_tbl.set("bus", bus)?;
+    let Value::String(pattern) = pattern else {
+        return Err(wrong("pattern must be a string", &pattern));
+    };
+    let Value::Function(handler) = handler else {
+        return Err(wrong("handler must be a function", &handler));
+    };
+    let kinds = Kinds::new(&pattern.to_str()?);
+    let mut host = host_mut(lua)?;
+    let passed = host.log_end;
+    host.readers.push(Reader {
+        kinds: Some(kinds),
+        handler,
+        passed,
+    });
     Ok(())
 }
 
-/// Snapshot the subscriptions and load only the needed entries so Lua callbacks can run without
-/// holding the log lock.
-pub(crate) fn dispatch_subscriptions<'a>(
-    lua: &Lua,
-    subscriptions: &SharedSubscriptions,
-    end: usize,
-    load_entries: impl FnOnce(std::ops::Range<usize>) -> std::borrow::Cow<'a, [LogEntry]>,
-) {
-    let snap = subscriptions
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .take_pending(end);
-    let Some(start) = snap.iter().map(|s| s.next_entry).min() else {
-        return;
+/// Returns the length of the log, so the reader can tell old rows from new ones.
+fn on_entry(lua: &Lua, (handler, from): (Function, Option<usize>)) -> mlua::Result<usize> {
+    let mut host = host_mut(lua)?;
+    let log_end = host.log_end;
+    let passed = match from {
+        None => log_end,
+        Some(0) => return Err(mlua::Error::runtime("bus positions start at 1")),
+        Some(position) => position - 1,
     };
-    let entries = load_entries(start..end);
-    let filtered = snap.iter().any(|sub| sub.pattern.is_some());
-    for (index, entry) in (start..end).zip(entries.iter()) {
-        // Every subscriber gets its own table, but they share the payload
-        // string: a large row is copied into Lua once, not once per handler.
+    host.readers.push(Reader {
+        kinds: None,
+        handler,
+        passed,
+    });
+    Ok(log_end)
+}
+
+/// Whether some reader has not seen all these rows.
+pub(crate) fn has_unread(lua: &Lua, rows: &[LogEntry]) -> mlua::Result<bool> {
+    let end = rows.len();
+    Ok(host(lua)?.readers.iter().any(|reader| reader.passed < end))
+}
+
+/// Give each reader the rows it has not seen, a row to all readers before the
+/// next row.
+pub(crate) fn read_rows(lua: &Lua, rows: &[LogEntry]) -> mlua::Result<()> {
+    // They count as passed before the handlers run: an error does not bring a
+    // row back, and a reader added meanwhile starts by itself, later.
+    let readers: Vec<Reader> = host_mut(lua)?
+        .readers
+        .iter_mut()
+        .filter(|reader| reader.passed < rows.len())
+        .map(|reader| {
+            let unread = reader.clone();
+            reader.passed = rows.len();
+            unread
+        })
+        .collect();
+    let Some(start) = readers.iter().map(|reader| reader.passed).min() else {
+        return Ok(());
+    };
+    let kinds_matter = readers.iter().any(|reader| reader.kinds.is_some());
+    for (index, row) in rows.iter().enumerate().skip(start) {
+        let kind = kinds_matter.then(|| kind_of(&row.payload)).flatten();
+        // Each reader gets a table of its own, but the text is copied into Lua
+        // once.
         let mut payload = None;
-        let kind = if filtered {
-            extract_body_kind(&entry.payload)
-        } else {
-            None
-        };
-        for sub in &snap {
-            if index < sub.next_entry
-                || sub
-                    .pattern
-                    .as_ref()
-                    .is_some_and(|pattern| !kind.as_ref().is_some_and(|kind| pattern.matches(kind)))
-            {
+        for reader in &readers {
+            let wanted = match (&reader.kinds, &kind) {
+                (None, _) => true,
+                (Some(kinds), Some(kind)) => kinds.has(kind),
+                (Some(_), None) => false,
+            };
+            if index < reader.passed || !wanted {
                 continue;
             }
-            let handler: mlua::Function = match lua.registry_value(sub.handler.as_ref()) {
-                Ok(f) => f,
-                Err(e) => {
-                    tracing::error!(error = %e, "bus.on_event handler missing from registry");
-                    continue;
-                }
+            let payload = match &payload {
+                Some(payload) => payload,
+                None => payload.insert(lua.create_string(&row.payload)?),
             };
-            let shared = match &payload {
-                Some(shared) => Ok(shared),
-                None => lua
-                    .create_string(&entry.payload)
-                    .map(|created| &*payload.insert(created)),
-            };
-            let env = match shared
-                .and_then(|shared| log_entry_to_lua_table_with(lua, entry, shared.clone()))
-            {
-                Ok(t) => t,
-                Err(e) => {
-                    tracing::error!(error = %e, "failed to convert entry for handler");
-                    continue;
-                }
-            };
-            let result = if sub.pattern.is_some() {
-                handler.call::<()>(env)
-            } else {
-                handler.call::<()>((env, index + 1))
+            let entry = to_table(lua, row, payload)?;
+            let result = match reader.kinds {
+                Some(_) => reader.handler.call::<()>(entry),
+                None => reader.handler.call::<()>((entry, index + 1)),
             };
             if let Err(error) = result {
-                raised_for_row(lua, "bus subscription", &error, &entry.payload);
+                raised_for_row(lua, "bus subscription", &error, &row.payload);
             }
         }
     }
+    Ok(())
 }
 
-/// Extract `body.kind` from a JSON payload string. Returns `None` for
-/// any failure to parse, missing fields, or non-string `kind` — the
-/// dispatch path treats such entries as "no kind to match" and moves on.
-pub(crate) fn extract_body_kind(payload: &str) -> Option<String> {
-    // Scan past everything but `body.kind` without building it.
+fn to_table(lua: &Lua, row: &LogEntry, payload: &mlua::String) -> mlua::Result<Table> {
+    let entry = lua.create_table()?;
+    entry.set("ts", row.ts.as_str())?;
+    entry.set("origin", row.origin.as_str())?;
+    entry.set("target", row.target.as_ref().map(|name| name.as_str()))?;
+    entry.set("payload", payload)?;
+    Ok(entry)
+}
+
+/// The `body.kind` of a message, if the row is one.
+pub(crate) fn kind_of(payload: &str) -> Option<String> {
+    // Reads past the rest without keeping it.
     #[derive(serde::Deserialize)]
     struct Envelope {
         body: Option<Body>,
@@ -251,6 +168,3 @@ pub(crate) fn extract_body_kind(payload: &str) -> Option<String> {
         _ => None,
     }
 }
-
-#[cfg(test)]
-mod tests;

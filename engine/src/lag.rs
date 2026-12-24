@@ -1,66 +1,51 @@
-//! When a process falls behind reading what the engine writes to it, the
-//! engine reports it. It never drops a frame or ends the process because of
-//! it: the queues toward a process have no cap, and running out of memory is
-//! the acceptable failure, losing a message is not.
+//! When to say in the engine's log that a program is behind with its input.
 //!
-//! The writer measures the lag as the age of the oldest frame it holds for
-//! the process and feeds it to a [`LagWatch`], which decides when a report
-//! is due. These constants decide only when a log line is written.
+//! That is all that happens to a slow program: its queue has no limit, and it
+//! loses no line. Running out of memory is a failure we accept, a lost message
+//! is not.
+
 use std::time::{Duration, Instant};
 
-/// The oldest waiting frame must be this old before the lag is reported.
-pub const REPORT_AFTER: Duration = Duration::from_secs(2);
-/// A lag that continues is reported again at this interval.
-pub const REPORT_EVERY: Duration = Duration::from_secs(10);
+/// A line that has waited this long is worth a report.
+pub(crate) const REPORT_AFTER: Duration = Duration::from_secs(2);
+/// How soon to say it again while it lasts.
+pub(crate) const REPORT_EVERY: Duration = Duration::from_secs(10);
 
-/// What the caller logs after one observation.
+/// What to report about one program.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LagStep {
-    /// Nothing to log.
-    Quiet,
-    /// Still behind: log how far and for how long.
-    Behind {
-        /// How long ago the oldest waiting frame was queued.
-        oldest: Duration,
-    },
-    /// A reported lag has cleared after this long.
-    CaughtUp {
-        /// From the first reported frame's queueing to now.
-        after: Duration,
-    },
+pub(crate) enum Report {
+    /// The oldest line it has not taken has waited this long.
+    Behind(Duration),
+    /// It took all that waited. It was behind this long.
+    CaughtUp(Duration),
 }
 
-/// Report cadence for one queue. Observe it periodically.
 #[derive(Debug, Default)]
-pub struct LagWatch {
-    /// When the lag that is being reported began, and when to report again.
-    reporting: Option<(Instant, Instant)>,
+pub(crate) struct Lag {
+    /// Since when it is behind, and when to report that again.
+    reported: Option<(Instant, Instant)>,
 }
 
-impl LagWatch {
-    /// `oldest` is the age of the oldest frame still waiting, or `None`
-    /// when nothing waits.
-    pub fn observe(&mut self, now: Instant, oldest: Option<Duration>) -> LagStep {
-        match (
-            oldest.filter(|age| *age >= REPORT_AFTER),
-            &mut self.reporting,
-        ) {
-            (None, None) => LagStep::Quiet,
-            (None, Some((began, _))) => {
-                let after = now.saturating_duration_since(*began);
-                self.reporting = None;
-                LagStep::CaughtUp { after }
-            }
-            (Some(oldest), None) => {
-                let began = now.checked_sub(oldest).unwrap_or(now);
-                self.reporting = Some((began, now + REPORT_EVERY));
-                LagStep::Behind { oldest }
-            }
-            (Some(oldest), Some((_, next))) if now >= *next => {
-                *next = now + REPORT_EVERY;
-                LagStep::Behind { oldest }
-            }
-            (Some(_), Some(_)) => LagStep::Quiet,
+impl Lag {
+    /// Give the time since when the oldest line waits, or `None` when none does.
+    pub(crate) fn check(&mut self, now: Instant, waiting: Option<Instant>) -> Option<Report> {
+        let Some(waiting) = waiting else {
+            let (began, _) = self.reported.take()?;
+            return Some(Report::CaughtUp(now.saturating_duration_since(began)));
+        };
+        let waited = now.saturating_duration_since(waiting);
+        let due = match self.reported {
+            Some((_, again)) => now >= again,
+            None => waited >= REPORT_AFTER,
+        };
+        if !due {
+            return None;
         }
+        let began = self.reported.map_or(waiting, |(began, _)| began);
+        self.reported = Some((began, now + REPORT_EVERY));
+        Some(Report::Behind(waited))
     }
 }
+
+#[cfg(test)]
+mod tests;

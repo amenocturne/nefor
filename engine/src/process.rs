@@ -1,123 +1,119 @@
-//! Run the requested command directly, without a shell.
+//! Start the client and the programs it asks for. Each leads a process group of
+//! its own.
 
-use std::process::Stdio;
+use std::{
+    io,
+    os::{fd::OwnedFd, unix::process::ExitStatusExt},
+    process::{ExitStatus, Stdio},
+};
 
-use tokio::process::Command;
+use futures::{future::BoxFuture, FutureExt};
+use tokio::{
+    net::UnixStream,
+    process::{Child, ChildStderr, ChildStdin, ChildStdout, Command},
+};
 
-use crate::error::BrokerError;
-use crate::spawn::ProcessSpec;
-use crate::transport::{BoxedReader, BoxedWriter, ExitOutcome, ProcessGroup, Transport};
+use crate::protocol::ProcessName;
 
-/// Spawn the subprocess explicitly declared by `spec`.
-pub fn spawn_process(spec: &ProcessSpec) -> Result<Transport, BrokerError> {
-    spawn(spec, ChildIo::Pipes)
+#[derive(Debug, thiserror::Error)]
+#[error("failed to spawn process \"{name}\" (command {command:?}): {source}")]
+pub struct SpawnError {
+    name: ProcessName,
+    command: Vec<String>,
+    source: io::Error,
 }
 
-pub(crate) enum ChildIo {
-    /// Stdin, stdout and stderr are pipes the engine reads and writes.
-    Pipes,
-    /// The initial command: its stdin is a socket carrying bus commands and
-    /// frames, and it writes directly to the engine's stdout and stderr.
-    BusSocket,
+/// Resolves to a program's exit status. The program stays a zombie until this
+/// is polled, so its process ID is not given to another one before.
+pub(crate) type Exit = BoxFuture<'static, i32>;
+
+pub(crate) struct Program {
+    pub(crate) stdin: ChildStdin,
+    pub(crate) stdout: ChildStdout,
+    pub(crate) stderr: ChildStderr,
+    pub(crate) group: ProcessGroup,
+    pub(crate) exit: Exit,
 }
 
-pub(crate) fn spawn(spec: &ProcessSpec, io: ChildIo) -> Result<Transport, BrokerError> {
-    let command = &spec.command;
-    let (binary, args) = command.split_first().ok_or_else(|| BrokerError::Spawn {
-        name: spec.name.as_str().to_owned(),
-        command: command.to_vec(),
-        source: std::io::Error::new(std::io::ErrorKind::InvalidInput, "empty command array"),
-    })?;
+pub(crate) struct ProcessGroup(libc::pid_t);
 
-    let mut cmd = Command::new(binary);
-    let spawn_error = |source| BrokerError::Spawn {
-        name: spec.name.as_str().to_owned(),
+impl ProcessGroup {
+    pub(crate) fn kill(&self) -> io::Result<()> {
+        // SAFETY: killpg takes no pointers.
+        if unsafe { libc::killpg(self.0, libc::SIGKILL) } == -1 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+}
+
+/// Start the client. Its stdin is the socket; its output goes where the
+/// engine's own goes.
+pub(crate) fn start_client(command: &[String]) -> Result<(UnixStream, Exit), SpawnError> {
+    let start = || {
+        let (ours, theirs) = std::os::unix::net::UnixStream::pair()?;
+        ours.set_nonblocking(true)?;
+        let child = prepare(command)?
+            .stdin(Stdio::from(OwnedFd::from(theirs)))
+            .spawn()?;
+        Ok((UnixStream::from_std(ours)?, wait(child)))
+    };
+    start().map_err(|source| SpawnError {
+        name: ProcessName("initial".into()),
         command: command.to_vec(),
         source,
-    };
-    cmd.args(args);
-    let endpoint = match io {
-        ChildIo::Pipes => None,
-        ChildIo::BusSocket => {
-            // Hand over the bus socket as fd 0 without publishing FD numbers
-            // or routing the command's own output through the engine.
-            use std::{os::fd::OwnedFd, os::unix::net::UnixStream};
-            let (broker, client) = UnixStream::pair().map_err(spawn_error)?;
-            broker.set_nonblocking(true).map_err(spawn_error)?;
-            let broker = tokio::net::UnixStream::from_std(broker).map_err(spawn_error)?;
-            cmd.stdin(Stdio::from(OwnedFd::from(client)))
-                .stdout(Stdio::inherit())
-                .stderr(Stdio::inherit());
-            Some(broker)
-        }
-    };
-    if matches!(io, ChildIo::Pipes) {
-        cmd.stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-    }
-    cmd.process_group(0);
-
-    let mut child = cmd.spawn().map_err(spawn_error)?;
-
-    let stdio =
-        |child: &mut tokio::process::Child| -> Result<(BoxedReader, BoxedWriter), BrokerError> {
-            let stdin = child
-                .stdin
-                .take()
-                .ok_or_else(|| io_err("child stdin missing"))?;
-            let stdout = child
-                .stdout
-                .take()
-                .ok_or_else(|| io_err("child stdout missing"))?;
-            Ok((Box::pin(stdout), Box::pin(stdin)))
-        };
-    let (reader, writer): (BoxedReader, BoxedWriter) = match endpoint {
-        Some(endpoint) => {
-            let (reader, writer) = endpoint.into_split();
-            (Box::pin(reader), Box::pin(writer))
-        }
-        None => stdio(&mut child)?,
-    };
-
-    let group = child.id().map(|pid| ProcessGroup(pid as libc::pid_t));
-    let stderr = child
-        .stderr
-        .take()
-        .map(|pipe| Box::pin(pipe) as BoxedReader);
-    let exit = Box::pin(async move {
-        let waited = child.wait().await;
-        match waited {
-            Ok(status) if status.success() => ExitOutcome::CleanExit,
-            Ok(status) => exit_outcome(status),
-            Err(error) => ExitOutcome::Unknown {
-                reason: error.to_string(),
-            },
-        }
-    });
-
-    Ok(Transport {
-        reader,
-        writer,
-        stderr,
-        group,
-        exit,
     })
 }
 
-fn exit_outcome(status: std::process::ExitStatus) -> ExitOutcome {
-    if let Some(code) = status.code() {
-        return ExitOutcome::ExitCode(code);
-    }
-
-    use std::os::unix::process::ExitStatusExt as _;
-    if let Some(signal) = status.signal() {
-        return ExitOutcome::Signal(signal);
-    }
-
-    ExitOutcome::Crash
+pub(crate) fn start_program(name: &ProcessName, command: &[String]) -> Result<Program, SpawnError> {
+    let start = || {
+        let mut child = prepare(command)?
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        let missing = || io::Error::other("a pipe is missing");
+        Ok(Program {
+            stdin: child.stdin.take().ok_or_else(missing)?,
+            stdout: child.stdout.take().ok_or_else(missing)?,
+            stderr: child.stderr.take().ok_or_else(missing)?,
+            group: ProcessGroup(child.id().ok_or_else(missing)? as libc::pid_t),
+            exit: wait(child),
+        })
+    };
+    start().map_err(|source| SpawnError {
+        name: name.clone(),
+        command: command.to_vec(),
+        source,
+    })
 }
 
-fn io_err(msg: &str) -> BrokerError {
-    BrokerError::Io(std::io::Error::other(msg))
+fn prepare(command: &[String]) -> io::Result<Command> {
+    let (program, args) = command
+        .split_first()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "empty command array"))?;
+    let mut command = Command::new(program);
+    command.args(args).process_group(0);
+    Ok(command)
+}
+
+fn wait(mut child: Child) -> Exit {
+    async move {
+        match child.wait().await {
+            Ok(status) => shell_code(status),
+            Err(error) => {
+                tracing::warn!(%error, "can't tell how a process ended");
+                1
+            }
+        }
+    }
+    .boxed()
+}
+
+/// The code a shell would give for it.
+fn shell_code(status: ExitStatus) -> i32 {
+    status
+        .code()
+        .or_else(|| status.signal().map(|signal| 128 + signal))
+        .unwrap_or(1)
 }

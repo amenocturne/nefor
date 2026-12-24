@@ -1,109 +1,84 @@
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
-use std::time::Duration;
+//! `nefor.process`: timers, and lines over a socket. Neither starts a program.
 
-use mlua::{Function, Lua, RegistryKey, Table};
+use std::{
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+    time::Duration,
+};
 
-use super::super::callback_error::raised;
+use mlua::{Function, IntoLuaMulti, Lua, RegistryKey, Table};
 use tokio::sync::mpsc;
 
-/// Work queued by native tasks for the Lua executor to invoke.
-pub enum RuntimeCallback {
+use super::super::callback_error::raised;
+
+/// A Lua function that a task wants called. Tasks run on other threads, so the
+/// owner of Lua calls it.
+pub enum Callback {
     Timer {
         handler: RegistryKey,
         canceled: Arc<AtomicBool>,
     },
-    ProcessLine {
+    Line {
         handler: Arc<RegistryKey>,
         line: String,
-        stream: &'static str,
+        /// What the handler is called in an error.
+        name: &'static str,
     },
 }
 
-pub type RuntimeCallbackSender = mpsc::UnboundedSender<RuntimeCallback>;
-pub type RuntimeCallbackReceiver = mpsc::UnboundedReceiver<RuntimeCallback>;
 pub fn install_process(
     lua: &Lua,
-    nefor_tbl: &Table,
-    runtime_callbacks: RuntimeCallbackSender,
+    nefor: &Table,
+    callbacks: mpsc::UnboundedSender<Callback>,
 ) -> mlua::Result<()> {
     let process = lua.create_table()?;
-    super::unix_lines::install(lua, &process, runtime_callbacks.clone())?;
-
-    let timer_callbacks = runtime_callbacks;
+    super::unix_lines::install(lua, &process, callbacks.clone())?;
     process.set(
         "after",
-        lua.create_function(move |lua, (delay_ms, callback): (u32, Function)| {
-            let handler = lua.create_registry_value(callback)?;
+        lua.create_function(move |lua, (delay_ms, handler): (u32, Function)| {
             let canceled = Arc::new(AtomicBool::new(false));
-            let elapsed = RuntimeCallback::Timer {
-                handler,
+            let elapsed = Callback::Timer {
+                handler: lua.create_registry_value(handler)?,
                 canceled: Arc::clone(&canceled),
             };
-            let callbacks = timer_callbacks.clone();
-            let at = tokio::time::Instant::now() + Duration::from_millis(u64::from(delay_ms));
+            let callbacks = callbacks.clone();
+            let at = tokio::time::Instant::now() + Duration::from_millis(delay_ms.into());
             let timer = tokio::spawn(async move {
                 tokio::time::sleep_until(at).await;
                 let _ = callbacks.send(elapsed);
             });
             lua.create_function(move |_, ()| {
-                // A timer can already be queued when the owner cancels it.
+                // Its callback may already be waiting for its turn.
                 canceled.store(true, Ordering::Relaxed);
                 timer.abort();
                 Ok(())
             })
         })?,
     )?;
-
-    nefor_tbl.set("process", process)?;
-    Ok(())
+    nefor.set("process", process)
 }
 
-/// Run a bounded turn of native callbacks on the VM owner, never on a reader task.
-pub(crate) fn invoke_callback_turn(
-    lua: &Lua,
-    callbacks: &mut RuntimeCallbackReceiver,
-    first: RuntimeCallback,
-) {
-    const MAX_CALLBACKS_PER_TURN: usize = 256;
-    invoke_runtime_callback(lua, first);
-    for _ in 1..MAX_CALLBACKS_PER_TURN {
-        let Ok(callback) = callbacks.try_recv() else {
-            break;
-        };
-        invoke_runtime_callback(lua, callback);
+impl Callback {
+    pub fn run(self, lua: &Lua) {
+        match self {
+            Self::Timer { canceled, .. } if canceled.load(Ordering::Relaxed) => {}
+            Self::Timer { handler, .. } => call(lua, "timer", &handler, ()),
+            Self::Line {
+                handler,
+                line,
+                name,
+            } => call(lua, name, &handler, line),
+        }
     }
 }
 
-pub fn invoke_runtime_callback(lua: &Lua, callback: RuntimeCallback) {
-    match callback {
-        RuntimeCallback::Timer { handler, canceled } => {
-            if !canceled.load(Ordering::Relaxed) {
-                let result = lua
-                    .registry_value::<Function>(&handler)
-                    .and_then(|f| f.call::<()>(()));
-                if let Err(error) = result {
-                    raised(lua, "timer", &error);
-                }
-            }
-        }
-        RuntimeCallback::ProcessLine {
-            handler,
-            line,
-            stream,
-        } => invoke_line_handler(lua, &handler, &line, stream),
-    }
-}
-
-fn invoke_line_handler(lua: &Lua, key: &RegistryKey, line: &str, which: &str) {
-    let func: Function = match lua.registry_value(key) {
-        Ok(f) => f,
-        Err(e) => {
-            tracing::error!(error = %e, handler = which, "process handler missing from registry");
-            return;
-        }
-    };
-    if let Err(error) = func.call::<()>(line.to_owned()) {
-        raised(lua, which, &error);
+fn call(lua: &Lua, name: &str, handler: &RegistryKey, args: impl IntoLuaMulti) {
+    let result = lua
+        .registry_value::<Function>(handler)
+        .and_then(|handler| handler.call::<()>(args));
+    if let Err(error) = result {
+        raised(lua, name, &error);
     }
 }

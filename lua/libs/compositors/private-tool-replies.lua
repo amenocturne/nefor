@@ -114,13 +114,13 @@ function M.mag_egress(opts)
   local function refused(err)
     -- Only the ordered process observation retires the source and releases
     -- outstanding reservations, even when the pipe is already closed.
-    if err.code == "writer_closed" or err.code == "unavailable" then opts.transport.close_wire() end
+    if err.code == "unavailable" then opts.transport.close_wire() end
     return nil, err
   end
 
   return function(envs)
     if not opts.transport.wire_open() then
-      return nil, { code = "writer_closed", message = "MAG input is closed" }
+      return nil, { code = "unavailable", message = "MAG input is closed" }
     end
     local inputs = {}
     local function flush()

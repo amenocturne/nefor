@@ -58,18 +58,7 @@ assert(nefor.spawn { command = { "/bin/sh", "-c",
 "#,
     )
     .unwrap();
-    let engine = Path::new(env!("CARGO_BIN_EXE_nefor-engine"))
-        .canonicalize()
-        .unwrap();
-    let mut child = Command::new(&engine)
-        .arg(engine.with_file_name("nefor-lua-executor"))
-        .arg(&root)
-        .arg(&root)
-        .arg(&root)
-        .env("NEFOR_DATA_DIR", &root)
-        .env("NEFOR_LOG_STDERR", "1")
-        .spawn()
-        .expect("run the engine with the executor");
+    let mut child = engine_with_executor(&root);
     wait_for("the job and the peer to start", || {
         ["grandchild", "executor", "job", "peer"]
             .iter()
@@ -115,7 +104,7 @@ assert(nefor.spawn { command = { "/bin/sh", "-c",
   [[echo $$ > "$1/peer.tmp" && mv "$1/peer.tmp" "$1/peer"; exec cat >/dev/null]], "peer", root } })
 -- Die once the peer runs, without nefor.engine.exit: no Exit can follow.
 nefor.engine.exec { "/bin/sh", "-c", [[
-  while [ ! -e "$1/peer" ]; do sleep 0.01; done
+  for _ in $(seq 3000); do [ -e "$1/peer" ] && break; sleep 0.01; done
   kill -9 "$PPID"
 ]], "die", root }
 "#,
@@ -139,6 +128,50 @@ nefor.engine.exec { "/bin/sh", "-c", [[
     let status = status.unwrap();
     assert_eq!(status.code(), Some(128 + libc::SIGKILL), "{status}");
     wait_for("the peer to see EOF", || !alive(peer));
+}
+
+#[test]
+fn an_executor_whose_lua_is_stuck_in_a_call_still_ends_with_the_engine() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    std::fs::write(
+        root.join("init.lua"),
+        r#"
+local root = nefor.runtime.argv[1]
+nefor.engine.exec { "/bin/sh", "-c", [[
+  echo $$ > "$1/stuck.tmp" && mv "$1/stuck.tmp" "$1/stuck"
+  echo $PPID > "$1/executor.tmp" && mv "$1/executor.tmp" "$1/executor"
+  exec sleep 300]], "stuck", root }
+"#,
+    )
+    .unwrap();
+    let mut child = engine_with_executor(&root);
+    wait_for("Lua to be stuck", || root.join("executor").exists());
+    child.kill().unwrap();
+    child.wait().unwrap();
+    let executor = pid(&root, "executor");
+    wait_for("the executor to end", || !alive(executor));
+    // SAFETY: kill takes no pointers. Nobody else ends this one.
+    unsafe { libc::kill(pid(&root, "stuck"), libc::SIGKILL) };
+}
+
+#[test]
+fn a_config_with_a_mistake_is_run_once_and_ends_the_engine_with_status_two() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    std::fs::write(
+        root.join("init.lua"),
+        r#"
+local starts <close> = assert(io.open(nefor.runtime.argv[1] .. "/starts", "a"))
+starts:write("start")
+error("a mistake")
+"#,
+    )
+    .unwrap();
+    let status = engine_with_executor(&root).wait().unwrap();
+    assert_eq!(status.code(), Some(2), "{status}");
+    let starts = std::fs::read_to_string(root.join("starts")).unwrap();
+    assert_eq!(starts, "start");
 }
 
 // A plugin that fails must exit, or whoever waits for its answer waits forever.

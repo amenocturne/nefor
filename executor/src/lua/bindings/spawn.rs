@@ -1,74 +1,69 @@
-//! Per-child callbacks live until exit, even if Lua drops the handle.
-use std::{num::NonZeroU64, path::Path};
+//! `nefor.spawn`: programs that run beside the config, and what they do.
+
+use std::path::Path;
 
 use mlua::{Function, Lua, Table, UserData, UserDataMethods, Value};
-use nefor::protocol::{BusCommand, BusFrame, ProcessName, ProcessObservation};
+use nefor::protocol::{BusCommand, ProcessName, ProcessObservation};
 
-use super::engine::admission_result;
-use crate::{
-    engine_client::Client,
-    lua::{
+use super::{
+    super::{
         callback_error,
-        owner::{process_admission, process_result},
+        host::{host, host_mut},
     },
+    engine::{failure, Failure},
 };
-use nefor::frame::normalize_line;
 
-struct Child {
-    client: Client,
-    peer: ProcessName,
+/// They live as long as the program, also when Lua drops its handle.
+#[derive(Clone, Default)]
+pub(crate) struct ProgramCallbacks {
+    on_stdout: Option<Function>,
+    on_stderr: Option<Function>,
+    on_exit: Option<Function>,
 }
 
-impl Child {
-    fn request(
-        &self,
-        lua: &Lua,
-        command: impl FnOnce(NonZeroU64, ProcessName) -> BusCommand,
-    ) -> mlua::Result<(Option<bool>, Option<Table>)> {
-        let reply = self.client.request(|id| command(id, self.peer.clone()))?;
-        if let BusFrame::ProcessResult {
-            error: Some(nefor::protocol::ProcessError::Failed { message }),
-            ..
-        } = reply
-        {
-            let error = lua.create_table()?;
-            error.set("code", "failed")?;
-            error.set("message", message)?;
-            return Ok((None, Some(error)));
-        }
-        admission_result(lua, process_admission(reply)?.map(|()| true))
+pub(crate) fn install(lua: &Lua, nefor: &Table) -> mlua::Result<()> {
+    nefor.set("spawn", lua.create_function(spawn)?)
+}
+
+fn spawn(lua: &Lua, options: Table) -> mlua::Result<(Option<Program>, Option<String>)> {
+    let command = command_of(&options)?;
+    let mut callbacks = ProgramCallbacks::default();
+    for pair in options.pairs::<String, Value>() {
+        let (option, value) = pair?;
+        let callback = match option.as_str() {
+            "command" => continue,
+            "on_stdout" => &mut callbacks.on_stdout,
+            "on_stderr" => &mut callbacks.on_stderr,
+            "on_exit" => &mut callbacks.on_exit,
+            _ => return Err(invalid(&option)),
+        };
+        let Value::Function(function) = value else {
+            return Err(invalid(&option));
+        };
+        *callback = Some(function);
     }
-}
-
-impl UserData for Child {
-    fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
-        methods.add_method("write", |lua, child, line: String| {
-            let line = match normalize_line(line) {
-                Ok(line) => line,
-                Err(error) => return admission_result(lua, Err(error)),
-            };
-            child.request(lua, |request_id, peer| BusCommand::Deliver {
-                request_id,
-                peer,
-                lines: vec![line],
-            })
-        });
-        methods.add_method("close", |lua, child, ()| {
-            child.request(lua, |request_id, peer| BusCommand::CloseInput {
-                request_id,
-                peer,
-            })
-        });
-        methods.add_method("kill", |lua, child, ()| {
-            child.request(lua, |request_id, peer| BusCommand::Kill {
-                request_id,
-                peer,
-            })
-        });
+    let mut host = host_mut(lua)?;
+    host.programs_started += 1;
+    let file = Path::new(&command[0])
+        .file_name()
+        .map_or_else(|| command[0].as_str().into(), |name| name.to_string_lossy());
+    let name = ProcessName(format!("{file}-{}", host.programs_started));
+    let started = host.engine.program(BusCommand::Spawn {
+        peer: name.clone(),
+        command,
+    })?;
+    if let Err(error) = started {
+        return Ok((None, Some(error.to_string())));
     }
+    host.programs.insert(name.clone(), callbacks);
+    Ok((Some(Program(name)), None))
 }
 
-fn command(options: &Table) -> mlua::Result<Vec<String>> {
+fn invalid(option: &str) -> mlua::Error {
+    mlua::Error::runtime(format!("nefor.spawn: invalid option '{option}'"))
+}
+
+fn command_of(options: &Table) -> mlua::Result<Vec<String>> {
     let args = options.raw_get::<Table>("command")?;
     let invalid = || {
         mlua::Error::runtime(
@@ -76,119 +71,76 @@ fn command(options: &Table) -> mlua::Result<Vec<String>> {
         )
     };
     let mut command = Vec::new();
-    for i in 1..=args.raw_len() {
-        let Value::String(arg) = args.raw_get(i)? else {
+    for arg in args.sequence_values::<Value>() {
+        let Value::String(arg) = arg? else {
             return Err(invalid());
         };
         command.push(arg.to_str()?.to_owned());
     }
-    if command.first().is_none_or(String::is_empty)
-        || args.pairs::<Value, Value>().count() != command.len()
-    {
+    let dense = args.pairs::<Value, Value>().count() == command.len();
+    if !dense || command.first().is_none_or(String::is_empty) {
         return Err(invalid());
     }
     Ok(command)
 }
 
-pub(in crate::lua) fn install(lua: &Lua, nefor: &Table, client: Client) -> mlua::Result<Table> {
-    let children = lua.create_table()?;
-    let active = children.clone();
-    let mut serial = 0u64;
-    let spawn = lua.create_function_mut(move |lua, options: Table| {
-        let command = command(&options)?;
-        let callbacks = lua.create_table()?;
-        for pair in options.pairs::<String, Value>() {
-            let (key, value) = pair?;
-            match key.as_str() {
-                "command" => continue,
-                "on_stdout" | "on_stderr" | "on_exit" if value.is_function() => {
-                    callbacks.set(key, value)?
-                }
-                _ => {
-                    return Err(mlua::Error::runtime(format!(
-                        "nefor.spawn: invalid option '{key}'"
-                    )))
-                }
-            }
-        }
-        serial += 1;
-        let binary = Path::new(&command[0])
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or(&command[0]);
-        let peer = ProcessName::new(format!("{binary}-{serial}")).map_err(mlua::Error::external)?;
-        let reply = client.request(|request_id| BusCommand::Spawn {
-            request_id,
-            peer: peer.clone(),
-            command,
-        })?;
-        if let Err(error) = process_result(reply) {
-            return Ok((None, Some(error.to_string())));
-        }
-        active.set(peer.as_str(), callbacks)?;
-        Ok((
-            Some(Child {
-                client: client.clone(),
-                peer,
-            }),
-            None,
-        ))
-    })?;
-    nefor.set("spawn", spawn)?;
-    Ok(children)
-}
+/// The handle Lua has.
+struct Program(ProcessName);
 
-fn exit_code(outcome: &serde_json::Value) -> i64 {
-    match outcome["kind"].as_str() {
-        Some("clean_exit") => 0,
-        Some("exit_code") => outcome["code"].as_i64().unwrap_or(1),
-        Some("signal") => outcome["signal"].as_i64().map_or(1, |signal| 128 + signal),
-        _ => 1,
+type Outcome = mlua::Result<(Option<bool>, Option<Failure>)>;
+
+impl UserData for Program {
+    fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
+        methods.add_method("write", |lua, Self(peer), line: String| {
+            let peer = peer.clone();
+            command(lua, BusCommand::Deliver { peer, line })
+        });
+        methods.add_method("close", |lua, Self(peer), ()| {
+            let peer = peer.clone();
+            command(lua, BusCommand::CloseInput { peer })
+        });
+        methods.add_method("kill", |lua, Self(peer), ()| {
+            let peer = peer.clone();
+            command(lua, BusCommand::Kill { peer })
+        });
     }
 }
 
-pub(in crate::lua) fn dispatch(
-    lua: &Lua,
-    children: &Table,
-    observation: &ProcessObservation,
-) -> mlua::Result<()> {
-    use ProcessObservation::*;
-    let peer = match observation {
-        Stdout { peer, .. }
-        | Stderr { peer, .. }
-        | Exit { peer, .. }
-        | TransportError { peer, .. } => peer.as_str(),
+fn command(lua: &Lua, command: BusCommand) -> Outcome {
+    let result = host(lua)?.engine.program(command)?;
+    Ok(match result {
+        Ok(()) => (Some(true), None),
+        Err(error) => (None, Some(failure(lua, error.code(), &error)?)),
+    })
+}
+
+/// Tell the config what a program did.
+pub(crate) fn observed(lua: &Lua, observation: ProcessObservation) -> mlua::Result<()> {
+    let call = |callback: Option<Function>, name: &str, value: Value| {
+        let result = callback.map_or(Ok(()), |callback| callback.call::<()>(value));
+        if let Err(error) = result {
+            callback_error::raised(lua, name, &error);
+        }
     };
-    let Some(callbacks) = children.get::<Option<Table>>(peer)? else {
-        return Ok(());
-    };
+    let callbacks_of = |peer| Ok::<_, mlua::Error>(host(lua)?.programs.get(peer).cloned());
     match observation {
-        Stdout { lines, .. } => {
-            if let Some(callback) = callbacks.get::<Option<Function>>("on_stdout")? {
-                for line in lines {
-                    if let Err(error) = callback.call::<()>(line.as_str()) {
-                        callback_error::raised(lua, "on_stdout", &error);
-                    }
-                }
+        ProcessObservation::Stdout { peer, lines } => {
+            let callback = callbacks_of(&peer)?.and_then(|callbacks| callbacks.on_stdout);
+            for line in lines {
+                let line = lua.create_string(line)?;
+                call(callback.clone(), "on_stdout", Value::String(line));
             }
         }
-        Stderr { line, .. } => {
-            if let Some(callback) = callbacks.get::<Option<Function>>("on_stderr")? {
-                let line = line.strip_suffix('\n').unwrap_or(line);
-                if let Err(error) = callback.call::<()>(line) {
-                    callback_error::raised(lua, "on_stderr", &error);
-                }
-            }
+        ProcessObservation::Stderr { peer, line } => {
+            let callback = callbacks_of(&peer)?.and_then(|callbacks| callbacks.on_stderr);
+            let line = lua.create_string(line)?;
+            call(callback, "on_stderr", Value::String(line));
         }
-        Exit { outcome, .. } => {
-            children.raw_remove(peer)?;
-            if let Some(callback) = callbacks.get::<Option<Function>>("on_exit")? {
-                if let Err(error) = callback.call::<()>(exit_code(outcome)) {
-                    callback_error::raised(lua, "on_exit", &error);
-                }
-            }
+        ProcessObservation::Exit { peer, code } => {
+            let callbacks = host_mut(lua)?.programs.remove(&peer);
+            let callback = callbacks.and_then(|callbacks| callbacks.on_exit);
+            call(callback, "on_exit", Value::Integer(code.into()));
         }
-        TransportError { .. } => {}
     }
     Ok(())
 }

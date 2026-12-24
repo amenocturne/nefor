@@ -1,20 +1,18 @@
 // One selection for the whole workspace: run package by package, Cargo resolves
 // features again for each one and rebuilds what they share.
 const tests = [
+  "bus",
   "capability_tools_lua_test",
   "capability_tools_test",
   "conversation_manager_test",
   "eof",
-  "event_log_test",
   "example_tool_gate_test",
   "exec_usage",
   "frontend_lua_test",
-  "lag",
   "lines",
   "message_type_test",
   "nefor_api",
   "nefor_pm_test",
-  "newtypes_test",
   "program",
   "read_only_tools_test",
   "screen",

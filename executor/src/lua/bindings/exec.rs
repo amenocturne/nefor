@@ -1,6 +1,7 @@
-//! Synchronous execution for Lua composition, including startup before the broker runs.
+//! `nefor.engine.exec`: run a program and wait for it, with Lua standing still.
 
 use std::io::{ErrorKind, Write};
+use std::os::unix::process::ExitStatusExt;
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 
@@ -97,11 +98,7 @@ fn completed(
 ) -> mlua::Result<(Option<Table>, Option<String>)> {
     let result = lua.create_table()?;
     result.set("code", output.status.code())?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::ExitStatusExt;
-        result.set("signal", output.status.signal())?;
-    }
+    result.set("signal", output.status.signal())?;
     result.set("stdout", lua.create_string(&output.stdout)?)?;
     result.set("stderr", lua.create_string(&output.stderr)?)?;
     let err = (!output.status.success()).then(|| {
@@ -119,6 +116,3 @@ fn completed(
     });
     Ok((Some(result), err))
 }
-
-#[cfg(test)]
-mod tests;

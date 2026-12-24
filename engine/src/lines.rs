@@ -1,213 +1,108 @@
-//! Carry opaque process lines and report transport failures.
+//! The lines a program reads and writes.
 
-use std::collections::VecDeque;
-use std::pin::Pin;
-use std::time::{Duration, Instant};
+use std::{
+    io,
+    time::{Duration, Instant},
+};
 
-use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
-use tokio::sync::{mpsc, oneshot};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader},
+    sync::mpsc,
+    time::MissedTickBehavior,
+};
 
-use crate::frame::{read_frames, ConnectionId, ConnectionInbound, Framing, WriterEnd};
-use crate::lag::{LagStep, LagWatch, REPORT_AFTER};
+use crate::{
+    lag::{Lag, Report, REPORT_AFTER},
+    protocol::ProcessName,
+};
 
-/// How often a writer checks whether its peer has fallen behind.
-const LAG_CHECK: Duration = Duration::from_millis(500);
-
-/// Outbound payload destined for one connection's write queue.
-///
-/// `Close` is special: the writer task drains any preceding `Send`s,
-/// flushes the writer, then exits. It's how the broker sequences
-/// "send, then close" atomically.
-#[derive(Debug)]
-pub enum ConnectionOutbound {
-    /// Send these bytes verbatim. Caller is responsible for including a
-    /// trailing `\n` (or whatever framing the wire expects) — the writer
-    /// does not add one.
-    Send(String),
-    /// A private delivery that grants the producer credit only after flush.
-    SendTracked(String, tokio::sync::oneshot::Sender<()>),
-    /// Close the connection after draining the preceding sends.
-    Close,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Stream {
+    /// Messages. Bytes that are no UTF-8 are an error.
+    Stdout,
+    /// Text for people. Bytes that are no UTF-8 are replaced.
+    Stderr,
 }
 
-/// Forward complete lines without parsing them.
-pub async fn run_reader(
-    id: ConnectionId,
-    reader: Pin<Box<dyn AsyncRead + Send + Unpin>>,
-    tx: mpsc::UnboundedSender<(ConnectionId, ConnectionInbound)>,
-) {
-    read_frames(id, reader, tx, Framing::Stdout).await;
-}
-
-/// Drain queued lines in order before closing on `Close` or sender drop.
-/// Lag reports do not limit the queue or close a slow peer. A write or flush
-/// error stops the drain and is reported to the broker.
-pub async fn run_writer_observed(
-    id: ConnectionId,
-    label: String,
-    writer: Pin<Box<dyn AsyncWrite + Send + Unpin>>,
-    rx: mpsc::UnboundedReceiver<ConnectionOutbound>,
-    failure: oneshot::Sender<WriterEnd>,
-    notices: mpsc::UnboundedSender<ConnectionId>,
-) {
-    if let Err(reason) = run_writer(&label, writer, rx).await {
-        // Commit the outcome before waking the broker.
-        if failure.send(reason).is_ok() {
-            let _ = notices.send(id);
+/// Pass on every line without its newline, also an empty one and a last one
+/// that has none. Return at the end.
+pub(crate) async fn read_lines(
+    from: impl AsyncRead + Unpin,
+    stream: Stream,
+    mut pass_on: impl FnMut(String),
+) -> io::Result<()> {
+    let mut from = BufReader::with_capacity(64 * 1024, from);
+    loop {
+        let mut line = Vec::new();
+        if from.read_until(b'\n', &mut line).await? == 0 {
+            return Ok(());
         }
-    }
-}
-
-struct Queued {
-    at: Instant,
-    line: String,
-    flushed: Option<oneshot::Sender<()>>,
-}
-
-/// What the writer holds for its peer, for lag reports.
-#[derive(Default)]
-struct WriterBacklog {
-    queue: VecDeque<Queued>,
-    bytes: usize,
-    /// When the line being written now was queued, and its size.
-    writing: Option<(Instant, usize)>,
-    written: u64,
-    last_written: Option<Instant>,
-    lag: LagWatch,
-    written_at_report: u64,
-}
-
-impl WriterBacklog {
-    fn push(&mut self, line: String, flushed: Option<oneshot::Sender<()>>) {
-        self.bytes += line.len();
-        self.queue.push_back(Queued {
-            at: Instant::now(),
-            line,
-            flushed,
+        if line.ends_with(b"\n") {
+            line.pop();
+        }
+        pass_on(match String::from_utf8(line) {
+            Ok(line) => line,
+            Err(error) if stream == Stream::Stderr => {
+                String::from_utf8_lossy(error.as_bytes()).into_owned()
+            }
+            Err(error) => return Err(io::Error::new(io::ErrorKind::InvalidData, error)),
         });
     }
-
-    /// Report a peer that falls behind reading its input: lines and bytes
-    /// waiting, how old the oldest is, and whether writes still complete
-    /// (the peer is busy) or none has for a while (it is not reading).
-    fn report(&mut self, label: &str) {
-        let now = Instant::now();
-        let oldest = self
-            .writing
-            .map(|(at, _)| at)
-            .or_else(|| self.queue.front().map(|queued| queued.at))
-            .map(|at| now.saturating_duration_since(at));
-        match self.lag.observe(now, oldest) {
-            LagStep::Quiet => {}
-            LagStep::Behind { oldest } => {
-                let lines = self.queue.len() + usize::from(self.writing.is_some());
-                let bytes = self.bytes + self.writing.map_or(0, |(_, bytes)| bytes);
-                let behind_ms = oldest.as_millis() as u64;
-                let written_since_report = self.written - self.written_at_report;
-                self.written_at_report = self.written;
-                let idle = self
-                    .last_written
-                    .map(|at| now.saturating_duration_since(at));
-                let idle_ms = idle.map(|idle| idle.as_millis() as u64);
-                if idle.is_none_or(|idle| idle >= REPORT_AFTER) {
-                    tracing::error!(
-                        process = %label,
-                        lines,
-                        bytes,
-                        behind_ms,
-                        ?idle_ms,
-                        written_since_report,
-                        "a peer is behind and is not reading its input"
-                    );
-                } else {
-                    tracing::warn!(
-                        process = %label,
-                        lines,
-                        bytes,
-                        behind_ms,
-                        ?idle_ms,
-                        written_since_report,
-                        "a peer is behind but still reading its input"
-                    );
-                }
-            }
-            LagStep::CaughtUp { after } => {
-                self.written_at_report = self.written;
-                tracing::warn!(
-                    process = %label,
-                    after_ms = after.as_millis() as u64,
-                    "a peer caught up with its input"
-                );
-            }
-        }
-    }
 }
 
-/// Take one message from the broker. Returns true once nothing more will be
-/// written after what is queued: a `Close`, or the broker dropped its sender.
-fn accept(backlog: &mut WriterBacklog, message: Option<ConnectionOutbound>) -> bool {
-    match message {
-        Some(ConnectionOutbound::Send(line)) => backlog.push(line, None),
-        Some(ConnectionOutbound::SendTracked(line, flushed)) => backlog.push(line, Some(flushed)),
-        Some(ConnectionOutbound::Close) | None => return true,
-    }
-    false
+/// A line for a program, and since when it waits.
+pub(crate) struct Waiting {
+    pub(crate) since: Instant,
+    pub(crate) line: String,
 }
 
-async fn run_writer(
-    label: &str,
-    mut writer: Pin<Box<dyn AsyncWrite + Send + Unpin>>,
-    mut rx: mpsc::UnboundedReceiver<ConnectionOutbound>,
-) -> Result<(), WriterEnd> {
-    let mut backlog = WriterBacklog::default();
-    let mut closing = false;
-    let mut lag_check = tokio::time::interval(LAG_CHECK);
-    lag_check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    loop {
-        let Some(Queued { at, line, flushed }) = backlog.queue.pop_front() else {
-            if closing {
-                writer.flush().await.map_err(|_| WriterEnd::FlushIo)?;
-                let _ = writer.shutdown().await;
-                return Ok(());
-            }
-            tokio::select! {
-                biased;
-                _ = lag_check.tick() => backlog.report(label),
-                message = rx.recv() => closing = accept(&mut backlog, message),
-            }
-            continue;
-        };
-        backlog.bytes -= line.len();
-        backlog.writing = Some((at, line.len()));
+/// Write the lines in order until their sender is gone, each with a newline.
+/// Say in the log when the program does not take them.
+pub(crate) async fn write_lines(
+    program: &ProcessName,
+    mut to: impl AsyncWrite + Unpin,
+    mut lines: mpsc::UnboundedReceiver<Waiting>,
+) -> io::Result<()> {
+    let mut lag = Lag::default();
+    let mut look = tokio::time::interval(Duration::from_millis(500));
+    look.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    while let Some(Waiting { since, mut line }) = lines.recv().await {
+        line.push('\n');
+        let began = Instant::now();
         let write = async {
-            writer
-                .write_all(line.as_bytes())
-                .await
-                .map_err(|_| WriterEnd::WriteIo)?;
-            writer.flush().await.map_err(|_| WriterEnd::FlushIo)
+            to.write_all(line.as_bytes()).await?;
+            to.flush().await
         };
         tokio::pin!(write);
-        // Keep taking the broker's messages while the peer is slow, so the
-        // backlog is visible to the lag report.
         loop {
             tokio::select! {
                 biased;
-                result = &mut write => {
-                    result?;
-                    break;
+                written = &mut write => break written?,
+                _ = look.tick() => {
+                    let report = lag.check(Instant::now(), Some(since));
+                    log_lag(program, report, 1 + lines.len(), began.elapsed());
                 }
-                _ = lag_check.tick() => backlog.report(label),
-                message = rx.recv(), if !closing => closing = accept(&mut backlog, message),
             }
         }
-        backlog.writing = None;
-        backlog.written += 1;
-        backlog.last_written = Some(Instant::now());
-        if let Some(flushed) = flushed {
-            let _ = flushed.send(());
+        if lines.is_empty() {
+            log_lag(program, lag.check(Instant::now(), None), 0, Duration::ZERO);
+        }
+    }
+    Ok(())
+}
+
+/// `writing` is how long the program has been taking the line it reads now.
+fn log_lag(program: &ProcessName, report: Option<Report>, lines: usize, writing: Duration) {
+    match report {
+        None => {}
+        Some(Report::Behind(waited)) if writing >= REPORT_AFTER => {
+            tracing::error!(%program, lines, ?waited, "a program does not read its input");
+        }
+        Some(Report::Behind(waited)) => {
+            tracing::warn!(%program, lines, ?waited, "a program is behind with its input");
+        }
+        Some(Report::CaughtUp(after)) => {
+            tracing::warn!(%program, ?after, "a program has caught up with its input");
         }
     }
 }
-
-#[cfg(test)]
-mod tests;

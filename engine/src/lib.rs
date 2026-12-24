@@ -1,19 +1,17 @@
-//! The engine broker and subprocess transports.
+//! The engine: it runs programs, carries their lines and keeps one ordered log.
+//!
+//! It starts one command, its client, and does what the client asks for over a
+//! socket: [`protocol`] says what that is. In nefor the client is the Lua
+//! executor, which runs a config.
 
 #[cfg(not(unix))]
 compile_error!("the engine requires Unix");
 
-pub mod bus;
-pub mod error;
-pub mod frame;
-pub mod lag;
-pub mod lines;
-pub mod process;
+mod bus;
+mod lag;
+mod lines;
+pub mod messages;
+mod process;
 pub mod protocol;
-pub mod spawn;
-pub mod transport;
 
-pub use bus::Broker;
-pub use error::BrokerError;
-pub use process::spawn_process;
-pub use spawn::ProcessSpec;
+pub use bus::{run, serve};

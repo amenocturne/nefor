@@ -1,367 +1,219 @@
-//! Lua owns composition. The pipe driver keeps running even when Lua blocks.
+//! The one thread that calls Lua. Tasks on other threads carry messages, so
+//! they go on while Lua works or waits.
 
-use mlua::{Function, Lua, Table};
-use nefor::{
-    frame::{normalize_line, AdmissionError, BoxedReader, BoxedWriter},
-    protocol::{BusCommand, BusFrame, ProcessError, ProcessObservation},
-};
-use std::{
-    collections::VecDeque,
-    num::NonZeroUsize,
-    path::PathBuf,
-    sync::{Arc, Mutex},
-};
-use tokio::sync::{mpsc, oneshot};
+use std::path::Path;
+
+use mlua::Lua;
+use nefor::protocol::BusFrame;
+use tokio::sync::mpsc::{self, error::TryRecvError};
 
 use super::{
-    bindings::{
-        bus::{dispatch_subscriptions, install_bus_with_attachment, EventSubscriptions},
-        engine::{install_check_frame, install_defer, install_publish, install_send},
-        process, spawn, CooperativeTasks, SendTarget,
-    },
+    bindings::{bus, spawn, Callback},
     callback_error,
-    config::{
-        install_nefor_surface, install_runtime_options, load_init_chunk, run_one_cooperative_task,
-    },
-    error::LuaError,
+    config::{load_init, new_lua, ConfigError},
+    host::{host, host_mut, Phase, Task},
 };
 use crate::{
-    engine_client::{Client, Stdio},
+    engine_client::{EngineClient, Told},
     log_entry::LogEntry,
     paths::DataDir,
 };
 
-pub struct ExecutorConfig {
-    pub data_dir: DataDir,
-    pub engine_executable: PathBuf,
-}
-
-pub(crate) async fn run_config(
-    reader: BoxedReader,
-    writer: BoxedWriter,
-    init: PathBuf,
-    runtime_argv: Vec<String>,
-    config: ExecutorConfig,
-) -> anyhow::Result<()> {
-    let (stdio, client, deliveries) = Stdio::new();
-    let (done, mut owner) = oneshot::channel();
-    let runtime = tokio::runtime::Handle::current();
-    // Do not spawn_blocking: Tokio joins blocking tasks at runtime drop, but
-    // EOF must stop the child even if Lua is blocked in a native call.
-    std::thread::Builder::new()
-        .name("lua-owner".into())
-        .spawn(move || {
-            let _entered = runtime.enter();
-            let _ = done.send(run_owner(init, runtime_argv, config, client, deliveries));
-        })?;
-    tokio::select! {
-        result = stdio.run(reader, writer) => result.map_err(anyhow::Error::from),
-        result = &mut owner => Ok(result??),
-    }
-}
-
-pub(super) fn process_result(frame: BusFrame) -> mlua::Result<()> {
-    process_admission(frame)?.map_err(mlua::Error::external)
-}
-
-pub(super) fn process_admission(frame: BusFrame) -> mlua::Result<Result<(), AdmissionError>> {
-    let BusFrame::ProcessResult { error, .. } = frame else {
-        return Err(mlua::Error::runtime("unexpected process operation result"));
+/// Run the config until it exits or the engine is gone.
+pub(crate) fn run(
+    init: &Path,
+    argv: &[String],
+    data_dir: DataDir,
+    engine: EngineClient,
+    told: Told,
+) -> Result<(), ConfigError> {
+    let (callbacks, called) = mpsc::unbounded_channel();
+    let lua = new_lua(engine, data_dir, argv, callbacks)?;
+    load_init(&lua, init)?;
+    let sent_by_init = {
+        let mut host = host_mut(&lua)?;
+        // A config that only printed help or found a mistake is done.
+        if host.phase == Phase::Exiting {
+            return Ok(());
+        }
+        host.engine.read_log()?;
+        host.phase = Phase::Running;
+        host.log_end
     };
-    Ok(match error {
-        None => Ok(()),
-        Some(ProcessError::Unavailable { peer }) => {
-            Err(AdmissionError::Unavailable(peer.to_string()))
-        }
-        Some(ProcessError::WriterClosed { peer }) => {
-            Err(AdmissionError::WriterClosed(peer.to_string()))
-        }
-        Some(ProcessError::Failed { message }) => return Err(mlua::Error::runtime(message)),
-    })
-}
-
-fn bus_tail(frame: BusFrame) -> mlua::Result<usize> {
-    match frame {
-        BusFrame::Published { through, .. } | BusFrame::Reading { through, .. } => Ok(through),
-        _ => Err(mlua::Error::runtime("unexpected bus operation result")),
-    }
-}
-
-fn run_owner(
-    init: PathBuf,
-    runtime_argv: Vec<String>,
-    config: ExecutorConfig,
-    client: Client,
-    mut deliveries: mpsc::UnboundedReceiver<BusFrame>,
-) -> Result<(), LuaError> {
-    let lua = super::config::new_composition_lua();
-    let nefor = install_nefor_surface(&lua, config.data_dir, move || {
-        config.engine_executable.canonicalize()
-    })?;
-    lua.set_app_data(OwnAppendFrontier::default());
-    let engine = nefor.get::<Table>("engine")?;
-    let subscriptions = Arc::new(Mutex::new(EventSubscriptions::new()));
-    let tasks = Arc::new(Mutex::new(VecDeque::new()));
-    let (callback_tx, mut callbacks) = mpsc::unbounded_channel();
-    install_defer(&lua, &engine, Arc::clone(&tasks))?;
-    process::install_process(&lua, &nefor, callback_tx)?;
-    install_sync_process_refusal(&lua, &engine)?;
-
-    let children = spawn::install(&lua, &nefor, client.clone())?;
-    let tail = client.clone();
-    install_bus_with_attachment(&lua, &nefor, Arc::clone(&subscriptions), move |_| {
-        bus_tail(tail.request(|request_id| BusCommand::Publish {
-            request_id,
-            batch: Vec::new(),
-        })?)
-    })?;
-    let publisher = client.clone();
-    let publish = move |lua: &Lua, batch: Vec<LogEntry>| {
-        let batch = batch
-            .iter()
-            .map(serde_json::to_string)
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(mlua::Error::external)?;
-        let through =
-            bus_tail(publisher.request(|request_id| BusCommand::Publish { request_id, batch })?)?;
-        record_append(lua, through);
-        Ok(through)
+    let mut owner = Owner {
+        lua,
+        told,
+        called,
+        rows: Vec::new(),
+        waiting: None,
+        turn: Turn::Callback,
     };
-    install_publish(&lua, &engine, publish.clone())?;
-    install_check_frame(&lua, &engine)?;
-    let report = publish.clone();
-    callback_error::publish_with(&lua, move |lua, payload| {
-        report(lua, vec![LogEntry::step(None, payload)]).map(|_| ())
-    });
-    let send = publish.clone();
-    install_send(&lua, &engine, move |lua, target, payload| {
-        let payload = match normalize_line(payload) {
-            Ok(payload) => payload,
-            Err(error) => return Ok(Err(error)),
+    // What init.lua sent is read as a whole before anything else happens.
+    while owner.rows.len() < sent_by_init {
+        let Some(frame) = owner.told.blocking_recv() else {
+            return Ok(());
         };
-        let target = match target {
-            SendTarget::Broadcast => None,
-            SendTarget::Targeted(name) => Some(name),
-        };
-        send(lua, vec![LogEntry::step(target, payload)]).map(Ok)
-    })?;
-    let exit = client.clone();
-    engine.set(
-        "exit",
-        lua.create_function(move |lua, code: i32| {
-            lua.set_app_data(ExitRequested);
-            exit.exit(code)
-        })?,
-    )?;
-    lua.globals().set("nefor", nefor.clone())?;
-    install_runtime_options(&lua, &nefor, &runtime_argv)?;
-    load_init_chunk(&lua, &init)?;
-    // A config that exits during init (help, package preparation, a
-    // startup error) has nothing more to run.
-    if lua.app_data_ref::<ExitRequested>().is_some() {
-        return Ok(());
+        owner.take(frame)?;
     }
-    let through = bus_tail(client.request(|request_id| BusCommand::ReadFrom {
-        request_id,
-        position: NonZeroUsize::MIN,
-    })?)?;
-    lua.set_app_data(if through == 0 {
-        SubscriptionPhase::Live
-    } else {
-        SubscriptionPhase::CatchingUp(through)
-    });
-    let mut rows = Vec::<LogEntry>::new();
-    let mut waiting = None;
-    loop {
-        let catch_up = log_is_live(&lua)
-            && subscriptions
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .next_entry()
-                .is_some_and(|next| next < rows.len());
-        if catch_up {
-            dispatch_subscriptions(&lua, &subscriptions, rows.len(), |range| {
-                (&rows[range]).into()
-            });
-        }
-        // Fold our own append cascade before starting another Lua task.
-        let callbacks_ready = log_is_live(&lua) && !fold_pending(&lua, rows.len());
-        let ran_task = callbacks_ready
-            && run_one_cooperative_task(&lua, &tasks).map_err(mlua::Error::external)?;
-        let callbacks_ready = log_is_live(&lua) && !fold_pending(&lua, rows.len());
-        // If a Lua handler keeps appending, a native callback waits for the
-        // frontier at which we saw it, not for all future appends.
-        if log_is_live(&lua) && waiting.is_none() && !callbacks_ready {
-            if let Ok(first) = callbacks.try_recv() {
-                waiting = Some((
-                    first,
-                    lua.app_data_ref::<OwnAppendFrontier>().map_or(0, |f| f.0),
-                ));
+    owner.run()?;
+    Ok(())
+}
+
+struct Owner {
+    lua: Lua,
+    told: Told,
+    called: mpsc::UnboundedReceiver<Callback>,
+    /// Every row of the log so far. A reader may ask for old ones.
+    rows: Vec<LogEntry>,
+    /// A callback, and the length of the log it waits for: the rows we had
+    /// appended when it came are read first. Waiting for all we append would
+    /// keep it waiting while handlers go on sending.
+    waiting: Option<(Callback, usize)>,
+    turn: Turn,
+}
+
+/// What may run next.
+enum Turn {
+    Callback,
+    Task,
+}
+
+impl Owner {
+    fn run(&mut self) -> mlua::Result<()> {
+        loop {
+            // Readers come first, also the ones that a reader has just added.
+            let busy = if bus::has_unread(&self.lua, &self.rows)? {
+                bus::read_rows(&self.lua, &self.rows)?;
+                true
+            } else {
+                self.run_one()?
+            };
+            let frame = match self.told.try_recv() {
+                Ok(frame) => Some(frame),
+                Err(TryRecvError::Empty) if busy && self.has_all_rows()? => None,
+                Err(TryRecvError::Empty) => match self.sleep() {
+                    Woken::Told(frame) => Some(frame),
+                    Woken::Called(callback) => {
+                        self.keep_waiting(callback)?;
+                        None
+                    }
+                    Woken::EngineGone => return Ok(()),
+                },
+                Err(TryRecvError::Disconnected) => return Ok(()),
+            };
+            if let Some(frame) = frame {
+                let is_row = matches!(frame, BusFrame::Entry { .. });
+                self.take(frame)?;
+                if is_row {
+                    bus::read_rows(&self.lua, &self.rows)?;
+                }
             }
         }
-        if waiting
-            .as_ref()
-            .is_some_and(|(_, mark)| rows.len() >= *mark)
-        {
-            let (first, _) = waiting.take().expect("pending native callback");
-            process::invoke_callback_turn(&lua, &mut callbacks, first);
-            continue;
+    }
+
+    /// Run one callback or one task. They take turns, so none waits for the end
+    /// of a flood of the other.
+    fn run_one(&mut self) -> mlua::Result<bool> {
+        match self.turn {
+            Turn::Callback => {
+                self.turn = Turn::Task;
+                Ok(self.run_callback()? || self.run_task()?)
+            }
+            Turn::Task => {
+                self.turn = Turn::Callback;
+                Ok(self.run_task()? || self.run_callback()?)
+            }
         }
-        let input = tokio::runtime::Handle::current().block_on(async {
+    }
+
+    fn run_callback(&mut self) -> mlua::Result<bool> {
+        if self.waiting.is_none() {
+            if let Ok(callback) = self.called.try_recv() {
+                self.keep_waiting(callback)?;
+            }
+        }
+        let read = self.rows.len();
+        let Some((callback, _)) = self.waiting.take_if(|(_, log_end)| read >= *log_end) else {
+            return Ok(false);
+        };
+        callback.run(&self.lua);
+        Ok(true)
+    }
+
+    fn keep_waiting(&mut self, callback: Callback) -> mlua::Result<()> {
+        self.waiting = Some((callback, host(&self.lua)?.log_end));
+        Ok(())
+    }
+
+    /// Run one task, but only once every row we appended was read. So deferred
+    /// work and a program's output find the effects of all that was sent
+    /// before.
+    fn run_task(&mut self) -> mlua::Result<bool> {
+        let task = {
+            if !self.has_all_rows()? {
+                return Ok(false);
+            }
+            host_mut(&self.lua)?.tasks.pop_front()
+        };
+        match task {
+            None => return Ok(false),
+            Some(Task::Observed(observation)) => spawn::observed(&self.lua, observation)?,
+            Some(Task::Deferred(callback)) => {
+                if let Err(error) = callback.call::<()>(()) {
+                    callback_error::raised(&self.lua, "deferred task", &error);
+                }
+            }
+        }
+        Ok(true)
+    }
+
+    /// Whether every row we appended has come back.
+    fn has_all_rows(&self) -> mlua::Result<bool> {
+        Ok(self.rows.len() >= host(&self.lua)?.log_end)
+    }
+
+    fn sleep(&mut self) -> Woken {
+        let free = self.waiting.is_none();
+        tokio::runtime::Handle::current().block_on(async {
             tokio::select! {
-                wire = deliveries.recv() => wire.map(OwnerInput::Wire),
-                Some(callback) = callbacks.recv(), if callbacks_ready => Some(OwnerInput::Native(callback)),
-                () = std::future::ready(()), if callbacks_ready && (ran_task || catch_up) => Some(OwnerInput::Continue),
+                frame = self.told.recv() => frame.map_or(Woken::EngineGone, Woken::Told),
+                Some(callback) = self.called.recv(), if free => Woken::Called(callback),
             }
-        });
-        let frame = match input {
-            Some(OwnerInput::Wire(frame)) => frame,
-            Some(OwnerInput::Native(first)) => {
-                process::invoke_callback_turn(&lua, &mut callbacks, first);
-                continue;
+        })
+    }
+
+    /// Keep a row, or make a task of what a program did.
+    fn take(&mut self, frame: BusFrame) -> mlua::Result<()> {
+        let out_of_order = |what: &str| mlua::Error::runtime(format!("{what} came out of order"));
+        match frame {
+            BusFrame::Entry { position, row } => {
+                if position.get() != self.rows.len() + 1 {
+                    return Err(out_of_order("a row"));
+                }
+                self.rows
+                    .push(serde_json::from_str(&row).map_err(mlua::Error::external)?);
             }
-            Some(OwnerInput::Continue) => continue,
-            None => break,
-        };
-        let (position, row) = match frame {
             BusFrame::Observation {
                 through,
                 observation,
             } => {
-                if rows.len() != through {
-                    return Err(mlua::Error::runtime(
-                        "process observation does not match the ordered log tail",
-                    )
-                    .into());
+                if through != self.rows.len() {
+                    return Err(out_of_order("a program's output"));
                 }
-                schedule(&children, &lua, &tasks, observation)?;
-                continue;
+                host_mut(&self.lua)?
+                    .tasks
+                    .push_back(Task::Observed(observation));
             }
-            BusFrame::Entry { position, row } => (
-                position,
-                serde_json::from_str::<LogEntry>(&row).map_err(mlua::Error::external)?,
-            ),
-            _ => return Err(mlua::Error::runtime("expected an ordered bus entry").into()),
-        };
-        if position.get() != rows.len() + 1 {
-            return Err(mlua::Error::runtime("ordered executor log has a gap").into());
+            BusFrame::Published { .. }
+            | BusFrame::Reading { .. }
+            | BusFrame::ProcessResult { .. } => return Err(out_of_order("an answer")),
         }
-        rows.push(row);
-        if matches!(lua.app_data_ref::<SubscriptionPhase>().as_deref(), Some(SubscriptionPhase::CatchingUp(through)) if rows.len() < *through)
-        {
-            continue;
-        }
-        lua.set_app_data(SubscriptionPhase::Live);
-        dispatch_subscriptions(&lua, &subscriptions, rows.len(), |range| {
-            (&rows[range]).into()
-        });
-    }
-    Ok(())
-}
-
-struct ExitRequested;
-
-enum OwnerInput {
-    Wire(BusFrame),
-    Native(process::RuntimeCallback),
-    Continue,
-}
-
-fn schedule(
-    children: &Table,
-    lua: &Lua,
-    tasks: &CooperativeTasks,
-    observation: ProcessObservation,
-) -> mlua::Result<()> {
-    // A terminal frame can already be in the pipe when stdout publishes.
-    // The next owner turn waits for those rows to be dispatched, while
-    // the same reader keeps taking them from the pipe.
-    let children = children.clone();
-    let mut observation = Some(observation);
-    let callback = lua.create_function_mut(move |lua, ()| {
-        let observation = observation
-            .take()
-            .ok_or_else(|| mlua::Error::runtime("child callback already ran"))?;
-        spawn::dispatch(lua, &children, &observation)
-    })?;
-    let task = lua.create_registry_value(callback)?;
-    tasks
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .push_back(task);
-    Ok(())
-}
-
-enum SubscriptionPhase {
-    CatchingUp(usize),
-    Live,
-}
-
-#[derive(Clone, Copy)]
-enum SyncProcessPolicy {
-    Allow,
-    Refuse,
-}
-
-fn install_sync_process_refusal(lua: &Lua, engine: &Table) -> mlua::Result<()> {
-    lua.set_app_data(SyncProcessPolicy::Allow);
-    let globals = lua.globals();
-    let os = globals.get::<Table>("os")?;
-    let io = globals.get::<Table>("io")?;
-    // Install before init so aliases captured before opt-in see the same policy.
-    for (table, key, name) in [
-        (engine, "exec", "nefor.engine.exec"),
-        (&os, "execute", "os.execute"),
-        (&io, "popen", "io.popen"),
-    ] {
-        let original = table.raw_get::<Function>(key)?;
-        let guarded = lua.create_function(move |lua, args: mlua::MultiValue| {
-            let policy = lua.app_data_ref::<SyncProcessPolicy>().map(|policy| *policy);
-            match policy {
-                Some(SyncProcessPolicy::Allow) => {}
-                Some(SyncProcessPolicy::Refuse) | None => {
-                    return Err(mlua::Error::runtime(format!(
-                        "{name}: synchronous subprocess calls are disabled by this standalone composition"
-                    )));
-                }
-            }
-            original.call::<mlua::MultiValue>(args)
-        })?;
-        table.raw_set(key, guarded)?;
-    }
-    engine.raw_set(
-        "refuse_sync_processes",
-        lua.create_function(|lua, ()| {
-            if lua.app_data_ref::<SubscriptionPhase>().is_some() {
-                return Err(mlua::Error::runtime(
-                    "nefor.engine.refuse_sync_processes: must opt in during config boot",
-                ));
-            }
-            // A config may run subprocesses during boot (installing packages)
-            // and then opt in; everything after the opt-in is refused.
-            lua.set_app_data(SyncProcessPolicy::Refuse);
-            Ok(())
-        })?,
-    )
-}
-
-#[derive(Default)]
-struct OwnAppendFrontier(usize);
-
-fn record_append(lua: &Lua, position: usize) {
-    if let Some(mut frontier) = lua.app_data_mut::<OwnAppendFrontier>() {
-        frontier.0 = frontier.0.max(position);
+        Ok(())
     }
 }
 
-fn fold_pending(lua: &Lua, folded: usize) -> bool {
-    lua.app_data_ref::<OwnAppendFrontier>()
-        .is_some_and(|frontier| frontier.0 > folded)
-}
-
-fn log_is_live(lua: &Lua) -> bool {
-    matches!(
-        lua.app_data_ref::<SubscriptionPhase>().as_deref(),
-        Some(SubscriptionPhase::Live)
-    )
+enum Woken {
+    Told(BusFrame),
+    Called(Callback),
+    EngineGone,
 }

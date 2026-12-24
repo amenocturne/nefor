@@ -13,7 +13,7 @@ A small engine that carries messages and runs processes, plus Lua code that a co
 - Errors: `thiserror` for domain errors, `anyhow` only at the top boundary (`main.rs`).
 - No `unwrap()` / `expect()` outside tests.
 - Tests live beside the code, not in it. What a crate makes public is tested under its `tests/`; tests that need private items have a file of their own (`#[cfg(test)] mod tests;`).
-- Newtype what must not be mixed up, such as `ProcessName`, `ConfigDir` and `DataDir`.
+- Newtype what must not be mixed up, such as `ProcessName` and `DataDir`.
 - Enums (ADTs) for state; no boolean flags alongside sentinel variants.
 - Immutability by default; I/O only at boundaries.
 - No YAML/TOML/JSON config schema in core — config is `init.lua`.

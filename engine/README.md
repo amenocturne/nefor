@@ -1,26 +1,29 @@
 # nefor-engine
 
-The engine runs its arguments as one initial command on Unix. A socket on
-that process’s stdin carries LF-terminated JSON commands and replies. The
-wrapper uses the Lua executor as this client; the executor runs `init.lua`.
+`nefor-engine <command> [arguments]` starts that command and serves it. The
+command is the engine's client. Its stdin is a socket that carries commands
+and frames, one JSON object a line; [`src/protocol.rs`](src/protocol.rs) lists
+them. In nefor the client is the Lua executor, which runs `init.lua`.
 
-`Spawn` takes a command and a nonempty name chosen by the client. Names must
-be unique among processes, not among control connections. Each UTF-8 stdout
-line is one message. Only LF is removed: blank lines are empty messages,
-CR is data, and final unterminated text arrives before EOF. The engine sets
-no line-size or queue cap. It reports slow readers without dropping messages.
+**Programs.** `Spawn` starts one under a name that no other running program
+has. Each line it writes to stdout is one message in UTF-8. Only the line feed
+is taken off: an empty line is an empty message, a carriage return stays, and a
+last line without a line feed arrives too. Its exit is reported after the last
+of its output, and stops nothing else.
 
-Only `Publish` appends to the ordered in-memory log. Each row is an opaque
-string. `ReadFrom` opens a stream at a one-based position for replay and
-later appends. Stdout, stderr, pipe faults and exits queue for the spawning client
-until it opens a read. These observations are live only; neither they nor
-direct writes to process stdin enter the log.
+**The log.** Only `Publish` adds to it, and a row is any string. `ReadFrom`
+reads it from a position on, first what is there and then what comes. What
+programs do is not in the log. It is told once, in its place between the rows,
+and waits until the client reads the log.
 
-A failed spawn returns an error to the caller. For a running process,
-the engine drains stdout and stderr before reporting exit. An ordinary process exit
-does not stop the engine. An explicit `Exit` or termination of the initial
-command does.
+**A slow program** loses nothing and holds up nobody. No queue and no line has
+a limit; the engine's log says how far behind the program is. A program that
+stops reading, or writes what is not UTF-8, loses its stdin, and that is logged
+as well.
 
-The engine writes its own diagnostics to stderr. What a child writes goes only
-to the client that started it. The wrapper normally appends
-engine stderr to a file for the TUI and leaves it on stderr for headless runs.
+**The end.** The engine exits with the code of `Exit`, or with that of its
+client when the client ends. The other programs then see their stdin end.
+
+The client writes to the stdout and stderr of the engine itself, and the
+engine logs to stderr. The wrapper `nefor` sends stderr to a file while the
+terminal is in use.

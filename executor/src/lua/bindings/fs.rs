@@ -1,431 +1,232 @@
-//! `nefor.fs` — synchronous filesystem primitives for Lua.
-//!
-//! `nefor.fs.read(path)` returns the file's raw bytes as a Lua string and
-//! a nil error, or nil and an I/O error string. Invalid argument types raise.
-//! Filesystem mutations return status tables (`{ ok = false, error = "..." }`).
-//! Boolean-shaped queries (`exists`, `is_dir`, `is_symlink`) return
-//! plain `bool` to keep the call-sites readable.
-//!
-//! `nefor.fs.temp_dir(parent) -> path | nil, err` atomically creates a
-//! unique directory in an existing parent. The caller must move or remove it.
-//!
-//! `nefor.fs.open_verified_append(path, chunks)` returns an append-only handle
-//! (`write`, `flush`, `close`) or nil and an error. It checks the complete byte
-//! sequence through the same file descriptor, without creating or changing it.
-//! It does not lock the file against external edits.
-//!
-//! `nefor.fs.list_dir(path) -> { { name=string, is_dir=bool }, ... } | nil, err`
-//! enumerates a directory non-recursively, skipping `.` / `..`. `is_dir`
-//! follows symlinks (matches the convention `nefor.fs.is_dir` already
-//! uses on this surface). Returns `(nil, err)` for missing path, not-a-
-//! directory, or permission-denied so callers can branch on shape.
-//!
-//! `list_dir_physical(path)` returns raw name bytes and `kind` (`directory`,
-//! `file`, or `other`), without following symlinks at the directory or entry
-//! itself. It returns nil and an error when the directory cannot be opened.
-//! `is_file` follows links, unlike `is_regular_file`. Both accept raw path
-//! bytes, as does `is_dir`.
+//! `nefor.fs`: files and folders. A question about a path is answered with a
+//! boolean, a change with `{ ok, error }`, and anything else with the value, or
+//! nil and the reason.
 
-use std::ffi::{CString, OsStr};
-use std::fs;
-use std::io::{self, Read, Write};
-use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::MetadataExt;
-use std::path::{Path, PathBuf};
+use std::{
+    ffi::{CString, OsStr},
+    fs,
+    io::{self, Write},
+    os::unix::{ffi::OsStrExt, fs::PermissionsExt},
+    path::{Path, PathBuf},
+    time::UNIX_EPOCH,
+};
 
-use mlua::{Lua, Table, UserData, UserDataMethods};
+use mlua::{BString, FromLua, IntoLuaMulti, Lua, Table, Value};
 
+use super::append_file::{open_append, open_verified_append};
 use crate::paths::DataDir;
 
-struct AppendFile(Option<fs::File>);
+pub fn install_fs(lua: &Lua, nefor: &Table, data_dir: DataDir) -> mlua::Result<()> {
+    let table = lua.create_table()?;
+    let data_dir = data_dir.as_path().to_string_lossy().into_owned();
+    table.set(
+        "data_root",
+        lua.create_function(move |_, ()| Ok(data_dir.clone()))?,
+    )?;
 
-impl UserData for AppendFile {
-    fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
-        methods.add_method_mut("write", |_, this, bytes: mlua::String| {
-            Ok(io_status(
-                this.file()
-                    .and_then(|file| file.write_all(&bytes.as_bytes())),
-            ))
-        });
-        methods.add_method_mut("flush", |_, this, ()| {
-            Ok(io_status(this.file().and_then(Write::flush)))
-        });
-        methods.add_method_mut("check_path", |_, this, path: String| {
-            Ok(io_status(
-                this.file()
-                    .and_then(|file| check_path(file, Path::new(&path))),
-            ))
-        });
-        methods.add_method_mut("sync", |_, this, path: String| {
-            Ok(io_status(
-                this.file()
-                    .and_then(|file| sync_open_append(file, Path::new(&path))),
-            ))
-        });
-        methods.add_method_mut("close", |_, this, ()| Ok(this.0.take().is_some()));
-    }
-}
+    let ask = |name, answer: fn(&Path) -> bool| about_path(lua, &table, name, answer);
+    ask("exists", Path::exists)?;
+    ask("is_file", Path::is_file)?;
+    ask("is_regular_file", |path| {
+        fs::symlink_metadata(path).is_ok_and(|about| about.is_file())
+    })?;
+    ask("is_dir", Path::is_dir)?;
+    ask("is_symlink", Path::is_symlink)?;
+    ask("is_executable", is_executable)?;
 
-impl AppendFile {
-    fn file(&mut self) -> io::Result<&mut fs::File> {
-        self.0
-            .as_mut()
-            .ok_or_else(|| io::Error::other("file is closed"))
-    }
-}
-
-fn same_file(open: &fs::Metadata, named: &fs::Metadata) -> bool {
-    open.dev() == named.dev() && open.ino() == named.ino()
-}
-
-fn check_path(file: &fs::File, path: &Path) -> io::Result<()> {
-    let named = fs::symlink_metadata(path)?;
-    if named.is_file() && same_file(&file.metadata()?, &named) {
-        return Ok(());
-    }
-    Err(io::Error::other(
-        "append path no longer names the open file",
-    ))
-}
-
-fn sync_open_append(file: &fs::File, path: &Path) -> io::Result<()> {
-    let parent = path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    let directory = fs::File::open(parent)?;
-    check_path(file, path)?;
-    file.sync_all()?;
-    directory.sync_all()?;
-    if !same_file(&directory.metadata()?, &fs::metadata(parent)?) {
-        return Err(io::Error::other("append directory changed during sync"));
-    }
-    check_path(file, path)
-}
-
-fn io_status(result: io::Result<()>) -> (Option<bool>, Option<String>) {
-    match result {
-        Ok(()) => (Some(true), None),
-        Err(err) => (None, Some(err.to_string())),
-    }
-}
-
-// Verify through the append descriptor itself, with no create or truncate.
-// This is an observation at acquisition, not an exclusion of other writers.
-fn open_verified_append(
-    path: &Path,
-    prefix: Table,
-) -> mlua::Result<(Option<AppendFile>, Option<String>)> {
-    let mut file = match fs::OpenOptions::new().read(true).append(true).open(path) {
-        Ok(file) => file,
-        Err(err) => return Ok((None, Some(err.to_string()))),
+    let change = |name, change: fn(&Path) -> io::Result<()>| {
+        about_path(lua, &table, name, move |path| Changed(change(path)))
     };
-    if !file.metadata().is_ok_and(|metadata| metadata.is_file()) {
-        return Ok((None, Some("not a regular file".to_owned())));
-    }
-    let changed = || {
-        (
-            None,
-            Some("file bytes changed before append acquisition".to_owned()),
-        )
+    change("mkdir_p", |path| fs::create_dir_all(path))?;
+    change("remove_dir_all", |path| fs::remove_dir_all(path))?;
+    let write = |name, write: fn(&Path, &[u8]) -> io::Result<()>| {
+        let write =
+            lua.create_function(move |_, (LuaPath(path), content): (_, mlua::String)| {
+                Ok(Changed(write(&path, &content.as_bytes())))
+            })?;
+        table.set(name, write)
     };
-    let mut buffer = [0; 8192];
-    for value in prefix.sequence_values::<mlua::String>() {
-        let bytes = value?;
-        for part in bytes.as_bytes().chunks(buffer.len()) {
-            let actual = &mut buffer[..part.len()];
-            match file.read_exact(actual) {
-                Ok(()) if actual == part => {}
-                Ok(()) => return Ok(changed()),
-                Err(err) if err.kind() == io::ErrorKind::UnexpectedEof => return Ok(changed()),
-                Err(err) => return Ok((None, Some(err.to_string()))),
-            }
+    write("create_file", create_file)?;
+    write("write_file", |path, content| fs::write(path, content))?;
+
+    about_path(lua, &table, "canonical_dir", |path| {
+        or_reason(canonical_dir(path))
+    })?;
+    about_path(lua, &table, "temp_dir", |parent| {
+        or_reason(temp_dir(parent))
+    })?;
+    about_path(lua, &table, "read", |path| {
+        or_reason(fs::read(path)).map(BString::from)
+    })?;
+    table.set("list_dir", lua.create_function(list_dir)?)?;
+    table.set("list_dir_physical", lua.create_function(list_dir_physical)?)?;
+    table.set("open_append", lua.create_function(open_append)?)?;
+    table.set(
+        "open_verified_append",
+        lua.create_function(open_verified_append)?,
+    )?;
+    nefor.set("fs", table)
+}
+
+fn about_path<R: IntoLuaMulti>(
+    lua: &Lua,
+    table: &Table,
+    name: &str,
+    function: impl Fn(&Path) -> R + Send + 'static,
+) -> mlua::Result<()> {
+    let function = lua.create_function(move |_, LuaPath(path)| Ok(function(&path)))?;
+    table.set(name, function)
+}
+
+/// Any bytes, since a file name need not be UTF-8. A number is a mistake.
+pub(super) struct LuaPath(pub(super) PathBuf);
+
+impl FromLua for LuaPath {
+    fn from_lua(value: Value, _: &Lua) -> mlua::Result<Self> {
+        match value {
+            Value::String(path) => Ok(Self(OsStr::from_bytes(&path.as_bytes()).into())),
+            other => Err(mlua::Error::runtime(format!(
+                "expected a path as a string (got {})",
+                other.type_name()
+            ))),
         }
     }
-    match file.read(&mut buffer[..1]) {
-        Ok(0) => Ok((Some(AppendFile(Some(file))), None)),
-        Ok(_) => Ok(changed()),
-        Err(err) => Ok((None, Some(err.to_string()))),
+}
+
+/// `{ ok = true }`, or `{ ok = false, error = reason }`.
+struct Changed(io::Result<()>);
+
+impl IntoLuaMulti for Changed {
+    fn into_lua_multi(self, lua: &Lua) -> mlua::Result<mlua::MultiValue> {
+        let changed = lua.create_table()?;
+        changed.set("ok", self.0.is_ok())?;
+        changed.set("error", self.0.err().map(|error| error.to_string()))?;
+        changed.into_lua_multi(lua)
     }
 }
 
-/// Install `nefor.fs.*` onto `nefor_tbl`.
-///
-/// Expose the wrapper’s resolved data directory without repeating path selection in Lua.
-pub fn install_fs(lua: &Lua, nefor_tbl: &Table, data_dir: DataDir) -> mlua::Result<()> {
-    let fs_tbl = lua.create_table()?;
-    fs_tbl.set(
-        "open_append",
-        lua.create_function(|_, path: String| {
-            Ok(
-                match fs::OpenOptions::new().append(true).create(true).open(path) {
-                    Ok(file) => (Some(AppendFile(Some(file))), None),
-                    Err(error) => (None, Some(error.to_string())),
-                },
-            )
-        })?,
-    )?;
+/// As mlua returns it: the value, or nil and the reason.
+pub(super) fn or_reason<T>(result: io::Result<T>) -> Result<T, String> {
+    result.map_err(|error| error.to_string())
+}
 
-    let data_root: PathBuf = data_dir.as_path().to_path_buf();
-    let data_root_string = data_root.to_string_lossy().into_owned();
-    fs_tbl.set(
-        "data_root",
-        lua.create_function(move |_, _: ()| Ok(data_root_string.clone()))?,
-    )?;
+fn is_executable(path: &Path) -> bool {
+    let Ok(name) = CString::new(path.as_os_str().as_bytes()) else {
+        return false;
+    };
+    // SAFETY: the name is a valid string that ends with a zero.
+    path.is_file() && unsafe { libc::access(name.as_ptr(), libc::X_OK) } == 0
+}
 
-    fs_tbl.set(
-        "mkdir_p",
-        lua.create_function(|lua, path: String| ok_or_err(lua, fs::create_dir_all(&path)))?,
-    )?;
+/// Fails for a path that is missing or not UTF-8, so that a list of allowed
+/// folders never gets another folder than the one it names.
+fn canonical_dir(path: &Path) -> io::Result<String> {
+    let path = path.canonicalize()?;
+    if !path.is_dir() {
+        return Err(io::Error::other("not a directory"));
+    }
+    path.into_os_string()
+        .into_string()
+        .map_err(|_| io::Error::other("canonical directory path is not UTF-8"))
+}
 
-    fs_tbl.set(
-        "temp_dir",
-        lua.create_function(|_, parent: String| {
-            match tempfile::Builder::new().prefix(".tmp-").tempdir_in(parent) {
-                Ok(dir) => Ok((Some(dir.keep().to_string_lossy().into_owned()), None)),
-                Err(err) => Ok((None, Some(err.to_string()))),
-            }
-        })?,
-    )?;
+fn temp_dir(parent: &Path) -> io::Result<String> {
+    let folder = tempfile::Builder::new()
+        .prefix(".tmp-")
+        .tempdir_in(parent)?;
+    Ok(folder.keep().to_string_lossy().into_owned())
+}
 
-    fs_tbl.set(
-        "exists",
-        lua.create_function(|_, path: String| Ok(Path::new(&path).exists()))?,
-    )?;
-
-    fs_tbl.set(
-        "is_regular_file",
-        lua.create_function(|_, path: mlua::String| {
-            Ok(
-                fs::symlink_metadata(OsStr::from_bytes(&path.as_bytes()))
-                    .is_ok_and(|m| m.is_file()),
-            )
-        })?,
-    )?;
-
-    fs_tbl.set(
-        "is_file",
-        lua.create_function(|_, path: mlua::String| {
-            Ok(Path::new(OsStr::from_bytes(&path.as_bytes())).is_file())
-        })?,
-    )?;
-
-    fs_tbl.set(
-        "is_executable",
-        lua.create_function(|_, path: String| {
-            let is_file = Path::new(&path).is_file();
-            Ok(is_file
-                && CString::new(path).is_ok_and(|path| {
-                    // SAFETY: CString provides a valid, NUL-terminated path.
-                    unsafe { libc::access(path.as_ptr(), libc::X_OK) == 0 }
-                }))
-        })?,
-    )?;
-
-    // Return a physical path only for an existing directory. Do not silently
-    // widen an allowlist if its configured root is missing or not UTF-8.
-    fs_tbl.set(
-        "canonical_dir",
-        lua.create_function(|_, path: String| {
-            match fs::canonicalize(&path).and_then(|resolved| {
-                if !fs::metadata(&resolved)?.is_dir() {
-                    return Err(std::io::Error::other("not a directory"));
-                }
-                resolved
-                    .into_os_string()
-                    .into_string()
-                    .map_err(|_| std::io::Error::other("canonical directory path is not UTF-8"))
-            }) {
-                Ok(resolved) => Ok((Some(resolved), None)),
-                Err(err) => Ok((None, Some(err.to_string()))),
-            }
-        })?,
-    )?;
-
-    fs_tbl.set(
-        "is_dir",
-        lua.create_function(|_, path: mlua::String| {
-            Ok(Path::new(OsStr::from_bytes(&path.as_bytes())).is_dir())
-        })?,
-    )?;
-
-    fs_tbl.set(
-        "is_symlink",
-        lua.create_function(|_, path: String| {
-            Ok(fs::symlink_metadata(&path)
-                .map(|m| m.file_type().is_symlink())
-                .unwrap_or(false))
-        })?,
-    )?;
-
-    fs_tbl.set(
-        "remove_dir_all",
-        lua.create_function(|lua, path: String| ok_or_err(lua, fs::remove_dir_all(&path)))?,
-    )?;
-
-    fs_tbl.set(
-        "read",
-        lua.create_function(|lua, path: mlua::Value| {
-            let mlua::Value::String(path) = path else {
-                return Err(mlua::Error::RuntimeError(
-                    "nefor.fs.read: expected a string path".into(),
-                ));
-            };
-            match fs::read(&*path.to_str()?) {
-                Ok(content) => Ok((Some(lua.create_string(content)?), None)),
-                Err(error) => Ok((None, Some(error.to_string()))),
-            }
-        })?,
-    )?;
-
-    fs_tbl.set(
-        "open_verified_append",
-        lua.create_function(|_, (path, contents): (String, Table)| {
-            open_verified_append(Path::new(&path), contents)
-        })?,
-    )?;
-
-    fs_tbl.set(
-        "create_file",
-        lua.create_function(|lua, (path, content): (String, mlua::String)| {
-            let path = Path::new(&path);
-            let parent = path
-                .parent()
-                .filter(|p| !p.as_os_str().is_empty())
-                .unwrap_or_else(|| Path::new("."));
-            // Stage the bytes so a failed write cannot leave a partial destination.
-            let result = (|| {
-                use std::os::unix::fs::PermissionsExt;
-                let mut file = tempfile::Builder::new()
-                    .permissions(fs::Permissions::from_mode(0o666))
-                    .tempfile_in(parent)?;
-                file.write_all(&content.as_bytes())?;
-                file.persist_noclobber(path).map_err(|err| err.error)?;
-                Ok(())
-            })();
-            ok_or_err(lua, result)
-        })?,
-    )?;
-
-    fs_tbl.set(
-        "write_file",
-        lua.create_function(|lua, (path, content): (String, String)| {
-            ok_or_err(lua, fs::write(&path, content))
-        })?,
-    )?;
-
-    fs_tbl.set(
-        "list_dir",
-        lua.create_function(|lua, path: String| {
-            let read_dir = match fs::read_dir(&path) {
-                Ok(rd) => rd,
-                Err(e) => {
-                    let err = lua.create_string(format!("nefor.fs.list_dir({path:?}): {e}"))?;
-                    return Ok((mlua::Value::Nil, mlua::Value::String(err)));
-                }
-            };
-            let out = lua.create_table()?;
-            let mut i = 0i64;
-            for entry in read_dir {
-                let entry = match entry {
-                    Ok(e) => e,
-                    Err(e) => {
-                        tracing::warn!(target: "nefor::fs", error = %e, "skip readdir entry");
-                        continue;
-                    }
-                };
-                let name_os = entry.file_name();
-                let name = match name_os.to_str() {
-                    Some(s) => s.to_owned(),
-                    None => {
-                        tracing::warn!(
-                            target: "nefor::fs",
-                            name = ?name_os,
-                            "skip non-UTF-8 file name"
-                        );
-                        continue;
-                    }
-                };
-                // fs::metadata follows symlinks so a symlink-to-dir
-                // reports is_dir=true, matching the executor's existing
-                // nefor.fs.is_dir convention.
-                let metadata = fs::metadata(entry.path()).ok();
-                let rec = lua.create_table()?;
-                rec.set("name", name)?;
-                rec.set(
-                    "is_dir",
-                    metadata.as_ref().is_some_and(fs::Metadata::is_dir),
-                )?;
-                if let Some(modified) = metadata.and_then(|m| m.modified().ok()) {
-                    let seconds = match modified.duration_since(std::time::UNIX_EPOCH) {
-                        Ok(duration) => duration.as_secs_f64(),
-                        Err(error) => -error.duration().as_secs_f64(),
-                    };
-                    rec.set("modified_at", seconds)?;
-                }
-                i += 1;
-                out.set(i, rec)?;
-            }
-            Ok((mlua::Value::Table(out), mlua::Value::Nil))
-        })?,
-    )?;
-
-    fs_tbl.set(
-        "list_dir_physical",
-        lua.create_function(|lua, path: mlua::String| {
-            let bytes = path.as_bytes();
-            // A trailing slash asks the OS to follow the last component.
-            let end = bytes
-                .iter()
-                .rposition(|&b| b != b'/')
-                .map_or(bytes.len().min(1), |i| i + 1);
-            let path = Path::new(OsStr::from_bytes(&bytes[..end]));
-            let entries = match fs::symlink_metadata(path).and_then(|meta| {
-                if !meta.is_dir() {
-                    return Err(io::Error::other("not a physical directory"));
-                }
-                fs::read_dir(path)
-            }) {
-                Ok(entries) => entries,
-                Err(err) => return Ok((None, Some(err.to_string()))),
-            };
-            let records = lua.create_table()?;
-            for entry in entries.flatten() {
-                let Ok(kind) = entry.file_type() else {
-                    continue;
-                };
-                let record = lua.create_table()?;
-                record.set("name", lua.create_string(entry.file_name().as_bytes())?)?;
-                record.set(
-                    "kind",
-                    if kind.is_dir() {
-                        "directory"
-                    } else if kind.is_file() {
-                        "file"
-                    } else {
-                        "other"
-                    },
-                )?;
-                records.raw_push(record)?;
-            }
-            Ok((Some(records), None))
-        })?,
-    )?;
-
-    nefor_tbl.set("fs", fs_tbl)?;
+/// Write the file elsewhere first, so that a failed write leaves no half of it.
+fn create_file(path: &Path, content: &[u8]) -> io::Result<()> {
+    let mut file = tempfile::Builder::new()
+        .permissions(fs::Permissions::from_mode(0o666))
+        .tempfile_in(folder_of(path))?;
+    file.write_all(content)?;
+    file.persist_noclobber(path).map_err(|error| error.error)?;
     Ok(())
 }
 
-fn ok_or_err(lua: &Lua, result: std::io::Result<()>) -> mlua::Result<Table> {
-    let t = lua.create_table()?;
-    match result {
-        Ok(()) => {
-            t.set("ok", true)?;
-        }
-        Err(e) => {
-            t.set("ok", false)?;
-            t.set("error", e.to_string())?;
-        }
+pub(super) fn folder_of(path: &Path) -> &Path {
+    path.parent()
+        .filter(|folder| !folder.as_os_str().is_empty())
+        .unwrap_or(Path::new("."))
+}
+
+fn list_dir(lua: &Lua, LuaPath(path): LuaPath) -> mlua::Result<Result<Table, String>> {
+    let entries = match fs::read_dir(&path) {
+        Ok(entries) => entries,
+        Err(error) => return Ok(Err(format!("nefor.fs.list_dir({path:?}): {error}"))),
+    };
+    let list = lua.create_table()?;
+    for entry in entries {
+        let name = entry.map_err(|error| error.to_string()).and_then(|entry| {
+            match entry.file_name().into_string() {
+                Ok(name) => Ok((name, entry)),
+                Err(name) => Err(format!("{name:?} is not UTF-8")),
+            }
+        });
+        let (name, entry) = match name {
+            Ok(entry) => entry,
+            Err(why) => {
+                tracing::warn!(target: "nefor::fs", folder = ?path, why, "skipped a file");
+                continue;
+            }
+        };
+        // Follows links, as `is_dir` does.
+        let about = fs::metadata(entry.path()).ok();
+        let record = lua.create_table()?;
+        record.set("name", name)?;
+        record.set("is_dir", about.as_ref().is_some_and(fs::Metadata::is_dir))?;
+        let modified = about.and_then(|about| about.modified().ok());
+        record.set(
+            "modified_at",
+            modified.map(|at| match at.duration_since(UNIX_EPOCH) {
+                Ok(after) => after.as_secs_f64(),
+                Err(before) => -before.duration().as_secs_f64(),
+            }),
+        )?;
+        list.raw_push(record)?;
     }
-    Ok(t)
+    Ok(Ok(list))
+}
+
+fn list_dir_physical(lua: &Lua, LuaPath(path): LuaPath) -> mlua::Result<Result<Table, String>> {
+    // With a slash at its end, the path of a link would mean what it points to.
+    let bytes = path.as_os_str().as_bytes();
+    let end = bytes
+        .iter()
+        .rposition(|&byte| byte != b'/')
+        .map_or(bytes.len().min(1), |last| last + 1);
+    let path = Path::new(OsStr::from_bytes(&bytes[..end]));
+    let entries = fs::symlink_metadata(path).and_then(|about| {
+        if !about.is_dir() {
+            return Err(io::Error::other("not a physical directory"));
+        }
+        fs::read_dir(path)
+    });
+    let entries = match entries {
+        Ok(entries) => entries,
+        Err(error) => return Ok(Err(error.to_string())),
+    };
+    let list = lua.create_table()?;
+    for entry in entries.flatten() {
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        let record = lua.create_table()?;
+        record.set("name", lua.create_string(entry.file_name().as_bytes())?)?;
+        record.set(
+            "kind",
+            if kind.is_dir() {
+                "directory"
+            } else if kind.is_file() {
+                "file"
+            } else {
+                "other"
+            },
+        )?;
+        list.raw_push(record)?;
+    }
+    Ok(Ok(list))
 }
