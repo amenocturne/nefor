@@ -55,7 +55,7 @@ M.learns[conversation.added.kind] = forget_those_in
 -- No workflow goes on in another nefor.
 local function was_cut_off(workflow)
   return { run_id = workflow.run_id, text = "", after = "", output_path = { present = false, value = "" },
-    before = ("The workflow %s: %s"):format(workflow.name, tool.CUT_OFF) }
+    before = tool.cut_off("The workflow " .. workflow.name) }
 end
 
 function M.results(memory, conversation_id)

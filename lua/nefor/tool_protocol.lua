@@ -17,12 +17,17 @@ local M = {
   mode_changed = message("tool-gate.mode_changed"),
   advertise_error = message("tool-gate.advertise_error"),
   pending_result_kind = "tool.result.pending",
-
-  -- What a model reads as the result of a call that ended without one. Such a result is
-  -- `unanswered`, or there is none, since nefor itself was cut off.
-  CUT_OFF = "This tool was stopped halfway, so its work may be not done/partially done/fully done. "
-    .. "Check before you run it again.",
 }
+
+-- What a model reads of work that ended without a word, such as a workflow that ran when nefor
+-- was killed.
+function M.cut_off(what)
+  return what .. " was stopped halfway, so its work may be not done/partially done/fully done. "
+    .. "Check before you run it again."
+end
+
+-- The same as the result of a call. Such a result is `unanswered`, or there is none.
+M.CUT_OFF = M.cut_off("This tool")
 
 -- Settlement is selected by field presence, not the diagnostic's text.
 function M.has_error(result)

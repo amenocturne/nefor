@@ -99,7 +99,7 @@ fn after_a_crash_the_session_goes_on() {
 
     nefor.model(REMEMBERS);
     let next = nefor.resume(&nefor.only_session(), "never mind").answer();
-    let heard = "sleep / The workflow sleep: This tool was stopped halfway, so its work may be \
+    let heard = "sleep / The workflow sleep was stopped halfway, so its work may be \
                  not done/partially done/fully done. Check before you run it again. / never mind";
     assert_eq!(next, heard);
 }

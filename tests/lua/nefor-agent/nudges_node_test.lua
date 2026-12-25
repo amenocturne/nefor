@@ -121,6 +121,6 @@ node = agent {
   started("unread", "unread"), started("of-worker", "of-worker", "session/other/reader.llm"),
   started("cut", "tests"), reply(ended("unread", "unread is done")), over("unread"),
 }
-eq(node.says("hello again"), "unread is done | The workflow tests: This tool was stopped halfway, so its "
+eq(node.says("hello again"), "unread is done | The workflow tests was stopped halfway, so its "
   .. "work may be not done/partially done/fully done. Check before you run it again. | hello again")
 eq(node.given.Out.messages[2].workflow, "cut")
