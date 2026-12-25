@@ -45,7 +45,6 @@ local presentation = {
     "Experiment and do whatever you want!",
   },
   path_completion = {
-    max_entries = 200, -- maximum candidates per directory, before prefix filtering
     hide_dotfiles = true,
     excluded_names = {
       [".git"] = true, ["node_modules"] = true,

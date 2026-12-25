@@ -23,7 +23,6 @@ local function list_folder(folder, options)
     local hidden = options.hide_dotfiles and entry.name:sub(1, 1) == "."
     if not hidden and not options.excluded_names[entry.name] then
       found[#found + 1] = { name = entry.name, is_dir = entry.is_dir }
-      if #found >= options.max_entries then break end
     end
   end
   table.sort(found, function(a, b)
