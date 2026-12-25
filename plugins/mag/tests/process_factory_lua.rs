@@ -1,4 +1,4 @@
-//! The config actor that MAG sends commands and worktrees to.
+//! The config actor that MAG sends commands to.
 
 #[path = "support/config_lua.rs"]
 mod config_lua;

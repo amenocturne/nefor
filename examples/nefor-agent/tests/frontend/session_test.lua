@@ -91,84 +91,6 @@ local function row(body, from, flags)
   entry.payload = encode({ type = entry.message_type or 'event', from = from, ts = 'stamp', body = body })
   return entry
 end
-do
-  local startup = require('frontend.instruction_startup')
-  local peer = 'git-worktree'
-  local hello = { kind = peer .. '.hello' }
-  local on_entry = nefor.bus.on_entry
-  local receive
-  local through = 0
-  local position = 0
-  nefor.bus.on_entry = function(handler, start)
-    assert(start == 1)
-    receive = handler
-    return through
-  end
-  local function deliver_hello(from, flags)
-    position = position + 1
-    receive(row(hello, from, flags), position)
-  end
-
-  local prepared, opened, resolve_reply = 0, 0, nil
-  local resolve = function() end
-  local readiness = startup.new {
-    peer = peer,
-    resolve = resolve,
-    prepare = function(resolver, reply)
-      assert(resolver == resolve)
-      prepared = prepared + 1
-      resolve_reply = reply
-    end,
-    failed = error,
-  }
-  readiness.listen()
-  readiness.then_activate(function() opened = opened + 1 end, function() error('unexpected startup discard') end)
-
-  deliver_hello(peer, { origin = peer })
-  deliver_hello(peer, { target = 'private' })
-  deliver_hello('other-peer', nil)
-  assert(prepared == 0 and opened == 0, 'only a current-launch peer broadcast can resolve instruction scope')
-
-  deliver_hello(peer, nil)
-  assert(prepared == 1, 'a current-launch hello must start instruction preparation')
-  assert(opened == 0, 'activation must wait for the Git root reply')
-  deliver_hello(peer, nil)
-  assert(prepared == 1 and opened == 0, 'a duplicate hello must not restart pending preparation')
-  resolve_reply(true)
-  deliver_hello(peer, nil)
-  assert(prepared == 1 and opened == 1, 'successful preparation must activate exactly once')
-
-  through = 2
-  position = 0
-  local early = startup.new {
-    peer = peer,
-    prepare = function(_, reply)
-      assert(position == through, 'wait for the entire current-launch prefix')
-      reply(true)
-    end,
-    failed = error,
-  }
-  early.listen()
-  nefor.bus.on_entry = on_entry
-  deliver_hello(peer, nil)
-  deliver_hello('other-peer', nil)
-  early.then_activate(function() opened = opened + 1 end)
-  assert(opened == 2, 'an early reply must open the staged session exactly once')
-
-  through, position = 1, 0
-  local said
-  local without_root = startup.new {
-    peer = peer, prepare = function(_, reply) reply(false, { message = 'no root' }) end,
-    failed = function(message) said = message end,
-  }
-  nefor.bus.on_entry = function(handler) receive = handler; return through end
-  without_root.listen()
-  nefor.bus.on_entry = on_entry
-  local given_up = false
-  without_root.then_activate(function() error('opened without a root') end, function() given_up = true end)
-  deliver_hello(peer, nil)
-  assert(given_up and said:find('no root', 1, true), 'a failure gives the session up and says why')
-end
 local function event(body, from, flags) fold(row(body, from, flags)) end
 local function input(frame)
   if frame.next_session then frame = { input = { kind = 'fixture.switch', request = frame.next_session } } end
@@ -252,7 +174,7 @@ end
 do
   local _, waiting_for = install()
   assert(#views == 0)
-  waiting_for { 'git-worktree', 'mag' }
+  waiting_for { 'basic-tools', 'mag' }
   assert(#views == 1 and outputs[1].body.kind == messages.waiting_for and outputs[1].body.names[2] == 'mag')
 end
 

@@ -51,9 +51,7 @@ do -- a config gets the tools that it names, and its own
     ["tool `skill` is defined twice"] = { gate = "gate", include = { "skill" }, skills_dir = "/skills", extra_tools = { custom("skill") } },
     ["skill needs skills_dir"] = { gate = "gate", include = { "skill" } },
     ["discover_instruction_files needs instruction_cwd"] = { gate = "gate", include = { "discover_instruction_files" } },
-    ["discover_instruction_files needs instruction_actions"] = { gate = "gate", include = { "discover_instruction_files" }, instruction_cwd = "/" },
-    ["discover_instruction_files needs most_instruction_files"] = { gate = "gate", include = { "discover_instruction_files" }, instruction_cwd = "/",
-      instruction_actions = "actions" },
+    ["discover_instruction_files needs most_instruction_files"] = { gate = "gate", include = { "discover_instruction_files" }, instruction_cwd = "/" },
   } do
     local ok, err = pcall(build, options)
     assert(not ok and tostring(err):find(problem, 1, true), tostring(err))
@@ -72,33 +70,26 @@ do -- one skill, or several, of which some may not be there
   eq(skill(3).error, "skill: argument `name` must be exactly one of: string or array of string, got integer")
 end
 
-do -- instruction files of the repository, which git finds. It is asked through the actions
-  local tools = start { include = { "discover_instruction_files" }, instruction_actions = "actions", most_instruction_files = 50 }
-  local function discover(args, answer)
-    local asked = tools.call("discover_instruction_files", args)
-    if asked.kind ~= "action.request" then return asked end
-    eq(asked.operation, "git_worktree_root")
-    answer = answer(asked.args.directory)
-    answer.kind, answer.id, answer.caller = "action.result", asked.id, "read-only-tools"
-    return tools.hears("actions", answer)
+do -- instruction files of the repository, which git finds. The tool waits for it
+  local tools = start { include = { "discover_instruction_files" }, most_instruction_files = 50 }
+  local git
+  nefor.spawn = function(options)
+    git = options
+    return {}
   end
-  local function no_git() error("git was asked") end
+  local function call(args) return tools.call("discover_instruction_files", args) end
+  local waiting = call({ path = "nested/CLAUDE.md" })
+  assert(waiting == nil or waiting.kind ~= "tool.result", "it answers before git does")
+  git.on_stdout(ROOT .. "/project")
+  git.on_exit(0)
+  eq(sent[#sent].output, "Instruction files for " .. ROOT .. "/project\nstatus: all files shown\n\n- AGENTS.md\n- nested/CLAUDE.md")
 
-  local result = discover({ path = "nested/CLAUDE.md" }, function(folder)
-    eq(folder, ROOT .. "/project/nested")
-    return { output = { ok = true, root = ROOT .. "/project" } }
-  end)
-  eq(result.output, "Instruction files for " .. ROOT .. "/project\nstatus: all files shown\n\n- AGENTS.md\n- nested/CLAUDE.md")
-  result = discover({ path = "nested" }, function() return { output = { ok = false, error = { operation = "root", kind = "no-worktree", message = "" } } } end)
-  eq(result.output, "Instruction files for " .. ROOT .. "/project/nested\nstatus: all files shown\n\n- CLAUDE.md")
-  assert(discover({ scope = "subfolders" }, no_git).output:find("nested/CLAUDE.md", 1, true))
+  call({})
+  git.on_stderr("fatal: cannot change to '/x'")
+  git.on_exit(128)
+  eq({ sent[#sent].error_code, sent[#sent].output }, { "git_query", nil })
+  assert(sent[#sent].error:find("cannot change to", 1, true), sent[#sent].error)
 
-  for code, answer in pairs {
-    git_query = { output = { ok = false, error = { operation = "root", kind = "git-failed", message = "Cannot change directory" } } },
-    peer_unavailable = { error = "Action backend is not ready", error_code = "backend_unavailable" },
-    transport = { error = "refused" },
-  } do
-    result = discover({}, function() return answer end)
-    eq({ result.error_code, result.output }, { code, nil })
-  end
+  nefor.spawn = error
+  assert(call({ scope = "subfolders" }).output:find("nested/CLAUDE.md", 1, true), "git has no say in this one")
 end

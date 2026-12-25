@@ -58,7 +58,7 @@ Tools and their approval:
 | [`libs.instruction-files`](libs/instruction-files/init.lua) | The search behind `libs.read-only-tools`. |
 | [`libs.web-tools`](libs/web-tools/init.lua) | Web search and the like, for a provider that has them. |
 | [`libs.tool-validator`](libs/tool-validator/init.lua) | Asks a classifier about commands, and the user about calls. |
-| [`libs.actions`](libs/actions/actor.lua) | File, process and Git work, asked for by tools and by the steps of a workflow. |
+| [`libs.actions`](libs/actions/actor.lua) | File and process work, asked for by tools and by the steps of a workflow. |
 
 An agent and its workflows:
 
@@ -66,7 +66,7 @@ An agent and its workflows:
 | --- | --- |
 | [`libs.compositors.provider`](libs/compositors/provider.lua) | Makes a model provider for agents out of a client such as `plugins/openai`. |
 | [`libs.compositors.gate`](libs/compositors/gate.lua) | The actor of the tool gate. It also tells agents of the instruction files in a folder. |
-| [`libs.compositors.tools`](libs/compositors/tools.lua) | The actors of `basic-tools` and `git-worktree`. |
+| [`libs.compositors.tools`](libs/compositors/tools.lua) | The actor of `basic-tools`. |
 | [`libs.conversation-manager`](libs/conversation-manager/init.lua) | Keeps what was said, and makes the context of the next request from it. |
 | [`libs.agentic-loop`](libs/agentic-loop/init.lua) | Runs the agent a person talks to: what it hears when, and when a request is done. |
 | [`libs.lead-workflow`](libs/lead-workflow/README.md) | The tools with which an agent writes, starts and stops workflows. |

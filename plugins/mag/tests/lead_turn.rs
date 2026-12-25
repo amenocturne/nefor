@@ -24,7 +24,7 @@ fn gate_specs(lua: &mlua::Lua) -> Vec<Value> {
           max_read_bytes = 32768, decide_write = 'safe', invoke = unused,
         }
         local discovery = require('libs.read-only-tools').build { gate = gate, instruction_cwd = example,
-          instruction_actions = 'actions', include = { 'discover_instruction_files' },
+          include = { 'discover_instruction_files' },
           most_instruction_files = 50 }
         local settings = { skills_folders = {}, compaction_policy = { kind = 'Disabled' } }
         local own = { name = 'own-tools', tools = require('tools')(settings, 32768) }

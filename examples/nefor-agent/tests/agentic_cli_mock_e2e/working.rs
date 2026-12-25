@@ -59,12 +59,22 @@ fn files_are_written_only_where_they_may_be() {
     assert!(written("shared-not/no.txt"));
 }
 
+/// The book's workflow with a Git worktree: an agent works in the worktree and a script checks
+/// it, or Git's reason is the result.
 #[test]
-fn a_workflow_runs_a_program_in_the_worktree_it_makes() {
+fn a_workflow_works_in_the_worktree_it_makes_or_says_why_there_is_none() {
     if deadline::supervise() {
         return;
     }
-    let nefor = Nefor::new(OBEYS);
+    let nefor = Nefor::new(&format!(
+        r#"local obeys = (function() {OBEYS} end)()
+        local mock = require("libs.mock-provider")
+        return {{ respond = function(request)
+          if not request.system:find("Do the task in the Git worktree", 1, true) then return obeys.respond(request) end
+          if request.messages[#request.messages].role == "tool" then return mock.text("It is done.") end
+          return mock.tool_call("write_file", {{ path = ".worktrees/quiet-option/work.txt", new_string = "the work" }})
+        end }}"#
+    ));
     let git = |args: &[&str]| {
         let done = Command::new("git")
             .current_dir(nefor.folder())
@@ -74,37 +84,39 @@ fn a_workflow_runs_a_program_in_the_worktree_it_makes() {
             .unwrap();
         assert!(done.success(), "git {args:?}");
     };
-    git(&["init", "-q", "project"]);
-    git(&[
-        "-C",
-        "project",
-        "commit",
-        "-q",
-        "--allow-empty",
-        "-m",
-        "first",
-    ]);
-    let program = r#"
-import nefor.{*>, CreateSpec, compile_graph, create, script, ShellScriptParams, Timeout}
-let worktree = create("worktree", CreateSpec {
-  repository: "FOLDER/project", path: "FOLDER/checkout", branch: "work", base: "HEAD",
-})
-compile_graph(worktree *> script("look", ShellScriptParams {
-  script: "git branch --show-current; head -c 1000000 /dev/zero | tr '\\000' x; echo the end",
-  cwd: "FOLDER/checkout", timeout: Timeout.Seconds(30),
-}))"#
-        .replace("FOLDER", nefor.folder().to_str().unwrap());
-    let apply = json!({"name": "mag-apply", "arguments": {"file": "look.mag", "content": program}});
-    let result = results(&nefor, "yolo", json!([apply])).remove(0);
-    assert!(result.contains(r#""stdout":"work\nxxxx"#), "{result}");
+    git(&["init", "-q", "-b", "main"]);
+    git(&["commit", "-q", "--allow-empty", "-m", "first"]);
+
+    let book = include_str!("../../../../mag/book/02. nefor/04. Development Workflows.md");
+    let (_, section) = book.split_once("## A worktree for the agent\n").unwrap();
+    let (_, program) = section.split_once("```mag\n").unwrap();
+    let (program, _) = program.split_once("```").unwrap();
+    let checks = r"git branch --show-current; cat work.txt; head -c 1000000 /dev/zero | tr '\\000' x; echo the end";
+    assert!(program.contains("cargo test"));
+    let program = program.replace("cargo test", checks);
+    let apply =
+        |file: &str| json!({"name": "mag-apply", "arguments": {"file": file, "content": program}});
+
+    let results = results(&nefor, "yolo", json!([apply("one.mag"), apply("two.mag")]));
+    let [made, not_made] = &results[..] else {
+        panic!("{results:?}")
+    };
+    assert!(
+        made.contains(r#""stdout":"quiet-option\nthe workxxxx"#),
+        "{made}"
+    );
     // The model gets a part, and is told where the rest is.
-    assert!(result.len() < 100_000, "{}", result.len());
-    let whole = result
+    assert!(made.len() < 100_000, "{}", made.len());
+    let whole = made
         .split_once("Output written to ")
         .and_then(|(_, rest)| rest.split_once(';'))
         .map(|(path, _)| fs::read_to_string(path).unwrap())
         .unwrap();
     assert!(whole.contains(&("x".repeat(1_000_000) + r"the end\n")));
+
+    assert!(not_made.contains("NotMade"), "{not_made}");
+    let why = "fatal: a branch named 'quiet-option' already exists";
+    assert!(not_made.contains(why), "{not_made}");
 }
 
 /// The model is told what was wrong with its call, and goes on.

@@ -118,7 +118,7 @@ for _, ms in ipairs({25, 9223372036854775807, 9223372036854775000, 9223372036854
   assert(math.type(request.args.timeout.milliseconds) == 'integer')
 end
 
--- A shell script and the Git worktree steps go through the same queue.
+-- A shell script goes through the same queue.
 local function step(kind, params, firing)
   return { kind = kind, run_id = 'w', node_id = kind, firing_id = firing or '1', params = params,
     context = context('w') }
@@ -132,21 +132,4 @@ do
   receive(reply(sent[1], { kind = 'code', code = 7 }))
   assert(sent[2].outputs[1].wire == 'nefor.process.Result')
   assert(sent[2].outputs[1].value.termination.value.code == 7)
-end
-
-do
-  local receive, sent = actor()
-  local create = { repository = '/repo', path = '/wt', branch = 'topic', base = 'main' }
-  receive(step('graph.node.worktree_create', create))
-  assert(sent[1].operation == 'git_worktree_create' and sent[1].args.base == 'main')
-  local worktree = { repository = '/repo', path = '/wt', branch = 'topic', head = 'abc' }
-  receive { kind = 'action.result', caller = process.name, id = sent[1].id, output = { ok = true, worktree = worktree } }
-  assert(sent[2].kind == 'graph.node.done' and sent[2].node_id == 'graph.node.worktree_create')
-  assert(sent[2].outputs[1].wire == 'nefor.worktree.Ready' and sent[2].outputs[1].value.head == 'abc')
-
-  receive(step('graph.node.worktree_open', { repository = '/repo', path = '/wt', branch = 'topic' }))
-  assert(sent[3].operation == 'git_worktree_open' and sent[3].args.base == nil)
-  receive { kind = 'action.result', caller = process.name, id = sent[3].id,
-    output = { ok = false, error = { kind = 'branch-mismatch', message = 'wrong branch' } } }
-  assert(sent[4].error == 'git_worktree_open: branch-mismatch: wrong branch')
 end

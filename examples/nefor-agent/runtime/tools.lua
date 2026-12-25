@@ -33,12 +33,11 @@ end
 
 -- What a step of a workflow means, by its action. Other nodes of a workflow do nothing
 -- that needs a question; what an agent does is judged call by call.
-local function step_judge(settings, commands)
-  local judges = require("libs.git-worktree").review {
-    decide_create = settings.create_worktree, decide_open = settings.open_worktree,
+local function step_judge(commands)
+  local judges = {
+    ["shell.script"] = function(approval_policy, args) return commands.classify_command(approval_policy, args.script) end,
+    ["process.exec"] = function(approval_policy, args) return commands.classify_argv(approval_policy, args.argv) end,
   }
-  judges["shell.script"] = function(approval_policy, args) return commands.classify_command(approval_policy, args.script) end
-  judges["process.exec"] = function(approval_policy, args) return commands.classify_argv(approval_policy, args.argv) end
   return function(action, approval_policy, args) return judges[action](approval_policy, args) end
 end
 
@@ -52,8 +51,6 @@ end
 function M.new(opts)
   local names, settings, folder = opts.names, opts.settings, opts.folder
   local actors, gate = {}, nil
-  local protocol = require("nefor.agentic_loop_protocol")
-  local emit = require("core.envelope").emit_as
 
   local commands, commands_err = command_judge(settings, opts.classifier)
   if not commands then return nil, commands_err end
@@ -63,21 +60,8 @@ function M.new(opts)
   -- skills there. The gate knows them.
   local function announce_folder(request, go_on) gate.announce_folders(request, go_on) end
 
-  local actions = require("libs.actions.actor").new {
-    name = names.actions,
-    before_dispatch = announce_folder,
-    on_loss = function(program, message)
-      -- Without the file tools the lead can go on: every call that waited for them has an
-      -- error by now, and so will the next ones.
-      if program == names.files then return end
-      -- Fail the requests before stopping their workflows: what they did is unknown.
-      emit(names.actions, nil, protocol.capability_lost { authority = program, message = message, interrupt_workflows = true })
-    end,
-  }
+  local actions = require("libs.actions.actor").new { name = names.actions, before_dispatch = announce_folder }
   actors[#actors + 1] = actions
-
-  local git = compositor.git_worktree_actor_spec { binary = opts.binaries["git-worktree"], actions = actions }
-  actors[#actors + 1] = git
 
   -- What was read doesn't go over the bus (actors.lua). The session keeps what the model
   -- could see of it.
@@ -95,7 +79,7 @@ function M.new(opts)
 
   -- It finds the instruction files of a folder.
   local instructions = require("libs.read-only-tools").build {
-    gate = names.gate, instruction_cwd = folder, instruction_actions = names.actions,
+    gate = names.gate, instruction_cwd = folder,
     most_instruction_files = settings.limits.instruction_files,
     include = { "discover_instruction_files" },
   }
@@ -112,7 +96,6 @@ function M.new(opts)
       session_id = opts.session_id,
       cwd = folder,
       limits = settings.limits,
-      actions = names.actions,
       publish_action_scope = opts.projects_have_skills,
       -- The folder a command works in is the one it names.
       action_contexts = { { name = "shell.script", context = in_cwd }, { name = "process.exec", context = in_cwd } },
@@ -120,11 +103,11 @@ function M.new(opts)
   actors[#actors + 1] = gate
 
   return {
-    actors = actors, actions = actions, files = files, git = git, gate = gate,
+    actors = actors, actions = actions, files = files, gate = gate,
     file_replies = file_replies,
     -- Where the tools are from. The workflow tools and those of some providers come to these.
     sources = { files.source, instructions.source, own.source },
-    judge = step_judge(settings, commands),
+    judge = step_judge(commands),
   }
 end
 

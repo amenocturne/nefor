@@ -8,8 +8,7 @@
 -- is the tool gate's business.
 --
 -- The rules are not here. MAG says for each kind of node what it needs and what
--- it means, and the config says what running a command or making a worktree
--- means. A node without a rule is an error, never safe, unsure or denied.
+-- it means, and the config says what running a command means. A node without a rule is an error, never safe, unsure or denied.
 local approval = require("nefor.tool_approval")
 local creator_ceiling = require("libs.mag-workspace.creator-ceiling")
 local shell = require("nefor.shell")

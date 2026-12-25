@@ -54,16 +54,14 @@ return {
 
   -- === What needs a question first ===
   --
-  -- Each choice says what the config thinks: "safe", or "unsure" or "denied" with a
-  -- reason. What follows from it depends on the permission mode: /safe asks about
-  -- "unsure", /auto refuses it, /yolo runs it, and also what is "denied". An agent with
-  -- the policy ReadOnly never gets more than "safe", in any mode.
+  -- Everything an agent does counts as "safe", "unsure" or "denied". What follows from it
+  -- depends on the permission mode: /safe asks about "unsure", /auto refuses it, /yolo runs
+  -- it, and also what is "denied". An agent with the policy ReadOnly never gets more than
+  -- "safe", in any mode.
 
   -- Files may be written in the folder nefor was started in, and in these. A path is
   -- absolute or starts with ~/, and symbolic links are followed first.
   write_folders = {},
-  create_worktree = { "unsure", "it creates a Git worktree and a branch" },
-  open_worktree = { "unsure", "it opens a Git worktree outside the session" },
   -- Which commands are safe is said in config/classifier.lua.
 
   -- === Limits ===

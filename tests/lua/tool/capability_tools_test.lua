@@ -9,7 +9,7 @@ local eq, json = dofile(_repo_root .. "/tests/lua/conversation-manager/harness.l
 
 -- === One bus, with what is on it ===
 
-local sent, waiting, actors, losses, running
+local sent, waiting, actors, running
 
 -- Everyone reads what is published, in order.
 local function run()
@@ -65,14 +65,13 @@ local function start(actor)
   return program
 end
 
--- The actions, the file tools and git, as a composition with these settings.
-local actions, basic, files, git
-local function empty_bus() sent, waiting, actors, losses, running = {}, {}, {}, {}, false end
-local function fresh(options, action_options)
+-- The actions and the file tools, as a composition with these settings.
+local actions, basic, files
+local function empty_bus() sent, waiting, actors, running = {}, {}, {}, false end
+local function fresh(options, action_options, starting)
   empty_bus()
-  local function lost(peer, message) losses[#losses + 1] = { peer, message } end
   action_options = action_options or {}
-  action_options.name, action_options.on_loss = "actions", lost
+  action_options.name = "actions"
   actions = new_actions(action_options)
   local settings = { gate = "tool-gate", binary = "/bin/basic-tools", actions = actions,
     limits = { result_bytes = 12345, preview_bytes = 4096, edited_file_bytes = 2, image_file_bytes = 3, sent_image_bytes = 4,
@@ -84,10 +83,9 @@ local function fresh(options, action_options)
   for key, value in pairs(options or {}) do settings[key] = value end
   basic = tools.basic_actor_spec(settings)
   actors[1] = actions
-  files, git = start(basic), start(tools.git_worktree_actor_spec { binary = "/bin/git-worktree", actions = actions })
+  files = start(basic)
   says("tool-gate", { kind = "tool-gate.hello" })
-  files.says { ready = true }
-  git.says { ready = true }
+  if not starting then files.says { ready = true } end
 end
 
 local function gate(what, id, name, args, policy)
@@ -118,7 +116,7 @@ do -- the gate and everyone else hear of the tools once the program is ready
   file:close()
   eq(basic.command, { "/bin/basic-tools", "--read-file-max-bytes", "12345", "--edit-file-max-bytes", "2",
     "--image-file-max-bytes", "3", "--sent-image-max-bytes", "4", "--command-output-max-bytes", "5" })
-  eq({ last("basic-tools.hello").kind, last("git-worktree.hello").kind }, { "basic-tools.hello", "git-worktree.hello" })
+  eq(last("basic-tools.hello").kind, "basic-tools.hello")
 end
 
 -- === A call of the gate ===
@@ -184,7 +182,7 @@ do -- the program takes no more lines: that call failed, and only that one
   invoke("refused", "read_file", { path = "x" })
   files.refuse = nil
   has(answer("refused").error, "bad line")
-  eq({ losses, answer("before") }, { {}, {} })
+  eq(answer("before"), {})
   files.says { id = before, output = "text" }
   eq(answer("before").output, "text")
 end
@@ -204,27 +202,24 @@ do -- a shell step of a workflow
   eq({ asked.kind, asked.outputs[1].value.stdout }, { "graph.node.done", "ok" })
 end
 
-do -- each caller has ids of its own, and only the program that was asked can answer
+do -- each caller has ids of its own
   fresh()
-  local open = { repository = "/r", path = "/p", branch = "b" }
-  act("one", "same", "git_worktree_open", open)
-  act("one", "same", "git_worktree_open", open)
-  eq(git.lines, { { id = git.last().id, operation = "git_worktree_open", args = open } })
-  local first = git.last().id
-  act("two", "same", "git_worktree_open", open)
-  local second = git.last().id
-  eq(#git.lines, 2)
-  files.says { id = first, output = "wrong program" }
-  eq(last("action.result"), {})
+  act("one", "same", "read_file", { path = "x" })
+  act("one", "same", "read_file", { path = "x" })
+  eq(files.lines, { { id = files.last().id, operation = "read_file", args = { path = "x" } } })
+  local first = files.last().id
+  act("two", "same", "read_file", { path = "x" })
+  local second = files.last().id
+  eq(#files.lines, 2)
   stop("three", "same")
-  git.says { id = first, output = { ok = false, error = { kind = "invalid_branch" } } }
-  eq({ last("action.result").caller, last("action.result").output.error.kind }, { "one", "invalid_branch" })
+  files.says { id = first, output = "text" }
+  eq({ last("action.result").caller, last("action.result").output }, { "one", "text" })
   stop("two", "same")
-  act("one", "same", "git_worktree_open", open)
+  act("one", "same", "read_file", { path = "x" })
   local before = #sent
-  for _, late in ipairs { first, second } do git.says { id = late, output = "late" } end
+  for _, late in ipairs { first, second } do files.says { id = late, output = "late" } end
   eq(#sent, before)
-  git.answers("new")
+  files.answers("new")
   eq(last("action.result").output, "new")
 end
 
@@ -270,15 +265,32 @@ do -- the folder's instructions come first, now or later, and the action runs on
   eq(#files.lines, 1)
 end
 
+do -- what comes before the program is ready waits for it, in order, unless it is stopped
+  fresh(nil, nil, true)
+  for _, id in ipairs { "first", "stopped", "last" } do act("mag", id, "read_file", { path = id }) end
+  stop("mag", "stopped")
+  eq({ files.lines, last("action.result") }, { {}, {} })
+  files.says { ready = true }
+  eq({ #files.lines, files.lines[1].args.path, files.lines[2].args.path }, { 2, "first", "last" })
+  files.answers("text")
+  eq(last("action.result", "last").output, "text")
+
+  fresh(nil, nil, true)
+  act("mag", "read", "read_file", { path = "x" })
+  actions.process_lost("basic-tools")
+  run()
+  has(last("action.result", "read").error, "accepted outcomes are unknown")
+end
+
 do -- a line that nefor can't handle fails its own call, not those around it
   local answers = {}
-  local actor = tools.git_worktree_actor_spec { binary = "/bin/git-worktree", actions = { attach_peer = function()
-    return { result = function(id, body)
+  fresh { actions = { private_answers = actions.private_answers, attach_peer = function()
+    return { ready = function() return true end, result = function(id, body)
       if body.output == "broken" then error("no such field") end
       answers[#answers + 1] = { id, body.output or body.error }
     end }
   end } }
-  for id, output in ipairs { "fine", "broken", "fine too" } do actor.on_stdout(json.encode { id = tostring(id), output = output }) end
+  for id, output in ipairs { "fine", "broken", "fine too" } do basic.on_stdout(json.encode { id = tostring(id), output = output }) end
   eq({ #answers, answers[1], answers[2][1], answers[3] }, { 3, { "1", "fine" }, "2", { "3", "fine too" } })
   has(answers[2][2], "no such field")
 end
@@ -296,14 +308,8 @@ do -- the program: nobody knows what its calls did
   files.says { id = id, output = "late" }
   actions.process_lost("basic-tools")
   act("mag", "next", "read_file", { path = "x" })
-  eq({ #sent, #losses }, { before + 2, 1 })
-  eq({ last("action.result", "next").error, last("action.result", "next").error_code }, { "Action backend is not ready" })
-  -- Who asked for a repository can tell that git is gone from a folder that has none.
-  act("mag", "waiting", "git_worktree_root", { directory = "/r" })
-  actions.process_lost("git-worktree")
-  run()
-  act("mag", "later", "git_worktree_root", { directory = "/r" })
-  for _, asked in ipairs { "waiting", "later" } do eq(last("action.result", asked).error_code, "backend_unavailable") end
+  eq(#sent, before + 2)
+  eq(last("action.result", "next").error, "Action backend is not ready")
 end
 
 do -- the caller: its commands stop, and those of others go on
@@ -406,7 +412,7 @@ do -- MAG is gone: a read is forgotten, a write that waited is given up, and tha
   files.says { id = read, output = "late" }
   files.says { id = "write", output = { handle = "h", resolved = "/tree/y" } }
   for i = before + 1, #sent do assert(sent[i].body.kind:find("^action")) end
-  eq({ #files.lines, files.last(), losses }, { 3, { id = "write", operation = "write.discard" }, {} })
+  eq({ #files.lines, files.last() }, { 3, { id = "write", operation = "write.discard" } })
 end
 
 -- === Writes that a person or a rule allows ===
@@ -523,7 +529,7 @@ local GATE_LIMITS = { result_bytes = 32 * 1024, preview_bytes = 4 * 1024, instru
 
 do -- it reads what concerns it, in order, with who said it; its lines are published under its name
   empty_bus()
-  local program = start(new_gate("tool-gate", {}, { cwd = "/repo", actions = "actions", limits = GATE_LIMITS }))
+  local program = start(new_gate("tool-gate", {}, { cwd = "/repo", limits = GATE_LIMITS }))
   program.says { ready = true }
   program.says { kind = "tool-gate.mode_changed", mode = "safe" }
   for i, kind in ipairs { "tool-gate.hello", "tool-gate.mode_changed" } do
@@ -553,12 +559,18 @@ end
 
 -- A gate that reads this folder, an MAG run of the lead's, and a tool that takes a path.
 local FOLDER = nefor.fs.data_root() .. "/repo"
+local git -- what git was asked last, until a test lets it answer
+nefor.spawn = function(options)
+  git = options
+  return {}
+end
 local function lead_with_gate(options)
-  options.cwd, options.actions, options.limits = FOLDER, "actions", GATE_LIMITS
+  options.cwd, options.limits = FOLDER, GATE_LIMITS
   assert(nefor.fs.mkdir_p(FOLDER))
   local file <close> = assert(io.open(FOLDER .. "/AGENTS.md", "w"))
   file:write("Write tests.")
   fresh()
+  git = nil
   local actor = new_gate("tool-gate", {}, options)
   actor.read_old(options.saved or {})
   local program = start(actor)
@@ -584,7 +596,11 @@ local function lead_with_gate(options)
   return reads, forwarded, actor, program
 end
 -- Git finds the folder in this repository.
-local function git_answers(root) git.answers { ok = true, root = root } end
+local function git_answers(root)
+  git.on_stdout(root)
+  git.on_exit(0)
+  run()
+end
 local function notices()
   local texts = {}
   for _, message in ipairs(sent) do
@@ -616,7 +632,7 @@ do -- a call waits until git says which repository its folder is in, and what co
   reads("one")
   says("nefor-tui", { kind = "tool-gate.set_mode", mode = "safe" })
   eq({ forwarded(), notices() }, { {}, {} })
-  eq({ git.last().operation, git.last().args.directory }, { "git_worktree_root", FOLDER })
+  eq({ table.unpack(git.command, 5) }, { "git", "-C", FOLDER, "rev-parse", "--show-toplevel" })
   git_answers(FOLDER)
   eq(forwarded(), { "tool.invoke", "set_mode" })
   eq(#notices(), 1)
@@ -636,7 +652,7 @@ do -- a notice says who it is for, and nobody hears one for a call that MAG does
   end
   says("mag", { kind = "mag.run_started", run_id = "direct", run_name = "x", session_id = "s", scope = "direct", principal = "untrusted" })
   reads("untrusted", { run_id = "direct", run_scope = "direct", principal = "untrusted" }, "direct")
-  eq({ #git.lines, #forwarded(), notices() }, { 0, 7, {} }, "the gate still decides about these calls")
+  eq({ git, #forwarded(), notices() }, { nil, 7, {} }, "the gate still decides about these calls")
   reads("one")
   git_answers(FOLDER)
   local notice = last("chat.instruction.notice")
@@ -666,7 +682,8 @@ end
 do -- without an answer of git, the call goes on
   local reads, forwarded = lead_with_gate { session_id = "s" }
   reads("one")
-  git.answers { ok = false, error = { operation = "root", kind = "git-failed", message = "Cannot change directory" } }
+  git.on_stderr("fatal: cannot change to '" .. FOLDER .. "'")
+  git.on_exit(128)
   eq({ forwarded(), notices() }, { { "tool.invoke" }, {} })
 end
 

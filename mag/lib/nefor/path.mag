@@ -1,4 +1,4 @@
-// Building paths for cwd and worktree fields.
+// Building paths, for cwd fields and scripts.
 
 // Joins two segments with "/". Purely textual: parent traversal and
 // absolute-looking segments are kept as written, not confined or resolved.

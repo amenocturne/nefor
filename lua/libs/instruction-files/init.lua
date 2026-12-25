@@ -8,6 +8,7 @@
 -- A folder has the files of its whole Git repository. Outside Git, it has those of the
 -- nearest folder with an instruction file, itself or a few above it, and what is in there.
 local display = require("nefor.instruction_display")
+local git_root = require("libs.instruction-files.git-root")
 
 local M = {}
 
@@ -111,9 +112,6 @@ end
 
 -- `opts`:
 --
---   git_root(folder, done)                      asks Git for the repository of a folder:
---                                               `done(root)`, without one if there is none, or
---                                               `done(nil, err)` (git-root.lua)
 --   most_files                                  how many files an agent is told of at once
 --   on_learned(principal, kind, path, scope)    optional: what an agent knows now, for
 --                                               `restore_memory` when a session is opened again
@@ -149,7 +147,7 @@ function M.new(opts)
   -- `done(nil, err)`.
   function instructions.resolve_scope(folder, done)
     folder = folder_of(folder)
-    opts.git_root(folder, function(root, err)
+    git_root(folder, function(root, err)
       if err then return done(nil, err) end
       if root then return done { root = absolute(root), scope = "git_repo" } end
       root = nearest_with_instructions(folder)

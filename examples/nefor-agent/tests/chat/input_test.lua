@@ -371,12 +371,12 @@ end
 
 do -- before the session opens the person can only type and quit, and sees what it waits for
   local chat = T.open { operation = "new", request_id = "r" }
-  chat.hears { kind = "frontend.waiting_for", names = { "git-worktree", "mag" } }
+  chat.hears { kind = "frontend.waiting_for", names = { "basic-tools", "mag" } }
   chat.types("draft")
   for _, line in ipairs { "draft", "/new", "/model" } do eq(chat.sends(line), {}, line) end
   eq({ #chat.lines(), chat.state.popup, chat.state.input_value }, { 0, nil, "draft" })
   chat.hears { kind = "sessions.session_start", session_id = "s", producer_id = "p" }
-  chat.shows("[waiting for git-worktree, mag to start…]")
+  chat.shows("[waiting for basic-tools, mag to start…]")
   chat.hears { kind = "frontend.waiting_for", names = {} }
   assert(not chat.screen():find("[waiting for", 1, true))
   eq({ chat.state.input_value, chat.sends("draft") }, { "draft", { "chat.input.submit" } })

@@ -8,14 +8,8 @@ local saved = assert(sessions.open_saved("saved", function() end))
 local emit = require("core.envelope").emit_as
 local event = require("core.event")
 
-local losses, advertised = 0, 0
-local actions = require("libs.actions.actor").new {
-  name = "actions",
-  on_loss = function(peer)
-    assert(peer == "basic-tools")
-    losses = losses + 1
-  end,
-}
+local advertised = 0
+local actions = require("libs.actions.actor").new { name = "actions" }
 local adapter = require("libs.compositors.tools").basic_actor_spec {
   binary = "/bin/sh", actions = actions, gate = "gate", limits = { result_bytes = 1024 }, decide_write = "safe",
 }
@@ -51,7 +45,6 @@ local function exited()
   -- Allow both Lua action settlements (including the routed mapping) to drain.
   local function finish()
     if terminals["live-direct"] and terminals["live-routed"] then
-      check(losses == 1, "termination settled the same outage twice")
       check(terminals["live-direct"]:find("backend lost", 1, true), "wrong loss fact settled the action")
       direct("after-loss", "after-loss")
     else
@@ -87,7 +80,7 @@ runtime.spawn {
       terminals[body.id] = body.error
       check(type(body.error) == "string", "expected terminal failure")
       if body.id == "after-loss" then
-        check(losses == 1 and advertised == 1, "duplicate loss or discovery")
+        check(advertised == 1, "duplicate discovery")
         check(body.error:find("not ready", 1, true), "backend still accepts actions after loss")
         print("action broker fixture complete")
         nefor.engine.exit(0)

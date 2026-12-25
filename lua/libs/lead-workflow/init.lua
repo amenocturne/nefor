@@ -104,8 +104,8 @@ local OPTIONS = {
 --                            without it, nowhere.
 --   resolve_model_snapshot   (selection) -> the provider and model a workflow's agents run with.
 --   decide_capability        (capability, policy, args) -> `safe`, or `unsure` or
---                            `denied` and why: what running a command or making a
---                            worktree means to this config.
+--                            `denied` and why: what running a command means to this
+--                            config.
 --   max_result_bytes         how much of what a workflow returned its agent reads; a longer
 --                            result goes to a file.
 local function new(opts)

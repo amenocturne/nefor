@@ -4,18 +4,21 @@ local T = dofile(_repo_root .. "/tests/lua/lead-workflow/harness.lua")
 local json = nefor.json
 local eq, has = T.eq, T.has
 
--- What the example config says about commands and worktrees, with a stand-in for
--- the program that judges commands.
+-- What the example config says about commands, with a stand-in for the program that
+-- judges them, and about a node that a config could add.
 local function judge_command(policy, command)
   if command:find("rm", 1, true) then return "denied", "forbidden by the command classifier" end
   if command:find("ls", 1, true) then return "safe" end
   return "unsure", policy == "ReadOnly" and "not shown to be read-only" or "not shown to be safe"
 end
-local meanings = require("libs.git-worktree").review {
-  decide_create = { "unsure", "it creates a Git worktree and a branch" }, decide_open = "safe",
+local meanings = {
+  ["shell.script"] = function(policy, args) return judge_command(policy, args.script) end,
+  ["process.exec"] = function(policy, args) return judge_command(policy, require("nefor.shell").quote_argv(args.argv)) end,
+  release = function() return "unsure", "it publishes a release" end,
 }
-meanings["shell.script"] = function(policy, args) return judge_command(policy, args.script) end
-meanings["process.exec"] = function(policy, args) return judge_command(policy, require("nefor.shell").quote_argv(args.argv)) end
+T.approvals["nefor.factory.release"] = { noun = "release", cancel = { kind = "noop" },
+  permission = { kind = "minimum", policy = "Default", reason = "it publishes a release" },
+  judge = { kind = "capability", tool = "release", arguments = { "version" }, shown = "version" } }
 local function decide_capability(capability, policy, args) return meanings[capability](policy, args) end
 
 local function script(id, text) return { id, "shell-script", { script = text, cwd = "." } } end
@@ -81,19 +84,18 @@ do -- a long command is cut in the reason, between two characters
 end
 
 do -- no agent gets more than the one that starts the workflow has, whatever the person would say
-  local worktree = { "wt", "worktree-create", { repository = "/r", path = "/r/x", branch = "b", base = "main" } }
-  local open = { "wt-open", "worktree-open", { repository = "/r", path = "/r/x", branch = "b" } }
-  local call = judge("ReadOnly", { agent("reader", "ReadOnly"), agent("writer", "Default"), worktree, open })
+  local release = { "publish", "release", { version = "1.0" } }
+  local call = judge("ReadOnly", { agent("reader", "ReadOnly"), agent("writer", "Default"), release })
   eq(call.error, table.concat({
     "mag-apply: the workflow does not satisfy its creator's approval ceiling:",
     "- node `writer.run-tool`: the agent's approval policy is wider than its creator's (requires Default)",
-    "- node `wt`: it creates a Git worktree and a branch (requires Default)",
+    "- node `publish`: it publishes a release (requires Default)",
   }, "\n"))
   eq(T.run(call).execute, nil)
 
-  call = judge("Default", { agent("reader", "ReadOnly"), agent("writer", "Default"), worktree })
+  call = judge("Default", { agent("reader", "ReadOnly"), agent("writer", "Default"), release })
   eq(call.prepared.decision, "unsure")
-  has(call.prepared.reason, "- node `wt` (worktree creation) `/r/x`: it creates a Git worktree and a branch")
+  has(call.prepared.reason, "- node `publish` (release) `1.0`: it publishes a release")
 end
 
 do -- an agent of a workflow is judged by its own permission

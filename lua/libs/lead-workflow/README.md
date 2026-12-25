@@ -32,8 +32,8 @@ continued and not listed.
 ## Approval
 
 A workflow is judged as a whole, once, before it starts. MAG says what each node may
-do (`factory_approvals`). A command counts as the config's classifier says, a Git worktree
-as the config's settings say, and a node that only routes values or asks a model is safe. The workflow is
+do (`factory_approvals`). A command counts as the config's classifier
+says, and a node that only routes values or asks a model is safe. The workflow is
 as doubtful as its most doubtful node, and that is the tool's answer to the
 [gate](../../../plugins/tool-gate/README.md), which asks, runs or refuses. A refusal lists
 the nodes:
@@ -48,7 +48,7 @@ What runs is exactly what was judged, so the file may change meanwhile. A comman
 the workflow runs is "unsure". An agent in the workflow can't have a wider policy than
 the agent that starts it. A node that can't be judged is an error, not a guess.
 
-A config supplies the judgement of commands and worktrees as `decide_capability(capability,
+A config supplies the judgement of commands as `decide_capability(capability,
 policy, args)`, an option of `new`.
 
 ## Where the files are

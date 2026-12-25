@@ -6,7 +6,6 @@
 --   routes.lua         which messages the chat shows, by sender
 --   inspector_feed.lua, retry_notice.lua    two kinds that need more than that
 --   saved_session.lua  what is shown of a saved session
---   instruction_startup.lua    waits for the folder's instruction files first
 --   actor.lua          runs the chat: messages in, screens and effects out
 --   terminal_chat.lua  the chat itself, from chat/, as a terminal needs it
 --   connector.lua, display.lua    the terminal, and what changed on screen
@@ -53,7 +52,7 @@ end
 function M.prepare(opts)
   local agent, settings, launch = opts.agent, opts.settings, opts.launch
   local resuming = launch.session_id ~= nil
-  local required_plugins = { agent.mag.name, agent.gate, agent.tools.git.name, agent.files }
+  local required_plugins = { agent.mag.name, agent.gate, agent.files }
   local selected_provider = providers.follow_selection(not resuming and settings.provider or nil)
   local exec = launch.frontend == "exec" and exec_frontend.new {
     loop = agent.loop, shutdown = opts.shutdown,

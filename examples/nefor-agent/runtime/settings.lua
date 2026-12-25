@@ -3,7 +3,6 @@
 --
 -- A mistake in one of them would show much later, or never. So each setting says here
 -- what it can be, and a wrong or misspelt one stops the start.
-local approval = require("nefor.tool_approval")
 local compaction = require("nefor.compaction_policy")
 local write_folders = require("runtime.write_folders")
 
@@ -60,16 +59,6 @@ local function compaction_policy(value)
   end
 end
 
--- What the config thinks of a step: a word, or a word and a reason.
-local function judgement(value)
-  if type(value) == "function" then return end
-  local result, reason = value, nil
-  if type(value) == "table" then result, reason = value[1], value[2] end
-  if approval.check_decision(result, reason) then
-    return 'must be "safe", or "unsure" or "denied" with a reason, like { "unsure", "it creates a branch" }'
-  end
-end
-
 local absolute = list_of("folders that are absolute or start with ~/", function(folder)
   return is_text(folder) and (folder:sub(1, 1) == "/" or folder == "~" or folder:sub(1, 2) == "~/")
 end)
@@ -120,8 +109,6 @@ local CHECKS = {
   sessions_folder = text,
   pasted_images_folder = absolute_or_false,
   write_folders = existing_folders,
-  create_worktree = judgement,
-  open_worktree = judgement,
   limits = limits,
 }
 

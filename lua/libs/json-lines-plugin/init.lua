@@ -8,13 +8,13 @@
 -- and when to announce the plugin as ready.
 --
 --   local plugin = require("libs.json-lines-plugin").new {
---     name = "git-worktree", command = { binary },
+--     name = "basic-tools", command = { binary },
 --     on_ready = function() ... end,     -- the plugin wrote {"ready":true}
 --     on_line = function(value) ... end, -- every other object it wrote
 --     on_failed = function(id, message) ... end, -- optional, see below
 --   }
 --   include(plugin)                      -- the table is an actor spec
---   plugin.send { id = "1", operation = "git_worktree_root", args = { ... } }
+--   plugin.send { id = "1", operation = "read_file", args = { ... } }
 --
 -- A failed handler can answer the call by id. Otherwise the executor reports
 -- the error and carries on with the next line.

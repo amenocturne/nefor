@@ -56,7 +56,7 @@ local delayed_approvals = {}
 local canceled, detached = false, false
 local holds_verdict = CASE == "approval-first" or CASE == "interrupt-first"
 actor.spawn(mag)
-local actions = require("libs.actions.actor").new { name = "actions", on_loss = function() end }
+local actions = require("libs.actions.actor").new { name = "actions" }
 actor.spawn(actions)
 local prepared = CASE ~= 'mixed' and CASE ~= 'read-only' and CASE ~= 'alternate-owner'
 local basic = require("libs.compositors.tools").basic_actor_spec {

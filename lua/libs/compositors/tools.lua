@@ -1,5 +1,5 @@
--- The actors of the programs that do things: `basic-tools` for files, pictures and commands,
--- and `git-worktree`. Both work for the actions actor (lua/libs/actions/actor.lua).
+-- The actor of `basic-tools`, the program for files, pictures and commands. It works for the
+-- actions actor (lua/libs/actions/actor.lua).
 local action = require("nefor.action_protocol")
 local tool_protocol = require("nefor.tool_protocol")
 local envelope = require("core.envelope")
@@ -42,11 +42,6 @@ local function program_of_actions(opts)
     cancel = function(id) return plugin.send { id = id, operation = "capability.cancel" } end,
   })
   return plugin
-end
-
--- `options`: `binary` and `actions`.
-function M.git_worktree_actor_spec(options)
-  return program_of_actions { name = "git-worktree", command = { options.binary }, actions = options.actions }
 end
 
 local function basic_tools_command(binary, limits, prepared_writes_only)

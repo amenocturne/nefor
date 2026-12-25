@@ -83,7 +83,7 @@ if session_err then return stop(session_err) end
 
 -- Every program has to be there before anything starts.
 local programs, programs_err = require("runtime.programs") {
-  "tool-gate", "basic-tools", "git-worktree", "mag-plugin", table.unpack(providers.binaries(chosen_providers)),
+  "tool-gate", "basic-tools", "mag-plugin", table.unpack(providers.binaries(chosen_providers)),
 }
 if programs_err then return stop(programs_err) end
 
@@ -121,13 +121,6 @@ local frontend = require("frontend.startup").prepare {
   shutdown = shutdown,
 }
 
--- A project can have instructions and skills of its own. Git knows where it begins, and
--- the first prompt waits until that is known.
-local instructions = agent.find_project and require("frontend.instruction_startup").new {
-  peer = tools.git.name, prepare = agent.find_project, resolve = tools.gate.resolve_scope,
-  failed = frontend.fail,
-} or nil
-
 -- === Starting ===
 
 local actor = require("core.actor")
@@ -151,7 +144,6 @@ end
 -- First everybody listens, and then something is said. So nobody misses the beginning,
 -- and it doesn't matter in which order they start.
 frontend.listen()
-if instructions then instructions.listen() end
 actor.install(saved and saved.rows)
 for _, each in ipairs(agent.all) do
   if each.command or each.connect then -- it runs a program itself, or through a plugin
@@ -177,4 +169,12 @@ local function open()
   end
   frontend.admit_first_input(session_id)
 end
-if instructions then instructions.then_activate(open, saved and saved.discard) else open() end
+if not agent.find_project then return open() end
+
+-- A project can have skills of its own. Git knows where it begins, and the first prompt waits
+-- until that is known.
+agent.find_project(tools.gate.resolve_scope, function(found, err)
+  if found then return open() end
+  if saved then saved.discard() end
+  frontend.fail("Instruction scope startup failed: " .. err.message)
+end)

@@ -19,9 +19,8 @@
 --   tools                 tools.lua       the tool calls of one reply, and their results
 --   check                 check.lua       whether the answer that an agent wrote has its type
 --   repeat                repeat.lua      how often a loop goes round
---   process-exec,         actions.lua     a program, a script, a Git worktree
---   shell-script,
---   worktree-create, -open
+--   process-exec,         actions.lua     a program, a script
+--   shell-script
 --   exit-code             exit_code.lua   what the end of a program means
 --   run-tool              run_tool.lua    tool calls that a graph makes itself, and the lead's
 --   model-turn            model_turn.lua  the model of the lead

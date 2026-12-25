@@ -9,7 +9,7 @@ nefor                       keeps the terminal, or the input and output of `nefo
    ├─ nefor-lua-executor    runs the config: init.lua and the Lua libraries
    ├─ mag                   compiles workflows and runs them
    ├─ tool-gate             decides whether a tool call runs
-   └─ …                     basic-tools, git-worktree, model providers
+   └─ …                     basic-tools, model providers
 ```
 
 Only the engine and the executor are always there. The rest is what a config starts.
@@ -68,7 +68,7 @@ to it while it runs. An agent writes it in MAG and starts it with `mag-apply`;
 and brings back its result. An agent in it is a few nodes of the config that the graph connects
 ([`nefor/agent.mag`](../mag/lib/nefor/agent.mag)): one asks the model, one runs the tools, one decides
 when the model hears something, one keeps the conversation short enough, and one checks an answer
-that has a type. Its programs and Git worktrees run through the
+that has a type. Its commands run through the
 [actions actor](../lua/libs/actions/actor.lua), which also serves the file tools.
 
 Some things are too long for the bus, where every actor would read them and the session would
@@ -108,8 +108,8 @@ finished answer; it is never estimated.
 
 MAG itself knows no agents. Its compiler turns a program into data, and nefor's library in
 [`mag/lib/nefor/`](../mag/lib/nefor.mag) says what the data means. The modules that authors
-write with are public: `contracts`, `workflow`, `branch`, `shell`, `process`, `path`,
-`worktree` and `loop`. `import nefor.{...}` gives their names. The others
+write with are public: `contracts`, `workflow`, `branch`, `shell`, `process`, `path`
+and `loop`. `import nefor.{...}` gives their names. The others
 make nodes and connect their ports, and are not for authors ([the book](<../mag/book/02. nefor/07. Inside the Library.md>)). A private module may import a public one that only
 has types, never one with functions.
 

@@ -189,10 +189,9 @@ fn plugins_exit_when_their_output_is_gone_though_stdin_stays_open() {
         "--sent-image-max-bytes=1024",
         "--command-output-max-bytes=1024",
     ];
-    let plugins: [(&str, &[&str]); 6] = [
+    let plugins: [(&str, &[&str]); 5] = [
         ("basic-tools", &limits),
         ("chatgpt-provider", &["--base-url", url]),
-        ("git-worktree", &[]),
         ("mag-plugin", &[]),
         (
             "openai-provider",

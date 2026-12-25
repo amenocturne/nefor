@@ -104,8 +104,7 @@ return function(root, packages, programs, settings, providers, launch, sessions)
   add(table.unpack(tools.actors))
 
   -- Starting a workflow is a tool call like any other, but it is judged by what is in the
-  -- workflow: every step that runs a program or makes a Git worktree. An agent in it is
-  -- judged later, call by call.
+  -- workflow: every step that runs a program. An agent in it is judged later, call by call.
   agent.workflows, err = require("libs.lead-workflow").new {
     tool_gate = GATE,
     resolve_model_snapshot = snapshot,

@@ -1,47 +1,27 @@
--- Asks Git which repository a folder is in, through the actions actor. `caller` is the actor
--- that asks, and `actions` the name of the one that does it.
-local action = require("nefor.action_protocol")
-local envelope = require("core.envelope")
-local event = require("core.event")
+-- Asks Git which repository a folder is in: `done(root)`, without a root if it is in none, or
+-- `done(nil, err)` if Git can't say.
 
-local M = {}
-
-local function tell(reply, done)
-  if reply.error ~= nil then
-    local kind = reply.error_code == "backend_unavailable" and "peer_unavailable" or "transport"
-    return done(nil, { kind = kind, message = reply.error })
-  end
-  local answer = reply.output
-  if answer.ok then return done(answer.root) end
-  if answer.error.kind == "no-worktree" then return done(nil) end
-  done(nil, { kind = "git_query", message = answer.error.message })
+-- Git has the same exit code for a folder that is in no repository and for one that it refuses
+-- to look at, such as somebody else's. Only the words tell them apart, so they have to be
+-- English (LC_ALL below).
+local function in_no_repository(message)
+  return message == "fatal: not a git repository (or any of the parent directories): .git"
+    or message:find("^fatal: not a git repository %(or any parent up to mount point /[^\n]*%)\n"
+      .. "Stopping at filesystem boundary %(GIT_DISCOVERY_ACROSS_FILESYSTEM not set%)%.$") ~= nil
 end
 
-function M.new(caller, actions)
-  local waiting = {} -- who waits for an answer, by the id of the request
-  local git = {}
-
-  -- `done(root)`, without one if the folder is in no repository, or `done(nil, err)`.
-  function git.root(folder, done)
-    local id = envelope.next_id("instruction-root")
-    waiting[id] = done
-    envelope.emit_as(caller, nil, action.request {
-      id = id, executor = actions, operation = "git_worktree_root", args = { directory = folder },
-    })
-  end
-
-  function git.receive_msg(entry)
-    if entry.origin ~= "step" or entry.target ~= nil then return end
-    local message = event.decode(entry)
-    if not message or message.kind ~= action.result.kind or message.decoded.from ~= actions
-        or message.body.caller ~= caller then return end
-    local done = waiting[message.body.id]
-    if not done then return end
-    waiting[message.body.id] = nil
-    tell(message.body, done)
-  end
-
-  return git
+return function(folder, done)
+  local printed, errors = {}, {}
+  local child, problem = nefor.spawn {
+    command = { "env", "-u", "LANGUAGE", "LC_ALL=C", "git", "-C", folder, "rev-parse", "--show-toplevel" },
+    on_stdout = function(line) printed[#printed + 1] = line end,
+    on_stderr = function(line) errors[#errors + 1] = line end,
+    on_exit = function(code)
+      if code == 0 then return done(table.concat(printed, "\n")) end
+      local message = table.concat(errors, "\n")
+      if in_no_repository(message) then return done(nil) end
+      done(nil, { kind = "git_query", message = message })
+    end,
+  }
+  if not child then done(nil, { kind = "git_query", message = problem }) end
 end
-
-return M

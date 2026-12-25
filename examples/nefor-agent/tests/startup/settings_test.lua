@@ -53,7 +53,6 @@ local WRONG = {
   skills_folders = { ".claude", { 3 }, { a = "x" } }, sessions_folder = { false, {} },
   pasted_images_folder = { true, "", "images" },
   write_folders = { "~/notes", { "notes" }, { 3 }, { "/no-such-folder" } },
-  create_worktree = { "yes", { "unsure" } }, open_worktree = { true, { "maybe", "why" } },
 }
 for name in pairs(defaults) do assert(WRONG[name], "no wrong value here for " .. name) end
 for name, values in pairs(WRONG) do

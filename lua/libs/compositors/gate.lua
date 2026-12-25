@@ -34,8 +34,6 @@ end
 
 -- `name` is the gate's name on the bus and `command` its program. `opts`:
 --
---   actions                where to ask for the repository of a folder: the name of the
---                          actions actor
 --   cwd                    where a relative path starts
 --   session_id             the session that is opened again, if one is
 --   limits                 `result_bytes`: a longer result goes to a file, and the model gets
@@ -62,9 +60,8 @@ function M.new(name, command, opts)
     })
   end
 
-  local git = require("libs.instruction-files.git-root").new(name, opts.actions)
   local instructions = require("libs.instruction-files").new {
-    git_root = git.root, most_files = opts.limits.instruction_files, on_learned = remember,
+    most_files = opts.limits.instruction_files, on_learned = remember,
   }
   instructions.learn_tools(opts.action_contexts or {})
 
@@ -211,7 +208,6 @@ function M.new(name, command, opts)
   -- === The actor ===
 
   local function receive(entry)
-    git.receive_msg(entry)
     if entry.origin ~= "step" or (entry.target ~= nil and entry.target ~= name) then return end
     local message = event.decode(entry)
     if not message or message.decoded.type ~= "event" or message.decoded.from == name then return end

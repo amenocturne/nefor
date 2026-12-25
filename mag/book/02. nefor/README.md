@@ -6,7 +6,7 @@ return an immutable program artifact.
 
 This section describes that application in terms of the
 [core language](https://github.com/amenocturne/mag/blob/main/book/01.%20core/README.md). Graphs, nodes, agents, reasoners,
-worktrees, and development cycles are Nefor vocabulary implemented with MAG
+and development cycles are Nefor vocabulary implemented with MAG
 values, types, functions, and artifacts.
 
 The book-wide prelude [Reasoners Is All You Need](<../Reasoners Is All You Need.md>)

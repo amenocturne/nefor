@@ -15,6 +15,9 @@ end
 assert(approvals["nefor.factory.run-tool"].judge.kind == "noop")
 assert(approvals["nefor.factory.shell-script"].judge.kind == "capability")
 assert(approvals["nefor.factory.process-exec"].judge.kind == "capability")
+-- A node of some config that always needs more than reading.
+approvals["nefor.factory.release"] = { noun = "release", judge = { kind = "noop" }, cancel = { kind = "noop" },
+  permission = { kind = "minimum", policy = "Default", reason = "it publishes a release" } }
 for _, contract in pairs(approvals) do assert(contract.cancel.kind == "noop") end
 
 local function node(id, factory, params)
@@ -28,12 +31,12 @@ local function has(text, part) assert(text and text:find(part, 1, true), tostrin
 
 -- What a command is, is judged elsewhere.
 local command = node("command", "shell-script", { script = "the command" })
-assert(problem("ReadOnly", agent("reader", "ReadOnly"), command, node("open", "worktree-open")) == nil)
-assert(problem("Default", agent("writer", "Default"), command, node("create", "worktree-create")) == nil)
+assert(problem("ReadOnly", agent("reader", "ReadOnly"), command) == nil)
+assert(problem("Default", agent("writer", "Default"), command, node("publish", "release")) == nil)
 
-local found = problem("ReadOnly", node("create", "worktree-create"), agent("writer", "Default"), command,
+local found = problem("ReadOnly", node("publish", "release"), agent("writer", "Default"), command,
   agent("reader", "ReadOnly"))
-has(found, "- node `create`: it creates a Git worktree and a branch (requires Default)")
+has(found, "- node `publish`: it publishes a release (requires Default)")
 has(found, "- node `writer`: the agent's approval policy is wider than its creator's (requires Default)")
 assert(select(2, found:gsub("\n", "")) == 2 and not found:find("the command", 1, true))
 
@@ -41,4 +44,4 @@ has(problem(nil, agent("reader", "ReadOnly")), "missing or unknown creator appro
 has(problem("Other", agent("reader", "ReadOnly")), "missing or unknown creator approval policy")
 has(problem("Default", agent("odd", "Other")), "invalid `tool_approval_policy`")
 has(problem("Default", node("x", "teleport")), "did not advertise this factory's approval contract")
-has(problem("Default", { id = "x", factory = "worktree-open", params = {} }), "does not name a qualified factory")
+has(problem("Default", { id = "x", factory = "shell-script", params = {} }), "does not name a qualified factory")

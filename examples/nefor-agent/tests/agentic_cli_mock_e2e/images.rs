@@ -118,12 +118,10 @@ fn example_file_image_is_recorded_once_and_restored_without_effects() {
         .expect("import preserved the original prefix");
     assert_eq!(after.matches(PNG).count(), 1);
     assert_transit_delta(tail, "fresh image witness", 1);
-    // The journal keeps the boot prefix, which holds executor instruction
-    // discovery's git_worktree_root lookups; those are not effects.
     assert!(!bodies(tail).iter().any(|b| matches!(
         b["kind"].as_str(),
         Some("tool.invoke" | "action.request" | "conversation.diagnostic")
-    ) && b["operation"] != "git_worktree_root"));
+    )));
 
     let source_row = before.lines().find(|line| line.contains(PNG)).unwrap();
     // A pre-reference session only needs the original accepted event with inline bytes.
@@ -574,20 +572,8 @@ fn saved_image_producers_stay_distinct_on_third_opening() {
     let last = completion["messages"].as_array().unwrap().last().unwrap();
     assert_eq!(last["role"], "user");
     assert_eq!(last["content"], FRESH);
-    let lookups: Vec<Value> = rows(tail)
-        .iter()
-        .map(decode)
-        .filter(|event| {
-            event["body"]["kind"] == "action.request"
-                && event["body"]["operation"] == "git_worktree_root"
-        })
-        .map(|event| event["body"]["id"].clone())
-        .collect();
     for row in rows(tail) {
         let event = decode(&row);
-        if lookups.contains(&event["body"]["id"]) {
-            continue;
-        }
         assert!(!matches!(
             event["body"]["kind"].as_str(),
             Some("action.request" | "action.result" | "basic-tools.file.execute")

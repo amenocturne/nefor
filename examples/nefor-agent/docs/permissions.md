@@ -30,6 +30,4 @@ further questions; what the agents in it do with their tools is judged call by c
 - **Commands** that `da`, a separate program, knows to be harmless: those that read, everyday
   Git including `push`, and Cargo builds. It asks a small local model about those it doesn't
   know. `config/classifier.lua` has its options; `--allow` adds a command.
-- **Creating and opening Git worktrees** is `create_worktree` and `open_worktree` in the
-  settings; both are "not sure" at first.
 - **A tool of your own** says it itself, in [`tools.lua`](../tools.lua).

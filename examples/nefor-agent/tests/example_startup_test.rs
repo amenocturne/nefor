@@ -131,7 +131,6 @@ async fn run_example(fixture: &str, args: &[&str]) -> std::process::Output {
     std::fs::create_dir_all(target.join("debug")).expect("plugin layout");
     for plugin in [
         "tool-gate",
-        "git-worktree",
         "basic-tools",
         "mag-plugin",
         "openai-provider",
@@ -189,7 +188,7 @@ async fn run_example(fixture: &str, args: &[&str]) -> std::process::Output {
         .env("NEFOR_DATA_DIR", &data);
     // Exec reads controls only once ready. Queue stop so session-open probes
     // finish through the real shutdown and flush handshake without a turn.
-    if fixture.starts_with("lost ") {
+    if fixture == "lost mag" {
         let controls = scratch.path().join("controls");
         std::fs::write(&controls, "{\"type\":\"stop\"}\n").unwrap();
         command.stdin(std::fs::File::open(controls).unwrap());
@@ -201,15 +200,13 @@ async fn run_example(fixture: &str, args: &[&str]) -> std::process::Output {
 
 #[tokio::test]
 async fn a_request_that_waits_for_a_program_that_ends_fails() {
-    for fixture in ["lost git-worktree", "lost mag"] {
-        let output = run_example(fixture, &["exec"]).await;
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        assert_eq!(output.stdout, b"fixture: the request heard of the loss\n");
-    }
+    let output = run_example("lost mag", &["exec"]).await;
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(output.stdout, b"fixture: the request heard of the loss\n");
 }
 
 #[tokio::test]

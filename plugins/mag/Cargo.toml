@@ -27,7 +27,6 @@ sha2 = "0.10"
 mlua = { workspace = true }
 tokio = { workspace = true }
 serde_json = { workspace = true }
-git-worktree-plugin = { path = "../git-worktree" }
 nefor-lua-executor = { path = "../../executor" }
 tempfile = "3"
 

@@ -14,7 +14,6 @@ import nefor.shell.{}
 import nefor.tools.{}
 import nefor.toolsets.{}
 import nefor.workflow.{}
-import nefor.worktree.{}
 
 // nefor.workflow: nodes, combining them, the Result channel.
 type Node<I, O> = nefor.workflow.Node<I, O>
@@ -70,14 +69,6 @@ let exit = nefor.process.exit
 let by_exit_code = nefor.process.by_exit_code
 let cwd = nefor.process.cwd
 let join = nefor.path.join
-
-// nefor.worktree: Git worktrees.
-type CreateSpec = nefor.worktree.CreateSpec
-type OpenSpec = nefor.worktree.OpenSpec
-type Worktree = nefor.worktree.Worktree
-type WorktreeError = nefor.worktree.WorktreeError
-let create = nefor.worktree.create
-let open = nefor.worktree.open
 
 // nefor.loop: doing something again until it is done.
 let repeat = nefor.loop.repeat

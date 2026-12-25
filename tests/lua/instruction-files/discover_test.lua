@@ -1,7 +1,6 @@
 -- Which AGENTS.md and CLAUDE.md files an agent hears of: when it asks, and when it
 -- first uses a folder.
 local eq = dofile(_repo_root .. "/tests/lua/conversation-manager/harness.lua").eq
-local library = require("libs.instruction-files")
 local display = require("nefor.instruction_display")
 local fs = nefor.fs
 local quote = require("nefor.shell").quote
@@ -24,12 +23,13 @@ end
 
 -- Git, which knows one repository.
 local git = { root = nil, fails = nil, asked = {} }
-local function git_root(folder, done)
+package.loaded["libs.instruction-files.git-root"] = function(folder, done)
   git.asked[#git.asked + 1] = folder
   if git.fails then return done(nil, { kind = "git_query", message = git.fails }) end
   done(git.root)
 end
-local function new() return library.new { git_root = git_root, most_files = 50 } end
+local library = require("libs.instruction-files")
+local function new() return library.new { most_files = 50 } end
 
 -- What is found for a path. `instructions` can remember what was read.
 local function discover(path, options, instructions)
@@ -98,7 +98,7 @@ end
 
 do -- each agent hears once of a folder, the first time that it uses it, and what it knows can be saved
   local saved = {}
-  local instructions = library.new { git_root = git_root, most_files = 50, on_learned = function(...) saved[#saved + 1] = table.pack(...) end }
+  local instructions = library.new { most_files = 50, on_learned = function(...) saved[#saved + 1] = table.pack(...) end }
   learn_read_file(instructions)
   local text
   local function uses(who, path, tool)

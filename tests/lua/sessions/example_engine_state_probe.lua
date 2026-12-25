@@ -36,12 +36,9 @@ local constructed_histories = {}
 local function observe(peer, payload)
   local env = nefor.json.decode(payload)
   local kind = type(env.body) == 'table' and env.body.kind
-  -- git-worktree and basic-tools take their own request lines. Instruction
-  -- discovery looks up the Git root at every opening; that is not an effect
-  -- of the history being reopened. Cancels and prepared-write traffic are not
+  -- basic-tools takes its own request lines. Cancels and prepared-write traffic are not
   -- counted.
-  if (peer == 'git-worktree' or peer == 'basic-tools') and env.operation ~= 'git_worktree_root'
-      and env.operation ~= 'capability.cancel' and not tostring(env.operation):match('^write%.') then
+  if peer == 'basic-tools' and env.operation ~= 'capability.cancel' and not tostring(env.operation):match('^write%.') then
     native_work[peer] = (native_work[peer] or 0) + 1
   end
   if type(kind) == 'string' and (kind == tool_protocol.capability_invoke.kind or tool_protocol.has_addressed_kind(kind, tool_protocol.capability_invoke)
@@ -244,8 +241,7 @@ local function observe_entry(row)
     lead_hosts[b.run_id] = true -- The newly started idle lead, not replayed work.
   elseif b.kind == provider_protocol.generate.kind or b.kind == 'mag.execute'
       or b.kind == 'mag.host.input' or b.kind == 'chat.tool.permission_request'
-      -- Instruction discovery's Git root lookups go through Actions under the executor.
-      or (b.kind == 'action.request' and b.operation ~= 'git_worktree_root')
+      or b.kind == 'action.request'
       or b.kind == tool_protocol.invoke.kind or b.kind == tool_protocol.capability_invoke.kind
       or tool_protocol.has_addressed_kind(b.kind, tool_protocol.prepare)
       or tool_protocol.has_addressed_kind(b.kind, tool_protocol.invoke) then
