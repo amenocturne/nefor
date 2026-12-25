@@ -51,7 +51,7 @@ function M.forget_activity(state, run_id)
       nodes[id] = with(node, { streams = {}, inputs = {}, outputs = {}, last_output = common.NONE,
         gave_nothing = common.NONE })
     end
-    return { nodes = nodes, arrivals = {}, firings = {}, capabilities = {} }
+    return { nodes = nodes, arrivals = {}, firings = {}, capabilities = {}, group_activity = {} }
   end)
 end
 

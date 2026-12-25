@@ -165,8 +165,8 @@ do -- the lead's own program is there for the whole session, and of it only what
   chat.mag("nodes_declared", { run_id = "lead", nodes = {
     { path = { "start" }, members = { "start" } }, { path = { "user" }, members = { "user" } },
     { path = { "lead" }, members = { "lead.nudges" } }, { path = { "lead", "llm" }, members = { "lead.llm" } },
-    { path = { "lead", "tools" }, members = { "lead.tools" } }, { path = { "result" }, members = { "result" } } } })
-  for _, id in ipairs { "start", "user", "lead.nudges", "lead.llm", "lead.tools", "result" } do
+    { path = { "lead", "tools" }, members = { "lead.tools", "lead.results" } }, { path = { "result" }, members = { "result" } } } })
+  for _, id in ipairs { "start", "user", "lead.nudges", "lead.llm", "lead.tools", "lead.results", "result" } do
     lead_node("actor_spawned", id, { factory = "nefor.factory." .. id:match("[^.]+$") })
     lead_node("actor_ready", id)
   end
@@ -187,14 +187,16 @@ do -- the lead's own program is there for the whole session, and of it only what
   lead_node("actor_idle", "lead.llm")
   lead_node("actor_busy", "lead.tools")
   chat.wait(3000)
-  eq(chat.sidebar(), { "● 05s lead", "✓ 02s llm", "● 03s tools" })
+  eq(chat.sidebar(), { "● 05s lead", "✓ 02s llm", "● 03s tools (2)" })
   lead_node("actor_idle", "lead.tools")
   lead.ends()
   chat.wait(1000)
-  eq(chat.sidebar(), { "○ idle lead", "✓ 02s llm", "✓ 03s tools" })
+  eq(chat.sidebar(), { "○ idle lead", "✓ 02s llm", "✓ 03s tools (2)" })
   chat.wait(60000)
   lead.starts()
-  eq(chat.sidebar()[1], "● 00s lead")
+  lead_node("actor_busy", "lead.tools")
+  chat.wait(1000)
+  eq(chat.sidebar(), { "● 01s lead", "✓ 02s llm", "● 01s tools (2)" })
 end
 
 do -- how a time is written, in three columns and in full
