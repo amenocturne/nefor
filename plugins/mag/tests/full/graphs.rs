@@ -481,6 +481,32 @@ compile_topology(|graph| => add_edges(graph, [
     assert!(error.contains(expected), "{error}");
 }
 
+/// The parts of a list belong together only when they come from the same case.
+#[test]
+fn cases_can_give_lists_of_different_lengths() {
+    for (case, expected) in [
+        ("Left", json!(["x", "x"])),
+        ("Right", json!(["x", "x", "x"])),
+    ] {
+        let source = format!(
+            r#"
+import core.types.{{Either}}
+import nefor.{{>>>, Node, branch, compile_graph, identity, on, sequence, source}}
+let copies: fn(String, List<String>) -> Node<String, List<String>> = |prefix, names| =>
+  sequence(map(|name| => identity<String>(str(prefix, name)), names))
+let given: Either<String, String> = Either.{case}("x")
+compile_graph(source("given", given) >>> branch("copies", [
+  on("Left", copies("left-", ["1", "2"])),
+  on("Right", copies("right-", ["1", "2", "3"])),
+]))
+"#
+        );
+        let host = mag();
+        host.start("run", &compile(&source).unwrap());
+        assert_eq!(host.result("run")["value"], expected);
+    }
+}
+
 #[test]
 fn a_nested_result_type_loads() {
     let host = mag();

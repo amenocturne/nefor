@@ -390,7 +390,7 @@ compile_graph(compose("all", compose("two", source("shared", 7), both), sink))
         let step = &route["transforms"][0];
         assert_eq!(step["constructor"], "Assemble");
         assert_eq!(step["value"]["slot"], slot);
-        assert_eq!(step["value"]["path"], json!([0]));
+        assert_eq!(step["value"]["path"], json!([2, 0]));
     }
 }
 

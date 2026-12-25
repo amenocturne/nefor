@@ -65,21 +65,21 @@ let assemblies: fn(List<Transform>) -> List<Assembly> = |steps| => flat_map(
   steps,
 )
 
-// Several products can be on their way to one input. What follows an Assemble
-// says which of them its slot is a part of, so the path is made of that.
+// Several products can be on their way to one input. How many slots one has and what
+// follows its Assemble say which of them a slot is a part of, so the path is made of that.
 let with_paths: fn(List<Transform>) -> List<Transform> = |steps| =>
   if is_empty(steps) then [] else {
     let rest = remove_at(steps, 0)
     let assembly = assemblies([first(steps)])
     let step = if is_empty(assembly) then first(steps) else {
-      let path = flatten([[count(rest)], flat_map(place, rest)])
+      let path = flatten([[count(first(assembly).inputs), count(rest)], flat_map(place, rest)])
       Transform.Assemble(assoc(first(assembly), "path", path))
     }
     concat([step], with_paths(rest))
   }
 
 let place: fn(Transform) -> List<Int> = |step| => match step {
-  case Assemble(assembly) => [assembly.slot],
+  case Assemble(assembly) => [count(assembly.inputs), assembly.slot],
   case Project(projection) => [projection.index],
   // -2 is no slot, so a constructor's number isn't taken for one.
   case Pack(alternative) => concat([-2], flatten(indexed_map(
