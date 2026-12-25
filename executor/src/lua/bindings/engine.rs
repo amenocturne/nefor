@@ -24,7 +24,6 @@ pub(crate) fn install(lua: &Lua, nefor: &Table) -> mlua::Result<()> {
     engine.set("defer", lua.create_function(defer)?)?;
     engine.set("send", lua.create_function(send)?)?;
     engine.set("try_send", lua.create_function(try_send)?)?;
-    engine.set("try_send_indexed", lua.create_function(try_send_indexed)?)?;
     engine.set("check_frame", lua.create_function(check_frame)?)?;
     engine.set("check_log_entry", lua.create_function(check_log_entry)?)?;
     engine.set("publish", lua.create_function(publish_batch)?)?;
@@ -97,14 +96,12 @@ fn message(
     Ok(one_line(payload).map(|payload| (target, payload)))
 }
 
-/// Send the message; returns its position in the log.
-fn send_message(
-    lua: &Lua,
-    function: &str,
-    args: &[Value],
-) -> mlua::Result<Result<usize, NotOneLine>> {
+fn send_message(lua: &Lua, function: &str, args: &[Value]) -> mlua::Result<Result<(), NotOneLine>> {
     match message(function, args)? {
-        Ok((target, payload)) => publish(lua, &[LogEntry::now(target, payload)]).map(Ok),
+        Ok((target, payload)) => {
+            publish(lua, &[LogEntry::now(target, payload)])?;
+            Ok(Ok(()))
+        }
         Err(error) => Ok(Err(error)),
     }
 }
@@ -112,31 +109,23 @@ fn send_message(
 fn checked<T>(
     lua: &Lua,
     result: Result<T, NotOneLine>,
-) -> mlua::Result<(Option<T>, Option<Failure>)> {
+) -> mlua::Result<(Option<bool>, Option<Failure>)> {
     Ok(match result {
-        Ok(value) => (Some(value), None),
+        Ok(_) => (Some(true), None),
         Err(error) => (None, Some(failure(lua, NotOneLine::CODE, error)?)),
     })
 }
 
 fn send(lua: &Lua, args: Variadic<Value>) -> mlua::Result<()> {
-    send_message(lua, "send", &args)?.map_err(mlua::Error::external)?;
-    Ok(())
+    send_message(lua, "send", &args)?.map_err(mlua::Error::external)
 }
 
 fn try_send(lua: &Lua, args: Variadic<Value>) -> mlua::Result<(Option<bool>, Option<Failure>)> {
-    checked(lua, send_message(lua, "try_send", &args)?.map(|_| true))
-}
-
-fn try_send_indexed(
-    lua: &Lua,
-    args: Variadic<Value>,
-) -> mlua::Result<(Option<usize>, Option<Failure>)> {
-    checked(lua, send_message(lua, "try_send_indexed", &args)?)
+    checked(lua, send_message(lua, "try_send", &args)?)
 }
 
 fn check_frame(lua: &Lua, args: Variadic<Value>) -> mlua::Result<(Option<bool>, Option<Failure>)> {
-    checked(lua, message("check_frame", &args)?.map(|_| true))
+    checked(lua, message("check_frame", &args)?)
 }
 
 fn log_entry(lua: &Lua, row: Value) -> mlua::Result<Result<LogEntry, Failure>> {

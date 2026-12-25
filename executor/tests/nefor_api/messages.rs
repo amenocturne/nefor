@@ -10,7 +10,7 @@ fn every_way_to_send_appends_a_row_that_readers_get() {
         assert(row.ts:match("^%d%d%d%d%-%d%d%-%d%dT%d%d:%d%d:%d%d%.%d%d%dZ$"))
         got[#got + 1] = ("%d %s %s %s"):format(position, row.origin, row.target, row.payload)
         if position < 7 then return end
-        assert(table.concat(got, "|") == '1 step nil plain|2 step peer   {"raw": "ø"}  \0tail|3 step nil |4 step x indexed|'
+        assert(table.concat(got, "|") == '1 step nil plain|2 step peer   {"raw": "ø"}  \0tail|3 step nil |4 step x to one|'
           .. "5 saved nil first|6 engine y last|7 step nil end", table.concat(got, "|"))
         finish()
       end)
@@ -18,8 +18,8 @@ fn every_way_to_send_appends_a_row_that_readers_get() {
       engine.send('  {"raw": "ø"}  \0tail\n', "peer")
       local ok, err = engine.try_send("", nil)
       assert(ok == true and err == nil)
-      ok, err = engine.try_send_indexed("indexed", "x", "ignored")
-      assert(ok == 4 and err == nil)
+      ok, err = engine.try_send("to one", "x", "ignored")
+      assert(ok == true and err == nil)
       ok, err = engine.publish {
         { ts = engine.now(), origin = "saved", payload = "first" },
         { ts = engine.now(), origin = "engine", target = "y", payload = "last" },
@@ -35,7 +35,7 @@ fn a_message_with_a_newline_inside_is_refused_and_not_sent() {
     run(r#"
       local engine = nefor.engine
       nefor.bus.on_entry(function(row, position) assert(position == 1 and row.payload == "fine"); finish() end)
-      for _, try in ipairs { engine.try_send, engine.try_send_indexed, engine.check_frame } do
+      for _, try in ipairs { engine.try_send, engine.check_frame } do
         local ok, err = try("a\nb\n", "peer")
         assert(ok == nil and err.code == "invalid_framing" and err.message == "invalid_framing: embedded LF")
       end
@@ -54,7 +54,7 @@ fn a_wrong_argument_raises_and_says_which() {
       for message, call in pairs {
         ["nefor.engine.send: payload required"] = { engine.send },
         ["nefor.engine.try_send: payload must be a string (got integer)"] = { engine.try_send, 12 },
-        ["nefor.engine.try_send_indexed: target must be a string or nil (got boolean)"] = { engine.try_send_indexed, "x", false },
+        ["nefor.engine.try_send: target must be a string or nil (got boolean)"] = { engine.try_send, "x", false },
         ["nefor.engine.check_frame: a name must not be empty"] = { engine.check_frame, "x", "" },
         ["publish expects a dense array"] = { engine.publish, { [2] = {} } },
         ["nefor.engine.defer: callback must be a function"] = { engine.defer, "x" },
