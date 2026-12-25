@@ -8,7 +8,8 @@
 --   4. the sidebar, when it has the focus (sidebar.lua)
 --   5. scrolling (`scrolling` below)
 --
--- Letters go to none of them while the input has the focus: the terminal types them.
+-- Letters go to none of them while the input has the focus: the terminal types them. The
+-- prompt gets those that the terminal sent before it knew of the focus.
 --
 -- A list has bindings. Each says which keys it is for (`on`), what they do (`run`) and its lines
 -- in the help popup (`help`). One without `run` is for keys that are handled elsewhere.
@@ -134,7 +135,7 @@ function M.pressed(msg, state)
   end
   if state.focus == "sidebar" and not state.popup and SIDEBAR[kind] then return SIDEBAR[kind](msg, state) end
   if SCROLLING[kind] then return SCROLLING[kind](msg, state) end
-  return state, {}
+  return prompt.type_late(kind, state) or state, {}
 end
 
 -- === The help popup ===

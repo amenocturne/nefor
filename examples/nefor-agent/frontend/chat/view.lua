@@ -16,6 +16,7 @@ local clock = require("frontend.chat.clock")
 local chat_format = require("frontend.chat.chat_format")
 local entries = require("frontend.chat.entries")
 local popups = require("frontend.chat.popups")
+local prompt = require("frontend.chat.prompt")
 local queued_input = require("frontend.chat.queued_input")
 local quit = require("frontend.chat.quit")
 local run_panel = require("frontend.chat.run_panel")
@@ -91,10 +92,7 @@ end
 
 local function input(state)
   local switching = state.opening ~= nil
-  -- While the input has the focus the terminal keeps what is typed to it. A popup and the
-  -- sidebar need those keys, so they take the focus away.
-  local popup_needs_keys = state.popup and state.popup.variant ~= "help"
-  local focused = not switching and not popup_needs_keys and state.focus == "prompt"
+  local focused = prompt.has_focus(state)
   local highlighted = focused or state.rewind_notice ~= nil
   return prompt_widget.view {
     -- The nefor program keeps this terminal alive between engines. Unmount the old draft

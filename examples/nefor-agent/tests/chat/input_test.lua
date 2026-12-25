@@ -129,6 +129,16 @@ do -- while the sidebar has the keys, the input says how to come back
   eq(chat.widget("input").focused, false)
   chat.press("shift_tab")
   eq(chat.widget("input").focused, true)
+
+  -- What is typed before the terminal has drawn that comes as keys, and isn't lost.
+  chat.types("write")
+  chat.press("tab", "a")
+  eq(chat.state.input_value, "write")
+  chat.press("tab", "space", "é")
+  eq({ chat.state.input_value, chat.commands },
+    { "write é", { { kind = "set_value", key = "input", expected = "write ", value = "write é" } } })
+  chat.press("ctrl_x", "f5")
+  eq(chat.state.input_value, "write é")
 end
 
 -- === Completion ===

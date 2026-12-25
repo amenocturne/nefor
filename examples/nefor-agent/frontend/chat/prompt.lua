@@ -23,6 +23,21 @@ function M.take(msg, state)
   })
 end
 
+-- While the input has the focus the terminal keeps what is typed to it. A popup and the
+-- sidebar need those keys, so they take the focus away.
+function M.has_focus(state)
+  local popup_needs_keys = state.popup and state.popup.variant ~= "help"
+  return state.opening == nil and not popup_needs_keys and state.focus == "prompt"
+end
+
+-- A letter that was typed right after the input got the focus: the terminal didn't know that
+-- yet, and sent the key. Returns nothing for any other key.
+function M.type_late(key, state)
+  local letter = key == "key.space" and " " or key:match("^key%.(.+)$")
+  if utf8.len(letter) ~= 1 or not M.has_focus(state) then return nil end
+  return M.take({ kind = "input.changed", value = state.input_value .. letter }, state)
+end
+
 -- The tool calls that `/raw` completes to have changed.
 function M.refresh_completion(state)
   if not state.completion then return state end

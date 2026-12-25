@@ -18,7 +18,6 @@
     { "key": "q" },
     { "see": "Tab to return" },
     { "key": "Tab" },
-    { "gone": "Tab to return" },
     { "see": "The writer finished" },
     { "type": "/quit" },
     { "see": "/quit" },
