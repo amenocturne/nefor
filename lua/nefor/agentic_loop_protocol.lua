@@ -8,7 +8,8 @@ return {
   turn_requests = message("agentic_loop.turn_requests"),
   request_failed = message("agentic_loop.request_failed"), -- request_id, error
 
-  -- Both name run_id and request_ids. The end carries the request failure,
+  -- Both name run_id and request_ids, and the beginning also the run_name and the
+  -- conversation_id of the agent that started it. The end carries the request failure,
   -- if any, and only a deferred lead result carries text for another turn.
   workflow_started = message("workflow.started"),
   workflow_ended = message("workflow.ended"),

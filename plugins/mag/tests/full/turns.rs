@@ -18,12 +18,12 @@ fn program(tools: &[&str], workflow: &str) -> Value {
         r#"
 import core.types.{{Option, Result}}
 import nefor.{{
-  >>>, AgentConfig, AgentError, FixedModel, Model, TextAnswer, ToolApprovalPolicy, Toolset, agent,
+  >>>, AgentConfig, AgentError, Compaction, FixedModel, Model, TextAnswer, ToolApprovalPolicy, Toolset, agent,
   compile_graph, source
 }}
 let config = AgentConfig {{
   model: Model.Fixed(FixedModel {{provider: "mock-provider", model: "mock-model", reasoning_effort: Option.None}}),
-  role: Option.None, system: "Work.", corrections: 1, compacts: false,
+  role: Option.None, system: "Work.", corrections: 1, compaction: Compaction.Never,
   toolset: Toolset {{policy: ToolApprovalPolicy.Default, tools: {}}},
 }}
 {workflow}"#,
@@ -68,7 +68,8 @@ fn ended(host: &Stage, call: &Event, result: Value) -> bool {
 }
 
 fn workflow_result(text: &str) -> Value {
-    json!({"before": "", "text": text, "after": "", "output_path": {"present": false, "value": ""}})
+    json!({"run_id": "child", "stopped_by_user": false, "before": "", "text": text, "after": "",
+        "output_path": {"present": false, "value": ""}})
 }
 
 /// What a model is told in this request, as `role: content`.
@@ -193,18 +194,18 @@ import nefor.agent as parts
 import nefor.artifact.{compile}
 import nefor.graph.{add_edges, output}
 import nefor.graph.named.{edge, input_alternative, subgraph, whole_output}
-import nefor.nudges.{NudgesConfig}
+import nefor.nudges.{NudgesConfig, Said}
 type Ended = Final(TextAnswer) | Failed(nefor.Failure) | Cancelled(Unit)
 let reader = parts.agent_with_ports("worker", config, NudgesConfig {waits_for_workflows: true})
 let task = source("task", "Start")
 let later = script("later", ShellScriptParams {script: "", cwd: ".", timeout: Timeout.Seconds(30)}) *>
-  source("hint", "And be brief.")
+  source("hint", Said {text: "And be brief.", submission_ids: []})
 let ended = output<Ended>("ended")
 let ways = ["Final", "Failed", "Cancelled"]
 let end = subgraph(ended, map(|way| => input_alternative(way, ended, way), ways), [])
 compile(|graph| => add_edges(graph, concat([
   edge(subgraph(task, [], [whole_output("text", task)]), "text", reader, "Prompt"),
-  edge(subgraph(later, [], [whole_output("text", later)]), "text", reader, "Nudge"),
+  edge(subgraph(later, [], [whole_output("said", later)]), "said", reader, "Nudge"),
 ], map(|way| => edge(reader, way, end, way), ways))))"#,
     );
     host.start("run", &program);

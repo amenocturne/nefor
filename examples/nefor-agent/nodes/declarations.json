@@ -199,6 +199,7 @@
       "nefor.nudges.Cancelled"
     ],
     "params": {
+      "llm": "string",
       "waits_for_workflows": "bool"
     }
   },

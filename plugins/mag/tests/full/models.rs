@@ -15,9 +15,9 @@ fn agents(model: &str, ids: &[&str]) -> Value {
     let source = format!(
         r#"
 import core.types.{{Option, Result}}
-import nefor.{{>>>, AgentConfig, AgentError, FixedModel, Model, Node, TextAnswer, ToolApprovalPolicy, Toolset, agent, compile_graph, source}}
+import nefor.{{>>>, AgentConfig, AgentError, Compaction, FixedModel, Model, Node, TextAnswer, ToolApprovalPolicy, Toolset, agent, compile_graph, source}}
 let config = AgentConfig {{
-  model: Model.{model}, role: Option.None, system: "Work.", corrections: 0, compacts: false,
+  model: Model.{model}, role: Option.None, system: "Work.", corrections: 0, compaction: Compaction.Never,
   toolset: Toolset {{policy: ToolApprovalPolicy.Default, tools: []}},
 }}
 let worker<I>: fn(String) -> Node<I, Result<AgentError, TextAnswer>> = |id| => agent<I, TextAnswer>(id, config)
@@ -98,7 +98,7 @@ fn a_graph_can_choose_the_model_while_it_runs() {
     let program = compile(
         r#"
 import core.types.{Option}
-import nefor.{AgentConfig, Failure, Model, TextAnswer, ToolApprovalPolicy, Toolset, source}
+import nefor.{AgentConfig, Compaction, Failure, Model, TextAnswer, ToolApprovalPolicy, Toolset, source}
 import nefor.agent as parts
 import nefor.artifact.{compile}
 import nefor.graph.{add_edges, output}
@@ -108,7 +108,7 @@ import core.map.{empty}
 import nefor.turn.{GenerationSelection}
 import nefor.contracts.{OptionalIdentifier}
 let config = AgentConfig {
-  model: Model.Profile("current"), role: Option.None, system: "Work.", corrections: 0, compacts: false,
+  model: Model.Profile("current"), role: Option.None, system: "Work.", corrections: 0, compaction: Compaction.Never,
   toolset: Toolset {policy: ToolApprovalPolicy.Default, tools: []},
 }
 let worker = parts.agent_with_ports("worker", config, NudgesConfig {waits_for_workflows: true})

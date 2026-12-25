@@ -858,12 +858,13 @@ fn an_agent_has_the_tools_and_the_checks_that_its_config_asks_for() {
         r#"
 import core.types.{Option}
 import nefor.basics.{==}
-import nefor.{AgentConfig, FixedModel, Model, TextAnswer, ToolApprovalPolicy, Toolset, agent}
+import nefor.{AgentConfig, Compaction, FixedModel, Model, TextAnswer, ToolApprovalPolicy, Toolset, agent}
 type Nested {label: String}
 type Record {nested: Nested}
 let config: fn(ToolApprovalPolicy, String) -> AgentConfig = |policy, tool| => AgentConfig {
   model: Model.Profile("some"), role: Option.Some("worker"), system: "Work.", corrections: 3,
-  toolset: Toolset {policy: policy, tools: [tool]}, compacts: tool == "lookup",
+  toolset: Toolset {policy: policy, tools: [tool]},
+  compaction: if tool == "lookup" then Compaction.BeforeFull else Compaction.Never,
 }
 artifact {
   text: agent<String, TextAnswer>("text", config(ToolApprovalPolicy.ReadOnly, "start-child")),
@@ -948,7 +949,7 @@ fn nefor_facade_exports_exact_authoring_allowlist() {
             Some(name.to_owned())
         })
         .collect();
-    let expected: std::collections::BTreeSet<_> = "Node compile_graph source identity discard >>> compose *> then <* before &&& fanout *** parallel keep_left sequence node_named rename lift and_then >=> result_map map_error branch on otherwise wrap TextAnswer ProviderInput Failure AgentError ToolApprovalPolicy Toolset Timeout ProcessExited ProcessSignaled ProcessTermination ProcessResult ShellScriptParams script ProcessExecParams exec exit by_exit_code cwd join repeat ToolCall ToolCalls ToolHandle tool_call tools read_only_tools general_tools Model FixedModel AgentConfig agent".split_whitespace().map(str::to_owned).collect();
+    let expected: std::collections::BTreeSet<_> = "Node compile_graph source identity discard >>> compose *> then <* before &&& fanout *** parallel keep_left sequence node_named rename lift and_then >=> result_map map_error branch on otherwise wrap TextAnswer ProviderInput Failure AgentError ToolApprovalPolicy Toolset Timeout ProcessExited ProcessSignaled ProcessTermination ProcessResult ShellScriptParams script ProcessExecParams exec exit by_exit_code cwd join repeat ToolCall ToolCalls ToolHandle tool_call tools read_only_tools general_tools Model FixedModel AgentConfig agent Compaction".split_whitespace().map(str::to_owned).collect();
     assert_eq!(actual, expected);
     for name in [
         "Task",

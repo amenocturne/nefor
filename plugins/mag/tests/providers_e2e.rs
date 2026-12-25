@@ -328,7 +328,7 @@ async fn fake_server(kind: ProviderKind, listener: TcpListener) {
 const SOURCE: &str = r#"
 import core.types.{Option}
 import nefor.{
-  >>>, AgentConfig, FixedModel, Model, TextAnswer, ToolApprovalPolicy, Toolset, agent, compile_graph,
+  >>>, AgentConfig, Compaction, FixedModel, Model, TextAnswer, ToolApprovalPolicy, Toolset, agent, compile_graph,
   source
 }
 type Task {prompt: String}
@@ -339,7 +339,7 @@ compile_graph(source("task", Task {prompt: "say done"}) >>> agent<Task, TextAnsw
   system: "Do what you are asked to.",
   toolset: Toolset {policy: ToolApprovalPolicy.Default, tools: ["echo"]},
   corrections: 0,
-  compacts: false,
+  compaction: Compaction.Never,
 }))"#;
 
 async fn load(

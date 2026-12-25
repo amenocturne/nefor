@@ -68,7 +68,12 @@ return require("nodes.ports") {
   name = "llm",
   outputs = { "ToolCalls", "Final", "Failed", "Cancelled" },
 
-  open = function(node)
+  -- The lead's conversation goes on when the session is opened again.
+  remembers = {
+    [conversation.opened.kind] = function(memory, opened) memory[opened.conversation_id] = true end,
+  },
+
+  open = function(node, memory)
     node.state = {
       model = nil,      -- the one that is asked next, …
       asked = nil,      -- … and the one that was asked last
@@ -81,7 +86,7 @@ return require("nodes.ports") {
     node.state.model, no_model = chosen_model.first(node)
     system, no_system = node.services.system_prompt(node.config, node.run_id, node.node_id)
     node.state.problem = no_model or no_system
-    if system then
+    if system and not memory[node.id] then
       return { conversation.opened { conversation_id = node.id, run_id = node.run_id,
         principal = node.context.principal, system = system } }
     end

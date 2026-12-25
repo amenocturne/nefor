@@ -6,6 +6,7 @@
 import nefor.agent.{}
 import nefor.llm.{}
 import nefor.branch.{}
+import nefor.compact.{}
 import nefor.contracts.{}
 import nefor.path.{}
 import nefor.process.{}
@@ -90,3 +91,4 @@ type Model = nefor.llm.Model
 type FixedModel = nefor.llm.FixedModel
 type AgentConfig = nefor.agent.AgentConfig
 let agent = nefor.agent.agent
+type Compaction = nefor.compact.Compaction

@@ -10,13 +10,14 @@
 //                         └─> Final, Failed, Cancelled
 //
 // The results come back to the same llm node, so it goes on with the same conversation. An
-// agent that 'compacts' has one more node, between nudges and llm (nefor.compact). A
+// agent with a 'compaction' has one more node, between nudges and llm (nefor.compact). A
 // workflow doesn't use this module directly: a configuration wraps 'agent' in a module that
 // names its own models (examples/nefor-agent/mag/lib/agents.mag).
 import core.types.{Either, Option, Result}
 import nefor.answer.{answers_in_text, check, task}
 import nefor.basics.{==, distinct, is_empty, type_of}
 import nefor.branch.{branch_unnamed, on, wrap}
+import nefor.compact.{Compaction}
 import nefor.compact as compact_node
 import nefor.contracts.{AgentError, TextAnswer, Toolset}
 import nefor.graph.{Edge, Node, actor_ids, boundary, input_with_steps, logical_node, port_of}
@@ -36,15 +37,16 @@ import nefor.workflow.{>>>, identity}
 // What one agent is. 'role' names a prompt of the configuration, and 'system' are the agent's
 // own instructions, which follow it. The toolset is the tools that it may call, together with
 // the approval policy its calls are decided under. An agent whose answer doesn't have the type
-// O hears what is wrong with it, at most 'corrections' times. One that 'compacts' has its
-// conversation shortened before it is full, and can ask for that with the tool self_compact.
+// O hears what is wrong with it, at most 'corrections' times. With the 'compaction' BeforeFull
+// its conversation is shortened before it is full, and it can ask for that with the tool
+// self_compact.
 type AgentConfig {
   model: Model,
   role: Option<String>,
   system: String,
   toolset: Toolset,
   corrections: Int,
-  compacts: Bool,
+  compaction: Compaction,
 }
 
 type Answer<O> = Result<AgentError, O>
@@ -117,13 +119,13 @@ let one_task<O>: fn(String, AgentConfig) -> Node<String, Answer<O>> = |id, confi
 }
 
 // The agent with a port for everything that can be said to it and that it says. It goes on
-// after an answer, when something else is said to it.
+// after an answer, when something else is said to it. With a compaction it also has the port
+// Compact.
 let agent_with_ports: fn(String, AgentConfig, NudgesConfig) -> NamedNode =
   |id, config, nudging| => {
-    let toolset = if config.compacts then with_tool("self_compact", config.toolset) else {
-      config.toolset
-    }
-    let nudges = nudges_node.nudges(str(id, ".nudges"), nudging)
+    let toolset = if config.compaction == Compaction.BeforeFull then {
+      with_tool("self_compact", config.toolset)
+    } else config.toolset
     let llm = llm_node.llm(
       str(id, ".llm"),
       config.model,
@@ -131,15 +133,15 @@ let agent_with_ports: fn(String, AgentConfig, NudgesConfig) -> NamedNode =
       config.system,
       toolset,
     )
+    let nudges = nudges_node.nudges(str(id, ".nudges"), llm.backing.id, nudging)
     let tools = agent_tools(str(id, ".tools"), toolset)
-    let to_model = if config.compacts then by_way_of_compact(id, config.model, nudges, llm) else {
-      straight(nudges, llm)
+    let to_model = if config.compaction == Compaction.Never then straight(nudges, llm) else {
+      by_way_of_compact(id, config.model, nudges, llm)
     }
-    let whole = network(id, [
+    let whole = network(id, concat([
       input_port("Prompt", nudges, "Prompt"),
       input_port("Nudge", nudges, "Nudge"),
-      to_model.options,
-    ], [
+    ], to_model.ports), [
       output_port("Final", nudges, "Final"),
       output_port("Failed", nudges, "Failed"),
       output_port("Cancelled", nudges, "Cancelled"),
@@ -158,11 +160,11 @@ let agent_with_ports: fn(String, AgentConfig, NudgesConfig) -> NamedNode =
   }
 
 // How messages come from nudges to llm: the edges, the nodes between the two as steps for a
-// person, and who has to know which model comes next.
-type ToModel {options: InputPort, edges: List<Edge>, steps: List<LogicalNode>}
+// person, and the ports that they add to the agent.
+type ToModel {ports: List<InputPort>, edges: List<Edge>, steps: List<LogicalNode>}
 
 let straight: fn(NamedNode, NamedNode) -> ToModel = |nudges, llm| => ToModel {
-  options: input_port("Options", llm, "Options"),
+  ports: [input_port("Options", llm, "Options")],
   edges: [edge(nudges, "Out", llm, "Messages")],
   steps: [],
 }
@@ -171,7 +173,7 @@ let by_way_of_compact: fn(String, Model, NamedNode, NamedNode) -> ToModel =
   |id, model, nudges, llm| => {
     let compact = compact_node.compact(str(id, ".compact"), llm.backing.id, model)
     ToModel {
-      options: input_port("Options", compact, "Options"),
+      ports: [input_port("Options", compact, "Options"), input_port("Compact", compact, "Compact")],
       edges: [
         edge(nudges, "Out", compact, "Messages"),
         edge(compact, "Out", llm, "Messages"),

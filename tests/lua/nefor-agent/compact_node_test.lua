@@ -15,14 +15,16 @@ local function agent(policy)
   local node = { asked = nil, given = nil, asks = 0 }
   local firings = 0
   local receive = compact.new(function(message)
-    if message.kind ~= "graph.node.done" then
+    if message.kind == "conversation.added" then
+      node.written_down = message
+    elseif message.kind ~= "graph.node.done" then
       node.asked, node.asks = message, node.asks + 1
-      return
+    else
+      assert(not node.given, "a firing has one answer")
+      assert(not message.error, message.error)
+      node.given = {}
+      for _, output in ipairs(message.outputs) do node.given[output.wire:match("[^.]+$")] = output.value end
     end
-    assert(not node.given, "a firing has one answer")
-    assert(not message.error, message.error)
-    node.given = {}
-    for _, output in ipairs(message.outputs) do node.given[output.wire:match("[^.]+$")] = output.value end
   end, { compaction_policy = policy or THRESHOLDS })
 
   local function fire(constructor, value)
@@ -39,6 +41,7 @@ local function agent(policy)
     fire("Messages", { turn = node.turn, messages = { ... } })
   end
   function node.options(options) fire("Options", options) end
+  function node.compact() fire("Compact", nil) end
   function node.prepared(outcome)
     receive { kind = "conversation.compaction.prepared", request_id = node.asked.request_id, outcome = outcome }
   end
@@ -54,6 +57,9 @@ local function agent(policy)
   end
   function node.hear(message) receive(message) end
   function node.stop() receive { kind = "conversation.turn_stopped", turn = node.turn } end
+  function node.interrupt()
+    receive { kind = "graph.node.cancel", reason = "interrupt", run_id = "run", node_id = "reader.compact" }
+  end
   function node.close()
     receive { kind = "graph.node.cancel", reason = "retired", run_id = "run", node_id = "reader.compact" }
   end
@@ -117,11 +123,12 @@ gets_full()
 node.event("compacted", { checkpoint = {} })
 node.next(95, said("too much"))
 eq(node.given.Failed.code, "compaction_no_progress")
--- It isn't given up for good, and what didn't go on goes now.
+eq(texts(node.written_down.messages), "too much")
+-- It isn't given up for good, and what didn't go on is a part of the conversation already.
 node.next(95, said("try again"))
 node.compacts()
 node.event("compacted", { checkpoint = {} })
-eq(texts(node.given.Out.messages), "too much | try again")
+eq(texts(node.given.Out.messages), "try again")
 
 -- A compaction that fails at the hard limit ends the turn, and is tried again in the next one.
 node.next(10, said("better"))
@@ -129,9 +136,10 @@ gets_full()
 node.event("failed", FAILED)
 eq(node.given.Failed.message, "the service is away")
 eq(node.given.Failed.outcome, nil)
+eq(texts(node.written_down.messages), "one more")
 gets_full()
 node.event("compacted", { checkpoint = {} })
-eq(texts(node.given.Out.messages), "one more | one more")
+eq(texts(node.given.Out.messages), "one more")
 
 -- The model asks for one itself. Its results come in the order of its calls.
 node = agent()
@@ -189,6 +197,38 @@ node.close()
 eq(node.asked.kind, "conversation.provider.cancel")
 node.hear(node.asked)
 eq(node.given, nil)
+eq(texts(node.written_down.messages), "last")
+
+-- The user asks for one between two turns. Nobody waits for it, except what is said meanwhile.
+for _, policy in ipairs { THRESHOLDS, { kind = "Disabled" } } do
+  for _, event in ipairs { "compacted", "failed" } do
+    node = agent(policy)
+    node.compact()
+    eq(next(node.given), nil)
+    eq(node.asked.kind, "conversation.provider.compact")
+    node.compaction = node.asked.request_id
+    node.given = nil
+    node.event(event, FAILED)
+    eq(node.given, nil)
+
+    node.compact()
+    node.compaction = node.asked.request_id
+    node.messages(said("meanwhile"))
+    eq(node.given, nil)
+    node.event(event, FAILED)
+    if policy == THRESHOLDS then node.prepared { kind = "Ready", regular_window = 100 } end
+    eq(texts(node.given.Out.messages), "meanwhile")
+  end
+end
+-- It can be stopped like a turn.
+node.compact()
+node.interrupt()
+eq(node.asked.kind, "conversation.provider.cancel")
+node.given = nil
+node.hear(node.asked)
+eq(node.given, nil)
+node.messages(said("go on"))
+eq(texts(node.given.Out.messages), "go on")
 
 -- What the provider can't say ends the turn.
 node = agent()

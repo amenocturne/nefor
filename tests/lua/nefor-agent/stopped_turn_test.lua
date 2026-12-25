@@ -22,7 +22,7 @@ local EDGES = {
   ["tools.Results"] = { "nudges", "Results" },
 }
 local PARAMS = {
-  nudges = { waits_for_workflows = false },
+  nudges = { llm = "reader.llm", waits_for_workflows = false },
   compact = { llm = "reader.llm", model = { constructor = "Profile", value = "current" } },
   llm = { model = { constructor = "Profile", value = "current" }, tools = {}, system = "Be brief.",
     role = { constructor = "None" }, tool_approval_policy = { constructor = "Default" } },

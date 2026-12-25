@@ -8,9 +8,12 @@ import nefor.llm.{Round}
 import nefor.tools.{ToolResult}
 import nefor.turn.{WorkflowResult}
 
+// What a user says. Whoever takes it down gives it an id, to find it again in the conversation.
+type Said {text: String, submission_ids: List<String>}
+
 type NudgesInput =
   | Prompt(String)
-  | Nudge(String)
+  | Nudge(Said)
   | Notice(String)
   | Results(List<ToolResult>)
   | WorkflowResult(WorkflowResult)
@@ -20,12 +23,16 @@ type NudgesInput =
 
 // With 'waits_for_workflows' a turn isn't over while a workflow runs that the model started.
 type NudgesConfig {waits_for_workflows: Bool}
+type NudgesParams {llm: String, waits_for_workflows: Bool}
 
-// Out is for the model. The other outputs say how the turn ended.
-let nudges: fn(String, NudgesConfig) -> NamedNode = |id, config| =>
-  node_with_ports<NudgesInput, _>(id, "nudges", [], config, [
+// Out is for the model. The other outputs say how the turn ended. 'llm' is the id of the llm
+// node, whose conversation this is.
+let nudges: fn(String, String, NudgesConfig) -> NamedNode = |id, llm, config| => {
+  let params = NudgesParams {llm: llm, waits_for_workflows: config.waits_for_workflows}
+  node_with_ports<NudgesInput, _>(id, "nudges", [], params, [
     gives<Round>("Out"),
     gives<TextAnswer>("Final"),
     gives<Failure>("Failed"),
     gives<Unit>("Cancelled"),
   ])
+}

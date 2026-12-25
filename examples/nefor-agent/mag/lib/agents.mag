@@ -2,6 +2,7 @@
 // it has. The rest is the same for all of them.
 import core.types.{Option}
 import nefor.agent.{}
+import nefor.compact.{Compaction}
 import nefor.contracts.{}
 import nefor.graph.{}
 import nefor.llm.{}
@@ -33,5 +34,7 @@ let agent<I, O>: fn(
     toolset: config.toolset,
     // Two settings of config/settings.lua. A program can read what actors.lua passes on.
     corrections: host_input("answer_corrections", type_tag<Int>()),
-    compacts: host_input("agents_compact", type_tag<Bool>()),
+    compaction: if host_input("agents_compact", type_tag<Bool>()) then Compaction.BeforeFull else {
+      Compaction.Never
+    },
   })

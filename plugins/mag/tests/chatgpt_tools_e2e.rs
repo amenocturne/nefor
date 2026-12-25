@@ -337,7 +337,7 @@ async fn chatgpt_projects_stale_allowlist_and_returns_tool_result_through_gate()
     let source = r#"
 import core.types.{Option}
 import nefor.{
-  >>>, AgentConfig, FixedModel, Model, TextAnswer, ToolApprovalPolicy, Toolset, agent, compile_graph,
+  >>>, AgentConfig, Compaction, FixedModel, Model, TextAnswer, ToolApprovalPolicy, Toolset, agent, compile_graph,
   source
 }
 type InvestigationInput {prompt: String}
@@ -352,7 +352,7 @@ let answer = agent<InvestigationInput, TextAnswer>("answer", AgentConfig {
     policy: ToolApprovalPolicy.Default, tools: ["read_file", "unavailable_fixture_tool"],
   },
   corrections: 0,
-  compacts: false,
+  compaction: Compaction.Never,
 })
 compile_graph(source("task", InvestigationInput {prompt: "read fixture"}) >>> answer)
 "#;

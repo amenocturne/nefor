@@ -1,6 +1,6 @@
 import core.types.{Option}
 import nefor.{
-  >>>, AgentConfig, Model, TextAnswer, ToolApprovalPolicy, Toolset, agent, compile_graph, source
+  >>>, AgentConfig, Compaction, Model, TextAnswer, ToolApprovalPolicy, Toolset, agent, compile_graph, source
 }
 
 compile_graph(source("task", "begin") >>> agent<String, TextAnswer>("worker", AgentConfig {
@@ -9,5 +9,5 @@ compile_graph(source("task", "begin") >>> agent<String, TextAnswer>("worker", Ag
   system: "Say what you see.",
   toolset: Toolset {policy: ToolApprovalPolicy.Default, tools: []},
   corrections: 0,
-  compacts: false,
+  compaction: Compaction.Never,
 }))

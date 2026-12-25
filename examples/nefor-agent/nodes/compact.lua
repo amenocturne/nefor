@@ -15,6 +15,9 @@
 -- the model is told, again after every `step_percent`, and can ask for a compaction with the
 -- tool `self_compact`. At `hard_percent` it happens before the next request. If that fails,
 -- or the next answer is just as full, the turn ends with an error: the request would fail.
+--
+-- The user can also ask for it between two turns, whatever the policy says (`Compact`). What
+-- arrives meanwhile waits until the compaction has ended.
 local conversation = require("nefor.conversation_protocol")
 local policy = require("nefor.compaction_policy")
 local provider = require("nefor.provider_protocol")
@@ -61,31 +64,40 @@ local function pass_on_stopped(node)
   return pass_on(node)
 end
 
--- The turn ends here. The messages stay and go with the next ones, because every tool call
--- needs its result.
+-- Write down what doesn't go on: every tool call needs its result.
+local function write_down(node)
+  local messages = nefor.json.mark_array(node.state.held)
+  node.state.held = {}
+  if #messages == 0 then return end
+  return { conversation.added { conversation_id = node.state.conversation_id, messages = messages } }
+end
+
+-- The turn ends here.
 local function fail(node, reason)
   if is_stopped(node) then return pass_on_stopped(node) end
   answer_calls(node, NOT_COMPACTED:format(reason.message))
-  return { Failed = { code = reason.code, message = reason.message } }
+  return { say = write_down(node), Failed = { code = reason.code, message = reason.message } }
 end
 
 -- === What it asks ===
 
-local function ask(node, message, more)
+local function request(node, message, more)
   local model = node.state.model
   node.state.request_id = uuid()
   local body = { request_id = node.state.request_id, conversation_id = node.state.conversation_id,
     provider = model.provider, model = model.model, provider_options = model.provider_options }
   for name, value in pairs(more) do body[name] = value end
-  return { ask = { message(body) } }
+  return message(body)
 end
 
 local function how_full(node)
-  return ask(node, conversation.compaction_prepare_request, { policy = policy.raw(node.services.compaction_policy) })
+  if node.services.compaction_policy.kind == "Disabled" then return pass_on(node) end
+  return { ask = { request(node, conversation.compaction_prepare_request,
+    { policy = policy.raw(node.services.compaction_policy) }) } }
 end
 
-local function compact(node)
-  return ask(node, provider.compact, { invocation = { run_id = node.run_id, actor_id = node.node_id } })
+local function compaction(node)
+  return request(node, provider.compact, { invocation = { run_id = node.run_id, actor_id = node.node_id } })
 end
 
 local function give_up(node)
@@ -116,7 +128,7 @@ local function decide(node, ready)
       message = ("The conversation was compacted and is %.0f%% full again after one answer."):format(percent) })
   end
   local wanted = #node.state.own_calls > 0
-  if node.state.is_full or wanted and percent >= limits.soft_percent then return compact(node) end
+  if node.state.is_full or wanted and percent >= limits.soft_percent then return { ask = { compaction(node) } } end
   if wanted then answer_calls(node, NOT_NEEDED:format(limits.soft_percent)) end
   if percent >= limits.soft_percent then tell_the_model(node, percent, ready.used, window) end
   return pass_on(node)
@@ -125,13 +137,21 @@ end
 -- What became of the compaction, by the `event` of the provider.
 local on_event = {}
 
+-- The compaction that the user asked for is over, whatever came of it.
+local function user_can_go_on(node)
+  node.state.by_user = false
+  if #node.state.held > 0 then return how_full(node) end
+end
+
 function on_event.compacted(node)
   node.state.told_at, node.state.just_compacted = 0, true
+  if node.state.by_user then return user_can_go_on(node) end
   answer_calls(node, COMPACTED)
   return pass_on(node)
 end
 
 function on_event.failed(node, event)
+  if node.state.by_user then return user_can_go_on(node) end
   if node.state.is_full then return fail(node, event.error) end
   answer_calls(node, NOT_COMPACTED:format(event.error.message))
   return pass_on(node)
@@ -147,7 +167,8 @@ return require("nodes.ports") {
       turn = nil,             -- the turn that the last messages belong to
       held = {},              -- the messages that wait
       own_calls = {},         -- the results of `self_compact` among them
-      request_id = nil,       -- what it waits for
+      request_id = nil,       -- what it waits for, …
+      by_user = false,        -- … and whether that is a compaction that the user asked for
       is_full = false,        -- the next request has to wait for a compaction
       told_at = 0,            -- the percentage at which the model was last told
       just_compacted = false, -- there was no answer since the last compaction
@@ -158,11 +179,17 @@ return require("nodes.ports") {
   input = {
     Messages = function(node, round)
       if node.state.problem then return { fail = node.state.problem } end
-      if node.services.compaction_policy.kind == "Disabled" then return { Out = round } end
       node.state.turn = round.turn
       hold(node, round.messages)
       if is_stopped(node) then return pass_on_stopped(node) end
+      if node.state.by_user then return { ask = {} } end
       return how_full(node)
+    end,
+
+    Compact = function(node)
+      if node.state.problem then return { fail = node.state.problem } end
+      node.state.by_user = true
+      return { say = { compaction(node) } }
     end,
 
     Options = function(node, options)
@@ -195,12 +222,19 @@ return require("nodes.ports") {
     -- The node's own cancel. It doesn't wait for the provider.
     [provider.cancel.kind] = function(node, cancelled)
       if cancelled.request_id ~= node.state.request_id then return end
-      node.state.request_id = nil
-      return pass_on_stopped(node)
+      node.state.request_id, node.state.by_user = nil, false
+      if #node.state.held > 0 then return pass_on_stopped(node) end
     end,
   },
 
+  -- No turn runs, so nobody stops one.
+  cancel = function(node)
+    if node.state.by_user and #node.state.held == 0 then return { give_up(node) } end
+  end,
+
   close = function(node)
-    if node.state.request_id then return { give_up(node) } end
+    local last_words = write_down(node) or {}
+    if node.state.request_id then table.insert(last_words, 1, give_up(node)) end
+    return last_words
   end,
 }

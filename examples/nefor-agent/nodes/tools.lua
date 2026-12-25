@@ -89,20 +89,34 @@ return require("nodes.ports") {
   -- A notice comes first, so that it goes to the model together with the results.
   outputs = { "Notice", "Results" },
 
-  open = function(node)
+  -- What each conversation was told of. After a rewind it can be missing there.
+  remembers = {
+    [tool.action_scope_entered.kind] = function(memory, entered)
+      local id = entered.invocation.conversation_id
+      memory[id] = memory[id] or {}
+      memory[id][entered.root] = true
+    end,
+    [conversation.rewound.kind] = function(memory, rewound) memory[rewound.conversation_id] = nil end,
+  },
+
+  open = function(node, memory)
     node.state = {
+      told_before = memory,
       turn = nil,    -- the turn of the answer that is worked on, …
       calls = nil,   -- … its calls, …
       replies = nil, -- … what came of them, …
       places = {},   -- … and the places of those that still run, by the id of the request
       notices = {},  -- about projects, for the model
-      projects = {}, -- those that it was told of
+      -- `projects` are those that the model was told of, and `conversation_id` is its
+      -- conversation. Both are known with the first calls.
     }
   end,
 
   input = {
     Calls = function(node, asked)
       node.state.turn, node.state.calls, node.state.replies = asked.turn, asked.calls, {}
+      node.state.conversation_id = asked.conversation_id
+      node.state.projects = node.state.projects or node.state.told_before[asked.conversation_id] or {}
       local requests = {}
       for i, call in ipairs(asked.calls) do
         if node.is_stopped(asked.turn) then
@@ -140,6 +154,10 @@ return require("nodes.ports") {
       if not node.state.places[entered.invocation.capability_id] or node.state.projects[entered.root] then return end
       node.state.projects[entered.root] = true
       table.insert(node.state.notices, node.services.project_notice(entered.root))
+    end,
+
+    [conversation.rewound.kind] = function(node, rewound)
+      if rewound.conversation_id == node.state.conversation_id then node.state.projects = {} end
     end,
   },
 

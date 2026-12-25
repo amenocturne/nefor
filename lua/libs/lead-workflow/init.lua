@@ -342,7 +342,8 @@ local function new(opts)
       stop_calls = {}, -- asked it to stop, and wait until it has
     }, program.nodes)
     call.run = run
-    publish(nil, protocol.workflow_started { run_id = run.run_id, request_ids = run.request_ids })
+    publish(nil, protocol.workflow_started { run_id = run.run_id, run_name = run.run_name,
+      conversation_id = caller.conversation_id, request_ids = run.request_ids })
 
     publish("mag", graph.execute {
       id = run.run_id, run_id = run.run_id, run_name = run.run_name, session_id = session_id(),
@@ -460,7 +461,8 @@ local function new(opts)
       local path = long_result_file(run, ending.text)
       run.reply_id = run.caller.call_id
       publish("mag", graph.deferred_reply { id = run.reply_id, run_id = run.caller.run_id,
-        node_id = run.caller.deferred_input, value = { before = before, text = text, after = rest,
+        node_id = run.caller.deferred_input, value = { run_id = run.run_id,
+          stopped_by_user = run.stopped_for == STOPPED_BY_PERSON, before = before, text = text, after = rest,
           output_path = { present = path ~= nil, value = path or "" } } })
     elseif not worker and not run.stopped_for then
       undeliverable(run, OWNER_GONE)

@@ -277,6 +277,7 @@
       "identity": "nefor.factory.nudges",
       "implementation": "nudges",
       "params": {
+        "llm": "string",
         "waits_for_workflows": "bool"
       },
       "signals": [],

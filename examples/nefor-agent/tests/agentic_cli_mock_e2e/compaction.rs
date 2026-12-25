@@ -152,7 +152,10 @@ local function COMPACT(messages, mock)
   if count == 1 then mock.sleep(600000) end
   return mock.checkpoint("one")"#,
     ));
-    let chat = include_str!("agents_chat.mag").replace("compacts: false", "compacts: true");
+    let chat = include_str!("agents_chat.mag").replace(
+        "compaction: Compaction.Never",
+        "compaction: Compaction.BeforeFull",
+    );
     nefor.write("chat.mag", &chat);
     nefor.write("wait-for-turns.txt", "3");
     nefor.hook(include_str!("agents_host.lua"));

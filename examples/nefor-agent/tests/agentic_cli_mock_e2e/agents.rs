@@ -169,28 +169,26 @@ fn what_comes_during_a_turn_goes_with_the_next_results() {
     let nefor = with_workflow(
         r#"
 import core.types.{Option}
-import nefor.{Failure, FixedModel, Model}
+import nefor.{Compaction, Failure, FixedModel, Model}
 import nefor.agent as parts
 import nefor.artifact.{compile}
 import nefor.graph.{add_edges, output}
-import nefor.graph.named.{NamedNode, edge, input_alternative, subgraph, whole_output}
-import nefor.nudges.{NudgesConfig}
+import nefor.graph.named.{edge, input_alternative, subgraph, whole_output}
+import nefor.nudges.{NudgesConfig, Said}
 
-let from: fn(String, String) -> NamedNode = |id, text| => {
-  let said = source(id, text)
-  subgraph(said, [], [whole_output("text", said)])
-}
+let task = source("task", "Read the notes.")
+let hint = source("hint", Said {text: "They are in notes.txt.", submission_ids: []})
 let reader = parts.agent_with_ports("reader", parts.AgentConfig {
   model: Model.Fixed(FixedModel {provider: "mock-plugin", model: "written-down", reasoning_effort: Option.None}),
-  role: Option.None, system: "AGENT UNDER TEST", toolset: read_only_tools, corrections: 0, compacts: false,
+  role: Option.None, system: "AGENT UNDER TEST", toolset: read_only_tools, corrections: 0, compaction: Compaction.Never,
 }, NudgesConfig {waits_for_workflows: true})
 type Ended = Final(TextAnswer) | Failed(Failure) | Cancelled(Unit)
 let ended = output<Ended>("ended")
 let ways = ["Final", "Failed", "Cancelled"]
 let end = subgraph(ended, map(|way| => input_alternative(way, ended, way), ways), [])
 compile(|graph| => add_edges(graph, concat([
-  edge(from("task", "Read the notes."), "text", reader, "Prompt"),
-  edge(from("hint", "They are in notes.txt."), "text", reader, "Nudge"),
+  edge(subgraph(task, [], [whole_output("text", task)]), "text", reader, "Prompt"),
+  edge(subgraph(hint, [], [whole_output("said", hint)]), "said", reader, "Nudge"),
 ], map(|way| => edge(reader, way, end, way), ways))))"#,
         r#"(messages, mock)
   if #messages > 2 then return mock.text("Done.") end
@@ -421,11 +419,11 @@ fn a_role_without_a_prompt_fails_the_workflow() {
     let nefor = with_workflow(
         r#"
 import core.types.{Option}
-import nefor.{Model}
+import nefor.{Compaction, Model}
 import nefor.agent as parts
 let config = parts.AgentConfig {
   model: Model.Profile("current"), role: Option.Some("nobody"), system: "AGENT UNDER TEST",
-  toolset: read_only_tools, corrections: 0, compacts: false,
+  toolset: read_only_tools, corrections: 0, compaction: Compaction.Never,
 }
 compile_graph(source("task", "Read the notes.") >>> parts.agent<String, TextAnswer>("reader", config))"#,
         r#"(_, mock) return mock.text("Done.")"#,

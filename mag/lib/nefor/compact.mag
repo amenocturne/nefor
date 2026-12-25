@@ -8,8 +8,13 @@ import nefor.graph.ports.{gives, node_with_ports}
 import nefor.llm.{Model, Round}
 import nefor.turn.{GenerationSelection}
 
-// Options say which model comes next, as for the llm node, and go on to it.
-type CompactInput = Messages(Round) | Options(GenerationSelection)
+// When the conversation of an agent becomes shorter: never, when a user asks for it, or also
+// before it is full.
+type Compaction = Never | WhenAsked | BeforeFull
+
+// Options say which model comes next, as for the llm node, and go on to it. Compact is for the
+// time between two turns, and messages that come then wait until it is done.
+type CompactInput = Messages(Round) | Compact(Unit) | Options(GenerationSelection)
 
 // 'llm' is the id of the llm node.
 type CompactConfig {llm: String, model: Model}

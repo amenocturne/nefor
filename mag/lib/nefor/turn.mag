@@ -5,8 +5,11 @@ import nefor.wire as wire
 
 // text is apart from what is written before and after it, because the byte ranges
 // of a truncated result count from its own start. A result too long for the model's
-// context names the file holding it whole.
+// context names the file holding it whole. An agent that doesn't wait for its workflows hears of
+// one that was 'stopped_by_user' only when that user says something.
 type WorkflowResult {
+  run_id: String,
+  stopped_by_user: Bool,
   before: String,
   text: String,
   after: String,

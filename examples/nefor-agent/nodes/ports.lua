@@ -3,12 +3,18 @@
 --
 --   name             of the node. Its firings are `graph.node.<name>`, and its actor `mag-<name>`
 --   outputs          the names of its outputs. The wire of an output X is `nefor.<name>.X`
---   open(node)       a graph has the node now
+--   open(node, memory)          a graph has the node now
 --   input.X(node, value)        a value has arrived at the port X
 --   hears[kind](node, message)  a message of the bus. Every node of this type hears it
 --   cancel(node)     optional: a person stops what the run does now. What the node was asked it
 --                    still answers
 --   close(node)      the graph is gone, and nobody waits for an answer any more
+--   remembers[kind](memory, message)
+--                    optional: what a node has to know of the time before it opens. It is a
+--                    message of the bus, also one of a saved session: the lead's graph starts
+--                    again with every nefor, and its nodes go on where they were. `memory` is a
+--                    table of the file, and `open` gets it. Everybody reads the same message, so what is
+--                    kept of it is a copy
 --
 -- `node` has the `config` that the author of the graph wrote, the `context` of the run, an
 -- `id`, `run_id` and `node_id`, the `services` of this config (nodes/init.lua), and a `state`
@@ -20,7 +26,7 @@
 --
 --   nothing              the graph has nothing to do because of this
 --   { Out = value, … }   what the node gives, by the names of its outputs. With `say`, a list of
---                        messages, it says these on the bus first
+--                        messages, it says these on the bus first, also when it gives nothing
 --   { ask = messages }   it asks on the bus, and gives something once it hears the answer
 --   { fail = reason }    the graph or the config is wrong. The run fails and says why
 local conversation = require("nefor.conversation_protocol")
@@ -43,6 +49,12 @@ return function(definition)
     local nodes = firings.new(publish)
     -- By their ids. A node begins with its first firing, and the turn can be stopped before that.
     local stopped_turns = {}
+    local memory, has_opened = {}, false
+
+    local function remember(message)
+      local learn = definition.remembers and definition.remembers[message.kind]
+      if learn and not has_opened then learn(memory, message) end
+    end
 
     local function say(messages)
       for _, message in ipairs(messages or {}) do publish(message) end
@@ -68,7 +80,8 @@ return function(definition)
           config = firing.params, context = firing.context, services = services, state = {},
           waiting = {}, -- the firings that get their answer once it hears something
         }
-        say(definition.open(node))
+        has_opened = true
+        say(definition.open(node, memory))
         return node
       end,
 
@@ -93,8 +106,9 @@ return function(definition)
 
     return function(message)
       if message.kind == conversation.turn_stopped.kind then stopped_turns[message.turn] = true end
+      remember(message)
       return receive(message)
-    end
+    end, remember
   end
 
   return module

@@ -10,6 +10,7 @@
 -- their answers, and the files that were read.
 local envelope = require("core.envelope")
 local event = require("core.event")
+local json_decode = require("core.json_decode")
 local conversation = require("nefor.conversation_protocol")
 local graph = require("nefor.graph_protocol")
 local json_lines_plugin = require("libs.json-lines-plugin")
@@ -40,7 +41,8 @@ local ASKED_OF_MAG = { [tool.invoke.kind] = true, [tool.cancel.kind] = true, [to
 -- `file_replies` holds the files that were read until this actor takes them.
 return function(command, settlements, file_replies)
   local bodies = private_firings.new()
-  local nodes = {} -- what the node modules do with a message
+  local nodes = {}    -- what the node modules do with a message, …
+  local remember = {} -- … and those that also learn from the messages of a saved session
   local outputs = tool_outputs.new()
   local mag
 
@@ -84,6 +86,16 @@ return function(command, settlements, file_replies)
 
   mag.tool_outputs = outputs
 
+  -- To read a long session takes a while, so it happens once for all node modules.
+  function mag.read_old(rows)
+    for _, entry in ipairs(rows) do
+      local message = entry.origin == "step" and json_decode.shared(entry.payload)
+      if message and message.type == "event" then
+        for _, learn in ipairs(remember) do learn(message.body) end
+      end
+    end
+  end
+
   -- The actor of a node module.
   function mag.node(module, ...)
     local function publish(body)
@@ -93,8 +105,8 @@ return function(command, settlements, file_replies)
       if body.kind == conversation.fact_append.kind and settlements.publish { from = NAME, body = body } then return end
       envelope.emit_as(module.name, nil, body)
     end
-    local receive = module.new(publish, ...)
-    nodes[#nodes + 1] = receive
+    local receive, learn = module.new(publish, ...)
+    nodes[#nodes + 1], remember[#remember + 1] = receive, learn
     return { name = module.name, receive_msg = function(entry)
       if (entry.target and entry.target ~= module.name) then return end
       local message = event.decode(entry)
