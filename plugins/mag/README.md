@@ -12,7 +12,7 @@ running workflows.
 The graph runtime (routing, topology, the actor inventory, operations, run
 contexts and the observer stream) is Rust, under `src/graph/`. The runtime runs
 the structural nodes itself (`src/graph/structural.rs`, declared in
-`src/graph/structural-nodes.json`); a node whose declaration names `run.send`
+`src/structural-nodes.json`); a node whose declaration names `run.send`
 runs in a config actor. Supply these declarations with `--nodes <path>`.
 The plugin sends each firing to the declared message kind and routes the
 outputs from the matching `graph.node.done`.

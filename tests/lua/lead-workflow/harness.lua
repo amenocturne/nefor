@@ -118,7 +118,7 @@ end
 
 -- MAG's own rules for each kind of node, with those of the example config.
 T.approvals = {}
-for _, path in ipairs { "/plugins/mag/src/graph/structural-nodes.json",
+for _, path in ipairs { "/plugins/mag/src/structural-nodes.json",
     "/examples/nefor-agent/nodes/declarations.json", "/plugins/mag/tests/fixtures/test-nodes.json" } do
   local file = assert(io.open(_repo_root .. path))
   for _, declaration in ipairs(json.decode(file:read("*a"))) do

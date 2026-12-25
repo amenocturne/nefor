@@ -15,7 +15,7 @@ use serde_json::{Map, Value};
 use super::run::{Done, Output, Status};
 
 /// The structural nodes' declarations, in the `--nodes` format.
-pub(crate) const DECLARATIONS: &str = include_str!("structural-nodes.json");
+pub(crate) const DECLARATIONS: &str = include_str!("../structural-nodes.json");
 
 const VALUE: &str = "nefor.graph.Value";
 const WORKFLOW_RESULT: &str = "nefor.turn.WorkflowResult";

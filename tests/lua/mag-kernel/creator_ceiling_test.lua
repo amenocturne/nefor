@@ -4,7 +4,7 @@ local mag = require("libs.mag-workspace")
 -- The declarations MAG has with the stock config: its own structural nodes
 -- and the config's.
 local approvals = {}
-for _, path in ipairs({ "/plugins/mag/src/graph/structural-nodes.json", "/examples/nefor-agent/nodes/declarations.json" }) do
+for _, path in ipairs({ "/plugins/mag/src/structural-nodes.json", "/examples/nefor-agent/nodes/declarations.json" }) do
   local file = assert(io.open(_repo_root .. path))
   local declarations = nefor.json.decode(file:read("*a"))
   file:close()
