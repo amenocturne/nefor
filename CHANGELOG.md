@@ -92,12 +92,14 @@ A config made from the `starter` of 0.4.0 does not start with this version: prog
 
 - The prompt shows its cursor also behind a full row, at a space where a row wraps, and over a placeholder.
 - A word too long for a row, such as a URL, wraps in the prompt wherever it stands; behind other words its end was cut off. In all texts, what follows such a word goes on in the same row.
-- What you select in the prompt with Shift is highlighted: in the color `selection_bg` of the input, or else with its colors reversed.
+- What you select in the prompt with Shift is highlighted, with its colors reversed.
 - Text that you copy with the mouse has no extra spaces any more behind emoji and Chinese, Japanese or Korean characters.
 - Plain text that wraps keeps its blank lines, for example in a message you sent or in the output of a command.
 - In a list that is scrolled, a click, the wheel and a drag of the mouse find the widget that is seen under the pointer.
 - The columns of a table with `⚠️` or another sign with an emoji form are straight.
-- A list with `stick_to = "start"` no longer jumps back to its start when it is scrolled by one row.
+- A list no longer jumps back when it is scrolled by one row, from its start or from its end.
+- Formulas, footnotes, the addresses of pictures and other Markdown without a look of its own are shown as the model wrote them; they were left out. Quotes and dashes stay as they are too, so `--flag` is no longer drawn as `–flag`.
+- Shift+Tab moves between the sidebar and the prompt, as Tab does.
 - A letter written as several characters is drawn whole, such as the `й` in file names on macOS, which looked like `и`. In the prompt it is one letter for the cursor and for deleting, and so is an emoji such as `👩‍💻`. Such an emoji is drawn as its parts side by side, and one with a skin color in yellow, because terminals disagree on their width; what you copy is complete.
 - `gpt-6` models on the ChatGPT provider think with the effort you choose; it was dropped before.
 - `openai-provider` no longer crashes when a service refuses with a long error text whose cut falls inside a character, as in Russian or Chinese.
