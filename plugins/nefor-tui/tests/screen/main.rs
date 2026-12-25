@@ -1,5 +1,5 @@
-//! What a person sees and what the config is told: views and events go in as
-//! they do from the config and the terminal, and the screen is read as text.
+//! What a person sees and what the config is told: views and events go in as they do from the
+//! config and the terminal, and the screen is read as text.
 
 mod drawing;
 mod keys;
@@ -11,24 +11,23 @@ mod mouse;
 mod prompt;
 mod views;
 
-use std::time::Duration;
-
-use nefor_tui::encode_input;
-use nefor_tui::engine::Engine;
-use nefor_tui::key::KeyMessage;
-use nefor_tui::mouse::{MouseKind, MouseMessage};
-use nefor_tui::view_protocol::{DisplayCommand, DisplayFrame};
+use crossterm::event::{
+    Event, KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+};
+use nefor_tui::screen::Request;
 use serde_json::{json, Value};
 
-struct Screen {
-    engine: Engine,
-}
+const DOWN: MouseEventKind = MouseEventKind::Down(MouseButton::Left);
+const DRAG: MouseEventKind = MouseEventKind::Drag(MouseButton::Left);
+const UP: MouseEventKind = MouseEventKind::Up(MouseButton::Left);
+const WHEEL_UP: MouseEventKind = MouseEventKind::ScrollUp;
+const WHEEL_DOWN: MouseEventKind = MouseEventKind::ScrollDown;
+
+struct Screen(nefor_tui::screen::Screen);
 
 impl Screen {
     fn new(width: u16, height: u16) -> Self {
-        let mut engine = Engine::new(width, height);
-        engine.take_inputs();
-        Self { engine }
+        Self(nefor_tui::screen::Screen::new(width, height))
     }
 
     /// A screen that shows `view`.
@@ -38,101 +37,109 @@ impl Screen {
         screen
     }
 
-    fn view(&mut self, root: Value) {
+    /// Returns the bytes it is drawn with.
+    fn view(&mut self, root: Value) -> String {
         self.send(json!({"kind": "view", "root": root}));
+        self.draw()
     }
 
-    fn send(&mut self, frame: Value) {
-        match serde_json::from_value(frame).unwrap() {
-            DisplayFrame::View(update) => self.engine.update_view(update).unwrap(),
-            DisplayFrame::Scroll(command) => self.engine.apply_scroll_command(command).unwrap(),
-            DisplayFrame::Command(DisplayCommand::SetValue {
-                key,
-                value,
-                expected,
-            }) => self
-                .engine
-                .set_value(&key.0, &value, expected.as_deref())
-                .unwrap(),
-            DisplayFrame::Command(command) => panic!("{command:?} is for the terminal"),
-        }
-        self.draw();
+    fn send(&mut self, frame: Value) -> Option<Request> {
+        self.0.show(frame.to_string().as_bytes())
     }
 
     /// The bytes that bring the terminal up to date.
     fn draw(&mut self) -> String {
-        let bytes = self.engine.render_if_dirty().unwrap_or_default();
-        String::from_utf8(bytes).unwrap()
+        self.0.draw();
+        self.0.take_output()
     }
 
     /// The rows of the screen without the blanks at their ends.
-    fn shown(&self) -> String {
-        let snapshot = self.engine.snapshot();
-        let rows: Vec<_> = snapshot.lines().map(str::trim_end).collect();
+    fn shown(&mut self) -> String {
+        self.0.draw();
+        let text = self.0.text();
+        let rows: Vec<_> = text.lines().map(str::trim_end).collect();
         rows.join("\n").trim_end().to_owned()
     }
 
-    fn wait(&mut self, time: Duration) {
-        self.engine.advance_time(time);
-        self.draw();
-    }
-
     fn resize(&mut self, width: u16, height: u16) -> String {
-        self.engine.handle_resize(width, height);
+        self.0.handle(Event::Resize(width, height));
         self.draw()
     }
 
     /// Press keys written as `a`, `enter` or `shift+alt+left`.
     fn press(&mut self, keys: &str) {
         for key in keys.split_whitespace() {
-            let mut parts: Vec<&str> = key.split('+').collect();
-            let name = parts.pop().unwrap().to_owned();
-            let known = ["shift", "ctrl", "alt", "super"];
-            let mods = known.into_iter().filter(|m| parts.contains(m)).collect();
-            self.engine.handle_key(KeyMessage { name, mods });
-            self.draw();
+            self.0.handle(Event::Key(key_event(key)));
         }
     }
 
     fn paste(&mut self, text: &str) {
-        self.engine.handle_paste(text);
-        self.draw();
+        self.0.handle(Event::Paste(text.to_owned()));
     }
 
-    fn mouse(&mut self, kind: MouseKind, button: &'static str, x: u16, y: u16) -> String {
-        self.engine.handle_mouse(MouseMessage {
+    fn mouse(&mut self, kind: MouseEventKind, column: u16, row: u16) -> String {
+        self.0.handle(Event::Mouse(MouseEvent {
             kind,
-            x,
-            y,
-            button: Some(button),
-            mods: Vec::new(),
-        });
+            column,
+            row,
+            modifiers: KeyModifiers::NONE,
+        }));
         self.draw()
-    }
-
-    fn wheel(&mut self, direction: &'static str, x: u16, y: u16) {
-        self.mouse(MouseKind::Wheel, direction, x, y);
     }
 
     /// Drag with the left button and return the text that is copied.
     fn select(&mut self, from: (u16, u16), to: (u16, u16)) -> Option<String> {
-        self.mouse(MouseKind::Click, "left", from.0, from.1);
-        self.mouse(MouseKind::Drag, "left", to.0, to.1);
-        self.mouse(MouseKind::Up, "left", to.0, to.1);
+        self.mouse(DOWN, from.0, from.1);
+        self.mouse(DRAG, to.0, to.1);
+        self.release(to)
+    }
+
+    fn release(&mut self, at: (u16, u16)) -> Option<String> {
+        self.mouse(UP, at.0, at.1);
         let release = self.inputs().pop().unwrap();
+        assert_eq!(release["kind"], "mouse.release");
         release["selected_text"].as_str().map(str::to_owned)
     }
 
     /// What the config was told since the last call.
     fn inputs(&mut self) -> Vec<Value> {
-        let inputs = self.engine.take_inputs().into_iter();
-        inputs
-            .map(|input| {
-                let line = encode_input(input).unwrap();
-                serde_json::from_slice::<Value>(&line).unwrap()["input"].take()
+        let lines = self.0.take_inputs().into_iter();
+        lines
+            .map(|line| {
+                assert!(line.ends_with('\n'));
+                serde_json::from_str::<Value>(&line).unwrap()["input"].take()
             })
             .collect()
     }
+}
+
+fn key_event(key: &str) -> KeyEvent {
+    let mut parts: Vec<&str> = key.split('+').collect();
+    let code = match parts.pop().unwrap() {
+        "space" => KeyCode::Char(' '),
+        "enter" => KeyCode::Enter,
+        "tab" => KeyCode::Tab,
+        "escape" => KeyCode::Esc,
+        "backspace" => KeyCode::Backspace,
+        "delete" => KeyCode::Delete,
+        "left" => KeyCode::Left,
+        "right" => KeyCode::Right,
+        "up" => KeyCode::Up,
+        "down" => KeyCode::Down,
+        "home" => KeyCode::Home,
+        "end" => KeyCode::End,
+        "pageup" => KeyCode::PageUp,
+        "f5" => KeyCode::F(5),
+        letter => KeyCode::Char(letter.parse().unwrap()),
+    };
+    let held = parts.into_iter().map(|name| match name {
+        "shift" => KeyModifiers::SHIFT,
+        "ctrl" => KeyModifiers::CONTROL,
+        "alt" => KeyModifiers::ALT,
+        "super" => KeyModifiers::SUPER,
+        _ => panic!("no modifier {name}"),
+    });
+    KeyEvent::new(code, held.fold(KeyModifiers::NONE, KeyModifiers::union))
 }
 
 /// The screen a view gives.
@@ -142,37 +149,36 @@ fn shown(width: u16, height: u16, view: Value) -> String {
 
 /// The bytes a view is drawn with.
 fn drawn(width: u16, height: u16, view: Value) -> String {
-    let mut screen = Screen::new(width, height);
-    let update = json!({"kind": "view", "root": view});
-    let update = serde_json::from_value(update).unwrap();
-    screen.engine.update_view(update).unwrap();
-    screen.draw()
+    Screen::new(width, height).view(view)
 }
 
 fn text(content: &str) -> Value {
-    json!({"kind": "text", "content": content, "wrap": "word"})
+    json!({"kind": "text", "content": content})
 }
 
 fn column(children: impl IntoIterator<Item = Value>) -> Value {
-    let children: Vec<_> = children.into_iter().collect();
-    json!({"kind": "column", "gap": 0, "selectable": false, "children": children})
+    json!({"kind": "column", "children": children.into_iter().collect::<Vec<_>>()})
 }
 
 fn row(children: impl IntoIterator<Item = Value>) -> Value {
-    let children: Vec<_> = children.into_iter().collect();
-    json!({"kind": "row", "gap": 0, "children": children})
+    json!({"kind": "row", "children": children.into_iter().collect::<Vec<_>>()})
 }
 
 fn expanded(flex: u16, child: Value) -> Value {
-    json!({"kind": "expanded", "flex": flex, "fit": "tight", "child": child})
+    json!({"kind": "expanded", "flex": flex, "child": child})
 }
 
 fn fill(char: &str) -> Value {
     json!({"kind": "fill", "char": char})
 }
 
-fn list(key: &str, child: Value) -> Value {
-    json!({"kind": "scrollable", "key": key, "scrollbar": "never", "selectable": true, "child": child})
+fn list(child: Value) -> Value {
+    json!({"kind": "scrollable", "key": "list", "child": child})
+}
+
+/// A list that stays at its end.
+fn transcript(child: Value) -> Value {
+    with(list(child), json!({"stick_to_end": true}))
 }
 
 fn lines(count: usize) -> Value {
@@ -184,9 +190,4 @@ fn with(mut value: Value, fields: Value) -> Value {
     let fields = fields.as_object().unwrap().clone();
     value.as_object_mut().unwrap().extend(fields);
     value
-}
-
-fn style(attributes: Value) -> Value {
-    let plain = json!({"bold": false, "italic": false, "underline": false, "reverse": false, "strikethrough": false});
-    with(plain, attributes)
 }

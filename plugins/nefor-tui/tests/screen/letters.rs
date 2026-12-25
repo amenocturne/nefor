@@ -1,7 +1,7 @@
 //! Letters of several characters: `и` with a breve, as macOS writes `й` in the
 //! names of files, and emoji joined out of others.
 
-use super::prompt::{prompt, with_cursor};
+use super::prompt::{typed, with_cursor};
 use super::*;
 
 const SHORT_I: &str = "и\u{306}";
@@ -49,14 +49,14 @@ fn tables_of_such_letters_are_straight() {
 │ 👩💻 │ 2 │
 │ 👍   │ 3 │"
     );
-    let table = json!({"kind": "markdown", "source": source, "wrap": "word"});
+    let table = json!({"kind": "markdown", "source": source});
     assert_eq!(shown(20, 6, table), expected);
 }
 
 #[test]
 fn keys_take_such_a_letter_as_one() {
     let after = |value: &str, keys: &str| {
-        let mut screen = Screen::with(20, 6, prompt(value, 6));
+        let mut screen = typed(20, 6, value);
         screen.press(keys);
         screen.press("|");
         let input = screen.inputs().pop().unwrap();
@@ -89,8 +89,7 @@ fn keys_take_such_a_letter_as_one() {
 #[test]
 fn the_cursor_covers_the_whole_letter() {
     for (letter, drawn) in [(SHORT_I, SHORT_I), (CODER, "👩💻"), (THUMB, "👍")] {
-        let draft = prompt(&format!("a{letter}b"), 3);
-        let seen = with_cursor(9, draft, "left left");
+        let seen = with_cursor(9, &format!("a{letter}b"), "left left");
         assert_eq!(seen, format!("a[{drawn}]b"));
     }
 }

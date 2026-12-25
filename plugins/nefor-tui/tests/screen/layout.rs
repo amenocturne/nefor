@@ -8,7 +8,7 @@ fn rows_columns_gaps_and_padding() {
             row([expanded(1, text("L")), text("RIGHT")]),
             json!({"gap": 1}),
         ),
-        json!({"kind": "padding", "top": 1, "right": 0, "bottom": 1, "left": 2, "child": text("body")}),
+        json!({"kind": "padding", "top": 1, "bottom": 1, "left": 2, "child": text("body")}),
         with(column([text("a"), text("b")]), json!({"gap": 1})),
     ]);
     let expected = "\
@@ -38,11 +38,6 @@ fn flexible_children_share_what_is_left() {
     // What can't be divided goes to the last one.
     let thirds = row([filled(1, "a"), filled(1, "b"), filled(1, "c")]);
     assert_eq!(line(thirds), "aaaaaabbbbbbcccccccc");
-    let spacer = json!({"kind": "spacer", "flex": 1});
-    assert_eq!(
-        line(row([text("L"), spacer, text("R")])),
-        "L                  R"
-    );
     let full = row([text("20 columns of text.."), filled(1, "x")]);
     assert_eq!(line(full), "20 columns of text..");
 }
@@ -50,7 +45,7 @@ fn flexible_children_share_what_is_left() {
 #[test]
 fn a_loose_child_takes_only_what_it_needs() {
     let label = |name| {
-        let name = with(expanded(1, text(name)), json!({"fit": "loose"}));
+        let name = with(expanded(1, text(name)), json!({"loose": true}));
         row([text("prefix "), name, text(" (1/3)")])
     };
     assert_eq!(shown(30, 1, label("name")), "prefix name (1/3)");
@@ -89,47 +84,17 @@ fn constrained_bounds_its_child() {
     assert_eq!(shown(8, 1, too_wide), "x");
 }
 
+fn anchored(anchor: &str, size: Value, child: Value) -> Value {
+    let anchored = json!({"kind": "anchored", "anchor": anchor, "child": child});
+    with(anchored, size)
+}
+
 #[test]
-fn align_and_anchored_place_their_child() {
-    let places = [
-        ("top_left", (0, 0)),
-        ("top", (4, 0)),
-        ("top_right", (8, 0)),
-        ("left", (0, 1)),
-        ("center", (4, 1)),
-        ("right", (8, 1)),
-        ("bottom_left", (0, 3)),
-        ("bottom", (4, 3)),
-        ("bottom_right", (8, 3)),
-    ];
-    for (place, (x, y)) in places {
-        let expected = format!("{}{}AB", "\n".repeat(y), " ".repeat(x));
-        let aligned = json!({"kind": "align", "alignment": place, "child": text("AB")});
-        assert_eq!(shown(10, 4, aligned), expected, "{place}");
-        assert_eq!(
-            shown(10, 4, anchored(place, json!({}), text("AB"))),
-            expected,
-            "{place}"
-        );
+fn anchored_places_its_child() {
+    for (anchor, expected) in [("center", "\n    AB"), ("bottom_right", "\n\n\n        AB")] {
+        let view = anchored(anchor, json!({}), text("AB"));
+        assert_eq!(shown(10, 4, view), expected, "{anchor}");
     }
-}
-
-fn anchored(place: &str, fields: Value, child: Value) -> Value {
-    let anchored = json!({"kind": "anchored", "anchor": place, "offset_x": 0, "offset_y": 0,
-        "width": "intrinsic", "height": "intrinsic", "child": child});
-    with(anchored, fields)
-}
-
-#[test]
-fn an_offset_moves_an_anchored_child_but_not_off_the_screen() {
-    let moved = |x, y| {
-        let offset = json!({"offset_x": x, "offset_y": y});
-        shown(10, 4, anchored("center", offset, text("AB")))
-    };
-    assert_eq!(moved(1, 1), "\n\n     AB");
-    assert_eq!(moved(-1, -1), "   AB");
-    assert_eq!(moved(-10, -10), "AB");
-    assert_eq!(moved(10, 10), "\n\n\n        AB");
 }
 
 #[test]
@@ -142,13 +107,13 @@ fn a_popup_hides_what_is_in_its_rectangle() {
     );
     let sized = json!({"width": {"cells": 4}, "height": {"cells": 2}});
     assert_eq!(
-        over(anchored("top_left", sized, text("x"))),
-        "x   aaaaaa\n    bbbbbb\ncccccccccc"
+        over(anchored("bottom_right", sized, text("x"))),
+        "aaaaaaaaaa\nbbbbbbx\ncccccc"
     );
     let half = json!({"width": {"percent": 50}});
     assert_eq!(
-        over(anchored("top_left", half, text("hi there"))),
-        "hi   aaaaa\ntherebbbbb\ncccccccccc"
+        over(anchored("bottom_right", half, text("hi there"))),
+        "aaaaaaaaaa\nbbbbbhi\ncccccthere"
     );
     let too_big = json!({"width": {"cells": 100}, "height": {"cells": 100}});
     assert_eq!(over(anchored("bottom_right", too_big, text("all"))), "all");
@@ -194,7 +159,7 @@ fn text_wraps_or_is_cut_by_its_mode() {
     ] {
         let text = with(text(content), json!({"wrap": mode}));
         assert_eq!(shown(width, 5, text), expected, "{mode} {content}");
-        let spans = json!({"kind": "spans", "wrap": mode, "spans": [{"text": content, "style": style(json!({}))}]});
+        let spans = json!({"kind": "spans", "wrap": mode, "spans": [{"text": content}]});
         assert_eq!(
             shown(width, 5, spans),
             expected,
@@ -211,7 +176,7 @@ fn an_empty_text_and_a_last_line_break_take_no_row() {
 
 #[test]
 fn spans_wrap_as_one_text() {
-    let span = |text| json!({"text": text, "style": style(json!({}))});
+    let span = |text| json!({"text": text});
     let spans =
         json!({"kind": "spans", "wrap": "word", "spans": [span("one tw"), span("o three")]});
     assert_eq!(shown(8, 2, spans), "one two\nthree");

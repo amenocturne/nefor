@@ -46,19 +46,20 @@ async fn supervise_terminal() {
 
     let mut terminate = signal(SignalKind::terminate()).unwrap();
     let (display, screen) = mpsc::unbounded_channel();
-    let (out, mut inputs) = mpsc::unbounded_channel();
-    let task = tokio::spawn(nefor_tui::run(out, screen));
-    let bytes = nefor_tui::encode_input(inputs.recv().await.unwrap()).unwrap();
-    let frame: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(frame["input"]["kind"], "resize");
-    // Don't let the parent's raw-mode probe consume the first paint too.
-    std::io::stdin().read_exact(&mut [0]).unwrap();
-    display
-        .send(serde_json::json!({"kind":"frontend_error","message":"a broken view"}))
-        .unwrap();
-    terminate.recv().await.unwrap();
-    drop(display);
-    task.await.unwrap().unwrap();
+    let (out, _inputs) = mpsc::unbounded_channel();
+    let images = std::path::Path::new("unused");
+    let terminal = nefor_tui::run(out, screen, images);
+    let stop = async {
+        // Don't let the parent's raw-mode probe consume the first paint too.
+        let gate = std::io::stdin().read_exact(&mut [0]);
+        gate.unwrap();
+        display
+            .send(br#"{"kind":"frontend_error","message":"a broken view"}"#.to_vec())
+            .unwrap();
+        terminate.recv().await.unwrap();
+        drop(display);
+    };
+    tokio::join!(terminal, stop).0.unwrap();
 }
 
 #[test]

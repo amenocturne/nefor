@@ -181,9 +181,10 @@ function terminalSettings(file: string) {
   return read(file).replace(/-?pendin/, ""); // Set by the system itself when a program changes the others.
 }
 
-async function screenIsUp() {
+async function screenIsUp(screen: ReturnType<typeof startScreen>) {
   const channel = await openChannel();
-  expect(await channel.hear()).toEqual({ input: { kind: "resize", width: 80, height: 24 } });
+  screen.type("x");
+  expect(await channel.hear()).toEqual({ input: { kind: "key.x" } });
   return channel;
 }
 
@@ -194,7 +195,7 @@ function expectPointerToLog(output: string) {
 
 test("an engine that fails gives its exit code and the terminal back", async () => {
   const screen = startScreen();
-  (await screenIsUp()).close();
+  (await screenIsUp(screen)).close();
   endEngine(17);
   const { exitCode, output } = await screen.end();
   expect(exitCode).toBe(17);
@@ -204,7 +205,7 @@ test("an engine that fails gives its exit code and the terminal back", async () 
 
 test("a killed engine gives the terminal back", async () => {
   const screen = startScreen();
-  await screenIsUp();
+  await screenIsUp(screen);
   process.kill(Number(read("engine-pid")), "SIGKILL");
   const { exitCode, output } = await screen.end();
   expect(exitCode).toBe(137);
@@ -213,7 +214,7 @@ test("a killed engine gives the terminal back", async () => {
 
 test("an engine that closed the channel and hangs can still be stopped", async () => {
   const screen = startScreen();
-  (await screenIsUp()).close();
+  (await screenIsUp(screen)).close();
   process.kill(Number(read("nefor-pid")), "SIGTERM");
   const { exitCode, output } = await screen.end();
   expect(exitCode).toBe(143);

@@ -4,7 +4,7 @@
 --   header, footer  widgets that stay in place above and below the body
 --   children, gap   the body: widgets below each other, a row apart unless `gap` says
 --                   otherwise
---   width, height   in cells, or as a part of the screen such as "60%"
+--   width, height   in percent of the screen
 --   scroll_key      the name of the body, for scrolling it
 local tui = require("libs.tui.primitives")
 local box = require("libs.tui.box")
@@ -22,9 +22,8 @@ end
 local function body(popup)
   local content = tui.scrollable {
     key = popup.scroll_key,
-    selectable = true,
     child = tui.padding {
-      value = 1,
+      top = 1, right = 1, bottom = 1, left = 1,
       child = tui.column { gap = popup.gap or 1, children = popup.children },
     },
   }
@@ -41,8 +40,8 @@ function M.view(popup)
 
   local frame = tui.column { key = popup.scroll_key .. "_surface", selectable = true, children = rows }
   return tui.anchored {
-    width = popup.width,
-    height = popup.height,
+    width = { percent = popup.width },
+    height = { percent = popup.height },
     child = tui.stack { children = { tui.fill { char = " " }, frame } },
   }
 end

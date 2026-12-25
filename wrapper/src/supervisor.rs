@@ -256,16 +256,17 @@ fn socket_directory(root: &Path, fallback: &Path) -> Result<(tempfile::TempDir, 
 
 struct Screen {
     task: Option<tokio::task::JoinHandle<Result<()>>>,
-    input: mpsc::UnboundedReceiver<nefor_tui::input_protocol::Input>,
-    output: mpsc::UnboundedSender<serde_json::Value>,
+    input: mpsc::UnboundedReceiver<String>,
+    output: mpsc::UnboundedSender<Vec<u8>>,
 }
 impl Screen {
-    fn start() -> Self {
+    fn start(data: &Path) -> Self {
         // Input can accumulate during a switch without blocking display or shutdown.
         let (events, input) = mpsc::unbounded_channel();
         let (output, display) = mpsc::unbounded_channel();
+        let images = data.join("clipboard-images");
         let task = tokio::task::spawn_local(async move {
-            nefor_tui::run(events, display)
+            nefor_tui::run(events, display, &images)
                 .await
                 .map_err(|e| anyhow::anyhow!("terminal: {e}"))
         });
@@ -290,6 +291,7 @@ async fn finished(task: &mut Option<tokio::task::JoinHandle<Result<()>>>) -> Res
 }
 async fn relay_terminal(
     listener: &UnixListener,
+    data: &Path,
     screen: &mut Option<Screen>,
     next: &mut Option<Session>,
 ) -> Result<()> {
@@ -299,7 +301,7 @@ async fn relay_terminal(
             tokio::select! {connection=listener.accept()=>connection?,result=finished(&mut screen.task)=>return result}
         }
     };
-    let screen = screen.get_or_insert_with(Screen::start);
+    let screen = screen.get_or_insert_with(|| Screen::start(data));
     channel::relay(
         socket,
         &mut screen.input,
@@ -342,7 +344,7 @@ async fn run_engines(
         let status = {
             let connection = async {
                 if matches!(frontend, Frontend::Tui) {
-                    relay_terminal(&listener, screen, &mut next).await
+                    relay_terminal(&listener, artifacts.data, screen, &mut next).await
                 } else {
                     std::future::pending().await
                 }

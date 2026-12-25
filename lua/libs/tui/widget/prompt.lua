@@ -118,11 +118,7 @@ function M.view(prompt)
     key = prompt.key,
     focused = prompt.focused,
     placeholder = prompt.placeholder,
-    clear_on_submit = true,
-    on_change = "input.changed",
-    on_submit = "input.submit",
     max_lines = 6,
-    selectable = true,
   }
   -- With its key the input stays the same one when the list opens above it.
   local field = box.around(input, prompt.style, "input-field")

@@ -27,8 +27,6 @@ pub fn launch_installed() -> Result<ExitCode> {
             return Ok(2.into());
         }
     };
-    // SAFETY: publish the same resolved path to the screen before starting any threads.
-    unsafe { env::set_var("NEFOR_DATA_DIR", &data) };
     let launcher = env::current_exe()?.canonicalize()?;
     let bin = launcher
         .parent()

@@ -51,7 +51,7 @@ do -- while the lead works, the transcript ends with what it does, and follows i
   local lead = chat.lead()
   chat.sends("go")
   chat.shows("[thinking...]")
-  eq(chat.widget("transcript").stick_to, "end")
+  eq(chat.widget("transcript").stick_to_end, true)
   lead.add("message_started", { message_id = "answer", role = "assistant" })
   lead.add("content_chunk_appended", { message_id = "answer", chunk = { kind = "reasoning", data = "1. look\n2. tell" } })
   chat.shows("▼ thinking…\n  1. look\n  2. tell")

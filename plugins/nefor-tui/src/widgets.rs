@@ -1,10 +1,9 @@
-//! How each kind of widget takes its size and draws itself.
+//! The kinds of widgets: the fields the config gives each, and how it looks.
 
-pub(crate) mod animation;
-pub(crate) mod fill;
+pub(crate) mod anchored;
+pub(crate) mod containers;
 pub(crate) mod flex;
 pub(crate) mod markdown;
-pub(crate) mod placement;
 pub(crate) mod scrollable;
 pub(crate) mod text;
 pub(crate) mod text_input;

@@ -1,45 +1,35 @@
 use super::*;
 
 #[test]
-fn paste_key_accepts_ctrl_or_super_v() {
-    assert!(is_clipboard_image_paste_key(&KeyMessage {
-        name: "v".into(),
-        mods: vec!["ctrl"],
-    }));
-    assert!(is_clipboard_image_paste_key(&KeyMessage {
-        name: "v".into(),
-        mods: vec!["super"],
-    }));
-    assert!(!is_clipboard_image_paste_key(&KeyMessage {
-        name: "v".into(),
-        mods: vec![],
-    }));
-    assert!(!is_clipboard_image_paste_key(&KeyMessage {
-        name: "v".into(),
-        mods: vec!["alt"],
-    }));
+fn ctrl_or_command_with_v_pastes() {
+    let [ctrl, command, alt] = [
+        KeyModifiers::CONTROL,
+        KeyModifiers::SUPER,
+        KeyModifiers::ALT,
+    ];
+    for (code, held, pastes) in [
+        ('v', ctrl, true),
+        ('V', ctrl, true),
+        ('v', command, true),
+        ('v', KeyModifiers::NONE, false),
+        ('v', ctrl | alt, false),
+        ('c', ctrl, false),
+    ] {
+        let event = Event::Key(KeyEvent::new(KeyCode::Char(code), held));
+        assert_eq!(is_paste_key(&event), pastes, "{code} {held}");
+    }
 }
 
 #[test]
-fn save_rgba_png_writes_png_file() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let path = dir.path().join("paste.png");
-    save_rgba_png(&path, 1, 1, &[255, 0, 0, 255]).expect("save png");
-    let bytes = std::fs::read(&path).expect("read png");
-    assert!(bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
-}
-
-#[test]
-fn save_rgba_png_rejects_bad_buffer_len() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let path = dir.path().join("paste.png");
-    let err = save_rgba_png(&path, 2, 1, &[255, 0, 0, 255]).unwrap_err();
-    assert!(matches!(
-        err,
-        ClipboardImageError::InvalidImageBuffer {
-            width: 2,
-            height: 1,
-            bytes: 4
-        }
-    ));
+fn an_image_is_saved_as_png_in_a_new_directory() {
+    let parent = tempfile::tempdir().unwrap();
+    let image = ImageData {
+        width: 1,
+        height: 1,
+        bytes: vec![255, 0, 0, 255].into(),
+    };
+    let path = write(&image, &parent.path().join("images")).unwrap();
+    assert!(std::fs::read(path)
+        .unwrap()
+        .starts_with(b"\x89PNG\r\n\x1a\n"));
 }

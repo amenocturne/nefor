@@ -62,9 +62,9 @@ function M.view(state, usage_ids)
   -- The numbers always show in full. The names and the bar share the rest, and with loose
   -- fit short names don't push the bar away.
   return tui.row { children = {
-    tui.expanded { flex = 3, fit = "loose", child = spans(names(state, usage_ids)) },
+    tui.expanded { flex = 3, loose = true, child = spans(names(state, usage_ids)) },
     spans { DIVIDER, { text = measured, fg = C.system } },
-    tui.expanded { fit = "loose", child = spans(context.bar) },
+    tui.expanded { loose = true, child = spans(context.bar) },
   } }
 end
 

@@ -1,115 +1,58 @@
-//! Pasting an image. A terminal pastes only text, so on a paste key the system
-//! clipboard is asked for an image. It is saved as a PNG file, and the path of
-//! the file is what gets pasted.
+//! Pasting an image. A terminal pastes only text, so on a paste key the system clipboard is
+//! asked for an image. It is saved as a PNG file, and the path of the file is what gets pasted.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::SystemTime;
 
-use crate::key::KeyMessage;
-
-static PASTE_COUNTER: AtomicU64 = AtomicU64::new(0);
+use arboard::ImageData;
+use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
 
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum ClipboardImageError {
-    #[error("clipboard init failed: {0}")]
-    ClipboardInit(arboard::Error),
-
-    #[error("clipboard image read failed: {0}")]
-    ClipboardRead(arboard::Error),
-
-    #[error("clipboard image has invalid RGBA buffer length: {width}x{height}, {bytes} bytes")]
-    InvalidImageBuffer {
-        width: usize,
-        height: usize,
-        bytes: usize,
-    },
-
-    #[error("failed to create clipboard image directory {path}: {source}")]
-    CreateDir {
-        path: PathBuf,
-        source: std::io::Error,
-    },
-
-    #[error("failed to write clipboard image {path}: {source}")]
-    Write {
-        path: PathBuf,
-        source: image::ImageError,
-    },
+pub(crate) enum ImageError {
+    #[error("could not read the clipboard: {0}")]
+    Clipboard(#[from] arboard::Error),
+    #[error("could not create the directory: {0}")]
+    Directory(#[from] std::io::Error),
+    #[error("could not write the image: {0}")]
+    Write(#[from] image::ImageError),
 }
 
-pub(crate) fn is_clipboard_image_paste_key(key: &KeyMessage) -> bool {
-    if !key.name.eq_ignore_ascii_case("v") {
+/// Ctrl+V or Command+V.
+pub(crate) fn is_paste_key(event: &Event) -> bool {
+    let Event::Key(KeyEvent {
+        code: KeyCode::Char('v' | 'V'),
+        modifiers,
+        ..
+    }) = event
+    else {
         return false;
-    }
-    let held = |modifier| key.mods.contains(&modifier);
-    (held("ctrl") || held("super")) && !held("alt")
+    };
+    modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::SUPER)
+        && !modifiers.contains(KeyModifiers::ALT)
 }
 
 /// Save the image in the clipboard, if there is one, and return its path.
-pub(crate) fn save_system_clipboard_image() -> Result<Option<PathBuf>, ClipboardImageError> {
-    let mut clipboard = arboard::Clipboard::new().map_err(ClipboardImageError::ClipboardInit)?;
-    let image = match clipboard.get_image() {
+pub(crate) fn save(directory: &Path) -> Result<Option<PathBuf>, ImageError> {
+    let image = match arboard::Clipboard::new()?.get_image() {
         Ok(image) => image,
         Err(arboard::Error::ContentNotAvailable) => return Ok(None),
-        Err(e) => return Err(ClipboardImageError::ClipboardRead(e)),
+        Err(error) => return Err(error.into()),
     };
-    let dir = clipboard_image_dir();
-    let path = next_clipboard_image_path(&dir);
-    save_rgba_png(&path, image.width, image.height, image.bytes.as_ref())?;
-    Ok(Some(path))
+    write(&image, directory).map(Some)
 }
 
-fn clipboard_image_dir() -> PathBuf {
-    std::env::var_os("NEFOR_DATA_DIR")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| std::env::temp_dir().join("nefor"))
-        .join("clipboard-images")
-}
-
-fn next_clipboard_image_path(dir: &Path) -> PathBuf {
-    let ms = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis())
-        .unwrap_or(0);
-    let pid = std::process::id();
-    let n = PASTE_COUNTER.fetch_add(1, Ordering::Relaxed);
-    dir.join(format!("clipboard-image-{ms}-{pid}-{n}.png"))
-}
-
-fn save_rgba_png(
-    path: &Path,
-    width: usize,
-    height: usize,
-    bytes: &[u8],
-) -> Result<(), ClipboardImageError> {
-    let expected = width.saturating_mul(height).saturating_mul(4);
-    if bytes.len() != expected {
-        return Err(ClipboardImageError::InvalidImageBuffer {
-            width,
-            height,
-            bytes: bytes.len(),
-        });
-    }
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|source| ClipboardImageError::CreateDir {
-            path: parent.to_path_buf(),
-            source,
-        })?;
-    }
-    image::save_buffer_with_format(
-        path,
-        bytes,
-        width as u32,
-        height as u32,
+fn write(image: &ImageData<'_>, directory: &Path) -> Result<PathBuf, ImageError> {
+    std::fs::create_dir_all(directory)?;
+    let now = SystemTime::UNIX_EPOCH.elapsed().unwrap_or_default();
+    let path = directory.join(format!("clipboard-image-{}.png", now.as_millis()));
+    image::save_buffer(
+        &path,
+        &image.bytes,
+        image.width as u32,
+        image.height as u32,
         image::ColorType::Rgba8,
-        image::ImageFormat::Png,
-    )
-    .map_err(|source| ClipboardImageError::Write {
-        path: path.to_path_buf(),
-        source,
-    })
+    )?;
+    Ok(path)
 }
 
 #[cfg(test)]

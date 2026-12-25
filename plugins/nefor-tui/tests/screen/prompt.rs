@@ -1,23 +1,33 @@
 use super::*;
 
-pub(super) fn prompt(value: &str, max_lines: u16) -> Value {
-    json!({"kind": "text_input", "key": "prompt", "value": value, "focused": true,
-        "on_change": "changed", "on_submit": "submitted",
-        "min_lines": 1, "max_lines": max_lines, "selectable": false})
+pub(super) fn prompt() -> Value {
+    json!({"kind": "text_input", "key": "prompt", "focused": true, "max_lines": 6})
+}
+
+/// A prompt with a draft that can't be undone.
+pub(super) fn typed(width: u16, height: u16, value: &str) -> Screen {
+    let mut screen = Screen::with(width, height, column([prompt()]));
+    screen.send(json!({"kind": "set_value", "key": "prompt", "value": value, "expected": ""}));
+    screen
+}
+
+/// What is typed after some more keys.
+fn value_after(screen: &mut Screen, keys: &str) -> String {
+    screen.press(keys);
+    let input = screen.inputs().pop().unwrap();
+    input["value"].as_str().unwrap().to_owned()
 }
 
 /// The draft after some keys. A `|` in `value` is where the cursor stands
 /// before them, and one is typed at the end to show where they left it.
 fn after(value: &str, keys: &str) -> String {
-    let mut screen = Screen::with(40, 6, prompt(&value.replace('|', ""), 6));
+    let mut screen = typed(40, 6, &value.replace('|', ""));
     let (_, behind) = value.split_once('|').unwrap();
     for _ in behind.chars() {
         screen.press("left");
     }
     screen.press(keys);
-    screen.press("|");
-    let input = screen.inputs().pop().unwrap();
-    input["value"].as_str().unwrap().to_owned()
+    value_after(&mut screen, "|")
 }
 
 #[test]
@@ -82,38 +92,25 @@ fn shift_selects_what_the_next_edit_replaces() {
 
 #[test]
 fn a_selection_made_with_shift_is_seen() {
-    for (max_lines, value, keys, expected) in [
-        (4, "hello", "shift+left shift+left", "hel[lo]"),
-        (4, "hello", "home shift+right", "[h]ello"),
-        (4, "one\ntwo", "shift+up shift+home", "[one ]\n[two]"),
+    for (value, keys, expected) in [
+        ("hello", "shift+left shift+left", "hel[lo]"),
+        ("hello", "home shift+right", "[h]ello"),
+        ("one\ntwo", "shift+up shift+home", "[one ]\n[two]"),
         // A row that wraps at two spaces, a row that wraps, and an empty one.
         (
-            4,
             "greeting  you",
             "home end alt+left shift+left",
             "greeting▮\nyou",
         ),
         (
-            4,
             "hello world",
             "shift+alt+left shift+left",
             "hello▮\n[world]",
         ),
-        (4, "a\n\nb", "up shift+left", "a▮\n\nb"),
-        // An input of one line that is scrolled sideways.
-        (1, "abcdefghijk", "shift+left shift+left", "cdefghi[jk"),
+        ("a\n\nb", "up shift+left", "a▮\n\nb"),
     ] {
-        let seen = with_cursor(9, prompt(value, max_lines), keys);
-        assert_eq!(seen, expected, "{value:?} {keys}");
+        assert_eq!(with_cursor(9, value, keys), expected, "{value:?} {keys}");
     }
-    let colored = with(
-        prompt("abc", 1),
-        json!({"style": {"selection_bg": {"indexed": 4}}}),
-    );
-    let mut screen = Screen::with(5, 1, colored);
-    screen.press("left shift+left");
-    let bytes = screen.resize(6, 1);
-    assert!(bytes.contains("a\x1b[0;7;48;5;4mb\x1b[0mc"), "{bytes:?}");
 }
 
 #[test]
@@ -132,77 +129,72 @@ fn undo_and_redo_go_through_the_edits() {
 
 #[test]
 fn a_paste_is_one_edit() {
-    for (max_lines, pasted, expected) in [
-        (6, "one\ntwo", "draft one\ntwo"),
-        (6, "a\r\nb\rc", "draft a\nb\nc"),
-        (1, "a\nb\rc", "draft a b c"),
+    for (pasted, expected) in [
+        ("one\ntwo", "draft one\ntwo"),
+        ("a\r\nb\rc", "draft a\nb\nc"),
     ] {
-        let mut screen = Screen::with(20, 6, prompt("draft ", max_lines));
+        let mut screen = typed(20, 6, "draft ");
         screen.paste(pasted);
-        let inputs = screen.inputs();
-        assert_eq!(inputs.len(), 1);
-        assert_eq!(inputs[0]["value"], expected);
-        screen.press("ctrl+z");
-        assert_eq!(screen.inputs()[0]["value"], "draft ");
+        let change = json!({"kind": "input.change", "value": expected});
+        assert_eq!(screen.inputs(), [change]);
+        assert_eq!(value_after(&mut screen, "ctrl+z"), "draft ");
     }
 }
 
 #[test]
+fn enter_sends_the_draft_and_empties_the_prompt() {
+    let mut screen = typed(20, 6, "");
+    for draft in ["copper", "silver"] {
+        screen.paste(draft);
+        screen.press("enter");
+        let kinds = ["input.change", "input.submit"];
+        let sent = kinds.map(|kind| json!({"kind": kind, "value": draft}));
+        assert_eq!(screen.inputs(), sent);
+        assert_eq!(screen.shown(), "");
+    }
+    // What was sent can't be undone.
+    screen.press("ctrl+z");
+    assert_eq!(screen.inputs(), [] as [Value; 0]);
+}
+
+#[test]
 fn other_keys_go_to_the_config() {
-    let told = |view: Value, keys: &str| {
-        let mut screen = Screen::with(20, 6, view);
+    let told = |mut screen: Screen, keys: &str| {
         screen.press(keys);
         let kinds = screen.inputs().into_iter();
-        kinds
-            .filter_map(|input| {
-                input["kind"]
-                    .as_str()?
-                    .strip_prefix("key.")
-                    .map(str::to_owned)
-            })
-            .collect::<Vec<_>>()
-            .join(" ")
+        let keys = kinds
+            .filter_map(|input| Some(input["kind"].as_str()?.strip_prefix("key.")?.to_owned()));
+        keys.collect::<Vec<_>>().join(" ")
     };
     let keys = "ctrl+c ctrl+b ctrl+s alt+x super+v escape tab f5 pageup ctrl+left ctrl+backspace alt+enter ctrl+enter";
-    let expected = keys.replace('+', "_");
-    for max_lines in [1, 6] {
-        assert_eq!(told(prompt("hi", max_lines), keys), expected);
-    }
+    assert_eq!(told(typed(20, 6, "hi"), keys), keys.replace('+', "_"));
     // Up and down scroll the transcript when the cursor has no row to go to.
-    assert_eq!(
-        told(prompt("one", 1), "up down shift+enter"),
-        "up down shift_enter"
-    );
-    assert_eq!(told(prompt("one\ntwo", 6), "down up up down"), "down up");
-    let unfocused = with(prompt("hi", 6), json!({"focused": false}));
+    let keys = "down up up down";
+    assert_eq!(told(typed(20, 6, "one\ntwo"), keys), "down up");
+    let unfocused = with(prompt(), json!({"focused": false}));
+    let unfocused = Screen::with(20, 6, unfocused);
     assert_eq!(told(unfocused, "a enter up"), "a enter up");
 }
 
 #[test]
 fn the_first_focused_prompt_gets_the_keys() {
-    let other = |key, focused| with(prompt("", 1), json!({"key": key, "focused": focused}));
+    let other = |key, focused| with(prompt(), json!({"key": key, "focused": focused}));
     let view = column([other("a", false), other("b", true), other("c", true)]);
     let mut screen = Screen::with(20, 3, view);
-    screen.press("x enter");
-    let inputs = screen.inputs();
-    assert_eq!(
-        inputs[0],
-        json!({"kind": "input.change", "target_key": "b", "action": "changed", "value": "x"})
-    );
-    assert_eq!(
-        inputs[1],
-        json!({"kind": "input.submit", "target_key": "b", "action": "submitted", "value": "x"})
-    );
+    screen.press("x");
+    assert_eq!(screen.shown(), "\nx");
     screen.view(other("a", false));
+    screen.inputs();
     screen.paste("lost");
     assert_eq!(screen.inputs(), [] as [Value; 0]);
 }
 
 /// The prompt with the cursor as `▮`, or as `[x]` over a character.
-pub(super) fn with_cursor(width: u16, prompt: Value, keys: &str) -> String {
-    let mut screen = Screen::with(width + 1, 4, column([prompt]));
+pub(super) fn with_cursor(width: u16, value: &str, keys: &str) -> String {
+    let mut screen = typed(width + 1, 6, value);
     screen.press(keys);
-    let bytes = screen.resize(width, 4);
+    screen.draw();
+    let bytes = screen.resize(width, 6);
     let mut rows = Vec::new();
     for row in bytes.split("\x1b[2K").skip(1) {
         let (row, _) = row.split_once("\x1b[0m\x1b[").unwrap();
@@ -219,29 +211,16 @@ pub(super) fn with_cursor(width: u16, prompt: Value, keys: &str) -> String {
 #[test]
 fn a_long_draft_wraps_and_scrolls_with_the_cursor() {
     let draft = "hello world foo bar";
-    assert_eq!(
-        with_cursor(12, prompt(draft, 3), ""),
-        "hello world\nfoo bar▮"
-    );
-    assert_eq!(
-        with_cursor(12, prompt(draft, 3), "up"),
-        "hello w[o]rld\nfoo bar"
-    );
-    let rows = "1\n2\n3\n4\n5";
-    assert_eq!(with_cursor(12, prompt(rows, 3), ""), "3\n4\n5▮");
-    assert_eq!(
-        with_cursor(12, prompt(rows, 3), "up up up home"),
-        "[2]\n3\n4"
-    );
-    assert_eq!(with_cursor(12, prompt("a\n", 3), ""), "a\n▮");
+    assert_eq!(with_cursor(12, draft, ""), "hello world\nfoo bar▮");
+    assert_eq!(with_cursor(12, draft, "up"), "hello w[o]rld\nfoo bar");
+    let rows = "1\n2\n3\n4\n5\n6\n7\n8";
+    assert_eq!(with_cursor(12, rows, ""), "3\n4\n5\n6\n7\n8▮");
+    let up = "up up up up up up home";
+    assert_eq!(with_cursor(12, rows, up), "[2]\n3\n4\n5\n6\n7");
+    assert_eq!(with_cursor(12, "a\n", ""), "a\n▮");
     let address = "https://example.com/a/long/path";
-    let shown = shown(12, 4, prompt(address, 6));
+    let shown = typed(12, 4, address).shown();
     assert_eq!(shown.replace('\n', ""), address);
-    // A single line moves sideways instead.
-    assert_eq!(with_cursor(6, prompt("abcdefgh", 1), ""), "defgh▮");
-    assert_eq!(with_cursor(6, prompt("abcdefgh", 1), "home"), "[a]bcdef");
-    // Half of a wide character is not drawn.
-    assert_eq!(with_cursor(6, prompt("你好bc", 1), ""), " 好bc▮");
 }
 
 #[test]
@@ -250,8 +229,10 @@ fn a_word_wider_than_the_prompt_is_cut_into_rows() {
         ("see abcdefghijkl on", "see\nabcdefgh\nijkl on▮"),
         ("abcdefghijkl", "abcdefgh\nijkl▮"),
         ("abcdefgh", "abcdefgh▮"),
+        // A tab takes no column, and still belongs to the first row.
+        ("\tabcdefghijkl", "abcdefgh\nijkl▮"),
     ] {
-        assert_eq!(with_cursor(9, prompt(value, 4), ""), expected);
+        assert_eq!(with_cursor(9, value, ""), expected);
     }
 }
 
@@ -266,7 +247,7 @@ fn the_cursor_is_seen_wherever_it_stands() {
         (6, "hello   world", "alt+left left", "hello▮\nworld"),
         (6, "hello ", "", "hello\n▮"),
     ] {
-        let seen = with_cursor(width, prompt(value, 4), keys);
+        let seen = with_cursor(width, value, keys);
         assert_eq!(seen, expected, "{value:?} {keys}");
     }
 }
@@ -274,49 +255,57 @@ fn the_cursor_is_seen_wherever_it_stands() {
 #[test]
 fn a_prompt_grows_to_its_limit() {
     let rows = |value| {
-        let shown = shown(10, 9, column([prompt(value, 3), text("below")]));
+        let mut screen = typed(10, 9, value);
+        screen.view(column([prompt(), text("below")]));
+        let shown = screen.shown();
         shown.lines().position(|row| row == "below").unwrap()
     };
     assert_eq!(rows(""), 1);
     assert_eq!(rows("abcd efgh ijkl"), 2);
-    assert_eq!(rows("abcd efgh ijkl mnop qrst uvwx"), 3);
+    assert_eq!(rows("1\n2\n3\n4\n5\n6\n7"), 6);
 }
 
 #[test]
 fn the_wheel_looks_at_other_rows_until_the_next_key() {
-    let mut screen = Screen::with(10, 3, prompt("1\n2\n3\n4\n5\n6", 3));
-    assert_eq!(screen.shown(), "4\n5\n6");
-    screen.wheel("up", 0, 0);
-    assert_eq!(screen.shown(), "1\n2\n3");
-    let wheel = screen.inputs().pop().unwrap();
-    assert_eq!(
-        (&wheel["scroll_y"], &wheel["scroll_y_max"]),
-        (&json!(0), &json!(3))
-    );
+    let mut screen = typed(10, 6, "1\n2\n3\n4\n5\n6\n7\n8\n9");
+    assert_eq!(screen.shown(), "4\n5\n6\n7\n8\n9");
+    screen.mouse(WHEEL_UP, 0, 0);
+    assert_eq!(screen.shown(), "1\n2\n3\n4\n5\n6");
+    assert_eq!(screen.inputs(), [json!({"kind": "mouse.wheel"})]);
     screen.press("!");
-    assert_eq!(screen.shown(), "4\n5\n6!");
+    assert_eq!(screen.shown(), "4\n5\n6\n7\n8\n9!");
 }
 
 #[test]
 fn a_placeholder_shows_until_something_is_typed() {
-    let empty = with(prompt("", 3), json!({"placeholder": "Ask"}));
-    let mut screen = Screen::with(10, 3, empty);
-    assert_eq!(screen.shown(), "Ask");
+    let view = with(prompt(), json!({"placeholder": "Ask"}));
+    let mut screen = Screen::with(10, 3, view);
+    let bytes = screen.resize(9, 3);
+    assert!(bytes.contains("\x1b[0;7mA\x1b[0msk"), "{bytes:?}");
     screen.press("x");
     assert_eq!(screen.shown(), "x");
     screen.press("backspace");
     assert_eq!(screen.shown(), "Ask");
-    for max_lines in [1, 3] {
-        let empty = with(prompt("", max_lines), json!({"placeholder": "Ask"}));
-        assert_eq!(with_cursor(10, empty, ""), "[A]sk");
-    }
 }
 
 #[test]
-fn a_replaced_draft_has_the_cursor_at_its_end() {
-    let mut screen = Screen::with(20, 3, prompt("/mo", 3));
+fn a_draft_is_replaced_only_if_it_still_is_what_the_config_expects() {
+    let mut screen = typed(20, 3, "/mo");
     screen.press("shift+left");
-    screen.send(json!({"kind": "set_value", "key": "prompt", "value": "/model "}));
-    screen.press("x");
-    assert_eq!(screen.inputs().pop().unwrap()["value"], "/model x");
+    let set = |value, expected| json!({"kind": "set_value", "key": "prompt", "value": value, "expected": expected});
+    screen.send(set("/new", "/m"));
+    screen.send(set("/model ", "/mo"));
+    // The cursor is at its end.
+    assert_eq!(value_after(&mut screen, "x"), "/model x");
+    screen.press("left");
+    screen.send(set("/model x", "/model x"));
+    assert_eq!(value_after(&mut screen, "y"), "/model yx");
+}
+
+#[test]
+fn a_new_view_keeps_the_draft_with_its_cursor_and_selection() {
+    let mut screen = typed(20, 3, "café");
+    screen.press("shift+left");
+    screen.view(column([prompt(), text("new")]));
+    assert_eq!(value_after(&mut screen, "s"), "cafs");
 }

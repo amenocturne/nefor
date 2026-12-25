@@ -34,7 +34,6 @@ local running = actor.install {
       if not is_input and message.kind == 'shown' then
         return { text = message.text, draft = state.draft }, {}
       elseif is_input and message.kind == 'input.change' then
-        assert(message.target_key == 'prompt')
         return { text = state.text, draft = message.value }, {}
       elseif is_input and message.kind == 'input.submit' then
         return state, { { kind = 'publish', body = { kind = 'chat.input.submit', text = message.value } } }
@@ -90,16 +89,16 @@ assert(#sent == 4 and sent[2].kind == 'append' and sent[2].text == 'Hello')
 assert(sent[3].kind == 'append' and sent[3].key == 'answer' and sent[3].text == ' world')
 assert(sent[4].kind == 'append' and sent[4].key == 'answer' and sent[4].text == '!')
 assert(#published == 0)
-ingress { input = { kind = 'input.change', target_key = 'prompt', value = 'ordinary input' } }
+ingress { input = { kind = 'input.change', value = 'ordinary input' } }
 assert(#sent == 4 and #published == 0, 'ordinary editing must not echo the view')
-ingress { input = { kind = 'input.submit', target_key = 'prompt', value = 'ordinary input' } }
+ingress { input = { kind = 'input.submit', value = 'ordinary input' } }
 assert(#published == 1 and published[1].kind == 'chat.input.submit' and published[1].text == 'ordinary input')
 local raise = lua_errors['actor.handler_failed']
 raise { payload = 'raised' }
 assert(#sent == 5 and sent[5].kind == 'frontend_error')
 assert(sent[5].message == 'Lua error: runtime error: loop.lua:7: bug', 'the traceback stays in the log')
 raise { payload = 'raised_again' }
-ingress { input = { kind = 'input.change', target_key = 'prompt', value = 'still typing' } }
+ingress { input = { kind = 'input.change', value = 'still typing' } }
 assert(#sent == 5, 'the first error stays while the person types')
 ingress { input = { kind = 'key.tab' } }
 assert(#sent == 6 and sent[6].kind == 'frontend_error' and sent[6].message == nil)

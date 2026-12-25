@@ -155,7 +155,7 @@ function M.view(state, popup)
     or "run · " .. runs.title(run)
   local hint = "Ctrl+O details · Up/Down PgUp/PgDn Home/End scroll · Esc/Q close"
   return {
-    title = "── " .. subject .. " ──", style = STYLE.popup, width = "90%", height = "90%",
+    title = "── " .. subject .. " ──", style = STYLE.popup, width = 90, height = 90,
     header = tui.column { children = header },
     children = children,
     footer = popup.unseen and text("* unseen output · " .. hint, STYLE.status_warn) or text(hint, STYLE.status_dim),

@@ -42,7 +42,7 @@ end
 
 function views.help(_state, _popup, help)
   return {
-    title = "── help ──", style = STYLE.popup, width = "60%", height = "60%",
+    title = "── help ──", style = STYLE.popup, width = 60, height = 60,
     children = { text(help(), nil, "word"), text("(Esc to close)", STYLE.status_dim, "word") },
   }
 end
@@ -57,7 +57,7 @@ local function message(_state, popup)
   local look = MESSAGE[popup.variant]
   return {
     title = (" %s %s %s "):format(popup.variant, look.glyph, popup.title), style = look.style,
-    width = "60%", height = "50%",
+    width = 60, height = 50,
     children = {
       common.markdown(popup.body),
       popup.source and text("from: " .. popup.source, STYLE.footer, "word"),
@@ -74,7 +74,7 @@ keys.info, keys.warning, keys.error = message_key, message_key, message_key
 
 function views.tool_permission(_state, popup)
   return {
-    title = " permission requested · " .. popup.tool, style = STYLE.popup_warn, width = "60%", height = "50%",
+    title = " permission requested · " .. popup.tool, style = STYLE.popup_warn, width = 60, height = 50,
     children = {
       text(popup.body, nil, "word"),
       text("[A]pprove   [D]eny   (Esc = deny)", STYLE.status_warn, "word"),
@@ -93,7 +93,7 @@ function views.terminate_workflow(_state, popup)
     or "Terminate " .. popup.label .. "?"
   return {
     title = all and " terminate ALL workflows " or " terminate workflow ", style = STYLE.status_danger,
-    width = "60%", height = "35%",
+    width = 60, height = 35,
     children = {
       text(question, nil, "word"),
       text("Enter / Y confirm · Esc / N cancel", STYLE.status_warn, "word"),
@@ -138,7 +138,7 @@ end
 
 function views.rewind_picker(_state, popup)
   return picker(popup, {
-    title = "── rewind to a prompt ──", width = "75%", height = "65%",
+    title = "── rewind to a prompt ──", width = 75, height = 65,
     rows = popup.prompts,
     line = function(prompt) return sessions.one_line(prompt.text) end,
     empty = "No user prompts are available on this path.",
@@ -168,7 +168,7 @@ end
 
 function views.session_picker(_state, popup)
   return picker(popup, {
-    title = "── resume a session ──", width = "70%", height = "60%",
+    title = "── resume a session ──", width = 70, height = 60,
     rows = popup.sessions,
     line = function(saved)
       return ("%-12s  %s"):format(sessions.format_started_at(saved.started_at), sessions.one_line(saved.preview))
@@ -194,7 +194,7 @@ function views.login_picker(_state, popup)
   for _, provider in ipairs(popup.providers) do name_width = math.max(name_width, cells.width(provider.name)) end
   local logout = popup.mode == "logout"
   return picker(popup, {
-    title = logout and "── log out from provider ──" or "── log in to provider ──", width = "50%", height = "40%",
+    title = logout and "── log out from provider ──" or "── log in to provider ──", width = 50, height = 40,
     rows = popup.providers,
     line = function(provider)
       local tag = LOGIN_TAG[provider.state] or ("[%s]"):format(provider.state)

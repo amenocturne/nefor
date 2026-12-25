@@ -100,7 +100,7 @@ end
 -- === Drawing ===
 
 local function name(content, style)
-  return tui.expanded { fit = "loose", child = text(content, style, "ellipsis") }
+  return tui.expanded { loose = true, child = text(content, style, "ellipsis") }
 end
 
 local function header_row(row, now_ms, selected, active_turn_id)
@@ -167,9 +167,7 @@ function M.view(state)
     max_width = 36,
     child = tui.scrollable {
       key = "sidebar",
-      stick_to = "start",
-      selectable = true,
-      child = tui.padding { value = 1, child = tui.column { children = lines } },
+      child = tui.padding { top = 1, right = 1, bottom = 1, left = 1, child = tui.column { children = lines } },
     },
   }
 end

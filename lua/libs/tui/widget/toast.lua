@@ -55,9 +55,9 @@ function M.view(toasts, now_ms)
   local look = LOOK[toast.level] or LOOK.info
   local line = ("─"):rep(width - 1)
   return tui.anchored {
-    anchor = "bottom-right",
-    width = visible,
-    height = HEIGHT,
+    anchor = "bottom_right",
+    width = { cells = visible },
+    height = { cells = HEIGHT },
     child = tui.column {
       key = "toast-box",
       children = {

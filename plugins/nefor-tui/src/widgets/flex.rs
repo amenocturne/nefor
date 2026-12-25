@@ -1,158 +1,185 @@
-//! Rows and columns, and how their children share the space.
-//!
-//! The *main* axis is the one the children follow each other on, the *cross*
-//! axis the other one: height and width of a column.
+//! Columns and rows, and how their children share the space.
 
-use crate::desc::{FlexFit, WidgetDescription};
-use crate::frame::FrameBuffer;
-use crate::instance::WidgetInstance;
-use crate::layout::{layout, paint, Constraints, Rect, Size};
+use serde::Deserialize;
 
-#[derive(Clone, Copy)]
-pub(crate) enum Axis {
-    Horizontal,
-    Vertical,
+use crate::frame::Frame;
+use crate::layout::{Limits, Rect, Size};
+use crate::widget::{Node, Widget};
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct Column {
+    pub(crate) key: Option<String>,
+    pub(crate) children: Vec<Node>,
+    /// Empty rows between two children.
+    #[serde(default)]
+    gap: usize,
+    /// Whether a drag with the mouse selects its text. Needs a `key`.
+    #[serde(default)]
+    pub(crate) selectable: bool,
 }
 
-impl Axis {
-    fn main(self, size: Size) -> u16 {
+#[derive(Debug, Deserialize)]
+pub(crate) struct Row {
+    pub(crate) children: Vec<Node>,
+    #[serde(default)]
+    gap: usize,
+}
+
+/// In a row or column, takes a share of the space the others leave.
+#[derive(Debug, Deserialize)]
+pub(crate) struct Expanded {
+    /// How large the share is, compared to those of others.
+    #[serde(default = "one")]
+    flex: usize,
+    /// Take only what the child needs of the share.
+    #[serde(default)]
+    loose: bool,
+    pub(crate) child: Box<Node>,
+}
+
+fn one() -> usize {
+    1
+}
+
+impl Column {
+    pub(crate) fn lay_out(&mut self, limits: Limits) -> Size {
+        lay_out(Direction::Down, self.gap, &mut self.children, limits)
+    }
+
+    pub(crate) fn draw(&mut self, rect: Rect, out: &mut Frame) {
+        draw(Direction::Down, self.gap, &mut self.children, rect, out);
+    }
+}
+
+impl Row {
+    pub(crate) fn lay_out(&mut self, limits: Limits) -> Size {
+        lay_out(Direction::Right, self.gap, &mut self.children, limits)
+    }
+
+    pub(crate) fn draw(&mut self, rect: Rect, out: &mut Frame) {
+        draw(Direction::Right, self.gap, &mut self.children, rect, out);
+    }
+}
+
+/// Where the next child is. Sizes in this direction are called lengths here, and those in the
+/// other one breadths.
+#[derive(Clone, Copy)]
+enum Direction {
+    Right,
+    Down,
+}
+
+impl Direction {
+    fn length(self, size: Size) -> usize {
         match self {
-            Self::Horizontal => size.width,
-            Self::Vertical => size.height,
+            Self::Right => size.width,
+            Self::Down => size.height,
         }
     }
 
-    fn cross(self, size: Size) -> u16 {
+    fn breadth(self, size: Size) -> usize {
         match self {
-            Self::Horizontal => size.height,
-            Self::Vertical => size.width,
+            Self::Right => size.height,
+            Self::Down => size.width,
         }
     }
 
-    fn size(self, main: u16, cross: u16) -> Size {
+    fn size(self, length: usize, breadth: usize) -> Size {
         let (width, height) = match self {
-            Self::Horizontal => (main, cross),
-            Self::Vertical => (cross, main),
+            Self::Right => (length, breadth),
+            Self::Down => (breadth, length),
         };
         Size { width, height }
     }
-
-    /// Constraints by the least and the most of each axis.
-    fn constraints(self, main: (u16, u16), cross: (u16, u16)) -> Constraints {
-        Constraints {
-            min: self.size(main.0, cross.0),
-            max: self.size(main.1, cross.1),
-        }
-    }
 }
 
-/// Children without a share take what they need, one after the other; the
-/// others divide what is left. The size across is that of the largest child.
-/// A rule or border has none of its own and is stretched to it.
-pub(crate) fn layout_flex(
-    axis: Axis,
-    gap: u16,
-    children: &mut [WidgetInstance],
-    c: Constraints,
-) -> Size {
+/// Children without a share take what they need, one after the other; the others divide what
+/// is left. The breadth is that of the broadest child.
+fn lay_out(direction: Direction, gap: usize, children: &mut [Node], limits: Limits) -> Size {
     if children.is_empty() {
-        return c.min;
+        return limits.min;
     }
-    let cross_max = axis.cross(c.max);
-    let gaps = gap.saturating_mul((children.len() - 1) as u16);
-    let mut left = axis.main(c.max).saturating_sub(gaps);
+    let max_breadth = direction.breadth(limits.max);
+    let gaps = gap * (children.len() - 1);
+    let mut left = direction.length(limits.max).saturating_sub(gaps);
 
-    // What each child may take on the main axis.
-    let mut mains = vec![(0, 0); children.len()];
-    for (child, main) in children.iter_mut().zip(&mut mains) {
-        if share(child) == 0 {
-            *main = (0, left);
-            let size = layout(child, axis.constraints(*main, (0, cross_max)));
-            left = left.saturating_sub(axis.main(size));
-        }
+    for child in children.iter_mut().filter(|child| share(child) == 0) {
+        let size = child.lay_out(Limits::up_to(direction.size(left, max_breadth)));
+        left = left.saturating_sub(direction.length(size));
     }
 
-    let shares: u32 = children.iter().map(|child| u32::from(share(child))).sum();
-    let mut sharing = children.iter().filter(|child| share(child) > 0).count();
     let mut undivided = left;
-    for (child, main) in children.iter_mut().zip(&mut mains) {
-        let share = u32::from(share(child));
-        if share > 0 {
-            sharing -= 1;
-            // The last child also gets what can't be divided evenly.
-            let size = match sharing {
-                0 => undivided,
-                _ => (u32::from(left) * share / shares) as u16,
-            };
-            undivided -= size;
-            *main = (size, size);
-            let least = if is_loose(child) { 0 } else { size };
-            layout(child, axis.constraints((least, size), (0, cross_max)));
-        }
+    let mut shares: usize = children.iter().map(share).sum();
+    let all_shares = shares;
+    for child in children.iter_mut().filter(|child| share(child) > 0) {
+        let share = share(child);
+        shares -= share;
+        // The last child also gets what can't be divided evenly.
+        let length = match shares {
+            0 => undivided,
+            _ => left * share / all_shares,
+        };
+        undivided -= length;
+        let least = if is_loose(child) { 0 } else { length };
+        child.lay_out(Limits {
+            min: direction.size(least, 0),
+            max: direction.size(length, max_breadth),
+        });
     }
 
-    let own = children.iter().filter(|child| !stretches(child));
-    let cross = own.map(|child| axis.cross(child.size)).max();
-    let cross = cross
-        .unwrap_or(cross_max)
-        .clamp(axis.cross(c.min), cross_max);
-    for (child, main) in children.iter_mut().zip(mains) {
-        if stretches(child) {
-            layout(child, axis.constraints(main, (cross, cross)));
-        }
+    // A rule or border has no breadth of its own and gets that of the others.
+    let own = children.iter().filter(|child| !is_rule(child));
+    let breadth = own.map(|child| direction.breadth(child.size)).max();
+    let breadth = breadth
+        .unwrap_or(max_breadth)
+        .clamp(direction.breadth(limits.min), max_breadth);
+    for child in children.iter_mut().filter(|child| is_rule(child)) {
+        let size = direction.size(direction.length(child.size), breadth);
+        child.lay_out(Limits {
+            min: size,
+            max: size,
+        });
     }
 
-    let mains = children.iter().map(|child| axis.main(child.size));
-    c.constrain(axis.size(mains.fold(gaps, u16::saturating_add), cross))
+    let lengths = children.iter().map(|child| direction.length(child.size));
+    limits.nearest(direction.size(lengths.fold(gaps, usize::saturating_add), breadth))
 }
 
-pub(crate) fn paint_flex(
-    axis: Axis,
-    gap: u16,
-    children: &mut [WidgetInstance],
-    rect: Rect,
-    out: &mut FrameBuffer,
-) {
-    let cross = axis.cross(rect.size());
+fn draw(direction: Direction, gap: usize, children: &mut [Node], rect: Rect, out: &mut Frame) {
     let mut start = 0;
     for child in children {
-        let main = axis.main(child.size);
+        let length = direction.length(child.size);
         // A child that takes nothing has no gap after it either.
-        if main == 0 {
+        if length == 0 {
             continue;
         }
-        let (row, col) = match axis {
-            Axis::Horizontal => (0, start),
-            Axis::Vertical => (start, 0),
+        let (row, col) = match direction {
+            Direction::Right => (0, start),
+            Direction::Down => (start, 0),
         };
-        paint(child, rect.part(row, col, axis.size(main, cross)), out);
-        start = start.saturating_add(main).saturating_add(gap);
+        let size = direction.size(length, direction.breadth(rect.size));
+        child.draw(rect.part(row, col, size), out);
+        start = start.saturating_add(length).saturating_add(gap);
     }
 }
 
-/// How much of the space that is left a child asks for, by weight.
-fn share(child: &WidgetInstance) -> u16 {
-    match child.desc {
-        WidgetDescription::Expanded { flex, .. } | WidgetDescription::Spacer { flex, .. } => flex,
+fn share(child: &Node) -> usize {
+    match &child.widget {
+        Widget::Expanded(expanded) => expanded.flex,
         _ => 0,
     }
 }
 
-fn is_loose(child: &WidgetInstance) -> bool {
-    let fit = match child.desc {
-        WidgetDescription::Expanded { fit, .. } => fit,
-        _ => FlexFit::Tight,
-    };
-    fit == FlexFit::Loose
+fn is_loose(child: &Node) -> bool {
+    matches!(&child.widget, Widget::Expanded(expanded) if expanded.loose)
 }
 
-/// Whether a child is a rule or border, or only wraps one.
-fn stretches(child: &WidgetInstance) -> bool {
-    match child.desc {
-        WidgetDescription::Fill { .. } => true,
-        WidgetDescription::Expanded { .. }
-        | WidgetDescription::Padding { .. }
-        | WidgetDescription::Constrained { .. } => child.children.iter().all(stretches),
+/// Whether a child is a rule or border, or only bounds one.
+fn is_rule(child: &Node) -> bool {
+    match &child.widget {
+        Widget::Fill(_) => true,
+        Widget::Expanded(expanded) => is_rule(&expanded.child),
+        Widget::Constrained(constrained) => is_rule(&constrained.child),
         _ => false,
     }
 }

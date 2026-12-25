@@ -1,83 +1,131 @@
-//! Markdown as styled text, by the theme the config gives. Without a theme all
-//! of it is plain.
-//!
-//! The text is made anew for each measure and drawing: it is fast enough and
-//! nothing has to be kept in step.
+//! Markdown as styled text, by the theme the config gives. Without a theme all of it is plain.
 
 mod table;
 
 use std::sync::Arc;
 
-use pulldown_cmark::{Event, HeadingLevel, Options, Parser, Tag, TagEnd};
+use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
+use serde::Deserialize;
 
-use crate::desc::{HeadingStyle, MarkdownTheme, Style};
-use crate::frame::{styled, Extra, StyledChar};
+use self::table::Table;
+use super::text::{draw, size_of, KnownSizes};
+use crate::frame::{cells, Cell, Frame};
+use crate::layout::{Limits, Rect, Size};
 use crate::letters::text_width;
-use table::Table;
+use crate::style::Style;
+use crate::wrap::Wrap;
 
-/// The text of `source` with a line break after every block. Tables, rules and
-/// the background of code are made to fit `width`; the rest is left to wrap.
-pub(crate) fn render(source: &str, theme: Option<&MarkdownTheme>, width: usize) -> Vec<StyledChar> {
-    let mut walker = Walker::new(theme.copied().unwrap_or_default(), width);
-    for event in Parser::new_ext(source, Options::all()) {
-        walker.handle(event);
+#[derive(Debug, Deserialize)]
+pub(crate) struct Markdown {
+    pub(crate) key: Option<String>,
+    source: String,
+    #[serde(default)]
+    theme: Box<Theme>,
+    #[serde(skip)]
+    sizes: KnownSizes,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+struct Theme {
+    bold: Style,
+    italic: Style,
+    strikethrough: Style,
+    link: Style,
+    code: Style,
+    code_block: Style,
+    blockquote: Style,
+    list_marker: Style,
+    /// By their level.
+    headings: [Heading; 6],
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+struct Heading {
+    /// A character to put before the heading, such as `●`.
+    prefix: Option<char>,
+    #[serde(flatten)]
+    style: Style,
+}
+
+impl Markdown {
+    pub(crate) fn append(&mut self, text: &str) {
+        self.source.push_str(text);
+        self.sizes = KnownSizes::default();
     }
-    walker.out
-}
 
-struct Walker {
-    theme: MarkdownTheme,
-    width: usize,
-    out: Vec<StyledChar>,
-    /// A block has begun, so the next one needs a blank row before it.
-    has_blocks: bool,
-    at_line_start: bool,
-    heading: Option<HeadingStyle>,
-    /// How many of each are open around the text.
-    bold: u32,
-    italic: u32,
-    strikethrough: u32,
-    links: Vec<Arc<Extra>>,
-    /// The number of the next item in each open list, if it has numbers.
-    lists: Vec<Option<u64>>,
-    in_code_block: bool,
-    /// The mark of an item or a quote is on this line, and its first paragraph
-    /// goes beside it.
-    after_mark: bool,
-    table: Option<Table>,
-}
+    /// Take over from the same widget of the view before.
+    pub(crate) fn go_on_as(&mut self, old: Self) {
+        if self.source == old.source && self.theme == old.theme {
+            self.sizes = old.sizes;
+        }
+    }
 
-impl Walker {
-    fn new(theme: MarkdownTheme, width: usize) -> Self {
-        Self {
-            theme,
+    pub(crate) fn lay_out(&mut self, limits: Limits) -> Size {
+        self.sizes.get(limits).unwrap_or_else(|| {
+            let size = size_of(&self.cells(limits.max.width), Wrap::Word, limits);
+            self.sizes.add(limits, size)
+        })
+    }
+
+    pub(crate) fn draw(&self, rect: Rect, out: &mut Frame) {
+        let text = self.cells(rect.size.width);
+        draw(&text, Wrap::Word, Style::default(), rect, out);
+    }
+
+    /// The text with a line break after every block. Tables, rules and the background of code
+    /// are made to fit `width`; the rest is left to wrap.
+    fn cells(&self, width: usize) -> Vec<Cell> {
+        let mut writer = Writer {
+            theme: *self.theme,
             width,
             out: Vec::new(),
             has_blocks: false,
             at_line_start: true,
-            heading: None,
-            bold: 0,
-            italic: 0,
-            strikethrough: 0,
-            links: Vec::new(),
+            styles: Vec::new(),
+            link: None,
             lists: Vec::new(),
             in_code_block: false,
             after_mark: false,
             table: None,
+        };
+        for event in Parser::new_ext(&self.source, Options::all()) {
+            writer.handle(event);
         }
+        writer.out
     }
+}
 
+struct Writer {
+    theme: Theme,
+    width: usize,
+    out: Vec<Cell>,
+    /// A block has begun, so the next one needs a blank row before it.
+    has_blocks: bool,
+    at_line_start: bool,
+    /// Of what is open around the text, each with those before it.
+    styles: Vec<Style>,
+    link: Option<Arc<String>>,
+    /// The number of the next item in each open list, if it has numbers.
+    lists: Vec<Option<u64>>,
+    in_code_block: bool,
+    /// The mark of an item or a quote is on this line, and its first paragraph goes beside it.
+    after_mark: bool,
+    table: Option<Table>,
+}
+
+impl Writer {
     fn handle(&mut self, event: Event<'_>) {
         match event {
             Event::Start(tag) => self.start(tag),
             Event::End(tag) => self.end(tag),
             Event::Text(text) if self.in_code_block => self.push_code(&text),
             Event::Text(text) | Event::Html(text) | Event::InlineHtml(text) => {
-                self.push(&text, self.text_style());
+                self.push(&text, self.style());
             }
-            Event::Code(text) => self.push(&text, self.theme.code.unwrap_or_default()),
-            // A line break of the source stays one, unlike in a browser: a
-            // model may repeat the lines of a command as they were.
+            Event::Code(text) => self.push(&text, self.theme.code),
+            // A line break of the source stays one, unlike in a browser: a model may repeat
+            // the lines of a command as they were.
             Event::SoftBreak | Event::HardBreak => self.end_line(),
             Event::Rule => {
                 self.start_block();
@@ -86,7 +134,7 @@ impl Walker {
             }
             Event::TaskListMarker(checked) => {
                 let mark = if checked { "[x] " } else { "[ ] " };
-                self.push(mark, self.theme.list_marker.unwrap_or_default());
+                self.push(mark, self.theme.list_marker);
             }
             Event::FootnoteReference(_) | Event::DisplayMath(_) | Event::InlineMath(_) => {}
         }
@@ -98,15 +146,15 @@ impl Walker {
             Tag::Paragraph => self.start_block(),
             Tag::Heading { level, .. } => {
                 self.start_block();
-                let heading = self.heading_style(level);
-                if let Some(prefix) = heading.prefix {
-                    self.push(&format!("{prefix} "), heading.style);
+                let Heading { style, prefix } = self.theme.headings[level as usize - 1];
+                if let Some(prefix) = prefix {
+                    self.push(&format!("{prefix} "), style);
                 }
-                self.heading = Some(heading);
+                self.styles.push(style);
             }
             Tag::BlockQuote(_) => {
                 self.start_block();
-                self.push("▎ ", self.theme.blockquote.unwrap_or_default());
+                self.push("▎ ", self.theme.blockquote);
                 self.after_mark = true;
             }
             Tag::CodeBlock(_) => {
@@ -117,33 +165,18 @@ impl Walker {
                 self.start_block();
                 self.lists.push(first);
             }
-            Tag::Item => {
-                self.finish_line();
-                let indent = "  ".repeat(self.lists.len().saturating_sub(1));
-                self.push(&indent, Style::default());
-                let mark = match self.lists.last_mut() {
-                    Some(Some(number)) => {
-                        *number += 1;
-                        format!("{}. ", *number - 1)
-                    }
-                    _ => "- ".to_owned(),
-                };
-                self.push(&mark, self.theme.list_marker.unwrap_or_default());
-                self.after_mark = true;
+            Tag::Item => self.start_item(),
+            Tag::Strong => self.style_with(self.theme.bold),
+            Tag::Emphasis => self.style_with(self.theme.italic),
+            Tag::Strikethrough => self.style_with(self.theme.strikethrough),
+            Tag::Link { dest_url, .. } => {
+                self.style_with(self.theme.link);
+                self.link = Some(Arc::new(dest_url.into_string()));
             }
-            Tag::Strong => self.bold += 1,
-            Tag::Emphasis => self.italic += 1,
-            Tag::Strikethrough => self.strikethrough += 1,
-            Tag::Link { dest_url, .. } => self.links.push(Extra::link((&*dest_url).into())),
             // How wide the columns are is known only after the last cell.
             Tag::Table(_) => {
                 self.start_block();
                 self.table = Some(Table::default());
-            }
-            Tag::TableCell => {
-                if let Some(table) = &mut self.table {
-                    table.start_cell();
-                }
             }
             _ => {}
         }
@@ -153,7 +186,7 @@ impl Walker {
         match tag {
             TagEnd::Paragraph => self.end_line(),
             TagEnd::Heading(_) => {
-                self.heading = None;
+                self.styles.pop();
                 self.end_line();
             }
             TagEnd::CodeBlock => {
@@ -164,21 +197,16 @@ impl Walker {
             TagEnd::List(_) => {
                 self.lists.pop();
             }
-            TagEnd::Strong => self.bold -= 1,
-            TagEnd::Emphasis => self.italic -= 1,
-            TagEnd::Strikethrough => self.strikethrough -= 1,
+            TagEnd::Strong | TagEnd::Emphasis | TagEnd::Strikethrough => {
+                self.styles.pop();
+            }
             TagEnd::Link => {
-                self.links.pop();
+                self.styles.pop();
+                self.link = None;
             }
-            TagEnd::TableCell => {
-                if let Some(table) = &mut self.table {
-                    table.end_cell();
-                }
-            }
+            TagEnd::TableCell => self.table.iter_mut().for_each(Table::end_cell),
             TagEnd::TableHead | TagEnd::TableRow => {
-                if let Some(table) = &mut self.table {
-                    table.end_row();
-                }
+                self.table.iter_mut().for_each(Table::end_row);
             }
             TagEnd::Table => {
                 if let Some(table) = self.table.take() {
@@ -189,59 +217,55 @@ impl Walker {
         }
     }
 
-    /// The style of text here: of the heading, with everything around the text
-    /// laid over it.
-    fn text_style(&self) -> Style {
-        let theme = &self.theme;
-        let around = [
-            (self.bold > 0, theme.bold),
-            (self.italic > 0, theme.italic),
-            (!self.links.is_empty(), theme.link),
-            (self.strikethrough > 0, theme.strikethrough),
-        ];
-        let heading = self.heading.unwrap_or_default().style;
-        let styles = around
-            .into_iter()
-            .filter_map(|(is_open, style)| style.filter(|_| is_open));
-        styles.fold(heading, over)
-    }
-
-    fn heading_style(&self, level: HeadingLevel) -> HeadingStyle {
-        let theme = &self.theme;
-        let style = match level {
-            HeadingLevel::H1 => theme.h1,
-            HeadingLevel::H2 => theme.h2,
-            HeadingLevel::H3 => theme.h3,
-            HeadingLevel::H4 => theme.h4,
-            HeadingLevel::H5 => theme.h5,
-            HeadingLevel::H6 => theme.h6,
+    fn start_item(&mut self) {
+        self.finish_line();
+        let indent = "  ".repeat(self.lists.len().saturating_sub(1));
+        self.push(&indent, Style::default());
+        let mark = match self.lists.last_mut() {
+            Some(Some(number)) => {
+                *number += 1;
+                format!("{}. ", *number - 1)
+            }
+            _ => "- ".to_owned(),
         };
-        style.unwrap_or_default()
+        self.push(&mark, self.theme.list_marker);
+        self.after_mark = true;
     }
 
-    /// The background of code fills whole rows, so each line is padded to the
-    /// full width.
+    /// The style of text here.
+    fn style(&self) -> Style {
+        self.styles.last().copied().unwrap_or_default()
+    }
+
+    fn style_with(&mut self, more: Style) {
+        self.styles.push(self.style().with(more));
+    }
+
+    /// The background of code fills whole rows, so each line is padded to the full width.
     fn push_code(&mut self, text: &str) {
-        let style = self.theme.code_block.unwrap_or_default();
+        let style = self.theme.code_block;
         for (at, line) in text.split('\n').enumerate() {
             if at > 0 {
-                self.out.push(StyledChar::new('\n', Style::default()));
+                self.out.push(Cell::new('\n', Style::default()));
             }
             let pad = self.width.saturating_sub(text_width(line));
-            self.out.extend(styled(line, style));
-            let blank = StyledChar::new(' ', style);
-            self.out.extend(std::iter::repeat_n(blank, pad));
+            self.out.extend(cells(line, style));
+            self.out
+                .extend(std::iter::repeat_n(Cell::blank(style), pad));
             self.at_line_start = line.is_empty();
         }
     }
 
     fn push(&mut self, text: &str, style: Style) {
-        let link = self.links.last();
-        let chars = styled(text, style).map(|styled| styled.linked(link));
-        match self.table.as_mut().and_then(|table| table.cell.as_mut()) {
-            Some(cell) => cell.extend(chars),
+        let link = &self.link;
+        let cells = cells(text, style).map(|mut cell| {
+            cell.link.clone_from(link);
+            cell
+        });
+        match &mut self.table {
+            Some(table) => table.cell.extend(cells),
             None => {
-                self.out.extend(chars);
+                self.out.extend(cells);
                 self.at_line_start = text.ends_with('\n') || text.is_empty() && self.at_line_start;
             }
         }
@@ -264,18 +288,5 @@ impl Walker {
             self.end_line();
         }
         self.has_blocks = true;
-    }
-}
-
-/// `style` with `more` laid over it.
-fn over(style: Style, more: Style) -> Style {
-    Style {
-        fg: more.fg.or(style.fg),
-        bg: more.bg.or(style.bg),
-        bold: style.bold || more.bold,
-        italic: style.italic || more.italic,
-        underline: style.underline || more.underline,
-        reverse: style.reverse || more.reverse,
-        strikethrough: style.strikethrough || more.strikethrough,
     }
 }

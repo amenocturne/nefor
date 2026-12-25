@@ -111,7 +111,6 @@ do -- the terminal keeps what is typed, and is only told when the chat changes i
   local chat = T.open()
   chat.types("draft")
   eq({ chat.state.input_value, chat.commands }, { "draft", {} })
-  eq({ chat.widget("input").value, chat.widget("input").clear_on_submit }, { "", true })
   chat.sends("draft")
   eq(#chat.commands, 1, "only the scrolling")
 end

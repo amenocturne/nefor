@@ -92,7 +92,7 @@ local function path_header(entry, projection)
   local style = tool_style(entry)
   return tui.row { children = {
     text("▸ " .. projection.label .. " · ", style),
-    tui.expanded { child = text(projection.primary, style, "tail-ellipsis") },
+    tui.expanded { child = text(projection.primary, style, "tail_ellipsis") },
     entry.output == nil and text(" …", style) or nil,
   } }
 end

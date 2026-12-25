@@ -1,7 +1,7 @@
 use super::*;
 
 fn markdown(source: &str) -> Value {
-    json!({"kind": "markdown", "source": source, "wrap": "word"})
+    json!({"kind": "markdown", "source": source})
 }
 
 /// The bytes of `source` drawn by a theme.
@@ -62,8 +62,7 @@ the next line
 
 #[test]
 fn an_element_is_drawn_in_the_style_of_the_theme() {
-    let bold = style(json!({"bold": true}));
-    let heading = json!({"style": bold});
+    let bold = json!({"bold": true});
     for (element, source, expected) in [
         ("bold", "a **b** c", "\x1b[0ma \x1b[0;1mb\x1b[0m c"),
         ("italic", "a _b_ c", "\x1b[0ma \x1b[0;1mb\x1b[0m c"),
@@ -79,31 +78,31 @@ fn an_element_is_drawn_in_the_style_of_the_theme() {
         assert!(!plain.contains("\x1b[0;"), "{element}: {plain:?}");
     }
     for level in 1..=6 {
-        let bytes = themed(
-            json!({format!("h{level}"): heading}),
-            &format!("{} a", "#".repeat(level)),
-        );
+        let mut headings = vec![json!({}); 6];
+        headings[level - 1] = bold.clone();
+        let source = format!("{} a", "#".repeat(level));
+        let bytes = themed(json!({"headings": headings}), &source);
         assert!(bytes.contains("\x1b[0;1ma\x1b[0m "), "{level}: {bytes:?}");
     }
-    let marked =
-        json!({"h2": {"style": bold, "prefix": "●"}, "italic": style(json!({"italic": true}))});
-    let bytes = themed(marked, "## a _b_");
+    let marked = json!({"bold": true, "prefix": "●"});
+    let theme = json!({"headings": vec![marked; 6], "italic": {"italic": true}});
+    let bytes = themed(theme, "## a _b_");
     assert!(bytes.contains("\x1b[0;1m● a \x1b[0;1;3mb"), "{bytes:?}");
-    let both = json!({"strikethrough": style(json!({"strikethrough": true})), "bold": bold});
+    let both = json!({"strikethrough": {"strikethrough": true}, "bold": bold});
     let bytes = themed(both, "~~**a**~~");
     assert!(bytes.contains("\x1b[0;1;9ma"), "{bytes:?}");
 }
 
 #[test]
 fn code_has_its_background_over_the_whole_row() {
-    let code = style(json!({"bg": {"indexed": 7}}));
+    let code = json!({"bg": "#070707"});
     let bytes = themed(json!({"code_block": code}), "```\nx = 1\n  y\n```");
     assert!(
-        bytes.contains("\x1b[0;48;5;7mx = 1       \x1b[0m"),
+        bytes.contains("\x1b[0;48;2;7;7;7mx = 1       \x1b[0m"),
         "{bytes:?}"
     );
     assert!(
-        bytes.contains("\x1b[0;48;5;7m  y         \x1b[0m"),
+        bytes.contains("\x1b[0;48;2;7;7;7m  y         \x1b[0m"),
         "{bytes:?}"
     );
 }

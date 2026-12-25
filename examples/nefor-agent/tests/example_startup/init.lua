@@ -69,7 +69,7 @@ if fixture == "own-sessions-root" then
     local chat = require("frontend.terminal_chat").new(opts.settings, nil, { saved_sessions = opts.saved_sessions })
     local started = require("nefor.session_protocol").session_start { session_id = "open", producer_id = "journal" }
     local state = chat.update(chat.initial_state, started)
-    state = chat.update(state, { kind = "input.submit", value = "/resume", target_key = "input" }, true)
+    state = chat.update(state, { kind = "input.submit", value = "/resume" }, true)
     print("fixture: " .. chosen .. "; /resume " .. listed(state.popup))
     nefor.engine.exit(0); error("fixture stopped the config", 0)
   end

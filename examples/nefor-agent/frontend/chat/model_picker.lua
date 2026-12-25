@@ -82,7 +82,7 @@ function M.view(state, popup)
   lines[#lines + 1] = text("", STYLE.status)
   lines[#lines + 1] = text("↑/↓ select · Enter pick · Esc close · type to filter", STYLE.status_dim)
   return {
-    title = "── pick a model ──", style = STYLE.popup, width = "60%", height = "60%", gap = 0,
+    title = "── pick a model ──", style = STYLE.popup, width = 60, height = 60, gap = 0,
     children = lines,
   }
 end

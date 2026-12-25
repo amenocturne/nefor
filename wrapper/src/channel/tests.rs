@@ -1,11 +1,10 @@
 use super::*;
 use anyhow::Context;
-use serde_json::json;
 use tokio::io::AsyncReadExt;
 
-fn queued(input: Value) -> mpsc::UnboundedReceiver<Value> {
+fn queued(input: &str) -> mpsc::UnboundedReceiver<String> {
     let (tx, rx) = mpsc::unbounded_channel();
-    tx.send(input).unwrap();
+    tx.send(input.to_owned()).unwrap();
     rx
 }
 
@@ -13,11 +12,11 @@ fn queued(input: Value) -> mpsc::UnboundedReceiver<Value> {
 async fn blocked_input_still_observes_eof_and_flushes_in_order() -> Result<()> {
     use std::{cell::Cell, future::poll_fn, task::Poll};
 
-    let input = b"{\"input\":{}}\n";
+    let input = "{\"input\":{}}\n";
     let (output, _display) = mpsc::unbounded_channel();
     let (engine, mut peer) = tokio::io::duplex(1);
-    let (tui, mut frontend) = mpsc::unbounded_channel::<Value>();
-    tui.send(json!({})).unwrap();
+    let (tui, mut frontend) = mpsc::unbounded_channel::<String>();
+    tui.send(input.to_owned()).unwrap();
     let wait_polled = Cell::new(false);
     let mut accepted = None;
     let relay = relay(
@@ -48,7 +47,7 @@ async fn blocked_input_still_observes_eof_and_flushes_in_order() -> Result<()> {
     let client = async {
         let mut received = vec![0; input.len() + QUIT.len()];
         peer.read_exact(&mut received).await?;
-        assert_eq!(received, [input.as_slice(), QUIT].concat());
+        assert_eq!(received, [input.as_bytes(), QUIT].concat());
         peer.shutdown().await?;
         Ok::<_, io::Error>(())
     };
@@ -66,9 +65,9 @@ async fn closed_engine_reader_does_not_make_final_quit_fail() -> Result<()> {
     let (output, _display) = mpsc::unbounded_channel();
     let (engine, mut peer) = UnixStream::pair()?;
     engine.writable().await?;
-    let final_input = b"{\"input\":{\"kind\":\"chat.interrupt_all\"}}\n";
+    let final_input = "{\"input\":{\"kind\":\"key.ctrl_c\"}}\n";
     let mut accepted = None;
-    let mut frontend = queued(json!({"kind":"chat.interrupt_all"}));
+    let mut frontend = queued(final_input);
     let relay = relay(
         engine,
         &mut frontend,
@@ -76,7 +75,7 @@ async fn closed_engine_reader_does_not_make_final_quit_fail() -> Result<()> {
         async {
             let mut received = vec![0; final_input.len()];
             peer.read_exact(&mut received).await?;
-            assert_eq!(received, final_input);
+            assert_eq!(received, final_input.as_bytes());
             // Make the actual socket unwritable before the EOF branch tries
             // to send its synthetic quit, without racing a second task.
             drop(peer);
@@ -92,7 +91,7 @@ async fn closed_engine_reader_does_not_make_final_quit_fail() -> Result<()> {
 async fn failed_terminal_eof_never_requests_quit() -> Result<()> {
     let (output, _display) = mpsc::unbounded_channel();
     let (engine, mut child) = tokio::io::duplex(8192);
-    let (_, mut inputs) = mpsc::unbounded_channel::<Value>();
+    let (_, mut inputs) = mpsc::unbounded_channel::<String>();
     let result = relay(
         engine,
         &mut inputs,
@@ -116,7 +115,7 @@ async fn handoff_observes_failed_terminal_before_engine_eof() -> Result<()> {
 
     let (output, _display) = mpsc::unbounded_channel();
     let (engine, mut peer) = tokio::io::duplex(8192);
-    let (_tui, mut frontend) = mpsc::unbounded_channel::<Value>();
+    let (_tui, mut frontend) = mpsc::unbounded_channel::<String>();
     let exited = Cell::new(false);
     let observed = Cell::new(false);
     let mut accepted = None;
@@ -156,7 +155,7 @@ async fn ordinary_input_broken_pipe_is_fatal() -> Result<()> {
     drop(writer_peer);
     let result = relay(
         tokio::io::join(reader, writer),
-        &mut queued(json!({})),
+        &mut queued("{}\n"),
         &output,
         std::future::pending(),
         &mut None,
@@ -174,7 +173,7 @@ async fn handoff_ack_broken_pipe_is_fatal() -> Result<()> {
     let (output, _display) = mpsc::unbounded_channel();
     // Keep the terminal alive and idle: EOF would wait for its exit status
     // and could prevent the relay from reading the handoff at all.
-    let (_tui, mut frontend) = mpsc::unbounded_channel::<Value>();
+    let (_tui, mut frontend) = mpsc::unbounded_channel::<String>();
     let (writer, writer_peer) = tokio::io::duplex(8192);
     drop(writer_peer);
     let result = tokio::time::timeout(
@@ -210,19 +209,16 @@ async fn relay_forwards_display_and_input_and_keeps_handoff_private() -> Result<
             "\n"
         );
         cw.write_all(display.as_bytes()).await?;
-        assert_eq!(
-            tr.recv().await,
-            Some(serde_json::from_str::<Value>(display)?)
-        );
-        tw.send(json!({"kind":"submit"})).unwrap();
+        assert_eq!(tr.recv().await, Some(display.as_bytes().to_vec()));
+        tw.send("submitted\n".to_owned()).unwrap();
         line.clear();
         cr.read_line(&mut line).await?;
-        assert_eq!(line, "{\"input\":{\"kind\":\"submit\"}}\n");
+        assert_eq!(line, "submitted\n");
         cw.write_all(HANDOFF).await?;
         line.clear();
         cr.read_line(&mut line).await?;
         assert_eq!(line.as_bytes(), ACK);
-        tw.send(json!({"kind":"next"})).unwrap();
+        tw.send("next".to_owned()).unwrap();
         cw.shutdown().await?;
         assert!(tr.recv().await.is_none());
         Ok::<_, anyhow::Error>(())
@@ -243,7 +239,7 @@ async fn relay_forwards_display_and_input_and_keeps_handoff_private() -> Result<
         },
         client
     )?;
-    assert_eq!(input.try_recv().unwrap(), json!({"kind":"next"}));
+    assert_eq!(input.try_recv().unwrap(), "next");
     let request = accepted.context("session handoff was not received")?;
     assert_eq!(request.resume.as_deref(), Some("saved"));
     assert_eq!(request.request_id.as_deref(), Some("resume-4"));

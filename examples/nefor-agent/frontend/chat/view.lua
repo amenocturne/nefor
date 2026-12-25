@@ -32,9 +32,9 @@ local function welcome_banner(lines)
   for i, line in ipairs(lines) do
     -- An align takes all the height it can get. Without the limit the first line would leave
     -- none for the others.
-    rows[i] = tui.constrained { max_height = 1, child = tui.align { child = text(line, STYLE.status_dim) } }
+    rows[i] = tui.constrained { max_height = 1, child = tui.anchored { child = text(line, STYLE.status_dim) } }
   end
-  return tui.align { child = tui.column { children = rows } }
+  return tui.anchored { child = tui.column { children = rows } }
 end
 
 local function thinking(state)

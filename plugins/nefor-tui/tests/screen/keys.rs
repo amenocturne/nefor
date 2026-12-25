@@ -1,41 +1,28 @@
-use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers, ModifierKeyCode};
-use nefor_tui::key::from_key_event;
-
-const NONE: KeyModifiers = KeyModifiers::NONE;
-const SHIFT: KeyModifiers = KeyModifiers::SHIFT;
-const CTRL: KeyModifiers = KeyModifiers::CONTROL;
-const ALT: KeyModifiers = KeyModifiers::ALT;
+use super::*;
 
 #[test]
 fn a_key_has_the_same_name_in_every_terminal() {
-    for (code, mods, kind) in [
-        (KeyCode::Char('q'), NONE, "key.q"),
-        (KeyCode::Char('?'), NONE, "key.?"),
-        (KeyCode::Char(' '), NONE, "key.space"),
-        (KeyCode::Enter, NONE, "key.enter"),
-        (KeyCode::Esc, NONE, "key.escape"),
-        (KeyCode::F(5), NONE, "key.f5"),
+    for (key, kind) in [
+        ("q", "key.q"),
+        ("?", "key.?"),
+        ("space", "key.space"),
+        ("enter", "key.enter"),
+        ("escape", "key.escape"),
+        ("f5", "key.f5"),
         // A terminal sends a capital with or without having applied shift.
-        (KeyCode::Char('a'), SHIFT, "key.A"),
-        (KeyCode::Char('A'), SHIFT, "key.A"),
-        (KeyCode::Tab, SHIFT, "key.shift_tab"),
-        (KeyCode::Right, ALT, "key.alt_right"),
+        ("shift+a", "key.A"),
+        ("shift+A", "key.A"),
+        ("shift+tab", "key.shift_tab"),
+        ("alt+right", "key.alt_right"),
         // In a chord the case says only that shift or caps lock was on.
-        (KeyCode::Char('b'), CTRL, "key.ctrl_b"),
-        (KeyCode::Char('B'), CTRL, "key.ctrl_b"),
-        (KeyCode::Char('F'), ALT, "key.alt_f"),
-        (KeyCode::Char('b'), CTRL | SHIFT, "key.shift_ctrl_b"),
-        (KeyCode::Char('x'), CTRL | ALT, "key.ctrl_alt_x"),
+        ("ctrl+b", "key.ctrl_b"),
+        ("ctrl+B", "key.ctrl_b"),
+        ("alt+F", "key.alt_f"),
+        ("ctrl+shift+b", "key.shift_ctrl_b"),
+        ("ctrl+alt+x", "key.ctrl_alt_x"),
     ] {
-        let key = from_key_event(&KeyEvent::new(code, mods)).unwrap();
-        assert_eq!(key.kind(), kind);
+        let mut screen = Screen::new(10, 2);
+        screen.press(key);
+        assert_eq!(screen.inputs(), [json!({"kind": kind})], "{key}");
     }
-}
-
-#[test]
-fn a_release_and_a_modifier_alone_are_no_keys() {
-    let released = KeyEvent::new_with_kind(KeyCode::Char('a'), NONE, KeyEventKind::Release);
-    assert_eq!(from_key_event(&released), None);
-    let shift = KeyCode::Modifier(ModifierKeyCode::LeftShift);
-    assert_eq!(from_key_event(&KeyEvent::new(shift, SHIFT)), None);
 }

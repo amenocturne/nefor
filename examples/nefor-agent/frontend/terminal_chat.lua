@@ -2,7 +2,6 @@
 -- chat/init.lua, and tells the terminal when the chat changed the input.
 local clock = require("frontend.chat.clock")
 local runs = require("frontend.chat.runs")
-local tui = require("libs.tui.primitives")
 
 local M = {}
 
@@ -11,8 +10,7 @@ local function translate(input)
   local kind = input.kind
   if kind == "input.change" or kind == "input.submit" then
     if type(input.value) ~= "string" then return end
-    return { kind = kind == "input.change" and "input.changed" or kind,
-      value = input.value, target_key = input.target_key }
+    return { kind = kind == "input.change" and "input.changed" or kind, value = input.value }
   elseif kind == "mouse.release" and type(input.selected_text) == "string" and input.selected_text ~= "" then
     return { kind = "mouse.selection", text = input.selected_text }
   elseif kind == "mouse.click" or kind == "mouse.release" or kind == "mouse.wheel"
@@ -39,7 +37,7 @@ function M.new(settings, opening, given)
   return {
     initial_state = chat.initial_state,
     on_open = chat.on_open,
-    view = function(state, failed, is_opening) return tui.encode(chat.view(state, failed, is_opening)) end,
+    view = function(state, failed, is_opening) return chat.view(state, failed, is_opening) end,
     -- Whether something on screen changes with the clock alone.
     needs_tick = function(state)
       return state.awaiting_answer or state.active_turn_id ~= nil or state.popup ~= nil

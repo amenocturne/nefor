@@ -1,68 +1,44 @@
 //! A Markdown table, drawn once all its cells are known.
 
-use crate::desc::Style;
-use crate::frame::{styled, styled_width, StyledChar};
+use crate::frame::{cells, width_of, Cell};
+use crate::style::Style;
 use crate::wrap::word_rows;
 
-type Cell = Vec<StyledChar>;
-
-/// The cells as the parser delivers them. The first row is the header.
+/// What was read of the table so far. The first row is the header.
 #[derive(Default)]
 pub(super) struct Table {
-    rows: Vec<Vec<Cell>>,
-    row: Vec<Cell>,
-    /// The cell whose text is being read.
-    pub(super) cell: Option<Cell>,
+    rows: Vec<Vec<Vec<Cell>>>,
+    row: Vec<Vec<Cell>>,
+    /// The text of the cell that is being read.
+    pub(super) cell: Vec<Cell>,
 }
 
-/// One long cell, such as a pasted address, must not decide how much space the
-/// other columns get.
+/// One long cell, such as a pasted address, must not decide how much space the other columns
+/// get.
 const MAX_COLUMN: usize = 200;
 
 /// Narrower columns can't be read: every word would be cut.
 const MIN_COLUMN: usize = 4;
 
 impl Table {
-    pub(super) fn start_cell(&mut self) {
-        self.cell = Some(Cell::new());
-    }
-
     pub(super) fn end_cell(&mut self) {
-        self.row.extend(self.cell.take());
+        self.row.push(std::mem::take(&mut self.cell));
     }
 
     pub(super) fn end_row(&mut self) {
         self.rows.push(std::mem::take(&mut self.row));
     }
 
-    /// The table as lines of text, no wider than `width` unless its columns
-    /// are at their narrowest.
-    pub(super) fn draw(&self, width: usize) -> Vec<StyledChar> {
+    /// The table as lines of text, no wider than `width` unless its columns are at their
+    /// narrowest.
+    pub(super) fn draw(&self, width: usize) -> Vec<Cell> {
         let columns = self.column_widths(width);
         let mut out = Vec::new();
         for (at, row) in self.rows.iter().enumerate() {
-            let cells: Vec<Vec<&[StyledChar]>> = row
-                .iter()
-                .zip(&columns)
-                .map(|(cell, &width)| wrap_cell(cell, width))
-                .collect();
-            let height = cells.iter().map(Vec::len).max().unwrap_or(0).max(1);
-            for line in 0..height {
-                out.extend(plain("│"));
-                for (cell, &width) in cells.iter().zip(&columns) {
-                    let text = cell.get(line).copied().unwrap_or_default();
-                    let pad = width.saturating_sub(styled_width(text));
-                    out.extend(plain(" "));
-                    out.extend_from_slice(text);
-                    out.extend(std::iter::repeat_n(StyledChar::blank(), pad));
-                    out.extend(plain(" │"));
-                }
-                out.extend(plain("\n"));
-            }
+            draw_row(row, &columns, &mut out);
             if at == 0 && self.rows.len() > 1 {
                 let dashes: Vec<String> = columns.iter().map(|w| "─".repeat(w + 2)).collect();
-                let line = format!("├{}┤\n", dashes.join("┼"));
-                out.extend(plain(&line));
+                out.extend(plain(&format!("├{}┤\n", dashes.join("┼"))));
             }
         }
         out
@@ -70,12 +46,12 @@ impl Table {
 
     fn column_widths(&self, width: usize) -> Vec<usize> {
         let count = self.rows.first().map_or(0, Vec::len);
+        let widest = |at: usize| {
+            let cells = self.rows.iter().filter_map(|row| row.get(at));
+            cells.map(|cell| width_of(cell)).max().unwrap_or(0)
+        };
         let mut columns: Vec<usize> = (0..count)
-            .map(|at| {
-                let cells = self.rows.iter().filter_map(|row| row.get(at));
-                let widest = cells.map(|cell| styled_width(cell)).max();
-                widest.unwrap_or(0).clamp(1, MAX_COLUMN)
-            })
+            .map(|at| widest(at).clamp(1, MAX_COLUMN))
             .collect();
         // Each column has a space on both sides and a border after it.
         let borders = 1 + 3 * count;
@@ -87,45 +63,55 @@ impl Table {
 }
 
 /// Take the missing space from every column in proportion to its width.
-fn shrink(columns: &mut [usize], budget: usize) {
-    if budget <= columns.len() * MIN_COLUMN {
+fn shrink(columns: &mut [usize], available: usize) {
+    if available <= columns.len() * MIN_COLUMN {
         columns.fill(MIN_COLUMN);
         return;
     }
-    // A column that reaches the minimum stays there, and the others share
-    // what it could not give.
-    let mut done = vec![false; columns.len()];
+    // A column that would become too narrow stays at the minimum, and the others share what it
+    // could not give.
+    let mut left = available;
+    let mut open: Vec<&mut usize> = columns.iter_mut().collect();
     loop {
-        let (mut wanted, mut left) = (0, budget);
-        for (width, done) in columns.iter().zip(&done) {
-            if *done {
-                left = left.saturating_sub(*width);
-            } else {
-                wanted += width;
-            }
-        }
+        let wanted: usize = open.iter().map(|width| **width).sum();
         if wanted <= left {
             return;
         }
-        let before = done.clone();
-        for (width, done) in columns.iter_mut().zip(&mut done) {
-            if !*done {
-                let share = *width * left / wanted;
-                *done = share < MIN_COLUMN;
-                *width = share.max(MIN_COLUMN);
+        let to_share = left;
+        let before = open.len();
+        open.retain_mut(|width| {
+            let share = **width * to_share / wanted;
+            **width = share.max(MIN_COLUMN);
+            if share < MIN_COLUMN {
+                left -= MIN_COLUMN;
             }
-        }
-        if done == before {
+            share >= MIN_COLUMN
+        });
+        if open.len() == before {
             return;
         }
     }
 }
 
-fn plain(text: &str) -> impl Iterator<Item = StyledChar> + '_ {
-    styled(text, Style::default())
+/// A row is as high as its highest cell.
+fn draw_row(row: &[Vec<Cell>], columns: &[usize], out: &mut Vec<Cell>) {
+    let wrap = |(cell, &width): (&Vec<Cell>, &usize)| word_rows(cell, width);
+    let wrapped: Vec<_> = row.iter().zip(columns).map(wrap).collect();
+    let height = wrapped.iter().map(Vec::len).max().unwrap_or(0).max(1);
+    for line in 0..height {
+        out.extend(plain("│"));
+        for ((cell, rows), &width) in row.iter().zip(&wrapped).zip(columns) {
+            let text = &cell[rows.get(line).cloned().unwrap_or_default()];
+            let pad = width.saturating_sub(width_of(text));
+            out.extend(plain(" "));
+            out.extend_from_slice(text);
+            out.extend(plain(&" ".repeat(pad)));
+            out.extend(plain(" │"));
+        }
+        out.extend(plain("\n"));
+    }
 }
 
-fn wrap_cell(cell: &[StyledChar], width: usize) -> Vec<&[StyledChar]> {
-    let rows = word_rows(cell, width, |word| styled_width(&cell[word]));
-    rows.into_iter().map(|row| &cell[row]).collect()
+fn plain(text: &str) -> impl Iterator<Item = Cell> + '_ {
+    cells(text, Style::default())
 }

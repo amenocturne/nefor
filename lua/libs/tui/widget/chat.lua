@@ -13,7 +13,7 @@ local function entry_row(chat, entry, place)
   local picture = pictures[entry]
   if picture and picture.place == place and picture.look == look then return picture.row end
 
-  local row = tui.frozen(tui.column { key = "e" .. place, children = { chat.draw(entry, place) } })
+  local row = tui.column { key = "e" .. place, children = { chat.draw(entry, place) } }
   pictures[entry] = { place = place, look = look, row = row }
   return row
 end
@@ -31,10 +31,9 @@ function M.view(chat)
 
   return tui.scrollable {
     key = chat.key,
-    stick_to = "end",
-    selectable = true,
+    stick_to_end = true,
     child = tui.padding {
-      value = { right = 1 },
+      right = 1,
       child = tui.column { gap = 1, children = rows },
     },
   }
