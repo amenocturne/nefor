@@ -1,5 +1,3 @@
-#[path = "default/changes.rs"]
-mod changes;
 #[path = "default/compile.rs"]
 mod compile;
 #[path = "support/config_lua.rs"]
@@ -12,6 +10,8 @@ mod graph;
 mod graph_analysis;
 #[path = "default/graphs.rs"]
 mod graphs;
+#[path = "default/host.rs"]
+mod host;
 #[path = "../../../tests/mag_checkout.rs"]
 mod mag_checkout;
 mod model_turn;
@@ -19,8 +19,6 @@ mod model_turn;
 mod nefor_book;
 #[path = "default/nodes.rs"]
 mod nodes;
-#[path = "default/operations.rs"]
-mod operations;
 #[path = "support/program.rs"]
 mod program;
 #[path = "default/protocol.rs"]
@@ -29,7 +27,5 @@ mod protocol;
 mod refusals;
 #[path = "support/runs.rs"]
 mod runs;
-#[path = "default/streams.rs"]
-mod streams;
 #[path = "default/tools.rs"]
 mod tools;

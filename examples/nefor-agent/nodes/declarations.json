@@ -264,9 +264,6 @@
       "kill",
       "steer"
     ],
-    "template": {
-      "relocations": {}
-    },
     "type_variables": [
       "R"
     ]
@@ -484,9 +481,6 @@
       ]
     },
     "signals": [],
-    "template": {
-      "relocations": {}
-    },
     "type_variables": [
       "R"
     ]
@@ -501,7 +495,6 @@
       "compaction_policy": "table",
       "conversation_id": "string?",
       "delivery_id": "string?",
-      "draft_collection": "bool?",
       "history": "table?",
       "initial_messages": "table?",
       "input_cause": "string?",
@@ -644,7 +637,6 @@
       ]
     },
     "signals": ["kill"],
-    "template": {"parameter_equals": {"draft_collection": false}, "relocations": {}},
     "type_variables": ["R"],
     "run": {"send": "mag.model_turn"}
   },
@@ -1072,12 +1064,6 @@
       ]
     },
     "signals": {},
-    "template": {
-      "parameter_equals": {
-        "one_shot": true
-      },
-      "relocations": {}
-    },
     "type_variables": [
       "A"
     ]
@@ -1414,10 +1400,7 @@
         }
       ]
     },
-    "signals": {},
-    "template": {
-      "relocations": {}
-    }
+    "signals": {}
   },
   {
     "approval": {
@@ -1447,7 +1430,6 @@
       ]
     },
     "signals": ["kill"],
-    "template": {"relocations": [{"optional": true, "path": ["workflow_results"], "shape": "actor_id"}]},
     "run": {"send": "graph.node.run_tool"}
   },
   {
@@ -1487,7 +1469,6 @@
       "outputs": [{"type": {"kind": "named", "name": "nefor.turn.Projection", "arguments": {}}, "wire": "nefor.turn.Projection"}]
     },
     "signals": {},
-    "template": {"relocations": {}},
     "type_variables": ["T"],
     "run": {"send": "graph.node.adapter"}
   },
@@ -1501,14 +1482,6 @@
           "argv"
         ],
         "kind": "capability",
-        "runtime_bound": {
-          "argv": [
-            "unsure",
-            "its command is bound to a value known only at run time"
-          ],
-          "cwd": "ignored",
-          "timeout": "ignored"
-        },
         "shown": "argv",
         "tool": "process.exec"
       },
@@ -1573,10 +1546,7 @@
         }
       ]
     },
-    "signals": [],
-    "template": {
-      "relocations": {}
-    }
+    "signals": []
   },
   {
     "approval": {
@@ -1588,14 +1558,6 @@
           "script"
         ],
         "kind": "capability",
-        "runtime_bound": {
-          "cwd": "ignored",
-          "script": [
-            "unsure",
-            "its command is bound to a value known only at run time"
-          ],
-          "timeout": "ignored"
-        },
         "shown": "script",
         "tool": "shell.script"
       },
@@ -1660,10 +1622,7 @@
         }
       ]
     },
-    "signals": [],
-    "template": {
-      "relocations": {}
-    }
+    "signals": []
   },
   {
     "approval": {
@@ -1678,24 +1637,6 @@
           "base"
         ],
         "kind": "capability",
-        "runtime_bound": {
-          "base": [
-            "unsure",
-            "its base is bound to a value known only at run time"
-          ],
-          "branch": [
-            "unsure",
-            "its branch is bound to a value known only at run time"
-          ],
-          "path": [
-            "unsure",
-            "its path is bound to a value known only at run time"
-          ],
-          "repository": [
-            "unsure",
-            "its repository is bound to a value known only at run time"
-          ]
-        },
         "shown": "path",
         "tool": "git_worktree_create"
       },
@@ -1760,10 +1701,7 @@
         }
       ]
     },
-    "signals": [],
-    "template": {
-      "relocations": {}
-    }
+    "signals": []
   },
   {
     "approval": {
@@ -1777,20 +1715,6 @@
           "branch"
         ],
         "kind": "capability",
-        "runtime_bound": {
-          "branch": [
-            "unsure",
-            "its branch is bound to a value known only at run time"
-          ],
-          "path": [
-            "unsure",
-            "its path is bound to a value known only at run time"
-          ],
-          "repository": [
-            "unsure",
-            "its repository is bound to a value known only at run time"
-          ]
-        },
         "shown": "path",
         "tool": "git_worktree_open"
       },
@@ -1852,9 +1776,6 @@
         }
       ]
     },
-    "signals": [],
-    "template": {
-      "relocations": {}
-    }
+    "signals": []
   }
 ]

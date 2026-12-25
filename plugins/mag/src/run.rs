@@ -1,28 +1,22 @@
-//! One run of a program: its graph, the actors that live in it, and what they are
-//! doing. Values move through it as in [`routing`].
+//! One run of a program: its actors, which are there from its start to its end, and
+//! what they are doing. Values move through its graph as in [`routing`].
 //!
 //! Each thing that happens is said as an event, with the run and its place in the
 //! run's order. What is for a node, or for a host, is said without them.
 
 mod routing;
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
 use serde_json::{json, Value};
 
-use crate::arrival::Payload;
-use crate::graph::Graph;
-use crate::host_ports::{is_host_port, HostPorts};
+use crate::host_ports::HostPorts;
 use crate::lines::Lines;
 use crate::nodes::{NodeType, NodeTypes, Work};
-use crate::operation::materialize;
-use crate::program::{
-    ActorSpec, InitialMessage, Modification, Operation, Port, Program, ResultBoundary,
-};
-use crate::structural::Structural;
+use crate::program::{ActorSpec, InitialMessage, Port, Program};
 use crate::tools::{text, Body};
 use crate::transform::Assemblies;
 
@@ -71,42 +65,18 @@ pub(crate) enum Outcome {
     Killed,
 }
 
-/// Why an actor was killed.
-#[derive(Debug, Clone, Copy, Serialize)]
-#[serde(rename_all = "snake_case")]
-enum KillReason {
-    Modification,
-    RunComplete,
-    RunFailed,
-    Killed,
-}
-
 #[derive(Debug)]
 pub(crate) struct Run {
     about: About,
     context: Value,
-    types: Arc<NodeTypes>,
-    graph: Graph,
-    /// Those that are alive.
+    program: Arc<Program>,
     actors: BTreeMap<String, Actor>,
-    result: Arc<ResultBoundary>,
-    operations: Vec<Arc<Operation>>,
-    triggered: VecDeque<Triggered>,
     host_ports: Option<HostPorts>,
     assemblies: Assemblies,
-    end: End,
+    /// How the run has ended, once it has.
+    outcome: Option<Outcome>,
     counts: Counts,
     lines: Lines,
-}
-
-/// What has become of the run so far. The first value that gets to the result is
-/// the run's; it waits while an operation could still fail.
-#[derive(Debug, Default)]
-struct End {
-    settled: bool,
-    waiting: Option<routing::Settlement>,
-    completed: Option<Value>,
-    failed: Option<String>,
 }
 
 /// How many of each there have been: the next one's number comes of it.
@@ -119,16 +89,9 @@ struct Counts {
 }
 
 #[derive(Debug)]
-struct Triggered {
-    operation: Arc<Operation>,
-    value: Value,
-}
-
-#[derive(Debug)]
 struct Actor {
     spec: Arc<ActorSpec>,
     node: Arc<NodeType>,
-    worker: Worker,
     /// Whether it has fired.
     ready: bool,
     /// The firings it has not answered, and since when it has had any.
@@ -136,40 +99,39 @@ struct Actor {
     busy_since: Instant,
 }
 
-/// Who fires the actor, as in [`Work`].
-#[derive(Debug)]
-enum Worker {
-    /// The kind of message the config takes its firings in.
-    Config(String),
-    Structural(Structural),
+impl Actor {
+    fn is_in_config(&self) -> bool {
+        matches!(self.node.work, Work::Config(_))
+    }
 }
 
 impl Run {
     pub(crate) fn start(
         about: About,
-        program: &Program,
+        program: Arc<Program>,
         host_ports: Option<HostPorts>,
-        types: Arc<NodeTypes>,
+        types: &NodeTypes,
     ) -> Self {
         let mut run = Self {
             context: about.context(),
             about,
-            types,
-            graph: Graph::default(),
+            program: program.clone(),
             actors: BTreeMap::new(),
-            result: program.result.clone(),
-            operations: program.operations.clone(),
-            triggered: VecDeque::new(),
             host_ports,
             assemblies: Assemblies::default(),
-            end: End::default(),
+            outcome: None,
             counts: Counts::default(),
             lines: Lines::default(),
         };
         run.say_started();
-        run.change(&program.initial);
+        run.observe("mag.nodes_declared", json!({"nodes": program.nodes}));
+        for spec in &program.actors {
+            run.spawn(spec, types);
+        }
+        for message in &program.messages {
+            run.send_initial(message);
+        }
         run.settle_without_actors();
-        run.finish_step();
         run
     }
 
@@ -193,65 +155,35 @@ impl Run {
 
     /// How the run ended, once it has.
     pub(crate) fn take_outcome(&mut self) -> Option<Outcome> {
-        let completed = self.end.completed.take().map(Outcome::Completed);
-        completed.or_else(|| self.end.failed.take().map(Outcome::Failed))
+        self.outcome.take()
     }
 
-    /// Kills what still lives, and gives the last lines of the run.
+    /// Ends every node, and gives the last lines of the run.
     pub(crate) fn end(mut self, outcome: &Outcome) -> Lines {
         let reason = match outcome {
-            Outcome::Completed(_) => KillReason::RunComplete,
-            Outcome::Failed(_) => KillReason::RunFailed,
-            Outcome::Killed => KillReason::Killed,
+            Outcome::Completed(_) => "run_complete",
+            Outcome::Failed(_) => "run_failed",
+            Outcome::Killed => "killed",
         };
-        let alive: Vec<String> = self.actors.keys().cloned().collect();
-        self.kill(&alive, reason);
+        for id in self.nodes_in_config() {
+            self.cancel(&id, "retired");
+        }
+        for id in std::mem::take(&mut self.actors).into_keys() {
+            self.observe("mag.actor_killed", json!({"id": id, "reason": reason}));
+        }
         self.lines
     }
 
-    /// Changes the graph as someone outside asks. The host ports and the result
-    /// stay those the run was started with.
-    pub(crate) fn apply(&mut self, change: &Modification) -> Result<(), String> {
-        self.apply_checked(change)?;
-        self.finish_step();
-        Ok(())
+    fn nodes_in_config(&self) -> Vec<String> {
+        let actors = self.actors.iter();
+        actors
+            .filter(|(_, actor)| actor.is_in_config())
+            .map(|(id, _)| id.clone())
+            .collect()
     }
 
-    fn apply_checked(&mut self, change: &Modification) -> Result<(), String> {
-        let checked = if change.actors.iter().any(|actor| is_host_port(actor)) {
-            Err("host ports must be declared in the initial program and cannot be replaced".into())
-        } else {
-            self.graph.check(&self.types, change)
-        };
-        match &checked {
-            Ok(()) => self.change(change),
-            Err(error) => self.observe(
-                "mag.modification_rejected",
-                json!({"modification": change, "error": error}),
-            ),
-        }
-        checked
-    }
-
-    fn change(&mut self, change: &Modification) {
-        self.graph.add(change);
-        if !change.nodes.is_empty() {
-            self.observe("mag.nodes_declared", json!({"nodes": change.nodes}));
-        }
-        for spec in &change.actors {
-            self.spawn(spec);
-        }
-        let noops = self.kill(&change.kills, KillReason::Modification);
-        if change.actors.is_empty() && noops.len() == change.kills.len() {
-            self.observe("mag.modification_noop", json!({"noops": lua_list(&noops)}));
-        }
-        for message in &change.messages {
-            self.send_initial(message);
-        }
-    }
-
-    fn spawn(&mut self, spec: &Arc<ActorSpec>) {
-        let Some(node) = self.types.get(&spec.factory).cloned() else {
+    fn spawn(&mut self, spec: &Arc<ActorSpec>, types: &NodeTypes) {
+        let Some(node) = types.get(&spec.factory).cloned() else {
             return;
         };
         #[derive(Serialize)]
@@ -266,48 +198,14 @@ impl Run {
             spec,
         };
         self.observe("mag.actor_spawned", spawned);
-        let worker = match &node.work {
-            Work::Config(kind) => Worker::Config(kind.clone()),
-            Work::Structural(structural) => Worker::Structural(structural.clone()),
-        };
         let actor = Actor {
             spec: spec.clone(),
             node,
-            worker,
             ready: false,
             open_firings: Vec::new(),
             busy_since: Instant::now(),
         };
         self.actors.insert(spec.id.clone(), actor);
-    }
-
-    /// Kills those of `ids` that live, and gives what to say about the others.
-    fn kill(&mut self, ids: &[String], reason: KillReason) -> Vec<Value> {
-        let mut killed = Vec::new();
-        let mut noops = Vec::new();
-        for id in ids {
-            match self.actors.remove(id) {
-                Some(actor) => {
-                    if let Worker::Config(_) = actor.worker {
-                        self.cancel(id, "retired");
-                    }
-                    killed.push(id);
-                }
-                None => {
-                    let known = self.graph.home_of(id).is_some();
-                    let flavor = if known {
-                        "already-dead"
-                    } else {
-                        "never-existed"
-                    };
-                    noops.push(json!({"op": "kill", "id": id, "flavor": flavor}));
-                }
-            }
-        }
-        for id in &killed {
-            self.observe("mag.actor_killed", json!({"id": id, "reason": reason}));
-        }
-        noops
     }
 
     fn cancel(&mut self, id: &str, reason: &str) {
@@ -321,21 +219,19 @@ impl Run {
             return;
         };
         let is_open = self.actors.get(id).is_some_and(|actor| {
-            matches!(actor.worker, Worker::Config(_))
-                && actor.open_firings.iter().any(|open| open == firing_id)
+            actor.is_in_config() && actor.open_firings.iter().any(|open| open == firing_id)
         });
         if !is_open {
             return;
         }
         self.close_firing(id, firing_id);
         match read_answer(body) {
-            Ok((wire, value)) => match self.output(id, wire, Payload::of(value)) {
+            Ok((wire, value)) => match self.output(id, wire, value) {
                 Ok(arrival) => self.route(arrival),
-                Err(error) => self.fail(id, "external-node", error, None),
+                Err(error) => self.fail(id, "external-node", error),
             },
-            Err(error) => self.fail(id, "external-node", error, None),
+            Err(error) => self.fail(id, "external-node", error),
         }
-        self.finish_step();
     }
 
     /// Takes a packet from the host.
@@ -352,7 +248,6 @@ impl Run {
             .ok_or("stale host binding")?;
         let (to, packet) = ports.admit(binding, name, packet)?;
         self.send_value(to, packet);
-        self.finish_step();
         Ok(())
     }
 
@@ -367,7 +262,6 @@ impl Run {
             return false;
         }
         self.send_value(input, value.clone());
-        self.finish_step();
         true
     }
 
@@ -384,9 +278,10 @@ impl Run {
         ) else {
             return;
         };
-        let takes_it = self.actors.get(id).is_some_and(|actor| {
-            matches!(actor.worker, Worker::Config(_)) && actor.node.takes_signal(name)
-        });
+        let takes_it = self
+            .actors
+            .get(id)
+            .is_some_and(|actor| actor.is_in_config() && actor.node.takes_signal(name));
         if takes_it {
             self.tell(json!({
                 "kind": "graph.node.signal", "node_id": id, "name": name, "message": message,
@@ -397,47 +292,21 @@ impl Run {
     /// Asks every node to end what it is doing. Each still answers its firings, so
     /// the run goes on from there.
     pub(crate) fn interrupt(&mut self) {
-        let in_config = |(id, actor): (&String, &Actor)| {
-            matches!(actor.worker, Worker::Config(_)).then(|| id.clone())
-        };
-        let ids: Vec<String> = self.actors.iter().filter_map(in_config).collect();
-        for id in ids {
+        for id in self.nodes_in_config() {
             self.cancel(&id, "interrupt");
         }
     }
 
-    /// Does what the last step has triggered, and what that triggers. Then a result
-    /// that waited for it is the run's.
-    fn finish_step(&mut self) {
-        while let Some(triggered) = self.triggered.pop_front() {
-            if let Err(error) = self.operate(&triggered) {
-                self.triggered.clear();
-                self.end.waiting = None;
-                self.end.failed = Some(error);
-            }
-        }
-        if let Some(settlement) = self.end.waiting.take() {
-            self.complete(settlement);
-        }
-    }
-
-    fn operate(&mut self, triggered: &Triggered) -> Result<(), String> {
-        let operation = &triggered.operation;
-        let id = &operation.id;
-        let change = materialize(operation, &triggered.value, &self.graph, &self.types)
-            .map_err(|error| format!("operation {id:?} materialization failed: {error}"))?;
-        self.apply_checked(&change)
-            .map_err(|error| format!("operation {id:?} delta rejected: {error}"))
+    /// Ends the run this way, unless it has already.
+    fn end_with(&mut self, outcome: Outcome) {
+        self.outcome.get_or_insert(outcome);
     }
 
     /// Says that the run has failed: nothing goes on from here but what was already under way.
-    fn fail(&mut self, actor: &str, failure: &str, error: String, value: Option<Value>) {
-        let mut failed = json!({"from": actor, "failure": failure, "error": error});
-        if let Some(value) = value {
-            failed["value"] = value;
-        }
+    fn fail(&mut self, actor: &str, failure: &str, error: String) {
+        let failed = json!({"from": actor, "failure": failure, "error": error});
         self.observe("mag.run_failed", failed);
-        self.end.failed = Some(error);
+        self.end_with(Outcome::Failed(error));
     }
 
     /// Says what happened.
@@ -487,15 +356,6 @@ fn read_answer(body: &Body) -> Result<(&str, Value), String> {
             }
         }
         _ => Err("expected one output {wire,value} or an error string".into()),
-    }
-}
-
-/// A list in an event. Lua writes an empty one as `{}`, and those who read events expect that.
-fn lua_list<T: Serialize>(items: &[T]) -> Value {
-    if items.is_empty() {
-        json!({})
-    } else {
-        json!(items)
     }
 }
 

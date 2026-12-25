@@ -2,15 +2,14 @@
 // results of its tools and controls through one input, and says through one output
 // what came of it; the named ports of the nodes here are the alternatives of both.
 import core.types.{Option, Result}
-import nefor.basics.{==, and, declared_name, flatten, is_empty, member_type, type_of}
+import nefor.basics.{==, and, flatten, is_empty, type_of}
 import nefor.contracts.{
   AgentError, CompactionPolicy, OptionalIdentifier, ProviderInput, TextAnswer,
   ToolApprovalPolicy, Toolset, identifier, no_identifier
 }
-import nefor.dynamic.{Draft, DynamicParams, is_stream}
 import nefor.graph.{
   Actor, Edge, Node, Port, actor, edge_routes, input_with_steps, node, output_with_steps, port,
-  port_of, single, store_port
+  single, store_port
 }
 import nefor.graph.named as named
 import nefor.graph.steps.{pack_as, round_without_nudges, unpack_as}
@@ -83,27 +82,18 @@ type StructuredOutputParams {
   tools: List<String>,
   tool_approval_policy: ToolApprovalPolicy,
   schema: TypeSchema,
-  draft_collection: Bool,
 }
-// A model that gives a collection writes the list of its items.
-let structured_params: fn(AgentSpec, TypeDescriptor) -> StructuredOutputParams =
-  |spec, output| => {
-    let is_draft = declared_name(output) == declared_name(type_of<Draft<Unit>>())
-    let written = if is_draft then {
-      member_type(member_type(output, "collection"), "items")
-    } else output
-    StructuredOutputParams {
-      compaction_policy: spec.compaction_policy,
-      model: spec.model,
-      provider: spec.provider,
-      reasoning_effort: spec.reasoning_effort,
-      model_profile: spec.model_profile,
-      system: spec.system,
-      tools: spec.toolset.tools,
-      tool_approval_policy: spec.toolset.policy,
-      schema: descriptor_schema(written),
-      draft_collection: is_draft,
-    }
+let structured_params: fn(AgentSpec, TypeSchema) -> StructuredOutputParams =
+  |spec, schema| => StructuredOutputParams {
+    compaction_policy: spec.compaction_policy,
+    model: spec.model,
+    provider: spec.provider,
+    reasoning_effort: spec.reasoning_effort,
+    model_profile: spec.model_profile,
+    system: spec.system,
+    tools: spec.toolset.tools,
+    tool_approval_policy: spec.toolset.policy,
+    schema: schema,
   }
 
 // ---- Prompts ----
@@ -142,10 +132,8 @@ let model<I, O>: fn(String, AgentSpec, ModelPorts) -> named.NamedNode = |id, spe
   }
   let one_answer = is_empty(spec.toolset.tools) and not(or(extra_ports, compacts))
   let plain = (type_of<I>() == type_of<String>()) and (type_of<O>() == type_of<TextAnswer>())
-  if is_stream(type_of<O>()) then published_model<I, O>(id, spec, ports) else {
-    if (one_answer and plain) and not(spec.model_profile.present) then prompt_model(id, spec) else {
-      turn_model<I, O>(id, spec, ports)
-    }
+  if (one_answer and plain) and not(spec.model_profile.present) then prompt_model(id, spec) else {
+    turn_model<I, O>(id, spec, ports)
   }
 }
 
@@ -227,7 +215,7 @@ let turn_actor<O>: fn(
   let made = if type_of<O>() == type_of<TextAnswer>() then {
     actor(id, "nefor.factory.model-turn", gives, llm_params(spec), entry, [store_port(event)])
   } else {
-    let params = structured_params(spec, type_of<O>())
+    let params = structured_params(spec, type_schema(type_tag<O>()))
     actor(id, "nefor.factory.structured-turn", gives, params, entry, [store_port(event)])
   }
   assoc(made, "toolset", Option.Some(spec.toolset))
@@ -269,45 +257,6 @@ let with_empty_tools<O>: fn(
 // Gives the results of tools to a model when no inbox of nudges is between them.
 let round_edge: fn(named.NamedNode, String, named.NamedNode, String) -> Edge =
   |from, out, to, in| => named.edge_through([round_without_nudges], from, out, to, in)
-
-// ---- Models that give a collection ----
-
-// The items go out only when the whole draft is there: until then a revision may
-// replace all of them.
-let publish_collection<O>: fn(String) -> named.NamedNode = |id| => {
-  let node: Node<Answer<Draft<O>>, Answer<O>> = single(
-    id,
-    "nefor.factory.dynamic-publish",
-    [type_of<Answer<Draft<O>>>(), type_of<Answer<O>>()],
-    DynamicParams {},
-    "nefor.dynamic.Draft",
-    "nefor.agent.Result",
-  )
-  named.subgraph(node, [named.whole_input("draft", node)], [named.whole_output("answer", node)])
-}
-
-// Nothing here asks for a revision, so the first draft is published.
-let published_model<I, O>: fn(String, AgentSpec, ModelPorts) -> named.NamedNode =
-  |id, spec, ports| => {
-    let drafting = turn_model<I, Draft<O>>(id, spec, ports)
-    let publishing = publish_collection<O>(str(id, ".publish"))
-    let both = node(
-      id,
-      concat(drafting.backing.actors, publishing.backing.actors),
-      concat(
-        drafting.backing.routes,
-        edge_routes(named.edge(drafting, "answer", publishing, "draft")),
-      ),
-      port_of<I>(drafting.backing.input),
-      port_of<Answer<O>>(publishing.backing.output),
-    )
-    let others = filter(|one| => not(one.name == "answer"), drafting.out_ports)
-    named.subgraph(
-      both,
-      drafting.in_ports,
-      concat([named.whole_output("answer", both)], others),
-    )
-  }
 
 // ---- Models that a program outside the workflow talks to ----
 

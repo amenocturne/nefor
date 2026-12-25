@@ -66,9 +66,8 @@ local function save(path, content)
   return saved, err
 end
 
--- `check(text, done)` tells whether a text has the type. A `collection` is published item by
--- item, so its answer is wrapped as MAG's Draft.
-function M.new(collection, check)
+-- `check(text, done)` tells whether a text has the type.
+function M.new(check)
   local directory = nefor.fs.data_root() .. "/output-drafts/" .. uuid()
   local draft = directory .. "/output.json"
   local function receipt(operation, status, problem)
@@ -179,10 +178,7 @@ function M.new(collection, check)
       if call.name == "submit_output" then
         local function submit(checked, value)
           local answer
-          if checked.status == "valid" then
-            if collection then value = { collection = { items = nefor.json.mark_array(value) } } end
-            answer = { constructor = "Ok", value = value }
-          end
+          if checked.status == "valid" then answer = { constructor = "Ok", value = value } end
           reply({ draft = draft, operation = "submit", submission = answer and "accepted" or "rejected",
             validation = checked }, answer)
         end

@@ -660,7 +660,7 @@ async fn run_case(kind: ProviderKind, answer: AnswerCase) {
 
     let artifact = load_answer_program(&mut mag_out, &mut mag_in, temp.path(), answer).await;
     let result_type = artifact
-        .pointer("/program/initial/actors")
+        .pointer("/program/actors")
         .and_then(Value::as_array)
         .expect("program artifact actors")
         .iter()
@@ -679,7 +679,7 @@ async fn run_case(kind: ProviderKind, answer: AnswerCase) {
             "principal": "lead",
             "conversation_id": "structured-provider-conversation",
             "artifact": artifact,
-            "params_overlay": {"actor:10:answer.llm": {"provider": kind.name()}}
+            "params_overlay": {"answer.llm": {"provider": kind.name()}}
         })),
     )
     .await;

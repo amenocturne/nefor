@@ -432,7 +432,7 @@ fn a_result_no_actor_has_a_part_in_is_there_at_once() {
     let strings = json!({"kind": "list", "item": string()});
     let mut nothing = result(&strings, &[]);
     let steps = json!([step("Unit", primitive("Unit")), step("EmptyList", string())]);
-    nothing["from"]["through"] = json!([{"steps": steps}]);
+    nothing["through"] = json!([{"steps": steps}]);
     mag.start("run", &with_result(one_worker(), nothing));
     let events = mag.take_events();
     assert_eq!(

@@ -145,9 +145,7 @@ function M.new(publish, registered, model_context, max_invalid_answers)
     local turn = node.turn
     answer_type.ask(node, nil, function(schema)
       tools.add_result_tools(turn.offer, schema)
-      node.draft = node.draft or draft.new(turn.firing.params.draft_collection, function(text, done)
-        answer_type.ask(node, text, done)
-      end)
+      node.draft = node.draft or draft.new(function(text, done) answer_type.ask(node, text, done) end)
       turn.draft = node.draft
       ready(node)
     end)

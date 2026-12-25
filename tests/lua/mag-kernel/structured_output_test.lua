@@ -27,7 +27,7 @@ local function exercise()
   local function write(text, old)
     return { id = "w", name = "write_output", args = { new_string = text, old_string = old, validate = true } }
   end
-  local run = draft.new(false, validate)
+  local run = draft.new(validate)
   local function start(...)
     local result = {}
     run({ ... }, function(external, slots, answer)
@@ -62,7 +62,7 @@ local function exercise()
   finish()
   assert(accepted.answer.constructor == "Ok" and accepted.answer.value == "fixed")
   assert(accepted.slots[1].output.submission == "accepted")
-  local fresh = draft.new(false, validate)
+  local fresh = draft.new(validate)
   fresh({ submit }, function(_, receipts, answer)
     assert(not answer and receipts[1].output.draft ~= path and receipts[1].output.validation.error.code == "draft_read_failed")
   end)

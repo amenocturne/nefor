@@ -10,8 +10,6 @@ local M = {}
 
 local RUN_STATUS = { completed = "completed", failed = "failed", killed = "failed" }
 local NODE_STATUS = { completed = "done", failed = "failed", killed = "killed" }
--- MAG ends every node with its workflow. These two reasons say only that.
-local ENDED_WITH_RUN = { run_complete = true, run_failed = true }
 
 function M.new(limit)
   local open, ended, started = {}, {}, 0
@@ -22,26 +20,22 @@ function M.new(limit)
 
   fold[graph.execute.kind] = function(body)
     started = started + 1
-    open[body.run_id] = { number = started, declared = {}, actors = {},
+    open[body.run_id] = { number = started, actors = {},
       summary = { run_id = body.run_id, run_name = body.run_name, terminal = "result" } }
   end
 
   -- A tree that is too large to show is left out whole.
   fold[graph.nodes_declared.kind] = function(body, run)
-    run.declared = run.declared and terminal_mag.declare(run.declared, body.nodes, run.actors)
+    if terminal_mag.can_show(body.nodes) then run.declared = body.nodes end
   end
 
   fold[graph.actor_spawned.kind] = function(body, run)
     run.actors[body.id] = {}
   end
 
-  fold[graph.actor_killed.kind] = function(body, run)
-    if run.actors[body.id] and not ENDED_WITH_RUN[body.reason] then run.actors[body.id].status = "killed" end
-  end
-
   fold[graph.run_result.kind] = function(body, run)
     open[body.run_id] = nil
-    for _, actor in pairs(run.actors) do actor.status = actor.status or NODE_STATUS[body.status] end
+    for _, actor in pairs(run.actors) do actor.status = NODE_STATUS[body.status] end
     -- One that failed to start has nodes that never were.
     for _, node in ipairs(run.declared or {}) do
       for _, member in ipairs(node.members) do

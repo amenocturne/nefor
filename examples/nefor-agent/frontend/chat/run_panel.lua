@@ -109,15 +109,12 @@ local function header_row(row, now_ms, selected, active_turn_id)
   local lead = run.principal == "lead"
   -- The time since it started, unlike a node's, which counts only while it works.
   local elapsed = short_duration_ms((run.completed_at_ms or now_ms) - run.started_at_ms)
-  local changes = (run.rejected > 0 and " ✗" .. run.rejected .. " rej" or "")
-    .. (run.noops > 0 and " ⊘" .. run.noops or "")
   return tui.row { children = {
     text(not lead and "MAG " or active_turn_id and "● " or "○ ", style),
     text(lead and not active_turn_id and not run.completed_at_ms and "idle" or elapsed, style),
     text(" ", style),
     name(runs.title(run), style),
     text((" (%d/%d)"):format(row.done, row.total), style),
-    text(changes, style),
   } }
 end
 

@@ -356,12 +356,12 @@ async fn shipped_mag_corpus_compiles_with_runtime_contracts() {
                 .iter()
                 .any(|other| other.starts_with(&format!("{name}.")))
     };
-    let delta = "nefor.artifact.delta(nefor.graph.delta([], [], [], []))";
+    let program = "nefor.artifact.compile_graph(nefor.graph.source(\"start\", nil))";
     let synthetic = library_names
         .iter()
         .filter(|name| !is_parent(name))
         .map(|name| format!("import {name}.{{}}"))
-        .chain(std::iter::once(delta.to_owned()))
+        .chain(std::iter::once(program.to_owned()))
         .collect::<Vec<_>>()
         .join("\n");
     fs::write(temp_root.join("all-libraries.mag"), synthetic)
@@ -374,7 +374,7 @@ async fn shipped_mag_corpus_compiles_with_runtime_contracts() {
     for (index, parent) in parents.iter().enumerate() {
         fs::write(
             temp_root.join(format!("parent-library-{index}.mag")),
-            format!("import {parent}.{{}}\nimport nefor.artifact.{{}}\nimport nefor.graph.{{}}\n{delta}"),
+            format!("import {parent}.{{}}\nimport nefor.artifact.{{}}\nimport nefor.graph.{{}}\n{program}"),
         )
         .expect("write synthetic MAG parent library entrypoint");
     }
@@ -468,7 +468,7 @@ nefor.artifact.compile(|graph| => nefor.graph.add_edges(graph, [nefor.graph.edge
     );
     let task_artifact = task_source.get("artifact").expect("task source artifact");
     let task_actor = task_artifact
-        .pointer("/program/initial/actors")
+        .pointer("/program/actors")
         .and_then(Value::as_array)
         .and_then(|actors| {
             actors
@@ -526,7 +526,7 @@ nefor.artifact.compile(|graph| => nefor.graph.add_edges(graph, [nefor.graph.edge
     );
     let sequence_paths = node_sequence
         .get("artifact")
-        .and_then(|artifact| artifact.pointer("/program/initial/nodes"))
+        .and_then(|artifact| artifact.pointer("/program/nodes"))
         .and_then(Value::as_array)
         .expect("sequence logical node paths")
         .iter()
@@ -562,7 +562,7 @@ nefor.artifact.compile(|graph| => nefor.graph.add_edges(graph, [nefor.graph.edge
     );
     let source_messages = source_sequence
         .get("artifact")
-        .and_then(|artifact| artifact.pointer("/program/initial/messages"))
+        .and_then(|artifact| artifact.pointer("/program/messages"))
         .and_then(Value::as_array)
         .expect("source sequence initial messages");
     assert_eq!(
@@ -574,41 +574,6 @@ nefor.artifact.compile(|graph| => nefor.graph.add_edges(graph, [nefor.graph.edge
         assert_eq!(message["to"]["endpoint"]["constructor"], "ActorEndpoint");
         assert_eq!(message["to"]["endpoint"]["value"]["id"], actor);
     }
-
-    fs::write(
-        temp_root.join("source-delta.mag"),
-        r#"import nefor.artifact.{}
-import nefor.graph.{}
-let start = nefor.graph.source("start", "started")
-nefor.artifact.delta(nefor.graph.node_delta(start))"#,
-    )
-    .expect("write source delta bootstrap regression");
-    let source_delta = load(
-        &mut reader,
-        &mut stdin,
-        "source-delta",
-        &temp_root,
-        Path::new("source-delta.mag"),
-        &module_roots,
-    )
-    .await;
-    assert_eq!(
-        source_delta.get("kind").and_then(Value::as_str),
-        Some("mag.loaded"),
-        "a Unit-input node introduced by a delta must bootstrap: {source_delta:#?}"
-    );
-    let delta_messages = source_delta
-        .get("artifact")
-        .and_then(|artifact| artifact.pointer("/delta/messages"))
-        .and_then(Value::as_array)
-        .expect("source delta initial messages");
-    assert_eq!(delta_messages.len(), 1);
-    assert_eq!(
-        delta_messages[0]["to"]["endpoint"]["constructor"],
-        "ActorEndpoint"
-    );
-    assert_eq!(delta_messages[0]["to"]["endpoint"]["value"]["id"], "start");
-    assert_eq!(delta_messages[0]["to"]["wire"], "mag.Unit");
 
     fs::write(
         temp_root.join("node-products.mag"),
@@ -643,7 +608,7 @@ nefor.artifact.compile(|graph| => nefor.graph.add_edges(graph, [nefor.graph.edge
     );
     let product_paths = node_products
         .get("artifact")
-        .and_then(|artifact| artifact.pointer("/program/initial/nodes"))
+        .and_then(|artifact| artifact.pointer("/program/nodes"))
         .and_then(Value::as_array)
         .expect("product logical node paths")
         .iter()
@@ -834,7 +799,7 @@ nefor.artifact.compile(|graph| => nefor.graph.add_edges(graph, [nefor.graph.edge
     );
     let process_actor = process_path
         .get("artifact")
-        .and_then(|value| value.pointer("/program/initial/actors"))
+        .and_then(|value| value.pointer("/program/actors"))
         .and_then(Value::as_array)
         .and_then(|actors| actors.iter().find(|actor| actor["id"] == "pwd"))
         .expect("compiled process actor");
@@ -911,22 +876,20 @@ nefor.artifact.compile(|base| => {expression})"#
             .get("artifact")
             .expect("compiled graph artifact")
             .clone();
-        let initial = artifact
-            .pointer_mut("/program/initial")
-            .expect("program initial");
-        initial["actors"]
+        let program = artifact.pointer_mut("/program").expect("program");
+        program["actors"]
             .as_array_mut()
             .expect("artifact actors")
             .sort_by_key(|actor| actor["id"].as_str().unwrap_or_default().to_owned());
-        initial["routes"]
+        program["routes"]
             .as_array_mut()
             .expect("artifact routes")
             .sort_by_key(|route| route.to_string());
-        initial["messages"]
+        program["messages"]
             .as_array_mut()
             .expect("artifact messages")
             .sort_by_key(|message| message["to"].to_string());
-        initial["nodes"]
+        program["nodes"]
             .as_array_mut()
             .expect("artifact nodes")
             .sort_by_key(|node| node["path"].to_string());
@@ -946,7 +909,7 @@ nefor.artifact.compile(|base| => {expression})"#
     }
     let algebra_actors = algebra
         .get("artifact")
-        .and_then(|artifact| artifact.pointer("/program/initial/actors"))
+        .and_then(|artifact| artifact.pointer("/program/actors"))
         .and_then(Value::as_array)
         .expect("graph algebra artifact actors");
     assert_eq!(
@@ -962,7 +925,7 @@ nefor.artifact.compile(|base| => {expression})"#
     );
     let route_count = algebra
         .get("artifact")
-        .and_then(|artifact| artifact.pointer("/program/initial/routes"))
+        .and_then(|artifact| artifact.pointer("/program/routes"))
         .and_then(Value::as_array)
         .map(Vec::len)
         .expect("graph algebra artifact routes");
@@ -995,7 +958,7 @@ nefor.artifact.compile(|graph| => nefor.graph.add_edges(graph, [nefor.graph.edge
     );
     let create_actor = worktree
         .get("artifact")
-        .and_then(|artifact| artifact.pointer("/program/initial/actors"))
+        .and_then(|artifact| artifact.pointer("/program/actors"))
         .and_then(Value::as_array)
         .and_then(|actors| {
             actors
@@ -1055,7 +1018,7 @@ nefor.artifact.compile(|graph| => nefor.graph.add_edges(graph, [nefor.graph.edge
     );
     let open_actor = open_worktree
         .get("artifact")
-        .and_then(|artifact| artifact.pointer("/program/initial/actors"))
+        .and_then(|artifact| artifact.pointer("/program/actors"))
         .and_then(Value::as_array)
         .and_then(|actors| {
             actors
@@ -1220,23 +1183,6 @@ nefor.artifact.compile(|graph| => nefor.graph.add_edges(graph, [nefor.graph.edge
     fs::write(test_data_root.join("args.json"), "{}").expect("write test program args");
     let mut test_program_roots = module_roots.clone();
     test_program_roots.push(test_data_root);
-    // `idle-typed-run.mag` uses the test-only stub node, which this plugin's
-    // registry does not have; its harness compiles it against the test registry.
-    let test_registry_programs = [root.join("plugins/mag/tests/fixtures/idle-typed-run.mag")];
-    // Keep the structured traversal and compile the same worker topology with
-    // a text turn, whose calls and answer share one physical output.
-    let text_traversal = temp_root.join("text-worker-traverse.mag");
-    let traversal = include_str!("fixtures/composed-worker-traverse.mag");
-    let (before, after) = traversal
-        .split_once("type Answer {label: String}")
-        .expect("structured traversal answer declaration");
-    fs::write(
-        &text_traversal,
-        format!("{before}type Answer = nefor.TextAnswer{after}"),
-    )
-    .expect("write text worker traversal");
-    test_programs.push(text_traversal);
-
     let model_root = root.join("plugins/mag/tests/fixtures/model-node");
     let missing_answer = load(
         &mut reader,
@@ -1265,9 +1211,11 @@ nefor.artifact.compile(|graph| => nefor.graph.add_edges(graph, [nefor.graph.edge
     ]
     .map(|name| model_root.join(name));
     let mut failed_programs = Vec::new();
-    for (index, path) in test_programs.iter().enumerate().filter(|(_, path)| {
-        !acceptance_parts.contains(path) && !test_registry_programs.contains(path)
-    }) {
+    for (index, path) in test_programs
+        .iter()
+        .enumerate()
+        .filter(|(_, path)| !acceptance_parts.contains(path))
+    {
         let directory = path.parent().expect("test program directory");
         let entry = path.strip_prefix(directory).expect("test program name");
         let result = load(

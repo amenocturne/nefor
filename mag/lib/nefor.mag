@@ -7,7 +7,6 @@ import nefor.nudges.{}
 import nefor.options.{}
 import nefor.actors.{}
 import nefor.artifact.{}
-import nefor.collections.{}
 import nefor.contracts.{}
 import nefor.graph.{}
 import nefor.path.{}
@@ -78,11 +77,6 @@ type Worktree = nefor.worktree.Worktree
 type WorktreeError = nefor.worktree.WorktreeError
 let create = nefor.worktree.create
 let open = nefor.worktree.open
-
-// nefor.collections: collections sized at run time.
-type DynamicList<T> = nefor.collections.DynamicList<T>
-let traverse = nefor.collections.traverse
-let context = nefor.collections.context
 
 // nefor.loop: doing something again until it is done.
 let repeat = nefor.loop.repeat

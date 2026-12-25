@@ -17,30 +17,28 @@ assert(approvals["nefor.factory.shell-script"].judge.kind == "capability")
 assert(approvals["nefor.factory.process-exec"].judge.kind == "capability")
 for _, contract in pairs(approvals) do assert(contract.cancel.kind == "noop") end
 
-local function node(name, factory, params, bound)
-  return { name = name, factory = "nefor.factory." .. factory, params = params or {}, bound = bound or {} }
+local function node(id, factory, params)
+  return { id = id, factory = "nefor.factory." .. factory, params = params or {} }
 end
 local function problem(policy, ...) return ceiling({ nodes = { ... } }, policy, approvals) end
-local function agent(name, policy, bound)
-  return node(name, "run-tool", { tool_approval_policy = { constructor = policy } }, bound)
+local function agent(id, policy)
+  return node(id, "run-tool", { tool_approval_policy = { constructor = policy } })
 end
 local function has(text, part) assert(text and text:find(part, 1, true), tostring(text)) end
 
--- What a command is, is judged elsewhere, also when it is only known later.
-local command = node("command", "shell-script", { script = "the command" }, { "script" })
+-- What a command is, is judged elsewhere.
+local command = node("command", "shell-script", { script = "the command" })
 assert(problem("ReadOnly", agent("reader", "ReadOnly"), command, node("open", "worktree-open")) == nil)
 assert(problem("Default", agent("writer", "Default"), command, node("create", "worktree-create")) == nil)
 
 local found = problem("ReadOnly", node("create", "worktree-create"), agent("writer", "Default"), command,
-  agent("maybe wider", "ReadOnly", { "tool_approval_policy" }), agent("reader", "ReadOnly"))
+  agent("reader", "ReadOnly"))
 has(found, "- node `create`: it creates a Git worktree and a branch (requires Default)")
 has(found, "- node `writer`: the agent's approval policy is wider than its creator's (requires Default)")
-has(found, "- node `maybe wider`: the agent's permission parameter `tool_approval_policy` is bound at run time")
-assert(select(2, found:gsub("\n", "")) == 3 and not found:find("the command", 1, true))
-has(problem("Default", agent("maybe wider", "ReadOnly", { "tool_approval_policy" })), "is bound at run time")
+assert(select(2, found:gsub("\n", "")) == 2 and not found:find("the command", 1, true))
 
 has(problem(nil, agent("reader", "ReadOnly")), "missing or unknown creator approval policy")
 has(problem("Other", agent("reader", "ReadOnly")), "missing or unknown creator approval policy")
 has(problem("Default", agent("odd", "Other")), "invalid `tool_approval_policy`")
 has(problem("Default", node("x", "teleport")), "did not advertise this factory's approval contract")
-has(problem("Default", { name = "x", factory = "worktree-open", params = {}, bound = {} }), "does not name a qualified factory")
+has(problem("Default", { id = "x", factory = "worktree-open", params = {} }), "does not name a qualified factory")

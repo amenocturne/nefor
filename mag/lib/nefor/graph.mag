@@ -1,5 +1,4 @@
-// Graphs as data: ports, actors, nodes and the edges between them, and what is
-// added to a graph that runs.
+// Graphs as data: ports, actors, nodes and the edges between them.
 //
 // A node is a set of actors behind one typed input and one typed output. Neither
 // has to be a port of an actor: a boundary lists the ports behind it, each with
@@ -10,8 +9,8 @@ import nefor.contracts.{Toolset}
 import nefor.graph.steps.{taken_type}
 import nefor.graph.steps as steps
 import nefor.mag.{
-  BoundaryLeaf, Endpoint, Flow, LogicalNode, Message, MessageContent, ProgramOperation, Route,
-  StoredBoundary, StoredPort, Transform
+  BoundaryLeaf, Endpoint, Flow, LogicalNode, Message, MessageContent, Route, StoredBoundary,
+  StoredPort, Transform
 }
 
 // ---- Ports and boundaries ----
@@ -87,11 +86,10 @@ type Actor {
   params: PackedValue,
   input: StoredPort,
   outputs: List<StoredPort>,
-  // What only the compiler reads: the tools of a model or an executor, whether the
-  // host gives the actor its input, and which params hold the id of an actor.
+  // What only the compiler reads: the tools of a model or an executor, and whether
+  // the host gives the actor its input.
   toolset: Option<Toolset>,
   fed_by_host: Bool,
-  actor_params: List<String>,
 }
 
 let actor<P>: fn(String, String, List<TypeDescriptor>, P, StoredPort, List<StoredPort>) -> Actor =
@@ -104,7 +102,6 @@ let actor<P>: fn(String, String, List<TypeDescriptor>, P, StoredPort, List<Store
     outputs: outputs,
     toolset: Option.None,
     fed_by_host: false,
-    actor_params: [],
   }
 
 let actor_ids: fn(List<Actor>) -> List<String> = |actors| => map(|actor| => actor.id, actors)
@@ -132,7 +129,6 @@ type Node<I, O> {
   is_output: Bool,
   actors: List<Actor>,
   routes: List<Route>,
-  operations: List<ProgramOperation>,
   nodes: List<LogicalNode>,
   input: Port<I>,
   output: Port<O>,
@@ -144,7 +140,6 @@ type StoredNode {
   is_output: Bool,
   actors: List<Actor>,
   routes: List<Route>,
-  operations: List<ProgramOperation>,
   nodes: List<LogicalNode>,
   input: StoredBoundary,
   output: StoredBoundary,
@@ -155,7 +150,6 @@ let store_node<I, O>: fn(Node<I, O>) -> StoredNode = |value| => StoredNode {
   is_output: value.is_output,
   actors: value.actors,
   routes: value.routes,
-  operations: value.operations,
   nodes: value.nodes,
   input: value.input.boundary,
   output: value.output.boundary,
@@ -171,7 +165,6 @@ let node<I, O>: fn(String, List<Actor>, List<Route>, Port<I>, Port<O>) -> Node<I
     is_output: false,
     actors: actors,
     routes: routes,
-    operations: [],
     nodes: [logical_node([id], actor_ids(actors))],
     input: input,
     output: output,
@@ -254,36 +247,7 @@ let add_edges: fn(Graph, List<Edge>) -> Graph = |value, added| => graph(concat(v
 let remove_edges: fn(Graph, List<Edge>) -> Graph = |value, removed| =>
   graph(filter(|edge| => not(any(|other| => same(other, edge), removed)), value.edges))
 
-// ---- Changes of a graph that runs ----
-
-type Delta {
-  actors: List<Actor>,
-  routes: List<Route>,
-  messages: List<Message>,
-  nodes: List<LogicalNode>,
-  kills: List<String>,
-}
-
-// These actors, each as a node of its own, and the ids of those to stop.
-let delta: fn(List<Actor>, List<Route>, List<Message>, List<String>) -> Delta =
-  |actors, routes, messages, kills| => Delta {
-    actors: actors,
-    routes: routes,
-    messages: messages,
-    nodes: map(|actor| => logical_node([actor.id], [actor.id]), actors),
-    kills: kills,
-  }
-
-let node_delta<I, O>: fn(Node<I, O>) -> Delta = |value| => Delta {
-  actors: value.actors,
-  routes: value.routes,
-  messages: [],
-  nodes: value.nodes,
-  kills: [],
-}
-
-let delta_message<T>: fn(Delta, Port<T>, T) -> Delta = |change, to, value| =>
-  assoc(change, "messages", concat(change.messages, [message(store_port(to), [], value)]))
+// ---- Messages ----
 
 let message<T>: fn(StoredPort, List<Transform>, T) -> Message = |to, transforms, value| => Message {
   to: to,

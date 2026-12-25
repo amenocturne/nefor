@@ -8,9 +8,6 @@
         "seed": "string?"
       },
       "signals": [],
-      "template": {
-        "relocations": {}
-      },
       "type_scheme": {
         "input_tags": [
           "nefor.agent.Input"
@@ -373,316 +370,6 @@
       }
     },
     {
-      "identity": "nefor.factory.dynamic-all",
-      "implementation": "dynamic-all",
-      "params": {
-        "item_schema": "table"
-      },
-      "signals": [
-        "kill"
-      ],
-      "type_scheme": {
-        "input_tags": [
-          "nefor.dynamic.Input"
-        ],
-        "inputs": {
-          "effect": "nefor.dynamic.Input"
-        },
-        "outputs": [
-          "generic-provider.ProviderOut"
-        ],
-        "semantic": {
-          "input": {
-            "arguments": [
-              {
-                "kind": "variable",
-                "name": "T"
-              }
-            ],
-            "kind": "named",
-            "name": "nefor.dynamic.DynamicList"
-          },
-          "inputs": [
-            {
-              "type": {
-                "arguments": [
-                  {
-                    "kind": "variable",
-                    "name": "T"
-                  }
-                ],
-                "kind": "named",
-                "name": "nefor.dynamic.DynamicList"
-              },
-              "wire": "nefor.dynamic.Input"
-            }
-          ],
-          "output": {
-            "arguments": {},
-            "kind": "named",
-            "name": "nefor.contracts.ProviderInput"
-          },
-          "outputs": [
-            {
-              "type": {
-                "arguments": {},
-                "kind": "named",
-                "name": "nefor.contracts.ProviderInput"
-              },
-              "wire": "generic-provider.ProviderOut"
-            }
-          ]
-        },
-        "variables": [
-          "T"
-        ]
-      }
-    },
-    {
-      "identity": "nefor.factory.dynamic-each",
-      "implementation": "dynamic-each",
-      "params": {},
-      "signals": [
-        "kill"
-      ],
-      "type_scheme": {
-        "input_tags": [
-          "nefor.dynamic.Input"
-        ],
-        "inputs": {
-          "effect": "nefor.dynamic.Input"
-        },
-        "outputs": [
-          "nefor.dynamic.Indexed",
-          "nefor.dynamic.Complete"
-        ],
-        "semantic": {
-          "input": {
-            "arguments": [
-              {
-                "kind": "variable",
-                "name": "T"
-              }
-            ],
-            "kind": "named",
-            "name": "nefor.dynamic.DynamicList"
-          },
-          "inputs": [
-            {
-              "type": {
-                "arguments": [
-                  {
-                    "kind": "variable",
-                    "name": "T"
-                  }
-                ],
-                "kind": "named",
-                "name": "nefor.dynamic.DynamicList"
-              },
-              "wire": "nefor.dynamic.Input"
-            }
-          ],
-          "output": {
-            "kind": "primitive",
-            "name": "JsonValue"
-          },
-          "outputs": [
-            {
-              "type": {
-                "arguments": [
-                  {
-                    "kind": "variable",
-                    "name": "T"
-                  }
-                ],
-                "kind": "named",
-                "name": "nefor.dynamic.Indexed"
-              },
-              "wire": "nefor.dynamic.Indexed"
-            },
-            {
-              "type": {
-                "arguments": {},
-                "kind": "named",
-                "name": "nefor.dynamic.DynamicCount"
-              },
-              "wire": "nefor.dynamic.Complete"
-            }
-          ]
-        },
-        "variables": [
-          "T"
-        ]
-      }
-    },
-    {
-      "identity": "nefor.factory.dynamic-index",
-      "implementation": "dynamic-index",
-      "params": {
-        "collection": "string",
-        "index": "number"
-      },
-      "signals": [],
-      "template": {
-        "relocations": {}
-      },
-      "type_scheme": {
-        "input_tags": [
-          "nefor.dynamic.IndexInput"
-        ],
-        "inputs": {
-          "value": "nefor.dynamic.IndexInput"
-        },
-        "outputs": [
-          "nefor.dynamic.Event"
-        ],
-        "semantic": {
-          "input": {
-            "kind": "variable",
-            "name": "T"
-          },
-          "inputs": [
-            {
-              "type": {
-                "kind": "variable",
-                "name": "T"
-              },
-              "wire": "nefor.dynamic.IndexInput"
-            }
-          ],
-          "output": {
-            "kind": "variable",
-            "name": "R"
-          },
-          "outputs": [
-            {
-              "type": {
-                "kind": "variable",
-                "name": "R"
-              },
-              "wire": "nefor.dynamic.Event"
-            }
-          ]
-        },
-        "variables": [
-          "T",
-          "R"
-        ]
-      }
-    },
-    {
-      "identity": "nefor.factory.dynamic-output",
-      "implementation": "dynamic-output",
-      "params": {},
-      "signals": [
-        "kill"
-      ],
-      "type_scheme": {
-        "input_tags": [
-          "nefor.dynamic.Collect"
-        ],
-        "inputs": {
-          "value": "nefor.dynamic.Collect"
-        },
-        "outputs": [
-          "nefor.dynamic.Output"
-        ],
-        "semantic": {
-          "input": {
-            "kind": "variable",
-            "name": "R"
-          },
-          "inputs": [
-            {
-              "type": {
-                "kind": "variable",
-                "name": "R"
-              },
-              "wire": "nefor.dynamic.Collect"
-            }
-          ],
-          "output": {
-            "arguments": [
-              {
-                "kind": "variable",
-                "name": "T"
-              }
-            ],
-            "kind": "named",
-            "name": "nefor.dynamic.DynamicList"
-          },
-          "outputs": [
-            {
-              "type": {
-                "arguments": [
-                  {
-                    "kind": "variable",
-                    "name": "T"
-                  }
-                ],
-                "kind": "named",
-                "name": "nefor.dynamic.DynamicList"
-              },
-              "wire": "nefor.dynamic.Output"
-            }
-          ]
-        },
-        "variables": [
-          "T",
-          "R"
-        ]
-      }
-    },
-    {
-      "identity": "nefor.factory.dynamic-publish",
-      "implementation": "dynamic-publish",
-      "params": {},
-      "signals": [],
-      "type_scheme": {
-        "input_tags": [
-          "nefor.dynamic.Draft"
-        ],
-        "inputs": {
-          "effect": "nefor.dynamic.Draft"
-        },
-        "outputs": [
-          "nefor.agent.Result"
-        ],
-        "semantic": {
-          "input": {
-            "kind": "variable",
-            "name": "I"
-          },
-          "inputs": [
-            {
-              "type": {
-                "kind": "variable",
-                "name": "I"
-              },
-              "wire": "nefor.dynamic.Draft"
-            }
-          ],
-          "output": {
-            "kind": "variable",
-            "name": "O"
-          },
-          "outputs": [
-            {
-              "type": {
-                "kind": "variable",
-                "name": "O"
-              },
-              "wire": "nefor.agent.Result"
-            }
-          ]
-        },
-        "variables": [
-          "I",
-          "O"
-        ]
-      }
-    },
-    {
       "identity": "nefor.factory.host-port",
       "implementation": "host-port",
       "params": {
@@ -756,9 +443,6 @@
         "turn_id": "string?"
       },
       "signals": [],
-      "template": {
-        "relocations": {}
-      },
       "type_scheme": {
         "input_tags": [
           "nefor.model.Prompt"
@@ -981,9 +665,6 @@
         "kill",
         "steer"
       ],
-      "template": {
-        "relocations": {}
-      },
       "type_scheme": {
         "input_tags": [
           "nefor.model.Input"
@@ -1371,12 +1052,6 @@
         "publish_cancelled": "bool?"
       },
       "signals": [],
-      "template": {
-        "parameter_equals": {
-          "one_shot": true
-        },
-        "relocations": {}
-      },
       "type_scheme": {
         "input_tags": [
           "nefor.nudges.Input"
@@ -1735,9 +1410,6 @@
       "implementation": "options",
       "params": {},
       "signals": [],
-      "template": {
-        "relocations": {}
-      },
       "type_scheme": {
         "input_tags": [
           "nefor.options.Input"
@@ -1792,9 +1464,6 @@
         "timeout": "record"
       },
       "signals": [],
-      "template": {
-        "relocations": {}
-      },
       "type_scheme": {
         "input_tags": [
           "nefor.process.Input"
@@ -1913,17 +1582,6 @@
       "signals": [
         "kill"
       ],
-      "template": {
-        "relocations": [
-          {
-            "optional": true,
-            "path": [
-              "workflow_results"
-            ],
-            "shape": "actor_id"
-          }
-        ]
-      },
       "type_scheme": {
         "input_tags": [
           "nefor.tools.ToolCalls"
@@ -1978,9 +1636,6 @@
         "timeout": "record"
       },
       "signals": [],
-      "template": {
-        "relocations": {}
-      },
       "type_scheme": {
         "input_tags": [
           "nefor.process.Input"
@@ -2044,9 +1699,6 @@
         "value_type": "semantic-type-id"
       },
       "signals": [],
-      "template": {
-        "relocations": {}
-      },
       "type_scheme": {
         "input_tags": [
           "mag.Unit"
@@ -2098,7 +1750,6 @@
         "compaction_policy": "table",
         "conversation_id": "string?",
         "delivery_id": "string?",
-        "draft_collection": "bool?",
         "history": "table?",
         "initial_messages": "table?",
         "input_cause": "string?",
@@ -2116,12 +1767,6 @@
       "signals": [
         "kill"
       ],
-      "template": {
-        "parameter_equals": {
-          "draft_collection": false
-        },
-        "relocations": {}
-      },
       "type_scheme": {
         "input_tags": [
           "nefor.model.Input"
@@ -2506,9 +2151,6 @@
       "implementation": "workflow-results",
       "params": {},
       "signals": [],
-      "template": {
-        "relocations": {}
-      },
       "type_scheme": {
         "input_tags": [
           "nefor.turn.WorkflowResult"
@@ -2564,9 +2206,6 @@
         "repository": "string"
       },
       "signals": [],
-      "template": {
-        "relocations": {}
-      },
       "type_scheme": {
         "input_tags": [
           "mag.Unit"
@@ -2629,9 +2268,6 @@
         "repository": "string"
       },
       "signals": [],
-      "template": {
-        "relocations": {}
-      },
       "type_scheme": {
         "input_tags": [
           "mag.Unit"
@@ -2688,330 +2324,222 @@
   ],
   "approvals": {
     "nefor.factory.adapter": {
-      "cancel": {
+      "noun": "adapter",
+      "permission": {
         "kind": "noop"
       },
       "judge": {
         "kind": "noop"
       },
-      "noun": "adapter",
-      "permission": {
+      "cancel": {
         "kind": "noop"
       }
     },
     "nefor.factory.completion-nudges": {
-      "cancel": {
-        "kind": "noop"
-      },
-      "judge": {
-        "kind": "noop"
-      },
       "noun": "turn inbox",
       "permission": {
         "kind": "noop"
-      }
-    },
-    "nefor.factory.dynamic-all": {
-      "cancel": {
-        "kind": "noop"
       },
       "judge": {
         "kind": "noop"
       },
-      "noun": "dynamic collector",
-      "permission": {
-        "kind": "noop"
-      }
-    },
-    "nefor.factory.dynamic-each": {
       "cancel": {
-        "kind": "noop"
-      },
-      "judge": {
-        "kind": "noop"
-      },
-      "noun": "dynamic fan-out",
-      "permission": {
-        "kind": "noop"
-      }
-    },
-    "nefor.factory.dynamic-index": {
-      "cancel": {
-        "kind": "noop"
-      },
-      "judge": {
-        "kind": "noop"
-      },
-      "noun": "dynamic index",
-      "permission": {
-        "kind": "noop"
-      }
-    },
-    "nefor.factory.dynamic-output": {
-      "cancel": {
-        "kind": "noop"
-      },
-      "judge": {
-        "kind": "noop"
-      },
-      "noun": "dynamic output",
-      "permission": {
-        "kind": "noop"
-      }
-    },
-    "nefor.factory.dynamic-publish": {
-      "cancel": {
-        "kind": "noop"
-      },
-      "judge": {
-        "kind": "noop"
-      },
-      "noun": "dynamic publication",
-      "permission": {
         "kind": "noop"
       }
     },
     "nefor.factory.host-port": {
-      "cancel": {
+      "noun": "host-port",
+      "permission": {
         "kind": "noop"
       },
       "judge": {
         "kind": "noop"
       },
-      "noun": "host-port",
-      "permission": {
+      "cancel": {
         "kind": "noop"
       }
     },
     "nefor.factory.model-prompt": {
-      "cancel": {
+      "noun": "model",
+      "permission": {
         "kind": "noop"
       },
       "judge": {
         "kind": "noop"
       },
-      "noun": "model",
-      "permission": {
+      "cancel": {
         "kind": "noop"
       }
     },
     "nefor.factory.model-turn": {
-      "cancel": {
+      "noun": "model",
+      "permission": {
         "kind": "noop"
       },
       "judge": {
         "kind": "noop"
       },
-      "noun": "model",
-      "permission": {
+      "cancel": {
         "kind": "noop"
       }
     },
     "nefor.factory.nudges": {
-      "cancel": {
+      "noun": "turn inbox",
+      "permission": {
         "kind": "noop"
       },
       "judge": {
         "kind": "noop"
       },
-      "noun": "turn inbox",
-      "permission": {
+      "cancel": {
         "kind": "noop"
       }
     },
     "nefor.factory.options": {
-      "cancel": {
+      "noun": "generation selection",
+      "permission": {
         "kind": "noop"
       },
       "judge": {
         "kind": "noop"
       },
-      "noun": "generation selection",
-      "permission": {
+      "cancel": {
         "kind": "noop"
       }
     },
     "nefor.factory.process-exec": {
-      "cancel": {
+      "noun": "process",
+      "permission": {
         "kind": "noop"
       },
       "judge": {
+        "kind": "capability",
+        "tool": "process.exec",
         "arguments": [
           "argv"
         ],
-        "kind": "capability",
-        "runtime_bound": {
-          "argv": [
-            "unsure",
-            "its command is bound to a value known only at run time"
-          ],
-          "cwd": "ignored",
-          "timeout": "ignored"
-        },
-        "shown": "argv",
-        "tool": "process.exec"
+        "shown": "argv"
       },
-      "noun": "process",
-      "permission": {
+      "cancel": {
         "kind": "noop"
       }
     },
     "nefor.factory.repeat": {
-      "cancel": {
+      "noun": "loop",
+      "permission": {
         "kind": "noop"
       },
       "judge": {
         "kind": "noop"
       },
-      "noun": "loop",
-      "permission": {
+      "cancel": {
         "kind": "noop"
       }
     },
     "nefor.factory.run-tool": {
-      "cancel": {
-        "kind": "noop"
-      },
-      "judge": {
-        "kind": "noop"
-      },
       "noun": "agent",
       "permission": {
         "kind": "agent",
         "parameter": "tool_approval_policy"
+      },
+      "judge": {
+        "kind": "noop"
+      },
+      "cancel": {
+        "kind": "noop"
       }
     },
     "nefor.factory.shell-script": {
-      "cancel": {
+      "noun": "shell script",
+      "permission": {
         "kind": "noop"
       },
       "judge": {
+        "kind": "capability",
+        "tool": "shell.script",
         "arguments": [
           "script"
         ],
-        "kind": "capability",
-        "runtime_bound": {
-          "cwd": "ignored",
-          "script": [
-            "unsure",
-            "its command is bound to a value known only at run time"
-          ],
-          "timeout": "ignored"
-        },
-        "shown": "script",
-        "tool": "shell.script"
+        "shown": "script"
       },
-      "noun": "shell script",
-      "permission": {
+      "cancel": {
         "kind": "noop"
       }
     },
     "nefor.factory.source": {
-      "cancel": {
+      "noun": "source",
+      "permission": {
         "kind": "noop"
       },
       "judge": {
         "kind": "noop"
       },
-      "noun": "source",
-      "permission": {
+      "cancel": {
         "kind": "noop"
       }
     },
     "nefor.factory.structured-turn": {
-      "cancel": {
+      "noun": "model",
+      "permission": {
         "kind": "noop"
       },
       "judge": {
         "kind": "noop"
       },
-      "noun": "model",
-      "permission": {
+      "cancel": {
         "kind": "noop"
       }
     },
     "nefor.factory.workflow-results": {
-      "cancel": {
+      "noun": "workflow results",
+      "permission": {
         "kind": "noop"
       },
       "judge": {
         "kind": "noop"
       },
-      "noun": "workflow results",
-      "permission": {
+      "cancel": {
         "kind": "noop"
       }
     },
     "nefor.factory.worktree-create": {
-      "cancel": {
-        "kind": "noop"
+      "noun": "worktree creation",
+      "permission": {
+        "kind": "minimum",
+        "policy": "Default",
+        "reason": "it creates a Git worktree and a branch"
       },
       "judge": {
+        "kind": "capability",
+        "tool": "git_worktree_create",
         "arguments": [
           "repository",
           "path",
           "branch",
           "base"
         ],
-        "kind": "capability",
-        "runtime_bound": {
-          "base": [
-            "unsure",
-            "its base is bound to a value known only at run time"
-          ],
-          "branch": [
-            "unsure",
-            "its branch is bound to a value known only at run time"
-          ],
-          "path": [
-            "unsure",
-            "its path is bound to a value known only at run time"
-          ],
-          "repository": [
-            "unsure",
-            "its repository is bound to a value known only at run time"
-          ]
-        },
-        "shown": "path",
-        "tool": "git_worktree_create"
+        "shown": "path"
       },
-      "noun": "worktree creation",
-      "permission": {
-        "kind": "minimum",
-        "policy": "Default",
-        "reason": "it creates a Git worktree and a branch"
+      "cancel": {
+        "kind": "noop"
       }
     },
     "nefor.factory.worktree-open": {
-      "cancel": {
+      "noun": "worktree",
+      "permission": {
         "kind": "noop"
       },
       "judge": {
+        "kind": "capability",
+        "tool": "git_worktree_open",
         "arguments": [
           "repository",
           "path",
           "branch"
         ],
-        "kind": "capability",
-        "runtime_bound": {
-          "branch": [
-            "unsure",
-            "its branch is bound to a value known only at run time"
-          ],
-          "path": [
-            "unsure",
-            "its path is bound to a value known only at run time"
-          ],
-          "repository": [
-            "unsure",
-            "its repository is bound to a value known only at run time"
-          ]
-        },
-        "shown": "path",
-        "tool": "git_worktree_open"
+        "shown": "path"
       },
-      "noun": "worktree",
-      "permission": {
+      "cancel": {
         "kind": "noop"
       }
     }

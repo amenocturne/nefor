@@ -242,7 +242,7 @@ local function observe_entry(row)
   if b.kind == 'mag.execute' and decoded.decoded.from == 'agentic-loop'
       and b.principal == 'lead' and type(b.host_binding) == 'string' and not b.parent_run_id then
     lead_hosts[b.run_id] = true -- The newly started idle lead, not replayed work.
-  elseif b.kind == provider_protocol.generate.kind or b.kind == 'mag.execute' or b.kind == 'mag.apply'
+  elseif b.kind == provider_protocol.generate.kind or b.kind == 'mag.execute'
       or b.kind == 'mag.host.input' or b.kind == 'chat.tool.permission_request'
       -- Instruction discovery's Git root lookups go through Actions under the executor.
       or (b.kind == 'action.request' and b.operation ~= 'git_worktree_root')

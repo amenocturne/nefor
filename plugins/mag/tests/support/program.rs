@@ -154,19 +154,9 @@ impl Mag {
         for (name, value) in fields.as_object().unwrap() {
             request[name] = value.clone();
         }
-        self.accepted(from, &request)
-    }
-
-    pub(crate) fn accepted(&self, from: &str, request: &Value) -> Result<(), String> {
-        let heard = self.tell(from, request);
-        let refusal = heard
-            .iter()
-            .find_map(|event| match event["kind"].as_str()? {
-                "mag.error" => event["message"].as_str(),
-                "mag.applied" => event.get("error")?.as_str(),
-                _ => None,
-            });
-        let refusal = refusal.map(str::to_owned);
+        let heard = self.tell(from, &request);
+        let refusal = heard.iter().find(|event| event["kind"] == "mag.error");
+        let refusal = refusal.map(|event| event["message"].as_str().unwrap().to_owned());
         self.said.borrow_mut().extend(heard);
         refusal.map_or(Ok(()), Err)
     }

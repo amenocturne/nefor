@@ -23,10 +23,10 @@ local function a_worker(count)
   elseif count == 2 then
     if CASE == "partial" then return mock.error("later native round failed", { tokens = 70 }) end
     return mock.tool_calls { call("self1", "self_compact"), call("sibling", "echo"), call("self2", "self_compact") }
-  elseif CASE == "structured" or CASE == "dynamic" then
+  elseif CASE == "structured" then
     if count == 3 then
       return mock.tool_call("write_output",
-        { new_string = CASE == "dynamic" and '["item"]' or '{"answer":"done"}', validate = true })
+        { new_string = '{"answer":"done"}', validate = true })
     elseif count == 4 then
       return mock.tool_call("submit_output")
     end

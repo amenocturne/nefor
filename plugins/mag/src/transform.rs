@@ -4,7 +4,7 @@ use std::collections::{HashMap, VecDeque};
 
 use serde_json::{json, Value};
 
-use crate::arrival::{Arrival, Payload};
+use crate::arrival::Arrival;
 use crate::program::{Alternative, Assembly, Port, Transform};
 use crate::types::Type;
 
@@ -58,97 +58,49 @@ impl Destination {
 #[derive(Debug, Default)]
 pub(crate) struct Assemblies(HashMap<(Destination, Vec<i64>), Vec<VecDeque<Arrival>>>);
 
-pub(crate) struct Transformed {
-    pub(crate) arrival: Arrival,
-    /// Whether the value is another one now, and not just of another type.
-    pub(crate) reshaped: bool,
-}
-
 impl Assemblies {
     /// Takes `arrival` through `steps`. `None` when it is an alternative that a
     /// step stops, or has become a part of a product that is not whole yet.
     pub(crate) fn transform(
         &mut self,
         destination: &Destination,
-        mut arrival: Arrival,
+        arrival: Arrival,
         steps: &[Transform],
-    ) -> Option<Transformed> {
-        let mut reshaped = false;
-        for step in steps {
-            // An item of a stream stands for its whole list, so a step around the
-            // list changes the type of the item and leaves its value as it is.
-            let streams = arrival.payload.stream.is_some();
-            arrival = match step {
-                Transform::Unit(_) => {
-                    reshaped |= arrival.payload.value.is_some();
-                    arrival.of_type(Type::primitive(UNIT), Payload::default())
-                }
+    ) -> Option<Arrival> {
+        steps.iter().try_fold(arrival, |arrival, step| {
+            Some(match step {
+                Transform::Unit(_) => arrival.with(&Type::primitive(UNIT), None),
                 Transform::Pack(Alternative {
                     owner, constructor, ..
                 }) => {
-                    let payload = if streams {
-                        arrival.payload.clone()
-                    } else {
-                        reshaped = true;
-                        arrival.payload.map(|value| {
-                            Some(with_field(
-                                json!({"constructor": constructor}),
-                                "value",
-                                value,
-                            ))
-                        })
-                    };
-                    let id = owner.constructor(constructor)?.id.clone();
-                    let mut packed = arrival.of_type(owner.clone(), payload);
-                    packed.constructor_id = Some(id);
-                    packed
+                    let named = json!({"constructor": constructor});
+                    let packed = with_field(named, "value", arrival.value.as_ref());
+                    arrival.with(owner, Some(packed))
                 }
                 Transform::Unpack(Alternative {
-                    owner,
-                    payload: ty,
+                    payload,
                     constructor,
+                    ..
                 }) => {
-                    let is_it = if streams {
-                        let packed = owner.constructor(constructor)?;
-                        arrival.constructor_id.as_ref() == Some(&packed.id)
-                    } else {
-                        arrival.payload.typed_value()["constructor"] == *constructor
-                    };
-                    if !is_it {
+                    if arrival.value()["constructor"] != *constructor {
                         return None;
                     }
-                    let payload = if streams {
-                        arrival.payload.clone()
-                    } else {
-                        reshaped = true;
-                        arrival.payload.map(|value| value?.get("value").cloned())
-                    };
-                    arrival.of_type(ty.clone(), payload)
+                    let unpacked = arrival.value().get("value").cloned();
+                    arrival.with(payload, unpacked)
                 }
                 Transform::Project { output, index, .. } => {
-                    reshaped = true;
-                    let payload = arrival.payload.map(|value| value?.get(index).cloned());
-                    arrival.of_type(output.clone(), payload)
+                    let part = arrival.value().get(index).cloned();
+                    arrival.with(output, part)
                 }
-                Transform::Assemble(assembly) => {
-                    reshaped = true;
-                    self.assemble(destination, assembly, arrival)?
-                }
+                Transform::Assemble(assembly) => self.assemble(destination, assembly, arrival)?,
                 Transform::EmptyNudgeRound { round, .. } => {
-                    reshaped = true;
-                    let payload = arrival.payload.map(|feedback| {
-                        Some(with_field(json!({"following": []}), "feedback", feedback))
-                    });
-                    arrival.of_type(round.clone(), payload)
+                    let nothing = json!({"following": []});
+                    let value = with_field(nothing, "feedback", arrival.value.as_ref());
+                    arrival.with(round, Some(value))
                 }
-                Transform::EmptyList(item) => {
-                    reshaped = true;
-                    let payload = Payload::default().map(|_| Some(json!([])));
-                    arrival.of_type(Type::list_of(item), payload)
-                }
-            };
-        }
-        Some(Transformed { arrival, reshaped })
+                Transform::EmptyList(item) => arrival.with(&Type::list_of(item), Some(json!([]))),
+            })
+        })
     }
 
     /// Puts `arrival` in its slot. Once every slot has a value, the product of the
@@ -169,43 +121,29 @@ impl Assemblies {
             return None;
         }
         let parts: Vec<Arrival> = slots.iter_mut().filter_map(VecDeque::pop_front).collect();
-        let values = parts.iter().map(|part| part.payload.value.clone());
-        let semantics = parts.iter().map(|part| part.payload.typed_value().clone());
-        let payload = Payload {
-            value: Some(values.map(Option::unwrap_or_default).collect()),
-            semantic: Some(semantics.collect()),
-            ..Payload::default()
-        };
+        let product = parts.iter().map(|part| part.value().clone()).collect();
         let first = parts.into_iter().next()?;
-        Some(first.of_type(assembly.output.clone(), payload))
+        Some(first.with(&assembly.output, Some(product)))
     }
 }
 
 impl Arrival {
-    fn of_type(self, ty: Type, payload: Payload) -> Self {
-        let constructor = payload.typed_value()["constructor"]
-            .as_str()
+    /// The arrival with another value, of the type `ty`.
+    fn with(self, ty: &Type, value: Option<Value>) -> Self {
+        let constructor = value
+            .as_ref()
+            .and_then(|value| value["constructor"].as_str())
             .filter(|_| ty.is_adt())
             .and_then(|name| ty.constructor(name));
+        let constructor_id = match constructor {
+            Some(constructor) => constructor.id.clone(),
+            None => ty.id().to_owned(),
+        };
         Self {
-            constructor_id: Some(match constructor {
-                Some(constructor) => constructor.id.clone(),
-                None => ty.id().to_owned(),
-            }),
-            ty,
-            payload,
+            constructor_id: Some(constructor_id),
+            ty: ty.clone(),
+            value,
             ..self
-        }
-    }
-}
-
-impl Payload {
-    /// The payload with another value, in the same place of its stream.
-    fn map(&self, change: impl Fn(Option<&Value>) -> Option<Value>) -> Self {
-        Self {
-            value: change(self.value.as_ref()),
-            semantic: change(self.semantic.as_ref().or(self.value.as_ref())),
-            stream: self.stream.clone(),
         }
     }
 }

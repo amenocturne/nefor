@@ -279,7 +279,7 @@ async fn named_host_ports_rearm_on_the_real_process_wire() {
         ("bad-endpoint-output", "outputs", "from"),
     ] {
         let mut malformed = start(id, "b", "candidate", "bind-b");
-        let initial = &mut malformed["artifact"]["program"]["initial"];
+        let initial = &mut malformed["artifact"]["program"];
         let actors = initial["actors"].as_array_mut().unwrap();
         let foreign = actors.iter().find(|actor| actor["id"] == "aux-in").unwrap()[field].clone();
         let local = actors
@@ -327,7 +327,7 @@ async fn named_host_ports_rearm_on_the_real_process_wire() {
     // An authored value of the right type can still fail when bootstrap fires:
     // occurrence one hasn't been admitted by a host input on the new run.
     let mut bootstrap_failure = start("bootstrap-failure", "b", "two", "bind-b");
-    let actors = &mut bootstrap_failure["artifact"]["program"]["initial"]["actors"];
+    let actors = &mut bootstrap_failure["artifact"]["program"]["actors"];
     let mut actors = actors.as_array_mut().unwrap().iter_mut();
     let boot = actors.find(|actor| actor["id"] == "boot").unwrap();
     boot["params"]["value"]["value"] = json!([1, {"constructor": "Ready", "value": null}]);

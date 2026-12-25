@@ -372,7 +372,7 @@ nefor.artifact.compile(topology)
     send(&mut mag_in, "agentic-loop", object(json!({
         "kind": "mag.execute", "id": "execute", "run_id": "tool-run", "session_id": "tool-session",
         "principal": "lead", "conversation_id": "chatgpt-tools-conversation",
-        "artifact": artifact, "params_overlay": {"actor:10:answer.llm": {"provider": PROVIDER}}
+        "artifact": artifact, "params_overlay": {"answer.llm": {"provider": PROVIDER}}
     }))).await;
 
     let registered = register["tools"].as_array().unwrap();

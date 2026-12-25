@@ -74,13 +74,6 @@ do -- when the node goes, the inspector hears of the results that nobody will re
   assert(#reply(asked[1], { output = "late" }) == 0)
 end
 
-do -- when only the model goes, the tools finish
-  local asked = run_tools("tools", "f", { call("a", "read_file", "one") })
-  assert(#tell { kind = "graph.node.cancel", reason = "retired", run_id = "run", node_id = "one.llm" } == 0)
-  local said = reply(asked[1], { output = "done" })
-  assert(#said == 2 and said[1].diagnostic.reason == "feedback_target_dead" and how(said[2]) == "a Returned")
-end
-
 do -- nothing is run for a node without a list of tools, nor for arguments that aren't an object
   local refused = run_tools("tools", "f", { call("a", "read_file") }, { tool_approval_policy = { constructor = "Default" } })
   assert(#refused == 1 and refused[1].error:find("explicit list of tool names", 1, true))

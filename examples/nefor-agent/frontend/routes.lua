@@ -29,7 +29,7 @@ function M.live_routes(providers, gate)
   allow(from("conversation-manager"), conversation.fact_recorded, conversation.rewind_rejected)
   allow(from("mag"), graph.run_started, graph.nodes_declared, graph.arrival, graph.firing,
     graph.diagnostic, graph.actor_spawned, graph.actor_ready, graph.actor_busy, graph.actor_idle,
-    graph.actor_killed, graph.modification_rejected, graph.modification_noop, graph.run_complete, graph.run_failed)
+    graph.actor_killed, graph.run_complete, graph.run_failed)
   allow(from(gate), tool.registered, tool.mode_changed, tool.advertise_error, chat.instruction_notice)
   allow(function(sender) return sender == gate or sender == "mag" end, approval.permission_closed)
   allow(from("lead-workflow"), chat.graph_result_appended)

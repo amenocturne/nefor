@@ -9,30 +9,13 @@ pub(crate) const MID: &str = "work.Mid";
 /// Node types that take and say values of any type. The test does their work,
 /// which comes as `test.work`.
 pub(crate) fn workers() -> Vec<Value> {
-    let worker = |name: &str, template: Value| {
-        let mut declaration = json!({
-            "name": name, "run": {"send": "test.work"}, "signals": ["update"],
-            "params": {"label": "string?", "fixed": "bool?", "peer": "string?", "peers": "table?"},
-            "inputs": {"input": IN}, "outputs": [OUT, MID],
-            "approval": {"noun": "test node", "permission": {"kind": "noop"},
-                "judge": {"kind": "noop"}, "cancel": {"kind": "noop"}},
-        });
-        if !template.is_null() {
-            declaration["template"] = template;
-        }
-        declaration
-    };
-    let peers = json!({"relocations": [
-        {"path": ["peer"], "shape": "actor_id"},
-        {"path": ["peers"], "shape": "actor_id_list", "optional": true},
-    ]});
-    let fixed = json!({"relocations": [], "parameter_equals": {"fixed": false}});
-    vec![
-        worker("worker", Value::Null),
-        worker("grown", json!({"relocations": []})),
-        worker("linked", peers),
-        worker("fixed", fixed),
-    ]
+    vec![json!({
+        "name": "worker", "run": {"send": "test.work"}, "signals": ["update"],
+        "params": {"label": "string?"},
+        "inputs": {"input": IN}, "outputs": [OUT, MID],
+        "approval": {"noun": "test node", "permission": {"kind": "noop"},
+            "judge": {"kind": "noop"}, "cancel": {"kind": "noop"}},
+    })]
 }
 
 pub(crate) fn primitive(name: &str) -> Value {
@@ -63,24 +46,8 @@ pub(crate) fn type_id(ty: &Value) -> String {
 }
 
 pub(crate) fn port(actor: &str, wire: &str, ty: &Value) -> Value {
-    port_at(
-        json!({"constructor": "ActorEndpoint", "value": {"id": actor}}),
-        wire,
-        ty,
-    )
-}
-
-/// The port of an actor a template makes.
-pub(crate) fn slot_port(slot: &str, wire: &str, ty: &Value) -> Value {
-    port_at(
-        json!({"constructor": "LocalActorRef", "value": {"slot": slot}}),
-        wire,
-        ty,
-    )
-}
-
-fn port_at(endpoint: Value, wire: &str, ty: &Value) -> Value {
-    json!({"endpoint": endpoint, "wire": wire, "type": ty, "type_id": type_id(ty)})
+    json!({"endpoint": {"constructor": "ActorEndpoint", "value": {"id": actor}},
+        "wire": wire, "type": ty, "type_id": type_id(ty)})
 }
 
 /// An actor with an input and an output for each of `outputs`.
@@ -140,30 +107,12 @@ pub(crate) fn message_through(to: &Value, ty: &Value, steps: Value, value: Value
 /// A graph whose result comes from the first output of its first actor. Every
 /// actor has a logical node of its own.
 pub(crate) fn program(actors: &[Value], routes: &[Value], messages: &[Value]) -> Value {
-    let mut initial = change(actors, routes, messages);
-    initial["result"] = result(
-        &actors[0]["outputs"][0]["type"],
-        &[(&actors[0]["outputs"][0], json!([]))],
-    );
-    json!({"format": "nefor.mag", "version": 4, "kind": "program",
-        "program": {"initial": initial, "operations": []}})
-}
-
-pub(crate) fn delta(
-    actors: &[Value],
-    routes: &[Value],
-    messages: &[Value],
-    kills: &[&str],
-) -> Value {
-    let mut delta = change(actors, routes, messages);
-    delta["kills"] = json!(kills);
-    json!({"format": "nefor.mag", "version": 4, "kind": "delta", "delta": delta})
-}
-
-fn change(actors: &[Value], routes: &[Value], messages: &[Value]) -> Value {
     let home = |actor: &Value| json!({"path": [actor["id"]], "members": [actor["id"]]});
-    json!({"actors": actors, "routes": routes, "messages": messages, "kills": [],
-        "nodes": actors.iter().map(home).collect::<Vec<_>>()})
+    let output = &actors[0]["outputs"][0];
+    json!({"format": "nefor.mag", "version": 5, "program": {
+        "actors": actors, "routes": routes, "messages": messages,
+        "nodes": actors.iter().map(home).collect::<Vec<_>>(),
+        "result": result(&output["type"], &[(output, json!([]))])}})
 }
 
 /// A result of type `ty`, from outputs that take these steps to it.
@@ -171,39 +120,10 @@ pub(crate) fn result(ty: &Value, leaves: &[(&Value, Value)]) -> Value {
     let leaves = leaves
         .iter()
         .map(|(port, steps)| json!({"port": port, "steps": steps}));
-    json!({"from": {"type": ty, "type_id": type_id(ty), "leaves": leaves.collect::<Vec<_>>(),
-        "through": []}})
+    json!({"type": ty, "type_id": type_id(ty), "leaves": leaves.collect::<Vec<_>>(), "through": []})
 }
 
 pub(crate) fn with_result(mut program: Value, result: Value) -> Value {
-    program["program"]["initial"]["result"] = result;
+    program["program"]["result"] = result;
     program
-}
-
-pub(crate) fn with_operation(mut program: Value, operation: Value) -> Value {
-    let operations = program["program"]["operations"].as_array_mut().unwrap();
-    operations.push(operation);
-    program
-}
-
-/// An operation that has each value of `on` make one actor of the type `factory`
-/// from a string to a string, called like the value and fed with it.
-pub(crate) fn growing(on: &Value, factory: &str) -> Value {
-    let string = string();
-    let input = slot_port("slot", IN, &string);
-    let expression = |name: &str, fields: Value| step(name, fields);
-    let template = json!({
-        "actors": [{"slot": "slot", "id": "it", "factory": format!("nefor.factory.{factory}"),
-            "type_arguments": [], "params": packed(json!({"label": "authored"})),
-            "input": input, "outputs": [slot_port("slot", OUT, &string)],
-            "parameter_bindings": []}],
-        "routes": [],
-        "messages": [{"to": input, "transforms": [], "semantic_type": string,
-            "content": step("Expression", json!("it"))}],
-        "nodes": [{"path": [step("BoundPathSegment", json!({"value": "it"}))],
-            "members": [{"slot": "slot"}]}],
-        "actor_reference_relocations": [],
-    });
-    json!({"id": "grow", "on": on, "captures": {}, "template": template, "expressions": [
-        expression("Trigger", json!({"id": "it", "result_type": type_id(&string)}))]})
 }

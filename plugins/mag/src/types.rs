@@ -32,7 +32,6 @@ struct Parsed {
 pub(crate) struct Constructor {
     pub(crate) name: String,
     pub(crate) id: String,
-    pub(crate) payload: Type,
 }
 
 impl Type {
@@ -83,10 +82,6 @@ impl Type {
 
     pub(crate) fn is_adt(&self) -> bool {
         self.json()["kind"] == "adt"
-    }
-
-    pub(crate) fn is_named(&self, name: &str) -> bool {
-        self.json()["kind"] == "named" && self.json()["name"] == name
     }
 
     pub(crate) fn has_constructor(&self, name: &str) -> bool {
@@ -140,9 +135,6 @@ fn parse(json: &Value) -> Result<Parsed, mag::error::MagError> {
                         .constructor_id(&constructor.name)?
                         .as_str()
                         .to_owned(),
-                    payload: Type::from_json(mag::json::concrete_type_to_json(
-                        &constructor.payload,
-                    )?),
                 })
             })
             .collect::<Result<_, mag::error::MagError>>()?,

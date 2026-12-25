@@ -127,28 +127,15 @@ end
 
 local function packed(value) return { ["$mag"] = "packed-value", value = value } end
 
--- `nodes`: { id, factory, params }. `templates`: { id, nodes }, whose nodes can
--- have the names of parameters that are filled in while the workflow runs.
-function T.program(nodes, templates, tree)
-  local actors, operations = {}, {}
+-- `nodes`: { id, factory, params }.
+function T.program(nodes, tree)
+  local actors = {}
   for i, node in ipairs(nodes) do
     actors[i] = { id = node[1], factory = "nefor.factory." .. node[2], params = packed(node[3] or {}) }
   end
-  for i, template in ipairs(templates or {}) do
-    local made = {}
-    for k, node in ipairs(template[2]) do
-      local bindings = {}
-      for _, name in ipairs(node[4] or {}) do bindings[#bindings + 1] = { path = { name }, value = "item" } end
-      made[k] = { slot = node[1], factory = "nefor.factory." .. node[2], params = packed(node[3] or {}),
-        parameter_bindings = bindings }
-    end
-    operations[i] = { id = template[1], on = {}, captures = {}, expressions = {},
-      template = { actors = made, messages = {} } }
-  end
-  return { format = "nefor.mag", version = 4, kind = "program", program = {
-    initial = { actors = actors, routes = {}, messages = {}, nodes = tree or {}, kills = {},
-      result = { from = { type = {}, type_id = "text", leaves = { { port = {}, steps = {} } }, through = {} } } },
-    operations = operations,
+  return { format = "nefor.mag", version = 5, program = {
+    actors = actors, routes = {}, messages = {}, nodes = tree or {},
+    result = { type = {}, type_id = "text", leaves = { { port = {}, steps = {} } }, through = {} },
   } }
 end
 

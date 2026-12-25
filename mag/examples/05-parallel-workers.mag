@@ -1,0 +1,42 @@
+import agents.{}
+import core.types.{Result}
+import nefor.{
+  >>>, AgentError, Node, ToolApprovalPolicy, Toolset, compile_graph, sequence, source
+}
+
+type WorkItem {id: String, task: String}
+type WorkResult {summary: String}
+type FinalSummary {summary: String}
+
+// A plan that an earlier workflow returned as a List<WorkItem>. Whoever started
+// that workflow writes it here, and this workflow has one worker for each item.
+let plan = [
+  WorkItem {id: "parser", task: "Find where the parser accepts input that the book forbids."},
+  WorkItem {id: "errors", task: "Find error messages that do not say where the mistake is."},
+  WorkItem {id: "tests", task: "Find rules of the book that no test checks."},
+]
+
+let toolset = Toolset {
+  policy: ToolApprovalPolicy.Default,
+  tools: ["discover_instruction_files"],
+}
+
+// Each worker starts by itself with its own item.
+let worker_for: fn(WorkItem) -> Node<Unit, Result<AgentError, WorkResult>> = |item| =>
+  source(str(item.id, ".item"), item) >>>
+  agents.agent<WorkItem, WorkResult>(item.id, agents.AgentConfig {
+    system: "Do the task of this WorkItem and return one WorkResult.",
+    toolset: toolset,
+  })
+
+// The integrator starts when all workers are done. It gets their results in the
+// order of the plan, with an AgentError for each worker that failed.
+let integrator = agents.agent<List<Result<AgentError, WorkResult>>, FinalSummary>(
+  "integrator",
+  agents.AgentConfig {
+    system: "Integrate the results of all workers into one summary.",
+    toolset: toolset,
+  },
+)
+
+compile_graph(sequence(map(worker_for, plan)) >>> integrator)

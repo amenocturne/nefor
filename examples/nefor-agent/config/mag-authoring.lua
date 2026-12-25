@@ -27,7 +27,6 @@ return function(roots)
       { path = nefor_lib .. "/nefor/process.mag", embed = false },
       { path = nefor_lib .. "/nefor/path.mag", embed = false },
       { path = nefor_lib .. "/nefor/worktree.mag", embed = false },
-      { path = nefor_lib .. "/nefor/collections.mag", embed = false },
       { path = nefor_lib .. "/nefor/loop.mag", embed = false },
       { path = nefor_lib .. "/nefor/actors.mag", embed = false },
     },

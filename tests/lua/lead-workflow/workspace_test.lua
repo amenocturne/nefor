@@ -88,7 +88,7 @@ do -- the lead keeps its folder for the session; an agent's follows its workflow
   local review, review_llm, review_tool = T.agent_tree("reviewer", { "review" })
   local plain, plain_llm, plain_tool = T.agent_tree("Plain")
   local outer = T.start("outer.mag", { program = T.program(
-    { { "reviewer.run-tool", "stub" }, { "Plain.run-tool", "stub" }, { "alone", "stub" } }, nil,
+    { { "reviewer.run-tool", "stub" }, { "Plain.run-tool", "stub" }, { "alone", "stub" } },
     { { path = { "review" }, members = {} }, review, review_llm, review_tool, plain, plain_llm, plain_tool,
       { path = { "alone" }, members = { "alone" } } }) }).run_id
   local function wrote(actor_id)
@@ -108,11 +108,6 @@ do -- the lead keeps its folder for the session; an agent's follows its workflow
   eq(request.entry, "inner.mag")
   has(T.ask("mag-preview", { file = "inner.mag" }, T.worker(outer, "Plain.run-tool")), "source unavailable: inner.mag")
   has(T.ask("mag-preview", { file = "inner.mag" }), "source unavailable: inner.mag")
-
-  -- An agent that a template makes while the workflow runs has one as well.
-  T.mag("nodes_declared", { run_id = outer, nodes = { { path = { "each" }, members = {} },
-    { path = { "each", "0" }, members = { "each.0" } } } })
-  eq(wrote("each.0"), runs .. "/each/x.mag")
 end
 
 do -- two names never share a folder, also where `A` and `a` are the same
@@ -147,36 +142,22 @@ end
 
 do -- what the author wrote stays as it is, also when it looks like one of MAG's own wrappers
   local authored = { constructor = "Static", value = { ["$mag"] = "packed-value", value = 1 } }
-  local artifact = T.program({ { "node", "stub", authored } }, { { "each", { { "item", "stub", authored, { "text" } } } } })
-  local read = assert(program.read(artifact))
-  T.same(read.nodes[1].params, authored)
-  T.same(read.nodes[2].params, authored)
-  T.same(read.nodes[2].bound, { "text" })
+  local read = assert(program.read(T.program { { "node", "stub", authored } }))
+  T.same(read.nodes, { { id = "node", factory = "nefor.factory.stub", params = authored } })
 end
 
 do -- a program that isn't wholly understood is refused, with the place: something in it could go unjudged
   for problem, change in pairs {
-    ["must be a nefor.mag version 4 envelope"] = function(p) p.version = 3 end,
-    ["artifact must be a program"] = function(p) p.kind = "delta" end,
-    ["program envelope has unknown field delta"] = function(p) p.delta = {} end,
-    ["program payload requires initial"] = function(p) p.program.initial = nil end,
-    ["program.initial has unknown field extra"] = function(p) p.program.initial.extra = {} end,
-    ["program.initial requires routes"] = function(p) p.program.initial.routes = nil end,
-    ["program.initial.actors must be a list"] = function(p) p.program.initial.actors[3] = p.program.initial.actors[1] end,
-    ["program.initial.actors[2] lacks a unique id"] = function(p) p.program.initial.actors[2] = p.program.initial.actors[1] end,
-    ["program.initial.actors[1].params must be"] = function(p) p.program.initial.actors[1].params = {} end,
-    ["program.operations must be a list"] = function(p) p.program.operations[3] = p.program.operations[1] end,
-    ["program.operations[2] lacks a unique id"] = function(p) p.program.operations[2] = p.program.operations[1] end,
-    ["program.operations[1] has unknown field extra"] = function(p) p.program.operations[1].extra = 1 end,
-    ["program.operations[1].template.actors must be a list"] = function(p) p.program.operations[1].template = "x" end,
-    ["program.operations[1].template.actors[1].parameter_bindings must be a list"] = function(p)
-      p.program.operations[1].template.actors[1].parameter_bindings = nil
-    end,
-    ["program.operations[1].template.actors[1].parameter_bindings[1] lacks a path"] = function(p)
-      p.program.operations[1].template.actors[1].parameter_bindings = { { path = {} } }
-    end,
+    ["must be a nefor.mag version 5 envelope"] = function(p) p.version = 4 end,
+    ["program envelope has unknown field more"] = function(p) p.more = {} end,
+    ["program envelope requires program"] = function(p) p.program = nil end,
+    ["program has unknown field extra"] = function(p) p.program.extra = {} end,
+    ["program requires routes"] = function(p) p.program.routes = nil end,
+    ["program.actors must be a list"] = function(p) p.program.actors[3] = p.program.actors[1] end,
+    ["program.actors[2] lacks a unique id"] = function(p) p.program.actors[2] = p.program.actors[1] end,
+    ["program.actors[1].params must be"] = function(p) p.program.actors[1].params = {} end,
   } do
-    local artifact = T.program({ { "node", "stub" } }, { { "each", { { "item", "stub" } } } })
+    local artifact = T.program { { "node", "stub" } }
     change(artifact)
     local read, found = program.read(artifact)
     eq(read, nil, problem)

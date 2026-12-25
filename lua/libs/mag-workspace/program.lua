@@ -21,10 +21,8 @@ end
 
 -- === Reading one ===
 
-local ENVELOPE = { "format", "version", "kind", "program" }
-local PROGRAM = { "initial", "operations" }
-local INITIAL = { "actors", "routes", "messages", "nodes", "kills", "result" }
-local OPERATION = { "id", "on", "captures", "expressions", "template" }
+local ENVELOPE = { "format", "version", "program" }
+local PROGRAM = { "actors", "routes", "messages", "nodes", "result" }
 local PACKED = { "$mag", "value" }
 
 local function fields_problem(value, fields, place)
@@ -39,108 +37,46 @@ local function fields_problem(value, fields, place)
   end
 end
 
--- `ipairs` stops at a gap in a list, and what comes after it would go unseen.
-local function named_list_problem(list, key, place)
-  if not dense(list) then return place .. " must be a list" end
-  local seen = {}
-  for i, item in ipairs(list) do
-    local name = type(item) == "table" and item[key]
-    if type(name) ~= "string" or name == "" or seen[name] then
-      return ("%s[%d] lacks a unique %s"):format(place, i, key)
-    end
-    seen[name] = true
-  end
-end
-
--- The parameters of a node that are filled in while the program runs.
-local function bound_parameters(bindings, place)
-  if not dense(bindings) then return nil, place .. ".parameter_bindings must be a list" end
-  local names = {}
-  for i, binding in ipairs(bindings) do
-    local path = type(binding) == "table" and binding.path
-    if not dense(path) or type(path[1]) ~= "string" or path[1] == "" then
-      return nil, ("%s.parameter_bindings[%d] lacks a path"):format(place, i)
-    end
-    names[i] = path[1]
-  end
-  return names
-end
-
-local function read_params(actor, place)
+local function read_node(actor)
   local packed = actor.params
-  if fields_problem(packed, PACKED, place) or packed["$mag"] ~= "packed-value" then
-    return nil, place .. ".params must be a compiler-owned packed value"
+  if fields_problem(packed, PACKED, "") or packed["$mag"] ~= "packed-value" then
+    return nil, "params must be a compiler-owned packed value"
   end
-  return packed.value
+  return { id = actor.id, factory = actor.factory, params = packed.value }
 end
 
-local function read_node(actor, bindings, place)
-  local params, params_problem = read_params(actor, place)
-  if params_problem then return nil, params_problem end
-  local bound, bound_problem = bound_parameters(bindings, place)
-  if not bound then return nil, bound_problem end
-  return { factory = actor.factory, params = params, bound = bound }
-end
-
-local function length_and(name) return #name .. ":" .. name end
-
-local function add_initial_nodes(nodes, actors)
-  local problem = named_list_problem(actors, "id", "program.initial.actors")
-  if problem then return problem end
+local function read_nodes(actors)
+  -- `ipairs` stops at a gap in a list, and what comes after it would go unseen.
+  if not dense(actors) then return nil, "program.actors must be a list" end
+  local nodes, seen = {}, {}
   for i, actor in ipairs(actors) do
-    local node
-    node, problem = read_node(actor, actor.parameter_bindings or {}, ("program.initial.actors[%d]"):format(i))
-    if not node then return problem end
-    node.id, node.name, node.address = actor.id, actor.id, "actor:" .. length_and(actor.id)
-    nodes[#nodes + 1] = node
+    local place = ("program.actors[%d]"):format(i)
+    local id = type(actor) == "table" and actor.id
+    if type(id) ~= "string" or id == "" or seen[id] then return nil, place .. " lacks a unique id" end
+    seen[id] = true
+    local node, problem = read_node(actor)
+    if not node then return nil, place .. "." .. problem end
+    nodes[i] = node
   end
-end
-
-local function add_template_nodes(nodes, operation, place)
-  local problem = fields_problem(operation, OPERATION, place)
-  if problem then return problem end
-  local actors = type(operation.template) == "table" and operation.template.actors
-  place = place .. ".template.actors"
-  problem = named_list_problem(actors, "slot", place)
-  if problem then return problem end
-  for i, actor in ipairs(actors) do
-    local node
-    node, problem = read_node(actor, actor.parameter_bindings, ("%s[%d]"):format(place, i))
-    if not node then return problem end
-    node.name = actor.slot .. " (template of " .. operation.id .. ")"
-    node.address = "operation:" .. length_and(operation.id) .. ":template:" .. length_and(actor.slot)
-    nodes[#nodes + 1] = node
-  end
+  return nodes
 end
 
 -- What `artifact` would run, or nil and what is wrong with it:
 --
 --   tree   the nodes as the author named them, each { path, members }
---   nodes  every node MAG would start, first those it starts with, then those that
---          templates make while it runs. Each has:
---            name, address    how people and MAG call it
---            factory, params  its kind and parameters
---            bound            the names of parameters that are only known later
---            id               its actor's, unless a template makes it
+--   nodes  every actor MAG would start, each { id, factory, params }. That is all of
+--          them: a workflow that runs gets no others.
 function M.read(artifact)
-  if type(artifact) ~= "table" or artifact.format ~= "nefor.mag" or artifact.version ~= 4 then
-    return nil, "artifact must be a nefor.mag version 4 envelope"
+  if type(artifact) ~= "table" or artifact.format ~= "nefor.mag" or artifact.version ~= 5 then
+    return nil, "artifact must be a nefor.mag version 5 envelope"
   end
-  if artifact.kind ~= "program" then return nil, "artifact must be a program" end
   local program = artifact.program
-  local problem = fields_problem(artifact, ENVELOPE, "program envelope")
-    or fields_problem(program, PROGRAM, "program payload")
-    or fields_problem(program.initial, INITIAL, "program.initial")
-    or named_list_problem(program.operations, "id", "program.operations")
+  local problem = fields_problem(artifact, ENVELOPE, "program envelope") or fields_problem(program, PROGRAM, "program")
   if problem then return nil, problem end
-
-  local nodes = {}
-  problem = add_initial_nodes(nodes, program.initial.actors)
-  for i, operation in ipairs(program.operations) do
-    problem = problem or add_template_nodes(nodes, operation, ("program.operations[%d]"):format(i))
-  end
-  if problem then return nil, problem end
-  return { tree = program.initial.nodes, nodes = nodes }
+  local nodes
+  nodes, problem = read_nodes(program.actors)
+  if not nodes then return nil, problem end
+  return { tree = program.nodes, nodes = nodes }
 end
 
 -- The tree as text, a line for each node.

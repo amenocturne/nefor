@@ -30,7 +30,7 @@ type Transform =
   | EmptyList(TypeDescriptor)
   | EmptyNudgeRound(RoundTransform)
 
-// ---- The graph a run starts with ----
+// ---- The graph ----
 
 type ProgramActor {
   id: String,
@@ -64,76 +64,13 @@ type StoredBoundary {
   through: List<Flow>,
 }
 
-type ResultBoundary {from: StoredBoundary}
-type Modification {
+// All of a run's graph: nothing is added to it or taken away while it runs.
+// 'messages' are the values that start it.
+type Program {
   actors: List<ProgramActor>,
   routes: List<Route>,
   messages: List<Message>,
-  kills: List<String>,
   nodes: List<LogicalNode>,
-  result: ResultBoundary,
+  result: StoredBoundary,
 }
-
-// ---- Operations: what a run adds to its graph while it runs ----
-
-type CapturedValue {value: PackedValue}
-// A value computed each time an operation is triggered. It names others by their
-// ids, and those come before it.
-type Expression =
-  | Trigger {id: String, result_type: SemanticTypeId}
-  | Capture {id: String, result_type: SemanticTypeId, capture: String}
-  | Field {id: String, result_type: SemanticTypeId, record: String, field: String}
-  | IntToDecimalString {id: String, result_type: SemanticTypeId, value: String}
-  | ConcatStrings {id: String, result_type: SemanticTypeId, values: List<String>}
-
-// An actor of the template by its slot, or one that the run started with.
-type LocalActorRef {slot: String}
-type TemplateEndpoint = LocalActorRef(LocalActorRef) | ExistingActorRef {id: String}
-type TemplatePort {
-  endpoint: TemplateEndpoint,
-  `type`: TypeDescriptor,
-  type_id: SemanticTypeId,
-  wire: String,
-}
-type ScalarParameterBinding {path: List<String>, value: String}
-type TemplateActor {
-  slot: String,
-  id: String,
-  factory: String,
-  type_arguments: List<TypeDescriptor>,
-  params: PackedValue,
-  input: TemplatePort,
-  outputs: List<TemplatePort>,
-  parameter_bindings: List<ScalarParameterBinding>,
-}
-type TemplateRoute {from: TemplatePort, to: TemplatePort, transforms: List<Transform>}
-// The id of the expression that gives the value.
-type TemplatePayload = | Expression(String)
-type TemplateMessage {
-  to: TemplatePort,
-  transforms: List<Transform>,
-  semantic_type: TypeDescriptor,
-  content: TemplatePayload,
-}
-type PathSegment =
-  | TriggerPathSegment {}
-  | FixedPathSegment {value: String}
-  | BoundPathSegment {value: String}
-type TemplateLogicalNode {path: List<PathSegment>, members: List<LocalActorRef>}
-// A parameter that names another actor of the template by its slot.
-type ActorReferenceRelocation {actor: LocalActorRef, path: List<String>, shape: String}
-type DeltaTemplate {
-  actors: List<TemplateActor>,
-  routes: List<TemplateRoute>,
-  messages: List<TemplateMessage>,
-  nodes: List<TemplateLogicalNode>,
-  actor_reference_relocations: List<ActorReferenceRelocation>,
-}
-// Adds the actors of 'template' each time the output 'on' has a value.
-type ProgramOperation {
-  id: String,
-  on: StoredPort,
-  captures: Map<String, CapturedValue>,
-  expressions: List<Expression>,
-  template: DeltaTemplate,
-}
+type ProgramEnvelope {format: String, version: Int, program: Program}

@@ -55,25 +55,18 @@ local function valid_paths(nodes)
 end
 
 local declaration_fields = { path = true, members = true }
--- Validate a declaration atomically, including paths and assignments already
--- declared by earlier modifications. Never keep half of a logical tree.
-function M.declare(existing, declared, spawned)
-  if not array(declared, node_limit - #existing) or #declared == 0 then return nil end
-  local nodes, members = {}, {}
-  local count = 0
-  for _, node in ipairs(existing) do
-    nodes[#nodes + 1] = node
-    for _, member in ipairs(node.members) do members[member], count = true, count + 1 end
-  end
+-- Whether the tree a program declares is one the sidebar can show whole.
+function M.can_show(declared)
+  if not array(declared, node_limit) or #declared == 0 then return false end
+  local members, count = {}, 0
   for _, node in ipairs(declared) do
-    if not fields(node, declaration_fields) or not array(node.members, M.actor_limit - count) then return nil end
+    if not fields(node, declaration_fields) or not array(node.members, M.actor_limit - count) then return false end
     for _, member in ipairs(node.members) do
-      if not M.text(member) or members[member] or spawned[member] then return nil end
+      if not M.text(member) or members[member] then return false end
       members[member], count = true, count + 1
     end
-    nodes[#nodes + 1] = node
   end
-  if valid_paths(nodes) then return nodes end
+  return valid_paths(declared)
 end
 
 -- Only authored paths, fixed outcomes and presentation counts cross the connector.

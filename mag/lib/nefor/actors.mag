@@ -2,10 +2,9 @@
 // not use this module directly: a configuration wraps agent in a module that
 // names its own models.
 import core.types.{Option, Result}
-import nefor.basics.{flatten, is_empty, type_of}
+import nefor.basics.{is_empty}
 import nefor.contracts.{AgentError, Toolset, identifier, no_identifier}
 import nefor.contracts as contracts
-import nefor.dynamic.{Draft, is_stream}
 import nefor.graph.{Node, actor_ids, edge_routes, logical_node, node, port_of}
 import nefor.graph.named as named
 import nefor.llm as llm_nodes
@@ -84,10 +83,9 @@ type Answer<O> = Result<AgentError, O>
 // An agent node: it receives an I as its task and produces Ok(O), or
 // Error(AgentError) when it ends without a result. resolve_model turns the
 // configuration's model value into an AuthoredModel. With O = TextAnswer the
-// agent answers in plain text; with O = DynamicList<T> it emits items one by
-// one; with any other O it returns a value of that type. An agent whose toolset
-// has the tool that starts workflows (nefor.toolsets) also gets the results of
-// those it starts, and isn't done while one of them runs.
+// agent answers in plain text; with any other O it returns a value of that type.
+// An agent whose toolset has the tool that starts workflows (nefor.toolsets) also
+// gets the results of those it starts, and isn't done while one of them runs.
 let agent<M, I, O>: fn(
   String, fn(M) -> AuthoredModel, AgentConfig<M>,
 ) -> Node<I, Answer<O>> = |id, resolve_model, config| =>
@@ -139,21 +137,12 @@ let assemble<M, I, O>: fn(
   let entry = named.subgraph(task, [], [named.whole_output("projected", task)])
   let ports = ModelPorts {options: false, completed: false, cancelled: true}
   let params = nudges.Params {one_shot: true, publish_cancelled: cancellation}
-  // The inbox of an agent that gives a collection decides on drafts of it.
-  let streams = is_stream(type_of<O>())
-  let model = if streams then {
-    llm_nodes.turn_model<String, Draft<O>>(str(id, ".llm"), spec, ports)
-  } else llm_nodes.model<String, O>(str(id, ".llm"), spec, ports)
-  let inbox = if streams then {
-    inbox_node<Answer<Draft<O>>>(str(id, ".decision"), params)
-  } else inbox_node<Answer<O>>(str(id, ".inbox"), params)
-  let publishing = if streams then [llm_nodes.publish_collection<O>(str(id, ".inbox"))] else []
-  let giving = first(concat(publishing, [inbox]))
+  let model = llm_nodes.model<String, O>(str(id, ".llm"), spec, ports)
+  let inbox = inbox_node<Answer<O>>(str(id, ".inbox"), params)
   let runners = if is_empty(config.toolset.tools) then [] else {
     [executor(str(id, ".tools"), config.toolset)]
   }
-  let edges = flatten([
-    map(|publication| => named.edge(inbox, "answer", publication, "draft"), publishing),
+  let edges = concat(
     [
       named.edge(entry, "projected", inbox, "projected"),
       named.edge_case(inbox, "out", "Projected", model, "projected"),
@@ -175,8 +164,8 @@ let assemble<M, I, O>: fn(
       ),
       runners,
     ),
-  ])
-  let members = flatten([[entry, model, inbox], publishing, runners])
+  )
+  let members = concat([entry, model, inbox], runners)
   let step: fn(String, List<named.NamedNode>) -> LogicalNode = |name, nodes| =>
     logical_node([id, name], actor_ids(flat_map(|one| => one.backing.actors, nodes)))
   let whole: Node<I, Answer<O>> = node(
@@ -187,17 +176,17 @@ let assemble<M, I, O>: fn(
       flat_map(edge_routes, edges),
     ),
     task.input,
-    port_of(named.output_of(giving, "answer").boundary),
+    port_of(named.output_of(inbox, "answer").boundary),
   )
-  let steps = flatten([
+  let steps = concat(
     [
       logical_node([id], []),
       step("entry", [entry]),
       step("llm", [model]),
-      step("inbox", concat([inbox], publishing)),
+      step("inbox", [inbox]),
     ],
     map(|runner| => step("tools", [runner]), runners),
-  ])
+  )
   Assembled<I, O> {node: assoc(whole, "nodes", steps), inbox: inbox, model: model}
 }
 

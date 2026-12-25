@@ -6,11 +6,12 @@
 //! occurrence it came of.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use serde_json::{json, Value};
 
 use crate::arrival::Arrival;
-use crate::program::{ActorSpec, Modification, Port};
+use crate::program::{ActorSpec, Port, Program};
 
 const HOST_PORT: &str = "nefor.factory.host-port";
 
@@ -25,17 +26,10 @@ pub(crate) struct HostPorts {
     occurrence: i64,
 }
 
-pub(crate) fn is_host_port(actor: &ActorSpec) -> bool {
-    actor.factory == HOST_PORT
-}
-
 impl HostPorts {
     /// The ports of a program, bound to the token of its host. A program without
     /// host ports has no host, so it gets `None`.
-    pub(crate) fn bind(
-        program: &Modification,
-        binding: Option<&str>,
-    ) -> Result<Option<Self>, String> {
+    pub(crate) fn bind(program: &Program, binding: Option<&str>) -> Result<Option<Self>, String> {
         let mut ports = Self::of(program)?;
         match (ports.inputs.len() + ports.outcomes.len(), binding) {
             (0, None) => Ok(None),
@@ -47,14 +41,15 @@ impl HostPorts {
         }
     }
 
-    pub(crate) fn of(program: &Modification) -> Result<Self, String> {
+    pub(crate) fn of(program: &Program) -> Result<Self, String> {
         let mut ports = Self {
             binding: String::new(),
             inputs: HashMap::new(),
             outcomes: HashMap::new(),
             occurrence: 0,
         };
-        for actor in program.actors.iter().filter(|actor| is_host_port(actor)) {
+        let is_host_port = |actor: &&Arc<ActorSpec>| actor.factory == HOST_PORT;
+        for actor in program.actors.iter().filter(is_host_port) {
             let params = &actor.params;
             let (Some(name), Some(direction)) =
                 (params["name"].as_str(), params["direction"].as_str())
@@ -115,7 +110,7 @@ impl HostPorts {
         arrival: &Arrival,
     ) -> Option<Result<Value, String>> {
         let name = self.outcomes.get(&arrival.from)?;
-        let packet = arrival.payload.typed_value();
+        let packet = arrival.value();
         let admitted = packet[0]
             .as_i64()
             .filter(|occurrence| (0..=self.occurrence).contains(occurrence));

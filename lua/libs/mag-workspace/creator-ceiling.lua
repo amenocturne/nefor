@@ -5,11 +5,6 @@
 local approval = require("nefor.tool_approval")
 local contract = require("nefor.mag_factory_approval")
 
-local function contains(list, value)
-  for _, item in ipairs(list) do if item == value then return true end end
-  return false
-end
-
 -- Why `node` may not be in a workflow of an agent with `policy`, or nil.
 -- `approvals` is what MAG says of each kind of node.
 local function node_problem(node, policy, approvals)
@@ -24,10 +19,6 @@ local function node_problem(node, policy, approvals)
     return permission.reason .. " (requires " .. permission.policy .. ")"
   elseif permission.kind == "agent" then
     local name = permission.parameter
-    -- Its value in the program is then only a placeholder.
-    if contains(node.bound, name) then
-      return "the agent's permission parameter `" .. name .. "` is bound at run time"
-    end
     local wanted
     wanted, problem = approval.from_mag(node.params[name])
     if not wanted then return "invalid `" .. name .. "`: " .. problem end
@@ -44,7 +35,7 @@ return function(program, policy, approvals)
   local problems = {}
   for _, node in ipairs(program.nodes) do
     local problem = node_problem(node, policy, approvals)
-    if problem then problems[#problems + 1] = "- node `" .. node.name .. "`: " .. problem end
+    if problem then problems[#problems + 1] = "- node `" .. node.id .. "`: " .. problem end
   end
   if #problems == 0 then return nil end
   return "the workflow does not satisfy its creator's approval ceiling:\n" .. table.concat(problems, "\n")

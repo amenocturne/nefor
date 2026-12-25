@@ -30,26 +30,10 @@ end
 -- that can't be said.
 local function judge_node(node, policy, rule, decide_capability)
   if rule.kind == "noop" then return approval.safe end
-  local detail = shown(node.params[rule.shown])
-
-  -- A parameter filled in while the workflow runs can't be read now. The node's
-  -- factory says what that means; for a command's text, that it is unsure.
-  local result, reason
-  for _, name in ipairs(node.bound) do
-    local meaning = rule.runtime_bound[name]
-    if meaning == nil then
-      return nil, "its factory does not say what binding `" .. name .. "` at run time means"
-    end
-    if meaning ~= "ignored" and (result == nil or approval.combine(result, meaning[1]) ~= result) then
-      result, reason = meaning[1], meaning[2]
-    end
-  end
-  if result then return result, reason, detail end
-
   local args = {}
   for _, name in ipairs(rule.arguments) do args[name] = node.params[name] end
-  result, reason = decide_capability(rule.tool, policy, args)
-  return result, reason, detail
+  local result, reason = decide_capability(rule.tool, policy, args)
+  return result, reason, shown(node.params[rule.shown])
 end
 
 -- Returns `safe`, `unsure` or `denied` with every node that isn't safe and why,
@@ -61,7 +45,7 @@ local function judge_workflow(policy, program, approvals, decide_capability)
   local combined, listed, failed = approval.safe, {}, {}
   for _, node in ipairs(program.nodes) do
     local declared = approvals[node.factory]
-    local name = "- node `" .. node.name .. "`"
+    local name = "- node `" .. node.id .. "`"
     local result, reason, detail = judge_node(node, policy, declared.judge, decide_capability)
     local problem
     if result == nil and type(reason) == "string" and reason ~= "" then problem = reason

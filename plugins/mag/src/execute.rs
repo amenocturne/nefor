@@ -6,7 +6,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{Map, Value};
 
-use crate::program::{ActorSpec, Program, TemplateActor};
+use crate::program::{ActorSpec, Program};
 use crate::run::About;
 use crate::tools::{text, Body};
 
@@ -81,7 +81,7 @@ fn default_run_id() -> String {
     format!("mag-run-{}", now.map_or(0, |since| since.as_millis()))
 }
 
-/// Puts the params of `overlay` into the actors it names by address. Someone has
+/// Puts the params of `overlay` into the actors it names by id. Someone has
 /// judged a workflow without its overlay, so there it may only be what a model is
 /// told about its surroundings.
 pub(crate) fn apply_overlay(
@@ -94,57 +94,41 @@ pub(crate) fn apply_overlay(
     }
     let judged = source == WORKFLOWS;
     let mut unknown: Vec<&String> = overlay.keys().collect();
-    let mut patch = |address: String, factory: &str, params: &mut Value| {
-        let Some(patch) = overlay.get(&address).and_then(Value::as_object) else {
-            return Ok(());
+    for actor in &mut program.actors {
+        let Some(patch) = overlay.get(&actor.id).and_then(Value::as_object) else {
+            continue;
         };
-        let is_system_text = patch.len() == 1 && patch.get("system").is_some_and(Value::is_string);
-        if judged && !(MODELS.contains(&factory) && is_system_text) {
-            return Err(only_system_text(&address));
-        }
-        if let Some(param) = protected_params(factory)
-            .iter()
-            .find(|name| patch.contains_key(**name))
-        {
-            return Err(format!(
-                "params_overlay for actor {address:?} cannot replace protected compiler-derived param {param:?}"
-            ));
-        }
-        unknown.retain(|known| **known != address);
+        unknown.retain(|known| **known != actor.id);
+        check_patch(actor, patch, judged)?;
+        let params = &mut Arc::make_mut(actor).params;
         for (name, value) in patch {
             params[name] = value.clone();
         }
-        Ok(())
-    };
-    for actor in &mut program.initial.actors {
-        let address = format!("actor:{}:{}", actor.id.len(), actor.id);
-        let ActorSpec {
-            factory, params, ..
-        } = Arc::make_mut(actor);
-        patch(address, factory, params)?;
-    }
-    for operation in &mut program.operations {
-        let operation = Arc::make_mut(operation);
-        let id = &operation.id;
-        for actor in &mut operation.template.actors {
-            let TemplateActor {
-                slot,
-                factory,
-                params,
-                ..
-            } = actor;
-            let address = format!("operation:{}:{id}:template:{}:{slot}", id.len(), slot.len());
-            patch(address, factory, params)?;
-        }
     }
     match unknown.first() {
-        Some(address) if judged => Err(only_system_text(address)),
+        Some(actor) if judged => Err(only_system_text(actor)),
         _ => Ok(()),
     }
 }
 
-fn only_system_text(address: &str) -> String {
-    format!("assessed workflow overlay at {address:?} must only compose model system text")
+/// Whether these params of `actor` may be replaced.
+fn check_patch(actor: &ActorSpec, patch: &Map<String, Value>, judged: bool) -> Result<(), String> {
+    let ActorSpec { id, factory, .. } = actor;
+    let is_system_text = patch.len() == 1 && patch.get("system").is_some_and(Value::is_string);
+    if judged && !(MODELS.contains(&factory.as_str()) && is_system_text) {
+        return Err(only_system_text(id));
+    }
+    let mut protected = protected_params(factory).iter();
+    match protected.find(|name| patch.contains_key(**name)) {
+        Some(param) => Err(format!(
+            "params_overlay for actor {id:?} cannot replace protected compiler-derived param {param:?}"
+        )),
+        None => Ok(()),
+    }
+}
+
+fn only_system_text(actor: &str) -> String {
+    format!("assessed workflow overlay for actor {actor:?} must only compose model system text")
 }
 
 /// What the compiler derived from the types of the workflow.

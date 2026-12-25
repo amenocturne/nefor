@@ -69,7 +69,7 @@ let tools_with_workflow_results: fn(String, Toolset, String) -> named.NamedNode 
       workflow_results: results_id,
     })
     let actors = concat(
-      map(|actor| => assoc(actor, "actor_params", ["workflow_results"]), calls.actors),
+      calls.actors,
       map(|actor| => assoc(actor, "fed_by_host", true), results.actors),
     )
     let both = node(id, actors, [], calls.input, calls.output)

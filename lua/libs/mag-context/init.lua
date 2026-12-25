@@ -19,9 +19,8 @@
 --   trailing_sections  { text, ... }, at the end
 --
 -- `context:compose(base, opts)` gives a whole prompt that starts with `base`. Its
--- `opts` say where the agent's MAG files are: in `workspace`, or below
--- `workspace_parent` when its own folder isn't known yet. An agent without tools for
--- MAG gets `mag_context = false`: only `base` and the sections at the end.
+-- `opts` say where the agent's MAG files are: in `workspace`. An agent without tools
+-- for MAG gets `mag_context = false`: only `base` and the sections at the end.
 -- `opts.trailing_sections` come after those of `new`.
 
 local approval = require("nefor.tool_approval")
@@ -185,15 +184,8 @@ Source modules you write here are importable by programs in this workspace
 only; configured package roots remain immutable.]]
 
 local function workspace_section(opts)
-  local where
-  if opts.workspace then
-    where = "`" .. opts.workspace .. "`"
-  elseif opts.workspace_parent then
-    where = "your own folder under `" .. opts.workspace_parent .. "`, at your node's path in the workflow tree."
-  else
-    return nil
-  end
-  return "# MAG workspace\n\nWritable source directory: " .. where .. "\n\n" .. WORKSPACE_RULES
+  if not opts.workspace then return nil end
+  return "# MAG workspace\n\nWritable source directory: `" .. opts.workspace .. "`\n\n" .. WORKSPACE_RULES
 end
 
 local OPTIONS = {

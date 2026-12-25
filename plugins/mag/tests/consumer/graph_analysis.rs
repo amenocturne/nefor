@@ -67,7 +67,7 @@ fn run_error(name: &str, source: &str) -> String {
 }
 
 fn compile(name: &str, source: &str) -> Value {
-    run(name, source)["program"]["initial"].clone()
+    run(name, source)["program"].clone()
 }
 
 fn names(list: &Value, field: &str) -> Vec<String> {
@@ -79,8 +79,7 @@ fn names(list: &Value, field: &str) -> Vec<String> {
 
 /// Makes nodes of one actor each: `stub("id", type_tag<In>(), type_tag<Out>())`.
 const STUB: &str = r#"
-import nefor.artifact.{compile, compile_graph, delta as delta_artifact}
-import nefor.dynamic.{traverse}
+import nefor.artifact.{compile, compile_graph}
 import nefor.graph.{Graph, Node, actor, add_edges, edge, graph, identity, node, output, port, source, store_port}
 import nefor.workflow.{compose, fanout, node_named}
 let stub<I, O>: fn(String, TypeTag<I>, TypeTag<O>) -> Node<I, O> = |id, in_type, out_type| => {
@@ -180,16 +179,6 @@ compile_graph(fanout("pair", left, right))
             r#"identity conflict: actor "same" has different definitions at "pair/left/same" and "pair/right/same": params. Use distinct IDs for different definitions."#,
         ),
         (
-            "operation",
-            r#"
-let each = source("items", nefor.dynamic.DynamicList<String> {items: ["private one"]})
-let left = compose("left", each, traverse("same", stub("one", type_tag<String>(), type_tag<String>())))
-let right = compose("right", each, traverse("same", stub("two", type_tag<String>(), type_tag<String>())))
-compile_graph(fanout("pair", left, right))
-"#,
-            r#"identity conflict: operation "same.expand" has different definitions. Use distinct IDs for different definitions."#,
-        ),
-        (
             "node",
             r#"
 let start = source("start", "private one")
@@ -203,11 +192,7 @@ compile(|_| => graph([
             r#"identity conflict: node "same" has different definitions. Use distinct IDs for different definitions."#,
         ),
     ] {
-        let imports = "import nefor.dynamic.{}\n";
-        let error = run_error(
-            &format!("conflict-{name}"),
-            &format!("{imports}{}", with_stub(source)),
-        );
+        let error = run_error(&format!("conflict-{name}"), &with_stub(source));
         let error = error.replace("\\\"", "\"");
         assert!(error.contains(expected), "{name}: {error}");
         assert!(!error.contains("private"), "{name}: {error}");
@@ -234,7 +219,7 @@ let variants: List<Actor> = [
   (assoc(base, "outputs", [text]): Actor),
   made("test.other", [], 2),
 ]
-artifact(map(|variant| => conflicts([base, variant], [], []), variants))
+artifact(map(|variant| => conflicts([base, variant], []), variants))
 "#,
     );
     let expected = [
@@ -361,48 +346,27 @@ compile_graph(stub(\"first\", type_tag<{ty}>(), type_tag<String>()))"
     }
 }
 
-/// Each actor of a delta that takes Unit is started, unless the delta itself
-/// sends something to that input.
 #[test]
-fn a_delta_starts_the_actors_nothing_else_feeds() {
-    let messages = |name: &str, routes: &str, messages: &str| {
-        let artifact = run(
-            name,
-            &with_stub(&format!(
-                r#"
-import nefor.graph.{{delta, message}}
-import nefor.mag.{{Route}}
+fn a_start_gives_nothing_to_an_input_that_an_edge_feeds() {
+    let program = compile(
+        "start-and-edge",
+        &with_stub(
+            r#"
 let unit = type_tag<Unit>()
-let one = stub("one", unit, unit)
-let two = stub("two", unit, unit)
-let elsewhere = store_port(port("one", unit, "other"))
-delta_artifact(delta(concat(one.actors, two.actors), [{routes}], [{messages}], []))
-"#
-            )),
-        );
-        let messages = artifact["delta"]["messages"].as_array().unwrap().iter();
-        messages
-            .map(|message| {
-                let id = &message["to"]["endpoint"]["value"]["id"];
-                format!(
-                    "{}.{}",
-                    id.as_str().unwrap(),
-                    message["to"]["wire"].as_str().unwrap()
-                )
-            })
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(messages("delta", "", ""), ["one.stub.In", "two.stub.In"]);
-    assert_eq!(
-        messages("delta-told", "", "message(store_port(two.input), [], nil)"),
-        ["two.stub.In", "one.stub.In"]
+let text = type_tag<String>()
+let one = stub("one", unit, text)
+let two = stub("two", unit, text)
+let joined = compose("joined", fanout("both", one, two), stub("join", type_tag<(String, String)>(), text))
+let result = output<String>("result")
+compile(|_| => graph([edge(stub("first", unit, unit), two), edge(two, result), edge(joined, result)]))
+"#,
+        ),
     );
-    assert_eq!(
-        messages("delta-elsewhere", "", "message(elsewhere, [], nil)"),
-        ["one.other", "one.stub.In", "two.stub.In"]
-    );
-    let route = "Route {from: store_port(two.output), to: store_port(one.input), transforms: []}";
-    assert_eq!(messages("delta-routed", route, ""), ["two.stub.In"]);
+    let messages = program["messages"].as_array().unwrap().iter();
+    let started: Vec<_> = messages
+        .map(|message| message["to"]["endpoint"]["value"]["id"].clone())
+        .collect();
+    assert_eq!(started, ["first", "one"]);
 }
 
 #[test]
@@ -443,96 +407,21 @@ compile_graph(nefor.workflow.sequence([one, source("two", "2"), source("three", 
         .replacen("\nimport", "\nimport nefor.workflow.{}\nimport", 1),
     );
     assert_eq!(names(&program["actors"], "id"), ["one", "two", "three"]);
-    let leaves = program["result"]["from"]["leaves"].as_array().unwrap();
+    let leaves = program["result"]["leaves"].as_array().unwrap();
     let slot = |leaf: &Value| leaf["steps"][0]["value"]["slot"].clone();
     assert_eq!(leaves.iter().map(slot).collect::<Vec<_>>(), [0, 1, 2]);
 }
 
-/// What a traverse can't add again for each item. Whether the factories of a
-/// worker allow copies is asked of each program by the plugin (its tests of
-/// workers are in `mag_plugin_full`).
 #[test]
-fn traverse_refuses_workers_it_cannot_copy() {
-    for (name, worker, expected) in [
-        (
-            "stream-output",
-            r#"stub("worker", type_tag<String>(), type_tag<nefor.dynamic.DynamicList<String>>())"#,
-            "a worker cannot take or give a stream: nefor.dynamic.DynamicList<String>",
-        ),
-        (
-            "traverse-inside",
-            r#"compose("worker",
-                compose("inner", source("items", nefor.dynamic.DynamicList<String> {items: []}),
-                  traverse("inside", stub("one", type_tag<String>(), type_tag<String>()))),
-                stub("last", type_tag<nefor.dynamic.DynamicList<String>>(), type_tag<String>()))"#,
-            "a worker cannot have a traverse in it",
-        ),
-        (
-            "two-definitions",
-            r#"fanout("worker", source("same", "one"), source("same", "two"))"#,
-            r#"identity conflict: actor "same" has different definitions"#,
-        ),
-        (
-            "output-nothing-takes",
-            r#"assoc(stub("worker", type_tag<String>(), type_tag<String>()), "actors", concat(
-                stub("worker", type_tag<String>(), type_tag<String>()).actors,
-                stub("idle", type_tag<String>(), type_tag<String>()).actors))"#,
-            "nothing comes to the input idle.stub.In of type String",
-        ),
-    ] {
-        let source = with_stub(&format!("artifact(traverse(\"bad\", {worker}))"));
-        let error = run_error(
-            &format!("traverse-refuses-{name}"),
-            &format!("import nefor.dynamic.{{}}\n{source}"),
-        )
-        .replace("\\\"", "\"");
-        assert!(error.contains(r#"traverse "bad": "#), "{name}: {error}");
-        assert!(error.contains(expected), "{name}: {error}");
-    }
-}
-
-#[test]
-fn nefor_artifact_emits_exact_versioned_program_and_delta_envelopes() {
+fn a_program_states_its_format_and_version() {
     let program = run(
         "program-envelope",
-        r#"
-type MessageContent {content: String}
-
-import nefor.artifact.{}
-import nefor.graph.{}
-import nefor.contracts.{}
-import core.map.{}
-let start = nefor.graph.source("start", MessageContent {content: "hello"})
-let result = nefor.graph.output<MessageContent>("result")
-let close: fn(nefor.graph.Graph) -> nefor.graph.Graph = |graph| => nefor.graph.add_edges(graph, [nefor.graph.edge(start, result)])
-nefor.artifact.compile(close)
-"#,
+        &with_stub(r#"compile_graph(source("start", "hello"))"#),
     );
     assert_eq!(program["format"], "nefor.mag");
-    assert_eq!(program["version"], 4);
-    assert_eq!(program["kind"], "program");
-    assert_eq!(program["program"]["operations"], json!([]));
-    let initial = &program["program"]["initial"];
-    assert!(initial.get("rules").is_none());
-    assert!(initial.get("result").is_some());
-    assert!(program.get("actors").is_none());
-
-    let delta = run(
-        "delta-envelope",
-        r#"
-import nefor.artifact.{}
-import nefor.graph.{}
-import nefor.contracts.{}
-import core.map.{}
-nefor.artifact.delta(nefor.graph.delta([], [], [], []))
-"#,
-    );
-    assert_eq!(delta["format"], "nefor.mag");
-    assert_eq!(delta["version"], 4);
-    assert_eq!(delta["kind"], "delta");
-    assert!(delta["delta"].get("result").is_none());
-    assert!(delta["delta"].get("operations").is_none());
-    assert!(delta["delta"].get("rules").is_none());
+    assert_eq!(program["version"], 5);
+    let parts: Vec<_> = program["program"].as_object().unwrap().keys().collect();
+    assert_eq!(parts, ["actors", "messages", "nodes", "result", "routes"]);
 }
 
 #[test]
@@ -565,21 +454,13 @@ nefor.artifact.compile_graph(start)
 
     assert_eq!(convenient, explicit);
     assert_eq!(convenient["format"], "nefor.mag");
-    assert_eq!(convenient["version"], 4);
-    assert_eq!(convenient["kind"], "program");
+    assert_eq!(convenient["version"], 5);
+    assert_eq!(convenient["program"]["actors"].as_array().unwrap().len(), 1);
     assert_eq!(
-        convenient["program"]["initial"]["actors"]
-            .as_array()
-            .unwrap()
-            .len(),
-        1
-    );
-    assert_eq!(
-        convenient["program"]["initial"]["result"]["from"]["leaves"][0]["port"]["endpoint"]
-            ["value"]["id"],
+        convenient["program"]["result"]["leaves"][0]["port"]["endpoint"]["value"]["id"],
         "start"
     );
-    assert!(convenient["program"]["initial"].get("junctions").is_none());
+    assert!(convenient["program"].get("junctions").is_none());
 
     let collision = run(
         "compile-graph-collision",
@@ -593,8 +474,7 @@ nefor.artifact.compile_graph(result)
 "#,
     );
     assert_eq!(
-        collision["program"]["initial"]["result"]["from"]["leaves"][0]["port"]["endpoint"]["value"]
-            ["id"],
+        collision["program"]["result"]["leaves"][0]["port"]["endpoint"]["value"]["id"],
         "result"
     );
 }
@@ -609,9 +489,9 @@ compile_graph(script("hello", ShellScriptParams {script: "printf 'hello\\n'", cw
 "#,
     );
 
-    assert_eq!(artifact["program"]["initial"]["actors"][0]["id"], "hello");
+    assert_eq!(artifact["program"]["actors"][0]["id"], "hello");
     assert_eq!(
-        artifact["program"]["initial"]["actors"][0]["params"]["value"]["timeout"]["milliseconds"],
+        artifact["program"]["actors"][0]["params"]["value"]["timeout"]["milliseconds"],
         30000
     );
 
@@ -694,19 +574,13 @@ nefor.artifact.compile(close)
     assert_eq!(miss.bytes, hit.bytes);
     assert_eq!(miss.bytes, bypass.bytes);
     let artifact: Value = serde_json::from_slice(&hit.bytes).unwrap();
-    let initial = &artifact["program"]["initial"];
+    let initial = &artifact["program"];
     assert_eq!(initial["messages"], json!([]));
-    assert_eq!(initial["result"]["from"]["leaves"], json!([]));
+    assert_eq!(initial["result"]["leaves"], json!([]));
+    assert_eq!(initial["result"]["through"].as_array().unwrap().len(), 1);
+    assert_eq!(initial["result"]["through"][0]["steps"], json!([]));
     assert_eq!(
-        initial["result"]["from"]["through"]
-            .as_array()
-            .unwrap()
-            .len(),
-        1
-    );
-    assert_eq!(initial["result"]["from"]["through"][0]["steps"], json!([]));
-    assert_eq!(
-        initial["result"]["from"]["type"],
+        initial["result"]["type"],
         json!({"kind":"primitive","name":"Unit"})
     );
     fs::remove_dir_all(root).unwrap();
@@ -721,7 +595,6 @@ import core.map.{}
 import core.types.{}
 import nefor.actors.{}
 import nefor.contracts.{}
-import nefor.dynamic.{}
 import nefor.graph.{}
 import nefor.workflow.{}
 
@@ -764,7 +637,7 @@ let policy = nefor.contracts.ToolApprovalPolicy.ReadOnly
 let no_policy = nefor.contracts.ToolApprovalPolicy.Default
 let resolve_model: fn(String) -> nefor.actors.AuthoredModel = |model| => nefor.actors.AuthoredModel.ResolvedModel(nefor.actors.ResolvedModel {compaction_policy: nefor.actors.disabled_compaction, provider: "test", model: model, reasoning_effort: nefor.actors.no_reasoning_effort})
 let agent = nefor.actors.agent<String, Input, Output>("agent", resolve_model, nefor.actors.AgentConfig<String> {model: "mock", system: "test", toolset: nefor.contracts.Toolset {policy: policy, tools: ["lookup"]}})
-let dynamic_agent = nefor.actors.agent<String, Input, nefor.dynamic.DynamicList<Output>>("dynamic-agent", resolve_model, nefor.actors.AgentConfig<String> {model: "mock", system: "test", toolset: nefor.contracts.Toolset {policy: no_policy, tools: []}})
+let list_agent = nefor.actors.agent<String, Input, List<Output>>("list-agent", resolve_model, nefor.actors.AgentConfig<String> {model: "mock", system: "test", toolset: nefor.contracts.Toolset {policy: no_policy, tools: []}})
 let agent_actors: List<nefor.graph.Actor> = agent.actors
 let run_tool_actor = first(filter(|candidate| => (=)(candidate.id, "agent.tools"), agent_actors))
 
@@ -778,7 +651,7 @@ artifact {
   sequence_ids: [nonempty_sequence.id, repeated_sequence.id, reordered_sequence.id, collision_sequence_left.id, collision_sequence_right.id],
   result_ids: [lifted.id, mapped.id, mapped_error.id, bound.id, operator_bound.id],
   map_error_output_matches: (=)(canonical(type_id(type_evidence(mapped_error.output.type))), canonical(type_id(type_evidence(type_tag<core.types.Result<Unit, Int>>())))),
-  actor_ids: [agent.id, dynamic_agent.id],
+  actor_ids: [agent.id, list_agent.id],
   run_tool_params: run_tool_actor.params,
   policy: policy
 }
@@ -806,7 +679,7 @@ artifact {
         ])
     );
     assert_eq!(artifact["map_error_output_matches"], json!(true));
-    assert_eq!(artifact["actor_ids"], json!(["agent", "dynamic-agent"]));
+    assert_eq!(artifact["actor_ids"], json!(["agent", "list-agent"]));
     assert_eq!(
         artifact["policy"],
         json!({"constructor": "ReadOnly", "value": null})
@@ -850,49 +723,38 @@ artifact((=)(actual_id, expected_id))
 }
 
 #[test]
-fn agent_output_contract_recognizes_only_nefor_dynamic_list_and_preserves_other_outputs() {
+fn an_agent_is_given_the_schema_of_its_answer() {
     let artifact = run(
         "agent-output-contracts",
         r#"
 import core.types.{}
 import nefor.actors.{}
 import nefor.contracts.{}
-import nefor.dynamic.{}
 import nefor.graph.{}
 
 type Nested {label: String}
 type Record {nested: Nested}
 type RecordAlias = Record
-type DynamicList<T> {value: T}
 
 let resolve: fn(String) -> nefor.actors.AuthoredModel = |model| => nefor.actors.AuthoredModel.ResolvedModel(nefor.actors.ResolvedModel {compaction_policy: nefor.actors.disabled_compaction, provider: "test", model: model, reasoning_effort: nefor.actors.no_reasoning_effort})
 let config = nefor.actors.AgentConfig<String> {model: "mock", system: "test", toolset: nefor.contracts.Toolset {policy: nefor.contracts.ToolApprovalPolicy.Default, tools: []}}
-let dynamic = nefor.actors.agent<String, Unit, nefor.dynamic.DynamicList<RecordAlias>>("dynamic", resolve, config)
-let lookalike = nefor.actors.agent<String, Unit, DynamicList<Record>>("lookalike", resolve, config)
+let list = nefor.actors.agent<String, Unit, List<RecordAlias>>("list", resolve, config)
 let ordinary = nefor.actors.agent<String, Unit, Record>("ordinary", resolve, config)
 let text = nefor.actors.agent<String, Unit, nefor.contracts.TextAnswer>("text", resolve, config)
-let actor_for: fn(nefor.graph.Node<Unit, core.types.Result<nefor.contracts.AgentError, nefor.dynamic.DynamicList<RecordAlias>>>, String) -> nefor.graph.Actor = |node, id| => first(filter(|actor| => (=)(actor.id, id), node.actors))
-let dynamic_actor = actor_for(dynamic, "dynamic.llm")
-let lookalike_actor = first(filter(|actor| => (=)(actor.id, "lookalike.llm"), lookalike.actors))
+let list_actor = first(filter(|actor| => (=)(actor.id, "list.llm"), list.actors))
 let ordinary_actor = first(filter(|actor| => (=)(actor.id, "ordinary.llm"), ordinary.actors))
 let text_actor = first(filter(|actor| => (=)(actor.id, "text.llm"), text.actors))
 artifact {
-  dynamic_factory: dynamic_actor.factory,
-  dynamic_params: dynamic_actor.params,
-  lookalike_factory: lookalike_actor.factory,
-  lookalike_params: lookalike_actor.params,
+  list_factory: list_actor.factory,
+  list_params: list_actor.params,
   ordinary_params: ordinary_actor.params,
   text_factory: text_actor.factory
 }
 "#,
     );
 
-    assert_eq!(artifact["dynamic_factory"], "nefor.factory.structured-turn");
-    assert_eq!(
-        artifact["dynamic_params"]["value"]["draft_collection"],
-        true
-    );
-    let schema = &artifact["dynamic_params"]["value"]["schema"];
+    assert_eq!(artifact["list_factory"], "nefor.factory.structured-turn");
+    let schema = &artifact["list_params"]["value"]["schema"];
     assert_eq!(schema["root"]["kind"], "list");
     assert_eq!(schema["root"]["item"]["kind"], "named");
     assert_eq!(schema["root"]["item"]["name"], "<program>.Record");
@@ -901,176 +763,10 @@ artifact {
         "<program>.Nested"
     );
     assert_eq!(
-        artifact["lookalike_factory"],
-        "nefor.factory.structured-turn"
-    );
-    assert_eq!(
-        artifact["lookalike_params"]["value"]["draft_collection"],
-        false
-    );
-    assert_eq!(
-        artifact["lookalike_params"]["value"]["schema"]["root"]["name"],
-        "<program>.DynamicList"
-    );
-    assert_eq!(
-        artifact["ordinary_params"]["value"]["draft_collection"],
-        false
-    );
-    assert_eq!(
         artifact["ordinary_params"]["value"]["schema"]["root"]["name"],
         "<program>.Record"
     );
     assert_eq!(artifact["text_factory"], "nefor.factory.model-turn");
-}
-
-#[test]
-fn traverse_converts_ordinary_node_compositions_into_closed_templates() {
-    let artifact = run(
-        "traverse-ordinary-compositions",
-        r#"
-import nefor.actors.{}
-import nefor.contracts.{}
-import nefor.dynamic.{}
-import nefor.graph.{}
-import nefor.mag.{}
-import nefor.workflow.{}
-
-type Input {value: String}
-type Output {value: String}
-let resolve: fn(String) -> nefor.actors.AuthoredModel = |model| => nefor.actors.AuthoredModel.ResolvedModel(nefor.actors.ResolvedModel {compaction_policy: nefor.actors.disabled_compaction, provider: "test", model: model, reasoning_effort: nefor.actors.no_reasoning_effort})
-let config = nefor.actors.AgentConfig<String> {model: "mock", system: "test", toolset: nefor.contracts.Toolset {policy: nefor.contracts.ToolApprovalPolicy.Default, tools: []}}
-let identity = nefor.dynamic.traverse("identity-traverse", nefor.graph.identity<Input>("identity"))
-let composition = nefor.dynamic.traverse("composition-traverse", nefor.workflow.compose("composition", nefor.graph.identity<Input>("composition-left"), nefor.graph.identity<Input>("composition-right")))
-let fanout = nefor.dynamic.traverse("fanout-traverse", nefor.workflow.fanout("fanout", nefor.graph.identity<Input>("fanout-left"), nefor.graph.identity<Input>("fanout-right")))
-let sequence = nefor.dynamic.traverse("sequence-traverse", nefor.workflow.sequence([nefor.graph.identity<Input>("sequence-left"), nefor.graph.identity<Input>("sequence-right")]))
-let shared = nefor.graph.source("reuse-shared", Input {value: "shared"})
-let reuse_left = nefor.workflow.compose("reuse-left", shared, nefor.graph.identity<Input>("reuse-left-value"))
-let reuse_right = nefor.workflow.compose("reuse-right", shared, nefor.graph.identity<Input>("reuse-right-value"))
-let reuse = nefor.dynamic.traverse("reuse-traverse", nefor.workflow.fanout("reuse-worker", reuse_left, reuse_right))
-let agent = nefor.dynamic.traverse("agent-traverse", nefor.actors.agent<String, Input, Output>("agent", resolve, config))
-let only_operation<I, O>: fn(nefor.graph.Node<nefor.dynamic.DynamicList<I>, nefor.dynamic.DynamicList<O>>) -> nefor.mag.ProgramOperation = |node| => first(node.operations)
-artifact {
-  identity: only_operation(identity),
-  composition: only_operation(composition),
-  fanout: only_operation(fanout),
-  sequence: only_operation(sequence),
-  reuse: only_operation(reuse),
-  agent: only_operation(agent)
-}
-"#,
-    );
-
-    for name in [
-        "identity",
-        "composition",
-        "fanout",
-        "sequence",
-        "reuse",
-        "agent",
-    ] {
-        let operation = &artifact[name];
-        assert_eq!(operation["id"], format!("{name}-traverse.expand"));
-        assert_eq!(operation["on"]["wire"], "nefor.dynamic.Indexed");
-        assert!(!operation["template"]["messages"]
-            .as_array()
-            .unwrap()
-            .is_empty());
-        assert!(operation["template"].get("junctions").is_none());
-        assert!(operation["expressions"].as_array().unwrap().len() >= 4);
-    }
-
-    let identity = &artifact["identity"]["template"];
-    assert_eq!(identity["actors"].as_array().unwrap().len(), 1);
-    assert_eq!(identity["actors"][0]["slot"], "traverse.result");
-    assert_eq!(identity["messages"][0]["transforms"], json!([]));
-
-    let composition = &artifact["composition"]["template"];
-    assert_eq!(composition["actors"].as_array().unwrap().len(), 1);
-    assert_eq!(composition["messages"][0]["transforms"], json!([]));
-
-    let fanout = &artifact["fanout"]["template"];
-    assert_eq!(fanout["actors"].as_array().unwrap().len(), 1);
-    assert_eq!(fanout["messages"].as_array().unwrap().len(), 2);
-    assert_eq!(
-        fanout["messages"][0]["transforms"][0]["constructor"],
-        "Assemble"
-    );
-    assert_eq!(fanout["messages"][0]["transforms"][0]["value"]["slot"], 0);
-    assert_eq!(fanout["messages"][1]["transforms"][0]["value"]["slot"], 1);
-    assert_eq!(fanout["actor_reference_relocations"], json!([]));
-
-    let sequence = &artifact["sequence"]["template"];
-    assert_eq!(sequence["actors"].as_array().unwrap().len(), 1);
-    assert_eq!(sequence["messages"].as_array().unwrap().len(), 2);
-    assert_eq!(
-        sequence["messages"][0]["transforms"][0]["value"]["output"]["kind"],
-        "list"
-    );
-    assert_eq!(sequence["messages"][0]["transforms"][0]["value"]["slot"], 0);
-    assert_eq!(sequence["messages"][1]["transforms"][0]["value"]["slot"], 1);
-
-    let reuse = &artifact["reuse"]["template"];
-    let reuse_slots: Vec<&str> = reuse["actors"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|actor| actor["slot"].as_str())
-        .collect();
-    assert_eq!(
-        reuse_slots
-            .iter()
-            .filter(|slot| **slot == "reuse-shared")
-            .count(),
-        1
-    );
-    let unique_reuse_slots = reuse_slots
-        .iter()
-        .copied()
-        .collect::<std::collections::HashSet<_>>();
-    assert_eq!(reuse_slots.len(), unique_reuse_slots.len());
-
-    let agent = &artifact["agent"]["template"];
-    assert_eq!(agent["actors"].as_array().unwrap().len(), 5);
-    assert_eq!(agent["actor_reference_relocations"], json!([]));
-    let inbox = agent["actors"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|actor| actor["slot"] == "agent.inbox")
-        .unwrap();
-    assert_eq!(inbox["params"]["value"]["one_shot"], true);
-}
-
-#[test]
-fn traverse_rejects_streaming_boundaries_inside_compound_types() {
-    for ty in [
-        "nefor.dynamic.DynamicList<String>",
-        "List<nefor.dynamic.DynamicList<String>>",
-        "Set<nefor.dynamic.DynamicList<String>>",
-        "Map<String, nefor.dynamic.DynamicList<String>>",
-        "(String, nefor.dynamic.DynamicList<String>)",
-        "Wrapped",
-        "Choice",
-        "Distinct",
-    ] {
-        let error = run_error(
-            "traverse-nested-streaming",
-            &format!(
-                r#"
-import nefor.dynamic.{{}}
-import nefor.graph.{{}}
-type Wrapped {{values: nefor.dynamic.DynamicList<String>}}
-type Choice = Value(Wrapped) | Empty
-newtype Distinct = Wrapped
-artifact(nefor.dynamic.traverse("bad", nefor.graph.identity<{ty}>("worker")))
-"#
-            ),
-        );
-        assert!(
-            error.contains("a worker cannot take or give a stream"),
-            "{ty}: {error}"
-        );
-    }
 }
 
 #[test]
@@ -1327,7 +1023,7 @@ fn nefor_facade_exports_exact_authoring_allowlist() {
             Some(name.to_owned())
         })
         .collect();
-    let expected: std::collections::BTreeSet<_> = "Graph output add_edges compile_topology Node NodeType NamedNode PortSpec InputPort OutputPort port node_type node subgraph whole_input whole_output wire_output input_alternative input_port output_port edge edge_into source identity compile_graph Into AgentConfig agent llm ModelPorts Round Cancelled GenerationSelection options NudgeRelease NudgeTiming PersonNudge nudges nudges_until_completion edge_case round_edge prompt_projection AuthoredModel ResolvedModel CompactionPolicy CompactionThresholds disabled_compaction ModelProfile model_profile OptionalReasoningEffort reasoning_effort no_reasoning_effort read_only_tools general_tools ToolApprovalPolicy Toolset ToolCall ToolCalls ToolHandle tool_call tools ProviderInput TextAnswer ProviderError AgentErrorReason AgentError repeat node_named rename compose >>> discard then *> keep_left before <* fanout &&& parallel *** choose +++ sequence lift and_then >=> result_map_named result_map map_error_named map_error DynamicList traverse context Timeout ProcessExecParams exec ShellScriptParams script ProcessExited ProcessSignaled ProcessTermination ProcessResult cwd CreateSpec OpenSpec Worktree WorktreeError create open join".split_whitespace().map(str::to_owned).collect();
+    let expected: std::collections::BTreeSet<_> = "Graph output add_edges compile_topology Node NodeType NamedNode PortSpec InputPort OutputPort port node_type node subgraph whole_input whole_output wire_output input_alternative input_port output_port edge edge_into source identity compile_graph Into AgentConfig agent llm ModelPorts Round Cancelled GenerationSelection options NudgeRelease NudgeTiming PersonNudge nudges nudges_until_completion edge_case round_edge prompt_projection AuthoredModel ResolvedModel CompactionPolicy CompactionThresholds disabled_compaction ModelProfile model_profile OptionalReasoningEffort reasoning_effort no_reasoning_effort read_only_tools general_tools ToolApprovalPolicy Toolset ToolCall ToolCalls ToolHandle tool_call tools ProviderInput TextAnswer ProviderError AgentErrorReason AgentError repeat node_named rename compose >>> discard then *> keep_left before <* fanout &&& parallel *** choose +++ sequence lift and_then >=> result_map_named result_map map_error_named map_error Timeout ProcessExecParams exec ShellScriptParams script ProcessExited ProcessSignaled ProcessTermination ProcessResult cwd CreateSpec OpenSpec Worktree WorktreeError create open join".split_whitespace().map(str::to_owned).collect();
     assert_eq!(actual, expected);
     for name in [
         "Task",
@@ -1512,7 +1208,7 @@ nefor.artifact.compile_graph(terminal)
 "#,
     );
 
-    let initial = &artifact["program"]["initial"];
+    let initial = &artifact["program"];
     assert!(initial.get("junctions").is_none());
     assert_eq!(initial["actors"].as_array().unwrap().len(), 1);
     assert_eq!(initial["actors"][0]["id"], "shared");
@@ -1525,56 +1221,13 @@ nefor.artifact.compile_graph(terminal)
         .find("nefor.node.composite")
         .is_none());
 
-    let result = &initial["result"]["from"];
+    let result = &initial["result"];
     assert_eq!(result["leaves"].as_array().unwrap().len(), 2);
     assert_eq!(result["leaves"][0]["port"], result["leaves"][1]["port"]);
     assert_eq!(result["leaves"][0]["steps"][0]["constructor"], "Assemble");
     assert_eq!(result["leaves"][0]["steps"][0]["value"]["slot"], 0);
     assert_eq!(result["leaves"][1]["steps"][0]["value"]["slot"], 1);
     assert_eq!(result["through"], json!([]));
-}
-
-#[test]
-fn traverse_templates_embed_anonymous_transform_metadata_without_junctions() {
-    let artifact = run(
-        "transformed-traverse-template",
-        r#"
-import nefor.dynamic.{}
-import nefor.graph.{}
-import nefor.workflow.{}
-
-type Input {value: String}
-let fanout = nefor.dynamic.traverse("fanout", nefor.workflow.fanout("worker", nefor.graph.identity<Input>("left"), nefor.graph.identity<Input>("right")))
-let sequence = nefor.dynamic.traverse("sequence", nefor.workflow.sequence([nefor.graph.identity<Input>("first"), nefor.graph.identity<Input>("second")]))
-artifact {
-  fanout: first(fanout.operations).template,
-  sequence: first(sequence.operations).template,
-}
-"#,
-    );
-
-    for name in ["fanout", "sequence"] {
-        let template = &artifact[name];
-        assert!(template.get("junctions").is_none());
-        assert_eq!(template["actors"].as_array().unwrap().len(), 1);
-        assert_eq!(template["actors"][0]["slot"], "traverse.result");
-        assert_eq!(template["messages"].as_array().unwrap().len(), 2);
-        assert_eq!(
-            template["messages"][0]["transforms"][0]["constructor"],
-            "Assemble"
-        );
-        assert_eq!(template["messages"][0]["transforms"][0]["value"]["slot"], 0);
-        assert_eq!(template["messages"][1]["transforms"][0]["value"]["slot"], 1);
-        assert!(template["routes"].as_array().unwrap().iter().all(|route| {
-            matches!(
-                route["from"]["endpoint"]["constructor"].as_str(),
-                Some("LocalActorRef")
-            ) && matches!(
-                route["to"]["endpoint"]["constructor"].as_str(),
-                Some("LocalActorRef") | Some("ExistingActorRef")
-            )
-        }));
-    }
 }
 
 #[test]
@@ -1598,7 +1251,7 @@ artifact([bounded, Timeout.Unlimited])
 }
 
 #[test]
-fn compaction_policy_propagates_to_ordinary_structured_and_dynamic_agents() {
+fn compaction_policy_propagates_to_text_record_and_list_agents() {
     let value = run(
         "compaction-authoring",
         r#"
@@ -1612,13 +1265,12 @@ let resolve: fn(String) -> AuthoredModel = |model| => AuthoredModel.ResolvedMode
 let config = AgentConfig<String> {model: "m", system: "", toolset: Toolset {policy: ToolApprovalPolicy.Default, tools: ["lookup"]}}
 let ordinary = agent<String, String, TextAnswer>("ordinary", resolve, config)
 let structured = agent<String, String, Answer>("structured", resolve, config)
-let dynamic = agent<String, String, DynamicList<Answer>>("dynamic", resolve, config)
-let relocated = traverse("relocated", ordinary)
-artifact {ordinary: ordinary, structured: structured, dynamic: dynamic, relocated: relocated}
+let list = agent<String, String, List<Answer>>("list", resolve, config)
+artifact {ordinary: ordinary, structured: structured, list: list}
 "#,
     );
     let policy = json!({"constructor":"Thresholds","value":{"soft_percent":60.0,"step_percent":10.0,"hard_percent":90.0}});
-    for key in ["ordinary", "structured", "dynamic"] {
+    for key in ["ordinary", "structured", "list"] {
         let actors = value[key]["actors"].as_array().unwrap();
         let model = actors
             .iter()
@@ -1631,28 +1283,6 @@ artifact {ordinary: ordinary, structured: structured, dynamic: dynamic, relocate
             .unwrap();
         assert!(tools["params"]["value"].get("compaction_policy").is_none());
     }
-    fn policies(value: &serde_json::Value, found: &mut Vec<serde_json::Value>) {
-        match value {
-            serde_json::Value::Object(fields) => {
-                if let Some(policy) = fields.get("compaction_policy") {
-                    found.push(policy.clone());
-                }
-                for value in fields.values() {
-                    policies(value, found);
-                }
-            }
-            serde_json::Value::Array(values) => {
-                for value in values {
-                    policies(value, found);
-                }
-            }
-            _ => {}
-        }
-    }
-    let mut relocated_policies = Vec::new();
-    policies(&value["relocated"], &mut relocated_policies);
-    assert!(!relocated_policies.is_empty());
-    assert!(relocated_policies.iter().all(|actual| actual == &policy));
 }
 
 #[test]
@@ -1669,12 +1299,12 @@ let resolve: fn(String) -> AuthoredModel = |name| => AuthoredModel.ModelProfile(
 let config = AgentConfig<String> {model: "current", system: "", toolset: Toolset {policy: ToolApprovalPolicy.Default, tools: []}}
 let ordinary = agent<String, Unit, TextAnswer>("ordinary", resolve, config)
 let structured = agent<String, Unit, Answer>("structured", resolve, config)
-let dynamic = agent<String, Unit, DynamicList<Answer>>("dynamic", resolve, config)
+let list = agent<String, Unit, List<Answer>>("list", resolve, config)
 let aliases: nefor.contracts.CompactionPolicy = CompactionPolicy.Thresholds(nefor.actors.CompactionThresholds {soft_percent: 60.0, step_percent: 10.0, hard_percent: 90.0})
-artifact {ordinary: ordinary, structured: structured, dynamic: dynamic, aliases: aliases}
+artifact {ordinary: ordinary, structured: structured, list: list, aliases: aliases}
 "#,
     );
-    for key in ["ordinary", "structured", "dynamic"] {
+    for key in ["ordinary", "structured", "list"] {
         let actors = value[key]["actors"].as_array().unwrap();
         let actor = actors
             .iter()

@@ -5,7 +5,7 @@ use std::path::Path;
 use serde_json::{json, Value};
 use tempfile::TempDir;
 
-use crate::graph::{delta, worker, workers};
+use crate::graph::workers;
 use crate::graphs::{mag, one_worker};
 use crate::program::{Event, Mag};
 use crate::protocol::close;
@@ -53,25 +53,22 @@ fn error(answer: &Event) -> &str {
 #[test]
 fn a_loaded_workflow_comes_with_what_its_nodes_may_do() {
     let mag = mag();
-    let change = delta(&[worker("agent")], &[], &[], &[]);
-    for artifact in [one_worker(), change] {
-        let loaded = load(&mag, &project_of(&artifact), json!({}));
-        assert_eq!(loaded["kind"], "mag.loaded");
-        assert_eq!(loaded["artifact"], artifact);
-        assert!(loaded["hash"].as_str().unwrap().starts_with("sha256:"));
-        assert_eq!(loaded["factory_approvals"], mag.hello["factory_approvals"]);
-        assert!(!loaded.contains_key("build"));
-    }
+    let loaded = load(&mag, &project_of(&one_worker()), json!({}));
+    assert_eq!(loaded["kind"], "mag.loaded");
+    assert_eq!(loaded["artifact"], one_worker());
+    assert!(loaded["hash"].as_str().unwrap().starts_with("sha256:"));
+    assert_eq!(loaded["factory_approvals"], mag.hello["factory_approvals"]);
+    assert!(!loaded.contains_key("build"));
 }
 
 #[test]
 fn a_workflow_that_cannot_run_is_not_loaded() {
     let mag = mag();
     let mut wrong = one_worker();
-    wrong["program"]["initial"]["actors"][0]["factory"] = json!("nefor.factory.nobody");
+    wrong["program"]["actors"][0]["factory"] = json!("nefor.factory.nobody");
     assert!(error(&load(&mag, &project_of(&wrong), json!({}))).contains("nobody"));
     let mut other = one_worker();
-    other["kind"] = json!("poem");
+    other["format"] = json!("poem");
     for artifact in [json!({}), json!([1]), other] {
         assert!(error(&load(&mag, &project_of(&artifact), json!({}))).contains("envelope"));
     }
@@ -152,8 +149,6 @@ fn a_kept_program_can_run_by_its_hash() {
         json!({"kept": kept["hash"], "artifact": one_worker()}),
     ));
     error(&run(json!({})));
-    let change = project_of(&delta(&[], &[], &[], &[]));
-    assert!(error(&load(&mag, &change, json!({"keep": true}))).contains("program"));
 }
 
 #[test]
@@ -244,24 +239,17 @@ type Port {{endpoint: Endpoint, `type`: TypeDescriptor, type_id: SemanticTypeId,
 type Leaf {{port: Port, steps: List<String>}}
 type Flow {{steps: List<String>}}
 type StoredBoundary {{`type`: TypeDescriptor, type_id: SemanticTypeId, leaves: List<Leaf>, through: List<Flow>}}
-type Boundary {{from: StoredBoundary}}
-type Initial {{actors: List<String>, routes: List<String>, messages: List<String>, nodes: List<String>, kills: List<String>, result: Boundary}}
-type Program {{initial: Initial, operations: List<String>}}
-type Envelope {{format: String, version: Int, kind: String, program: Program}}
+type Program {{actors: List<String>, routes: List<String>, messages: List<String>, nodes: List<String>, result: StoredBoundary}}
+type Envelope {{format: String, version: Int, program: Program}}
 artifact(Envelope {{
   format: "nefor.mag",
-  version: 4,
-  kind: "program",
+  version: 5,
   program: Program {{
-    initial: Initial {{
-      actors: ([]: List<String>),
-      routes: ([]: List<String>),
-      messages: ([]: List<String>),
-      nodes: ([]: List<String>),
-      kills: ([]: List<String>),
-      result: Boundary {{from: StoredBoundary {{`type`: type_evidence(type_tag<{deep}>()), type_id: type_id(type_evidence(type_tag<{deep}>())), leaves: ([]: List<Leaf>), through: ([]: List<Flow>)}}}},
-    }},
-    operations: ([]: List<String>),
+    actors: ([]: List<String>),
+    routes: ([]: List<String>),
+    messages: ([]: List<String>),
+    nodes: ([]: List<String>),
+    result: StoredBoundary {{`type`: type_evidence(type_tag<{deep}>()), type_id: type_id(type_evidence(type_tag<{deep}>())), leaves: ([]: List<Leaf>), through: ([]: List<Flow>)}},
   }},
 }})"#
     ));

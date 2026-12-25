@@ -12,12 +12,10 @@ do -- only those with an end are known, in the order they started, up to the lim
   end
   row("lead-workflow", "execute", "first")
   row("somebody", "nodes_declared", "first", { nodes = { { path = { "stranger" }, members = {} } } })
-  row("mag", "nodes_declared", "first", { nodes = { { path = { "review" }, members = {} } } })
-  row("mag", "nodes_declared", "first", { nodes = { { path = { "review", "reader" }, members = { "a", "b" } } } })
+  row("mag", "nodes_declared", "first",
+    { nodes = { { path = { "review" }, members = {} }, { path = { "review", "reader" }, members = { "a", "b" } } } })
   row("mag", "actor_spawned", "first", { id = "a" })
   row("mag", "actor_spawned", "first", { id = "b" })
-  row("mag", "actor_killed", "first", { id = "a", reason = "modification" })
-  row("mag", "actor_killed", "first", { id = "b", reason = "run_complete" })
   row("lead-workflow", "execute", "second")
   row("mag", "actor_spawned", "second", { id = "undeclared" })
   row("lead-workflow", "execute", "third")
@@ -38,7 +36,7 @@ do -- only those with an end are known, in the order they started, up to the lim
   eq(#first.logical_nodes, 2)
   eq(first.logical_nodes[1].display_count, 1)
   eq(table.concat(first.logical_nodes[2].path, "/"), "review/reader")
-  eq(first.logical_nodes[2].status, "killed", "a node stopped halfway stays stopped")
+  eq(first.logical_nodes[2].status, "done")
   eq(first.logical_nodes[2].display_count, 2)
   eq(first.result, nil)
 

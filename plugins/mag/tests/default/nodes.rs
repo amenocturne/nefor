@@ -38,9 +38,7 @@ fn approval(permission: Value, judge: Value) -> Value {
 }
 
 fn judge() -> Value {
-    json!({"kind": "capability", "tool": "process.exec", "arguments": ["argv", "cwd"], "shown": "argv",
-        "runtime_bound": {"argv": ["denied", "nobody can judge it"], "cwd": ["unsure", "it is elsewhere"],
-            "policy": "ignored"}})
+    json!({"kind": "capability", "tool": "process.exec", "arguments": ["argv", "cwd"], "shown": "argv"})
 }
 
 #[test]
@@ -51,7 +49,6 @@ fn a_contract_says_what_the_compiler_needs() {
     declaration["inputs"] = json!({"b": ["w.B", IN], "a": {"product": ["w.A", "w.B"]}});
     declaration["semantic"]["inputs"] = json!([{"wire": IN, "type": string()},
         {"wire": "w.A", "type": string()}, {"wire": "w.B", "type": int()}]);
-    declaration["template"] = json!({"relocations": [{"path": ["cwd"], "shape": "actor_id"}]});
     let mag = Mag::with(&[declaration.clone()], &[]);
     let contracts = mag.hello["factory_contracts"].as_array().unwrap();
     let contract = contracts
@@ -62,7 +59,7 @@ fn a_contract_says_what_the_compiler_needs() {
         *contract,
         json!({
             "identity": "nefor.factory.node", "implementation": "node", "params": declaration["params"],
-            "signals": [], "template": declaration["template"],
+            "signals": [],
             "type_scheme": {"variables": [], "inputs": declaration["inputs"],
                 "input_tags": ["w.A", "w.B", IN], "outputs": [OUT], "semantic": declaration["semantic"]},
         })
@@ -120,15 +117,6 @@ fn a_wrong_declaration_keeps_the_program_from_starting() {
         },
         "variable R",
     );
-    refused(
-        &|it| it["template"] = json!({"more": 1, "relocations": []}),
-        "more",
-    );
-    let undeclared = json!({"relocations": [], "parameter_equals": {"nowhere": true}});
-    refused(
-        &|it| it["template"] = undeclared.clone(),
-        "parameter_equals",
-    );
 }
 
 #[test]
@@ -179,28 +167,6 @@ fn an_approval_has_to_say_what_a_node_may_do() {
     refused(judged("arguments", json!(["nowhere"])), "arguments");
     refused(judged("shown", json!("nowhere")), "shown");
     refused(judged("more", json!(1)), "approval.judge");
-    let bound = |name: &str, meaning: Value| {
-        let mut meanings = judge()["runtime_bound"].clone();
-        meanings[name] = meaning;
-        judged("runtime_bound", meanings)
-    };
-    let mut undefined = judge();
-    undefined["runtime_bound"]
-        .as_object_mut()
-        .unwrap()
-        .remove("cwd");
-    refused(approval(noop.clone(), undefined), "cwd");
-    refused(bound("nowhere", json!("ignored")), "runtime_bound");
-    for meaning in [
-        json!("allowed"),
-        json!(["maybe", "why"]),
-        json!(["denied"]),
-        json!(["unsure", ""]),
-        json!(["safe", "a", "b"]),
-        json!([]),
-    ] {
-        refused(bound("cwd", meaning), "runtime_bound");
-    }
 }
 
 #[test]

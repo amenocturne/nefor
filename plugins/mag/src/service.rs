@@ -15,7 +15,7 @@ use crate::execute::{apply_overlay, read_about};
 use crate::host_ports::HostPorts;
 use crate::lines::Lines;
 use crate::nodes::NodeTypes;
-use crate::program::{read_delta, Program};
+use crate::program::Program;
 use crate::run::{Outcome, Run};
 use crate::schema;
 use crate::tools::{text, Body, ToolCalls};
@@ -96,7 +96,6 @@ impl Service {
             "mag.signal_node" => self.step(run_id, |run| run.signal(body)),
             "mag.host.input" => self.host_input(body),
             "mag.deferred_reply" => self.deferred_reply(run_id, body),
-            "mag.apply" => self.apply(body),
             "tool.invoke" => self.tools.invoke(body, &mut self.lines),
             "tool.cancel" => self.tools.cancel(body, &mut self.lines),
             _ if body.contains_key("file_approval_id") => {
@@ -157,14 +156,11 @@ impl Service {
             }
         };
         let mut loaded = json!({"hash": workflow.hash});
-        match workflow.program.filter(|_| job.keep) {
-            Some(program) => {
-                self.kept.insert(workflow.hash, program);
-            }
-            None => {
-                loaded["artifact"] = workflow.artifact;
-                loaded["factory_approvals"] = self.types.approvals();
-            }
+        if job.keep {
+            self.kept.insert(workflow.hash, Arc::new(workflow.program));
+        } else {
+            loaded["artifact"] = workflow.artifact;
+            loaded["factory_approvals"] = self.types.approvals();
         }
         if let Some(build) = workflow.build {
             loaded["build"] = build;
@@ -183,7 +179,7 @@ impl Service {
             Some(Value::String(binding)) if !binding.is_empty() => Some(binding.as_str()),
             Some(_) => return Err("host_binding must be a non-empty string".into()),
         };
-        let host_ports = HostPorts::bind(&program.initial, binding)?;
+        let host_ports = HostPorts::bind(&program, binding)?;
         let scope = format!("r{}", self.runs_begun + 1);
         let about = read_about(from, body, scope)?;
         let run_id = about.run_id.clone();
@@ -194,7 +190,7 @@ impl Service {
         let live = LiveRun {
             started_at: Instant::now(),
             request_id: text(body, "id").map(str::to_owned),
-            run: Run::start(about, &program, host_ports, self.types.clone()),
+            run: Run::start(about, program, host_ports, &self.types),
         };
         self.runs.insert(run_id.clone(), live);
         self.settle(&run_id);
@@ -206,11 +202,13 @@ impl Service {
             (Some(artifact), None) => checked_program(artifact, &self.types).map(Arc::new),
             (None, Some(hash)) => {
                 let program = self.kept.get(hash).cloned();
-                program.ok_or_else(|| {
-                    format!("mag.execute names a program that was not kept: {hash}")
-                })
+                program
+                    .ok_or_else(|| format!("mag.execute names a program that was not kept: {hash}"))
             }
-            _ => Err("mag.execute requires either an inline nefor.mag program envelope or the hash of a kept program".into()),
+            _ => Err(
+                "mag.execute requires either an inline artifact or the hash of a kept program"
+                    .into(),
+            ),
         }
     }
 
@@ -299,40 +297,6 @@ impl Service {
             self.lines
                 .say(&json!({"kind": "mag.deferred_reply_received", "accepted": false, "id": id}));
         }
-    }
-
-    /// Changes the graph of a run: the one named, or the only one there is.
-    fn apply(&mut self, body: &Body) {
-        let id = text(body, "id");
-        let mut runs = self.runs.keys();
-        let run_id = match (text(body, "run_id"), runs.next(), runs.next()) {
-            (Some(run_id), ..) if self.runs.contains_key(run_id) => Ok(run_id.to_owned()),
-            (Some(run_id), ..) => Err(format!("run '{run_id}' is not live")),
-            (None, Some(only), None) => Ok(only.clone()),
-            (None, None, _) => Err("no live run".into()),
-            (None, ..) => Err("several runs are live, so name one with run_id".into()),
-        };
-        let run_id = match run_id {
-            Ok(run_id) => run_id,
-            Err(error) => {
-                let error = format!("mag.apply rejected: {error}");
-                return self.reply(id, "mag.applied", json!({"ok": false, "error": error}));
-            }
-        };
-        let delta = match read_delta(body.get("artifact").unwrap_or(&Value::Null)) {
-            Ok(delta) => delta,
-            Err(error) => return self.refuse(id, &error),
-        };
-        let Some(live) = self.runs.get_mut(&run_id) else {
-            return;
-        };
-        let applied = match live.run.apply(&delta) {
-            Ok(()) => json!({"ok": true}),
-            Err(error) => json!({"ok": false, "error": error}),
-        };
-        self.lines.append(live.run.take_lines());
-        self.reply(id, "mag.applied", applied);
-        self.settle(&run_id);
     }
 }
 

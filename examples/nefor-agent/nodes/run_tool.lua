@@ -50,7 +50,7 @@ function M.new(publish, outputs)
 
   local function forget(batch)
     for id, group in pairs(groups) do
-      if group.batch == batch then groups[id] = nil end
+      if group == batch then groups[id] = nil end
     end
   end
 
@@ -71,7 +71,6 @@ function M.new(publish, outputs)
     local function finish()
       batches[batch] = nil
       forget(batch)
-      if batch.abandoned then replies.report_unused(publish, batch.run_id, handle, "feedback_target_dead") end
       outputs.keep(firing.run_id, handle, returned)
       publish(node.done(firing, "generic-tool.ToolHandle", handle))
     end
@@ -81,7 +80,7 @@ function M.new(publish, outputs)
       local origin = variant("Standalone", nefor.json.decode("null"))
       if turn.cancel_group then
         origin = variant("Conversation", turn.conversation_id)
-        groups[turn.cancel_group] = { batch = batch, model = turn.actor_id }
+        groups[turn.cancel_group] = batch
       end
       local function settle(how, value, reply)
         returned[index] = reply or { error = value }
@@ -127,20 +126,12 @@ function M.new(publish, outputs)
   local receive = node.receiver(M.kinds, { open = function() return {} end, fire = fire,
     interrupt = function(batches) cancel(batches, false) end, retire = function(batches) cancel(batches, true) end })
 
-  -- The model that waits for a batch is gone. Its tools go on, and nobody reads the results.
-  local function model_retired(run_id, node_id)
-    for _, group in pairs(groups) do
-      if group.batch.run_id == run_id and group.model == node_id then group.batch.abandoned = true end
-    end
-  end
-
   return function(body)
     if body.kind == "mag.cancel_batch" then
       local group = groups[body.cancel_group]
-      if group then cancel({ [group.batch] = true }, false, body.reason) end
+      if group then cancel({ [group] = true }, false, body.reason) end
       return
     end
-    if body.kind == "graph.node.cancel" and body.reason == "retired" then model_retired(body.run_id, body.node_id) end
     if body.kind == tool.result.kind and pending[body.id] then return pending[body.id](body) end
     receive(body)
   end

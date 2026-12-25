@@ -1,14 +1,14 @@
 use serde_json::{json, Value};
 
 use crate::program::{answer, compile, module_roots, Event, Mag};
-use crate::stage::{mag, provider_request, request_to, tool_invoke, Stage};
+use crate::stage::{mag, Stage};
 
-fn initial<'a>(program: &'a Value, field: &str) -> &'a [Value] {
-    program["program"]["initial"][field].as_array().unwrap()
+fn part<'a>(program: &'a Value, field: &str) -> &'a [Value] {
+    program["program"][field].as_array().unwrap()
 }
 
 fn params_of<'a>(program: &'a Value, id: &str) -> &'a Value {
-    let mut actors = initial(program, "actors").iter();
+    let mut actors = part(program, "actors").iter();
     let actor = actors.find(|actor| actor["id"] == id);
     &actor.unwrap_or_else(|| panic!("no actor {id}"))["params"]["value"]
 }
@@ -26,226 +26,40 @@ fn run(host: &Stage, source: &str) -> Vec<Event> {
     host.drain()
 }
 
-#[test]
-fn embedded_nefor_quick_guide_compiles_with_runtime_contracts() {
+/// The programs of the guide that every agent gets.
+fn guide() -> Vec<&'static str> {
     let guide = include_str!("../../../../mag/book/02. nefor/00. Nefor MAG in Five Minutes.md");
-    let programs: Vec<&str> = guide
+    guide
         .split("\n```mag\n")
         .skip(1)
         .map(|entry| entry.split_once("\n```\n").unwrap().0)
-        .collect();
-    for source in &programs {
+        .collect()
+}
+
+#[test]
+fn the_programs_of_the_guide_compile() {
+    let guide = guide();
+    for source in &guide {
         compile(source).unwrap();
     }
     assert_eq!(
-        programs.len(),
+        guide.len(),
         4,
         "expected both shell examples, the one about written types and the worked development example"
     );
 }
 
 #[test]
-fn development_workflow_fixture_runs() {
+fn the_development_workflow_of_the_guide_runs() {
     let host = mag();
-    let source = include_str!("../fixtures/development_workflow_v4.mag");
-    let program = compile(source).unwrap();
-    for factory in [
-        "nefor.factory.shell-script",
-        "nefor.factory.dynamic-each",
-        "nefor.factory.dynamic-output",
-        "nefor.factory.dynamic-all",
+    let program = compile(guide()[1]).unwrap();
+    for (id, script) in [
+        ("verification.build", "cargo build"),
+        ("verification.test", "cargo test"),
     ] {
-        let mut actors = initial(&program, "actors").iter();
-        assert!(actors.any(|actor| actor["factory"] == factory), "{factory}");
+        assert_eq!(params_of(&program, id)["script"], script);
     }
-    let mut operations = program["program"]["operations"].as_array().unwrap().iter();
-    assert!(operations.any(|operation| operation["template"]["actors"][0].is_object()));
-    assert_eq!(
-        params_of(&program, "verification.build")["script"],
-        "cargo build"
-    );
-    assert_eq!(
-        params_of(&program, "verification.test")["script"],
-        "cargo test"
-    );
     host.start("run", &program);
-}
-
-#[test]
-fn zero_actor_workers_execute_as_isolated_traversal_templates() {
-    let host = Stage::new();
-    let either = json!([{"constructor":"Left","value":"alpha"},{"constructor":"Right","value":9}]);
-    let result = json!([{"constructor":"Error","value":"failed"},{"constructor":"Ok","value":9}]);
-    let cases = [
-        (
-            "identity-empty",
-            r#"nefor.graph.identity<String>("worker")"#,
-            "String",
-            "String",
-            json!([]),
-            json!([]),
-        ),
-        (
-            "identity",
-            r#"nefor.graph.identity<String>("worker")"#,
-            "String",
-            "String",
-            json!(["alpha", "beta"]),
-            json!(["alpha", "beta"]),
-        ),
-        (
-            "fanout",
-            r#"nefor.workflow.fanout("worker", nefor.graph.identity<String>("left"), nefor.graph.identity<String>("right"))"#,
-            "String",
-            "(String, String)",
-            json!(["alpha", "beta"]),
-            json!([["alpha", "alpha"], ["beta", "beta"]]),
-        ),
-        (
-            "pairs-in-a-pair",
-            r#"nefor.workflow.fanout("worker", nefor.workflow.fanout("one", nefor.graph.identity<String>("a"), nefor.graph.identity<String>("b")), nefor.workflow.fanout("two", nefor.graph.identity<String>("c"), nefor.graph.identity<String>("d")))"#,
-            "String",
-            "((String, String), (String, String))",
-            json!(["alpha", "beta"]),
-            json!([
-                [["alpha", "alpha"], ["alpha", "alpha"]],
-                [["beta", "beta"], ["beta", "beta"]]
-            ]),
-        ),
-        (
-            "choose",
-            r#"nefor.workflow.choose("worker", nefor.graph.identity<String>("left"), nefor.graph.identity<Int>("right"))"#,
-            "core.types.Either<String, Int>",
-            "core.types.Either<String, Int>",
-            either.clone(),
-            either,
-        ),
-        (
-            "result-bind",
-            r#"nefor.workflow.and_then("worker", nefor.graph.identity<core.types.Result<String, Int>>("input"), nefor.workflow.lift<Int, String, Int>("lift", nefor.graph.identity<Int>("value")))"#,
-            "core.types.Result<String, Int>",
-            "core.types.Result<String, Int>",
-            result.clone(),
-            result,
-        ),
-        (
-            "sequence",
-            r#"nefor.workflow.sequence([nefor.graph.identity<String>("first"), nefor.graph.identity<String>("second")])"#,
-            "String",
-            "List<String>",
-            json!(["alpha", "beta"]),
-            json!([["alpha", "alpha"], ["beta", "beta"]]),
-        ),
-    ];
-    for (name, worker, input, output, values, expected) in cases {
-        let source = format!(
-            r#"
-import nefor.actors.{{}}
-import nefor.dynamic.{{}}
-type InvestigationInput {{prompt: String}}
-let exact_model: fn(nefor.actors.ResolvedModel) -> nefor.actors.AuthoredModel = |model| => nefor.actors.AuthoredModel.ResolvedModel(model)
-let configured_model = nefor.actors.ResolvedModel {{compaction_policy: nefor.actors.disabled_compaction, provider: "test-provider", model: "test-model", reasoning_effort: nefor.actors.no_reasoning_effort}}
-let start = nefor.graph.source("task", InvestigationInput {{prompt: "produce values"}})
-let planner = nefor.actors.agent<nefor.actors.ResolvedModel, InvestigationInput, nefor.dynamic.DynamicList<{input}>>("planner", exact_model, nefor.actors.AgentConfig<nefor.actors.ResolvedModel> {{model: configured_model, system: "Return values.", toolset: nefor.contracts.Toolset {{policy: nefor.contracts.ToolApprovalPolicy.Default, tools: []}}}})
-let planned = nefor.workflow.`>>>`(start, planner)
-let traversal = nefor.dynamic.traverse("traversal", {worker})
-let lifted = nefor.workflow.lift<nefor.dynamic.DynamicList<{input}>, nefor.contracts.AgentError, nefor.dynamic.DynamicList<{output}>>("lifted", traversal)
-let completed = nefor.workflow.`>=>`(planned, lifted)
-let contextual = nefor.workflow.result_map(completed, nefor.dynamic.context<{output}>("completed-context"))
-nefor.artifact.compile_graph(contextual)
-"#
-        );
-        let program = program(&source);
-        let mut operations = program["program"]["operations"].as_array().unwrap().iter();
-        let traversal = operations
-            .find(|operation| operation["id"] == "traversal.expand")
-            .unwrap();
-        let template = traversal["template"]["actors"].as_array().unwrap();
-        assert_eq!(template.len(), 1, "{name}: the worker has no actor");
-        assert_eq!(template[0]["factory"], "nefor.factory.dynamic-index");
-
-        host.start(name, &program);
-        for call in [
-            json!({"id": "draft", "name": "write_output",
-                "arguments": {"new_string": values.to_string(), "validate": true}}),
-            json!({"id": "submit", "name": "submit_output", "arguments": {}}),
-        ] {
-            assert!(!host.has_ended(name));
-            host.provide(
-                request_to(&host.drain(), "test-provider"),
-                json!({"finish_reason": "tool_calls", "tool_calls": [call]}),
-            );
-        }
-        host.drain();
-        let result = host.result(name);
-        assert_eq!(
-            result["value"]["value"]["content"]["value"], expected,
-            "{name}: {result}"
-        );
-    }
-}
-
-#[test]
-fn composed_worker_traverse_relocates_model_tool_and_round_edges() {
-    let host = Stage::new();
-    let source = include_str!("../fixtures/composed-worker-traverse.mag");
-    host.start("run", &compile(source).unwrap());
-    let calls = |request: &Event, id: &str, name: &str, arguments: Value| {
-        let call = json!({"id": id, "name": name, "arguments": arguments});
-        host.provide(
-            request,
-            json!({"finish_reason": "tool_calls", "tool_calls": [call]}),
-        );
-        host.drain()
-    };
-    let submit = |request: &Event, draft: &str| {
-        let written = json!({"new_string": draft, "validate": true});
-        let events = calls(request, "draft", "write_output", written);
-        calls(
-            provider_request(&events),
-            "submit",
-            "submit_output",
-            json!({}),
-        )
-    };
-    let planner = host.drain();
-    let work = submit(provider_request(&planner), r#"[{"index":1},{"index":2}]"#);
-    let workers: Vec<_> = work
-        .iter()
-        .filter(|e| e["kind"] == "conversation.provider.invoke.request")
-        .collect();
-    assert_eq!(workers.len(), 2, "{work:?}");
-    let mut lookups = Vec::new();
-    for (i, request) in workers.into_iter().enumerate() {
-        let events = calls(request, "same-id", "lookup", json!({"index": i}));
-        let call = tool_invoke(&events, "lookup");
-        assert_eq!(call["args"]["args"]["index"], i);
-        assert_eq!(call["args"]["allowlist"], json!(["lookup"]));
-        assert_eq!(
-            call["args"]["request_local_tools"],
-            json!(["write_output", "submit_output"])
-        );
-        assert_eq!(
-            call["invocation"]["conversation_id"],
-            request["conversation_id"]
-        );
-        assert_eq!(call["invocation"]["provider"], "mock-provider");
-        assert_eq!(call["invocation"]["model"], "mock-model");
-        lookups.push(call.clone());
-    }
-    assert_ne!(lookups[0]["id"], lookups[1]["id"]);
-    for (i, call) in lookups.iter().enumerate().rev() {
-        host.reply(call, json!(format!("result-{i}")), None);
-        let label = json!({"label": format!("answer-{i}")}).to_string();
-        submit(provider_request(&host.drain()), &label);
-    }
-    assert_eq!(
-        host.result("run")["value"]["content"]["value"],
-        json!([
-            {"constructor":"Ok","value":{"label":"answer-0"}},
-            {"constructor":"Ok","value":{"label":"answer-1"}},
-        ])
-    );
 }
 
 #[test]
@@ -284,6 +98,11 @@ fn fixed_operators_run_without_actors_of_their_own() {
             json!([7, 7]),
         ),
         (
+            "pairs-in-a-pair",
+            r#"nefor.workflow.`>>>`(nefor.graph.source("source", 7), nefor.workflow.`&&&`(nefor.workflow.`&&&`(nefor.graph.identity<Int>("a"), nefor.graph.identity<Int>("b")), nefor.workflow.`&&&`(nefor.graph.identity<Int>("c"), nefor.graph.identity<Int>("d"))))"#,
+            json!([[7, 7], [7, 7]]),
+        ),
+        (
             "empty-sequence",
             r#"nefor.workflow.sequence<Unit, Int>([])"#,
             json!([]),
@@ -296,10 +115,10 @@ fn fixed_operators_run_without_actors_of_their_own() {
     ];
     for (name, operation, expected) in cases {
         let program = program(&format!("nefor.artifact.compile_graph({operation})"));
-        let paths: Vec<_> = (initial(&program, "nodes").iter())
+        let paths: Vec<_> = (part(&program, "nodes").iter())
             .map(|node| &node["path"])
             .collect();
-        let actors: Vec<_> = (initial(&program, "actors").iter())
+        let actors: Vec<_> = (part(&program, "actors").iter())
             .map(|actor| &actor["id"])
             .collect();
         if name == "empty-sequence" {
@@ -511,35 +330,6 @@ nefor.artifact.compile_graph(nefor.workflow.map_error(start, {mapper}))"#
         assert_eq!(host.result(run)["value"], expected);
         assert_eq!(was_ready(&events, "map-error"), run == "error");
     }
-}
-
-#[test]
-fn a_graph_waits_between_messages_until_it_is_told_to_stop() {
-    let host = Stage::new();
-    let programs = compile(include_str!("../fixtures/idle-typed-run.mag")).unwrap();
-    let run = "idle-typed-run";
-    let outcome = || {
-        let events = host.drain();
-        let mut outputs = events
-            .iter()
-            .filter(|e| e["kind"] == "mag.arrival" && e["from"] == "wait");
-        let output = outputs.next().unwrap()["value"]["value"].clone();
-        assert!(outputs.next().is_none(), "{events:?}");
-        output
-    };
-    host.start(run, &programs["program"]);
-    assert_eq!(outcome(), json!({"constructor": "Ready", "value": null}));
-    for (message, number) in [("first", 17), ("second", 23)] {
-        assert!(!host.has_ended(run));
-        host.apply(run, &programs[message]).unwrap();
-        assert_eq!(outcome(), json!({"constructor": "Pulse", "value": number}));
-    }
-    assert!(!host.has_ended(run));
-    host.apply(run, &programs["stop"]).unwrap();
-    host.drain();
-    assert_eq!(host.result(run)["value"], "finished");
-    let late = host.apply(run, &programs["first"]).unwrap_err();
-    assert!(late.contains("is not live"), "{late}");
 }
 
 /// The MAG program of the Book that follows `heading`.
@@ -768,7 +558,7 @@ nefor.artifact.compile(|graph| => nefor.graph.add_edges(graph, [nefor.graph.edge
 "#,
     );
     assert_eq!(loaded["kind"], "mag.loaded", "{loaded:?}");
-    let mut actors = initial(&loaded["artifact"], "actors").iter();
+    let mut actors = part(&loaded["artifact"], "actors").iter();
     assert!(actors.any(|actor| actor["factory"] == "nefor.factory.structured-turn"));
 }
 

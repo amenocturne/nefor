@@ -18,12 +18,6 @@ impl Mag {
         answer.unwrap()
     }
 
-    /// Changes the graph of a run.
-    pub(crate) fn apply(&self, run: &str, delta: &Value) -> Result<(), String> {
-        let request = json!({"kind": "mag.apply", "id": "apply", "run_id": run, "artifact": delta});
-        self.accepted("test", &request)
-    }
-
     /// Hands a node the reply it waits for. Whether it did.
     pub(crate) fn deferred_reply(&self, reply: &Value) -> bool {
         let mut reply = reply.clone();

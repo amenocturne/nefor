@@ -4,7 +4,7 @@ use serde_json::{json, Value};
 
 use crate::graph::*;
 use crate::graphs::{mag, of_kind, one_worker, started, work};
-use crate::program::{answer, Event, Mag};
+use crate::program::{Event, Mag};
 
 const LEAD: &str = "agentic-loop";
 const WORKFLOWS: &str = "lead-workflow";
@@ -123,15 +123,12 @@ fn only_a_program_can_run() {
         program[field] = value;
         program
     };
-    let change = delta(&[], &[], &[], &[]);
     for artifact in [
         json!({}),
         json!([]),
         wrong("format", json!("other")),
-        wrong("version", json!(3)),
-        wrong("kind", json!("delta")),
+        wrong("version", json!(4)),
         wrong("program", json!({})),
-        change,
     ] {
         assert!(
             mag.execute("test", "run", &artifact, json!({})).is_err(),
@@ -144,14 +141,14 @@ fn only_a_program_can_run() {
 fn models() -> Mag {
     let mut nodes = workers();
     for name in ["model-turn", "model-prompt", "structured-turn"] {
-        let mut model = nodes[1].clone();
+        let mut model = nodes[0].clone();
         model["name"] = json!(name);
         nodes.push(model);
     }
     Mag::with(&nodes, &[])
 }
 
-/// A model, a worker, and an operation that makes another model.
+/// A model and a worker.
 fn program_of_models() -> Value {
     let model = actor(
         "model",
@@ -160,20 +157,18 @@ fn program_of_models() -> Value {
         &[(OUT, string()), (MID, string())],
     );
     let other = worker("other");
-    let program = program(
+    program(
         &[model.clone(), other.clone()],
         &[],
         &[
             message(&model["input"], json!("go")),
             message(&other["input"], json!("go")),
         ],
-    );
-    with_operation(program, growing(&model["outputs"][1], "model-prompt"))
+    )
 }
 
-const MODEL: &str = "actor:5:model";
-const OTHER: &str = "actor:5:other";
-const GROWN: &str = "operation:4:grow:template:4:slot";
+const MODEL: &str = "model";
+const OTHER: &str = "other";
 
 /// The request of the lead for a run with an overlay.
 fn lead_with(overlay: &Value) -> Value {
@@ -195,8 +190,7 @@ fn only_those_who_run_agents_overlay_a_program() {
 fn an_overlay_changes_params_of_the_actors_it_names() {
     let mag = models();
     let overlay = json!({
-        MODEL: {"system": "be kind", "more": 1}, OTHER: {"label": "new"}, GROWN: {"label": "grown"},
-        "actor:6:nobody": {"label": "x"}, "other": {"label": "not an address"},
+        MODEL: {"system": "be kind", "more": 1}, OTHER: {"label": "new"}, "nobody": {"label": "x"},
     });
     let program = program_of_models();
     mag.execute(LEAD, "run", &program, lead_with(&overlay))
@@ -207,8 +201,6 @@ fn an_overlay_changes_params_of_the_actors_it_names() {
         json!({"system": "be kind", "more": 1})
     );
     assert_eq!(firings[1]["params"], json!({"label": "new"}));
-    mag.done(&answer(&firings[0], MID, json!("child")));
-    assert_eq!(work(&mag)[0]["params"], json!({"label": "grown"}));
 
     mag.kill("run");
     mag.take_events();
@@ -252,8 +244,7 @@ fn an_overlay_leaves_what_the_types_say() {
     let mag = models();
     let refused = |factory: &str, param: &str| {
         let mut program = program_of_models();
-        program["program"]["initial"]["actors"][0]["factory"] =
-            json!(format!("nefor.factory.{factory}"));
+        program["program"]["actors"][0]["factory"] = json!(format!("nefor.factory.{factory}"));
         let overlay = json!({MODEL: {param: "other"}});
         let error = mag
             .execute(LEAD, "run", &program, lead_with(&overlay))
@@ -281,15 +272,14 @@ fn an_overlay_of_a_judged_workflow_only_tells_a_model_more() {
         mag.take_events();
         answer
     };
-    workflow(json!({MODEL: {"system": "a"}, GROWN: {"system": "b"}})).unwrap();
+    workflow(json!({MODEL: {"system": "a"}})).unwrap();
     for more in [
         json!({OTHER: {"system": "a"}}),
         json!({MODEL: {"system": 1}}),
         json!({MODEL: {"system": "a", "label": "b"}}),
         json!({MODEL: {"tools": ["shell"]}}),
         json!({MODEL: {}}),
-        json!({GROWN: {"label": "b"}}),
-        json!({"actor:6:nobody": {"system": "a"}}),
+        json!({"nobody": {"system": "a"}}),
         json!({MODEL: "a"}),
     ] {
         let error = workflow(more.clone()).expect_err(&more.to_string());

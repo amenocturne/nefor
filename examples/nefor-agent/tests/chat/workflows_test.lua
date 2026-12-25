@@ -86,13 +86,13 @@ do -- when MAG names no nodes, each actor is one
   eq(chat.sidebar(), { "MAG 00s review (0/2)", "○ 00s b.llm", "○ 00s a.run-tool" })
 end
 
-for reason, look in pairs { killed = "⊗", run_failed = "⊗", ["replaced by the workflow"] = "⊗" } do
+for _, reason in ipairs { "killed", "run_failed" } do
   local chat, actor = with_run({ { path = { "a" }, members = { "a" } }, { path = { "b" }, members = { "b" } } }, { "a", "b" })
   actor.busy("a")
   actor.killed("a", reason)
-  eq(chat.sidebar()[2], look .. " 00s a", reason)
+  eq(chat.sidebar()[2], "⊗ 00s a", reason)
   chat.wait(3000)
-  eq(#chat.sidebar(), reason:find(" ") and 3 or 1, "a node can end alone; otherwise it is the workflow that was stopped")
+  eq(#chat.sidebar(), 1, "a node ends only with its workflow")
 end
 
 do -- a failed one: what didn't run failed with it

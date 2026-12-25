@@ -43,7 +43,7 @@ do -- a preview shows the nodes, runs nothing, and ends with what the compiler s
   T.fresh()
   T.ask("mag-write-file", { file = "a.mag", new_string = "source" })
   local call = T.call("mag-preview", { file = "a.mag" })
-  T.compiled(T.program({}, nil, { { path = { "review" }, members = {} }, { path = { "review", "reader" }, members = {} } }))
+  T.compiled(T.program({}, { { path = { "review" }, members = {} }, { path = { "review", "reader" }, members = {} } }))
   eq(call.result().output.workflow_tree, "- review\n  - reader")
   eq(T.last("mag.execute"), nil)
 
@@ -53,7 +53,7 @@ do -- a preview shows the nodes, runs nothing, and ends with what the compiler s
 
   call = T.call("mag-preview", { file = "a.mag" })
   T.compiled { format = "nefor.mag", version = 3 }
-  eq(call.result().error, "mag-preview: artifact must be a nefor.mag version 4 envelope")
+  eq(call.result().error, "mag-preview: artifact must be a nefor.mag version 5 envelope")
 end
 
 -- === Starting one ===
@@ -76,7 +76,7 @@ do -- each agent's prompt: the config's, its own, and where its folder is when i
   T.fresh {
     agent_system = "You are an agent.",
     compose_context = function(prompt, context)
-      return prompt .. " | " .. tostring(context.workspace or context.workspace_parent or context.mag_context)
+      return prompt .. " | " .. tostring(context.workspace or context.mag_context)
     end,
   }
   local execute = T.apply("a.mag", { program = T.program({
@@ -84,15 +84,14 @@ do -- each agent's prompt: the config's, its own, and where its folder is when i
     { "writer.llm", "model-turn", { system = "Write.", tools = { "mag-apply" } } },
     { "plain.llm", "structured-turn", { system = " " } },
     { "tool", "stub", { system = "not an agent" } },
-  }, { { "each", { { "item", "model-turn", { system = "Item.", tools = { "mag-preview" } } } } } }, { T.agent_tree("writer") }) }).execute
+  }, { T.agent_tree("writer") }) }).execute
   local prompts = {}
-  for address, params in pairs(execute.params_overlay) do prompts[address] = params.system end
+  for id, params in pairs(execute.params_overlay) do prompts[id] = params.system end
   local runs = T.sessions_root .. "/" .. T.session_id .. "/mag/runs/" .. execute.run_id
-  eq(prompts["actor:10:reader.llm"], "You are an agent.\n\n---\n\nRead. | false")
-  eq(prompts["actor:10:writer.llm"], "You are an agent.\n\n---\n\nWrite. | " .. runs .. "/writer")
-  eq(prompts["actor:9:plain.llm"], "You are an agent. | false")
-  eq(prompts["actor:4:tool"], nil)
-  eq(prompts["operation:4:each:template:4:item"], "You are an agent.\n\n---\n\nItem. | " .. runs)
+  eq(prompts["reader.llm"], "You are an agent.\n\n---\n\nRead. | false")
+  eq(prompts["writer.llm"], "You are an agent.\n\n---\n\nWrite. | " .. runs .. "/writer")
+  eq(prompts["plain.llm"], "You are an agent. | false")
+  eq(prompts.tool, nil)
 end
 
 do -- the model is the one in use now; without a usable one nothing starts
@@ -227,8 +226,7 @@ do -- a failure, with how far each part got
   local tree = { { path = { "build" }, members = {} }, { path = { "build", "compile" }, members = { "compile" } },
     { path = { "build", "test" }, members = { "test" } }, { path = { "report" }, members = { "report" } } }
   local call = T.start("build.mag",
-    { program = T.program({ { "compile", "stub" }, { "test", "stub" }, { "report", "stub" } }, nil, tree) })
-  T.mag("nodes_declared", { run_id = call.run_id, nodes = tree })
+    { program = T.program({ { "compile", "stub" }, { "test", "stub" }, { "report", "stub" } }, tree) })
   local function node(change, id, at_ms, reason)
     T.mag("actor_" .. change, { run_id = call.run_id, id = id, at_ms = at_ms, reason = reason })
   end
@@ -240,32 +238,28 @@ do -- a failure, with how far each part got
   local told = T.told_lead(call.run_id)
   has(told, "test failed")
   has(told, "\n⊗ build (2.0s active)\n  ⊗ test (0.5s active)\n⊗ report")
-  eq(select(2, told:gsub("⊗ report", "")), 1, "MAG declares what the program did already")
   eq(T.last("chat.graph_result.append").error, "test failed")
 end
 
-do -- a node made while it runs, one that is stopped halfway, and one of another workflow
+do -- what mag-status says of the nodes while they work, and one of another workflow changes nothing
   T.fresh()
   local call = T.start("a.mag", { program = T.program { { "first", "stub" }, { "second", "stub" } } })
   local function node(change, id, extra)
-    T.mag("actor_" .. change, { run_id = call.run_id, id = id, factory = "stub", at_ms = extra and extra.at_ms or 0, reason = extra and extra.reason })
+    T.mag("actor_" .. change, { run_id = call.run_id, id = id, at_ms = extra and extra.at_ms or 0, reason = extra and extra.reason })
   end
   T.mag("run_started", { run_id = call.run_id })
-  node("spawned", "made.0")
   node("busy", "second", { at_ms = 1000 })
   local seen = T.ask("mag-status", { run_id = call.run_id }).run
   eq(seen.status, "running")
-  eq(#seen.nodes, 3)
+  eq(#seen.nodes, 2)
   eq(seen.nodes[2].status, "running")
   node("idle", "second", { at_ms = 2500 })
-  node("killed", "first", { reason = "modification" })
   T.mag("actor_killed", { run_id = "another", id = "second" })
-  for _, id in ipairs { "second", "made.0" } do node("killed", id, { at_ms = 60000, reason = "run_complete" }) end
+  for _, id in ipairs { "first", "second" } do node("killed", id, { at_ms = 60000, reason = "run_complete" }) end
   T.ended(call.run_id, "completed", { result = { text = "x" } })
   local nodes = T.last("chat.graph_result.append").nodes
-  eq(nodes[1].status, "killed")
+  eq(nodes[1].status, "done")
   eq(nodes[2].status, "done")
-  eq(nodes[3].status, "done")
   has(T.told_lead(call.run_id), "second (1.5s active)")
 end
 

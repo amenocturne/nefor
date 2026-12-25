@@ -28,9 +28,6 @@
     "run": {
       "send": "test.stub"
     },
-    "signals": [],
-    "template": {
-      "relocations": {}
-    }
+    "signals": []
   }
 ]

@@ -1,7 +1,7 @@
 //! What the nodes of a type mean for whoever approves a workflow before it runs.
 //! This program only makes sure that a declaration says it in full, and passes it on.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -46,32 +46,7 @@ enum Judge {
         arguments: Vec<String>,
         /// The parameter a person is shown.
         shown: String,
-        /// For each parameter, what it means when its value is not known before the run.
-        runtime_bound: BTreeMap<String, RuntimeBound>,
     },
-}
-
-/// `ignored`, or the judge's decision: `[result, reason]`.
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(untagged)]
-enum RuntimeBound {
-    Word(String),
-    Decision(Vec<String>),
-}
-
-impl RuntimeBound {
-    fn is_valid(&self) -> bool {
-        match self {
-            Self::Word(word) => word == "ignored",
-            Self::Decision(decision) => match decision.as_slice() {
-                [result] | [result, _] if result == "safe" => true,
-                [result, reason] => {
-                    (result == "unsure" || result == "denied") && !reason.is_empty()
-                }
-                _ => false,
-            },
-        }
-    }
 }
 
 /// A node has nothing to say about how it is cancelled: the runtime does that.
@@ -82,8 +57,7 @@ enum Cancel {
 }
 
 impl Approval {
-    /// Every parameter it names has to be among `params`, and a judge has to say
-    /// what each of them means.
+    /// Every parameter it names has to be among `params`.
     pub(super) fn check(&self, params: &Value) -> Result<(), String> {
         let declared = |name: &str| params.get(name).is_some();
         if self.noun.is_empty() {
@@ -102,7 +76,6 @@ impl Approval {
             tool,
             arguments,
             shown,
-            runtime_bound,
         } = &self.judge
         else {
             return Ok(());
@@ -114,20 +87,6 @@ impl Approval {
         if distinct.len() != arguments.len() || !arguments.iter().all(|name| declared(name)) {
             return Err("judge.arguments must list distinct declared parameters".into());
         }
-        if !(runtime_bound.iter()).all(|(name, meaning)| declared(name) && meaning.is_valid()) {
-            return Err(
-                "judge.runtime_bound must map declared parameters to ignored or a valid decision"
-                    .into(),
-            );
-        }
-        let undefined = params.as_object().and_then(|params| {
-            params
-                .keys()
-                .find(|name| !runtime_bound.contains_key(*name))
-        });
-        match undefined {
-            Some(name) => Err(format!("judge.runtime_bound does not define param {name}")),
-            None => Ok(()),
-        }
+        Ok(())
     }
 }

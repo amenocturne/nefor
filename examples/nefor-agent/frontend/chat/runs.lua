@@ -83,7 +83,7 @@ end
 local function add(state, run)
   if state.runs[run.run_id] then return state end
   local empty = {
-    nodes = {}, logical_nodes = {}, unfolded = {}, rejected = 0, noops = 0,
+    nodes = {}, logical_nodes = {}, unfolded = {},
     arrivals = {}, firings = {}, capabilities = {}, activity_seq = 0,
   }
   return with(state, { runs = with(state.runs, { [run.run_id] = with(empty, run) }) })
@@ -125,9 +125,7 @@ function M.saved(state, msg, now_ms)
 end
 
 function M.nodes_declared(state, msg)
-  return M.update(state, msg.run_id, function(run)
-    return { logical_nodes = projection.merge_declared(run.logical_nodes, msg.nodes) }
-  end)
+  return M.update(state, msg.run_id, function() return { logical_nodes = msg.nodes } end)
 end
 
 function M.actor_spawned(state, msg, now_ms)
@@ -167,14 +165,6 @@ function M.actor_idle(state, msg, now_ms)
   end)
 end
 
-function M.modification_rejected(state, msg)
-  return M.update(state, msg.run_id, function(run) return { rejected = run.rejected + 1 } end)
-end
-
-function M.modification_noop(state, msg)
-  return M.update(state, msg.run_id, function(run) return { noops = run.noops + 1 } end)
-end
-
 -- === How it ends ===
 
 local ENDED = { done = true, failed = true, killed = true }
@@ -188,10 +178,9 @@ local function ended(node, status, now_ms)
   })
 end
 
--- The reasons for a kill that end the whole run, and what its actors then show. Any other
--- kill changes a run that goes on. "run_complete" follows mag.run_complete, which has ended
--- the run already. Killing a run outright has no message of its own, so the first actor that
--- dies ends the run.
+-- Actors die only with their run: why, and what they then show. "run_complete" follows
+-- mag.run_complete, which has ended the run already. Killing a run outright has no message of
+-- its own, so the first actor that dies ends the run.
 local TEARDOWN_STATUS = { run_complete = "done", run_failed = "failed", killed = "killed" }
 
 function M.actor_killed(state, msg, now_ms)
@@ -199,8 +188,8 @@ function M.actor_killed(state, msg, now_ms)
   return M.update(state, msg.run_id, function(run)
     local node = run.nodes[msg.id]
     if not node then return nil end
-    local changes = with_nodes(run, { [msg.id] = ended(node, teardown or "killed", now_ms) }, now_ms)
-    if teardown and msg.reason ~= "run_complete" then
+    local changes = with_nodes(run, { [msg.id] = ended(node, teardown, now_ms) }, now_ms)
+    if msg.reason ~= "run_complete" then
       changes.completed_at_ms = run.completed_at_ms or now_ms
       changes.status = run.status or teardown
     end

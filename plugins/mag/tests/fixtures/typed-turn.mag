@@ -1,10 +1,9 @@
 import core.types.{Result}
 import nefor.{
-  *>, AgentConfig, ModelPorts, AgentError, AuthoredModel, ResolvedModel, DynamicList, Graph,
-  PersonNudge, ProcessResult, ShellScriptParams, Timeout, ToolApprovalPolicy, ToolCalls, Toolset,
-  add_edges, compile_topology, context, disabled_compaction, edge, edge_case, identity, llm,
-  no_reasoning_effort, NudgeTiming, nudges_until_completion, output, result_map, script, source,
-  subgraph, whole_input, whole_output
+  *>, AgentConfig, ModelPorts, AgentError, AuthoredModel, ResolvedModel, Graph, PersonNudge,
+  ProcessResult, ShellScriptParams, Timeout, ToolApprovalPolicy, ToolCalls, Toolset, add_edges,
+  compile_topology, disabled_compaction, edge, edge_case, identity, llm, no_reasoning_effort,
+  NudgeTiming, nudges_until_completion, output, script, source, subgraph, whole_input, whole_output
 }
 import nefor.tools as tool_nodes
 
@@ -15,10 +14,10 @@ let pick: fn(Unit) -> AuthoredModel = |_| => AuthoredModel.ResolvedModel(Resolve
   reasoning_effort: no_reasoning_effort,
   compaction_policy: disabled_compaction,
 })
-let model = llm<_, String, DynamicList<String>>(
+let model = llm<_, String, List<String>>(
   "model",
   pick,
-  AgentConfig<Unit> {model: nil, system: "Test a dynamic turn.", toolset: scope},
+  AgentConfig<Unit> {model: nil, system: "Test a typed turn.", toolset: scope},
   ModelPorts {options: false, completed: true, cancelled: false},
 )
 let runner = tool_nodes.tools_with_workflow_results("tools", scope, "mag-apply")
@@ -29,23 +28,20 @@ let note = identity<ToolCalls>("note-trigger") *>
 let note_source = subgraph(note, [whole_input("trigger", note)], [whole_output("out", note)])
 
 // Keep the run live to observe a followup, or point the same fixture straight
-// at the stream's result boundary to check settlement.
-let wait = result_map(
-  identity<Result<AgentError, DynamicList<String>>>("stream-trigger"),
-  context<String>("collect"),
-) *>
+// at the model's answer to check settlement.
+let wait = identity<Result<AgentError, List<String>>>("answer-trigger") *>
   script("barrier", ShellScriptParams {script: "true", cwd: ".", timeout: Timeout.Seconds(30)})
 let terminal = output<ProcessResult>("terminal")
-let stream_sink = output<Result<AgentError, DynamicList<String>>>("stream-sink")
+let answer_sink = output<Result<AgentError, List<String>>>("answer-sink")
 let barrier = subgraph(wait, [whole_input("in", wait)], [whole_output("out", wait)])
 let terminal_edges = [
   edge(model, "answer", barrier, "in"),
   edge(barrier, "out", subgraph(terminal, [whole_input("in", terminal)], []), "in"),
 ]
-let stream_edges = [edge(
+let answer_edges = [edge(
   model,
   "answer",
-  subgraph(stream_sink, [whole_input("in", stream_sink)], []),
+  subgraph(answer_sink, [whole_input("in", answer_sink)], []),
   "in",
 )]
 

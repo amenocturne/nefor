@@ -11,9 +11,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use serde::{Deserialize, Deserializer};
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 
-use crate::program::{ActorSpec, RelocationShape};
+use crate::program::ActorSpec;
 use crate::structural::{self, Structural};
 use crate::types::Type;
 
@@ -54,7 +54,6 @@ struct Declaration {
     #[serde(default, deserialize_with = "list")]
     signals: Vec<String>,
     semantic: Option<Ports>,
-    template: Option<TemplateRules>,
     approval: approval::Approval,
 }
 
@@ -95,27 +94,6 @@ struct DeclaredPort {
     r#type: Value,
     #[serde(default = "yes")]
     required: bool,
-}
-
-/// What an operation may do with a node type in its template.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct TemplateRules {
-    /// The params that name other actors.
-    #[serde(deserialize_with = "list")]
-    pub(crate) relocations: Vec<RelocationRule>,
-    /// Params that must have this value.
-    #[serde(default)]
-    pub(crate) parameter_equals: Map<String, Value>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct RelocationRule {
-    pub(crate) path: Vec<String>,
-    pub(crate) shape: RelocationShape,
-    #[serde(default)]
-    pub(crate) optional: bool,
 }
 
 fn yes() -> bool {
@@ -234,10 +212,6 @@ impl NodeType {
         self.declaration.signals.iter().any(|signal| signal == name)
     }
 
-    pub(crate) fn template_rules(&self) -> Option<&TemplateRules> {
-        self.declaration.template.as_ref()
-    }
-
     /// Whether an actor's ports have the types that this node type gives them
     /// for the actor's type arguments.
     pub(crate) fn check_actor(&self, actor: &ActorSpec, errors: &mut Vec<String>) {
@@ -310,12 +284,6 @@ impl Declaration {
         self.approval
             .check(&self.params)
             .map_err(|problem| format!("approval: {problem}"))?;
-        if let Some(rules) = &self.template {
-            let declared = |param: &String| self.params.get(param).is_some();
-            if !rules.parameter_equals.keys().all(declared) {
-                return Err("template.parameter_equals must name declared parameters".into());
-            }
-        }
         match &self.semantic {
             Some(ports) => self.check_ports(ports),
             None if self.type_variables.is_empty() => Ok(()),
@@ -411,15 +379,11 @@ fn contract(declaration: &Declaration, identity: &str, json: &Value) -> Value {
     if let Some(semantic) = json.get("semantic") {
         type_scheme["semantic"] = semantic.clone();
     }
-    let mut contract = json!({
+    json!({
         "identity": identity,
         "implementation": declaration.name,
         "params": declaration.params,
         "type_scheme": type_scheme,
         "signals": declaration.signals,
-    });
-    if let Some(template) = json.get("template") {
-        contract["template"] = template.clone();
-    }
-    contract
+    })
 }

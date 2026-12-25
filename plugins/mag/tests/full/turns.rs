@@ -25,7 +25,7 @@ fn standalone_nudges_releases_only_at_turn_boundaries() {
         "edge(prompt, \"out\", gate, \"nudge\")",
     );
     assert!(compile(&wrong).unwrap_err().contains("incompatible type"));
-    let inbox = graph["program"]["initial"]["actors"]
+    let inbox = graph["program"]["actors"]
         .as_array()
         .unwrap()
         .iter()
@@ -160,7 +160,6 @@ fn authored_turn_cancel_settles_without_refiring() {
             .all(|e| e["kind"] != "conversation.provider.invoke.request"
                 && e.get("name").unwrap_or(&Value::Null) != "mock-provider"
                 && e.get("wire").unwrap_or(&Value::Null) != "nefor.turn.Completed"
-                && e.get("wire").unwrap_or(&Value::Null) != "nefor.agent.Result"
                 && !turn_output(e, "Finished")),
         "{stopped:?}"
     );
@@ -745,10 +744,9 @@ fn check_worker_cancel(tools: bool) {
             .collect::<Vec<_>>(),
         [&json!(cancelled)]
     );
-    assert!(!stopped.iter().any(|e| dispatched(e)
-        || turn_output(e, "Finished")
-        || e.get("wire")
-            .is_some_and(|wire| wire == "nefor.agent.Result")));
+    assert!(!stopped
+        .iter()
+        .any(|e| dispatched(e) || turn_output(e, "Finished")));
     let complete = host.result(run);
     assert_eq!(
         complete["value"],
@@ -878,9 +876,20 @@ fn worker_reuse_after_cancel_collects_earlier_task_workflow_results() {
     check_worker_reuse(true);
 }
 
+/// The answers that the worker `parent` gave in `events`.
+fn worker_answers(events: &[Event]) -> Vec<Value> {
+    let decisions = events
+        .iter()
+        .filter(|e| e["kind"] == "mag.arrival" && e["wire"] == "nefor.nudges.Decision");
+    decisions
+        .map(|e| &e["value"]["value"][0])
+        .filter(|outcome| outcome["constructor"] == "Answer")
+        .map(|outcome| outcome["value"].clone())
+        .collect()
+}
+
 /// The inbox collects whatever A's publication sets off for B's turn:
-/// the feedback it triggers reaches B. A's draft never becomes B's
-/// answer, and a cancel A's publication sets off does not cancel A.
+/// the feedback it triggers reaches B. A's draft never becomes B's answer.
 #[test]
 fn worker_publication_feedback_reaches_the_next_task_but_its_draft_does_not() {
     let run = "worker-publication";
@@ -892,11 +901,6 @@ fn worker_publication_feedback_reaches_the_next_task_but_its_draft_does_not() {
     let provider = |events: &[Event], value| host.provide(provider_request(events), value);
     let write = |id, text| json!({"finish_reason":"tool_calls","tool_calls":[{"id":id,"name":"write_output","arguments":{"new_string":text}}]});
     let submit = |id| json!({"finish_reason":"tool_calls","tool_calls":[{"id":id,"name":"submit_output","arguments":{}}]});
-    let arrive = |e: &&Event| {
-        e["kind"] == "mag.arrival"
-            && e["from"] == "parent.inbox"
-            && e["wire"] == "nefor.agent.Result"
-    };
     let queue_b = initial
         .iter()
         .find(|e| e["kind"] == SHELL && e["node_id"] == "queue-b")
@@ -906,22 +910,13 @@ fn worker_publication_feedback_reaches_the_next_task_but_its_draft_does_not() {
     provider(&initial, write("draft-a", "[\"answer A\"]"));
     provider(&drain(), submit("commit-a"));
     let next = drain();
-    let a = next.iter().filter(arrive).collect::<Vec<_>>();
-    assert_eq!(a.len(), 2);
-    assert_eq!(a[0]["value"]["value"]["value"], "answer A");
-    assert_eq!(a[1]["value"]["dynamic"]["kind"], "complete");
+    assert_eq!(
+        worker_answers(&next),
+        [json!({"constructor": "Ok", "value": ["answer A"]})]
+    );
     assert!(next
         .iter()
         .any(|e| e["kind"] == "mag.arrival" && e["from"] == "post-commit-note"));
-    assert!(next
-        .iter()
-        .any(|e| e.get("from").is_some_and(|id| id == "callback-cancel")));
-    assert!(
-        !next
-            .iter()
-            .any(|e| e["kind"] == SHELL && e["node_id"] == "cancel-observed"),
-        "committed A also cancelled"
-    );
     let recorded_text = |events: &[Event], text| {
         events.iter().any(|e| {
             e.get("fact")
@@ -932,7 +927,7 @@ fn worker_publication_feedback_reaches_the_next_task_but_its_draft_does_not() {
     assert!(!recorded_text(&next, "Task from publication callback"));
     provider(&next, submit("attempt-stale"));
     let rejected = drain();
-    assert_eq!(rejected.iter().filter(arrive).count(), 0);
+    assert!(worker_answers(&rejected).is_empty());
     assert!(rejected
         .iter()
         .filter_map(|e| e.get("fact")?["result"].as_str())
@@ -940,34 +935,34 @@ fn worker_publication_feedback_reaches_the_next_task_but_its_draft_does_not() {
     provider(&rejected, write("draft-b", "[\"answer B\"]"));
     provider(&drain(), submit("commit-b"));
     let revised = drain();
-    assert_eq!(
-        revised.iter().filter(arrive).count(),
-        0,
+    assert!(
+        worker_answers(&revised).is_empty(),
         "B's candidate is revised with the feedback before it publishes"
     );
     assert!(
         revised.iter().any(|e| e
             .get("fact")
-            .is_some_and(|f| f["chunk"]["data"] == "Feedback from committed collection")),
+            .is_some_and(|f| f["chunk"]["data"] == "Feedback from committed answer")),
         "A's publication feedback reaches B's turn"
     );
     provider(&revised, submit("commit-b-revised"));
     let events = drain();
-    let b = events.iter().filter(arrive).collect::<Vec<_>>();
-    assert_eq!(b.len(), 2, "B publishes after the revision leg");
-    assert_eq!(b[0]["value"]["value"]["value"], "answer B");
-    assert_eq!(b[1]["value"]["dynamic"]["kind"], "complete");
+    assert_eq!(
+        worker_answers(&events),
+        [json!({"constructor": "Ok", "value": ["answer B"]})],
+        "B publishes after the revision leg"
+    );
     assert!(recorded_text(&events, "Task from publication callback"));
 }
 
 #[test]
-fn worker_dynamic_nudges_hold_empty_and_nonempty_candidates() {
+fn worker_nudges_hold_empty_and_nonempty_candidates() {
     for (run, draft) in [
         ("worker-empty", json!([])),
         ("worker-items", json!(["unpublished"])),
     ] {
         let host = Stage::new();
-        let graph = compile(include_str!("../fixtures/worker-dynamic-nudges.mag")).unwrap();
+        let graph = compile(include_str!("../fixtures/worker-typed-nudges.mag")).unwrap();
         host.start(run, &graph);
         let drain = || host.drain();
         let initial = drain();
@@ -1006,19 +1001,7 @@ fn worker_dynamic_nudges_hold_empty_and_nonempty_candidates() {
         provider(&candidate, submit("candidate"));
         let followup = drain();
         assert!(!host.has_ended(run), "candidate settled the result");
-        let published = |events: Vec<Event>| {
-            events
-                .into_iter()
-                .filter(|e| {
-                    e["kind"] == "mag.arrival"
-                        && e.get("from").is_some_and(|from| from == "parent.inbox")
-                        && e.get("wire")
-                            .is_some_and(|wire| wire == "nefor.agent.Result")
-                })
-                .map(|e| e["value"].clone())
-                .collect::<Vec<_>>()
-        };
-        assert!(published(followup.clone()).is_empty());
+        assert!(worker_answers(&followup).is_empty());
         for text in ["Person after feedback", "Late child"] {
             assert!(followup
                 .iter()
@@ -1034,7 +1017,7 @@ fn worker_dynamic_nudges_hold_empty_and_nonempty_candidates() {
         let resubmitted = receipt(&second_followup, "submit");
         assert_eq!(resubmitted["submission"], "accepted", "{resubmitted}");
         assert_eq!(resubmitted["draft"], original["draft"]);
-        assert!(published(second_followup.clone()).is_empty());
+        assert!(worker_answers(&second_followup).is_empty());
         assert!(!host.has_ended(run));
         assert!(second_followup.iter().any(|e| e
             .get("fact")
@@ -1049,25 +1032,9 @@ fn worker_dynamic_nudges_hold_empty_and_nonempty_candidates() {
         assert_eq!(edit["write"], "saved", "{edit}");
         provider(&revised, submit("final"));
         let events = drain();
-        let output = published(events);
-        assert_eq!(output.len(), 3, "{output:?}");
-        let collection = output[2]["dynamic"]["collection"].as_str().unwrap();
-        for (index, text) in ["first", "second"].into_iter().enumerate() {
-            assert_eq!(
-                output[index]["value"],
-                json!({"constructor":"Ok","value":text})
-            );
-            assert_eq!(
-                output[index]["dynamic"],
-                json!({"kind":"item","collection":collection,"index":index})
-            );
-        }
-        assert!(output.iter().all(|v| v.get("collection_seq").is_none()));
-        let result = host.result(run);
-        assert_eq!(
-            result["dynamic"],
-            json!({"kind":"complete","collection":collection,"count":2})
-        );
+        let answer = json!({"constructor": "Ok", "value": ["first", "second"]});
+        assert_eq!(worker_answers(&events), std::slice::from_ref(&answer));
+        assert_eq!(host.result(run)["value"], answer);
     }
 }
 
@@ -1097,34 +1064,33 @@ fn authored_structured_model_submits_a_typed_value_without_an_executor() {
     host.drain();
     let result = host.result(run);
     assert_eq!(result["value"], json!({"constructor":"Ok","value":review}));
-    assert!(result.get("dynamic").is_none());
 }
 
 #[test]
-fn authored_dynamic_turn_releases_nudges_at_explicit_completion() {
+fn authored_typed_turn_releases_nudges_when_it_completes() {
     for draft in [json!(["second", "first", "second"]), json!([])] {
-        check_dynamic_turn(draft, false, false);
+        check_typed_turn(draft, false, false);
     }
 }
 
 #[test]
-fn authored_dynamic_turn_settles_only_on_stream_completion() {
+fn authored_typed_turn_settles_with_its_answer() {
     for draft in [json!(["second", "first", "second"]), json!([])] {
-        check_dynamic_turn(draft, true, false);
+        check_typed_turn(draft, true, false);
     }
 }
 
 #[test]
-fn authored_dynamic_turn_settles_provider_error_without_releasing_nudges() {
-    check_dynamic_turn(json!([]), true, true);
+fn authored_typed_turn_settles_provider_error_without_releasing_nudges() {
+    check_typed_turn(json!([]), true, true);
 }
 
 #[test]
-fn authored_dynamic_turn_settles_explicit_provider_interrupts() {
+fn authored_typed_turn_settles_explicit_provider_interrupts() {
     for run in ["finish-reason", "observation"] {
         let host = Stage::new();
-        let source = include_str!("../fixtures/dynamic-turn.mag")
-            .replace("], terminal_edges)", "], stream_edges)");
+        let source = include_str!("../fixtures/typed-turn.mag")
+            .replace("], terminal_edges)", "], answer_edges)");
         let graph = compile(&source).unwrap();
         host.start(run, &graph);
         let events = host.drain();
@@ -1162,7 +1128,6 @@ fn authored_dynamic_turn_settles_explicit_provider_interrupts() {
             result["value"]["value"]["reason"]["value"]["message"],
             "mock interrupt"
         );
-        assert!(result.get("dynamic").is_none());
         let terminal_facts: Vec<_> = settled
             .iter()
             .filter_map(|e| e.get("fact"))
@@ -1193,11 +1158,11 @@ fn authored_dynamic_turn_settles_explicit_provider_interrupts() {
 }
 
 #[test]
-fn authored_dynamic_turn_hard_teardown_in_tool_leg_does_not_refire() {
+fn authored_typed_turn_hard_teardown_in_tool_leg_does_not_refire() {
     let host = Stage::new();
-    let run = "dynamic-tool-kill";
-    let source = include_str!("../fixtures/dynamic-turn.mag")
-        .replace("], terminal_edges)", "], stream_edges)");
+    let run = "typed-tool-kill";
+    let source = include_str!("../fixtures/typed-turn.mag")
+        .replace("], terminal_edges)", "], answer_edges)");
     let graph = compile(&source).unwrap();
     host.start(run, &graph);
     let started = host.drain();
@@ -1269,16 +1234,16 @@ compile_graph(source("task", "Test") >>> agent<Unit, String, TextAnswer>("worker
     }
 }
 
-fn check_dynamic_turn(draft: Value, settle: bool, provider_error: bool) {
+fn check_typed_turn(draft: Value, settle: bool, provider_error: bool) {
     let host = Stage::new();
     let run = if settle {
-        "dynamic-settlement"
+        "typed-settlement"
     } else {
-        "dynamic-followup"
+        "typed-followup"
     };
-    let source = include_str!("../fixtures/dynamic-turn.mag");
+    let source = include_str!("../fixtures/typed-turn.mag");
     let source = if settle {
-        source.replace("], terminal_edges)", "], stream_edges)")
+        source.replace("], terminal_edges)", "], answer_edges)")
     } else {
         source.to_owned()
     };
@@ -1290,7 +1255,6 @@ fn check_dynamic_turn(draft: Value, settle: bool, provider_error: bool) {
     let assert_held = |events: &[Event]| {
         assert!(
             !events.iter().any(|e| turn_output(e, "Finished")
-                || e.get("wire").unwrap_or(&Value::Null) == "nefor.agent.Result"
                 || (e.get("fact").unwrap_or(&Value::Null)["kind"] == "message_started"
                     && e.get("fact").unwrap_or(&Value::Null)["role"] == "user")),
             "{events:?}"
@@ -1367,15 +1331,14 @@ fn check_dynamic_turn(draft: Value, settle: bool, provider_error: bool) {
     };
     respond(&request(&retry), terminal);
     let completed = drain();
-    let model_arrivals: Vec<_> = completed
+    let answers: Vec<_> = completed
         .iter()
-        .filter(|e| {
-            e["kind"] == "mag.arrival" && e.get("from").unwrap_or(&Value::Null) == "model.publish"
-        })
+        .filter(|e| turn_output(e, "Finished"))
+        .map(|e| &e["value"]["value"]["value"])
         .collect();
+    assert_eq!(answers.len(), 1, "{answers:?}");
     if provider_error {
         let result = host.result(run);
-        assert!(result.get("dynamic").is_none());
         assert_eq!(result["value"]["constructor"], "Error");
         assert_eq!(
             result["value"]["value"]["reason"]["constructor"],
@@ -1393,33 +1356,12 @@ fn check_dynamic_turn(draft: Value, settle: bool, provider_error: bool) {
             }),
             "held nudges refired the provider after terminal Error: {completed:?}"
         );
-        assert_eq!(model_arrivals.len(), 1, "{model_arrivals:?}");
-        assert_eq!(model_arrivals[0]["wire"], "nefor.agent.Result");
         return;
     }
-    let items = draft.as_array().unwrap();
-    assert_eq!(model_arrivals.len(), items.len() + 1, "{model_arrivals:?}");
-    assert!(model_arrivals
-        .iter()
-        .all(|e| e["value"].get("collection_seq").is_none()));
-    let marker = &model_arrivals[items.len()]["value"];
-    let collection = marker["dynamic"]["collection"].as_str().unwrap();
-    for (index, item) in items.iter().enumerate() {
-        let value = &model_arrivals[index]["value"];
-        assert_eq!(value["value"], json!({"constructor":"Ok","value":item}));
-        assert_eq!(
-            value["dynamic"],
-            json!({"kind":"item","collection":collection,"index":index})
-        );
-    }
-    assert_eq!(
-        marker["dynamic"],
-        json!({"kind":"complete","collection":collection,"count":items.len()})
-    );
+    let answer = json!({"constructor": "Ok", "value": draft});
+    assert_eq!(answers, [&answer]);
     if settle {
-        let result = host.result(run);
-        assert_eq!(result["dynamic"], marker["dynamic"]);
-        assert_eq!(result["value"], json!({"constructor":"Ok", "value":null}));
+        assert_eq!(host.result(run)["value"], answer);
     } else {
         let messages: Vec<_> = completed
             .iter()
@@ -1469,38 +1411,17 @@ fn check_dynamic_turn(draft: Value, settle: bool, provider_error: bool) {
     }
 }
 
+/// Each turn starts with an empty draft and publishes its answer once.
 #[test]
-fn authored_repeat_collections_reach_context() {
-    check_repeat_collections(false);
-}
-
-#[test]
-fn authored_repeat_collections_through_traverse() {
-    check_repeat_collections(true);
-}
-
-fn check_repeat_collections(traverse: bool) {
+fn an_authored_typed_model_answers_one_turn_after_another() {
     let host = Stage::new();
-    let run = if traverse {
-        "repeat-traverse"
-    } else {
-        "repeat-context"
-    };
-    let source = include_str!("../fixtures/repeat-collections.mag");
-    let source = if traverse {
-        source.replace(
-            "let collector = context<String>(\"collect\")",
-            "let collector = traverse(\"workers\", identity<String>(\"worker\")) >>> context<String>(\"collect\")",
-        )
-    } else {
-        source.to_owned()
-    };
-    host.start(run, &compile(&source).unwrap());
+    let run = "repeated-answers";
+    let source = include_str!("../fixtures/typed-turn.mag");
+    host.start(run, &compile(source).unwrap());
     let drain = || host.drain();
     let request = |events: &[Event]| provider_request(events).clone();
     let respond = |request: &Event, result| host.provide_to(run, request, result);
     let mut next = request(&drain());
-    let mut collections = Vec::new();
     for (round, draft) in [json!(["b", "a", "b"]), json!(["followup"]), json!([])]
         .into_iter()
         .enumerate()
@@ -1531,37 +1452,12 @@ fn check_repeat_collections(traverse: bool) {
         );
         let events = drain();
         assert!(!host.has_ended(run));
-        let markers = |actor: &str| -> Vec<_> {
-            events
-                .iter()
-                .filter(|e| {
-                    e["kind"] == "mag.arrival"
-                        && e.get("from").and_then(Value::as_str) == Some(actor)
-                })
-                .filter_map(|e| e.get("value")?.get("dynamic"))
-                .filter(|dynamic| dynamic["kind"] == "complete")
-                .collect()
-        };
-        let markers_from_model = markers("model.publish");
-        assert_eq!(markers_from_model.len(), 1);
-        let marker = markers_from_model[0];
-        let collection = marker["collection"].as_str().unwrap();
-        assert!(!collections.contains(&collection.to_owned()));
-        collections.push(collection.to_owned());
-        assert_eq!(marker["count"], draft.as_array().unwrap().len());
-        if traverse {
-            assert_eq!(markers("workers.output"), [marker]);
-        }
-        let collected: Vec<_> = events
+        let answers: Vec<_> = events
             .iter()
-            .filter(|e| {
-                e["kind"] == "mag.arrival"
-                    && e.get("from").and_then(Value::as_str) == Some("collect")
-                    && e.get("wire").and_then(Value::as_str) == Some("generic-provider.ProviderOut")
-            })
-            .map(|e| &e["value"]["value"]["content"]["value"])
+            .filter(|e| turn_output(e, "Finished"))
+            .map(|e| &e["value"]["value"]["value"])
             .collect();
-        assert_eq!(collected, [&draft]);
+        assert_eq!(answers, [&json!({"constructor": "Ok", "value": draft})]);
         if round < 2 {
             next = request(&events);
         }

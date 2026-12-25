@@ -1,9 +1,8 @@
 import core.types.{Result}
 import nefor.{
   *>, AgentConfig, AgentError, AuthoredModel, Graph, PersonNudge, ResolvedModel, ShellScriptParams,
-  DynamicList, Timeout, ToolApprovalPolicy, Toolset, add_edges, compile_topology,
-  disabled_compaction, edge, no_reasoning_effort, output, script, source, subgraph, whole_output,
-  whole_input
+  Timeout, ToolApprovalPolicy, Toolset, add_edges, compile_topology, disabled_compaction, edge,
+  no_reasoning_effort, output, script, source, subgraph, whole_output, whole_input
 }
 import nefor.actors.{worker_with_ports}
 
@@ -14,7 +13,7 @@ let pick: fn(Unit) -> AuthoredModel = |_| => AuthoredModel.ResolvedModel(Resolve
   reasoning_effort: no_reasoning_effort,
   compaction_policy: disabled_compaction,
 })
-let parent = worker_with_ports<_, Task, DynamicList<String>>(
+let parent = worker_with_ports<_, Task, List<String>>(
   "parent",
   pick,
   AgentConfig<Unit> {
@@ -35,7 +34,7 @@ let later = script(
   ShellScriptParams {script: "true", cwd: ".", timeout: Timeout.Seconds(30)},
 ) *>
   source("later", PersonNudge {text:"Person during continuation"})
-let result = output<Result<AgentError, DynamicList<String>>>("result")
+let result = output<Result<AgentError, List<String>>>("result")
 compile_topology(|graph| => add_edges(graph, [
   edge(subgraph(task, [], [whole_output("out", task)]), "out", parent, "task"),
   edge(subgraph(note, [], [whole_output("out", note)]), "out", parent, "nudge"),

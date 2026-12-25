@@ -5,7 +5,7 @@ edition.workspace = true
 authors.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "MAG actor-kernel runtime over JSON lines, for immutable versioned program and delta envelopes."
+description = "MAG actor-kernel runtime over JSON lines, for immutable versioned programs."
 
 [[bin]]
 name = "mag-plugin"

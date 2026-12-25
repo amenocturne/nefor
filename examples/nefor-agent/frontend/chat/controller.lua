@@ -239,8 +239,6 @@ local on = {
   [graph_protocol.actor_busy.kind] = of_run(runs.actor_busy),
   [graph_protocol.actor_idle.kind] = of_run(runs.actor_idle),
   [graph_protocol.actor_killed.kind] = of_run(runs.actor_killed),
-  [graph_protocol.modification_rejected.kind] = of_run(runs.modification_rejected),
-  [graph_protocol.modification_noop.kind] = of_run(runs.modification_noop),
   [graph_protocol.run_complete.kind] = of_run(runs.run_complete),
   [graph_protocol.run_failed.kind] = of_run(runs.run_failed),
 

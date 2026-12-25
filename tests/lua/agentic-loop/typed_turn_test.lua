@@ -24,7 +24,7 @@ local function check(text, reply)
   if text == "[]" then return reply { ok = true, value = nefor.json.mark_array({}) } end
   reply { ok = false, error = { kind = "invalid_json", message = "bad" } }
 end
-local run = draft.new(true, check)
+local run = draft.new(check)
 local submit = { name = "submit_output", id = "s", args = {} }
 local function write(text, old)
   return { name = "write_output", id = "w", args = { new_string = text, old_string = old, validate = true } }
@@ -53,12 +53,12 @@ run({ submit }, function(_, slots, answer)
   accepted.answer = answer
   assert(slots[1].output.submission == "accepted")
 end)
-assert(nefor.json.encode(accepted.answer.value.collection.items) == "[]")
+assert(nefor.json.encode(accepted.answer.value) == "[]")
 
 local conv = require("nefor.conversation_protocol")
 local provider = require("nefor.provider_protocol")
 local params = { schema = { version = 2, root = { kind = "list", item = { kind = "string" } } },
-  draft_collection = true, model_profile = { present = false }, reasoning_effort = { present = false },
+  model_profile = { present = false }, reasoning_effort = { present = false },
   provider = "mock", model = "test", tools = {}, compaction_policy = { constructor = "Disabled", value = nefor.json.decode("null") },
   tool_approval_policy = { constructor = "Default" } }
 
@@ -111,7 +111,7 @@ local function play(answers)
 end
 
 local answer, checks = play { { text = "not yet" }, { tool_calls = { write("[]") } }, { tool_calls = { submit } } }
-assert(answer.constructor == "Ok" and #answer.value.collection.items == 0 and checks == 3)
+assert(answer.constructor == "Ok" and #answer.value == 0 and checks == 3)
 
 -- Arguments that can't be read end the turn when that happens too often in a row.
 local unreadable = { tool_calls = { { name = "write_output", id = "w", arguments = '{"new_string": ' } } }

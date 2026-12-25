@@ -1,0 +1,24 @@
+import agents.{}
+import core.types.{Result}
+import nefor.{
+  >>>, AgentError, Node, ToolApprovalPolicy, Toolset, compile_graph, sequence, source
+}
+
+type Task {task: String, description: String}
+type WorkerResult {task: String, description: String}
+type Summary {content: String}
+
+let no_tools = Toolset {policy: ToolApprovalPolicy.Default, tools: []}
+let task = Task {task: "same", description: "repeated"}
+let worker_for: fn(String) -> Node<Unit, Result<AgentError, WorkerResult>> = |id| =>
+  source(str(id, ".task"), task) >>>
+  agents.agent<Task, WorkerResult>(id, agents.AgentConfig {
+    system: "Complete the task. Use its description field as the assignment.",
+    toolset: no_tools,
+  })
+let summarizer = agents.agent<List<Result<AgentError, WorkerResult>>, Summary>(
+  "summarizer",
+  agents.AgentConfig {system: "Summarize the ordered worker results.", toolset: no_tools},
+)
+
+compile_graph(sequence(map(worker_for, ["first", "second"])) >>> summarizer)

@@ -451,7 +451,7 @@ drops(tool.result { id = 'gate/7', output = 'done' }, 'source')
 shows(tool.result { id = 'r1/2', name = 'check', output = 'done' }, 'custom-gate')
 
 -- A stopped agent's output can still be on its way, and so can its next request.
-shows(graph.actor_killed { run_id = 'other', id = 'model', reason = 'terminated' }, 'mag')
+shows(graph.actor_killed { run_id = 'other', id = 'model', reason = 'killed' }, 'mag')
 drops(answer('r2/1', 'text_delta', { text = 'late' }), 'mock-plugin')
 drops(ask_model('r2/2', 'other'), model_node)
 

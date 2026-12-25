@@ -74,8 +74,6 @@ fn run_case_with_resume(case: &str, resume: bool) -> (PathBuf, Value, Vec<Value>
                 "agent<Unit, String, Reply>"
             )
         );
-    } else if case == "dynamic" {
-        source = format!("import nefor.dynamic.{{DynamicList}}\nimport nefor.{{result_map, traverse}}\n{}", source.replace("agent<Unit, String, TextAnswer>", "agent<Unit, String, DynamicList<String>>").replace("compile_graph(source(\"task\", \"begin\") >>> worker)", "let child = agent<Unit, String, TextAnswer>(\"expanded-child\", resolve, AgentConfig<Unit>{model:nil,system:\"expanded worker\",toolset: Toolset {policy: ToolApprovalPolicy.Default, tools: []}})\ncompile_graph(result_map(source(\"task\", \"begin\") >>> worker, traverse(\"workers\", child)))"));
     }
     fs::write(dir.join("program.mag"), source).unwrap();
     let run = |phase: &str| {
@@ -365,7 +363,7 @@ fn assert_worker_tool_batches(case: &str, events: &[Value]) {
         "missing" => vec![],
         "hard" | "partial" => vec![empty],
         "soft" | "disabled" | "unsupported" | "cancel" => vec![empty, sibling],
-        "structured" | "dynamic" => vec![empty.clone(), sibling, empty],
+        "structured" => vec![empty.clone(), sibling, empty],
         _ => unreachable!(),
     };
     assert_eq!(batches, expected, "{case}: ordered worker ToolCalls");
@@ -407,11 +405,6 @@ fn structured_output_survives_compaction() {
 }
 
 #[test]
-fn dynamic_workers_survive_compaction() {
-    check_production_compaction("dynamic");
-}
-
-#[test]
 fn cancelled_compaction_does_not_commit_late() {
     check_production_compaction("cancel");
 }
@@ -426,7 +419,7 @@ fn check_production_compaction(case: &str) {
     } else {
         "completed"
     };
-    if case != "missing" && case != "cancel" && case != "dynamic" {
+    if case != "missing" && case != "cancel" {
         assert_eq!(
             terminal["result"]["value"]["constructor"],
             if case == "partial" { "Error" } else { "Ok" },
@@ -439,15 +432,6 @@ fn check_production_compaction(case: &str) {
         "{}: {terminal}",
         dir.display()
     );
-    if case == "dynamic" {
-        assert_eq!(terminal["result"]["dynamic"]["count"], 1);
-        assert!(
-            native.last().unwrap()["body"]["request"]
-                .to_string()
-                .contains("expanded worker"),
-            "dynamic child uses production lazy construction"
-        );
-    }
     assert_barriers(&result);
     let events = result["events"].as_array().unwrap();
     assert_worker_tool_batches(case, events);
@@ -475,14 +459,10 @@ fn check_production_compaction(case: &str) {
         .collect();
     let compact_count = native.iter().filter(|e| e["kind"] == "compact").count();
     let requests: Vec<_> = native.iter().filter(|e| e["kind"] == "request").collect();
-    if ["soft", "hard", "structured", "dynamic"].contains(&case) {
+    if ["soft", "hard", "structured"].contains(&case) {
         assert_eq!(commits.len(), 1, "{}: canonical COMMIT", dir.display());
         assert_eq!(compact_count, 1, "coalesced native operation");
-        let last = &requests[if case == "dynamic" {
-            2
-        } else {
-            requests.len() - 1
-        }]["body"]["request"];
+        let last = &requests[requests.len() - 1]["body"]["request"];
         let context = &last["shortened"];
         assert!(context["checkpoint"]["artifact"]["items"].is_array());
         if let Some(tail) = context["messages"].as_array() {
@@ -506,16 +486,7 @@ fn check_production_compaction(case: &str) {
                 !serde_json::to_string(frozen).unwrap().contains("self1"),
                 "batch excluded from frozen prefix"
             );
-            assert_eq!(
-                requests.len(),
-                if case == "soft" {
-                    3
-                } else if case == "dynamic" {
-                    5
-                } else {
-                    4
-                }
-            );
+            assert_eq!(requests.len(), if case == "soft" { 3 } else { 4 });
         } else {
             assert_eq!(requests.len(), 2);
             assert!(facts

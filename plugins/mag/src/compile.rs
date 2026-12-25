@@ -14,7 +14,7 @@ use sha2::{Digest, Sha256};
 
 use crate::check::checked_program;
 use crate::nodes::NodeTypes;
-use crate::program::{read_delta, Program};
+use crate::program::Program;
 use crate::tools::{text, Body};
 use crate::Event;
 
@@ -63,8 +63,7 @@ pub(crate) struct Compiled {
 pub(crate) struct Workflow {
     pub(crate) artifact: Value,
     pub(crate) hash: String,
-    /// `None` when the artifact is a change of a graph.
-    pub(crate) program: Option<Arc<Program>>,
+    pub(crate) program: Program,
     /// Whether the cache had it, and how long that took.
     pub(crate) build: Option<Value>,
 }
@@ -151,20 +150,7 @@ impl Job {
                 (artifact, Some(build))
             }
         };
-        let program = match artifact["kind"].as_str() {
-            Some("program") => Some(Arc::new(checked_program(&artifact, types)?)),
-            Some("delta") if self.keep => {
-                return Err("only a program can be kept".to_owned().into())
-            }
-            Some("delta") => {
-                read_delta(&artifact)?;
-                None
-            }
-            _ => {
-                let reason = "MAG requires a nefor.mag program or delta envelope";
-                return Err(reason.to_owned().into());
-            }
-        };
+        let program = checked_program(&artifact, types)?;
         Ok(Workflow {
             hash: format!("sha256:{:x}", Sha256::digest(artifact.to_string())),
             artifact,

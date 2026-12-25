@@ -32,7 +32,7 @@ fn a_graph_that_does_not_fit_together_is_refused() {
     let mag = mag();
     let case = |change: &dyn Fn(&mut Value), reason: &str| {
         let mut program = good();
-        change(&mut program["program"]["initial"]);
+        change(&mut program["program"]);
         refused(&mag, &program, reason);
     };
     let agent = worker("agent");
@@ -137,7 +137,7 @@ fn every_actor_has_one_place_in_the_workflow() {
     let node = |path: Value, members: &Value| json!({"path": path, "members": members});
     let case = |nodes: Value, reason: &str| {
         let mut program = good();
-        program["program"]["initial"]["nodes"] = nodes;
+        program["program"]["nodes"] = nodes;
         refused(&mag, &program, reason);
     };
     let agent = node(json!(["agent"]), &json!(["agent"]));
@@ -162,7 +162,7 @@ fn every_actor_has_one_place_in_the_workflow() {
         "parent is missing",
     );
     let mut nested = good();
-    nested["program"]["initial"]["nodes"] = json!([
+    nested["program"]["nodes"] = json!([
         node(json!(["parent", "all"]), &both),
         node(json!(["parent"]), &json!([]))
     ]);
@@ -237,7 +237,7 @@ fn an_actor_has_the_ports_its_node_type_gives_it() {
         "is missing",
     );
     let mut bare = agent(&string(), &string(), &[(OUT, list(&string()))]);
-    bare["program"]["initial"]["actors"][0]["type_arguments"] = json!([]);
+    bare["program"]["actors"][0]["type_arguments"] = json!([]);
     refused(&mag, &bare, "type argument");
 }
 

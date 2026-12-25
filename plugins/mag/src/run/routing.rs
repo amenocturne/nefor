@@ -3,21 +3,33 @@
 use serde::Serialize;
 use serde_json::{json, Value};
 
-use super::{Run, Told, Triggered, Worker};
-use crate::arrival::{Arrival, Payload, StreamEvent};
-use crate::program::InitialMessage;
-use crate::transform::{Destination, Transformed};
+use super::{Outcome, Run, Told};
+use crate::arrival::Arrival;
+use crate::nodes::Work;
+use crate::program::{InitialMessage, Transform};
+use crate::transform::Destination;
 use crate::types::Type;
 
+/// What the run itself says comes from here …
+const CONTROL: &str = "mag.control";
+/// … and its result from here, unless that is just an output of an actor.
 const RESULT: &str = "mag.result";
-const DYNAMIC_LIST: &str = "nefor.dynamic.DynamicList";
 
-/// A value that has got to the result of the run.
-#[derive(Debug)]
-pub(super) struct Settlement {
-    arrival: Arrival,
-    /// Whether it is no longer what its node said, so the run says it once more.
-    reshaped: bool,
+/// The value of an arrival as messages carry it, `kind` being its wire.
+#[derive(Serialize)]
+struct Named<'a> {
+    kind: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    value: &'a Option<Value>,
+}
+
+impl<'a> Named<'a> {
+    fn of(arrival: &'a Arrival) -> Self {
+        Self {
+            kind: &arrival.wire,
+            value: &arrival.value,
+        }
+    }
 }
 
 impl Run {
@@ -26,7 +38,7 @@ impl Run {
         &mut self,
         actor: &str,
         wire: &str,
-        payload: Payload,
+        value: Value,
     ) -> Result<Arrival, String> {
         let port = self
             .actors
@@ -39,11 +51,8 @@ impl Run {
         };
         let ty = port.ty.clone();
         let mut constructor_id = None;
-        let mut said = &ty;
         if ty.is_adt() {
-            let value = payload.value.as_ref();
-            let name = value.and_then(|value| value["constructor"].as_str());
-            let Some(name) = name else {
+            let Some(name) = value["constructor"].as_str() else {
                 return Err(format!(
                     "actor '{actor}' emitted an ADT without a canonical constructor"
                 ));
@@ -54,35 +63,30 @@ impl Run {
                 ));
             };
             constructor_id = Some(constructor.id.clone());
-            said = &constructor.payload;
         }
-        if payload.stream.is_none() {
-            // Only the structural nodes know how to say a stream.
-            if said.is_named(DYNAMIC_LIST) {
-                return Err(format!(
-                    "actor '{actor}' emitted an invalid DynamicList protocol event on '{wire}'"
-                ));
-            }
-            if let Some(violation) = ty.violation(payload.typed_value()) {
-                return Err(format!(
-                    "actor '{actor}' emitted malformed semantic value on '{wire}': {violation}"
-                ));
-            }
+        if let Some(violation) = ty.violation(&value) {
+            return Err(format!(
+                "actor '{actor}' emitted malformed semantic value on '{wire}': {violation}"
+            ));
         }
-        self.counts.arrivals += 1;
         Ok(Arrival {
-            id: format!("arrival:{}", self.counts.arrivals),
+            id: self.next_arrival_id(),
             from: actor.to_owned(),
             edge_id: format!("factory:{actor}:{wire}"),
             wire: wire.to_owned(),
             ty,
             constructor_id,
-            payload,
+            value: Some(value),
         })
     }
 
-    /// Hands an output to all it is for: the host, the operations it triggers, the
-    /// result of the run and other actors. In a run that has failed it goes nowhere.
+    fn next_arrival_id(&mut self) -> String {
+        self.counts.arrivals += 1;
+        format!("arrival:{}", self.counts.arrivals)
+    }
+
+    /// Hands an output to all it is for: the host, the result of the run and other
+    /// actors. In a run that has failed it goes nowhere.
     pub(super) fn route(&mut self, arrival: Arrival) {
         let outcome = self
             .host_ports
@@ -90,119 +94,80 @@ impl Run {
             .and_then(|ports| ports.outcome(&self.about.session_id, &arrival));
         match outcome {
             Some(Ok(outcome)) => self.tell(outcome),
-            Some(Err(error)) => self.end.failed = Some(error),
+            Some(Err(error)) => self.end_with(Outcome::Failed(error)),
             None => {}
         }
-        if self.end.failed.is_some() {
+        if matches!(self.outcome, Some(Outcome::Failed(_))) {
             return;
         }
-        for operation in &self.operations {
-            if operation.on.actor == arrival.from && operation.on.wire == arrival.wire {
-                self.triggered.push_back(Triggered {
-                    operation: operation.clone(),
-                    value: arrival.payload.typed_value().clone(),
-                });
+        self.say_arrival(&arrival);
+        let program = self.program.clone();
+        for leaf in &program.result.leaves {
+            if leaf.port.is(&arrival.from, &arrival.wire) {
+                self.settle(arrival.clone(), &leaf.steps);
             }
         }
-        let settlements = self.settlements(&arrival);
-        self.say_arrival(&arrival);
-        for settlement in settlements {
-            self.settle(settlement);
-        }
-        for route in self.graph.routes_from(&arrival.from, &arrival.wire) {
+        for route in program.routes_from(&arrival.from, &arrival.wire) {
             let destination = Destination::input(&route.to);
             let transformed =
                 (self.assemblies).transform(&destination, arrival.clone(), &route.transforms);
-            if let Some(Transformed { mut arrival, .. }) = transformed {
+            if let Some(mut arrival) = transformed {
                 arrival.wire.clone_from(&route.to.wire);
-                if self.actors.contains_key(&route.to.actor) {
-                    self.fire(&route.to.actor, arrival);
-                }
+                self.fire(&route.to.actor, arrival);
             }
         }
-    }
-
-    /// What an output is as the result of the run, if it is that.
-    fn settlements(&mut self, arrival: &Arrival) -> Vec<Settlement> {
-        let result = self.result.clone();
-        let leaves = result.leaves.iter();
-        leaves
-            .filter(|leaf| leaf.port.actor == arrival.from && leaf.port.wire == arrival.wire)
-            .filter_map(|leaf| {
-                (self.assemblies).transform(&Destination::Result, arrival.clone(), &leaf.steps)
-            })
-            .filter(|settled| {
-                let stream = &settled.arrival.payload.stream;
-                !matches!(stream, Some(StreamEvent::Item { .. }))
-            })
-            .map(|Transformed { arrival, reshaped }| Settlement {
-                arrival: Arrival {
-                    wire: "out".into(),
-                    ..arrival
-                },
-                reshaped,
-            })
-            .collect()
     }
 
     /// Settles what no actor has a part in.
     pub(super) fn settle_without_actors(&mut self) {
         let unit = Type::primitive("Unit");
-        for flow in &self.result.clone().through {
+        let program = self.program.clone();
+        for flow in &program.result.through {
             let start = Arrival {
                 id: String::new(),
-                from: "mag.control".into(),
+                from: CONTROL.into(),
                 edge_id: String::new(),
                 wire: "mag.Unit".into(),
                 constructor_id: Some(unit.id().to_owned()),
                 ty: unit.clone(),
-                payload: Payload::default(),
+                value: None,
             };
-            let settled = (self.assemblies).transform(&Destination::Result, start, &flow.steps);
-            if let Some(Transformed { arrival, .. }) = settled {
-                self.settle(Settlement {
-                    arrival,
-                    reshaped: true,
-                });
-            }
+            self.settle(start, &flow.steps);
         }
     }
 
-    fn settle(&mut self, settlement: Settlement) {
-        if std::mem::replace(&mut self.end.settled, true) {
-            return;
-        }
-        if self.operations.is_empty() {
-            self.complete(settlement);
-        } else {
-            self.end.waiting = Some(settlement);
-        }
-    }
-
-    pub(super) fn complete(&mut self, settlement: Settlement) {
+    /// Takes a value to the result of the run. The first one that gets there is it.
+    fn settle(&mut self, arrival: Arrival, steps: &[Transform]) {
         #[derive(Serialize)]
-        struct Named<'a, T> {
+        struct ResultValue<'a> {
             #[serde(flatten)]
-            payload: T,
+            named: Named<'a>,
             semantic_type: &'a Type,
             semantic_type_id: &'a str,
             constructor_id: &'a str,
             arrival_id: &'a str,
         }
-        let mut arrival = settlement.arrival;
+        let is_output = arrival.from != CONTROL && steps.is_empty();
+        let Some(mut arrival) = (self.assemblies).transform(&Destination::Result, arrival, steps)
+        else {
+            return;
+        };
+        if self.outcome.is_some() {
+            return;
+        }
+        arrival.wire = "out".into();
         let constructor_id = arrival
             .constructor_id
             .unwrap_or_else(|| arrival.ty.id().to_owned());
         arrival.constructor_id = Some(constructor_id.clone());
-        if settlement.reshaped {
-            self.counts.arrivals += 1;
-            arrival.id = format!("arrival:{}", self.counts.arrivals);
+        if !is_output {
+            arrival.id = self.next_arrival_id();
             arrival.from = RESULT.into();
             arrival.edge_id = format!("kernel:{RESULT}:{}", arrival.wire);
             self.say_arrival(&arrival);
         }
-        let result = json!(Named {
-            payload: arrival.payload.named(&arrival.wire),
+        let result = json!(ResultValue {
+            named: Named::of(&arrival),
             semantic_type: &arrival.ty,
             semantic_type_id: arrival.ty.id(),
             constructor_id: &constructor_id,
@@ -210,7 +175,7 @@ impl Run {
         });
         let completed = json!({"from": arrival.from, "result": result});
         self.observe("mag.run_complete", completed);
-        self.end.completed = Some(result);
+        self.end_with(Outcome::Completed(result));
     }
 
     /// Sends a value of the run's own to an actor.
@@ -219,27 +184,25 @@ impl Run {
         let to = &message.to;
         let id = format!("initial:{}", self.counts.initial_messages);
         let arrival = Arrival {
-            from: "mag.control".into(),
+            from: CONTROL.into(),
             edge_id: format!("initial:{id}"),
             id,
             wire: to.wire.clone(),
             ty: message.ty.clone(),
             constructor_id: Some(message.ty.id().to_owned()),
-            payload: Payload::of(message.content.value.clone()),
+            value: Some(message.content.value.clone()),
         };
         let destination = Destination::input(to);
         let transformed = (self.assemblies).transform(&destination, arrival, &message.transforms);
-        if let Some(Transformed { arrival, .. }) = transformed {
-            if self.actors.contains_key(&to.actor) {
-                self.say_arrival(&arrival);
-                self.fire(&to.actor, arrival);
-            }
+        if let Some(arrival) = transformed {
+            self.say_arrival(&arrival);
+            self.fire(&to.actor, arrival);
         }
     }
 
     fn say_arrival(&mut self, arrival: &Arrival) {
         #[derive(Serialize)]
-        struct Said<'a, T> {
+        struct Said<'a> {
             arrival_id: &'a str,
             from: &'a str,
             edge_id: &'a str,
@@ -248,7 +211,7 @@ impl Run {
             semantic_type: &'a Type,
             #[serde(skip_serializing_if = "Option::is_none")]
             constructor_id: &'a Option<String>,
-            value: T,
+            value: Named<'a>,
         }
         self.observe(
             "mag.arrival",
@@ -260,23 +223,24 @@ impl Run {
                 semantic_type_id: arrival.ty.id(),
                 semantic_type: &arrival.ty,
                 constructor_id: &arrival.constructor_id,
-                value: arrival.payload.named(&arrival.wire),
+                value: Named::of(arrival),
             },
         );
     }
 
-    /// Fires an actor that lives with a value. A structural node answers at once.
+    /// Fires an actor with a value. A structural node answers at once.
     fn fire(&mut self, id: &str, arrival: Arrival) {
         let Some(actor) = self.actors.get_mut(id) else {
             return;
         };
         let first = !std::mem::replace(&mut actor.ready, true);
+        let (spec, node) = (actor.spec.clone(), actor.node.clone());
         self.counts.firings += 1;
         let firing_id = format!("firing:{}", self.counts.firings);
-        let whole = actor.spec.input.ty.is_product();
+        let whole = spec.input.ty.is_product();
         let firing = json!({
             "id": id,
-            "port": actor.node.input_port(&arrival.wire),
+            "port": node.input_port(&arrival.wire),
             "shape": if whole { "product" } else { "single" },
             "arrivals": [{"arrival_id": arrival.id, "wire": arrival.wire}],
             "firing_id": firing_id,
@@ -286,12 +250,8 @@ impl Run {
         }
         self.observe("mag.firing", firing);
         self.open_firing(id, &firing_id);
-        let Some(actor) = self.actors.get_mut(id) else {
-            return;
-        };
-        let spec = actor.spec.clone();
-        match &mut actor.worker {
-            Worker::Config(kind) => {
+        match &node.work {
+            Work::Config(kind) => {
                 #[derive(Serialize)]
                 struct Work<'a> {
                     kind: &'a str,
@@ -308,28 +268,18 @@ impl Run {
                         node_id: id,
                         firing_id: &firing_id,
                         params: &spec.params,
-                        input: arrival.payload.typed_value(),
+                        input: arrival.value(),
                         context: &self.context,
                     },
                 });
             }
-            Worker::Structural(structural) => {
-                let answer = structural.fire(id, &spec.params, arrival.payload);
-                let (outputs, broken) = match answer {
-                    Ok(outputs) => (outputs, None),
-                    Err(broken) => (Vec::new(), Some(broken)),
-                };
-                for output in outputs {
-                    match self.output(id, output.wire, output.payload) {
-                        Ok(arrival) => self.route(arrival),
-                        Err(error) => return self.fail(id, "typed-output", error, None),
-                    }
+            Work::Structural(structural) => {
+                let (wire, value) = structural.answer(&spec.params, arrival.value());
+                match self.output(id, wire, value) {
+                    Ok(arrival) => self.route(arrival),
+                    Err(error) => return self.fail(id, "typed-output", error),
                 }
                 self.close_firing(id, &firing_id);
-                if let Some(broken) = broken {
-                    let error = format!("actor '{id}' failed with mag.Failed");
-                    self.fail(id, "mag.Failed", error, Some(broken.by(id)));
-                }
             }
         }
     }

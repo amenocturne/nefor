@@ -50,22 +50,18 @@ end
 local markers = { base, position, "# Reasoner mental model", "# MAG in Five Minutes",
   "# Nefor MAG in Five Minutes", "Full MAG Book:", "## Public modules",
   "# MAG workspace", "This workspace is yours alone.", runtime, skills }
-for _, case in ipairs({
-  { name = "text answer", workspace = { workspace = "/fixture/run/worker" } },
-  { name = "typed answer", workspace = { workspace_parent = "/fixture/run" } },
-}) do
-  local schema = case.name == "typed answer" and { version = 2, root = { kind = "string" } } or nil
-  local prefix = case.name .. ": "
+for _, kind in ipairs { "text answer", "typed answer" } do
+  local schema = kind == "typed answer" and { version = 2, root = { kind = "string" } } or nil
+  local prefix = kind .. ": "
   local ordinary_tools, author_tools = { "read_file" }, { "read_file", "mag-preview" }
   local plain = first_request(prefix .. "ordinary", schema,
     mag:compose(authored, { mag_context = false, trailing_sections = trailing }), ordinary_tools)
   assert(plain.system == table.concat({ base, position, runtime, skills }, sep), plain.system)
   for index = 3, 9 do assert(not plain.system:find(markers[index], 1, true), markers[index]) end
 
-  local opts = { workspace = case.workspace.workspace, workspace_parent = case.workspace.workspace_parent,
-    trailing_sections = trailing }
+  local opts = { workspace = "/fixture/run/worker", trailing_sections = trailing }
   local selected = first_request(prefix .. "selected", schema, mag:compose(authored, opts), author_tools)
-  if case.name == "typed answer" then
+  if kind == "typed answer" then
     assert(table.concat(plain.tools, ",") == "read_file,write_output,submit_output")
     assert(table.concat(selected.tools, ",") == "read_file,mag-preview,write_output,submit_output")
   else

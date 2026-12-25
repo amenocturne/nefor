@@ -318,10 +318,9 @@ local function new(opts)
     return false
   end
 
-  -- The prompt of each agent in `program`, by the address of its node. An agent
-  -- is taught MAG only if it has one of the tools of this file, and then it is
-  -- told where its folder is. One that a template makes has no place in the tree
-  -- yet, so it is told under which folder its own will be.
+  -- The prompt of each agent in `program`, by the id of its node. An agent is taught
+  -- MAG only if it has one of the tools of this file, and then it is told where its
+  -- folder is.
   local function agent_prompts(program, run)
     if not opts.agent_system then return nil end
     local prompts = {}
@@ -331,12 +330,8 @@ local function new(opts)
         if type(params.system) == "string" and params.system:match("%S") then
           prompt = prompt .. "\n\n---\n\n" .. params.system
         end
-        if knows_mag(params) and node.id then
-          context = { workspace = node_folder(run, node.id) }
-        elseif knows_mag(params) then
-          context = { workspace_parent = folders.run_dir(session_id(), run.run_id) }
-        end
-        prompts[node.address] = { system = opts.compose_context and opts.compose_context(prompt, context) or prompt }
+        if knows_mag(params) then context = { workspace = node_folder(run, node.id) } end
+        prompts[node.id] = { system = opts.compose_context and opts.compose_context(prompt, context) or prompt }
       end
     end
     return next(prompts) and prompts or nil
@@ -716,8 +711,6 @@ local function new(opts)
       refused(run, tostring(body.message or "MAG rejected the run before it started"))
     end,
     [graph.run_started.kind] = about_run(function(run) registry:mark_running(run) end),
-    [graph.nodes_declared.kind] = about_run(function(run, body) registry:add_declared(run, body.nodes) end),
-    [graph.actor_spawned.kind] = node_change("spawned"),
     [graph.actor_busy.kind] = node_change("busy"),
     [graph.actor_idle.kind] = node_change("idle"),
     [graph.actor_killed.kind] = node_change("killed"),

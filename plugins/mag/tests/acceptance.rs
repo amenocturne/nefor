@@ -14,16 +14,14 @@
 //!
 //! The five acceptance steps, each asserted below (see the `STEP` markers):
 //!   1. Two agents in one graph.
-//!   2. Load → initial modification → constellation registers, actors
-//!      construct + ready at their first firing.
-//!   3. Both agents run against the deterministic provider; the surviving
-//!      agent emits its typed output.
-//!   4. One agent (`a2`) is killed mid-flight: its in-flight provider request
-//!      aborts (the `<provider>.completion.cancel` envelope observably reaches
-//!      the wire), its late terminal event is voided (no output), and the
-//!      other agent is unaffected.
-//!   5. The structural result boundary receives the surviving agent's typed
-//!      result (asserted inline and on its output arrival).
+//!   2. Load, then start: every actor is announced, and is ready at its first
+//!      firing.
+//!   3. Both agents run against the deterministic provider; the first one
+//!      (`a1`) answers.
+//!   4. The run ends while the other one (`a2`) waits for its provider: that
+//!      request is cancelled on the wire, and a late reply to it gives no output.
+//!   5. The result of the run is the answer of `a1` (asserted inline and on its
+//!      output arrival).
 //!
 //! This runs at plugin level: it spawns `mag-plugin` and drives its stdio.
 
@@ -239,12 +237,12 @@ fn completed(request_id: &str, fields: Value) -> Map<String, Value> {
 }
 
 #[tokio::test]
-async fn interrupted_authored_stream_keeps_what_was_streamed() {
+async fn interrupted_authored_turn_keeps_what_was_streamed() {
     let scratch = tempfile::tempdir().expect("test data dir");
     std::fs::write(scratch.path().join("mag.toml"), "version = 1\n").unwrap();
     std::fs::write(
         scratch.path().join("main.mag"),
-        include_str!("fixtures/interrupted-stream.mag"),
+        include_str!("fixtures/interrupted-answer.mag"),
     )
     .unwrap();
     let mut child = spawn_mag(scratch.path()).await;
@@ -304,7 +302,6 @@ async fn interrupted_authored_stream_keeps_what_was_streamed() {
     let reason = &result["result"]["value"]["value"]["reason"];
     assert_eq!(reason["constructor"], "ProviderError");
     assert_eq!(reason["value"]["message"], "mock interrupt");
-    assert!(result["result"].get("dynamic").is_none());
     let kinds = |kind: &'static str| facts.iter().filter(move |fact| fact["kind"] == kind);
     assert_eq!(kinds("turn_started").count(), 1, "{facts:?}");
     assert_eq!(kinds("turn_interrupted").count(), 1, "{facts:?}");
@@ -329,18 +326,35 @@ async fn interrupted_authored_stream_keeps_what_was_streamed() {
 }
 
 #[tokio::test]
-async fn two_agents_one_killed_mid_flight_the_other_completes() {
-    assert_survivor(ResultShape::Direct).await;
+async fn the_first_answer_ends_the_run_and_the_agent_still_at_work() {
+    assert_first_answer(ResultShape::Direct).await;
 }
 
 #[tokio::test]
 async fn transformed_terminal_hands_off_the_projection() {
-    assert_survivor(ResultShape::Unwrap).await;
+    assert_first_answer(ResultShape::Unwrap).await;
 }
 
 #[tokio::test]
 async fn tuple_terminal_has_its_own_output_arrival() {
-    assert_survivor(ResultShape::Tuple).await;
+    assert_first_answer(ResultShape::Tuple).await;
+}
+
+/// A program without actors, whose result is an empty list.
+fn actor_free_program() -> Value {
+    let item = json!({"kind": "primitive", "name": "String"});
+    let list = json!({"kind": "list", "item": item});
+    let type_id = mag::json::concrete_type_from_json(&list)
+        .unwrap()
+        .stable_id();
+    let result = json!({
+        "type": list, "type_id": type_id.as_str(), "leaves": [],
+        "through": [{"steps": [{"constructor": "EmptyList", "value": item}]}],
+    });
+    json!({
+        "format": "nefor.mag", "version": 5,
+        "program": {"actors": [], "messages": [], "routes": [], "nodes": [], "result": result},
+    })
 }
 
 #[tokio::test]
@@ -350,20 +364,11 @@ async fn actor_free_result_has_an_output_arrival() {
     let (mut stdin, mut reader) =
         regression_conversation_process::attach(&mut child, "table", None);
     expect_ready(&mut reader).await;
-    let item = json!({"kind":"primitive", "name":"String"});
-    let list = json!({"kind":"list", "item":item});
-    let type_id = mag::json::concrete_type_from_json(&list)
-        .unwrap()
-        .stable_id();
     send_event(
         &mut stdin,
         json!({
             "kind":"mag.execute", "id":"exec-empty", "run_id":RUN_NAME, "session_id":SESSION_ID,
-            "artifact":{"format":"nefor.mag", "version":4, "kind":"program", "program":{
-                "initial":{"actors":[], "messages":[], "routes":[], "nodes":[], "kills":[],
-                    "result":{"from":{"type":list, "type_id":type_id.as_str(), "leaves":[],
-                        "through":[{"steps":[{"constructor":"EmptyList", "value":item}]}]}}},
-                "operations":[]}}
+            "artifact": actor_free_program(),
         })
         .as_object()
         .unwrap()
@@ -384,7 +389,7 @@ async fn actor_free_result_has_an_output_arrival() {
                 let arrival = arrival.expect("output arrival precedes the run result");
                 assert_eq!(body["status"], "completed");
                 assert_eq!(body["result"]["arrival_id"], arrival);
-                assert_eq!(body["result"]["kind"], "mag.Unit");
+                assert_eq!(body["result"]["kind"], "out");
                 assert_eq!(body["result"]["value"], json!([]));
                 break;
             }
@@ -393,7 +398,7 @@ async fn actor_free_result_has_an_output_arrival() {
     }
 }
 
-async fn assert_survivor(shape: ResultShape) {
+async fn assert_first_answer(shape: ResultShape) {
     let scratch = tempfile::tempdir().expect("temp data dir");
     let mut node_outputs = std::collections::BTreeMap::<String, Vec<Value>>::new();
 
@@ -416,10 +421,8 @@ async fn assert_survivor(shape: ResultShape) {
     std::fs::write(scratch.path().join("main.mag"), two_agent_program(shape)).unwrap();
     let artifact = build(&mut stdin, &mut reader, scratch.path()).await;
 
-    // Start the run. Both agents register at apply; both `llm`s construct and
-    // fire their first provider turn inside `start` (lazy construction), so two
-    // bridged provider conversations (one per agent) reach the wire before any
-    // reply.
+    // Start the run. Both models fire at once, so the requests of both agents
+    // reach the wire before any reply.
     let mut execute = Map::new();
     execute.insert("kind".into(), Value::String("mag.execute".into()));
     execute.insert("id".into(), Value::String("exec-accept".into()));
@@ -442,8 +445,7 @@ async fn assert_survivor(shape: ResultShape) {
     let mut killed_ids: Vec<String> = Vec::new();
     let mut cancelled_request_id: Option<String> = None;
     let mut a2_pending_request: Option<String> = None;
-    let mut a2_kill_sent = false;
-    let mut a2_void_sent = false;
+    let mut a1_pending_request: Option<String> = None;
     let mut _retry_diagnostic_seen = false;
     let mut retry_marker_became_transcript = false;
     let request_kind = "conversation.provider.invoke.request";
@@ -540,6 +542,16 @@ async fn assert_survivor(shape: ResultShape) {
                 match (actor.as_str(), *round) {
                     ("a1.llm", 1) => {
                         provider_agents.insert("a1".to_owned());
+                        a1_pending_request = Some(request_id);
+                    }
+                    ("a2.llm", 1) => {
+                        provider_agents.insert("a2".to_owned());
+                        a2_pending_request = Some(request_id);
+                    }
+                    other => panic!("unexpected provider invocation {other:?}: {body:?}"),
+                }
+                if a2_pending_request.is_some() {
+                    if let Some(request_id) = a1_pending_request.take() {
                         send_event(
                             &mut stdin,
                             completion_event(
@@ -576,32 +588,6 @@ async fn assert_survivor(shape: ResultShape) {
                         )
                         .await;
                     }
-                    ("a2.llm", 1) => {
-                        provider_agents.insert("a2".to_owned());
-                        a2_pending_request = Some(request_id);
-                        if !a2_kill_sent {
-                            a2_kill_sent = true;
-                            let mut apply = Map::new();
-                            apply.insert("kind".into(), Value::String("mag.apply".into()));
-                            apply.insert("id".into(), Value::String("kill-a2".into()));
-                            apply.insert(
-                                "artifact".into(),
-                                json!({
-                                    "format": "nefor.mag",
-                                    "version": 4,
-                                    "kind": "delta",
-                                    "delta": {
-                                        "actors": [], "routes": [],
-                                        "messages": [],
-                                        "kills": ["a2.llm"],
-                                        "nodes": []
-                                    }
-                                }),
-                            );
-                            send_event(&mut stdin, apply).await;
-                        }
-                    }
-                    other => panic!("unexpected provider invocation {other:?}: {body:?}"),
                 }
             }
             "conversation.provider.cancel.request" => {
@@ -615,22 +601,7 @@ async fn assert_survivor(shape: ResultShape) {
                     Some(request_id.as_str()),
                     "cancel correlates exactly to a2's observed request_id"
                 );
-                cancelled_request_id = Some(request_id.clone());
-                if !a2_void_sent {
-                    a2_void_sent = true;
-                    send_event(
-                        &mut stdin,
-                        completion_event(
-                            &request_id,
-                            "error",
-                            json!({ "message": "interrupted" })
-                                .as_object()
-                                .expect("error fields")
-                                .clone(),
-                        ),
-                    )
-                    .await;
-                }
+                cancelled_request_id = Some(request_id);
             }
             "conversation.fact.append" => {
                 let fact = body
@@ -672,6 +643,22 @@ async fn assert_survivor(shape: ResultShape) {
         }
     }
 
+    // A late reply gives nothing; the pong comes after all that it would give.
+    let late = cancelled_request_id
+        .clone()
+        .expect("the request of a2 is cancelled before the run answers");
+    let late = completed(&late, json!({"text": "too late", "finish_reason": "stop"}));
+    send_event(&mut stdin, late).await;
+    let ping = json!({"kind": "mag.ping", "id": "after-the-run"});
+    send_event(&mut stdin, ping.as_object().unwrap().clone()).await;
+    loop {
+        let body = read_outgoing(&mut reader, "pong").await;
+        assert_ne!(body_kind(&body), Some("mag.arrival"), "{body:?}");
+        if body_kind(&body) == Some("mag.pong") {
+            break;
+        }
+    }
+
     assert!(
         !retry_marker_became_transcript,
         "provider retry diagnostics stay out of assistant transcript content"
@@ -698,37 +685,25 @@ async fn assert_survivor(shape: ResultShape) {
         );
     }
 
-    // ── STEP #3: the survivor emitted its typed output. ────────────────
+    // ── STEP #3: the first agent gave its typed output. ────────────────
     let model = &node_outputs["a1.llm"];
 
-    // ── STEP #4: a2 killed mid-flight; cancellation correlated by the
-    //    exact request_id; late terminal error voided (no a2 node output). ───
-    let cancelled = cancelled_request_id.as_deref().unwrap_or_else(|| {
-        panic!("the in-flight provider request's cancellation reached the wire; saw {seen:?}")
-    });
-    assert_eq!(
-        Some(cancelled),
-        a2_pending_request.as_deref(),
-        "completion.cancel preserves the observed provider request_id"
-    );
+    // ── STEP #4: a2 ended with the run, and its request was cancelled. ─
+    assert_eq!(cancelled_request_id, a2_pending_request);
     assert!(
         killed_ids.iter().any(|id| id == "a2.llm"),
-        "a2.llm killed (mag.actor_killed); saw {killed_ids:?}"
-    );
-    assert!(
-        a2_void_sent,
-        "a2's late provider reply was delivered to be voided"
+        "a2.llm ended with the run; saw {killed_ids:?}"
     );
     assert!(
         !node_outputs.contains_key("a2.llm"),
-        "killed agent produced no output"
+        "an agent that was stopped gives no output"
     );
 
-    // ── STEP #5: the result boundary received the survivor's result. ──
+    // ── STEP #5: the result of the run is that of the first agent. ─────
     assert_eq!(
         run_result.get("status").and_then(Value::as_str),
         Some("completed"),
-        "the run completed on the surviving agent"
+        "the run completed with the answer of one agent"
     );
     assert_eq!(
         run_result.get("in_reply_to").and_then(Value::as_str),
@@ -1025,11 +1000,8 @@ async fn project_build_process_restart_hit_and_cold_load_equivalence() {
     let project = tempfile::tempdir().unwrap();
     let cache = tempfile::tempdir().unwrap();
     std::fs::write(project.path().join("mag.toml"), "version = 1\n").unwrap();
-    std::fs::write(
-        project.path().join("main.json"),
-        r#"{"format":"nefor.mag","version":4,"kind":"delta","delta":{"actors":[],"routes":[],"messages":[],"nodes":[],"kills":[]}}"#,
-    )
-    .unwrap();
+    let artifact = actor_free_program().to_string();
+    std::fs::write(project.path().join("main.json"), artifact).unwrap();
     std::fs::write(
         project.path().join("main.mag"),
         "artifact(read_json(\"main.json\"))",
@@ -1360,7 +1332,6 @@ enum ModelCase {
     TypedPrompt,
     SplitPorts {
         staged: bool,
-        cancel: bool,
     },
     TwoModels,
     BadFeedback(&'static str, &'static str),
@@ -1644,22 +1615,7 @@ async fn check_isolated_feedback(stdin: &mut ChildStdin, reader: &mut ProcessRea
 #[tokio::test]
 async fn authored_split_ports_apply_options_after_the_ordered_round() {
     for staged in [false, true] {
-        check_authored_model(ModelCase::SplitPorts {
-            staged,
-            cancel: false,
-        })
-        .await;
-    }
-}
-
-#[tokio::test]
-async fn authored_split_ports_discard_the_original_batch_after_model_cancel() {
-    for staged in [false, true] {
-        check_authored_model(ModelCase::SplitPorts {
-            staged,
-            cancel: true,
-        })
-        .await;
+        check_authored_model(ModelCase::SplitPorts { staged }).await;
     }
 }
 
@@ -1708,13 +1664,11 @@ fn split_ports_program(staged: bool) -> String {
     source
 }
 
-async fn check_split_ports(stdin: &mut ChildStdin, reader: &mut ProcessReader, cancel: bool) {
+async fn check_split_ports(stdin: &mut ChildStdin, reader: &mut ProcessReader) {
     let object = |v: Value| v.as_object().unwrap().clone();
     let mut requests = 0;
     let mut invocations = std::collections::BTreeMap::new();
     let mut ack = 0;
-    let mut cancel_applied = false;
-    let mut cancel_requested = false;
     let mut sent_replies = false;
     loop {
         let event = read_outgoing(reader, "split ports").await;
@@ -1742,7 +1696,7 @@ async fn check_split_ports(stdin: &mut ChildStdin, reader: &mut ProcessReader, c
                         )
                         .await;
                     }
-                    2 if !cancel => {
+                    2 => {
                         assert_eq!(ack, 1);
                         send_event(
                             stdin,
@@ -1750,7 +1704,7 @@ async fn check_split_ports(stdin: &mut ChildStdin, reader: &mut ProcessReader, c
                         )
                         .await;
                     }
-                    3 if !cancel => {
+                    3 => {
                         assert_eq!(ack, 1);
                         return;
                     }
@@ -1775,55 +1729,28 @@ async fn check_split_ports(stdin: &mut ChildStdin, reader: &mut ProcessReader, c
                     body["id"].as_str().unwrap().to_owned(),
                 );
             }
-            "mag.applied" if cancel => {
-                assert_eq!(body["ok"], true, "{body:?}");
-                cancel_applied = true;
-            }
-            "mag.diagnostic" if body["diagnostic"]["kind"] == "unused_tool_results" => {
-                assert!(cancel);
-                assert_eq!(requests, 1);
-                let diagnostic = &body["diagnostic"];
-                assert_eq!(diagnostic["reason"], "feedback_target_dead");
-                assert_eq!(diagnostic["slots"][0]["id"], "first");
-                assert_eq!(diagnostic["slots"][1]["id"], "second");
-                assert_eq!(diagnostic["slots"][1]["status"], "error");
-                for (i, slot) in diagnostic["slots"].as_array().unwrap().iter().enumerate() {
-                    assert_eq!(slot["index"], i + 1);
-                    assert!(slot.get("output").is_none());
-                    assert!(slot.get("path").is_none());
-                    assert!(slot.get("artifact_error").is_none());
-                }
-                return;
-            }
             "mag.error" | "mag.run_failed" | "mag.run_result" => {
                 panic!("unexpected split run result: {body:?}")
             }
             _ => {}
         }
         if invocations.len() == 2 && ack == 1 && !sent_replies {
-            if cancel && !cancel_applied {
-                if !cancel_requested {
-                    cancel_requested = true;
-                    send_event(stdin, object(json!({"kind":"mag.apply","id":"stop-model","run_id":"standalone-model","artifact":{"format":"nefor.mag","version":4,"kind":"delta","delta":{"actors":[],"routes":[],"messages":[],"nodes":[],"kills":["model"]}}}))).await;
+            sent_replies = true;
+            for id in ["second", "first"] {
+                let mut reply = tool_result(&invocations[id], json!("one"));
+                if id == "second" {
+                    reply.remove("output");
+                    reply.insert("error".into(), json!("slot two failed"));
                 }
-            } else {
-                sent_replies = true;
-                for id in ["second", "first"] {
-                    let mut reply = tool_result(&invocations[id], json!("one"));
-                    if id == "second" {
-                        reply.remove("output");
-                        reply.insert("error".into(), json!("slot two failed"));
-                    }
-                    send_from(stdin, GATE, reply).await;
-                }
+                send_from(stdin, GATE, reply).await;
             }
         }
     }
 }
 
 async fn check_authored_model(case: ModelCase) {
-    let split = match &case {
-        ModelCase::SplitPorts { staged, cancel } => Some((*staged, *cancel)),
+    let split_ports = match &case {
+        ModelCase::SplitPorts { staged } => Some(*staged),
         _ => None,
     };
     let typed_prompt = matches!(&case, ModelCase::TypedPrompt);
@@ -1864,7 +1791,7 @@ async fn check_authored_model(case: ModelCase) {
             .replace("let pick:", concat!(include_str!("fixtures/model-node/project-answer.mag"), "\nlet pick:"))
             .replace("  edge(model, \"answer\", barrier, \"in\"),", "  edge(model, \"answer\", project_answer, \"in\"),\n  edge(project_answer, \"out\", barrier, \"in\"),"),
         ModelCase::TwoModels => two_models(false),
-        ModelCase::SplitPorts { staged, .. } => split_ports_program(*staged),
+        ModelCase::SplitPorts { staged } => split_ports_program(*staged),
     };
     std::fs::write(project.join("main.mag"), program).unwrap();
     let mut child = spawn_mag(temp.path()).await;
@@ -1907,7 +1834,7 @@ async fn check_authored_model(case: ModelCase) {
                 .filter(|msg| msg["role"] == "tool")
                 .map(|msg| (msg["tool_call_id"].as_str().unwrap(), &msg["content"]))
                 .collect();
-            if let Some((staged, _)) = split {
+            if let Some(staged) = split_ports {
                 let transcript: Vec<_> = messages
                     .iter()
                     .filter_map(|m| match m["role"].as_str() {
@@ -2007,7 +1934,7 @@ async fn check_authored_model(case: ModelCase) {
         break body["artifact"].clone();
     };
     if matches!(&case, ModelCase::ToolRounds) {
-        let actors = artifact["program"]["initial"]["actors"].as_array().unwrap();
+        let actors = artifact["program"]["actors"].as_array().unwrap();
         for (id, factory) in [
             ("model", "nefor.factory.model-turn"),
             ("execute", "nefor.factory.run-tool"),
@@ -2030,8 +1957,8 @@ async fn check_authored_model(case: ModelCase) {
         check_typed_prompt(&mut stdin, &mut reader).await;
         return;
     }
-    if let Some((_, cancel)) = split {
-        check_split_ports(&mut stdin, &mut reader, cancel).await;
+    if split_ports.is_some() {
+        check_split_ports(&mut stdin, &mut reader).await;
         return;
     }
     if two_full_turns {

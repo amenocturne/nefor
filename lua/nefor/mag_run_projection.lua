@@ -43,19 +43,6 @@ local function declared_by(run, actors)
   return one_node_each(actors)
 end
 
--- A run declares nodes when it starts and again whenever a template makes some. Of a path
--- that is declared twice, the first counts.
-function M.merge_declared(existing, declared)
-  local nodes, seen = {}, {}
-  for _, list in ipairs { existing or {}, declared or {} } do
-    for _, node in ipairs(list) do
-      local key = path_key(node.path)
-      if not seen[key] then nodes[#nodes + 1], seen[key] = node, true end
-    end
-  end
-  return nodes
-end
-
 -- The path of the node that an actor is a part of: the one around the actor's own, unless
 -- that is at the top. Nil for an actor that the run doesn't know.
 function M.enclosing_path(run, actor_id)

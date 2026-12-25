@@ -48,17 +48,22 @@ fn launch(host: &Stage, run: &str, source: &str, snapshot: &Value) -> Vec<Event>
     host.drain()
 }
 
-/// Adds a second agent like the one in `source` to a run.
-fn add_agent(host: &Stage, run: &str, source: &str) -> Vec<Event> {
-    let other = source
-        .replace("\"task\"", "\"patch-task\"")
-        .replace("\"worker\"", "\"patch\"")
-        .replace("\"result\"", "\"patch-result\"");
-    let mut delta = compile(&other).unwrap()["program"]["initial"].take();
-    delta.as_object_mut().unwrap().remove("result");
-    let delta = json!({"format": "nefor.mag", "version": 4, "kind": "delta", "delta": delta});
-    host.apply(run, &delta).unwrap();
-    host.drain()
+/// `source` with a second agent like its first one, which takes the answer of
+/// the first.
+fn with_second_agent(source: &str, answer: &str) -> String {
+    let result = format!("core.types.Result<nefor.contracts.AgentError, {answer}>");
+    let first = format!(r#"nefor.actors.agent<Unit, InvestigationInput, {answer}>("worker""#);
+    let second = format!(r#"nefor.actors.agent<Unit, {result}, {answer}>("second""#);
+    let line = source.lines().find(|line| line.contains(&first)).unwrap();
+    let second_line = line
+        .replace(&first, &second)
+        .replace("let worker", "let second");
+    source
+        .replace(line, &format!("{line}\n{second_line}"))
+        .replace(
+            "nefor.graph.edge(worker, result)",
+            "nefor.graph.edge(worker, second), nefor.graph.edge(second, result)",
+        )
 }
 
 fn assert_asks(events: &[Event], name: &str, effort: &str, options: Value) {
@@ -88,7 +93,7 @@ fn an_authored_model_is_asked_whatever_the_run_was_started_with() {
     }
 
     let mut program = compile(&agent(AUTHORED, TEXT)).unwrap();
-    let actors = program["program"]["initial"]["actors"].as_array_mut();
+    let actors = program["program"]["actors"].as_array_mut();
     let mut actors = actors.unwrap().iter_mut();
     let llm = actors.find(|actor| actor["id"] == "worker.llm").unwrap();
     llm["params"]["value"]["reasoning_effort"] = json!({"present": true, "value": ""});
@@ -124,11 +129,14 @@ fn a_profile_is_that_of_the_run_for_as_long_as_it_lives() {
         assert_eq!(llm["factory"], factory);
         assert_asks(&events, "first", "low", fast.clone());
     }
-    let source = agent(&profile("fast"), TEXT);
-    let events = launch(&host, "later", &source, &snapshot("later", "high"));
+    let chain = with_second_agent(&agent(&profile("fast"), TEXT), TEXT);
+    let asked = launch(&host, "chain", &chain, &snapshot("first", "low"));
+    let later = agent(&profile("fast"), TEXT);
+    let events = launch(&host, "later", &later, &snapshot("later", "high"));
     assert_asks(&events, "later", "high", fast.clone());
-    let events = add_agent(&host, "text", &source);
-    assert_asks(&events, "first", "low", fast);
+    let answered = json!({"finish_reason": "stop", "text": "done"});
+    host.provide_to("chain", request_to(&asked, "first-provider"), answered);
+    assert_asks(&host.drain(), "first", "low", fast);
 }
 
 #[test]

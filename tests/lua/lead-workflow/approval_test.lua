@@ -18,17 +18,16 @@ meanings["shell.script"] = function(policy, args) return judge_command(policy, a
 meanings["process.exec"] = function(policy, args) return judge_command(policy, require("nefor.shell").quote_argv(args.argv)) end
 local function decide_capability(capability, policy, args) return meanings[capability](policy, args) end
 
-local function script(id, text, ...) return { id, "shell-script", { script = text, cwd = "." }, { ... } } end
+local function script(id, text) return { id, "shell-script", { script = text, cwd = "." } } end
 local function exec(id, ...) return { id, "process-exec", { argv = { ... }, cwd = "." } } end
-local function agent(id, policy, ...)
-  return { id .. ".run-tool", "run-tool", { tools = {}, tool_approval_policy = { constructor = policy } }, { ... } }
+local function agent(id, policy)
+  return { id .. ".run-tool", "run-tool", { tools = {}, tool_approval_policy = { constructor = policy } } }
 end
 
 -- What the gate hears about this workflow. `call.error` when it can't be judged.
-local function judge(policy, nodes, template, settings, approvals)
+local function judge(policy, nodes, settings, approvals)
   T.fresh(settings or { decide_capability = decide_capability })
-  local call = T.prepare("a.mag", { policy = policy, approvals = approvals,
-    program = T.program(nodes, template and { { "each", template } }) })
+  local call = T.prepare("a.mag", { policy = policy, approvals = approvals, program = T.program(nodes) })
   eq(#T.all("mag.execute"), 0, "nothing runs before the gate says so")
   call.error = call.result() and call.result().error
   eq(call.error == nil, call.prepared ~= nil)
@@ -36,25 +35,23 @@ local function judge(policy, nodes, template, settings, approvals)
 end
 
 do -- a workflow that only reads is safe, and runs without being compiled again
-  local call = judge("ReadOnly", { script("list", "ls -la"), exec("show", "ls"), agent("reader", "ReadOnly") },
-    { script("per-item", "ls src") })
+  local call = judge("ReadOnly", { script("list", "ls -la"), exec("show", "ls"), agent("reader", "ReadOnly") })
   eq(call.prepared.decision, "safe")
   eq(call.prepared.reason, nil)
   local execute = T.run(call).execute
-  eq(execute.artifact.program.initial.actors[1].params.value.script, "ls -la")
+  eq(execute.artifact.program.actors[1].params.value.script, "ls -la")
   eq(#T.all("mag.load"), 1)
 end
 
 do -- one denied node denies it, and the person reads about every node that isn't safe
   local call = judge("ReadOnly", { script("list", "ls"), script("wipe", "rm -r build"), script("build", "make all"),
-    exec("wipe-one", "rm", "it's here") }, { script("per-item", "make item") })
+    exec("wipe-one", "rm", "it's here") })
   eq(call.prepared.decision, "denied")
   eq(call.prepared.reason, table.concat({
-    "the workflow declares 4 nodes not shown to be allowed under the ReadOnly approval policy:",
+    "the workflow declares 3 nodes not shown to be allowed under the ReadOnly approval policy:",
     "- node `wipe` (shell script) `rm -r build`: forbidden by the command classifier",
     "- node `build` (shell script) `make all`: not shown to be read-only",
     "- node `wipe-one` (process) `'rm' 'it'\\''s here'`: forbidden by the command classifier",
-    "- node `per-item (template of each)` (shell script) `make item`: not shown to be read-only",
   }, "\n"))
 
   -- The gate refuses it. The file stays, to be fixed.
@@ -73,37 +70,24 @@ do -- an unsure one runs when the person approves it, as it was judged
   call.message.args = { file = "other.mag", content = "other" }
   local execute = T.run(call).execute
   eq(execute.invocation_label, "a.mag")
-  eq(execute.artifact.program.initial.actors[1].params.value.script, "make all")
+  eq(execute.artifact.program.actors[1].params.value.script, "make all")
 end
 
 do -- a long command is cut in the reason, between two characters
   local long = "make " .. ("a"):rep(194)
   local call = judge("Default", { script("build", long .. "🙂 end") })
   has(call.prepared.reason, "`" .. long .. "…`")
-  eq(T.run(call).execute.artifact.program.initial.actors[1].params.value.script, long .. "🙂 end")
-end
-
-do -- a command that is put together while the workflow runs can't be judged; a folder can stay unknown
-  for _, policy in ipairs { "ReadOnly", "Default" } do
-    local call = judge(policy, {}, { script("per-item", "ls", "script"), script("in-folder", "ls", "cwd") })
-    eq(call.prepared.decision, "unsure")
-    eq(call.prepared.reason, "the workflow declares 1 node not shown to be allowed under the " .. policy
-      .. " approval policy:\n- node `per-item (template of each)` (shell script) `ls`: "
-      .. "its command is bound to a value known only at run time")
-  end
+  eq(T.run(call).execute.artifact.program.actors[1].params.value.script, long .. "🙂 end")
 end
 
 do -- no agent gets more than the one that starts the workflow has, whatever the person would say
   local worktree = { "wt", "worktree-create", { repository = "/r", path = "/r/x", branch = "b", base = "main" } }
   local open = { "wt-open", "worktree-open", { repository = "/r", path = "/r/x", branch = "b" } }
-  local call = judge("ReadOnly", { agent("reader", "ReadOnly"), agent("writer", "Default"), worktree, open },
-    { agent("each-writer", "Default"), agent("bound", "ReadOnly", "tool_approval_policy") })
+  local call = judge("ReadOnly", { agent("reader", "ReadOnly"), agent("writer", "Default"), worktree, open })
   eq(call.error, table.concat({
     "mag-apply: the workflow does not satisfy its creator's approval ceiling:",
     "- node `writer.run-tool`: the agent's approval policy is wider than its creator's (requires Default)",
     "- node `wt`: it creates a Git worktree and a branch (requires Default)",
-    "- node `each-writer.run-tool (template of each)`: the agent's approval policy is wider than its creator's (requires Default)",
-    "- node `bound.run-tool (template of each)`: the agent's permission parameter `tool_approval_policy` is bound at run time",
   }, "\n"))
   eq(T.run(call).execute, nil)
 
@@ -126,20 +110,19 @@ do -- what can't be judged doesn't run, and the agent is told why
     "node `x`: the runtime did not advertise this factory's approval contract")
   has(judge("Default", { { "odd.run-tool", "run-tool" } }).error, "node `odd.run-tool`: invalid `tool_approval_policy`:")
   local function nobody_knows(name) return nil, "nobody can judge `" .. name .. "`" end
-  eq(judge("Default", { list[1], script("other", "ls") }, nil, { decide_capability = nobody_knows }).error,
+  eq(judge("Default", { list[1], script("other", "ls") }, { decide_capability = nobody_knows }).error,
     "mag-apply: the workflow could not be assessed:\n"
     .. "- node `list`: nobody can judge `shell.script`\n"
     .. "- node `other`: nobody can judge `shell.script`")
-  has(judge("Default", list, nil, { decide_capability = function() error("the classifier crashed", 0) end }).error,
+  has(judge("Default", list, { decide_capability = function() error("the classifier crashed", 0) end }).error,
     "the workflow could not be assessed: the classifier crashed")
 
   local approvals = {}
   for name, approval in pairs(T.approvals) do approvals[name] = approval end
   local shell = json.decode(json.encode(approvals["nefor.factory.shell-script"]))
-  shell.judge.runtime_bound = {}
+  shell.judge.arguments = { "script", "script" }
   approvals["nefor.factory.shell-script"] = shell
-  has(judge("Default", {}, { script("per-item", "ls", "script") }, nil, approvals).error,
-    "node `per-item (template of each)`: judge.arguments must list distinct declared parameters with runtime_bound meanings")
+  has(judge("Default", list, nil, approvals).error, "node `list`: judge.arguments must list distinct parameters")
 end
 
 do -- the program that judges commands may take its time; a call cancelled meanwhile stops it

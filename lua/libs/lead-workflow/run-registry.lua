@@ -27,14 +27,8 @@ function M.new(limit)
   }, M)
 end
 
-local function add_node(run, id, factory)
-  run.nodes[id] = { id = id, factory = factory, status = "pending" }
-  run.node_order[#run.node_order + 1] = id
-end
-
 -- `run` comes with its `run_id`, `run_name`, `caller` and `logical_nodes`, the
--- tree the program declares. Its nodes are known before MAG starts them; those a
--- template makes, which have no `id` yet, appear while it runs.
+-- tree the program declares. `nodes` are all it will ever have.
 function M:add(run, nodes)
   self.started = self.started + 1
   run.number = self.started
@@ -43,8 +37,9 @@ function M:add(run, nodes)
   run.updated_at = run.dispatched_at
   run.nodes, run.node_order = {}, {}
   run.mag_time = 0 -- MAG's clock, by which its nodes' work is measured
-  for _, node in ipairs(nodes) do
-    if node.id then add_node(run, node.id, node.factory) end
+  for i, node in ipairs(nodes) do
+    run.nodes[node.id] = { id = node.id, factory = node.factory, status = "pending" }
+    run.node_order[i] = node.id
   end
   self.runs[run.run_id], self.open[run.run_id] = run, run
   return run
@@ -69,10 +64,6 @@ function M:mark_running(run)
   run.updated_at = nefor.engine.now()
 end
 
-function M:add_declared(run, nodes)
-  run.logical_nodes = projection.merge_declared(run.logical_nodes, nodes)
-end
-
 local function unsettled(node) return node.status == "pending" or node.status == "running" end
 
 local function settle(node, status, now)
@@ -83,10 +74,6 @@ local function settle(node, status, now)
 end
 
 local node_changes = {}
-
-function node_changes.spawned(run, _, body)
-  if not run.nodes[body.id] then add_node(run, body.id, body.factory) end
-end
 
 function node_changes.busy(_, node, _, now)
   node.status = "running"
@@ -103,18 +90,18 @@ end
 -- of one that completed are done. Of one that failed or was killed we note first
 -- which parts were at work: that is where it went wrong.
 function node_changes.killed(run, node, body, now)
-  if body.reason == "run_failed" or body.reason == "killed" then
-    run.active_at_terminal = run.active_at_terminal or projection.active_groups(run, run.nodes)
+  if body.reason == "run_complete" then
+    if unsettled(node) then settle(node, "done", now) end
+    return
   end
-  if body.reason ~= "run_complete" then
-    node.status = "killed"
-    node.completed_at = node.completed_at or now
-  elseif unsettled(node) then settle(node, "done", now) end
+  run.active_at_terminal = run.active_at_terminal or projection.active_groups(run, run.nodes)
+  node.status = "killed"
+  node.completed_at = node.completed_at or now
 end
 
 function M:node_changed(run, change, body)
   local node, now = run.nodes[body.id], run.mag_time
-  if not node and change ~= "spawned" then return end
+  if not node then return end
   node_changes[change](run, node, body, now)
   run.updated_at = nefor.engine.now()
   run.group_activity = projection.advance_group_activity(run, run.nodes, now)
