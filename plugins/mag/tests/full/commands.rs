@@ -286,3 +286,78 @@ nefor.artifact.compile_graph(operation)"#
     assert!(host.done(&refused));
     assert_eq!(host.failure("empty"), "requires a non-empty argv");
 }
+
+/// A script whose end is one of these constructors of an enum.
+fn setup(ends: &str) -> Result<Value, String> {
+    let source = r#"
+import nefor.{>>>, ProcessResult, ShellScriptParams, Timeout, by_exit_code, compile_graph, exit, script}
+type Setup = Created(ProcessResult) | AlreadyThere(ProcessResult) | Failed(ProcessResult) | Skipped
+let params = ShellScriptParams {script: "true", cwd: ".", timeout: Timeout.Seconds(5)}
+compile_graph(script("setup", params) >>> by_exit_code<Setup>("ended", __ENDS__))
+"#;
+    compile(&source.replace("__ENDS__", ends))
+}
+
+#[test]
+fn an_exit_code_chooses_the_constructor_that_holds_the_result() {
+    let program = setup(r#"[exit(0, "Created"), exit(3, "AlreadyThere")], "Failed""#).unwrap();
+    let ended =
+        |constructor: &str, value: Value| json!({"constructor": constructor, "value": value});
+    let code = |code: i32| ended("ProcessExited", json!({ "code": code }));
+    for (termination, constructor) in [
+        (code(0), "Created"),
+        (code(3), "AlreadyThere"),
+        (code(1), "Failed"),
+        (ended("ProcessSignaled", json!({"signal": 3})), "Failed"),
+    ] {
+        let host = Stage::new();
+        host.start("run", &program);
+        let events = host.drain();
+        let result = json!({"stdout": "out", "stderr": "err", "termination": termination});
+        let step = shell_step(&events, Some("setup"));
+        assert!(host.done(&answer(step, "nefor.process.Result", result.clone())));
+        host.drain();
+        assert_eq!(host.result("run")["value"], ended(constructor, result));
+    }
+}
+
+#[test]
+fn an_exit_code_with_a_wrong_constructor_does_not_compile() {
+    for (ends, problem) in [
+        (
+            r#"[exit(0, "Creatd")], "Failed""#,
+            "by_exit_code ended: <program>.Setup has no constructor Creatd",
+        ),
+        (
+            r#"[exit(0, "Created")], "Skipped""#,
+            "by_exit_code ended: <program>.Setup.Skipped has to hold a ProcessResult, not Unit",
+        ),
+        (
+            r#"[exit(0, "Created"), exit(0, "AlreadyThere")], "Failed""#,
+            "by_exit_code ended: an exit code is listed twice",
+        ),
+    ] {
+        let error = setup(ends).unwrap_err();
+        assert!(error.contains(problem), "{error}");
+    }
+}
+
+#[test]
+fn a_value_is_wrapped_only_in_a_constructor_that_holds_its_type() {
+    let wrapped = |constructor: &str| {
+        let source = r#"
+import nefor.{>>>, compile_graph, source, wrap}
+type Work = Task(String) | Attempt(Int)
+compile_graph(source("task", "a") >>> wrap<String, Work>("work", "__NAME__"))
+"#;
+        compile(&source.replace("__NAME__", constructor))
+    };
+    let host = Stage::new();
+    host.start("run", &wrapped("Task").unwrap());
+    host.drain();
+    let task = json!({"constructor": "Task", "value": "a"});
+    assert_eq!(host.result("run")["value"], task);
+    let error = wrapped("Attempt").unwrap_err();
+    let problem = "wrap work in Attempt: incompatible type; expected Int, got String";
+    assert!(error.contains(problem), "{error}");
+}

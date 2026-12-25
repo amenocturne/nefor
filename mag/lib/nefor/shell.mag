@@ -1,4 +1,5 @@
-// Running a POSIX shell script as a workflow step.
+// Running a POSIX shell script as a workflow step. To choose what comes next by the exit
+// code, put nefor.process.by_exit_code after it.
 import nefor.capability.{}
 
 import nefor.contracts.{}

@@ -23,6 +23,7 @@
 --   repeat                      repeat.lua         how often a loop goes round
 --   process-exec, shell-script, actions.lua        a program, a script, a Git worktree
 --   worktree-create, -open
+--   exit-code                   exit_code.lua      what the end of a program means
 --
 -- declarations.json lists every node with the types of its values and says which need an
 -- actor (`run.send`, the kind of the firing). It belongs to nefor's MAG library
@@ -67,5 +68,6 @@ return function(mag, actions, tools, limits)
     mag.node(require("nodes.options")),
     mag.node(require("nodes.repeat")),
     mag.node(require("nodes.actions"), actions),
+    mag.node(require("nodes.exit_code")),
   }
 end

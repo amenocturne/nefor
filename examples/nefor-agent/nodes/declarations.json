@@ -642,6 +642,32 @@
   },
   {
     "approval": {
+      "cancel": {"kind": "noop"},
+      "judge": {"kind": "noop"},
+      "noun": "exit code",
+      "permission": {"kind": "noop"}
+    },
+    "inputs": {"result": "nefor.process.Result"},
+    "name": "exit-code",
+    "run": {"send": "graph.node.exit_code"},
+    "outputs": ["nefor.process.Outcome"],
+    "params": {"exits": "table", "otherwise": "string"},
+    "semantic": {
+      "input": {"arguments": {}, "kind": "named", "name": "nefor.contracts.ProcessResult"},
+      "inputs": [
+        {
+          "type": {"arguments": {}, "kind": "named", "name": "nefor.contracts.ProcessResult"},
+          "wire": "nefor.process.Result"
+        }
+      ],
+      "output": {"kind": "variable", "name": "R"},
+      "outputs": [{"type": {"kind": "variable", "name": "R"}, "wire": "nefor.process.Outcome"}]
+    },
+    "signals": [],
+    "type_variables": ["R"]
+  },
+  {
+    "approval": {
       "cancel": {
         "kind": "noop"
       },

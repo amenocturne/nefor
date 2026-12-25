@@ -46,7 +46,8 @@ left value, waits for successful completion, and runs a `Node<Unit, O>`.
 ## Errors as values
 
 Agent results include `AgentError`; process nodes return `ProcessResult` with a
-typed exit-or-signal termination. These are semantic values. A workflow may
+typed exit-or-signal termination, which `by_exit_code` turns into an enum for
+the edges to choose by. These are semantic values. A workflow may
 route them, retry them, continue with partial evidence, or make them its final
 business result.
 

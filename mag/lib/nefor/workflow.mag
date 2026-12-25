@@ -6,8 +6,8 @@
 // returns; ids must be unique within one program. The operators take no id.
 import core.types.{Either, Result}
 import nefor.artifact.{}
-import nefor.basics.{is_empty, type_of}
-import nefor.graph.{StoredNode, pure, store_node}
+import nefor.basics.{==, is_empty, member_type, type_of}
+import nefor.graph.{StoredNode, incompatible, pure, store_node}
 import nefor.graph.steps.{slot_of_list, slot_of_pair}
 import nefor.mag.{Transform}
 import nefor.node.{pack_adt, project, side_by_side, unpack_adt}
@@ -32,6 +32,15 @@ let identity<T>: fn(String) -> Node<T, T> = |id| => nefor.graph.identity(id)
 // A node that drops its input and emits Unit.
 let discard<T>: fn(String) -> Node<T, Unit> = |id| =>
   pure(id, [Transform.Unit(type_of<T>())])
+
+// A node that puts its input into a constructor of the enum O, such as
+// wrap<ProcessResult, Work>("failed", "ChecksFailed").
+let wrap<T, O>: fn(String, String) -> Node<T, O> = |id, constructor| => {
+  let payload = member_type(type_of<O>(), constructor)
+  if payload == type_of<T>() then pack_adt(id, constructor) else {
+    fail([incompatible(str("wrap ", id, " in ", constructor), payload, type_of<T>())])
+  }
+}
 
 // ---- Combining nodes ----
 

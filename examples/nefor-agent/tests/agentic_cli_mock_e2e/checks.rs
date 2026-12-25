@@ -1,0 +1,88 @@
+//! The workflow of the book that works until its checks pass, with checks that a test can
+//! make fail. The agent writes how often it has been asked, and the checks look at that.
+
+use super::{deadline, nefor::Nefor, stock_mag::completed};
+use serde_json::{json, Value};
+
+const CHAPTER: &str = include_str!("../../../../mag/book/02. nefor/04. Development Workflows.md");
+const CHECKS: &str = "cargo check && cargo clippy -- -D warnings && cargo test";
+
+const MODEL: &str = r#"
+local mock = require("libs.mock-provider")
+local program = [=[
+__PROGRAM__
+]=]
+
+local function asked_so_far(messages)
+  local asked = {}
+  for _, message in ipairs(messages) do
+    if message.role == "user" then asked[#asked + 1] = message.content end
+  end
+  return asked
+end
+
+local function implement(request)
+  local last = request.messages[#request.messages]
+  if last.name == "write_file" then return mock.text("Done.") end
+  local asked = asked_so_far(request.messages)
+  local file = assert(io.open("asked.json", "w"))
+  file:write(nefor.json.encode(asked))
+  file:close()
+  return mock.tool_call("write_file", { path = "attempt-" .. #asked .. ".txt", new_string = "work" })
+end
+
+return { respond = function(request)
+  if request.system:find("When its checks have failed", 1, true) then return implement(request) end
+  local last = request.messages[#request.messages]
+  if last.role == "user" and last.content == "go" then
+    return mock.tool_call("mag-apply", { file = "work.mag", content = program })
+  end
+  return mock.text(type(last.content) == "string" and last.content or nefor.json.encode(last.content))
+end }
+"#;
+
+/// Runs the workflow with these checks. Returns its result, and everything that the workflow
+/// had asked in the conversation of the agent by its last attempt.
+fn work_until(checks: &str) -> (Value, Vec<Value>) {
+    let program = CHAPTER
+        .split("```")
+        .find_map(|fence| fence.strip_prefix("mag\nimport agents.{}"))
+        .expect("the chapter has the workflow");
+    assert!(program.contains(CHECKS));
+    let program = format!("import agents.{{}}{}", program.replace(CHECKS, checks));
+    let nefor = Nefor::new(&MODEL.replace("__PROGRAM__", &program));
+    let seen = nefor.exec(&["--one-shot", "--json", "--permission-mode", "yolo", "go"]);
+    let (_, result) = completed(&seen.answer());
+    let asked: Vec<Value> = serde_json::from_str(&nefor.read("asked.json")).unwrap();
+    let asked = asked.iter().map(|task| task["value"].clone()).collect();
+    (result["value"].clone(), asked)
+}
+
+#[test]
+fn checks_that_fail_twice_send_the_agent_back_with_what_they_printed() {
+    if deadline::supervise() {
+        return;
+    }
+    let (result, asked) = work_until("ls attempt-* | tail -1; test -e attempt-3.txt");
+    assert_eq!(result["constructor"], "Right", "{result}");
+    assert_eq!(result["value"]["stdout"], "attempt-3.txt\n");
+    let failed = |attempt: &str| {
+        json!({"constructor": "ChecksFailed", "value": {"stdout": attempt, "stderr": "",
+            "termination": {"constructor": "ProcessExited", "value": {"code": 1}}}})
+    };
+    let task = json!({"constructor": "Task", "value": "Add a --quiet option."});
+    let expected = [task, failed("attempt-1.txt\n"), failed("attempt-2.txt\n")];
+    assert_eq!(asked, expected);
+}
+
+#[test]
+fn checks_that_never_pass_end_the_workflow_after_the_last_retry() {
+    if deadline::supervise() {
+        return;
+    }
+    let (result, asked) = work_until("echo broken >&2; exit 1");
+    assert_eq!(result["constructor"], "Left", "{result}");
+    assert_eq!(result["value"]["constructor"], "ChecksFailed");
+    assert_eq!(result["value"]["value"]["stderr"], "broken\n");
+    assert_eq!(asked.len(), 4, "{asked:#?}");
+}

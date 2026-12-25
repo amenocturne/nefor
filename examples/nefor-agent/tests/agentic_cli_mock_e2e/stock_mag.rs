@@ -73,7 +73,9 @@ end }
     (answer, events)
 }
 
-fn completed(answer: &str) -> (String, Value) {
+/// The run and the result of a workflow, whether the call of `mag-apply` had it or a later
+/// message did.
+pub(super) fn completed(answer: &str) -> (String, Value) {
     if let Some((header, output)) = answer.split_once("--- output ---\n") {
         assert!(header.contains("[mag_run("), "{header}");
         let id = header

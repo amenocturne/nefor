@@ -129,8 +129,8 @@ fn entry_source<'a>(chapter: &str, source: &'a str) -> Option<std::borrow::Cow<'
         ("01. MAG's Place Inside Nefor.md", "import nefor.{compile_graph}" | "import nefor.{Graph, add_edges, compile_topology, edge}" | "import nefor.graph.{}" | "type Program {") => return None,
         ("03. Hierarchical Composition.md", "import agents.{}") => return None,
         ("03. Hierarchical Composition.md", "import core.types.{Either, Option}") => "artifact(())",
-        ("04. Development Workflows.md", "import nefor.{ProcessResult, ProcessTermination}") => "import nefor.{ProcessExited}\nartifact(classify_build(ProcessResult {stdout: \"\", stderr: \"Build failed\", termination: ProcessTermination.ProcessExited(ProcessExited {code: 1})}))",
-        ("06. Capability Nodes.md", line) if line.starts_with("import nefor.{ProcessExecParams,") || line.starts_with("import nefor.{ShellScriptParams,") => {
+        ("04. Development Workflows.md", "import nefor.{>>>, ProcessResult, ShellScriptParams, Timeout, by_exit_code, exit, script}") => "import nefor.{compile_graph}\ncompile_graph(setup)",
+        ("06. Capability Nodes.md", line) if line.starts_with("import nefor.{ProcessExecParams,") || line.starts_with("import nefor.{ShellScriptParams,") || line == "import core.types.{Result}" && source.contains("by_exit_code") => {
             let (imports, expression) = source.split_once("\n\n").unwrap();
             return Some(format!("{imports}\nimport nefor.{{compile_graph}}\n\ncompile_graph({})\n", expression.trim_end()).into());
         }

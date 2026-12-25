@@ -24,6 +24,7 @@ let compile_graph = nefor.workflow.compile_graph
 let source = nefor.workflow.source
 let identity = nefor.workflow.identity
 let discard = nefor.workflow.discard
+let wrap = nefor.workflow.wrap
 let `>>>` = nefor.workflow.`>>>`
 let compose = nefor.workflow.compose
 let `*>` = nefor.workflow.`*>`
@@ -67,6 +68,8 @@ type ShellScriptParams = nefor.shell.ShellScriptParams
 let script = nefor.shell.script
 type ProcessExecParams = nefor.process.ProcessExecParams
 let exec = nefor.process.exec
+let exit = nefor.process.exit
+let by_exit_code = nefor.process.by_exit_code
 let cwd = nefor.process.cwd
 let join = nefor.path.join
 

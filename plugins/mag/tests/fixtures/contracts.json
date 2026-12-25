@@ -370,6 +370,59 @@
       }
     },
     {
+      "identity": "nefor.factory.exit-code",
+      "implementation": "exit-code",
+      "params": {
+        "exits": "table",
+        "otherwise": "string"
+      },
+      "signals": [],
+      "type_scheme": {
+        "input_tags": [
+          "nefor.process.Result"
+        ],
+        "inputs": {
+          "result": "nefor.process.Result"
+        },
+        "outputs": [
+          "nefor.process.Outcome"
+        ],
+        "semantic": {
+          "input": {
+            "arguments": {},
+            "kind": "named",
+            "name": "nefor.contracts.ProcessResult"
+          },
+          "inputs": [
+            {
+              "type": {
+                "arguments": {},
+                "kind": "named",
+                "name": "nefor.contracts.ProcessResult"
+              },
+              "wire": "nefor.process.Result"
+            }
+          ],
+          "output": {
+            "kind": "variable",
+            "name": "R"
+          },
+          "outputs": [
+            {
+              "type": {
+                "kind": "variable",
+                "name": "R"
+              },
+              "wire": "nefor.process.Outcome"
+            }
+          ]
+        },
+        "variables": [
+          "R"
+        ]
+      }
+    },
+    {
       "identity": "nefor.factory.host-port",
       "implementation": "host-port",
       "params": {
@@ -2337,6 +2390,18 @@
     },
     "nefor.factory.completion-nudges": {
       "noun": "turn inbox",
+      "permission": {
+        "kind": "noop"
+      },
+      "judge": {
+        "kind": "noop"
+      },
+      "cancel": {
+        "kind": "noop"
+      }
+    },
+    "nefor.factory.exit-code": {
+      "noun": "exit code",
       "permission": {
         "kind": "noop"
       },
