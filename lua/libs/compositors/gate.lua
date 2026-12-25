@@ -39,7 +39,7 @@ end
 --   limits                 `result_bytes`: a longer result goes to a file, and the model gets
 --                          the first `preview_bytes` of it. `instruction_files`: how many an
 --                          agent is told of at once. `instruction_levels`: how many levels of
---                          folders are searched for them outside a Git repository
+--                          folders below the agent's are searched for them outside Git
 --   action_contexts        optional: `{ name, context }` for the actions that aren't tools, such as
 --                          the steps of a workflow. `context.folders` says which folders they use
 --   publish_action_scope   say on the bus which projects a conversation works in

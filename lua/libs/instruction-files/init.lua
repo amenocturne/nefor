@@ -5,8 +5,8 @@
 -- (`discover`). It only gets their paths and reads them itself; what it has read is
 -- remembered.
 --
--- A folder has the files of its whole Git repository. Outside Git, it has those of the
--- nearest folder with an instruction file, itself or one above it, and what is in there.
+-- A folder has the files of its whole Git repository. Outside Git, where nothing says what
+-- belongs together, it has those of the folders it is in and what is below it.
 local display = require("nefor.instruction_display")
 local git_root = require("libs.instruction-files.git-root")
 
@@ -41,22 +41,29 @@ local function basename(path)
   return path:match("[^/]*$")
 end
 
-local function relative(root, path)
-  return path:sub(#root + (root == "/" and 1 or 2))
+-- A path in `root` without it, and any other as it is.
+local function seen_from(root, path)
+  local prefix = root == "/" and "/" or root .. "/"
+  return path:sub(1, #prefix) == prefix and path:sub(#prefix + 1) or path
 end
 
 -- === Files ===
 
-local function has_instructions(folder)
+local function files_of(folder)
+  local files = {}
   for _, name in ipairs(NAMES) do
-    if nefor.fs.is_file(folder .. "/" .. name) then return true end
+    local path = absolute(name, folder)
+    if nefor.fs.is_file(path) then files[#files + 1] = path end
   end
-  return false
+  return files
 end
 
-local function nearest_with_instructions(folder)
-  if has_instructions(folder) then return folder end
-  if folder ~= "/" then return nearest_with_instructions(parent(folder)) end
+-- The instruction files of the folders that this one is in, from the top down.
+local function files_above(folder)
+  if folder == "/" then return {} end
+  local above = parent(folder)
+  local files, here = files_above(above), files_of(above)
+  return table.move(here, 1, #here, #files + 1, files)
 end
 
 -- The instruction files below this folder. Links aren't followed, and a folder that can't
@@ -108,8 +115,8 @@ end
 -- `opts`:
 --
 --   most_files                                  how many files an agent is told of at once
---   levels                                      how many levels of folders are searched outside
---                                               Git, where nothing says how large a project is
+--   levels                                      how many levels of folders below one are
+--                                               searched outside Git
 --   on_learned(principal, kind, path, scope)    optional: what an agent knows now, for
 --                                               `restore_memory` when a session is opened again
 function M.new(opts)
@@ -140,25 +147,34 @@ function M.new(opts)
     on_learned(principal, "read", path)
   end
 
-  -- What belongs together with this folder: `done { root, scope, depth }`, or
-  -- `done(nil, err)`.
+  -- What belongs together with this folder: `done(scope)`, or `done(nil, err)`. `scope` has
+  --
+  --   root, scope       the folder that stands for all of it, and how that was found
+  --   above             the instruction files that count beside those below
+  --   below, depth      the folder to search, and how many levels of it. Without: all
   function instructions.resolve_scope(folder, done)
     folder = folder_of(folder)
     git_root(folder, function(root, err)
       if err then return done(nil, err) end
-      if root then return done { root = absolute(root), scope = "git_repo" } end
-      root = nearest_with_instructions(folder)
-      done { root = root or folder, scope = root and "nearest_ancestor" or "subfolders", depth = opts.levels }
+      if root then
+        root = absolute(root)
+        return done { root = root, scope = "git_repo", above = {}, below = root }
+      end
+      local above = files_above(folder)
+      local nearest = files_of(folder)[1] or above[#above]
+      done { root = nearest and parent(nearest) or folder, scope = nearest and "nearest_ancestor" or "subfolders",
+        above = above, below = folder, depth = opts.levels }
     end)
   end
 
   local function files_in(scope, options)
     local read = options.principal and memory(options.principal).read or {}
-    local paths = files_below(scope.root, scope.depth)
+    local below = files_below(scope.below, scope.depth)
+    local paths = table.move(below, 1, #below, #scope.above + 1, scope.above)
     local found = { root = scope.root, scope = scope.scope, total = #paths, files = {} }
     found.truncated = #paths > opts.most_files
     for i = 1, math.min(#paths, opts.most_files) do
-      found.files[i] = { relative_path = relative(scope.root, paths[i]), read = read[paths[i]] == true }
+      found.files[i] = { path = seen_from(scope.root, paths[i]), read = read[paths[i]] == true }
     end
     return found
   end
@@ -172,7 +188,7 @@ function M.new(opts)
   function instructions.discover(path, options, done)
     local folder = folder_of(absolute(path, options.cwd))
     if options.only_below then
-      return done(files_in({ root = folder, scope = "subfolders", depth = opts.levels }, options))
+      return done(files_in({ root = folder, scope = "subfolders", above = {}, below = folder, depth = opts.levels }, options))
     end
     instructions.resolve_scope(folder, function(scope, err)
       if err then return done(nil, err) end

@@ -1,12 +1,13 @@
 -- What an agent is told about instruction files. `found` is what lua/libs/instruction-files
--- finds: `{ root, total, truncated, files = { { relative_path, read } } }`.
+-- finds: `{ root, total, truncated, files = { { path, read } } }`. A `path` that isn't absolute
+-- begins in `root`.
 local M = {}
 
 local function add_group(lines, files, title)
   if #files == 0 then return end
   lines[#lines + 1] = ""
   if title then lines[#lines + 1] = title end
-  for _, file in ipairs(files) do lines[#lines + 1] = "- " .. file.relative_path end
+  for _, file in ipairs(files) do lines[#lines + 1] = "- " .. file.path end
 end
 
 local function listing(head, found, add_files)

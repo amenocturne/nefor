@@ -17,7 +17,7 @@ local function files(...)
 end
 local function found(result)
   local out = {}
-  for i, file in ipairs(result.files) do out[i] = file.relative_path end
+  for i, file in ipairs(result.files) do out[i] = file.path end
   return out
 end
 
@@ -58,6 +58,16 @@ do -- outside Git: from the nearest folder above that has one
   end
 end
 
+do -- outside Git: what lies on the way up and below the folder, and nothing of what lies beside it
+  files("home/CLAUDE.md", "home/other/AGENTS.md", "home/work/AGENTS.md", "home/work/1/2/3/4/5/6/x", "home/work/1/2/3/4/5/6/7/CLAUDE.md")
+  files("home/plain/1/2/3/4/5/6/x")
+  local result = discover("home/plain/1/2/3/4/5/6")
+  eq({ result.root, found(result) }, { ROOT .. "/home", { ROOT .. "/AGENTS.md", "CLAUDE.md" } })
+  result = discover("home/work/1/2/3/4/5/6")
+  eq({ result.root, found(result) }, { ROOT .. "/home/work",
+    { ROOT .. "/AGENTS.md", ROOT .. "/home/CLAUDE.md", "AGENTS.md", "1/2/3/4/5/6/7/CLAUDE.md" } })
+end
+
 do -- in Git: the whole repository, however deep
   files("repo/AGENTS.md", "repo/1/2/3/4/5/6/CLAUDE.md")
   git.root = ROOT .. "/repo"
@@ -80,7 +90,7 @@ end
 do -- the first fifty, and how to see the rest
   for i = 1, 55 do files(("many/%02d/AGENTS.md"):format(i)) end
   local result = discover("many", { only_below = true })
-  eq({ #result.files, result.files[50].relative_path }, { 50, "50/AGENTS.md" })
+  eq({ #result.files, result.files[50].path }, { 50, "50/AGENTS.md" })
   local text = display.format_discovery(result)
   assert(text:find("status: truncated results, shown first 50 out of 55", 1, true) and text:find("on a narrower path", 1, true))
 end
@@ -114,7 +124,7 @@ do -- each agent hears once of a folder, the first time that it uses it, and wha
   git.fails = nil
   eq({ uses("lead", "sub/x"), uses("lead", "sub/y"), uses("lead", "a/x"), uses("worker", "sub/x") },
     { { ROOT .. "/sub" }, {}, { ROOT }, { ROOT .. "/sub" } })
-  eq(text, "Local instruction files available for " .. ROOT .. "/sub\nstatus: all files shown\n\nunread\n- CLAUDE.md\n\n"
+  eq(text, "Local instruction files available for " .. ROOT .. "/sub\nstatus: all files shown\n\nunread\n- " .. ROOT .. "/AGENTS.md\n- CLAUDE.md\n\n"
     .. "Contents are not loaded automatically. Read any that seem relevant.")
   uses("reader", "sub/CLAUDE.md")
   assert(text:find("\n\nread\n- CLAUDE.md\n", 1, true), text)
@@ -138,7 +148,8 @@ do -- each agent hears once of a folder, the first time that it uses it, and wha
   end
   eq(saved, { "lead reminder /sub", "lead reminder ", "worker reminder /sub", "reader read /sub/CLAUDE.md", "reader reminder /sub", "lead reminder /later", "lead read /sub/CLAUDE.md" })
   reopened.remind("lead", { tool = "read_file", args = { path = "sub/x" } }, ROOT, error, function() end)
-  eq(discover("sub", { principal = "lead" }, reopened).files, { { relative_path = "CLAUDE.md", read = true } })
+  eq(discover("sub", { principal = "lead" }, reopened).files,
+    { { path = ROOT .. "/AGENTS.md", read = false }, { path = "CLAUDE.md", read = true } })
 end
 
 do -- which folders a call uses is up to the tool

@@ -10,7 +10,7 @@
 --     skills_dir = "...",          -- for `skill`: the folder with <name>/skill.md
 --     instruction_cwd = "...",     -- for `discover_instruction_files`: where a relative path
 --     most_instruction_files = N,  --   starts, how many files it names at most, and how many
---     instruction_levels = N,      --   levels of folders it searches outside a Git repository
+--     instruction_levels = N,      --   levels of folders below it searches outside Git
 --   })
 local tool = require("libs.tool")
 local display = require("nefor.tool_display")
@@ -35,7 +35,8 @@ local function discover_tool(cwd, instructions)
     parameters = { type = "object", properties = {
       path = { type = "string", description = "Directory or file path to inspect. Defaults to '.'." },
       scope = { type = "string", enum = { "auto", "subfolders" },
-        description = "auto: git repo when inside one, otherwise subfolders. subfolders: only below path." },
+        description = "auto: the whole git repo when inside one, otherwise the folders that path is in and its subfolders. "
+          .. "subfolders: only below path." },
     } },
     display = {
       compact = { label = "discover instructions", primary = field("path", "args", "path", "path", { omit = "missing" }) },

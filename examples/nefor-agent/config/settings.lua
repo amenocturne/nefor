@@ -79,8 +79,8 @@ return {
     round_bytes = 96 * 1024,  -- of all results that it gets together
     mentioned_file_bytes = 16 * 1024, -- of a file that you name with @path
     instruction_files = 50,   -- how many AGENTS.md and CLAUDE.md of a project it is told of
-    instruction_levels = 4,   -- how many levels of folders are searched for them where there is
-                              -- no Git repository; it isn't told of deeper ones
+    instruction_levels = 4,   -- outside a Git repository, how deep they are searched for below
+                              -- the folder it works in; it isn't told of deeper ones
 
     -- What the programs take on.
     command_output_bytes = 1024 * 1024,   -- of what a command prints, the first and the last half
