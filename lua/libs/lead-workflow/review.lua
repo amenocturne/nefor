@@ -12,17 +12,14 @@
 local approval = require("nefor.tool_approval")
 local creator_ceiling = require("libs.mag-workspace.creator-ceiling")
 local shell = require("nefor.shell")
-local utf8_prefix = require("nefor.utf8_prefix")
 
 local M = {}
 
-local MAX_DETAIL = 200
-
--- A parameter as the person reads it: an argument vector as the command it is.
+-- A parameter as the user reads it, whole: they decide whether it may run. An argument
+-- vector is shown as the command it is.
 local function shown(value)
   if type(value) == "table" then value = shell.quote_argv(value) or "(malformed argument vector)" end
-  local text, clipped = utf8_prefix.take(tostring(value), MAX_DETAIL)
-  return "`" .. text .. (clipped and "…" or "") .. "`"
+  return "`" .. tostring(value) .. "`"
 end
 
 -- What a node means under a policy, why, and what it would run. Nil and a problem when

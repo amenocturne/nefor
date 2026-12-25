@@ -76,11 +76,9 @@ do -- an unsure one runs when the person approves it, as it was judged
   eq(execute.artifact.program.actors[1].params.value.script, "make all")
 end
 
-do -- a long command is cut in the reason, between two characters
-  local long = "make " .. ("a"):rep(194)
-  local call = judge("Default", { script("build", long .. "🙂 end") })
-  has(call.prepared.reason, "`" .. long .. "…`")
-  eq(T.run(call).execute.artifact.program.actors[1].params.value.script, long .. "🙂 end")
+do -- the user sees the whole command that they decide about
+  local long = "make " .. ("target "):rep(50) .. "\nrm -r build"
+  has(judge("Default", { script("build", long) }).prepared.reason, "`" .. long .. "`")
 end
 
 do -- no agent gets more than the one that starts the workflow has, whatever the person would say
