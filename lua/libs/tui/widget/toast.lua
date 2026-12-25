@@ -3,6 +3,7 @@
 --   { text, level = "info", "warn" or "error", started_at_ms, ttl_ms }
 --
 -- The caller forgets the ones whose time is over (`is_expired`).
+local cells = require("libs.tui.cells")
 local tui = require("libs.tui.primitives")
 
 local M = {}
@@ -46,7 +47,7 @@ function M.view(toasts, now_ms)
   end
   if not toast then return nil end
 
-  local width = 2 + #toast.text + BEYOND_EDGE
+  local width = 2 + cells.width(toast.text) + BEYOND_EDGE
   -- The toast is held at the right edge, so it slides in as it gets wider.
   local visible = math.floor(width * visible_part(toast, now_ms) + 0.5)
   if visible <= 0 then return nil end

@@ -2,6 +2,7 @@
 -- and all of it after Ctrl+O. A tool call has a third, its raw arguments and
 -- result (Ctrl+R or /raw).
 
+local cells = require("libs.tui.cells")
 local tui = require("libs.tui.primitives")
 local box = require("libs.tui.box")
 local common = require("frontend.chat.common")
@@ -25,7 +26,7 @@ local function indent(value)
 end
 
 local function code_block(value, wrap)
-  return text(chat_format.pad_block(indent(value)), STYLE.code, wrap or "word")
+  return text(indent(value:gsub("\n$", "")), STYLE.code, wrap or "word")
 end
 
 local function as_text(value)
@@ -170,9 +171,9 @@ end
 
 local function node_table(nodes)
   local width, lines = 0, { "nodes:" }
-  for _, node in ipairs(nodes) do width = math.max(width, #node.id) end
+  for _, node in ipairs(nodes) do width = math.max(width, cells.width(node.id)) end
   for _, node in ipairs(nodes) do
-    lines[#lines + 1] = "  " .. node.id .. (" "):rep(width - #node.id) .. "  " .. (node.role or "")
+    lines[#lines + 1] = "  " .. cells.pad(node.id, width) .. "  " .. (node.role or "")
   end
   return table.concat(lines, "\n")
 end

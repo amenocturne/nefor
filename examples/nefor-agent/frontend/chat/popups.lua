@@ -6,6 +6,7 @@
 --                    scrolling. Keys that are bound in keys.lua, such as Esc, never come here.
 --
 -- The two large ones have files of their own: model_picker.lua and inspector_popup.lua.
+local cells = require("libs.tui.cells")
 local popup_widget = require("libs.tui.widget.popup")
 local picker_widget = require("libs.tui.widget.picker")
 local envelope = require("core.envelope")
@@ -139,7 +140,7 @@ function views.rewind_picker(_state, popup)
   return picker(popup, {
     title = "── rewind to a prompt ──", width = "75%", height = "65%",
     rows = popup.prompts,
-    line = function(prompt) return sessions.clip_preview(prompt.text, 72) end,
+    line = function(prompt) return sessions.one_line(prompt.text) end,
     empty = "No user prompts are available on this path.",
     hint = "↑/↓ select · Space rewind and edit · Esc cancel",
   })
@@ -170,7 +171,7 @@ function views.session_picker(_state, popup)
     title = "── resume a session ──", width = "70%", height = "60%",
     rows = popup.sessions,
     line = function(saved)
-      return ("%-12s  %s"):format(sessions.format_started_at(saved.started_at), sessions.clip_preview(saved.preview, 50))
+      return ("%-12s  %s"):format(sessions.format_started_at(saved.started_at), sessions.one_line(saved.preview))
     end,
     empty = "No saved sessions found.\nSessions live at " .. popup.root,
     hint = "↑/↓ select · Enter resume · Esc cancel",
@@ -190,14 +191,14 @@ local LOGIN_TAG = {
 -- `popup.mode` is "login" or "logout".
 function views.login_picker(_state, popup)
   local name_width = 0
-  for _, provider in ipairs(popup.providers) do name_width = math.min(20, math.max(name_width, #provider.name)) end
+  for _, provider in ipairs(popup.providers) do name_width = math.max(name_width, cells.width(provider.name)) end
   local logout = popup.mode == "logout"
   return picker(popup, {
     title = logout and "── log out from provider ──" or "── log in to provider ──", width = "50%", height = "40%",
     rows = popup.providers,
     line = function(provider)
       local tag = LOGIN_TAG[provider.state] or ("[%s]"):format(provider.state)
-      return ("%-" .. name_width .. "s  %s"):format(provider.name, tag)
+      return cells.pad(provider.name, name_width) .. "  " .. tag
     end,
     empty = logout and "No connected providers to log out from." or "No providers registered yet.",
     hint = "↑/↓ select · Enter " .. popup.mode .. " · Esc cancel",

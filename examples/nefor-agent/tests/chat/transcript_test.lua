@@ -272,6 +272,16 @@ do
   eq(reopened.published[1].expected_head, "notice")
 end
 
+-- The columns of a block line up in any alphabet, and the terminal draws its background.
+do
+  local chat = T.open()
+  chat.hears { kind = "chat.graph_result.append", run_id = "run", status = "success",
+    nodes = { { id = "поиск", role = "llm" }, { id = "review", role = "llm" } } }
+  chat.press("ctrl_o")
+  chat.shows("  run_id: run\n  nodes:  2 nodes\n")
+  chat.shows("  nodes:\n    поиск   llm\n    review  llm")
+end
+
 -- The numbers for /raw go on where the saved session stopped.
 do
   local chat = T.open()

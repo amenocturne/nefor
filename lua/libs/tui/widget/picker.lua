@@ -51,7 +51,7 @@ function M.view(list)
     lines[#lines + 1] = tui.text {
       content = list.line(list.rows[i]),
       style = i == cursor and list.cursor_style or list.row_style,
-      wrap = "none",
+      wrap = "ellipsis",
     }
   end
   return tui.column { children = lines }

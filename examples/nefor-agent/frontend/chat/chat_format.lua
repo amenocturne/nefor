@@ -79,15 +79,4 @@ function M.humanize_tokens(count)
   return ("%.1fM"):format(count / 1000000)
 end
 
--- Make every line as long as the longest, so that a background color fills a rectangle.
-function M.pad_block(text)
-  local lines, width = {}, 0
-  for line in (text:gsub("\n$", "") .. "\n"):gmatch("(.-)\n") do
-    lines[#lines + 1] = line
-    width = math.max(width, #line)
-  end
-  for i, line in ipairs(lines) do lines[i] = line .. (" "):rep(width - #line) end
-  return table.concat(lines, "\n")
-end
-
 return M

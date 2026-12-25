@@ -438,7 +438,7 @@ do -- the sessions to choose from, the last used first, each with its first prom
     file:close()
   end
   save("old", "first\nprompt", "second")
-  save("long", ("😀Ж"):rep(20))
+  save("long", ("😀Ж"):rep(1000))
   save("empty")
   local list_dir = nefor.fs.list_dir
   nefor.fs.list_dir = function(path)
@@ -452,7 +452,9 @@ do -- the sessions to choose from, the last used first, each with its first prom
   chat.shows("07-10 12:30")
   chat.shows("first prompt")
   assert(utf8.len(chat.screen()), "a long prompt is cut between two characters")
-  chat.shows(("😀Ж"):rep(8) .. "…")
+  local rows = chat.widget("popup_session_picker").child.child.children[1].children
+  eq(rows[1].wrap, "ellipsis", "the terminal cuts it at the edge of the list")
+  assert(#rows[1].content < 1100, "a prompt can hold whole files")
   eq(chat.press("down", "enter"), { "switch_session" })
   eq(chat.effect.request.resume, "old")
 end

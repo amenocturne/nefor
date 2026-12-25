@@ -55,11 +55,10 @@ function M.new(root)
   }
 end
 
--- `text` on one line and at most `length` bytes long, for a list.
-function M.clip_preview(text, length)
-  text = text:gsub("[\n\r]", " ")
-  if #text <= length then return text end
-  return utf8_prefix.take(text, length - 1) .. "…"
+-- A prompt as a row of a list, which the terminal cuts at the edge. A prompt can hold whole
+-- files, so only a part of it that is wider than any screen goes there.
+function M.one_line(prompt)
+  return (utf8_prefix.take(prompt, 1000):gsub("[\n\r]", " "))
 end
 
 -- `2026-07-10T12:30:00Z` as `07-10 12:30`.

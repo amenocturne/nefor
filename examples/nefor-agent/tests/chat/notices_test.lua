@@ -153,3 +153,11 @@ do -- the instruction files the lead read, each once, also in a session that is 
   read(reopened, "docs/AGENTS.md", "lead")
   eq(#reopened.lines(), 3)
 end
+
+do -- a toast is as wide as its text on the screen, however many bytes that takes
+  local chat = T.open()
+  chat.hears { kind = "chat.toast", id = "t", text = "ждёт 🔥", level = "info", ttl_ms = 5000 }
+  chat.wait(1000)
+  local border, text = table.unpack(chat.widget("toast-box").children)
+  eq({ border.child.content, text.child.content }, { "╭" .. ("─"):rep(14), "│ ждёт 🔥      " })
+end
