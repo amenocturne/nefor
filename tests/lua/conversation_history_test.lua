@@ -101,3 +101,74 @@ end
 assert(checkpoint_after(compact("k"), compacted("k"), stop("k")) == "checkpoint of k")
 assert(not checkpoint_after(compact("k"), stop("k"), compacted("k")))
 assert(checkpoint_after(compact("k"), stop("k"), compact("l"), compacted("k"), compacted("l")) == "checkpoint of l")
+
+-- === Going back ===
+
+local function rewind(length, keep)
+  return conversation.rewound { conversation_id = "c", length = length, keep = keep }
+end
+
+said = messages_after(ask("1", "One."), answer("1", full), ask("2", "Two."), answer("2", full), rewind(5, 3), ask("3", "Other."))
+assert(roles(said) == "system user assistant user" and said[4].content == "Other.")
+
+-- It doesn't count while the model answers or a checkpoint is made, or after something else was
+-- said.
+assert(#messages_after(ask("1", "One."), rewind(2, 1)) == 2)
+assert(#messages_after(ask("1", "One."), answer("1", full), compact("k"), rewind(3, 1), compacted("k")) == 3)
+assert(#messages_after(ask("1", "One."), answer("1", full), rewind(2, 1)) == 3)
+
+-- Behind a compaction the one before it counts again, and so does how full it was then.
+histories = after(ask("1", "One."), answer("1", full, 70), compact("k"), compacted("k"),
+  ask("2", "Two."), answer("2", full, 40), ask("3", "Three."), answer("3", full, 80), compact("l"), compacted("l"))
+history.observe(histories, rewind(7, 5))
+context = history.context(histories, "c")
+assert(context.compaction.checkpoint == "checkpoint of k" and history.used(histories, "c") == 40)
+assert(roles(context.short_messages) == "system user assistant")
+history.observe(histories, rewind(5, 1))
+context = history.context(histories, "c")
+assert(not context.compaction and not history.used(histories, "c") and #context.messages == 1)
+
+-- === A session that is opened again ===
+
+-- How a conversation of the lead goes on when nefor was killed after these messages.
+local function reopened(...)
+  local open = history.new()
+  history.observe(open, conversation.opened { conversation_id = "c", run_id = "run", principal = "lead", system = "Be brief." })
+  for _, body in ipairs { ... } do history.observe(open, body) end
+  history.observe(open, { kind = "sessions.session_start" })
+  return open
+end
+local function reopened_messages(...) return history.context(reopened(...), "c").messages end
+local function event_of(request_id, event, fields)
+  fields.kind, fields.event, fields.conversation_id, fields.request_id = provider.event.kind, event, "c", request_id
+  return fields
+end
+
+-- What there was of an answer stays, and a question isn't left without one.
+said = reopened_messages(ask("1", "Tell me."), event_of("1", "text_delta", { text = "Wrong" }), event_of("1", "retry", {}),
+  event_of("1", "text_delta", { text = "The first " }), event_of("1", "text_delta", { text = "ha" }))
+assert(roles(said) == "system user assistant" and said[3].content == "The first ha")
+assert(reopened_messages(ask("1", "Tell me."))[3].content == "[interrupted]")
+assert(#reopened_messages(ask("1", "Tell me."), answer("1", full)) == 3)
+
+-- A call that was at work has a result: that nobody knows what it did. It comes before what was
+-- said meanwhile.
+local two_calls = { role = "assistant", content = "",
+  tool_calls = { { id = "a", name = "read_file", arguments = {} }, { id = "b", name = "write_file", arguments = {} } } }
+said = reopened_messages(ask("1", "Write."), answer("1", two_calls),
+  conversation.added { conversation_id = "c", messages = { { role = "tool", tool_call_id = "a", content = "found" } } },
+  conversation.added { conversation_id = "c", messages = { { role = "user", content = "And?" } } })
+assert(roles(said) == "system user assistant tool tool user")
+assert(said[4].content == "found" and said[5].tool_call_id == "b" and said[5].tool_name == "write_file")
+assert(said[5].content == "This tool was stopped halfway, so its work may be not done/partially done/fully done. "
+  .. "Check before you run it again.")
+
+-- A compaction doesn't go on either, so a late checkpoint is nobody's.
+histories = reopened(ask("1", "Tell me."), answer("1", full), compact("k"))
+history.observe(histories, compacted("k"))
+assert(not history.context(histories, "c").compaction)
+
+-- No workflow goes on, so its conversations end.
+histories = after()
+history.observe(histories, { kind = "sessions.session_start" })
+assert(not history.has(histories, "c"))

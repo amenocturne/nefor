@@ -18,6 +18,11 @@ local M = {
   advertise_error = message("tool-gate.advertise_error"),
   capability_invoke = message("capability.invoke"),
   pending_result_kind = "tool.result.pending",
+
+  -- What a model reads as the result of a call that ended without one. Such a result is
+  -- `unanswered`, or there is none, since nefor itself was cut off.
+  CUT_OFF = "This tool was stopped halfway, so its work may be not done/partially done/fully done. "
+    .. "Check before you run it again.",
 }
 
 -- Settlement is selected by field presence, not the diagnostic's text.

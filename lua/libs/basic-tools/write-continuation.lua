@@ -16,6 +16,7 @@
 -- otherwise: that is where it leaves its answer.
 local approval = require("nefor.tool_approval")
 local tool = require("libs.tool")
+local tool_protocol = require("nefor.tool_protocol")
 
 local M = {}
 
@@ -156,7 +157,7 @@ function M.new(opts)
     if peer ~= opts.name then return end
     for id, call in pairs(executing) do
       executing[id] = nil
-      call.err("Write service unavailable; prior effects are unknown")
+      call.err(tool_protocol.CUT_OFF)
     end
   end
 

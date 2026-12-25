@@ -1,5 +1,5 @@
--- The conversations of agents in workflows, for an actor that needs them: a table that the
--- actor owns and fills from what it reads on the bus. Nobody else sees it, and nobody numbers
+-- The conversations of agents, for an actor that needs them: a table that the actor owns and
+-- fills from what it reads on the bus, and from the rows of a saved session. Nobody else sees it, and nobody numbers
 -- the messages: everybody reads the bus in the same order, so every copy is the same.
 --
 --   conversation.opened      a new conversation, with its system prompt
@@ -9,7 +9,10 @@
 --   provider cancel          what the model had said when it was stopped
 --   provider compact         the older part is to become shorter. The provider answers with the
 --                            event `compacted`, and then has a checkpoint for that part
+--   conversation.rewound     a person went back: what came later is gone
 --   workflow.ended           nobody goes on with the conversations of its agents
+--   sessions.session_start   a saved session goes on. No workflow does, and what the lead's
+--                            model or its tools were doing has ended without a word
 --
 -- A message has a `role`, a `content`, the `tool_calls` of an answer, and the `tool_call_id`
 -- of a tool's result. That is what a provider's client takes. One with `until_compacted` is
@@ -20,19 +23,26 @@ local conversation = require("nefor.conversation_protocol")
 local image_media = require("nefor.image_media")
 local lead = require("nefor.agentic_loop_protocol")
 local provider = require("nefor.provider_protocol")
+local session = require("nefor.session_protocol")
+local tool = require("nefor.tool_protocol")
+
+-- Stands for an answer of which there is nothing yet: some services refuse one without text.
+local NO_TEXT = "[interrupted]"
 
 local M = {}
 
 function M.new()
   return {
     -- By id. `covered` is how many messages from the beginning a checkpoint stands for:
-    --   run_id      the workflow of its agent
-    --   messages    all of them, also those that a checkpoint stands for
-    --   request_id  what the model is asked now
-    --   compacting  { request_id, covered } while the provider makes a checkpoint
-    --   compacted   { checkpoint, covered }, of the last compaction
-    --   used        how many tokens there were with the last answer. Nothing before the first
-    --               one, and after a compaction before the next one
+    --   run_id, principal   the run of its agent, and whether that is the "lead"
+    --   messages            all of them, also those that a checkpoint stands for
+    --   request_id          what the model is asked now, …
+    --   said                … and the pieces of the answer so far
+    --   compacting          { request_id, covered } while the provider makes a checkpoint
+    --   compactions         { checkpoint, covered } of each. The last one counts
+    --   measured            how full it was, each time that this changed: { length, used } with
+    --                       the number of messages then, and the tokens, once they are known.
+    --                       After a compaction nobody knows them before the next answer
     conversations = {},
     images = {},        -- the bytes of the pictures that tools have read, by their name
   }
@@ -62,7 +72,8 @@ local on = {}
 on[conversation.opened.kind] = function(histories, body)
   local messages = {}
   if body.system ~= "" then messages[1] = { role = "system", content = body.system } end
-  histories.conversations[body.conversation_id] = { run_id = body.run_id, messages = messages }
+  histories.conversations[body.conversation_id] = { run_id = body.run_id, principal = body.principal,
+    messages = messages, said = {}, compactions = {}, measured = {} }
 end
 
 on[lead.workflow_ended.kind] = function(histories, body)
@@ -83,7 +94,7 @@ end
 on[provider.generate.kind] = function(histories, body)
   local history = histories.conversations[body.conversation_id]
   if not history then return end
-  history.request_id = body.request_id
+  history.request_id, history.said = body.request_id, {}
   append(history, body.messages)
 end
 
@@ -99,25 +110,40 @@ end
 
 -- A request and a compaction end once, with what the provider says or with a cancel. When both
 -- are on their way at the same time, the first one on the bus counts.
-local ends = {}
+local on_event = {}
 
-function ends.completed(history, body)
-  if history.request_id ~= body.request_id then return end
-  history.request_id = nil
-  history.used = context_usage.total(body.latest_response_usage) or history.used
-  table.insert(history.messages, with_readable_calls(body.message))
+function on_event.text_delta(history, body)
+  if history.request_id == body.request_id then table.insert(history.said, body.text) end
 end
 
-function ends.compacted(history, body)
+-- The provider starts over, and what it had said doesn't count.
+function on_event.retry(history, body)
+  if history.request_id == body.request_id then history.said = {} end
+end
+
+local function end_request(history, answer)
+  history.request_id, history.said = nil, {}
+  table.insert(history.messages, answer)
+end
+
+function on_event.completed(history, body)
+  if history.request_id ~= body.request_id then return end
+  end_request(history, with_readable_calls(body.message))
+  local used = context_usage.total(body.latest_response_usage)
+  if used then table.insert(history.measured, { length = #history.messages, used = used }) end
+end
+
+function on_event.compacted(history, body)
   local asked = history.compacting
   if not asked or asked.request_id ~= body.request_id then return end
-  history.compacting, history.used = nil, nil
-  history.compacted = { checkpoint = body.checkpoint, covered = asked.covered }
+  history.compacting = nil
+  table.insert(history.compactions, { checkpoint = body.checkpoint, covered = asked.covered })
+  table.insert(history.measured, { length = asked.covered })
 end
 
 on[provider.event.kind] = function(histories, body)
   local history = histories.conversations[body.conversation_id]
-  if history and ends[body.event] then ends[body.event](history, body) end
+  if history and on_event[body.event] then on_event[body.event](history, body) end
 end
 
 on[provider.cancel.kind] = function(histories, body)
@@ -125,9 +151,66 @@ on[provider.cancel.kind] = function(histories, body)
   if not history then return end
   local compacting = history.compacting
   if compacting and compacting.request_id == body.request_id then history.compacting = nil end
-  if not body.partial or history.request_id ~= body.request_id then return end
-  history.request_id = nil
-  table.insert(history.messages, body.partial)
+  if body.partial and history.request_id == body.request_id then end_request(history, body.partial) end
+end
+
+-- A person goes back to an earlier prompt. `keep` messages stay of the `length` that the person
+-- saw. Something can come up between the click and this message. Then it doesn't count, since
+-- the person didn't know of that.
+local function can_rewind(history, body)
+  return not history.request_id and not history.compacting and #history.messages == body.length
+end
+
+local function up_to(list, field, keep)
+  local kept = {}
+  for _, item in ipairs(list) do
+    if item[field] <= keep then kept[#kept + 1] = item end
+  end
+  return kept
+end
+
+on[conversation.rewound.kind] = function(histories, body)
+  local history = histories.conversations[body.conversation_id]
+  if not history or not can_rewind(history, body) then return end
+  history.messages = table.move(history.messages, 1, body.keep, 1, {})
+  history.compactions = up_to(history.compactions, "covered", body.keep)
+  history.measured = up_to(history.measured, "length", body.keep)
+end
+
+-- Every call must have a result, and the results come right after the answer with the calls.
+local function give_missing_results(history)
+  local messages, last_answer = history.messages, 0
+  for i, message in ipairs(messages) do
+    if message.role == "assistant" then last_answer = i end
+  end
+  local place, has_result = last_answer + 1, {}
+  while messages[place] and messages[place].role == "tool" do
+    has_result[messages[place].tool_call_id] = true
+    place = place + 1
+  end
+  for _, call in ipairs(messages[last_answer] and messages[last_answer].tool_calls or {}) do
+    if not has_result[call.id] then
+      table.insert(messages, place,
+        { role = "tool", tool_call_id = call.id, tool_name = call.name, content = tool.CUT_OFF })
+      place = place + 1
+    end
+  end
+end
+
+-- The nefor that saved the session can have been killed at any moment.
+on[session.session_start.kind] = function(histories)
+  for id, history in pairs(histories.conversations) do
+    if history.principal ~= "lead" then
+      histories.conversations[id] = nil
+    else
+      history.compacting = nil
+      if history.request_id then
+        local said = table.concat(history.said)
+        end_request(history, { role = "assistant", content = said ~= "" and said or NO_TEXT })
+      end
+      give_missing_results(history)
+    end
+  end
 end
 
 -- A session has the bytes of a picture once, in the answer to whoever read the file. The
@@ -146,7 +229,8 @@ function M.has(histories, conversation_id) return histories.conversations[conver
 -- How many tokens a conversation had with the last answer, if that is known.
 function M.used(histories, conversation_id)
   local history = histories.conversations[conversation_id]
-  return history and history.used
+  local last = history and history.measured[#history.measured]
+  return last and last.used
 end
 
 -- The first `count` messages, with the bytes of their pictures.
@@ -188,7 +272,7 @@ function M.context(histories, conversation_id, to_compact)
   local count = to_compact and history.compacting.covered or #history.messages
   local messages, problem = readable(histories, history, count)
   if not messages then return nil, problem end
-  local compacted = history.compacted
+  local compacted = history.compactions[#history.compactions]
   return { messages = messages, compaction = compacted,
     short_messages = compacted and next_to_checkpoint(messages, compacted.covered) }
 end

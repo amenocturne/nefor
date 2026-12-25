@@ -49,7 +49,11 @@ local function is_object(value) return type(value) == "table" and not nefor.json
 -- of it at once (nudges.lua).
 local function result_of(node, call, reply)
   local output = reply.output
-  if tool.has_error(reply) then output = "[tool error] " .. reply.error end
+  if reply.unanswered then
+    output = tool.CUT_OFF
+  elseif tool.has_error(reply) then
+    output = "[tool error] " .. reply.error
+  end
   if output == nil then output = "" end
   local path = reply.output_path or reply.full_tool_output_path
   local result = { call_id = call.id, name = call.name, content = output, size = 0,

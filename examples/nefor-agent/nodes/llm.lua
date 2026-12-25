@@ -82,7 +82,8 @@ return require("nodes.ports") {
     system, no_system = node.services.system_prompt(node.config, node.run_id, node.node_id)
     node.state.problem = no_model or no_system
     if system then
-      return { conversation.opened { conversation_id = node.id, run_id = node.run_id, system = system } }
+      return { conversation.opened { conversation_id = node.id, run_id = node.run_id,
+        principal = node.context.principal, system = system } }
     end
   end,
 
