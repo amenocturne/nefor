@@ -305,7 +305,7 @@ do
   end
   chat.saves({ kind = "chat.tool.permission_request", id = "request for waits", tool = "write", args = {} }, "tool-gate")
   eq(T.reopen(chat.rows).lines(), { "> go", "read failed: " .. CUT_OFF,
-    "write failed: This tool was not run: nefor ended before the user had said whether it may." })
+    "write failed: This tool was not run, because the user had not allowed it yet." })
 end
 
 -- What was sent and never read comes back into the input, before what is typed while the session

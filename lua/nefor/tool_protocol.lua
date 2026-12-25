@@ -30,7 +30,7 @@ end
 M.CUT_OFF = M.cut_off("This tool")
 
 -- The same for one that the user was asked about and never answered.
-M.NOT_ALLOWED_YET = "This tool was not run: nefor ended before the user had said whether it may."
+M.NOT_ALLOWED_YET = "This tool was not run, because the user had not allowed it yet."
 
 -- Settlement is selected by field presence, not the diagnostic's text.
 function M.has_error(result)
