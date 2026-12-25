@@ -1,5 +1,6 @@
 import nefor.artifact.{}
 import nefor.graph.{}
+import nefor.workflow.{>>>}
 
 // Nothing in the node or in the graph feeds the second actor's pair.
 let start = nefor.graph.source("start", true)
@@ -16,8 +17,4 @@ let relay = nefor.graph.actor(
 )
 let waiting = nefor.graph.actor("waiting", "test.wait", [], nil, nefor.graph.store_port(pair), [])
 let worker = nefor.graph.node("worker", [relay, waiting], [], input, output)
-let result = nefor.graph.output<Bool>("result")
-nefor.artifact.compile(|base| => nefor.graph.add_edges(base, [
-  nefor.graph.edge(start, worker),
-  nefor.graph.edge(worker, result),
-]))
+nefor.artifact.compile_graph(start >>> worker)

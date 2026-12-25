@@ -21,6 +21,11 @@ Read the chapters in order:
 5. [Development Workflows](<04. Development Workflows.md>)
 6. [Lowering and Execution](<05. Lowering and Execution.md>)
 7. [Capability Nodes](<06. Capability Nodes.md>)
+8. [Inside the Library](<07. Inside the Library.md>)
 
 The first chapter is sufficient for authoring most workflows. Later chapters
-explain the representation and the lowering boundary when that additional control is needed; the last is a reference for the deterministic capability nodes.
+explain the representation and the lowering boundary when that additional control
+is needed, and the seventh is a reference for the deterministic capability nodes.
+
+The last chapter is not for workflows. It is for whoever extends the library or makes a
+configuration with agents of its own kind: nodes with several ports, and edges made by hand.

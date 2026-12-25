@@ -215,18 +215,10 @@ fn worktree_program(operation: &str, repository: &str, path: &str, branch: &str)
         _ => panic!("unsupported worktree operation {operation}"),
     };
     format!(
-        r#"import nefor.artifact.{{}}
-import nefor.graph.{{}}
+        r#"import nefor.{{compile_graph}}
 import nefor.worktree.{{}}
 
-let start = nefor.graph.source("start", nil)
-let workspace = {constructor}
-let result = nefor.graph.output_for("result", workspace)
-
-nefor.artifact.compile(|graph| => nefor.graph.add_edges(graph, [
-  nefor.graph.edge(start, workspace),
-  nefor.graph.edge(workspace, result),
-]))"#
+compile_graph({constructor})"#
     )
 }
 

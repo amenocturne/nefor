@@ -3,7 +3,8 @@
 use crate::program::compile;
 
 const NAMES: &str = r#"
-import nefor.{>>>, Node, compile_topology, discard, output, source}
+import nefor.{>>>, Node, discard, source}
+import nefor.artifact.{compile}
 import nefor.basics.{flatten}
 import nefor.graph as graphs
 import nefor.graph.named as named
@@ -15,7 +16,7 @@ let outer: Outer = Outer.Plain(1)
 let given = source("start", outer)
 let of<T, C>: fn(String, String) -> Node<T, C> = |id, constructor| =>
   nodes.unpack_adt<T, C>(id, constructor)
-let end = output<Unit>("result")
+let end = graphs.output<Unit>("result")
 // The value goes through 'step', and the end of the graph takes what comes of it.
 let through<T>: fn(String, Node<Outer, T>) -> List<graphs.Edge> = |name, step| => {
   let done = discard<T>(str(name, "-done"))
@@ -30,7 +31,7 @@ let second_of_pair = pair >>> nodes.project<(Int, Inner), Inner>("second", 1)
 
 /// What is wrong with a graph of these edges.
 fn problem(edges: &str) -> Option<String> {
-    let graph = "compile_topology(|graph| => graphs.add_edges(graph, flatten([";
+    let graph = "compile(|graph| => graphs.add_edges(graph, flatten([";
     compile(&format!("{NAMES}\n{graph}{edges}])))")).err()
 }
 
@@ -78,7 +79,7 @@ let said = host.input<Outer>("said", "person")
 let content = nodes.project<host.Packet<Outer>, Outer>("content", 1)
 let heard = named.subgraph(said, [], [named.whole_output("packet", said)])
 let rest: List<graphs.Edge> = {takes}
-compile_topology(|graph| => graphs.add_edges(graph, concat([
+compile(|graph| => graphs.add_edges(graph, concat([
   graphs.edge(said, content),
   graphs.edge(content, of<Outer, Int>("plain", "Plain")),
   graphs.edge(of<Outer, Int>("plain", "Plain"), discard<Int>("done")),

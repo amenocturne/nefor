@@ -13,16 +13,9 @@ fn program(expression: &str) -> Value {
     let source = format!(
         r#"import nefor.artifact.{{}}
     import nefor.contracts.{{}}
-    import nefor.graph.{{}}
     import nefor.process.{{}}
     import nefor.shell.{{}}
-    let start = nefor.graph.source("start", nil)
-    let operation = {expression}
-    let result = nefor.graph.output_for("result", operation)
-    nefor.artifact.compile(|graph| => nefor.graph.add_edges(graph, [
-      nefor.graph.edge(start, operation),
-      nefor.graph.edge(operation, result),
-    ]))
+    nefor.artifact.compile_graph({expression})
     "#
     );
     compile(&source).unwrap()

@@ -447,8 +447,7 @@ import nefor.contracts.{}
 import nefor.graph.{}
 type InvestigationInput {prompt: String}
 let start = nefor.graph.source("task-input", InvestigationInput {prompt: "preserve this prompt"})
-let result = nefor.graph.output<InvestigationInput>("result")
-nefor.artifact.compile(|graph| => nefor.graph.add_edges(graph, [nefor.graph.edge(start, result)]))"#,
+nefor.artifact.compile_graph(start)"#,
     )
     .expect("write task source regression");
     let task_source = load(
@@ -505,8 +504,7 @@ import nefor.workflow.{}
 let first = nefor.graph.source("first", "first")
 let second = nefor.graph.source("second", "second")
 let workers = nefor.workflow.sequence([first, second])
-let result = nefor.graph.output_for("result", workers)
-nefor.artifact.compile(|graph| => nefor.graph.add_edges(graph, [nefor.graph.edge(workers, result)]))"#,
+nefor.artifact.compile_graph(workers)"#,
     )
     .expect("write node sequence regression");
     let node_sequence = load(
@@ -533,33 +531,7 @@ nefor.artifact.compile(|graph| => nefor.graph.add_edges(graph, [nefor.graph.edge
         .collect::<Vec<_>>();
     assert_eq!(sequence_paths, vec![json!(["first"]), json!(["second"])]);
 
-    fs::write(
-        temp_root.join("node-sequence-sources.mag"),
-        r#"import nefor.artifact.{}
-import nefor.graph.{}
-import nefor.workflow.{}
-let first = nefor.graph.source("first", "first")
-let second = nefor.graph.source("second", "second")
-let workers = nefor.workflow.sequence([first, second])
-let result = nefor.graph.output_for("result", workers)
-nefor.artifact.compile(|graph| => nefor.graph.add_edges(graph, [nefor.graph.edge(workers, result)]))"#,
-    )
-    .expect("write nested source sequence regression");
-    let source_sequence = load(
-        &mut reader,
-        &mut stdin,
-        "node-sequence-sources",
-        &temp_root,
-        Path::new("node-sequence-sources.mag"),
-        &module_roots,
-    )
-    .await;
-    assert_eq!(
-        source_sequence.get("kind").and_then(Value::as_str),
-        Some("mag.loaded"),
-        "fixed sequence must accept independently authored Unit sources: {source_sequence:#?}"
-    );
-    let source_messages = source_sequence
+    let source_messages = node_sequence
         .get("artifact")
         .and_then(|artifact| artifact.pointer("/program/messages"))
         .and_then(Value::as_array)
@@ -587,8 +559,7 @@ let map_right = nefor.graph.identity<String>("map-right")
 let forked = nefor.workflow.fanout("forked", fork_left, fork_right)
 let mapped = nefor.workflow.parallel("mapped", map_left, map_right)
 let workflow = nefor.workflow.`>>>`(forked, mapped)
-let result = nefor.graph.output_for("result", workflow)
-nefor.artifact.compile(|graph| => nefor.graph.add_edges(graph, [nefor.graph.edge(start, workflow), nefor.graph.edge(workflow, result)]))"#,
+nefor.artifact.compile_graph(nefor.workflow.`>>>`(start, workflow))"#,
     )
     .expect("write node product combinator regression");
     let node_products = load(
@@ -627,8 +598,7 @@ import nefor.workflow.{}
 let first = nefor.workflow.rename("duplicate", nefor.graph.source("first", "one"))
 let second = nefor.workflow.rename("duplicate", nefor.graph.source("second", "two"))
 let workflow = nefor.workflow.fanout("pair", first, second)
-let result = nefor.graph.output_for("result", workflow)
-nefor.artifact.compile(|graph| => nefor.graph.add_edges(graph, [nefor.graph.edge(workflow, result)]))"#,
+nefor.artifact.compile_graph(workflow)"#,
     )
     .expect("write duplicate logical path regression");
     let duplicate_path = load(
@@ -720,8 +690,7 @@ let selected = nefor.branch.branch<core.types.Either<LeftValue, RightValue>, cor
   nefor.branch.on("Left", nefor.branch.wrap<LeftValue, _>("Left")),
   nefor.branch.on("Right", nefor.branch.wrap<RightValue, _>("Right")),
 ])
-let result = nefor.graph.output_for("result", selected)
-nefor.artifact.compile(|graph| => nefor.graph.add_edges(graph, [nefor.graph.edge(start, selected), nefor.graph.edge(selected, result)]))"#,
+nefor.artifact.compile_graph(nefor.workflow.`>>>`(start, selected))"#,
     )
     .expect("write node choice regression");
     let node_choice = load(
@@ -746,15 +715,12 @@ nefor.artifact.compile(|graph| => nefor.graph.add_edges(graph, [nefor.graph.edge
     fs::write(
         temp_root.join("shell-output-subset.mag"),
         r#"import nefor.artifact.{}
-import nefor.graph.{}
 import nefor.shell.{}
 import nefor.mag.{}
 import nefor.process.{}
 import nefor.contracts.{}
-let start = nefor.graph.source("start", nil)
 let operation = nefor.shell.script("x", nefor.shell.ShellScriptParams {script: "true", cwd: nefor.process.cwd, timeout: nefor.contracts.Timeout.Unlimited})
-let result = nefor.graph.output_for("result", operation)
-nefor.artifact.compile(|graph| => nefor.graph.add_edges(graph, [nefor.graph.edge(start, operation), nefor.graph.edge(operation, result)]))"#,
+nefor.artifact.compile_graph(operation)"#,
     )
     .expect("write shell subset regression");
     let subset = load(
@@ -775,14 +741,11 @@ nefor.artifact.compile(|graph| => nefor.graph.add_edges(graph, [nefor.graph.edge
     fs::write(
         temp_root.join("process-path.mag"),
         r#"import nefor.artifact.{}
-import nefor.graph.{}
 import nefor.path.{}
 import nefor.process.{}
 import nefor.contracts.{}
-let start = nefor.graph.source("start", nil)
 let operation = nefor.process.exec("pwd", nefor.process.ProcessExecParams {argv: ["pwd"], cwd: nefor.path.join(nefor.process.cwd, "../outside"), timeout: nefor.contracts.Timeout.Unlimited})
-let result = nefor.graph.output_for("result", operation)
-nefor.artifact.compile(|graph| => nefor.graph.add_edges(graph, [nefor.graph.edge(start, operation), nefor.graph.edge(operation, result)]))"#,
+nefor.artifact.compile_graph(operation)"#,
     )
     .expect("write process path regression");
     let process_path = load(
@@ -935,12 +898,9 @@ nefor.artifact.compile(|base| => {expression})"#
     fs::write(
         temp_root.join("worktree-create.mag"),
         r#"import nefor.artifact.{}
-import nefor.graph.{}
 import nefor.worktree.{}
-let start = nefor.graph.source("start", nil)
 let operation = nefor.worktree.create("workspace", nefor.worktree.CreateSpec {repository: "/repo", path: "/worktrees/topic", branch: "topic", base: "main"})
-let result = nefor.graph.output_for("result", operation)
-nefor.artifact.compile(|graph| => nefor.graph.add_edges(graph, [nefor.graph.edge(start, operation), nefor.graph.edge(operation, result)]))"#,
+nefor.artifact.compile_graph(operation)"#,
     )
     .expect("write worktree create regression");
     let worktree = load(
@@ -995,12 +955,9 @@ nefor.artifact.compile(|graph| => nefor.graph.add_edges(graph, [nefor.graph.edge
     fs::write(
         temp_root.join("worktree-open.mag"),
         r#"import nefor.artifact.{}
-import nefor.graph.{}
 import nefor.worktree.{}
-let start = nefor.graph.source("start", nil)
 let operation = nefor.worktree.open("workspace", nefor.worktree.OpenSpec {repository: "/repo", path: "/worktrees/topic", branch: "topic"})
-let result = nefor.graph.output_for("result", operation)
-nefor.artifact.compile(|graph| => nefor.graph.add_edges(graph, [nefor.graph.edge(start, operation), nefor.graph.edge(operation, result)]))"#,
+nefor.artifact.compile_graph(operation)"#,
     )
     .expect("write worktree open regression");
     let open_worktree = load(
@@ -1044,9 +1001,7 @@ let input = nefor.graph.port("x", type_tag<Unit>(), "nefor.process.Input")
 let output = nefor.graph.port("x", type_tag<nefor.contracts.ProcessResult>(), "mag.Unknown")
 let actor = nefor.graph.actor("x", "nefor.factory.shell-script", [], nefor.shell.ShellScriptParams {script: "true", cwd: ".", timeout: nefor.contracts.Timeout.Unlimited}, nefor.graph.store_port(input), [nefor.graph.store_port(output)])
 let operation = nefor.graph.node("x", [actor], [], input, output)
-let start = nefor.graph.source("start", nil)
-let result = nefor.graph.output_for("result", operation)
-nefor.artifact.compile(|graph| => nefor.graph.add_edges(graph, [nefor.graph.edge(start, operation), nefor.graph.edge(operation, result)]))"#,
+nefor.artifact.compile_graph(operation)"#,
     )
     .expect("write unknown shell output regression");
     let unknown = load(
@@ -1085,9 +1040,7 @@ let input = nefor.graph.port("x", type_tag<Unit>(), "mag.Unknown")
 let output = nefor.graph.port("x", type_tag<nefor.contracts.ProcessResult>(), "nefor.process.Result")
 let actor = nefor.graph.actor("x", "nefor.factory.shell-script", [], nefor.shell.ShellScriptParams {script: "true", cwd: ".", timeout: nefor.contracts.Timeout.Unlimited}, nefor.graph.store_port(input), [nefor.graph.store_port(output)])
 let operation = nefor.graph.node("x", [actor], [], input, output)
-let start = nefor.graph.source("start", nil)
-let result = nefor.graph.output_for("result", operation)
-nefor.artifact.compile(|graph| => nefor.graph.add_edges(graph, [nefor.graph.edge(start, operation), nefor.graph.edge(operation, result)]))"#,
+nefor.artifact.compile_graph(operation)"#,
     )
     .expect("write unknown shell input regression");
     let unknown_input = load(
@@ -1127,9 +1080,7 @@ let input = nefor.graph.port("x", type_tag<Unit>(), "nefor.process.Input")
 let output = nefor.graph.port("x", type_tag<nefor.contracts.ProcessResult>(), "nefor.process.Result")
 let actor = nefor.graph.actor("x", "missing.factory", [], nefor.shell.ShellScriptParams {script: "true", cwd: ".", timeout: nefor.contracts.Timeout.Unlimited}, nefor.graph.store_port(input), [nefor.graph.store_port(output)])
 let operation = nefor.graph.node("x", [actor], [], input, output)
-let start = nefor.graph.source("start", nil)
-let result = nefor.graph.output_for("result", operation)
-nefor.artifact.compile(|graph| => nefor.graph.add_edges(graph, [nefor.graph.edge(start, operation), nefor.graph.edge(operation, result)]))"#,
+nefor.artifact.compile_graph(operation)"#,
     )
     .expect("write unknown factory identity regression");
     let unknown_identity = load(

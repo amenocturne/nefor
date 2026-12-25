@@ -338,7 +338,7 @@ nefor.artifact.compile_graph(nefor.workflow.map_error(start, {mapper}))"#
 
 /// The MAG program of the Book that follows `heading`.
 fn book_example(heading: &str) -> &'static str {
-    let book = include_str!("../../../../mag/book/02. nefor/02. Graphs as Library Data.md");
+    let book = include_str!("../../../../mag/book/02. nefor/07. Inside the Library.md");
     let (_, section) = book.split_once(heading).unwrap();
     let (_, code) = section.split_once("```mag\n").unwrap();
     code.split_once("\n```").unwrap().0
@@ -391,8 +391,8 @@ fn an_edge_between_types_that_look_alike_is_refused_with_both_names() {
         let source = format!(
             r#"
 import core.types.{{Option}}
-import nefor.{{identity, subgraph, whole_input, whole_output}}
-import nefor.graph.named.{{edge}}
+import nefor.{{identity}}
+import nefor.graph.named.{{edge, subgraph, whole_input, whole_output}}
 type Cat {{name: String}}
 type Dog {{name: String}}
 newtype Name = String
@@ -413,8 +413,10 @@ artifact(edge(
 
 /// `receiver` gets the pair of `a` and `b`, or what `c` gives.
 const RECEIVING: &str = r#"
-import nefor.{&&&, Node, add_edges, compile_topology, edge, input_alternative, output, subgraph, whole_input, whole_output}
-import nefor.graph.{single}
+import nefor.{&&&, Node}
+import nefor.artifact.{compile}
+import nefor.graph.{add_edges, output, single}
+import nefor.graph.named.{edge, input_alternative, subgraph, whole_input, whole_output}
 type Input = Flag(Bool) | Pair((String, Int))
 let stub<I, O>: fn(String) -> Node<I, O> = |id| =>
   single(id, "nefor.factory.stub", [], (), "stub.In", "stub.Out")
@@ -429,7 +431,7 @@ let receiving = subgraph(
   [input_alternative("flag", receiver, "Flag"), input_alternative("pair", receiver, "Pair")],
   [whole_output("out", receiver)],
 )
-compile_topology(|graph| => add_edges(graph, [
+compile(|graph| => add_edges(graph, [
   edge(pair_given, "out", receiving, "pair"),
   edge(flag_given, "out", receiving, "flag"),
   edge(receiving, "out", subgraph(result, [whole_input("in", result)], []), "in"),
@@ -466,12 +468,15 @@ fn another_alternative_does_not_wait_for_a_pair() {
 #[test]
 fn an_edge_that_gives_one_half_of_a_pair_is_refused() {
     let source = r#"
-import nefor.{add_edges, compile_topology, edge, output, source, subgraph, whole_input, whole_output}
+import nefor.{source}
+import nefor.artifact.{compile}
+import nefor.graph.{add_edges, output}
+import nefor.graph.named.{edge, subgraph, whole_input, whole_output}
 let text = source("text", "A")
 let number = source("number", 1)
 let result = output<(String, Int)>("result")
 let pair = subgraph(result, [whole_input("in", result)], [])
-compile_topology(|graph| => add_edges(graph, [
+compile(|graph| => add_edges(graph, [
   edge(subgraph(text, [], [whole_output("out", text)]), "out", pair, "in"),
   edge(subgraph(number, [], [whole_output("out", number)]), "out", pair, "in"),
 ]))"#;

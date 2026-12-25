@@ -98,11 +98,12 @@ fn a_graph_can_choose_the_model_while_it_runs() {
     let program = compile(
         r#"
 import core.types.{Option}
-import nefor.{
-  >>>, AgentConfig, Failure, Model, NamedNode, NudgesConfig, TextAnswer, ToolApprovalPolicy, Toolset,
-  add_edges, agent_with_ports, compile_topology, edge, input_alternative, output, source, subgraph,
-  whole_output
-}
+import nefor.{AgentConfig, Failure, Model, TextAnswer, ToolApprovalPolicy, Toolset, source}
+import nefor.agent as parts
+import nefor.artifact.{compile}
+import nefor.graph.{add_edges, output}
+import nefor.graph.named.{edge, input_alternative, subgraph, whole_output}
+import nefor.nudges.{NudgesConfig}
 import core.map.{empty}
 import nefor.turn.{GenerationSelection}
 import nefor.contracts.{OptionalIdentifier}
@@ -110,7 +111,7 @@ let config = AgentConfig {
   model: Model.Profile("current"), role: Option.None, system: "Work.", corrections: 0, compacts: false,
   toolset: Toolset {policy: ToolApprovalPolicy.Default, tools: []},
 }
-let worker = agent_with_ports("worker", config, NudgesConfig {waits_for_workflows: true})
+let worker = parts.agent_with_ports("worker", config, NudgesConfig {waits_for_workflows: true})
 let task = source("task", "Start")
 let choice = source("choice", GenerationSelection {
   provider: "chosen-provider", model: "chosen-model",
@@ -120,7 +121,7 @@ type Ended = Final(TextAnswer) | Failed(Failure) | Cancelled(Unit)
 let ended = output<Ended>("ended")
 let ways = ["Final", "Failed", "Cancelled"]
 let end = subgraph(ended, map(|way| => input_alternative(way, ended, way), ways), [])
-compile_topology(|graph| => add_edges(graph, concat([
+compile(|graph| => add_edges(graph, concat([
   edge(subgraph(choice, [], [whole_output("choice", choice)]), "choice", worker, "Options"),
   edge(subgraph(task, [], [whole_output("text", task)]), "text", worker, "Prompt"),
 ], map(|way| => edge(worker, way, end, way), ways))))"#,

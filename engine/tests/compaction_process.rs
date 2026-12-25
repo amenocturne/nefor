@@ -814,9 +814,8 @@ fn witness_held_compile_queue(after: AfterHold) {
     // The witness measures queue admission and draining, not compiler speed:
     // a small graph keeps each compile well inside the reply timeout even
     // while the target's other process tests compile in parallel.
-    let source = r#"import nefor.artifact as artifacts
-import nefor.graph as graph
-artifacts.compile(|_| => graph.graph([graph.edge(graph.source("task", "begin"), graph.output<String>("result"))]))
+    let source = r#"import nefor.{compile_graph, source}
+compile_graph(source("task", "begin"))
 "#;
     fs::write(dir.path().join("main.mag"), source).unwrap();
     let roots = [

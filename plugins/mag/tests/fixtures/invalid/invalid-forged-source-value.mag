@@ -18,5 +18,4 @@ let forged_actor = nefor.graph.Actor {
   actor_params: original.actor_params,
 }
 let forged = nefor.graph.node("start", [forged_actor], [], legitimate.input, legitimate.output)
-let result = nefor.graph.output<String>("result")
-nefor.artifact.compile(|base| => nefor.graph.add_edges(base, [nefor.graph.edge(forged, result)]))
+nefor.artifact.compile_graph(forged)

@@ -55,11 +55,9 @@ they can all be constructed and composed with the same graph operations. That
 is the abstraction's primary value: a complicated reasoner graph becomes one
 typed node that a larger graph can reuse.
 
-Because graphs are ordinary MAG values, MAG functions can also express rewrite
-rules while constructing a topology. A function may receive a graph, remove
-edges containing one reasoner, add a replacement with the same boundary, and
-return the rewritten graph before execution. This is a consequence of
-representing graph construction as typed data, rather than the reason the
+Because nodes are ordinary MAG values, a MAG function can also take a reasoner as an
+argument, and another one with the same boundary can go in its place. This is a
+consequence of representing workflows as typed data, rather than the reason the
 abstraction exists. It ends with compilation: a workflow that runs keeps the
 actors and routes that it was compiled with.
 

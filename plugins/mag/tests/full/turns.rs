@@ -188,19 +188,21 @@ fn what_is_said_during_the_answer_makes_another_round() {
     let program = program(
         &[],
         r#"
-import nefor.{
-  *>, NudgesConfig, ShellScriptParams, Timeout, add_edges, agent_with_ports, compile_topology, edge,
-  input_alternative, output, script, subgraph, whole_output
-}
+import nefor.{*>, ShellScriptParams, Timeout, script}
+import nefor.agent as parts
+import nefor.artifact.{compile}
+import nefor.graph.{add_edges, output}
+import nefor.graph.named.{edge, input_alternative, subgraph, whole_output}
+import nefor.nudges.{NudgesConfig}
 type Ended = Final(TextAnswer) | Failed(nefor.Failure) | Cancelled(Unit)
-let reader = agent_with_ports("worker", config, NudgesConfig {waits_for_workflows: true})
+let reader = parts.agent_with_ports("worker", config, NudgesConfig {waits_for_workflows: true})
 let task = source("task", "Start")
 let later = script("later", ShellScriptParams {script: "", cwd: ".", timeout: Timeout.Seconds(30)}) *>
   source("hint", "And be brief.")
 let ended = output<Ended>("ended")
 let ways = ["Final", "Failed", "Cancelled"]
 let end = subgraph(ended, map(|way| => input_alternative(way, ended, way), ways), [])
-compile_topology(|graph| => add_edges(graph, concat([
+compile(|graph| => add_edges(graph, concat([
   edge(subgraph(task, [], [whole_output("text", task)]), "text", reader, "Prompt"),
   edge(subgraph(later, [], [whole_output("text", later)]), "text", reader, "Nudge"),
 ], map(|way| => edge(reader, way, end, way), ways))))"#,
@@ -485,13 +487,13 @@ fn the_first_result_ends_the_run_and_the_agent_that_is_still_at_work() {
     let program = program(
         &[],
         r#"
-import nefor.{add_edges, compile_topology, output}
-import nefor.graph.{edge}
+import nefor.artifact.{compile}
+import nefor.graph.{add_edges, edge, output}
 let task = source("task", "Start")
 let first = agent<String, TextAnswer>("first", config)
 let second = agent<String, TextAnswer>("second", config)
 let result = output<Result<AgentError, TextAnswer>>("result")
-compile_topology(|graph| => add_edges(graph, [
+compile(|graph| => add_edges(graph, [
   edge(task, first), edge(task, second), edge(first, result), edge(second, result),
 ]))"#,
     );

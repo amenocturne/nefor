@@ -29,7 +29,6 @@ return function(roots)
       { path = nefor_lib .. "/nefor/path.mag", embed = false },
       { path = nefor_lib .. "/nefor/worktree.mag", embed = false },
       { path = nefor_lib .. "/nefor/loop.mag", embed = false },
-      { path = nefor_lib .. "/nefor/agent.mag", embed = false },
     },
     -- What agents may be given. Each set has its tools and its approval policy in the
     -- file, and the start checks that the tools exist. The last one is the lead's own and

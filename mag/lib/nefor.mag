@@ -1,16 +1,12 @@
 // The convenience import for workflow authors: import nefor.{...} selects any
 // of these names. Each is declared, with its description, in the module it is
-// taken from below; every other nefor.* module is an internal detail.
+// taken from below. The other nefor.* modules are the inside of the library:
+// connecting ports by hand is there, in nefor.graph.named, for a configuration
+// that makes agents of its own kind.
 import nefor.agent.{}
-import nefor.answer.{}
-import nefor.compact.{}
 import nefor.llm.{}
-import nefor.nudges.{}
-import nefor.turn.{}
-import nefor.artifact.{}
 import nefor.branch.{}
 import nefor.contracts.{}
-import nefor.graph.{}
 import nefor.path.{}
 import nefor.process.{}
 import nefor.loop.{}
@@ -103,44 +99,3 @@ type Model = nefor.llm.Model
 type FixedModel = nefor.llm.FixedModel
 type AgentConfig = nefor.agent.AgentConfig
 let agent = nefor.agent.agent
-let agent_with_ports = nefor.agent.agent_with_ports
-
-// The nodes that an agent is made of, for loops of another shape.
-let llm = nefor.llm.llm
-type LlmToolCall = nefor.llm.ToolCall
-type LlmToolCalls = nefor.llm.ToolCalls
-type LlmRound = nefor.llm.Round
-let compact = nefor.compact.compact
-let nudges = nefor.nudges.nudges
-type NudgesConfig = nefor.nudges.NudgesConfig
-let agent_tools = nefor.tools.agent_tools
-type ToolResult = nefor.tools.ToolResult
-type WorkflowResult = nefor.turn.WorkflowResult
-let task = nefor.answer.task
-let check = nefor.answer.check
-type GenerationSelection = nefor.turn.GenerationSelection
-
-// Named graph authoring. edge takes port names; it is not the function of two whole nodes
-// in nefor.graph.
-import nefor.graph.named.{}
-type Graph = nefor.graph.Graph
-let output = nefor.graph.output
-let add_edges = nefor.graph.add_edges
-let compile_topology = nefor.artifact.compile
-type PortSpec = nefor.graph.named.PortSpec
-type NodeType<C> = nefor.graph.named.NodeType<C>
-type NamedNode = nefor.graph.named.NamedNode
-type InputPort = nefor.graph.named.InputPort
-type OutputPort = nefor.graph.named.OutputPort
-let port = nefor.graph.named.port
-let node_type = nefor.graph.named.node_type
-let node = nefor.graph.named.node
-let subgraph = nefor.graph.named.subgraph
-let whole_input = nefor.graph.named.whole_input
-let whole_output = nefor.graph.named.whole_output
-let wire_output = nefor.graph.named.wire_output
-let input_alternative = nefor.graph.named.input_alternative
-let input_port = nefor.graph.named.input_port
-let output_port = nefor.graph.named.output_port
-let edge = nefor.graph.named.edge
-let edge_case = nefor.graph.named.edge_case

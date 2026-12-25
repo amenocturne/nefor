@@ -22,7 +22,7 @@ pub(super) fn with_workflow(workflow: &str, model: &str) -> Nefor {
     let nefor = Nefor::new(&format!("local function AGENT{model}\nend\n{provider}"));
     let header = r#"
 import agents.{AgentConfig, agent}
-import nefor.{>>>, TextAnswer, compile_graph, compile_topology, general_tools, read_only_tools, source}
+import nefor.{>>>, TextAnswer, compile_graph, general_tools, read_only_tools, source}
 
 type Finding {file: String, lines: Int}
 let config = AgentConfig {system: "AGENT UNDER TEST", toolset: read_only_tools}
@@ -169,17 +169,18 @@ fn what_comes_during_a_turn_goes_with_the_next_results() {
     let nefor = with_workflow(
         r#"
 import core.types.{Option}
-import nefor.{
-  Failure, FixedModel, Model, NamedNode, NudgesConfig, add_edges, agent_with_ports, edge,
-  input_alternative, output, subgraph, whole_output
-}
+import nefor.{Failure, FixedModel, Model}
 import nefor.agent as parts
+import nefor.artifact.{compile}
+import nefor.graph.{add_edges, output}
+import nefor.graph.named.{NamedNode, edge, input_alternative, subgraph, whole_output}
+import nefor.nudges.{NudgesConfig}
 
 let from: fn(String, String) -> NamedNode = |id, text| => {
   let said = source(id, text)
   subgraph(said, [], [whole_output("text", said)])
 }
-let reader = agent_with_ports("reader", parts.AgentConfig {
+let reader = parts.agent_with_ports("reader", parts.AgentConfig {
   model: Model.Fixed(FixedModel {provider: "mock-plugin", model: "written-down", reasoning_effort: Option.None}),
   role: Option.None, system: "AGENT UNDER TEST", toolset: read_only_tools, corrections: 0, compacts: false,
 }, NudgesConfig {waits_for_workflows: true})
@@ -187,7 +188,7 @@ type Ended = Final(TextAnswer) | Failed(Failure) | Cancelled(Unit)
 let ended = output<Ended>("ended")
 let ways = ["Final", "Failed", "Cancelled"]
 let end = subgraph(ended, map(|way| => input_alternative(way, ended, way), ways), [])
-compile_topology(|graph| => add_edges(graph, concat([
+compile(|graph| => add_edges(graph, concat([
   edge(from("task", "Read the notes."), "text", reader, "Prompt"),
   edge(from("hint", "They are in notes.txt."), "text", reader, "Nudge"),
 ], map(|way| => edge(reader, way, end, way), ways))))"#,

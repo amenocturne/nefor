@@ -126,7 +126,7 @@ fn nefor_book_fences_match_compiler() {
 fn entry_source<'a>(chapter: &str, source: &'a str) -> Option<std::borrow::Cow<'a, str>> {
     let first = source.lines().next().unwrap_or_default();
     let entry = match (chapter, first) {
-        ("01. MAG's Place Inside Nefor.md", "import nefor.{compile_graph}" | "import nefor.{Graph, add_edges, compile_topology, edge}" | "import nefor.graph.{}" | "type Program {") => return None,
+        ("01. MAG's Place Inside Nefor.md", "import nefor.{>>>, compile_graph}" | "type Program {") => return None,
         ("03. Hierarchical Composition.md", "import agents.{}") => return None,
         ("03. Hierarchical Composition.md", "import core.types.{Either, Option}") => "artifact(())",
         ("04. Development Workflows.md", "import nefor.{>>>, ProcessResult, ShellScriptParams, Timeout, by_exit_code, exit, script}") => "import nefor.{compile_graph}\ncompile_graph(setup)",
