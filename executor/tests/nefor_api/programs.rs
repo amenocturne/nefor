@@ -163,9 +163,10 @@ fn a_socket_carries_lines_both_ways_and_says_once_that_it_closed() {
           end)
           for _, wrong in ipairs { "no newline", "two\nlines\n" } do
             local ok, err = write(wrong)
-            assert(ok == false and #err > 0)
+            assert(ok == nil and #err > 0)
           end
-          assert(write("é\n") and write("second\n"))
+          local ok, err = write("é\n")
+          assert(ok == true and err == nil and write("second\n"))
         "#,
         |listener| {
             let (mut socket, _) = listener.accept().unwrap();

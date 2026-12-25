@@ -1,9 +1,10 @@
 //! `nefor.process.connect_unix_lines`: lines over a Unix socket.
 //!
 //! `connect_unix_lines(path, on_line, on_closed)` returns `write(line)`, which
-//! queues one line. A connection that can't be made or is lost is reported once,
-//! to `on_closed` with the reason. Lines not yet sent by then are lost, and so
-//! is a line written before Lua hears of it.
+//! queues one line and returns true, or nil and the reason. A connection that
+//! can't be made or is lost is reported once, to `on_closed` with the reason.
+//! Lines not yet sent by then are lost, and so is a line written before Lua
+//! hears of it.
 
 use std::{convert::Infallible, io, path::PathBuf, sync::Arc};
 
@@ -57,10 +58,10 @@ pub(super) fn install(
         lua.create_function(move |_, line: mlua::String| {
             let line = line.as_bytes();
             if !line.ends_with(b"\n") || line[..line.len() - 1].contains(&b'\n') {
-                return Ok((false, Some("expected one LF-terminated line")));
+                return Ok(Err("expected one LF-terminated line"));
             }
             let _ = send.send(line.to_vec());
-            Ok((true, None))
+            Ok(Ok(true))
         })
     };
     process.set("connect_unix_lines", lua.create_function(connect)?)

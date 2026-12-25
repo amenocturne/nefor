@@ -71,7 +71,7 @@
 
 ---@class nefor.process
 ---@field after fun(milliseconds: integer, callback: fun()): fun() call it later; the function it returns cancels that
----@field connect_unix_lines fun(path: string, on_line: fun(line: string), on_closed: fun(reason: string)): fun(line: string) lines over a Unix socket. The function it returns writes; a line must end with "\n"
+---@field connect_unix_lines fun(path: string, on_line: fun(line: string), on_closed: fun(reason: string)): fun(line: string): true?, string? lines over a Unix socket. The function it returns writes; a line must end with "\n"
 
 -- Files, JSON and the log --------------------------------------------------------------
 

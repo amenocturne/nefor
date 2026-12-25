@@ -14,7 +14,7 @@ nefor = { json = json, process = { connect_unix_lines = function(channel, on_lin
   receive, closed = on_line, on_closed
   return function(line)
     written = line
-    if enqueue_error then return false, enqueue_error end
+    if enqueue_error then return nil, enqueue_error end
     return true
   end
 end } }
