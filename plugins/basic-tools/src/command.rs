@@ -10,8 +10,7 @@ use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use serde_json::{json, Map, Value};
-use tokio::io::AsyncWriteExt;
-use tokio::process::{Child, ChildStdin};
+use tokio::process::Child;
 use tokio::sync::oneshot;
 
 use crate::error::{object, ToolError};
@@ -23,7 +22,6 @@ pub(crate) struct Command {
     arguments: Vec<String>,
     cwd: String,
     timeout: Option<Duration>,
-    stdin: Option<String>,
 }
 
 /// Why a command was killed.
@@ -78,11 +76,6 @@ impl Command {
             cwd: non_empty(tool, args, "cwd")?,
             timeout: timeout(args.get("timeout"))
                 .map_err(|problem| ToolError::bad_args(tool, problem))?,
-            stdin: match args.get("stdin") {
-                None | Some(Value::Null) => None,
-                Some(Value::String(stdin)) => Some(stdin.clone()),
-                Some(_) => return Err(ToolError::bad_args(tool, "`stdin` must be a string")),
-            },
         })
     }
 
@@ -114,7 +107,6 @@ impl Command {
         let mut printed = pin!(printed(
             follow(stdout, "stdout", call, most_output),
             follow(stderr, "stderr", call, most_output),
-            feed(child.stdin.take(), self.stdin),
         ));
         let mut output = None;
         let stopped = tokio::select! {
@@ -154,14 +146,10 @@ impl Command {
 
     fn spawn(&self) -> Result<Child, ToolError> {
         let mut command = tokio::process::Command::new(&self.program);
-        let stdin = match self.stdin {
-            Some(_) => Stdio::piped(),
-            None => Stdio::null(),
-        };
         command
             .args(&self.arguments)
             .current_dir(&self.cwd)
-            .stdin(stdin)
+            .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .process_group(0)
@@ -242,21 +230,11 @@ async fn stopped(cancelled: oneshot::Receiver<()>, timeout: Option<Duration>) ->
 async fn printed(
     stdout: impl Future<Output = io::Result<String>>,
     stderr: impl Future<Output = io::Result<String>>,
-    fed: impl Future<Output = io::Result<()>>,
 ) -> Result<(String, String), ToolError> {
-    let (stdout, stderr, fed) = tokio::join!(stdout, stderr, fed);
+    let (stdout, stderr) = tokio::join!(stdout, stderr);
     let stdout = stdout.map_err(process_io("reading stdout"))?;
     let stderr = stderr.map_err(process_io("reading stderr"))?;
-    fed.map_err(process_io("writing stdin"))?;
     Ok((stdout, stderr))
-}
-
-/// Closes the pipe afterwards.
-async fn feed(pipe: Option<ChildStdin>, text: Option<String>) -> io::Result<()> {
-    if let (Some(mut pipe), Some(text)) = (pipe, text) {
-        pipe.write_all(text.as_bytes()).await?;
-    }
-    Ok(())
 }
 
 fn process_io(doing: &'static str) -> impl Fn(io::Error) -> ToolError {

@@ -27,14 +27,14 @@ fn ended(stdout: &str, stderr: &str, code: i32) -> Value {
 fn a_program_gets_its_arguments_as_they_are_and_its_failure_is_a_result() {
     let mut program = Program::start();
     let cwd = program.folder.path("home");
-    let script = "printf '%s|%s|' \"$@\"; pwd; cat; printf err >&2; exit 7";
+    let script = "printf '%s|%s|' \"$@\"; pwd; printf err >&2; exit 7";
     let args = json!({"argv": ["/bin/sh", "-c", script, "sh", "a  $b", ""], "cwd": cwd,
-        "stdin": "Ж in", "timeout": {"present": true, "milliseconds": 30000}});
+        "timeout": {"present": true, "milliseconds": 30000}});
     assert_eq!(
         program.ask("process.exec", args).unwrap(),
-        ended(&format!("a  $b||{cwd}\nЖ in"), "err", 7)
+        ended(&format!("a  $b||{cwd}\n"), "err", 7)
     );
-    // Without a text its input is empty, and the program's own is not touched.
+    // Its input is empty, and the program's own is not touched.
     assert_eq!(
         program.run("cat; echo $0").unwrap(),
         ended("/bin/sh\n", "", 0)
@@ -92,11 +92,6 @@ fn a_call_must_say_what_to_run_and_where_and_how_long() {
         ("shell.script", json!({"script": 1}), no_script),
         ("shell.script", json!({"cwd": ""}), no_cwd),
         ("process.exec", json!({"cwd": null}), no_cwd),
-        (
-            "shell.script",
-            json!({"stdin": 1}),
-            "`stdin` must be a string",
-        ),
         (
             "shell.script",
             json!({"timeout": 5}),

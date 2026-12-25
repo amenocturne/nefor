@@ -32,15 +32,14 @@ An answer has `output` or `error`. A command also writes what it prints while it
   `{ type = "media", media_type, filename, data }` with the data in base64.
 - **`write_file`** `{ path, new_string, old_string? }`: writes the whole file, or
   replaces the one place in it that has `old_string`.
-- **`process.exec`** `{ argv, cwd, timeout, stdin? }`: runs a program with these arguments, no
-  shell.
-- **`shell.script`** `{ script, cwd, timeout, stdin? }`: runs `/bin/sh -c script`. For Bash,
+- **`process.exec`** `{ argv, cwd, timeout }`: runs a program with these arguments, no shell.
+- **`shell.script`** `{ script, cwd, timeout }`: runs `/bin/sh -c script`. For Bash,
   run `/bin/bash` with `process.exec`.
 - **`capability.cancel`**: stops the command with this `id`, and all it has started.
 
-`timeout` is `{ present, milliseconds }`; without one, the command may run forever. The
-result of a command has `stdout`, `stderr` and `termination`, an exit code or a signal. An exit
-code other than 0 is a result, not an error.
+A command has no input. `timeout` is `{ present, milliseconds }`; without one, the command may
+run forever. The result of a command has `stdout`, `stderr` and `termination`, an exit code or a
+signal. An exit code other than 0 is a result, not an error.
 
 ## Limits
 

@@ -231,7 +231,7 @@ end
 do -- a command says what it prints, and can be stopped, once, by who started it
   fresh()
   for _, command in ipairs { { "shell.script", { script = "cat", cwd = "/p", timeout = { present = true, milliseconds = 100 }, stdin = "in" } },
-    { "process.exec", { argv = { "cat" }, cwd = "/p", timeout = NO_TIMEOUT, stdin = "in" } } } do
+    { "process.exec", { argv = { "cat" }, cwd = "/p", timeout = NO_TIMEOUT } } } do
     act("one", "command", command[1], command[2])
     local line = files.last()
     eq({ line.operation, line.args }, command)
