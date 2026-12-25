@@ -324,7 +324,7 @@ local sequence = 0
 local function execute(id, name, args, fields)
   sequence = sequence + 1
   local body = { kind = "basic-tools.file.execute", id = id, sequence = sequence, name = name, args = args, subscribed = true,
-    from = "node", invocation = { actor_id = "node", capability_id = id } }
+    from = "node", invocation = { session_id = "s", actor_id = "node", capability_id = id } }
   for key, value in pairs(fields or {}) do body[key] = value end
   says("mag", body)
 end
@@ -364,6 +364,10 @@ do -- what is read goes to MAG without being saved twice; the bus carries only a
   before = #sent
   files.answers("the text")
   eq(#sent, before)
+
+  execute("long", "read_file", { path = "x" })
+  files.answers(("x"):rep(40 * 1024))
+  has(answer("long").output_path, nefor.fs.data_root() .. "/tool-results/s/")
 end
 
 do -- with a place to leave it, MAG gets what was read there
@@ -655,7 +659,7 @@ do -- a result that is too long for a model goes to a file; a second one of the 
     paths[i] = result.output_path
     eq({ result.name, result.full_tool_output_path }, { "read_file", paths[i] })
     has(result.output, "[Output written to " .. paths[i] .. "; 40960 bytes; truncated preview below]\n\n" .. letter:rep(4096) .. "\n\n")
-    has(paths[i], nefor.fs.data_root() .. "/tool-results/_unscoped/")
+    has(paths[i], nefor.fs.data_root() .. "/tool-results/s/")
     local file <close> = assert(io.open(paths[i]))
     eq(file:read("a"), letter:rep(40 * 1024))
   end

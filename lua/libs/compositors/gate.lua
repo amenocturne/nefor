@@ -119,7 +119,7 @@ function M.new(name, command, opts)
 
   local function from_gate(body)
     if body.kind == tool_protocol.result.kind then
-      output_dump.shorten(body)
+      output_dump.shorten(body, session_id)
     elseif tool_protocol.has_addressed_kind(body.kind, tool_protocol.invoke)
         and body.invocation and bindings.validate(body.invocation) then
       publish_projects(body, body.name, function() end)

@@ -81,7 +81,7 @@ function M.basic_actor_spec(options)
 
   local calls = {}      -- the calls that wait for an action, by the action's id
   local action_ids = {} -- … and those ids, by the call's
-  local file_calls = {} -- the calls of MAG that have no result yet: { name, subscribed }
+  local file_calls = {} -- the calls of MAG that have no result yet: { name, subscribed, session_id }
   local mag_lost = false
 
   local function forget(call)
@@ -141,7 +141,7 @@ function M.basic_actor_spec(options)
   local function publish_file_result(call, body)
     if not call.subscribed then return end
     body.name = call.name
-    output_dump.shorten(body)
+    output_dump.shorten(body, call.session_id)
     if call.name ~= "read_file" or not options.file_replies then
       return envelope.emit_as(name, nil, body)
     end
@@ -192,7 +192,7 @@ function M.basic_actor_spec(options)
     if body.sequence <= last_sequence or not FILE_TOOLS[body.name]
         or invocation.actor_id ~= body.from or invocation.capability_id ~= body.id then return end
     last_sequence = body.sequence
-    file_calls[body.id] = { name = body.name, subscribed = body.subscribed }
+    file_calls[body.id] = { name = body.name, subscribed = body.subscribed, session_id = invocation.session_id }
     local dispatch = { body = body, ready = false }
     dispatches[#dispatches + 1] = dispatch
     local function go_on()

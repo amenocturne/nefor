@@ -40,13 +40,13 @@ local function beginning_of(text, path)
 end
 
 -- `result` is the body of a `tool.result`. An output that is too long becomes its beginning,
--- and `output_path` says where all of it is.
-function M.shorten(result)
+-- and `output_path` says where all of it is: in the folder of the session, if that is known.
+function M.shorten(result, session_id)
   local text = result.output
   if text == nil or image_media.is_image_media(text) then return end
   if type(text) ~= "string" then text = nefor.json.encode(text) end
   if not M.too_long(text) then return end
-  local path, err = M.save("_unscoped", result.id, text)
+  local path, err = M.save(session_id or "_unscoped", result.id, text)
   if not path then
     return nefor.log.warn("a long tool result could not be written to a file; the model gets all of it",
       { tool_id = result.id, error = err })
