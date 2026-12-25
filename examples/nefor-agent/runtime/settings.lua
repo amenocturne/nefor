@@ -185,7 +185,7 @@ function M.resolve(defaults, catalog, launch)
     set(name, value, "config/settings.lua")
   end
   for name in pairs(CHECKS) do
-    if defaults[name] == nil then return invalid("config/settings.lua", ("`%s` is missing"):format(name)) end
+    if defaults[name] == nil and name ~= "reasoning_effort" then return invalid("config/settings.lua", ("`%s` is missing"):format(name)) end
   end
 
   for name, variable in pairs(ENVIRONMENT) do

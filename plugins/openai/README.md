@@ -49,8 +49,9 @@ use `arguments = { "--auth-header", "Its-Header" }`.
   `usage.extensions`.
 - **What the model can't do** makes the request fail at once. The `code` of `failed` is then
   `tools_unsupported`, `thinking_unsupported` or `effort_unsupported`, and the `message` is what
-  the service said. With the `reasoning_effort` `none` the request says nothing about thinking,
-  so a model that thinks by itself still does.
+  the service said.
+- **The `reasoning_effort`** is sent as it is, also `none`: a model that thinks by itself stops
+  only when it is told. Without one, the request says nothing about thinking.
 - **A slow reader** loses nothing: the program reads on from the service when its own output has
   been read.
 

@@ -114,9 +114,12 @@ local function explain_refusal(request, body)
   local advice
   if body.code == "tools_unsupported" then
     advice = ("%s can't use tools, and this agent needs them. Choose another model."):format(request.model)
-  elseif body.code == "thinking_unsupported" and request.reasoning_effort ~= "none" then
+  elseif body.code == "thinking_unsupported" and request.reasoning_effort == "none" then
+    advice = ("%s can't think, and its service takes no effort for it, not even `none`. Choose another model, or take "
+      .. "`reasoning_effort` out of config/settings.lua and start a new session."):format(request.model)
+  elseif body.code == "thinking_unsupported" then
     advice = ("%s can't think. Choose the effort `none`."):format(request.model)
-  elseif body.code == "thinking_unsupported" or body.code == "effort_unsupported" then
+  elseif body.code == "effort_unsupported" then
     advice = ("%s doesn't have the effort `%s`. Choose another one."):format(request.model, request.reasoning_effort)
   end
   if advice then body.message = advice .. "\n" .. body.message end

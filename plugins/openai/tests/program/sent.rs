@@ -193,16 +193,15 @@ async fn what_the_model_cannot_do_fails_with_a_code() {
     }
 }
 
+/// Without the field, a model that thinks by itself still would.
 #[tokio::test]
-async fn the_effort_none_says_nothing_about_thinking() {
+async fn the_effort_none_is_sent() {
     let mut program = Program::start().await;
-    for (effort, sent) in [("none", None), ("low", Some("low"))] {
-        let request = json!({"reasoning_effort": effort});
+    for (request, sent) in [
+        (json!({"reasoning_effort": "none"}), Some("none".into())),
+        (json!({}), None),
+    ] {
         let (asked, _) = program.converse(request, &[Answer::Whole(says("x"))]).await;
-        let body = asked[0].json();
-        let field = body
-            .get("reasoning_effort")
-            .map(|effort| effort.as_str().unwrap());
-        assert_eq!(field, sent);
+        assert_eq!(asked[0].json().get("reasoning_effort"), sent.as_ref());
     }
 }

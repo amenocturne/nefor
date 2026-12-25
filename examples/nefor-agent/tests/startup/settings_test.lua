@@ -101,6 +101,16 @@ runs({ variables = { NEFOR_DEFAULT_MODEL = "variable" } }, "mock-plugin", "varia
 runs({ variables = { NEFOR_DEFAULT_MODEL = "variable" }, own = 'return { model = "own" }' }, "mock-plugin", "own")
 runs({ own = 'return { model = "own" }', launch = { provider = "chatgpt", model = "asked" } }, "chatgpt", "asked")
 
+-- Only the effort can be left out.
+local function without(name)
+  local rest = with {}
+  rest[name] = nil
+  return settings.resolve(rest, catalog, {})
+end
+assert(without("reasoning_effort").reasoning_effort == nil)
+local _, missing = without("limits")
+assert(missing.message == "config/settings.lua: `limits` is missing")
+
 -- Another place can change one limit alone.
 local limits = runs({ own = "return { limits = { result_bytes = 5 } }" }, "mock-plugin", "mock-model").limits
 assert(limits.result_bytes == 5 and limits.round_bytes == defaults.limits.round_bytes)

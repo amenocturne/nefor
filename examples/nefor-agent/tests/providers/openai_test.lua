@@ -141,7 +141,9 @@ assert(refusal("thinking_unsupported", "high") == "small can't think. Choose the
 assert(refusal("tools_unsupported", "none")
   == "small can't use tools, and this agent needs them. Choose another model.\nHTTP 400: no")
 assert(refusal("effort_unsupported", "none") == "small doesn't have the effort `none`. Choose another one.\nHTTP 400: no")
-assert(refusal("thinking_unsupported", "none") == refusal("effort_unsupported", "none"))
+assert(refusal("thinking_unsupported", "none")
+  == "small can't think, and its service takes no effort for it, not even `none`. Choose another model, or take "
+  .. "`reasoning_effort` out of config/settings.lua and start a new session.\nHTTP 400: no")
 assert(refusal(nil, "high") == "HTTP 400: no")
 
 -- The notice of a full context counts as read only when the model gets it.

@@ -25,8 +25,7 @@
 --                      result of a call has its `tool_call_id`.
 --   model              if not the one given to `start`
 --   tools              { name, description, parameters }, the parameters as JSON schema
---   reasoning_effort   with "none" the request says nothing about thinking
---   output_schema
+--   reasoning_effort, output_schema
 --   additions          fields for the service that nothing here knows
 --
 -- and calls `on_event` with these events, by their `kind`:

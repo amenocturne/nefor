@@ -32,7 +32,9 @@ return {
     ["mock-plugin"] = "mock-model",
     chatgpt = "gpt-5.6-sol",
   },
-  reasoning_effort = "xhigh", -- none, low, medium, high or xhigh
+  -- How much the model thinks: none, low, medium, high or xhigh. Some services refuse any
+  -- effort for a model that can't think. Without this line they aren't told one.
+  reasoning_effort = "xhigh",
   -- When a long conversation is shortened by itself, the lead's and that of an agent in a
   -- workflow, which has its own context. { kind = "Disabled" } leaves the lead's to
   -- /compact. With { soft_percent = 60, step_percent = 10, hard_percent = 90 } the model
