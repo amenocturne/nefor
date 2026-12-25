@@ -6,7 +6,7 @@
 --   (limits)               how much of a tool result a model gets to see
 --   MAG                    config/mag-authoring.lua, introduced by reasoners.md
 --   skills, folder         what there is to load, and where nefor was started
-local limits = require("libs.model-context-policy")
+local model_context = require("libs.model-context")
 
 local M = {}
 
@@ -20,16 +20,18 @@ local function read(root, name)
   return text
 end
 
--- The role prompts, without what is only known when an agent starts.
-function M.load(root)
+-- The role prompts, without what is only known when an agent starts. `limits` are those of
+-- config/settings.lua.
+function M.load(root, limits)
   local shared, prompts = read(root, "shared"), {}
+  local context = model_context.new(limits)
   for _, role in ipairs({ "lead", "worker" }) do
-    prompts[role] = limits.inject_before_tools(read(root, role) .. "\n\n---\n\n" .. shared .. "\n")
+    prompts[role] = context.explain_in(read(root, role) .. "\n\n---\n\n" .. shared .. "\n")
   end
   return prompts
 end
 
-local function build(root, packages, skills)
+local function build(root, packages, skills, limits)
   local authoring = require("config.mag-authoring") { mag = packages.mag, nefor = packages.nefor .. "/mag", example = root }
   -- Where an `import` in a workflow looks, in this order. The compiler and the prompt use
   -- the same folders.
@@ -52,7 +54,7 @@ local function build(root, packages, skills)
   }
   if err then return nil, err end
 
-  local prompts = M.load(root)
+  local prompts = M.load(root, limits)
   prompts.toolsets = docs.selected_toolsets
   prompts.workflow_tool = docs.workflow_tool
   prompts.module_roots = {}
@@ -74,8 +76,8 @@ end
 
 -- `packages` say where MAG and nefor's MAG library are, and `skills.context()` lists the
 -- skills an agent can load. A file that is missing or malformed is an error.
-function M.new(root, packages, skills)
-  local ok, prompts, err = pcall(build, root, packages, skills)
+function M.new(root, packages, skills, limits)
+  local ok, prompts, err = pcall(build, root, packages, skills, limits)
   if not ok then return nil, { code = "invalid_prompts", message = tostring(prompts) } end
   return prompts, err
 end

@@ -143,8 +143,11 @@ async fn spawn_tool_gate() -> Child {
 
 async fn spawn_basic_tools() -> Child {
     tokio::process::Command::new(prepared_binary("basic-tools"))
-        .arg("--read-file-max-bytes")
-        .arg("32768")
+        .args(["--read-file-max-bytes", "32768"])
+        .args(["--edit-file-max-bytes", "32768"])
+        .args(["--image-file-max-bytes", "32768"])
+        .args(["--sent-image-max-bytes", "32768"])
+        .args(["--command-output-max-bytes", "32768"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())

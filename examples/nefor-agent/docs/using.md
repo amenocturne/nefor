@@ -3,8 +3,9 @@
 Type a message and press `Enter`; `Shift+Enter` makes a new line. `/help`, or `?` in an empty
 prompt, lists all keys, and typing `/` lists the commands.
 
-- **`@path`** puts a text file into your message, up to 16 KiB of it. `Tab` completes the path,
-  which is relative to the folder nefor was started in.
+- **`@path`** puts a text file into your message, or the beginning of a long one
+  (`mentioned_file_bytes` in the settings). `Tab` completes the path, which is relative to the
+  folder nefor was started in.
 - **Pictures** from the clipboard are pasted with `Ctrl+V`: nefor saves the picture and
   writes its path into the prompt, and an agent looks at it with `read_image`.
 - **Selecting** text with the mouse copies it. A click on a link opens it in the browser.

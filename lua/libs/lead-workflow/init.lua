@@ -96,7 +96,7 @@ local OPTIONS = {
   tool_gate = "string", current_session_id = "function", sessions_root = "string",
   dependency_module_roots = "strings?", project_build = "table?",
   resolve_model_snapshot = "function", decide_capability = "function",
-  agent_system = "string?", compose_context = "function?",
+  max_result_bytes = "number", agent_system = "string?", compose_context = "function?",
 }
 
 -- `opts`:
@@ -111,6 +111,8 @@ local OPTIONS = {
 --   decide_capability        (capability, policy, args) -> `safe`, or `unsure` or
 --                            `denied` and why: what running a command or making a
 --                            worktree means to this config.
+--   max_result_bytes         how much of what a workflow returned its agent reads; a longer
+--                            result goes to a file.
 --   agent_system             the prompt every agent of a workflow starts with.
 --   compose_context          (prompt, opts) -> that agent's whole prompt.
 local function new(opts)
@@ -438,7 +440,7 @@ local function new(opts)
   -- A model reads at most so much at once. A longer result is written to a file,
   -- whole, and what the model reads names it.
   local function long_result_file(run, text)
-    if not text or not output_file.too_long(text) then return nil end
+    if not text or #text <= opts.max_result_bytes then return nil end
     local path, reason = output_file.save(session_id(), run.run_id, text)
     if not path then
       nefor.log.warn("lead-workflow: could not write the full workflow result", { run_id = run.run_id, error = reason })
@@ -456,7 +458,7 @@ local function new(opts)
     local path = long_result_file(run, message.output)
     if path then
       local before, _, rest = result_text.deferred_parts(message)
-      local room = model_context.ITEM_LIMIT - #before - #rest
+      local room = opts.max_result_bytes - #before - #rest
       if room > 0 then
         message.output = model_context.render_tool_text_at_budget({ value = message.output, output_path = path }, room)
       end

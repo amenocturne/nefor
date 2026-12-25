@@ -13,7 +13,6 @@ local M = {}
 
 local NAMES = { "AGENTS.md", "CLAUDE.md" }
 local IS_INSTRUCTION_FILE = { ["AGENTS.md"] = true, ["CLAUDE.md"] = true }
-local MOST_FILES = 50
 -- Outside Git nothing says where a project ends.
 local LEVELS_UP, LEVELS_DOWN = 5, 4
 
@@ -115,6 +114,7 @@ end
 --   git_root(folder, done)                      asks Git for the repository of a folder:
 --                                               `done(root)`, without one if there is none, or
 --                                               `done(nil, err)` (git-root.lua)
+--   most_files                                  how many files an agent is told of at once
 --   on_learned(principal, kind, path, scope)    optional: what an agent knows now, for
 --                                               `restore_memory` when a session is opened again
 function M.new(opts)
@@ -161,8 +161,8 @@ function M.new(opts)
     local read = options.principal and memory(options.principal).read or {}
     local paths = files_below(scope.root, scope.depth)
     local found = { root = scope.root, scope = scope.scope, total = #paths, files = {} }
-    found.truncated = #paths > MOST_FILES
-    for i = 1, math.min(#paths, MOST_FILES) do
+    found.truncated = #paths > opts.most_files
+    for i = 1, math.min(#paths, opts.most_files) do
       found.files[i] = { relative_path = relative(scope.root, paths[i]), read = read[paths[i]] == true }
     end
     return found

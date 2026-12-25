@@ -66,7 +66,8 @@ local params = { schema = { version = 2, root = { kind = "list", item = { kind =
 -- asked about the type.
 local function play(answers)
   local queue, requests, checks, ended = {}, 0, 0, nil
-  local model = require("nodes.model_turn").new(function(body) queue[#queue + 1] = body end, {}, 2)
+  local model = require("nodes.model_turn").new(function(body) queue[#queue + 1] = body end, {},
+    require("libs.model-context").new { result_bytes = 32 * 1024, round_bytes = 96 * 1024 }, 2)
   local function fire(id, constructor, value)
     model { kind = "mag.model_turn", run_id = "run", node_id = "test", firing_id = id, context = { scope = "scope" },
       params = params, input = { constructor = constructor, value = value } }

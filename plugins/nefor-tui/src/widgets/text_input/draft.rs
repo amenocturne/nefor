@@ -5,9 +5,6 @@ use std::ops::Range;
 
 use unicode_segmentation::UnicodeSegmentation;
 
-/// How many edits can be undone. Each keeps a copy of the text.
-const MAX_UNDO: usize = 128;
-
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Draft {
     pub(crate) text: String,
@@ -87,7 +84,7 @@ fn is_in_word(letter: &str) -> bool {
     letter.starts_with(|ch: char| ch.is_alphanumeric() || ch == '_')
 }
 
-/// The drafts before and after the current one.
+/// The drafts before and after the current one, until it is sent.
 #[derive(Debug, Default)]
 pub(super) struct History {
     undo: Vec<Draft>,
@@ -99,9 +96,6 @@ impl History {
     pub(super) fn replace(&mut self, draft: &mut Draft, range: Range<usize>, text: &str) -> bool {
         if range.is_empty() && text.is_empty() {
             return false;
-        }
-        if self.undo.len() == MAX_UNDO {
-            self.undo.remove(0);
         }
         self.undo.push(draft.clone());
         self.redo.clear();

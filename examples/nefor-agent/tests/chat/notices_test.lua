@@ -45,7 +45,7 @@ do -- of several notices the first is shown, each for its time
 end
 
 do -- a mistake in how an entry is drawn costs that entry, and is reported once
-  local spec = require("frontend.terminal_chat").new {}
+  local spec = require("frontend.terminal_chat").new { limits = { mentioned_file_bytes = 1, remembered_prompts = 1 } }
   local state = spec.update(spec.initial_state, { kind = "sessions.session_start", session_id = "s" })
   for i, title in ipairs { "before", {}, "after" } do
     state = spec.update(state, { kind = "chat.error.append", title = i == 2 and "replaced below" or title, message = "fine" })

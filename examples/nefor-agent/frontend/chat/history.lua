@@ -3,18 +3,19 @@
 
 local codec = require("frontend.chat.input_history_codec")
 
-local M = { INPUT_HISTORY_MAX = 50 }
+local M = {}
 
 local function history_path()
   return nefor.fs.data_root() .. "/input-history"
 end
 
-function M.load()
+-- At most `most` of them.
+function M.load(most)
   local file = io.open(history_path(), "r")
   if not file then return {} end
   local prompts = {}
   for line in file:lines() do
-    if #prompts == M.INPUT_HISTORY_MAX then break end
+    if #prompts == most then break end
     if line ~= "" then prompts[#prompts + 1] = codec.decode_line(line) end
   end
   file:close()
@@ -26,7 +27,7 @@ end
 function M.persist(prompts)
   local file = io.open(history_path(), "w")
   if not file then return end
-  for i = 1, math.min(#prompts, M.INPUT_HISTORY_MAX) do file:write(codec.encode_line(prompts[i]), "\n") end
+  for _, prompt in ipairs(prompts) do file:write(codec.encode_line(prompt), "\n") end
   file:close()
 end
 

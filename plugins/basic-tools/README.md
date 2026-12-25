@@ -26,11 +26,10 @@ An answer has `output` or `error`. A command also writes what it prints while it
 ## Operations
 
 - **`read_file`** `{ path, cwd?, offset?, max_bytes? }`: a text file or a part of it, as UTF-8.
-  If there is more, the answer ends with the offset to go on from. `--read-file-max-bytes` is
-  the most one call can ask for. Folders, devices and binary files are errors.
+  If there is more, the answer ends with the offset to go on from. Folders, devices and binary
+  files are errors.
 - **`read_image`** `{ path, cwd? }`: PNG, JPEG, GIF or WebP, recognised by its bytes, as
-  `{ type = "media", media_type, filename, data }` with the data in base64. A picture over
-  5 MiB is made smaller; one over 50 MiB is an error.
+  `{ type = "media", media_type, filename, data }` with the data in base64.
 - **`write_file`** `{ path, new_string, old_string? }`: writes the whole file, or
   replaces the one place in it that has `old_string`.
 - **`process.exec`** `{ argv, cwd, timeout, stdin? }`: runs a program with these arguments, no
@@ -41,8 +40,18 @@ An answer has `output` or `error`. A command also writes what it prints while it
 
 `timeout` is `{ present, milliseconds }`; without one, the command may run forever. The
 result of a command has `stdout`, `stderr` and `termination`, an exit code or a signal. An exit
-code other than 0 is a result, not an error. Of a stream longer than 1 MiB, the first and last
-512 KiB are kept, and the number of bytes left out is noted between them.
+code other than 0 is a result, not an error.
+
+## Limits
+
+Whoever starts the program says how much is too much. Each of these has to be given:
+
+- **`--read-file-max-bytes`**: the most one `read_file` can ask for.
+- **`--edit-file-max-bytes`**: the largest file in which `write_file` replaces `old_string`.
+- **`--image-file-max-bytes`**: the largest picture that `read_image` opens.
+- **`--sent-image-max-bytes`**: a larger picture is made smaller until it fits.
+- **`--command-output-max-bytes`**: of a longer stream of a command, the first and the last half
+  of so many bytes are kept, and the number of bytes left out is noted between them.
 
 ## Writing after a question
 

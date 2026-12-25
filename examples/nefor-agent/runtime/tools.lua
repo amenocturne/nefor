@@ -16,7 +16,6 @@
 --
 -- To add a tool of your own, see tools.lua.
 local compositor = require("libs.compositors.tools")
-local policy = require("libs.model-context-policy")
 local tool = require("libs.tool")
 
 local M = {}
@@ -28,7 +27,7 @@ local function command_judge(settings, classifier)
     classifier = classifier,
     classifier_args = require("config.classifier"),
     command_fastpaths = {}, -- config/classifier.lua says it all
-    submit = require("libs.tool-validator.local-process").submit(nefor.spawn, nefor.process.after, settings.classifier_timeout_ms),
+    submit = require("libs.tool-validator.local-process").submit(nefor.spawn, nefor.process.after, settings.limits.classifier_ms),
   }
 end
 
@@ -86,7 +85,7 @@ function M.new(opts)
     binary = opts.binaries["basic-tools"],
     actions = actions,
     gate = names.gate,
-    max_read_bytes = policy.item_limit,
+    limits = settings.limits,
     prepared_writes = require("runtime.write_folders").new(folder, settings.write_folders),
     before_dispatch = announce_folder,
     file_replies = file_replies,
@@ -96,12 +95,13 @@ function M.new(opts)
   -- It finds the instruction files of a folder.
   local instructions = require("libs.read-only-tools").build {
     gate = names.gate, instruction_cwd = folder, instruction_actions = names.actions,
+    most_instruction_files = settings.limits.instruction_files,
     include = { "discover_instruction_files" },
   }
   actors[#actors + 1] = instructions
 
   local own = tool.actor { gate = names.gate, source = tool.source {
-    name = "own-tools", tools = require("tools")(settings, policy.item_limit),
+    name = "own-tools", tools = require("tools")(settings, settings.limits.result_bytes),
   } }
   actors[#actors + 1] = own
 
@@ -110,6 +110,7 @@ function M.new(opts)
     { opts.binaries["tool-gate"], "--file-tool-source", names.files }, {
       session_id = opts.session_id,
       cwd = folder,
+      limits = settings.limits,
       actions = names.actions,
       publish_action_scope = opts.projects_have_skills,
       -- The folder a command works in is the one it names.

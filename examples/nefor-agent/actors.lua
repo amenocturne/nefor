@@ -54,7 +54,7 @@ return function(root, packages, programs, settings, providers, launch, sessions)
   local prompts
   prompts, err = require("runtime.prompts").new(root, packages, {
     context = function() return skills.context(settings.skills_folders, folder) end,
-  })
+  }, settings.limits)
   if err then return nil, err end
   agent.module_roots = prompts.module_roots
   local compiler_cache = { cache_dir = nefor.fs.data_root() .. "/mag/cache" }
@@ -105,6 +105,7 @@ return function(root, packages, programs, settings, providers, launch, sessions)
     compose_context = prompts.compose,
     resolve_model_snapshot = snapshot,
     decide_capability = tools.judge,
+    max_result_bytes = settings.limits.result_bytes,
     dependency_module_roots = prompts.module_roots,
     project_build = compiler_cache,
     sessions_root = settings.sessions_folder,
@@ -146,7 +147,7 @@ return function(root, packages, programs, settings, providers, launch, sessions)
   }, settlements, tools.file_replies)
   add(agent.mag)
   add(table.unpack(require("nodes")(agent.mag, ACTIONS, require("nodes.turn.tools").registered(sources),
-    settings.max_invalid_answers)))
+    settings.limits)))
 
   -- === Conversations ===
 

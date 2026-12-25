@@ -39,9 +39,6 @@ return {
   -- at 90% it happens. Only ChatGPT can do it. With another provider every request would
   -- fail, so nefor doesn't start with one, and /model shouldn't switch to one.
   compaction_policy = { kind = "Disabled" },
-  -- A model can write a tool call whose arguments aren't valid JSON. It is told so and
-  -- tries again. After this many such answers in a row, the turn ends with an error.
-  max_invalid_answers = 5,
 
   -- === Skills and sessions ===
 
@@ -63,7 +60,34 @@ return {
   open_worktree = { "unsure", "it opens a Git worktree outside the session" },
   -- Which commands are safe is said in config/classifier.lua.
 
-  -- === Waiting ===
+  -- === Limits ===
+  --
+  -- How much is too much. Only how long to wait for a model is elsewhere, in
+  -- config/providers.lua. config/local.lua can change one of them alone:
+  --
+  --   limits = { result_bytes = 64 * 1024 }
 
-  classifier_timeout_ms = 5000, -- for one command; the classifier may load a model first
+  limits = {
+    -- What a model reads. Everything it reads stays in its context.
+    result_bytes = 32 * 1024, -- of one result of a tool or a workflow, and of a file at once;
+                              -- a longer result goes to a file, where it can read on
+    preview_bytes = 4 * 1024, -- of a tool's result that went to a file
+    round_bytes = 96 * 1024,  -- of all results that it gets together
+    mentioned_file_bytes = 16 * 1024, -- of a file that you name with @path
+    instruction_files = 50,   -- how many AGENTS.md and CLAUDE.md of a project it is told of
+
+    -- What the programs take on.
+    command_output_bytes = 1024 * 1024,   -- of what a command prints, the first and the last half
+    edited_file_bytes = 16 * 1024 * 1024, -- the largest file that write_file changes in part
+    image_file_bytes = 50 * 1024 * 1024,  -- the largest picture that read_image opens
+    sent_image_bytes = 5 * 1024 * 1024,   -- a larger one is made smaller; providers refuse it
+
+    -- When to give up.
+    -- A model can write a tool call whose arguments aren't valid JSON. It is told so and
+    -- tries again. After this many such answers in a row, the turn ends with an error.
+    invalid_answers = 5,
+    classifier_ms = 5000, -- for judging one command; the classifier may load a model first
+
+    remembered_prompts = 50, -- for the up arrow, also after a restart
+  },
 }

@@ -48,7 +48,7 @@ return function(opts)
     elseif kind == "conversation.context.compact.request" or kind == "conversation.context.compact.cancel" then
       t.operations[#t.operations + 1] = body
     else t.send(body) end
-  end, registered)
+  end, registered, require("libs.model-context").new { result_bytes = 32 * 1024, round_bytes = 96 * 1024 })
   function t.step(body)
     enqueue(body)
     while #queue > 0 do receive(table.remove(queue, 1)) end

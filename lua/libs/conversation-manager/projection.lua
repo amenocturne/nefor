@@ -3,9 +3,9 @@
 --   the messages on the branch ──> content of each ──> since the last checkpoint
 --
 -- A provider sends what `context` returns. The results of one answer's tool calls share
--- the room that a request has, so a long one is cut (libs/model-context.lua); the facts
--- keep its two ends, which is why the same text comes out in every copy of the
--- conversation. The chat shows it with `result_content` and `tool_result_text`.
+-- the room that a request has, so a long one is cut (libs/model-context.lua). The facts
+-- keep its two ends and the room it got, which is why the same text comes out in every copy
+-- of the conversation. The chat shows it with `result_content` and `tool_result_text`.
 
 local domain = require("libs.conversation-manager.domain")
 local model_context = require("libs.model-context")
@@ -14,36 +14,16 @@ local M = {}
 
 -- === Results of tools ===
 
-local function settled(call)
-  return call.status == "result" or call.status == "error"
-end
-
-local function result_of(call)
-  if call.status == "result" then return call.result end
-  return "[tool error] " .. call.error
-end
-
--- What the model reads of the results that share the room, by the id of the call. How
--- much each gets is known when all results of the answer are in; nothing until then.
-local function shared_results(conversation, answer)
-  local contents, entries, ids = {}, {}, {}
-  for _, id in ipairs(answer.exchange_ids) do
-    local call = conversation.exchange_by_id[id]
-    if not settled(call) then return {} end
-    local entry = { value = result_of(call), original_size = call.original_size, output_path = call.output_path }
-    if call.context_budget then
-      contents[id] = model_context.render_tool_text_at_budget(entry, call.context_budget)
-    else
-      entries[#entries + 1], ids[#ids + 1] = entry, id
-    end
-  end
-  for i, content in ipairs(model_context.project_tool_contents(entries)) do contents[ids[i]] = content end
-  return contents
-end
-
--- What the model reads as the result of a finished call; nothing while that isn't known.
-function M.result_content(conversation, call)
-  return shared_results(conversation, conversation.message_by_id[call.message_id])[call.id]
+-- What the model reads as the result of a call; nothing while there is none. Without a
+-- budget it is all of it: an image, or a short notice in place of a result.
+function M.result_content(call)
+  local value
+  if call.status == "result" then value = call.result
+  elseif call.status == "error" then value = "[tool error] " .. call.error
+  else return nil end
+  if not call.context_budget then return value end
+  local entry = { value = value, original_size = call.original_size, output_path = call.output_path }
+  return model_context.render_tool_text_at_budget(entry, call.context_budget)
 end
 
 -- The text of a result, or nothing and why there is none; and where all of the output
@@ -51,7 +31,7 @@ end
 function M.tool_result_text(conversation, tool_call_id)
   local call = conversation and conversation.exchange_by_tool_call_id[tool_call_id]
   if not call then return nil, "tool_call_not_found" end
-  local content = M.result_content(conversation, call)
+  local content = M.result_content(call)
   if content == nil then return nil, "tool_result_not_settled" end
   if type(content) ~= "string" then return nil, "unsupported_tool_result_text" end
   return content, nil, call.full_tool_output_path
@@ -71,12 +51,9 @@ local function said(message)
   return text
 end
 
-local function content_of(conversation, message, shared)
+local function content_of(conversation, message)
   if message.tool_exchange_id then
-    local call = conversation.exchange_by_id[message.tool_exchange_id]
-    local answer = conversation.message_by_id[call.message_id]
-    shared[answer] = shared[answer] or shared_results(conversation, answer)
-    return shared[answer][call.id]
+    return M.result_content(conversation.exchange_by_id[message.tool_exchange_id])
   end
   local content = message.authored_prompt or said(message)
   -- An answer that was stopped before it said anything. A model needs some text.
@@ -87,14 +64,14 @@ local function content_of(conversation, message, shared)
   return content
 end
 
-local function message_for_model(conversation, message, shared)
+local function message_for_model(conversation, message)
   local calls = {}
   for i, id in ipairs(message.exchange_ids) do
     local call = conversation.exchange_by_id[id]
     calls[i] = { id = call.tool_call_id, name = call.tool_name, arguments = call.arguments }
   end
   return {
-    id = message.id, role = message.role, content = content_of(conversation, message, shared),
+    id = message.id, role = message.role, content = content_of(conversation, message),
     tool_calls = calls, tool_call_id = message.tool_call_id, tool_name = message.tool_name,
     provider_context = message.provider_context,
   }
@@ -166,10 +143,10 @@ end
 -- Every provider makes this from its own copy of the conversation. It is never sent over
 -- the bus.
 function M.context(conversation, options)
-  local context, messages, shared = M.summary(conversation, options), {}, {}
+  local context, messages = M.summary(conversation, options), {}
   for i, message in ipairs(domain.context_messages(conversation)) do
     if i > context.history_length then break end
-    messages[i] = message_for_model(conversation, message, shared)
+    messages[i] = message_for_model(conversation, message)
   end
   context.messages = messages
   local done = context.compaction

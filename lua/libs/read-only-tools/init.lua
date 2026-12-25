@@ -9,7 +9,8 @@
 --     extra_tools = { ... },       -- optional: made with libs.tool
 --     skills_dir = "...",          -- for `skill`: the folder with <name>/skill.md
 --     instruction_cwd = "...",     -- for `discover_instruction_files`: where a relative path
---     instruction_actions = "...", --   starts, and the name of the actions actor, to ask Git
+--     instruction_actions = "...", --   starts, the name of the actions actor, to ask Git, and
+--     most_instruction_files = N,  --   how many files it names at most
 --   })
 local tool = require("libs.tool")
 local display = require("nefor.tool_display")
@@ -116,8 +117,9 @@ local function build(opts)
     if name == "discover_instruction_files" then
       local cwd = assert(opts.instruction_cwd, "read-only-tools: discover_instruction_files needs instruction_cwd")
       local actions = assert(opts.instruction_actions, "read-only-tools: discover_instruction_files needs instruction_actions")
+      local most = assert(opts.most_instruction_files, "read-only-tools: discover_instruction_files needs most_instruction_files")
       git = require("libs.instruction-files.git-root").new(NAME, actions)
-      tools[#tools + 1] = discover_tool(cwd, instruction_files.new { git_root = git.root })
+      tools[#tools + 1] = discover_tool(cwd, instruction_files.new { git_root = git.root, most_files = most })
     elseif name == "skill" then
       tools[#tools + 1] = skill_tool(assert(opts.skills_dir, "read-only-tools: skill needs skills_dir"))
     else

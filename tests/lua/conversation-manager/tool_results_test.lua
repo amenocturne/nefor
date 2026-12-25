@@ -1,6 +1,8 @@
 -- What the model reads of its tools' results; a chat can show the same.
 local T = dofile(_repo_root .. "/tests/lua/conversation-manager/harness.lua")
 local model_context = require("libs.model-context")
+local ROUND = 96 * 1024
+local context_of_model = model_context.new { result_bytes = 32 * 1024, round_bytes = ROUND }
 local eq = T.eq
 
 local function manager()
@@ -33,26 +35,30 @@ local function manager()
   return bus
 end
 
--- The results of one answer share the room there is. How much each gets is known
--- once all are in, whatever order they come in.
+-- The results of one answer share the room there is. With the room that each got, the model
+-- reads the same of it later, whatever else has come since.
 do
   local bus = manager()
   bus.calls("batch", { "first", "second", "third", "last", "small" })
   eq(bus.look("first"), "tool_result_not_settled")
-  local cut, size = model_context.prepare_text(("a"):rep(model_context.ITEM_LIMIT + 1000))
-  local long = { result = cut, original_size = size, output_path = "full-output" }
-  bus.result("last", T.domain.copy(long))
-  eq(bus.look("last"), "tool_result_not_settled")
-  bus.result("small", { result = "s", original_size = 1 })
-  for _, id in ipairs { "third", "second", "first" } do bus.result(id, T.domain.copy(long)) end
+  local cut, size = context_of_model.prepare_text(("a"):rep(33 * 1024))
+  local entries = {}
+  for i = 1, 4 do entries[i] = { value = cut, original_size = size, output_path = "full-output" } end
+  entries[5] = { value = "s" }
+  local shown, budgets = context_of_model.project_tool_contents(entries)
+  local share = (ROUND - 1) // 4
+  assert((ROUND - 1) % 4 ~= 0, "one of them gets a byte more")
+  eq(budgets, { share + 1, share + 1, share + 1, share, 1 })
 
-  local share = (model_context.TURN_LIMIT - 1) // 4
-  assert((model_context.TURN_LIMIT - 1) % 4 ~= 0, "one of them gets a byte more")
-  local first, last = bus.look("first"), bus.look("last")
-  local function room(bytes)
-    return model_context.render_tool_text_at_budget({ value = cut, output_path = "full-output", original_size = size }, bytes)
+  local function long(budget)
+    return { result = cut, original_size = size, output_path = "full-output", context_budget = budget }
   end
-  eq({ first, last }, { room(share + 1), room(share) })
+  bus.result("last", long(share))
+  eq({ bus.look("last"), bus.look("first") }, { shown[4], "tool_result_not_settled" })
+  bus.result("small", { result = "s", original_size = 1, context_budget = 1 })
+  for _, id in ipairs { "third", "second", "first" } do bus.result(id, long(share + 1)) end
+  local first, last = bus.look("first"), bus.look("last")
+  eq({ first, last }, { shown[1], shown[4] })
   assert(last:find("Full output: full-output", 1, true))
   eq(bus.look("small"), "s")
   local context = bus.store:context("c")
@@ -114,7 +120,7 @@ do
     chat.add("message_started", { message_id = "r:" .. id, role = "tool", tool_call_id = id })
     chat.add("message_completed", { message_id = "r:" .. id })
   end
-  local cut, size = model_context.prepare_text(("large Ä字🜁 "):rep(10000))
+  local cut, size = context_of_model.prepare_text(("large Ä字🜁 "):rep(10000))
   local image = { type = "media", media_type = "image/png", occurrence = "o" }
   local function result(id, value, budget)
     return "tool_result_recorded", { exchange_id = "x:" .. id, result = value, context_budget = budget,
@@ -123,7 +129,7 @@ do
   chat.add(result("text", cut, 1000))
   chat.add(result("image", image))
   chat.add(result("none", "no room", 0))
-  eq(select(2, T.projection.tool_result_text(chat.state(), "text")), "tool_result_not_settled")
+  eq(select(2, T.projection.tool_result_text(chat.state(), "error")), "tool_result_not_settled")
   chat.add("tool_error_recorded", { exchange_id = "x:error", error = cut, original_size = size, context_budget = 500 })
   local messages = chat.context().messages
   local text, failure = messages[2].content, messages[4].content

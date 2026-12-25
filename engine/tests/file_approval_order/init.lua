@@ -60,7 +60,9 @@ local actions = require("libs.actions.actor").new { name = "actions", on_loss = 
 actor.spawn(actions)
 local prepared = CASE ~= 'mixed' and CASE ~= 'read-only' and CASE ~= 'alternate-owner'
 local basic = require("libs.compositors.tools").basic_actor_spec {
-  binary = BIN .. "/basic-tools", actions = actions, gate = "tool-gate", max_read_bytes = 1024,
+  binary = BIN .. "/basic-tools", actions = actions, gate = "tool-gate",
+  limits = { result_bytes = 1024, preview_bytes = 1024, edited_file_bytes = 1024, image_file_bytes = 1024, sent_image_bytes = 1024,
+    command_output_bytes = 1024 },
   decide_write = { 'unsure', 'fixture review' },
   prepared_writes = prepared and { cwd = nefor.engine.cwd(), decide = function() return 'unsure', 'fixture review' end } or nil,
 }
@@ -128,7 +130,8 @@ if CASE == "alternate-owner" then
 end
 actor.spawn(basic)
 watch(basic)
-for _, node in ipairs(require("nodes")(mag, actions.name, require("nodes.turn.tools").registered({ advertised }), 5)) do
+for _, node in ipairs(require("nodes")(mag, actions.name, require("nodes.turn.tools").registered({ advertised }),
+    { result_bytes = 32768, round_bytes = 98304, invalid_answers = 5 })) do
   actor.spawn(node)
 end
 

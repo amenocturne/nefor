@@ -3,7 +3,9 @@ local provider = require("nefor.provider_protocol")
 local published = {}
 local MAX_INVALID_ANSWERS = 3
 local function new_actor()
-  return require("nodes.model_turn").new(function(body) published[#published + 1] = body end, { echo = true }, MAX_INVALID_ANSWERS)
+  local model_context = require("libs.model-context").new { result_bytes = 32 * 1024, round_bytes = 96 * 1024 }
+  return require("nodes.model_turn").new(function(body) published[#published + 1] = body end, { echo = true },
+    model_context, MAX_INVALID_ANSWERS)
 end
 local receive = new_actor()
 local cases = {}

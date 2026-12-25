@@ -5,14 +5,6 @@ local utf8_prefix = require("nefor.utf8_prefix")
 
 local M = {}
 
--- Most files and command outputs are shorter. What is longer, such as a search through a
--- whole repository, would fill the context.
-local LONGEST_INLINE = 32 * 1024
--- Enough to see what it is.
-local BEGINNING = 4 * 1024
-
-function M.too_long(text) return #text > LONGEST_INLINE end
-
 -- Ids and session names come from outside, and must not lead to another folder.
 local function safe_name(value) return (value:gsub("[^%w%-_]", "_")) end
 
@@ -33,25 +25,27 @@ function M.save(group, id, text)
   return path
 end
 
-local function beginning_of(text, path)
+local function beginning_of(text, path, bytes)
   return ("[Output written to %s; %d bytes; truncated preview below]\n\n%s\n\n"
     .. "... [output continues; full content at %s; use read_file with offset and max_bytes to read bounded chunks] ...")
-    :format(path, #text, utf8_prefix.take(text, BEGINNING), path)
+    :format(path, #text, utf8_prefix.take(text, bytes), path)
 end
 
 -- `result` is the body of a `tool.result`. An output that is too long becomes its beginning,
 -- and `output_path` says where all of it is: in the folder of the session, if that is known.
-function M.shorten(result, session_id)
+-- `limits` has `result_bytes`, more than which is too long, and `preview_bytes`, how much of
+-- it the beginning is.
+function M.shorten(result, session_id, limits)
   local text = result.output
   if text == nil or image_media.is_image_media(text) then return end
   if type(text) ~= "string" then text = nefor.json.encode(text) end
-  if not M.too_long(text) then return end
+  if #text <= limits.result_bytes then return end
   local path, err = M.save(session_id or "_unscoped", result.id, text)
   if not path then
     return nefor.log.warn("a long tool result could not be written to a file; the model gets all of it",
       { tool_id = result.id, error = err })
   end
-  result.output, result.output_path, result.full_tool_output_path = beginning_of(text, path), path, path
+  result.output, result.output_path, result.full_tool_output_path = beginning_of(text, path, limits.preview_bytes), path, path
 end
 
 return M

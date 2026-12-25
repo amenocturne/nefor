@@ -100,7 +100,8 @@ const INBOX: &str = r#"
       assert(not reply and done.kind == 'graph.node.done')
       reply = done
     end
-    local project = require('nodes.adapter').new(publish, require('nodes.tool_outputs').new())
+    local project = require('nodes.adapter').new(publish, require('nodes.tool_outputs').new(),
+      require('libs.model-context').new { result_bytes = 32768, round_bytes = 98304 })
     local receive = require('nodes.nudges').new(publish)
     return function(encoded)
       reply = nil

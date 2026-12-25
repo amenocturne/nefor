@@ -65,7 +65,9 @@ function M.new(settings, opening, given)
   local shows_usage = presentation.shows_usage
   local usage_ids = shows_usage and given.usage_ids or {}
 
-  local submit = commands.build { usage_ids = usage_ids, saved_sessions = given.saved_sessions }
+  local submit = commands.build {
+    usage_ids = usage_ids, saved_sessions = given.saved_sessions, limits = settings.limits,
+  }
   local reduce = opening_screen.wrap(controller.build(submit))
   return {
     initial_state = new_state {
@@ -74,7 +76,7 @@ function M.new(settings, opening, given)
       provider = settings.provider,
       model = settings.model,
       reasoning_effort = settings.reasoning_effort,
-      prompt_history = history.load(),
+      prompt_history = history.load(settings.limits.remembered_prompts),
       completion_sources = { slash.completion(shows_usage), at_path.completion(presentation.path_completion) },
     },
     -- Providers may have reported before the session opened, or not at all: ask for what the

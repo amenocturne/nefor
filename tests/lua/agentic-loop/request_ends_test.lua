@@ -68,7 +68,8 @@ local function play(seed, saved)
     lead_program = { source_dir = "/example", entry = "lead.mag" },
   })
   reader = manager.build {}
-  node = model_node.new(function(body) send("lead", body) end, { read = true })
+  node = model_node.new(function(body) send("lead", body) end, { read = true },
+    require("libs.model-context").new { result_bytes = 32 * 1024, round_bytes = 96 * 1024 })
 
   -- === The lead's graph around its model node ===
 

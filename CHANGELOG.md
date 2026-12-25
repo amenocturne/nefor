@@ -16,6 +16,7 @@ A config made from the `starter` of 0.4.0 does not start with this version: prog
 - **The tools have changed.** `mag` is `mag-apply`, `graph-status` is `mag-status` and `terminate-graph` is `mag-terminate`. `edit_file` is `write_file` with an `old_string`. `bash` is a step of a workflow, `nefor.shell` or `nefor.process`. `mag-eval`, `write-review`, `submit-plan`, `python-read`, `list_dir`, `search_text` and `instructions` are gone. `discover_instruction_files` has no `unread_only`.
 - **Tools of your own** go into `tools.lua`, and the actor that has them is called `own-tools`.
 - **Chat commands:** `/mode`, `/approve`, `/reject` and `/debug` are gone. A workflow is approved as a whole before it starts.
+- **The limits on sizes and counts are in one table**, `limits` in `config/settings.lua`: how much a model reads of a result, how large a file or a picture may be, how much of a command's output is kept, how many prompts are remembered, and so on. The programs and libraries have none of their own any more, so whoever uses them names them: `limits` for `basic_actor_spec` and the actor of the gate, `max_result_bytes` for `libs.lead-workflow`, and five options for the program `basic-tools`. `libs.model-context-policy` is gone; `libs.model-context.new(limits)` takes its place.
 - **The permission mode `normal` is gone:** it was an old name for `safe`.
 - `NEFOR_STARTER_CHAT_DIR`, `NEFOR_STARTER_CONFIG_DIR`, `NEFOR_PLUGIN_DIR`, `NEFOR_USE_REPO_PLUGIN_BINS` and `NEFOR_READ_IMAGE_DEBUG_DIR` do nothing any more. `NEFOR_DEV_DIR` names a checkout of nefor to use.
 
@@ -83,7 +84,7 @@ A config made from the `starter` of 0.4.0 does not start with this version: prog
 - **`da` 0.3.0** judges commands, with rules for each policy and a small local model for commands it doesn't know.
 - An agent without a tool for workflows is not told about MAG, which makes its prompt a lot shorter.
 - When a model calls a tool it can't use, it is told which ones it has: ``unknown tool `bash`; available tools: read_file, mag-apply``.
-- A turn ends with an error when the model has sent tool calls with invalid JSON five times in a row. `max_invalid_answers` sets the number.
+- A turn ends with an error when the model has sent tool calls with invalid JSON five times in a row. `invalid_answers` in the `limits` of the settings is the number.
 - After five seconds of starting, the chat shows which programs nefor waits for, and `nefor exec` says it once on stderr. There is no deadline. Ctrl+C ends a start too.
 - When a program that the agent needs stops, the terminal says which one, its exit code and its last lines, once the screen is gone. What programs write to stderr is in `logs/programs.log`.
 - An error in a config's own Lua is logged and put on the bus as `actor.handler_failed`; the chat shows it and everything else goes on.

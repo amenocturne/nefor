@@ -64,7 +64,6 @@ end
 
 -- === Sending ===
 
-local INLINE_BUDGET = 16 * 1024
 local TRUNCATION_MARKER = "\n... [truncated; use read_file tool for full contents] ..."
 
 local FENCE_LANG = {
@@ -76,33 +75,35 @@ local FENCE_LANG = {
 
 local AUDIO = { mp3 = true, wav = true, flac = true, aif = true, aiff = true, m4a = true }
 
-local function read_text(path)
+local function read_text(path, most_bytes)
   local file = io.open(path, "r")
   if not file then return nil end
-  local data = file:read(INLINE_BUDGET + 1) or ""
+  local data = file:read(most_bytes + 1) or ""
   file:close()
   -- The extra byte can begin a character the budget cuts in half. Check only
   -- what would be sent: what isn't UTF-8 text can't be.
-  local text, clipped = utf8_prefix.take(data, INLINE_BUDGET)
+  local text, clipped = utf8_prefix.take(data, most_bytes)
   if not utf8.len(text) then return nil end
   return clipped and text .. TRUNCATION_MARKER or text
 end
 
 -- Nothing for a path that is no text file. It then stays as it was written.
-local function file_block(path)
+local function file_block(path, most_bytes)
   local extension = (path:match("%.(%w+)$") or ""):lower()
   if AUDIO[extension] then return nil end
-  local text = read_text(path)
+  local text = read_text(path, most_bytes)
   if not text then return nil end
   return ("<file path=\"%s\">\n```%s\n%s\n```\n</file>"):format(path, FENCE_LANG[extension] or "", text)
 end
 
-function M.expand(prompt)
-  prompt = prompt:gsub("@\"([^\"]+)\"", file_block):gsub("@'([^']+)'", file_block)
+-- `prompt` with the text of each file it names, up to `most_bytes` of it.
+function M.expand(prompt, most_bytes)
+  local function block_of(path) return file_block(path, most_bytes) end
+  prompt = prompt:gsub("@\"([^\"]+)\"", block_of):gsub("@'([^']+)'", block_of)
   return (prompt:gsub("@([^%s]+)", function(written)
     -- Punctuation after the path belongs to the sentence.
     local path = written:gsub("[%.%,;:!%?%)]+$", "")
-    local block = path ~= "" and file_block(path)
+    local block = path ~= "" and block_of(path)
     return block and block .. written:sub(#path + 1)
   end))
 end

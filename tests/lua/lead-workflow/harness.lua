@@ -318,6 +318,7 @@ function T.options(extra)
     current_session_id = function() return T.session_id end,
     resolve_model_snapshot = function() return T.MODEL end,
     decide_capability = function() return "safe" end,
+    max_result_bytes = 32 * 1024,
   }
   for name, value in pairs(extra or {}) do options[name] = value end
   return options

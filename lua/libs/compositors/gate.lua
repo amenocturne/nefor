@@ -38,6 +38,9 @@ end
 --                          actions actor
 --   cwd                    where a relative path starts
 --   session_id             the session that is opened again, if one is
+--   limits                 `result_bytes`: a longer result goes to a file, and the model gets
+--                          the first `preview_bytes` of it. `instruction_files`: how many an
+--                          agent is told of at once
 --   action_contexts        optional: `{ name, context }` for the actions that aren't tools, such as
 --                          the steps of a workflow. `context.folders` says which folders they use
 --   publish_action_scope   say on the bus which projects a conversation works in
@@ -60,7 +63,9 @@ function M.new(name, command, opts)
   end
 
   local git = require("libs.instruction-files.git-root").new(name, opts.actions)
-  local instructions = require("libs.instruction-files").new { git_root = git.root, on_learned = remember }
+  local instructions = require("libs.instruction-files").new {
+    git_root = git.root, most_files = opts.limits.instruction_files, on_learned = remember,
+  }
   instructions.learn_tools(opts.action_contexts or {})
 
   local function report(err)
@@ -119,7 +124,7 @@ function M.new(name, command, opts)
 
   local function from_gate(body)
     if body.kind == tool_protocol.result.kind then
-      output_dump.shorten(body, session_id)
+      output_dump.shorten(body, session_id, opts.limits)
     elseif tool_protocol.has_addressed_kind(body.kind, tool_protocol.invoke)
         and body.invocation and bindings.validate(body.invocation) then
       publish_projects(body, body.name, function() end)

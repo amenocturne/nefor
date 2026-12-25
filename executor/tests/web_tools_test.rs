@@ -270,7 +270,7 @@ fn large_web_result_uses_generic_gate_persistence_with_retrievable_full_payload(
             } }
             local result = assert(last_result("gate-large"))
             result.name = "web_search"
-            require("libs.tool.output-dump").shorten(result)
+            require("libs.tool.output-dump").shorten(result, nil, { result_bytes = 32768, preview_bytes = 4096 })
             return { summary = result.output, path = result.output_path }
             "#,
         )

@@ -5,7 +5,6 @@
 -- everything its id and hands each fact to `emit`. What the facts mean is in
 -- conversation-manager/domain.lua.
 
-local model_context = require("libs.model-context")
 local tool_protocol = require("nefor.tool_protocol")
 
 local M = {}
@@ -18,6 +17,13 @@ function M.tool_context_entry(message)
   local value = message.content
   if tool_protocol.has_error(message) then value = ERROR_PREFIX .. message.error end
   return { value = value, original_size = message.original_size, output_path = message.output_path }
+end
+
+-- An error as long as the model can read it, and how long it was if that is less. The model
+-- reads the prefix too, so it counts. `model_context` is made with libs/model-context.lua.
+function M.cut_error(model_context, message)
+  local kept, size = model_context.prepare_text(ERROR_PREFIX .. message)
+  return kept:sub(#ERROR_PREFIX + 1), size
 end
 
 -- The arguments of a call. OpenAI writes them as JSON text, inside of `function`.
@@ -147,10 +153,7 @@ function M.new(options)
     local fact = { exchange_id = exchange_of[message.tool_call_id], completion_delivery = message.completion_delivery,
       original_size = message.original_size, output_path = message.output_path, context_budget = message.context_budget }
     if tool_protocol.has_error(message) then
-      -- The model reads the prefix too, so it counts when a long error gets cut.
-      local kept, size = model_context.prepare_text(ERROR_PREFIX .. message.error)
-      fact.error = kept:sub(#ERROR_PREFIX + 1)
-      fact.original_size = fact.original_size or size
+      fact.error = message.error
       return record(turn_id, "tool_error_recorded", fact)
     end
     fact.result, fact.full_tool_output_path = message.content, message.full_tool_output_path

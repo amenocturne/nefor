@@ -20,7 +20,8 @@ return function(settlements, specs, kind, canonical_test_handle)
       return sent
     end,
   }, { wire_open = function() return true end })
-  local actors = require("nodes")(mag, "actions", registered)
+  local actors = require("nodes")(mag, "actions", registered,
+    { result_bytes = 32 * 1024, round_bytes = 96 * 1024, invalid_answers = 5 })
   local queue
   local function enqueue(payload, target)
     assert(target == nil, "expected a broadcast")

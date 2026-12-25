@@ -49,11 +49,10 @@ end
 local WRONG = {
   provider = { 3, "" }, models = { "gpt-5.5", { chatgpt = 5 }, { "gpt-5.5" } }, reasoning_effort = { "max", 3 },
   compaction_policy = { "Disabled", { kind = "Off" }, { soft_percent = 90, step_percent = 10, hard_percent = 60 } },
-  max_invalid_answers = { "5", 0, 2.5 },
+  limits = { 5, { result_bytes = "5" }, { invalid_answers = 0 }, { preview_bytes = 2.5 }, { classifier_ms = 0 }, { most = 5 } },
   skills_folders = { ".claude", { 3 }, { a = "x" } }, sessions_folder = { false, {} },
   write_folders = { "~/notes", { "notes" }, { 3 }, { "/no-such-folder" } },
   create_worktree = { "yes", { "unsure" } }, open_worktree = { true, { "maybe", "why" } },
-  classifier_timeout_ms = { "5000", 0 },
 }
 for name in pairs(defaults) do assert(WRONG[name], "no wrong value here for " .. name) end
 for name, values in pairs(WRONG) do
@@ -61,6 +60,8 @@ for name, values in pairs(WRONG) do
 end
 refused({ settings = { provder = "chatgpt" } }, "config/settings.lua: there is no setting `provder`")
 refused({ settings = { model = "gpt-5.5" } }, "there is no setting `model`", "`models`")
+refused({ settings = { limits = { result_bytes = 5 } } }, "config/settings.lua: `limits` has no `")
+refused({ own = "return { limits = { result_byte = 5 } }" }, "config/local.lua: `limits` has no limit `result_byte`")
 refused({ settings = { provider = "chatgtp" } }, 'config/settings.lua: there is no provider "chatgtp"',
   "chatgpt, mock-plugin, ollama")
 refused({ settings = { provider = "openrouter" } }, '`models` has no model for the provider "openrouter"')
@@ -97,6 +98,10 @@ runs({ own = 'return { provider = "chatgpt", model = "gpt-5.5" }' }, "chatgpt", 
 runs({ variables = { NEFOR_DEFAULT_MODEL = "variable" } }, "mock-plugin", "variable")
 runs({ variables = { NEFOR_DEFAULT_MODEL = "variable" }, own = 'return { model = "own" }' }, "mock-plugin", "own")
 runs({ own = 'return { model = "own" }', launch = { provider = "chatgpt", model = "asked" } }, "chatgpt", "asked")
+
+-- Another place can change one limit alone.
+local limits = runs({ own = "return { limits = { result_bytes = 5 } }" }, "mock-plugin", "mock-model").limits
+assert(limits.result_bytes == 5 and limits.round_bytes == defaults.limits.round_bytes)
 
 -- An extra provider's account is shown like the others.
 local extra = runs({ own = [[return { extra_providers = {

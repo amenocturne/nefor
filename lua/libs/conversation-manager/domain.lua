@@ -251,8 +251,8 @@ end
 -- The results of one answer share the room that a request has, so a long one is cut. The
 -- conversation keeps its two ends, with its `original_size` in bytes, and where the model
 -- can read all of it: in `output_path` what the tool saved itself, in
--- `full_tool_output_path` what nefor saved. `context_budget` is the room it got, if that
--- was decided when it was recorded.
+-- `full_tool_output_path` what nefor saved. `context_budget` is the room it got. One
+-- without it, such as an image, is not cut.
 local result_fields = { "original_size", "output_path", "full_tool_output_path", "context_budget",
   "completion_delivery" }
 

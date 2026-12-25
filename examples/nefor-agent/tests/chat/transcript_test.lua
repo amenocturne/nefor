@@ -72,10 +72,9 @@ do -- each row keeps its own name when one above it goes away
   eq(names, { "e1", "e2", "e3", "_append" })
 end
 
--- The results of one answer show together, as the model reads them, when the last
--- of them is in. Of an image the chat says only that there is one.
+-- A result shows as the model reads it. Of an image the chat says only that there is one.
 do
-  local model_context = require("libs.model-context")
+  local model_context = require("libs.model-context").new { result_bytes = 2000, round_bytes = 3000 }
   local chat = T.open()
   local lead = chat.lead()
   local calls = { "image", "long", "longer", "empty", "failed" }
@@ -89,14 +88,14 @@ do
     lead.add("message_completed", { message_id = "r:" .. id })
   end
   local function long(letter)
-    local cut, size = model_context.prepare_text(letter:rep(model_context.ITEM_LIMIT + 1000))
-    return { result = cut, original_size = size, output_path = "full/" .. letter }
+    local cut, size = model_context.prepare_text(letter:rep(3000))
+    return { result = cut, original_size = size, output_path = "full/" .. letter, context_budget = 1000 }
   end
   ends("longer", long("b"))
   ends("failed", { error = "no such file" }, "tool_error_recorded")
   ends("image", { result = { type = "media", media_type = "image/png", data = "YQ==" } })
   ends("long", long("a"))
-  for _, id in ipairs(calls) do eq(chat.entry("x:" .. id).output, nil, id) end
+  eq(chat.entry("x:empty").output, nil)
   ends("empty", { result = "" })
   local reopened = T.reopen(chat.rows)
   for _, id in ipairs(calls) do

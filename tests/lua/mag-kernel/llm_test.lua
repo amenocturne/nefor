@@ -43,7 +43,7 @@ local function generation_selection_with_compaction(tokens, same_turn)
       assert_eq(count_kind(recorded, "generation_pair_selected"), 1, "preflight and invoke wait for pair receipt")
     end
     commands[#commands + 1] = json.decode(json.encode(body))
-  end, { read = true })
+  end, { read = true }, require("libs.model-context").new { result_bytes = 32 * 1024, round_bytes = 96 * 1024 })
   local params = { provider = "p", model = "old", conversation_id = cid, tools = { "read" },
     live_report = false, model_profile = { present = false, value = "" },
     reasoning_effort = { present = true, value = "low" }, tool_approval_policy = { constructor = "Default" },

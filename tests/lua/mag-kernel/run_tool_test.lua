@@ -92,7 +92,7 @@ end
 
 do -- the list names the replies; a task and the result of a workflow carry what the tools returned
   local image = { type = "media", occurrence = "image:1", media_type = "image/png" }
-  assert(require("libs.model-context").is_image_reference(image))
+  assert(require("nefor.image_media").is_image_reference(image))
   local asked = run_tools("tools", "f", { call("a", "read_file"), call("b", "read_image") })
   reply(asked[1], { output = { text = "content" }, output_path = "a.output" })
   local handle = reply(asked[2], { output = image })[1].output.value

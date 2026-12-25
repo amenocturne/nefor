@@ -12,7 +12,8 @@ end
 
 do -- a config with a mistake is told which setting is wrong
   for name, value in pairs { current_session_id = false, resolve_model_snapshot = false, decide_capability = false,
-      tool_gate = "", compose_context = "x", agent_system = 1, sessions_root = "", project_build = "/cache" } do
+      tool_gate = "", compose_context = "x", agent_system = 1, sessions_root = "", project_build = "/cache",
+      max_result_bytes = false } do
     local actor, problem = require("libs.lead-workflow").new(T.options { [name] = value })
     eq(actor, nil, name)
     eq(problem.code, "invalid_lead_workflow_config")
@@ -286,7 +287,7 @@ do -- a result too long to read at once is in a file, whole
   local long = ("S"):rep(40000)
   T.ended(call.run_id, "completed", { result = { text = long } })
   local told = T.told_lead(call.run_id)
-  eq(#told <= require("libs.model-context").ITEM_LIMIT, true)
+  eq(#told <= 32 * 1024, true)
   has(told, ("S"):rep(1000))
   eq(T.read_file(told:match("Full output: ([^%]]+)%]")), long)
 end

@@ -1,7 +1,7 @@
 # Configuration
 
 [`config/settings.lua`](../config/settings.lua) holds what most people change: the model,
-skill folders, where files may be written, timeouts. It explains each setting and names the
+skill folders, where files may be written, and all limits. It explains each setting and names the
 files for everything else.
 
 What is right for one machine only goes into `config/local.lua`, which Git ignores. It
@@ -15,6 +15,8 @@ return {
   skills_folders = { "/Users/me/skills", ".nefor/skills" },
 }
 ```
+
+Of the `limits`, name only those you change: `limits = { result_bytes = 64 * 1024 }`.
 
 The strongest wins: the command line (`--model`, `--effort`), then `config/local.lua`, then
 the environment (`NEFOR_DEFAULT_PROVIDER`, `NEFOR_DEFAULT_MODEL`, `NEFOR_SESSIONS_DIR`),

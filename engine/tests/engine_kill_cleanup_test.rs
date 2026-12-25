@@ -182,8 +182,15 @@ fn plugins_exit_when_their_output_is_gone_though_stdin_stays_open() {
     let temp = tempfile::tempdir().unwrap();
     let retry = r#"{"max_attempts":1,"max_rounds":1,"backoff_multiplier":2,"initial_delay_ms":1,"max_delay_ms":1,"round_cooldown_ms":1,"jitter_bps":0,"response_headers_timeout_ms":1000}"#;
     let url = "http://127.0.0.1:1";
+    let limits = [
+        "--read-file-max-bytes=1024",
+        "--edit-file-max-bytes=1024",
+        "--image-file-max-bytes=1024",
+        "--sent-image-max-bytes=1024",
+        "--command-output-max-bytes=1024",
+    ];
     let plugins: [(&str, &[&str]); 6] = [
-        ("basic-tools", &["--read-file-max-bytes", "1024"]),
+        ("basic-tools", &limits),
         ("chatgpt-provider", &["--base-url", url]),
         ("git-worktree", &[]),
         ("mag-plugin", &[]),

@@ -82,18 +82,41 @@ local function existing_folders(value)
   end
 end
 
+local LIMITS = {
+  result_bytes = whole_number,
+  preview_bytes = whole_number,
+  round_bytes = whole_number,
+  mentioned_file_bytes = whole_number,
+  instruction_files = whole_number,
+  command_output_bytes = whole_number,
+  edited_file_bytes = whole_number,
+  image_file_bytes = whole_number,
+  sent_image_bytes = whole_number,
+  invalid_answers = whole_number,
+  classifier_ms = milliseconds,
+  remembered_prompts = whole_number,
+}
+
+local function limits(value)
+  if type(value) ~= "table" then return "must be a table" end
+  for name, limit in pairs(value) do
+    if not LIMITS[name] then return ("has no limit `%s`"):format(name) end
+    local problem = LIMITS[name](limit)
+    if problem then return ("has a wrong `%s`: it %s"):format(name, problem) end
+  end
+end
+
 local CHECKS = {
   provider = text,
   models = models,
   reasoning_effort = effort,
   compaction_policy = compaction_policy,
-  max_invalid_answers = whole_number,
   skills_folders = list_of("folders", is_text),
   sessions_folder = text,
   write_folders = existing_folders,
   create_worktree = judgement,
   open_worktree = judgement,
-  classifier_timeout_ms = milliseconds,
+  limits = limits,
 }
 
 -- Only config/local.lua and the environment have these.
@@ -130,6 +153,14 @@ local function read_local()
   end
   if type(own) ~= "table" then return broken(path .. ": must return a table") end
   return own
+end
+
+-- Each place names only the limits that it changes.
+local function add_limits(before, changed)
+  local all = {}
+  for name, limit in pairs(before or {}) do all[name] = limit end
+  for name, limit in pairs(changed) do all[name] = limit end
+  return all
 end
 
 -- `defaults` is config/settings.lua, `catalog` config/providers.lua, and `launch` what
@@ -180,9 +211,14 @@ function M.resolve(defaults, catalog, launch)
     local check = CHECKS[name] or LOCAL_CHECKS[name]
     local problem = check and check(each.value)
     if problem then return invalid(each.where, ("`%s` %s"):format(name, problem)) end
-    settings[name] = each.value
+    settings[name] = name == "limits" and add_limits(settings.limits, each.value) or each.value
     -- To say where a provider that doesn't exist was named.
     if name == "provider" then settings.provider_from = each.where end
+  end
+  for name in pairs(LIMITS) do
+    if not settings.limits[name] then
+      return invalid("config/settings.lua", ("`limits` has no `%s`"):format(name))
+    end
   end
   settings.model = settings.model or settings.models[settings.provider]
   return settings

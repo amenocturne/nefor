@@ -368,47 +368,33 @@ fn a_write_reaches_only_the_file_that_was_asked_about() {
 }
 
 #[test]
-fn a_change_is_made_in_memory_so_its_size_is_limited() {
-    const MOST: usize = 16 * 1024 * 1024;
-    let mut program = Program::start_prepared();
-    let edit = |new: String| json!({"path": "file", "old_string": "old", "new_string": new});
-    let too_large = "file too large (16777217 bytes; cap is 16777216 bytes): file";
-    for (size, new, problem) in [
-        (MOST, 3, None),
-        (MOST + 1, 3, Some(too_large.to_owned())),
-        (4, 2 * MOST - 1, None),
-        (
-            4,
-            2 * MOST,
-            Some(bad("prepared edit replacement exceeds the byte limit")),
-        ),
-    ] {
+fn a_change_is_made_in_memory_so_the_file_has_a_limit() {
+    let edit = json!({"path": "file", "old_string": "old", "new_string": "n".repeat(30000)});
+    let too_large = "file too large (20001 bytes; cap is 20000 bytes): file".to_owned();
+    for (size, problem) in [(20000, None), (20001, Some(too_large))] {
         let before = "old".to_owned() + &"x".repeat(size - 3);
+
+        let mut program = Program::start_prepared();
         program.folder.put("file", &before);
-        let handle = program.prepare("1", edit("n".into())).unwrap();
-        let answer = program.execute("1", handle, edit("n".repeat(new)));
-        assert_eq!(answer.err(), problem);
+        let handle = program.prepare("1", edit.clone()).unwrap();
+        assert_eq!(program.execute("1", handle, edit.clone()).err(), problem);
+        assert_eq!(program.folder.text("file") == before, problem.is_some());
+
+        let mut program = Program::start();
+        program.folder.put("file", &before);
+        assert_eq!(program.ask("write_file", edit.clone()).err(), problem);
         assert_eq!(program.folder.text("file") == before, problem.is_some());
     }
 }
 
 #[test]
-fn only_so_many_are_held_open() {
+fn one_id_has_one_preparation() {
     let mut program = Program::start_prepared();
-    for id in 0..16 {
-        program.prepare(&id.to_string(), whole("file")).unwrap();
-    }
-    let too_long = "x".repeat(1025);
-    for (id, problem) in [
-        ("3", "duplicate write preparation"),
-        ("more", "write preparation limit reached"),
-        (&too_long, "write preparation id exceeds the byte limit"),
-    ] {
-        let refused = program.prepare(id, whole("file"));
-        assert_eq!(refused.unwrap_err(), bad(problem));
-    }
-    program.discard("3");
-    program.prepare("more", whole("file")).unwrap();
+    program.prepare("1", whole("file")).unwrap();
+    let refused = program.prepare("1", whole("file"));
+    assert_eq!(refused.unwrap_err(), bad("duplicate write preparation"));
+    program.discard("1");
+    program.prepare("1", whole("file")).unwrap();
 }
 
 /// A later one can need what an earlier one writes. Discarding comes too late for them.

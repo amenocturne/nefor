@@ -70,14 +70,20 @@ fn shipped_role_prompts_contain_no_personal_references() {
         .set(
             "path",
             format!(
-                "{}/?.lua;{}/?/init.lua",
+                "{0}/?.lua;{1}/?.lua;{1}/?/init.lua",
                 example.display(),
                 lua_dir().display()
             ),
         )
         .expect("set example and shared Lua module paths");
     let load: mlua::Function = lua
-        .load("return require('runtime.prompts').load")
+        .load(
+            r#"
+            return function(root)
+              return require("runtime.prompts").load(root, { result_bytes = 1000, round_bytes = 2000 })
+            end
+            "#,
+        )
         .eval()
         .expect("load the example's prompt assembler");
     let prompts: mlua::Table = load

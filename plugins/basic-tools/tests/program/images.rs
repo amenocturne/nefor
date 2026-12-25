@@ -55,7 +55,7 @@ fn a_picture_is_recognised_by_its_bytes_and_given_as_it_is() {
 fn a_large_picture_becomes_a_smaller_one_on_white() {
     let mut program = Program::start();
     let png = noise(2200, 1000);
-    assert!(png.len() > 5 * 1024 * 1024, "{}", png.len());
+    assert!(png.len() > 5_000_000, "{}", png.len());
     program.folder.put("large.png", &png);
     let media = program.ask("read_image", json!({"path": "large.png"}));
     let media = media.unwrap();
@@ -63,7 +63,7 @@ fn a_large_picture_becomes_a_smaller_one_on_white() {
     assert_eq!(media["filename"], "large.png");
     let jpeg = BASE64_STANDARD.decode(media["data"].as_str().unwrap());
     let jpeg = jpeg.unwrap();
-    assert!(jpeg.len() <= 5 * 1024 * 1024, "{}", jpeg.len());
+    assert!(jpeg.len() <= 5_000_000, "{}", jpeg.len());
     let picture = image::load_from_memory(&jpeg).unwrap().to_rgb8();
     assert_eq!(picture.dimensions(), (2048, 931));
     let transparent = picture.get_pixel(100, 100);
@@ -75,7 +75,7 @@ fn what_is_no_picture_is_refused() {
     let mut program = Program::start();
     // It is too large to be given as it is.
     let mut broken = b"\x89PNG\r\n\x1a\n".to_vec();
-    broken.resize(5 * 1024 * 1024 + 1, 0);
+    broken.resize(5_000_001, 0);
     let fakes = [
         &b""[..],
         b"text",
@@ -91,10 +91,10 @@ fn what_is_no_picture_is_refused() {
     }
     let huge = program.folder.put("huge.png", b"\x89PNG\r\n\x1a\n");
     let huge = std::fs::File::options().write(true).open(huge).unwrap();
-    huge.set_len(50 * 1024 * 1024 + 1).unwrap();
+    huge.set_len(9_000_001).unwrap();
     let refused = program.ask("read_image", json!({"path": "huge.png"}));
     assert_eq!(
         refused.unwrap_err(),
-        "image file too large (52428801 bytes; cap is 52428800 bytes): huge.png"
+        "image file too large (9000001 bytes; cap is 9000000 bytes): huge.png"
     );
 }

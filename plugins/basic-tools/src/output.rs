@@ -12,19 +12,19 @@ use crate::Call;
 const LIVE_INTERVAL: Duration = Duration::from_millis(200);
 /// How much they get at once.
 const LIVE_BYTES: usize = 16 * 1024;
-/// How much of the start and of the end the result has.
-const KEPT_BYTES: usize = 512 * 1024;
 
-/// Reads until everybody who can print there has closed it. Gives the text for the result.
+/// Reads until everybody who can print there has closed it. Gives the text for the result: all
+/// of it, or its start and its end if it has more than `most` bytes.
 pub(crate) async fn follow(
     pipe: Option<impl AsyncRead + Unpin>,
     name: &str,
     call: &Call,
+    most: usize,
 ) -> io::Result<String> {
     let Some(mut pipe) = pipe else {
         return Ok(String::new());
     };
-    let mut kept = Kept::default();
+    let mut kept = Kept::new(most);
     let mut live = Live::default();
     let mut chunk = vec![0; 8 * 1024];
     let mut ticks = interval(LIVE_INTERVAL);
@@ -61,27 +61,38 @@ fn keep_end(bytes: &mut Vec<u8>, length: usize) -> u64 {
 }
 
 /// The start and the end of the output.
-#[derive(Default)]
 struct Kept {
+    most_start: usize,
+    most_end: usize,
     start: Vec<u8>,
     end: Vec<u8>,
     omitted: u64,
 }
 
 impl Kept {
+    fn new(most: usize) -> Self {
+        Self {
+            most_start: most / 2,
+            most_end: most - most / 2,
+            start: Vec::new(),
+            end: Vec::new(),
+            omitted: 0,
+        }
+    }
+
     fn push(&mut self, bytes: &[u8]) {
-        let room = KEPT_BYTES - self.start.len();
+        let room = self.most_start - self.start.len();
         let (start, end) = bytes.split_at(room.min(bytes.len()));
         self.start.extend(start);
         self.end.extend(end);
         // Not every time, because it moves all the bytes.
-        if self.end.len() > 2 * KEPT_BYTES {
-            self.omitted += keep_end(&mut self.end, KEPT_BYTES);
+        if self.end.len() > 2 * self.most_end {
+            self.omitted += keep_end(&mut self.end, self.most_end);
         }
     }
 
     fn into_text(mut self) -> String {
-        self.omitted += keep_end(&mut self.end, KEPT_BYTES);
+        self.omitted += keep_end(&mut self.end, self.most_end);
         let mut bytes = self.start;
         if self.omitted > 0 {
             let omitted = format!("\n[... {} bytes of output omitted ...]\n", self.omitted);

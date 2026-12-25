@@ -11,25 +11,21 @@ use serde_json::{json, Value};
 
 use crate::error::{object, ToolError};
 use crate::read::{path_to_read, regular_file};
+use crate::Limits;
 
 const NAME: &str = "read_image";
-
-/// A larger one is hardly a screenshot, and would have to be held in memory.
-const MOST_READ_BYTES: u64 = 50 * 1024 * 1024;
-/// A larger one is made smaller for the provider.
-const MOST_SENT_BYTES: usize = 5 * 1024 * 1024;
 
 /// Tried in this order. The last one is the answer if none fits.
 const LONGEST_EDGES: [u32; 7] = [2048, 1600, 1280, 1024, 768, 512, 384];
 const JPEG_QUALITIES: [u8; 6] = [85, 75, 65, 55, 45, 35];
 
-pub(crate) fn read_image(args: &Value) -> Result<Value, ToolError> {
+pub(crate) fn read_image(args: &Value, limits: &Limits) -> Result<Value, ToolError> {
     let path = &path_to_read(NAME, object(NAME, args)?)?;
     let size = regular_file(path)?.len();
-    if size > MOST_READ_BYTES {
+    if size > limits.image_file_max_bytes {
         return Err(ToolError::ImageTooLarge {
             size,
-            cap: MOST_READ_BYTES,
+            cap: limits.image_file_max_bytes,
             path: path.clone(),
         });
     }
@@ -41,8 +37,8 @@ pub(crate) fn read_image(args: &Value) -> Result<Value, ToolError> {
         ) => format,
         _ => return Err(unsupported()),
     };
-    if bytes.len() > MOST_SENT_BYTES {
-        bytes = smaller_jpeg(&bytes).map_err(|_| unsupported())?;
+    if bytes.len() > limits.sent_image_max_bytes {
+        bytes = smaller_jpeg(&bytes, limits.sent_image_max_bytes).map_err(|_| unsupported())?;
         format = ImageFormat::Jpeg;
     }
     let filename = Path::new(path).file_name().and_then(|name| name.to_str());
@@ -54,7 +50,7 @@ pub(crate) fn read_image(args: &Value) -> Result<Value, ToolError> {
     }))
 }
 
-fn smaller_jpeg(bytes: &[u8]) -> ImageResult<Vec<u8>> {
+fn smaller_jpeg(bytes: &[u8], most: usize) -> ImageResult<Vec<u8>> {
     let image = image::load_from_memory(bytes)?;
     let mut jpeg = Vec::new();
     for longest_edge in LONGEST_EDGES {
@@ -62,7 +58,7 @@ fn smaller_jpeg(bytes: &[u8]) -> ImageResult<Vec<u8>> {
         for quality in JPEG_QUALITIES {
             jpeg.clear();
             JpegEncoder::new_with_quality(&mut jpeg, quality).encode_image(&pixels)?;
-            if jpeg.len() <= MOST_SENT_BYTES {
+            if jpeg.len() <= most {
                 return Ok(jpeg);
             }
         }

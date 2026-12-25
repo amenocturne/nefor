@@ -73,9 +73,10 @@ local function read_calls(turn, result)
   return calls
 end
 
--- `registered` holds the names of the tools there are (tools.lua), and
--- `max_invalid_answers` is from config/settings.lua.
-function M.new(publish, registered, max_invalid_answers)
+-- `registered` holds the names of the tools there are (tools.lua), `model_context` says how
+-- much a model reads (libs/model-context.lua), and `max_invalid_answers` is the limit
+-- `invalid_answers` of config/settings.lua.
+function M.new(publish, registered, model_context, max_invalid_answers)
   local spec = { name = M.name, kinds = M.kinds, read_calls = read_calls, compaction = compaction.new(publish) }
   local answer_type = answer_types.new(publish)
 
@@ -109,7 +110,7 @@ function M.new(publish, registered, max_invalid_answers)
         -- What nudges bring is still about the same assignment.
         if firing.input.constructor ~= "Followup" then node.draft, node.last_output = nil, nil end
         turns.open(node, firing, node.selection, settings)
-        turns.ask(node, firing, node.selection, messages.of(firing))
+        turns.ask(node, firing, node.selection, messages.of(firing, model_context))
       end
     end
   end
@@ -302,7 +303,7 @@ function M.new(publish, registered, max_invalid_answers)
   end
 
   function on.Steer(node, firing, which)
-    if node.turn and node.turn.turn_id == which.turn_id then steer(node.turn, messages.of(firing)) end
+    if node.turn and node.turn.turn_id == which.turn_id then steer(node.turn, messages.of(firing, model_context)) end
     acknowledge(firing)
   end
 
@@ -332,7 +333,7 @@ function M.new(publish, registered, max_invalid_answers)
     local told
     if not err then
       local replies = messages.in_call_order(turn.ordered, turn.draft_replies, results)
-      told, err = messages.of_results(turn.ordered, replies, round.following)
+      told, err = messages.of_results(turn.ordered, replies, round.following, model_context)
     end
     turn.ordered, turn.draft_replies = nil, nil
     if err then

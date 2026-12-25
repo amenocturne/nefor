@@ -16,11 +16,7 @@ use std::path::{Component, Path, PathBuf};
 use serde_json::Value;
 
 use crate::error::ToolError;
-use crate::write::{bad_args, Write};
-
-/// The text before and after a change is held in memory.
-const MOST_EDITED_BYTES: u64 = 16 * 1024 * 1024;
-const MOST_WRITTEN_BYTES: usize = 32 * 1024 * 1024;
+use crate::write::{bad_args, check_edited, Write};
 
 /// For opening a file only to know which one it is.
 #[cfg(target_os = "macos")]
@@ -59,8 +55,9 @@ impl PreparedWrite {
         &self.target.resolved
     }
 
-    /// The texts of the call may have changed since it was prepared, but nothing else.
-    pub(crate) fn execute(self, args: &Value) -> Result<String, ToolError> {
+    /// The texts of the call may have changed since it was prepared, but nothing else. A file
+    /// that has more than `most_edited` bytes is not changed in part.
+    pub(crate) fn execute(self, args: &Value, most_edited: u64) -> Result<String, ToolError> {
         let write = Write::read(args)?;
         if write.path != self.path {
             return Err(bad_args("approved write destination cannot be edited"));
@@ -73,11 +70,12 @@ impl PreparedWrite {
             overwrite(&mut file, write.new_string).map_err(ToolError::at(write.path))?;
             return Ok(write.wrote());
         };
-        let bytes = read_edited(&mut file, write.path)?;
+        let size = file.metadata().map_err(ToolError::at(write.path))?.len();
+        check_edited(size, most_edited, write.path)?;
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes)
+            .map_err(ToolError::at(write.path))?;
         let (after, edited) = write.edit(bytes, old)?;
-        if after.len() > MOST_WRITTEN_BYTES {
-            return Err(bad_args("prepared edit replacement exceeds the byte limit"));
-        }
         overwrite(&mut file, &after).map_err(ToolError::at(write.path))?;
         Ok(edited)
     }
@@ -107,20 +105,6 @@ fn absolute(path: &str, cwd: &Path) -> Result<PathBuf, ToolError> {
         ));
     }
     Ok(absolute)
-}
-
-fn read_edited(file: &mut File, path: &str) -> Result<Vec<u8>, ToolError> {
-    let size = file.metadata().map_err(ToolError::at(path))?.len();
-    if size > MOST_EDITED_BYTES {
-        return Err(ToolError::TooLarge {
-            size,
-            cap: MOST_EDITED_BYTES,
-            path: path.into(),
-        });
-    }
-    let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes).map_err(ToolError::at(path))?;
-    Ok(bytes)
 }
 
 fn overwrite(file: &mut File, text: &str) -> io::Result<()> {

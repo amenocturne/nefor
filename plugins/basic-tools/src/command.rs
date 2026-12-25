@@ -87,9 +87,15 @@ impl Command {
     }
 
     /// Until the command ends or is killed. It is cancelled by sending, and killed without an
-    /// answer when the sender is dropped.
-    pub(crate) async fn run(self, call: Call, cancelled: oneshot::Receiver<()>) {
-        match self.run_until(&call, cancelled).await {
+    /// answer when the sender is dropped. The result has at most `most_output` bytes of each
+    /// stream.
+    pub(crate) async fn run(
+        self,
+        call: Call,
+        cancelled: oneshot::Receiver<()>,
+        most_output: usize,
+    ) {
+        match self.run_until(&call, cancelled, most_output).await {
             Ok(Some(result)) => call.answer(Ok::<_, ToolError>(result)),
             Ok(None) => {}
             Err(error) => call.answer(Err(error)),
@@ -100,13 +106,14 @@ impl Command {
         self,
         call: &Call,
         cancelled: oneshot::Receiver<()>,
+        most_output: usize,
     ) -> Result<Option<Value>, ToolError> {
         let mut child = self.spawn()?;
         let mut group = Group(child.id());
         let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
         let mut printed = pin!(printed(
-            follow(stdout, "stdout", call),
-            follow(stderr, "stderr", call),
+            follow(stdout, "stdout", call, most_output),
+            follow(stderr, "stderr", call, most_output),
             feed(child.stdin.take(), self.stdin),
         ));
         let mut output = None;

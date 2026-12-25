@@ -49,6 +49,19 @@ function M.git_worktree_actor_spec(options)
   return program_of_actions { name = "git-worktree", command = { options.binary }, actions = options.actions }
 end
 
+local function basic_tools_command(binary, limits, prepared_writes_only)
+  local command = {
+    binary,
+    "--read-file-max-bytes", tostring(limits.result_bytes),
+    "--edit-file-max-bytes", tostring(limits.edited_file_bytes),
+    "--image-file-max-bytes", tostring(limits.image_file_bytes),
+    "--sent-image-max-bytes", tostring(limits.sent_image_bytes),
+    "--command-output-max-bytes", tostring(limits.command_output_bytes),
+  }
+  if prepared_writes_only then command[#command + 1] = "--prepared-writes-only" end
+  return command
+end
+
 -- The tools of lua/libs/basic-tools, and the program behind them. A call comes from one of
 -- two sides, and either way it becomes an action:
 --
@@ -61,7 +74,10 @@ end
 -- `options`:
 --
 --   binary, actions, gate   the program, the actions actor and the name of the gate
---   max_read_bytes          how much a call can read
+--   limits                  how much is too much, in bytes: `result_bytes` of what one call
+--                           can read, `preview_bytes` of a result that is too long,
+--                           `edited_file_bytes`, `image_file_bytes`, `sent_image_bytes` and
+--                           `command_output_bytes` (plugins/basic-tools/README.md)
 --   decide_write            what a write means, see lua/libs/basic-tools
 --   prepared_writes         instead of it: decide about the file that a path leads to, see
 --                           lua/libs/basic-tools/write-continuation.lua
@@ -141,7 +157,7 @@ function M.basic_actor_spec(options)
   local function publish_file_result(call, body)
     if not call.subscribed then return end
     body.name = call.name
-    output_dump.shorten(body, call.session_id)
+    output_dump.shorten(body, call.session_id, options.limits)
     if call.name ~= "read_file" or not options.file_replies then
       return envelope.emit_as(name, nil, body)
     end
@@ -163,7 +179,7 @@ function M.basic_actor_spec(options)
     cancel = function(id) source.cancel { id = id } end,
   }
   source = tool.source { name = name, emit = publish, tools = require("libs.basic-tools").tools {
-    max_read_bytes = options.max_read_bytes, invoke = invoke, cancel = cancel,
+    max_read_bytes = options.limits.result_bytes, invoke = invoke, cancel = cancel,
     decide_write = writes and writes.assess or options.decide_write,
   } }
 
@@ -244,8 +260,7 @@ function M.basic_actor_spec(options)
 
   plugin = program_of_actions {
     name = name, actions = options.actions,
-    command = { options.binary, "--read-file-max-bytes", tostring(options.max_read_bytes),
-      writes and "--prepared-writes-only" or nil },
+    command = basic_tools_command(options.binary, options.limits, writes ~= nil),
     on_ready = function()
       if writes then writes.ready() end
       program_ready = true

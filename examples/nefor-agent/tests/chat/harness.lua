@@ -57,7 +57,8 @@ end
 -- A chat with its session open, or one that is about to open the session that
 -- `opening` names. `given` is what chat/init.lua takes besides the settings.
 function T.open(opening, given)
-  local spec = require("frontend.terminal_chat").new({ provider = "p", model = "m" }, opening, given)
+  local limits = { mentioned_file_bytes = 16 * 1024, remembered_prompts = 50 }
+  local spec = require("frontend.terminal_chat").new({ provider = "p", model = "m", limits = limits }, opening, given)
   local chat = { rows = {}, state = spec.initial_state }
   local timers = {}
 

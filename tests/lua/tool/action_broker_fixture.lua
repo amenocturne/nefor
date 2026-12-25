@@ -17,7 +17,7 @@ local actions = require("libs.actions.actor").new {
   end,
 }
 local adapter = require("libs.compositors.tools").basic_actor_spec {
-  binary = "/bin/sh", actions = actions, gate = "gate", max_read_bytes = 1024, decide_write = "safe",
+  binary = "/bin/sh", actions = actions, gate = "gate", limits = { result_bytes = 1024 }, decide_write = "safe",
 }
 adapter.command = { "/bin/sh", "-c", [=[
   printf '%s\n' '{"ready":true}'

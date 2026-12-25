@@ -52,6 +52,8 @@ do -- a config gets the tools that it names, and its own
     ["skill needs skills_dir"] = { gate = "gate", include = { "skill" } },
     ["discover_instruction_files needs instruction_cwd"] = { gate = "gate", include = { "discover_instruction_files" } },
     ["discover_instruction_files needs instruction_actions"] = { gate = "gate", include = { "discover_instruction_files" }, instruction_cwd = "/" },
+    ["discover_instruction_files needs most_instruction_files"] = { gate = "gate", include = { "discover_instruction_files" }, instruction_cwd = "/",
+      instruction_actions = "actions" },
   } do
     local ok, err = pcall(build, options)
     assert(not ok and tostring(err):find(problem, 1, true), tostring(err))
@@ -71,7 +73,7 @@ do -- one skill, or several, of which some may not be there
 end
 
 do -- instruction files of the repository, which git finds. It is asked through the actions
-  local tools = start { include = { "discover_instruction_files" }, instruction_actions = "actions" }
+  local tools = start { include = { "discover_instruction_files" }, instruction_actions = "actions", most_instruction_files = 50 }
   local function discover(args, answer)
     local asked = tools.call("discover_instruction_files", args)
     if asked.kind ~= "action.request" then return asked end

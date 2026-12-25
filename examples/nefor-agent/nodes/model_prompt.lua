@@ -11,7 +11,8 @@ local turns = require("nodes.turn.phases")
 
 local M = { name = "mag-model-prompt", kinds = { ["graph.node.model_prompt"] = true } }
 
-function M.new(publish)
+-- `model_context` says how much a model reads (libs/model-context.lua).
+function M.new(publish, model_context)
   local spec = { name = M.name, kinds = M.kinds }
 
   local function answer(firing, result)
@@ -22,7 +23,7 @@ function M.new(publish)
     local params, input = firing.params, firing.input
     local selection = input.constructor == "Begin" and input.value.selection or params
     turns.open(node, firing, selection, { policy = approval.from_mag(params.tool_approval_policy), system = params.system })
-    turns.ask(node, firing, selection, messages.of(firing))
+    turns.ask(node, firing, selection, messages.of(firing, model_context))
   end
 
   local function start_next(node)

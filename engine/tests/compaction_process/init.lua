@@ -103,7 +103,8 @@ local mag = require("nodes.mag_process")({
 local pressure_exit
 if compile_pressure then mag.on_exit = function(code) pressure_exit(code) end end
 actor.spawn(mag)
-for _, node in ipairs(require("nodes")(mag, "actions", require("nodes.turn.tools").registered({ source }), 5)) do
+for _, node in ipairs(require("nodes")(mag, "actions", require("nodes.turn.tools").registered({ source }),
+    { result_bytes = 32768, round_bytes = 98304, invalid_answers = 5 })) do
   actor.spawn(node)
 end
 -- The tests start on `fixture.ready`: MAG takes work, and the tool gate knows the tools

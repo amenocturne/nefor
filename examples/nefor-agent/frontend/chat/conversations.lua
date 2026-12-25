@@ -106,10 +106,8 @@ local function call_started(act, conversation, exchange)
   })
 end
 
-local function call_ended(act, conversation, exchange)
-  -- The results of one answer share the room there is. How much of each the model reads is
-  -- known when all are in.
-  local output = projection.result_content(conversation, exchange)
+local function call_ended(act, exchange)
+  local output = projection.result_content(exchange)
   if output == nil then return end
   if image.is_image(output) then output = "[Image result: " .. output.media_type .. "]" end
   act("tool_completed", {
@@ -119,7 +117,7 @@ local function call_ended(act, conversation, exchange)
 end
 
 local function calls_ended(act, conversation, message)
-  for _, id in ipairs(message.exchange_ids) do call_ended(act, conversation, conversation.exchange_by_id[id]) end
+  for _, id in ipairs(message.exchange_ids) do call_ended(act, conversation.exchange_by_id[id]) end
 end
 
 -- === One fact ===
@@ -166,9 +164,7 @@ end
 on.tool_exchange_started, on.tool_call_completed = call_changed, call_changed
 
 local function result_recorded(act, conversation, fact)
-  local exchange = conversation.exchange_by_id[fact.exchange_id]
-  -- The last one of an answer brings the others with it.
-  calls_ended(act, conversation, conversation.message_by_id[exchange.message_id])
+  call_ended(act, conversation.exchange_by_id[fact.exchange_id])
 end
 on.tool_result_recorded, on.tool_error_recorded = result_recorded, result_recorded
 

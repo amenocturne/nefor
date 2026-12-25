@@ -74,7 +74,9 @@ local function fresh(options, action_options)
   action_options = action_options or {}
   action_options.name, action_options.on_loss = "actions", lost
   actions = new_actions(action_options)
-  local settings = { gate = "tool-gate", binary = "/bin/basic-tools", actions = actions, max_read_bytes = 12345,
+  local settings = { gate = "tool-gate", binary = "/bin/basic-tools", actions = actions,
+    limits = { result_bytes = 12345, preview_bytes = 4096, edited_file_bytes = 2, image_file_bytes = 3, sent_image_bytes = 4,
+      command_output_bytes = 5 },
     decide_write = function(args)
       if args.path == "scratch.txt" then return "safe" end
       return "denied", "the destination is not scratch.txt"
@@ -103,7 +105,7 @@ local SLEEP = { script = "sleep 9", cwd = ".", timeout = NO_TIMEOUT }
 -- === Settings, and what is offered ===
 
 do -- a config has to say what a write means
-  local ok, problem = pcall(tools.basic_actor_spec, { gate = "tool-gate", binary = "/bin/basic-tools", max_read_bytes = 1,
+  local ok, problem = pcall(tools.basic_actor_spec, { gate = "tool-gate", binary = "/bin/basic-tools", limits = { result_bytes = 1 },
     actions = new_actions { name = "actions" } })
   assert(not ok)
   has(problem, "`write_file`: approval.Default.decide is not defined")
@@ -114,7 +116,8 @@ do -- the gate and everyone else hear of the tools once the program is ready
   local file = assert(io.open(_repo_root .. "/tests/lua/tool/fixtures/basic-tools-advertisement.json"))
   eq(last("tool-gate.tools.advertise"), json.decode(file:read("a")))
   file:close()
-  eq(basic.command, { "/bin/basic-tools", "--read-file-max-bytes", "12345" })
+  eq(basic.command, { "/bin/basic-tools", "--read-file-max-bytes", "12345", "--edit-file-max-bytes", "2",
+    "--image-file-max-bytes", "3", "--sent-image-max-bytes", "4", "--command-output-max-bytes", "5" })
   eq({ last("basic-tools.hello").kind, last("git-worktree.hello").kind }, { "basic-tools.hello", "git-worktree.hello" })
 end
 
@@ -499,9 +502,11 @@ end
 
 -- === The gate's own program ===
 
+local GATE_LIMITS = { result_bytes = 32 * 1024, preview_bytes = 4 * 1024, instruction_files = 50 }
+
 do -- it reads what concerns it, in order, with who said it; its lines are published under its name
   empty_bus()
-  local program = start(new_gate("tool-gate", {}, { cwd = "/repo", actions = "actions" }))
+  local program = start(new_gate("tool-gate", {}, { cwd = "/repo", actions = "actions", limits = GATE_LIMITS }))
   program.says { ready = true }
   program.says { kind = "tool-gate.mode_changed", mode = "safe" }
   for i, kind in ipairs { "tool-gate.hello", "tool-gate.mode_changed" } do
@@ -532,7 +537,7 @@ end
 -- A gate that reads this folder, an MAG run of the lead's, and a tool that takes a path.
 local FOLDER = nefor.fs.data_root() .. "/repo"
 local function lead_with_gate(options)
-  options.cwd, options.actions = FOLDER, "actions"
+  options.cwd, options.actions, options.limits = FOLDER, "actions", GATE_LIMITS
   assert(nefor.fs.mkdir_p(FOLDER))
   local file <close> = assert(io.open(FOLDER .. "/AGENTS.md", "w"))
   file:write("Write tests.")

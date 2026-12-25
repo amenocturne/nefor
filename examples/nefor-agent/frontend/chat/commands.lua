@@ -142,21 +142,21 @@ end
 
 -- === A prompt for the lead ===
 
-local function remember(prompt_history, text)
+local function remember(prompt_history, text, most)
   local kept = { text }
-  for i = 1, math.min(#prompt_history, history.INPUT_HISTORY_MAX - 1) do kept[i + 1] = prompt_history[i] end
+  for i = 1, math.min(#prompt_history, most - 1) do kept[i + 1] = prompt_history[i] end
   history.persist(kept)
   return kept
 end
 
 -- The prompt shows at once, before the conversation records it. While the lead
 -- works, what is sent waits together in one entry above the input.
-local function send(state, text)
+local function send(state, text, limits)
   local submission_id = next_submission_id()
-  local prompt = at_path.expand(text)
+  local prompt = at_path.expand(text, limits.mentioned_file_bytes)
   local busy = state.awaiting_answer or state.in_flight ~= nil
   local next_state = taken(queued_input.submit(state, { id = submission_id, text = prompt }, busy), {
-    prompt_history = remember(state.prompt_history, text),
+    prompt_history = remember(state.prompt_history, text, limits.remembered_prompts),
     history_cursor = NONE,
   })
   if not busy then
@@ -172,7 +172,8 @@ end
 
 local M = {}
 
--- `options` has the `usage_ids` that /usage shows and the `saved_sessions` of /resume.
+-- `options` has the `usage_ids` that /usage shows, the `saved_sessions` of /resume, and the
+-- `limits` of config/settings.lua.
 function M.build(options)
   return function(msg, state)
     local text = msg.value
@@ -183,7 +184,7 @@ function M.build(options)
     if text == "" or state.rewind_request_id then return state, {} end
 
     local name, args = slash.parse(text)
-    if not name then return send(state, text) end
+    if not name then return send(state, text, options.limits) end
     if commands[name] then return commands[name](state, args, options) end
     return warn(state, "Unknown slash command", "Unknown command /" .. name .. ". See /help for available commands.")
   end

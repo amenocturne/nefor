@@ -28,12 +28,31 @@ type Lines = mpsc::UnboundedSender<Line>;
 #[derive(Parser)]
 #[command(name = "basic-tools")]
 struct Options {
-    /// The most bytes that one read_file gives
-    #[arg(long, value_parser = clap::value_parser!(u64).range(1..))]
-    read_file_max_bytes: u64,
+    #[command(flatten)]
+    limits: Limits,
     /// Refuse write_file: a write takes write.prepare and write.execute
     #[arg(long)]
     prepared_writes_only: bool,
+}
+
+/// All of them have to be given: how much is too much is for whoever starts the program.
+#[derive(Clone, Copy, clap::Args)]
+struct Limits {
+    /// The most bytes that one read_file gives
+    #[arg(long, value_parser = clap::value_parser!(u64).range(1..))]
+    read_file_max_bytes: u64,
+    /// The largest file that write_file replaces a part of. It is held in memory for that
+    #[arg(long)]
+    edit_file_max_bytes: u64,
+    /// The largest picture that read_image opens. It is held in memory
+    #[arg(long)]
+    image_file_max_bytes: u64,
+    /// A larger picture is made smaller, until it has at most so many bytes
+    #[arg(long)]
+    sent_image_max_bytes: usize,
+    /// The most bytes of each output stream of a command that its result has
+    #[arg(long)]
+    command_output_max_bytes: usize,
 }
 
 /// A request that somebody waits for.
@@ -108,9 +127,10 @@ async fn serve(options: &Options, lines: &Lines, effects: &mut JoinSet<()>) -> i
     let mut requests = spawn_reader();
     let mut interrupt = signal(SignalKind::interrupt())?;
     let mut terminate = signal(SignalKind::terminate())?;
+    let limits = options.limits;
     let prepared_writes = options.prepared_writes_only.then(|| {
         let (queue, queued) = mpsc::unbounded_channel();
-        effects.spawn_blocking(|| prepared_writes::serve(queued));
+        effects.spawn_blocking(move || prepared_writes::serve(queued, limits.edit_file_max_bytes));
         queue
     });
     // Nothing is lost when these are dropped.
@@ -144,14 +164,17 @@ async fn serve(options: &Options, lines: &Lines, effects: &mut JoinSet<()>) -> i
         let args = request.get("args").cloned().unwrap_or_else(|| json!({}));
         match (text("operation"), &prepared_writes) {
             (Some("read_file"), _) => {
-                let most = options.read_file_max_bytes;
-                reads.spawn(answer(call, move || read::read_file(&args, most)));
+                reads.spawn(answer(call, move || {
+                    read::read_file(&args, limits.read_file_max_bytes)
+                }));
             }
             (Some("read_image"), _) => {
-                reads.spawn(answer(call, move || image::read_image(&args)));
+                reads.spawn(answer(call, move || image::read_image(&args, &limits)));
             }
             (Some("write_file"), None) => {
-                effects.spawn(answer(call, move || write::write_file(&args)));
+                effects.spawn(answer(call, move || {
+                    write::write_file(&args, limits.edit_file_max_bytes)
+                }));
             }
             (Some("write_file"), Some(_)) => {
                 call.answer(Err("write_file requires a prepared write"));
@@ -170,7 +193,8 @@ async fn serve(options: &Options, lines: &Lines, effects: &mut JoinSet<()>) -> i
                         let (cancel, cancelled) = oneshot::channel();
                         commands.retain(|_, cancel| !cancel.is_closed());
                         commands.insert(id.to_owned(), cancel);
-                        effects.spawn(command.run(call, cancelled));
+                        let most = limits.command_output_max_bytes;
+                        effects.spawn(command.run(call, cancelled, most));
                     }
                     Err(error) => call.answer(Err(error)),
                 }

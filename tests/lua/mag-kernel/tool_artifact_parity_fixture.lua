@@ -1,5 +1,5 @@
 local runtime = require("libs.conversation-manager.runtime")
-local model_context = require("libs.model-context")
+local LIMITS = { result_bytes = 32 * 1024, preview_bytes = 4 * 1024, round_bytes = 96 * 1024 }
 
 return function(continuation_request, batch)
   local function quote(s) return "'" .. s:gsub("'", "'\\''") .. "'" end
@@ -29,7 +29,7 @@ return function(continuation_request, batch)
     nefor.log = { info = function() end, warn = function() end }
     local input = batch[1]
     local advertised = { kind = "tool.result", id = input.id, name = input.name, output = input.output }
-    require("libs.tool.output-dump").shorten(advertised)
+    require("libs.tool.output-dump").shorten(advertised, nil, LIMITS)
     local path = advertised.output_path
     assert(path and advertised.full_tool_output_path == path and #advertised.output < #input.output)
     local dump = assert(io.open(path, "rb"))
@@ -41,8 +41,8 @@ return function(continuation_request, batch)
     local results = { slot, batch[2], batch[3], batch[4], batch[5] }
     -- A second successful tool has convincing path-like text but never advertised a file.
     results[3] = { id = batch[3].id, name = batch[3].name, output = advertised.output, output_path = path }
-    assert(#results[1].output + #results[3].output + model_context.ITEM_LIMIT * 2 + #results[4].output
-      > model_context.TURN_LIMIT)
+    assert(#results[1].output + #results[3].output + LIMITS.result_bytes * 2 + #results[4].output
+      > LIMITS.round_bytes)
     local messages, facts, _, retained, conversation_id = continuation_request(results, "artifact")
     local count = 0
     for _, fact in ipairs(facts) do

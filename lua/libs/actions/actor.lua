@@ -9,7 +9,7 @@
 local action = require("nefor.action_protocol")
 local envelope = require("core.envelope")
 local event = require("core.event")
-local model_context = require("libs.model-context")
+local image_media = require("nefor.image_media")
 local private_bodies = require("libs.private-bodies")
 
 local PROGRAM_LOST = "Capability backend lost; accepted outcomes are unknown"
@@ -123,7 +123,7 @@ function M.new(opts)
   local function report(request, reply)
     close(request)
     local fields = { output = reply.output, error = reply.error }
-    if request.shows_image and reply.error == nil and model_context.is_image_media(reply.output) then
+    if request.shows_image and reply.error == nil and image_media.is_image_media(reply.output) then
       fields.image_occurrence = envelope.uuid_lite()
     end
     answer(request, fields)

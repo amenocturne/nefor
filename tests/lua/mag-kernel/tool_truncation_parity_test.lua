@@ -4,7 +4,8 @@ local root = _repo_root
 local turn = dofile(root .. "/tests/lua/mag-kernel/turn_fixture.lua")
 local messages_api = require("nodes.turn.messages")
 local manager = require("libs.conversation-manager")
-local model_context = require("libs.model-context")
+local LIMITS = { result_bytes = 32 * 1024, round_bytes = 96 * 1024 }
+local model_context = require("libs.model-context").new(LIMITS)
 local json = nefor.json
 nefor.log = { warn = function() end }
 
@@ -31,7 +32,7 @@ local function continuation_request(results, label, following)
   t.event { event = "completed", result = { tool_calls = calls } }
   local batch = t.done.first.value
   local handle = t.feedback(results, following)
-  local prepared = assert(messages_api.of_results(batch.calls, results, {}))
+  local prepared = assert(messages_api.of_results(batch.calls, results, {}, model_context))
   local invocations = { t.requests[1].request_id, t.requests[2].request_id }
   assert(#requests == 2, label .. ": no unique continuation request: " .. table.concat(errors, "\n"))
   local request = requests[2]
@@ -159,18 +160,18 @@ do
         restored:peek(conversation_id), r.id) == expected[i])
       total = total + #expected[i]
       if r.error then
-        assert(transport[r.id].error == r.error and transport[r.id].content == nil,
-          "actor message must still carry the unchanged error")
         local fact = assert(table.remove(error_facts, 1))
+        assert(transport[r.id].error == fact.error and transport[r.id].content == nil,
+          "the message must have the error as it is recorded")
         local retained, size = model_context.prepare_text(entries[i].value)
         assert(fact.result == nil)
         assert(fact.completion_delivery == r.completion_delivery)
         assert(fact.original_size == size and fact.output_path == r.output_path
-          and "[tool error] " .. fact.error == retained and #retained <= model_context.ITEM_LIMIT,
+          and "[tool error] " .. fact.error == retained and #retained <= LIMITS.result_bytes,
           "serialized error fact must contain only the item-bounded body and its allocation metadata")
       end
     end
-    assert(#error_facts == 0 and total <= model_context.TURN_LIMIT)
+    assert(#error_facts == 0 and total <= LIMITS.round_bytes)
     assert(expected[#expected]:find("[output truncated:", 1, true))
   end
 
@@ -215,13 +216,13 @@ do
   })
   local entries = {}
   for i, peer in ipairs(peers) do
-    entries[i] = require("libs.conversation-facts").tool_context_entry(assert(messages_api.of_results({ peer }, { peer }, {})[1]))
+    entries[i] = require("libs.conversation-facts").tool_context_entry(assert(messages_api.of_results({ peer }, { peer }, {}, model_context)[1]))
   end
   entries[4] = { value = workflow_a, output_path = "fixture/workflow-a" }
   entries[5] = { value = workflow_b, output_path = "fixture/workflow-b" }
-  local expected, budgets = model_context.project_tool_contents_with_budgets(entries)
+  local expected, budgets = model_context.project_tool_contents(entries)
   local outbound, facts, _, retained, id = continuation_request(peers, "typed mixed round", following)
-  assert(budgets[1] < model_context.ITEM_LIMIT and #outbound == 8)
+  assert(budgets[1] < LIMITS.result_bytes and #outbound == 8)
   local cold = manager.new()
   local k = 0
   for _, line in ipairs(retained) do assert(cold:apply_recorded(json.decode(line).body.event)) end

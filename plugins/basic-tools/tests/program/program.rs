@@ -90,6 +90,19 @@ pub(crate) fn wait_for<T>(what: &str, mut ready: impl FnMut() -> Option<T>) -> T
     }
 }
 
+const LIMITS: [&str; 10] = [
+    "--read-file-max-bytes",
+    "10000",
+    "--edit-file-max-bytes",
+    "20000",
+    "--image-file-max-bytes",
+    "9000000",
+    "--sent-image-max-bytes",
+    "5000000",
+    "--command-output-max-bytes",
+    "1048576",
+];
+
 impl Program {
     pub(crate) fn start() -> Self {
         Self::start_with(&[], None)
@@ -112,7 +125,7 @@ impl Program {
         let one = SPAWNING.lock().unwrap_or_else(PoisonError::into_inner);
         let folder = Folder::new();
         let mut child = Command::new(env!("CARGO_BIN_EXE_basic-tools"))
-            .args(["--read-file-max-bytes", "10000"])
+            .args(LIMITS)
             .args(arguments)
             .env("HOME", home.unwrap_or(&folder.path("home")))
             .current_dir(&folder.root)

@@ -86,7 +86,20 @@ fn changed_lines(before: &str, after: &str) -> usize {
     differing.count() + before_count.abs_diff(after_count)
 }
 
-pub(crate) fn write_file(args: &Value) -> Result<Value, ToolError> {
+/// The text before and after a change is held in memory.
+pub(crate) fn check_edited(size: u64, most: u64, path: &str) -> Result<(), ToolError> {
+    if size > most {
+        return Err(ToolError::TooLarge {
+            size,
+            cap: most,
+            path: path.into(),
+        });
+    }
+    Ok(())
+}
+
+/// A file that has more than `most_edited` bytes is not changed in part.
+pub(crate) fn write_file(args: &Value, most_edited: u64) -> Result<Value, ToolError> {
     let write = Write::read(args)?;
     let path = write.path;
     let Some(old) = write.old_string else {
@@ -97,7 +110,7 @@ pub(crate) fn write_file(args: &Value) -> Result<Value, ToolError> {
         fs::write(path, write.new_string).map_err(ToolError::at(path))?;
         return Ok(write.wrote().into());
     };
-    read::metadata(path)?;
+    check_edited(read::metadata(path)?.len(), most_edited, path)?;
     let bytes = fs::read(path).map_err(ToolError::at(path))?;
     let (after, edited) = write.edit(bytes, old)?;
     fs::write(path, after).map_err(ToolError::at(path))?;
