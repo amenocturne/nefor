@@ -146,7 +146,7 @@ struct Models {
 impl Models {
     /// Runs the program up to its five models.
     fn check_firings(&self, from: &str, source: &str, principal: &str, model: &Value) {
-        let program = compile(&self.mag, source).unwrap();
+        let program = compile(source).unwrap();
         let mut request = model.clone();
         request["principal"] = json!(principal);
         self.mag

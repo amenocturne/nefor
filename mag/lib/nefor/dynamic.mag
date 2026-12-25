@@ -4,15 +4,15 @@ import core.map.{}
 import nefor.basics.{==, any, distinct, is_empty, type_name, type_of}
 import nefor.contracts.{ProviderInput}
 import nefor.graph.{
-  Actor, Node, Route, actor, actor_of, connect, node, port, single, store_node, store_port
+  Actor, Node, actor, actor_of, connect, node, port, single, store_node, store_port
 }
 import nefor.graph.check.{conflicts, first_found, wiring_problems}
 import nefor.graph.feedback.{feedback_problems}
 import nefor.graph.steps.{pack_as, with_paths}
 import nefor.mag.{
-  ActorReferenceRelocation, DeltaTemplate, Expression, LocalActorRef, PathSegment, ProgramOperation,
-  ScalarParameterBinding, StoredPort, TemplateActor, TemplateEndpoint, TemplateLogicalNode,
-  TemplateMessage, TemplatePayload, TemplatePort, TemplateRoute, TypedCapture
+  ActorReferenceRelocation, CapturedValue, DeltaTemplate, Expression, LocalActorRef, PathSegment,
+  ProgramOperation, Route, ScalarParameterBinding, StoredPort, TemplateActor, TemplateEndpoint,
+  TemplateLogicalNode, TemplateMessage, TemplatePayload, TemplatePort, TemplateRoute
 }
 import nefor.node.{compose}
 
@@ -118,7 +118,6 @@ let copy_for_each<I, O>: fn(String, Node<I, O>, StoredPort, StoredPort) -> Progr
             to: copied_port(leaf.port),
             transforms: with_paths(leaf.steps),
             semantic_type: type_of<I>(),
-            semantic_type_id: type_id(type_of<I>()),
             content: TemplatePayload.Expression("item"),
           },
           copied.input.leaves,
@@ -178,11 +177,7 @@ let has_stream: fn(TypeDescriptor) -> Bool = |one| =>
 let copy_prefix: fn(String, String) -> String = |traversal, slot| =>
   str("traverse:", count(traversal), ":", traversal, count(slot), ":", slot)
 
-let text_capture: fn(String) -> TypedCapture = |text| => TypedCapture {
-  semantic_type: type_of<String>(),
-  semantic_type_id: type_id(type_of<String>()),
-  value: pack(text),
-}
+let text_capture: fn(String) -> CapturedValue = |text| => CapturedValue {value: pack(text)}
 
 // The values that a copy needs of its item. 'copy' is the item's place.
 let copy_expressions<I>: fn() -> List<Expression> = | | => {

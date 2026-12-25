@@ -2,10 +2,11 @@
 // its own: what joins the parts are steps on the routes between them.
 import nefor.basics.{type_of}
 import nefor.graph.{
-  Node, Port, Route, StoredNode, boundary, connect, logical_node, passing, port_of, pure,
+  Node, Port, StoredNode, boundary, connect, logical_node, passing, port_of, pure,
   store_node, toward
 }
 import nefor.graph.steps as steps
+import nefor.mag.{Route}
 
 // One node out of 'parts', which 'joints' connect.
 let combined<I, O>: fn(String, List<StoredNode>, List<Route>, Port<I>, Port<O>) -> Node<I, O> =

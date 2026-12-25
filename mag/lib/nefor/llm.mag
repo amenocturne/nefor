@@ -4,7 +4,7 @@
 import core.types.{Option, Result}
 import nefor.basics.{==, and, flatten, is_empty, same, type_of}
 import nefor.contracts.{
-  AgentError, CompactionPolicy, OptionalIdentifier, ProviderError, ProviderInput, TextAnswer,
+  AgentError, CompactionPolicy, OptionalIdentifier, ProviderInput, TextAnswer,
   ToolApprovalPolicy, Toolset, identifier, no_identifier
 }
 import nefor.dynamic.{Draft, DynamicParams, is_stream}
@@ -59,9 +59,6 @@ type LlmParams {
   system: String,
   tools: List<String>,
   tool_approval_policy: ToolApprovalPolicy,
-  output_type: SemanticTypeId,
-  error_type: SemanticTypeId,
-  provider_error_type: SemanticTypeId,
 }
 let llm_params: fn(AgentSpec) -> LlmParams = |spec| => LlmParams {
   root_conversation: false,
@@ -74,9 +71,6 @@ let llm_params: fn(AgentSpec) -> LlmParams = |spec| => LlmParams {
   system: spec.system,
   tools: spec.toolset.tools,
   tool_approval_policy: spec.toolset.policy,
-  output_type: type_id(type_of<TextAnswer>()),
-  error_type: type_id(type_of<AgentError>()),
-  provider_error_type: type_id(type_of<ProviderError>()),
 }
 
 type StructuredOutputParams {
@@ -89,19 +83,15 @@ type StructuredOutputParams {
   tools: List<String>,
   tool_approval_policy: ToolApprovalPolicy,
   schema: TypeSchema,
-  output_type: SemanticTypeId,
-  error_type: SemanticTypeId,
-  provider_error_type: SemanticTypeId,
-  dynamic: Bool,
   draft_collection: Bool,
-  dynamic_item_type: SemanticTypeId,
-  dynamic_item_descriptor: TypeDescriptor,
 }
 // A model that gives a collection writes the list of its items.
 let structured_params: fn(AgentSpec, TypeDescriptor) -> StructuredOutputParams =
   |spec, output| => {
     let is_draft = type_constructor(output) == type_constructor(type_of<Draft<Unit>>())
-    let item = if is_draft then first(type_arguments(first(type_arguments(output)))) else output
+    let written = if is_draft then {
+      list_type(first(type_arguments(first(type_arguments(output)))))
+    } else output
     StructuredOutputParams {
       compaction_policy: spec.compaction_policy,
       model: spec.model,
@@ -111,14 +101,8 @@ let structured_params: fn(AgentSpec, TypeDescriptor) -> StructuredOutputParams =
       system: spec.system,
       tools: spec.toolset.tools,
       tool_approval_policy: spec.toolset.policy,
-      schema: descriptor_schema(if is_draft then list_type(item) else output),
-      output_type: type_id(output),
-      error_type: type_id(type_of<AgentError>()),
-      provider_error_type: type_id(type_of<ProviderError>()),
-      dynamic: is_draft,
+      schema: descriptor_schema(written),
       draft_collection: is_draft,
-      dynamic_item_type: type_id(item),
-      dynamic_item_descriptor: item,
     }
   }
 

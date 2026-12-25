@@ -14,29 +14,28 @@ fn params_of<'a>(program: &'a Value, id: &str) -> &'a Value {
 }
 
 /// The program `source` with the modules most of these tests use.
-fn program(host: &Mag, source: &str) -> Value {
+fn program(source: &str) -> Value {
     let imports = "import core.map.{}\nimport core.types.{}\nimport nefor.artifact.{}\nimport nefor.contracts.{}\nimport nefor.graph.{}\nimport nefor.workflow.{}\n";
-    compile(host, &format!("{imports}{source}")).unwrap_or_else(|error| panic!("{error}: {source}"))
+    compile(&format!("{imports}{source}")).unwrap_or_else(|error| panic!("{error}: {source}"))
 }
 
 /// Runs a program whose only node with work is the `stub` of the tests, which
 /// says its param `value` or else what it got.
 fn run(host: &Stage, source: &str) -> Vec<Event> {
-    host.start("run", &program(host, source));
+    host.start("run", &program(source));
     host.drain()
 }
 
 #[test]
 fn embedded_nefor_quick_guide_compiles_with_runtime_contracts() {
     let guide = include_str!("../../../../mag/book/02. nefor/00. Nefor MAG in Five Minutes.md");
-    let host = mag();
     let programs: Vec<&str> = guide
         .split("\n```mag\n")
         .skip(1)
         .map(|entry| entry.split_once("\n```\n").unwrap().0)
         .collect();
     for source in &programs {
-        compile(&host, source).unwrap();
+        compile(source).unwrap();
     }
     assert_eq!(
         programs.len(),
@@ -49,7 +48,7 @@ fn embedded_nefor_quick_guide_compiles_with_runtime_contracts() {
 fn development_workflow_fixture_runs() {
     let host = mag();
     let source = include_str!("../fixtures/development_workflow_v4.mag");
-    let program = compile(&host, source).unwrap();
+    let program = compile(source).unwrap();
     for factory in [
         "nefor.factory.shell-script",
         "nefor.factory.dynamic-each",
@@ -156,7 +155,7 @@ let contextual = nefor.workflow.result_map(completed, nefor.dynamic.context<{out
 nefor.artifact.compile_graph(contextual)
 "#
         );
-        let program = program(&host, &source);
+        let program = program(&source);
         let mut operations = program["program"]["operations"].as_array().unwrap().iter();
         let traversal = operations
             .find(|operation| operation["id"] == "traversal.expand")
@@ -190,7 +189,7 @@ nefor.artifact.compile_graph(contextual)
 fn composed_worker_traverse_relocates_model_tool_and_round_edges() {
     let host = Stage::new();
     let source = include_str!("../fixtures/composed-worker-traverse.mag");
-    host.start("run", &compile(&host, source).unwrap());
+    host.start("run", &compile(source).unwrap());
     let calls = |request: &Event, id: &str, name: &str, arguments: Value| {
         let call = json!({"id": id, "name": name, "arguments": arguments});
         host.provide(
@@ -296,7 +295,7 @@ fn fixed_operators_run_without_actors_of_their_own() {
         ),
     ];
     for (name, operation, expected) in cases {
-        let program = program(&host, &format!("nefor.artifact.compile_graph({operation})"));
+        let program = program(&format!("nefor.artifact.compile_graph({operation})"));
         let paths: Vec<_> = (initial(&program, "nodes").iter())
             .map(|node| &node["path"])
             .collect();
@@ -368,7 +367,7 @@ nefor.artifact.compile_graph(nefor.workflow.`>=>`(start, continuation))"#,
             json!({"constructor": "Error", "value": {"message": "rejected"}}),
         ),
     ] {
-        host.start(name, &program(&host, graph));
+        host.start(name, &program(graph));
         assert_eq!(host.result(name)["value"], expected, "{name}");
     }
 }
@@ -507,7 +506,7 @@ type Failure {{message: String}}
 let start = nefor.graph.source("start", core.types.Result<Failure, String>.{start})
 nefor.artifact.compile_graph(nefor.workflow.map_error(start, {mapper}))"#
         );
-        host.start(run, &program(&host, &source));
+        host.start(run, &program(&source));
         let events = host.drain();
         assert_eq!(host.result(run)["value"], expected);
         assert_eq!(was_ready(&events, "map-error"), run == "error");
@@ -517,7 +516,7 @@ nefor.artifact.compile_graph(nefor.workflow.map_error(start, {mapper}))"#
 #[test]
 fn a_graph_waits_between_messages_until_it_is_told_to_stop() {
     let host = Stage::new();
-    let programs = compile(&host, include_str!("../fixtures/idle-typed-run.mag")).unwrap();
+    let programs = compile(include_str!("../fixtures/idle-typed-run.mag")).unwrap();
     let run = "idle-typed-run";
     let outcome = || {
         let events = host.drain();
@@ -553,10 +552,9 @@ fn book_example(heading: &str) -> &'static str {
 
 #[test]
 fn the_books_examples_of_ports_compile_and_say_what_is_wrong() {
-    let host = mag();
-    compile(&host, book_example("## Targeting part of an input")).unwrap();
+    compile(book_example("## Targeting part of an input")).unwrap();
     let named = book_example("## Named, typed ports");
-    compile(&host, named).unwrap();
+    compile(named).unwrap();
     for (from, to, message) in [
         (
             r#"start_flag, "out""#,
@@ -580,7 +578,7 @@ fn the_books_examples_of_ports_compile_and_say_what_is_wrong() {
         ),
     ] {
         assert!(named.contains(from));
-        let error = compile(&host, &named.replace(from, to)).unwrap_err();
+        let error = compile(&named.replace(from, to)).unwrap_err();
         assert!(error.contains(message), "{error}");
     }
 }
@@ -663,7 +661,7 @@ fn edge_into_interleaves_a_whole_alternative_with_a_waiting_pair() {
 nefor.artifact.compile("#,
             );
         }
-        host.start("run", &compile(&host, &source).unwrap());
+        host.start("run", &compile(&source).unwrap());
         let fired = host.take_events();
         let feed = |id: &str, value: Value| {
             let step = fired
@@ -693,7 +691,6 @@ nefor.artifact.compile("#,
 
 #[test]
 fn edge_into_refuses_an_input_that_is_never_whole() {
-    let host = mag();
     let input = "Either<Bool, (String, Int)>";
     let missing =
         "edge_into(a, receiver, Into.RightSlot(0)), edge_into(c, receiver, Into.Left),".to_owned();
@@ -708,12 +705,12 @@ fn edge_into_refuses_an_input_that_is_never_whole() {
             "incompatible type; expected String, got Int",
         ),
     ] {
-        let error = compile(&host, &receiving_graph(input, &edges)).unwrap_err();
+        let error = compile(&receiving_graph(input, &edges)).unwrap_err();
         assert!(error.contains(message), "{error}");
     }
     // An alternative may have no edge at all.
     let one = receiving_graph(input, "edge_into(c, receiver, Into.Left),");
-    compile(&host, &one).unwrap();
+    compile(&one).unwrap();
 }
 
 #[test]

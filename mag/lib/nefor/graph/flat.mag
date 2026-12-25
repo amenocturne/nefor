@@ -3,10 +3,10 @@
 import core.map.{}
 import nefor.basics.{contains, distinct, flatten, is_empty, same}
 import nefor.graph.{
-  Actor, Edge, Graph, Route, StoredNode, address, connect, message, onward, passing
+  Actor, Edge, Graph, StoredNode, address, connect, message, onward, passing
 }
 import nefor.mag.{
-  BoundaryLeaf, Flow, LogicalNode, Message, ProgramOperation, StoredBoundary, StoredPort
+  BoundaryLeaf, Flow, LogicalNode, Message, ProgramOperation, Route, StoredBoundary, StoredPort
 }
 
 type FlatGraph {

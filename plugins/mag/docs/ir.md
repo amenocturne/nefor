@@ -148,7 +148,6 @@ Nefor MAG envelope.
       "to": { "endpoint": {}, "wire": "..." },
       "transforms": [{ "constructor": "Unit", "value": {} }],
       "semantic_type": {},
-      "semantic_type_id": "sha256:...",
       "content": {}
     }
   ],

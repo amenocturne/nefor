@@ -8,7 +8,6 @@ fn repo_root() -> PathBuf {
 fn nefor_book_graph_example_compiles() {
     let repo = repo_root();
     let root = repo.join("mag/examples");
-    let inputs = book_inputs();
     let entry = "05-dynamic-workflow.mag";
     let module_root = repo.join("mag/lib");
     let example = repo.join("examples/nefor-agent/mag/lib");
@@ -22,18 +21,13 @@ fn nefor_book_graph_example_compiles() {
         mag::FileCompileRequest {
             source_dir: &root,
             entry,
-            inputs,
+            inputs: serde_json::json!({}),
             module_roots: &roots,
             options: mag::CompilerOptions::default(),
         },
         None,
     )
     .unwrap_or_else(|error| panic!("MAG Book example {entry} failed: {error}"));
-}
-
-fn book_inputs() -> serde_json::Value {
-    let mag = crate::program::Mag::with(&crate::program::example_nodes(), &[]);
-    serde_json::json!({"factory_contracts": mag.hello["factory_contracts"]})
 }
 
 // Deliberately limited to the Book's top-level triple-backtick fences. Walk
@@ -77,7 +71,6 @@ fn nefor_book_fences_match_compiler() {
         .filter(|path| path.extension().is_some_and(|ext| ext == "md"))
         .collect();
     paths.sort();
-    let inputs = book_inputs();
     let mut checked = 0;
     let mut quick_guide_entrypoints = Vec::new();
     let mut failures = Vec::new();
@@ -99,7 +92,7 @@ fn nefor_book_fences_match_compiler() {
                 mag::CompileRequest {
                     source: &source,
                     source_dir: &source_dir,
-                    inputs: inputs.clone(),
+                    inputs: serde_json::json!({}),
                     module_roots: &roots,
                     options: mag::CompilerOptions::default(),
                 },

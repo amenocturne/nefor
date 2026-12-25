@@ -1,15 +1,15 @@
 use serde_json::{json, Value};
 
-use crate::program::{answer, answer_to, compile, Event, Mag};
+use crate::program::{answer, answer_to, compile, Event};
 use crate::stage::{dispatched, mag, shell_step, Stage, EXEC, SHELL};
 
 /// Starts a program that does the one thing `expression` says.
 fn start(host: &Stage, run: &str, expression: &str) -> Vec<Event> {
-    host.start(run, &program(host, expression));
+    host.start(run, &program(expression));
     host.drain()
 }
 
-fn program(host: &Mag, expression: &str) -> Value {
+fn program(expression: &str) -> Value {
     let source = format!(
         r#"import nefor.artifact.{{}}
     import nefor.contracts.{{}}
@@ -25,7 +25,7 @@ fn program(host: &Mag, expression: &str) -> Value {
     ]))
     "#
     );
-    compile(host, &source).unwrap()
+    compile(&source).unwrap()
 }
 
 /// Runs the harmless command that a step asks for, and answers the step with its end.
@@ -73,7 +73,7 @@ fn nefor_mag_single_command_guide_executes_without_agent() {
         .split_once("\n```mag\n")
         .and_then(|(_, rest)| rest.split_once("\n```\n").map(|(source, _)| source))
         .expect("Nefor MAG in Five Minutes opens with a standalone single-command program");
-    host.start("guide", &compile(&host, source).unwrap());
+    host.start("guide", &compile(source).unwrap());
     let events = host.drain();
     assert_eq!(count_steps(&events), 1);
     assert!(!events.iter().any(dispatched));
@@ -107,7 +107,7 @@ nefor.artifact.compile_graph({operation})"#
         (dependent, vec!["dependency", "command"]),
     ] {
         let host = Stage::new();
-        host.start("run", &compile(&host, &program(operation)).unwrap());
+        host.start("run", &compile(&program(operation)).unwrap());
         for node in steps {
             assert!(!host.has_ended("run"));
             let events = host.drain();
@@ -137,9 +137,7 @@ fn process_exec_rejects_untyped_termination() {
 fn retry_gate_duplicate_cannot_answer_the_next_live_firing() {
     const GATE: &str = "graph.node.retry_gate";
     let host = mag();
-    let program = compile(
-        &host,
-        r#"
+    let program = compile(r#"
 import nefor.artifact.{}
 import nefor.graph.{}
 import nefor.node.{}
@@ -187,7 +185,7 @@ fn shell_step_carries_authoritative_run_context() {
         json!({"provider": "mock", "model": "mock", "compaction_policy": {"kind": "Disabled"}});
     let about = json!({"run_name": "scout", "session_id": "session-1", "principal": "subagent",
         "conversation_id": "conversation-1", "model_snapshot": model});
-    host.execute("lead-workflow", "run", &program(&host, expression), about)
+    host.execute("lead-workflow", "run", &program(expression), about)
         .unwrap();
     let events = host.drain();
     let step = only_step(&events, SHELL, "run", "command");
@@ -245,7 +243,7 @@ import nefor.process.{{}}
 let operation = nefor.process.exec("invalid", nefor.process.ProcessExecParams {{argv: ["true"], cwd: ".", timeout: nefor.contracts.Timeout.Milliseconds({milliseconds})}})
 nefor.artifact.compile_graph(operation)"#
         );
-        let error = compile(&host, &source).unwrap_err();
+        let error = compile(&source).unwrap_err();
         assert!(
             error.contains("Timeout must be strictly positive"),
             "{error}"

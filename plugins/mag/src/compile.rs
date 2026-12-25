@@ -144,11 +144,10 @@ impl Job {
     }
 
     fn compile(&self, types: &NodeTypes) -> Result<Workflow, Refusal> {
-        let inputs = json!({"factory_contracts": types.contracts()});
         let (artifact, build) = match &self.source {
-            Source::Files(files) => (compile_files(files, inputs)?, None),
+            Source::Files(files) => (compile_files(files)?, None),
             Source::Project(project) => {
-                let (artifact, build) = build_project(project, inputs)?;
+                let (artifact, build) = build_project(project)?;
                 (artifact, Some(build))
             }
         };
@@ -175,12 +174,12 @@ impl Job {
     }
 }
 
-fn compile_files(files: &Files, inputs: Value) -> Result<Value, Refusal> {
+fn compile_files(files: &Files) -> Result<Value, Refusal> {
     let roots = module_roots(files.module_roots.as_ref(), &files.source_dir)?;
     let request = FileCompileRequest {
         source_dir: &files.source_dir,
         entry: &files.entry,
-        inputs,
+        inputs: json!({}),
         module_roots: &roots,
         options: CompilerOptions::default(),
     };
@@ -218,7 +217,7 @@ fn module_roots(requested: Option<&Value>, source_dir: &Path) -> Result<Vec<Path
     requested.iter().map(resolve).collect()
 }
 
-fn build_project(project: &Project, inputs: Value) -> Result<(Value, Value), Refusal> {
+fn build_project(project: &Project) -> Result<(Value, Value), Refusal> {
     let prepared = mag::project_config::prepare(&project.project_root, &project.module_roots)
         .map_err(|error| {
             let path = error.path.display();
@@ -228,7 +227,7 @@ fn build_project(project: &Project, inputs: Value) -> Result<(Value, Value), Ref
         source_dir: &prepared.project_root,
         entry: &project.entry,
         module_roots: &prepared.module_roots,
-        inputs,
+        inputs: json!({}),
         options: CompilerOptions::default(),
     };
     let policy = match project.no_cache {

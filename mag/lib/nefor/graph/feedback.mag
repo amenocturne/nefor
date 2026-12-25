@@ -2,7 +2,8 @@
 // results nobody sends, or gets those of calls it never made, is stuck; so the
 // loop is checked before the workflow runs.
 import nefor.basics.{==, and, any, contains, distinct, flatten, is_empty}
-import nefor.graph.{Actor, Route, actor_of}
+import nefor.graph.{Actor, actor_of}
+import nefor.mag.{Route}
 
 let feedback_problems: fn(List<Actor>, List<Route>) -> List<String> = |actors, routes| => {
   let models = filter(|actor| => actor.input.wire == "nefor.model.Input", actors)

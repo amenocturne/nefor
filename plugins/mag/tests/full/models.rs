@@ -41,7 +41,7 @@ fn model(name: &str, effort: &str, options: Value) -> Value {
 
 /// Starts a workflow with the models of `snapshot`, and gives what it does.
 fn launch(host: &Stage, run: &str, source: &str, snapshot: &Value) -> Vec<Event> {
-    let program = compile(host, source).unwrap();
+    let program = compile(source).unwrap();
     let about = json!({"principal": "subagent", "conversation_id": "conversation",
         "model_snapshot": snapshot});
     host.execute("lead-workflow", run, &program, about).unwrap();
@@ -54,7 +54,7 @@ fn add_agent(host: &Stage, run: &str, source: &str) -> Vec<Event> {
         .replace("\"task\"", "\"patch-task\"")
         .replace("\"worker\"", "\"patch\"")
         .replace("\"result\"", "\"patch-result\"");
-    let mut delta = compile(host, &other).unwrap()["program"]["initial"].take();
+    let mut delta = compile(&other).unwrap()["program"]["initial"].take();
     delta.as_object_mut().unwrap().remove("result");
     let delta = json!({"format": "nefor.mag", "version": 4, "kind": "delta", "delta": delta});
     host.apply(run, &delta).unwrap();
@@ -87,7 +87,7 @@ fn an_authored_model_is_asked_whatever_the_run_was_started_with() {
         assert_asks(&events, "authored", "authored-effort", json!({}));
     }
 
-    let mut program = compile(&host, &agent(AUTHORED, TEXT)).unwrap();
+    let mut program = compile(&agent(AUTHORED, TEXT)).unwrap();
     let actors = program["program"]["initial"]["actors"].as_array_mut();
     let mut actors = actors.unwrap().iter_mut();
     let llm = actors.find(|actor| actor["id"] == "worker.llm").unwrap();

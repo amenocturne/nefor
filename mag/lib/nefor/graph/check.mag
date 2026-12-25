@@ -5,11 +5,11 @@ import core.map.{}
 import nefor.basics.{
   ==, contains, distinct, flatten, is_empty, joined, same, type_name, type_of
 }
-import nefor.graph.{Actor, Graph, Route, StoredNode, address}
+import nefor.graph.{Actor, Graph, StoredNode, address}
 import nefor.graph.flat.{nodes_of, output_of, roots_of}
 import nefor.graph.steps.{assemblies, with_paths}
 import nefor.mag.{
-  BoundaryLeaf, LogicalNode, ProgramOperation, StoredBoundary, StoredPort, Transform
+  BoundaryLeaf, LogicalNode, ProgramOperation, Route, StoredBoundary, StoredPort, Transform
 }
 
 // What the first check that finds something finds. The ones after it may rely on

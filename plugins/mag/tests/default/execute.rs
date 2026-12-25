@@ -266,9 +266,7 @@ fn an_overlay_leaves_what_the_types_say() {
     for factory in ["model-turn", "model-prompt", "structured-turn"] {
         refused(factory, "model_profile");
     }
-    for param in ["schema", "output_type", "error_type", "provider_error_type"] {
-        refused("structured-turn", param);
-    }
+    refused("structured-turn", "schema");
 }
 
 /// Someone has judged a workflow by its program.

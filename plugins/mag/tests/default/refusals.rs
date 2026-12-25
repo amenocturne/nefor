@@ -248,7 +248,7 @@ fn a_workflow_with_a_node_type_nobody_declares_is_refused() {
 let first = script("first", ShellScriptParams {script: "true", cwd: ".", timeout: Timeout.Seconds(30)})
 compile_graph(first *> exec("last", ProcessExecParams {argv: ["true"], cwd: ".", timeout: Timeout.Seconds(30)}))"#;
     let mut nodes = example_nodes();
-    let program = compile(&Mag::with(&nodes, &[]), source).unwrap();
+    let program = compile(source).unwrap();
     nodes.retain(|node| node["name"] != "process-exec");
     refused(
         &Mag::with(&nodes, &[]),

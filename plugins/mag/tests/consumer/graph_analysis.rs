@@ -11,7 +11,7 @@ fn workspace(name: &str) -> std::path::PathBuf {
     path
 }
 
-fn run(name: &str, source: &str, inputs: Value) -> Value {
+fn run(name: &str, source: &str) -> Value {
     let root = workspace(name);
     fs::create_dir_all(root.join("nefor")).unwrap();
     fs::write(
@@ -25,7 +25,7 @@ fn run(name: &str, source: &str, inputs: Value) -> Value {
         mag::FileCompileRequest {
             source_dir: &root,
             entry: "main.mag",
-            inputs,
+            inputs: json!({}),
             module_roots: &[
                 crate::mag_checkout::root().join("lib"),
                 root.clone(),
@@ -67,7 +67,7 @@ fn run_error(name: &str, source: &str) -> String {
 }
 
 fn compile(name: &str, source: &str) -> Value {
-    run(name, source, json!({}))["program"]["initial"].clone()
+    run(name, source)["program"]["initial"].clone()
 }
 
 fn names(list: &Value, field: &str) -> Vec<String> {
@@ -236,7 +236,6 @@ let variants: List<Actor> = [
 ]
 artifact(map(|variant| => conflicts([base, variant], [], []), variants))
 "#,
-        json!({}),
     );
     let expected = [
         ": factory.",
@@ -371,7 +370,8 @@ fn a_delta_starts_the_actors_nothing_else_feeds() {
             name,
             &with_stub(&format!(
                 r#"
-import nefor.graph.{{Route, delta, message}}
+import nefor.graph.{{delta, message}}
+import nefor.mag.{{Route}}
 let unit = type_tag<Unit>()
 let one = stub("one", unit, unit)
 let two = stub("two", unit, unit)
@@ -379,12 +379,10 @@ let elsewhere = store_port(port("one", unit, "other"))
 delta_artifact(delta(concat(one.actors, two.actors), [{routes}], [{messages}], []))
 "#
             )),
-            json!({}),
         );
         let messages = artifact["delta"]["messages"].as_array().unwrap().iter();
         messages
             .map(|message| {
-                assert_eq!(message["content"]["value"]["kind"], message["to"]["wire"]);
                 let id = &message["to"]["endpoint"]["value"]["id"];
                 format!(
                     "{}.{}",
@@ -424,7 +422,6 @@ compile_graph(compose("all", compose("two", source("shared", 7), both), sink))
     assert_eq!(routes.len(), 2);
     assert_eq!(routes[0]["from"], routes[1]["from"]);
     assert_eq!(routes[0]["to"], routes[1]["to"]);
-    assert_ne!(routes[0]["id"], routes[1]["id"]);
     for (slot, route) in routes.iter().enumerate() {
         let step = &route["transforms"][0];
         assert_eq!(step["constructor"], "Assemble");
@@ -510,7 +507,6 @@ let result = nefor.graph.output<MessageContent>("result")
 let close: fn(nefor.graph.Graph) -> nefor.graph.Graph = |graph| => nefor.graph.add_edges(graph, [nefor.graph.edge(start, result)])
 nefor.artifact.compile(close)
 "#,
-        json!({}),
     );
     assert_eq!(program["format"], "nefor.mag");
     assert_eq!(program["version"], 4);
@@ -530,7 +526,6 @@ import nefor.contracts.{}
 import core.map.{}
 nefor.artifact.delta(nefor.graph.delta([], [], [], []))
 "#,
-        json!({}),
     );
     assert_eq!(delta["format"], "nefor.mag");
     assert_eq!(delta["version"], 4);
@@ -555,7 +550,6 @@ let close: fn(nefor.graph.Graph) -> nefor.graph.Graph = |graph| =>
   nefor.graph.add_edges(graph, [nefor.graph.edge(start, result)])
 nefor.artifact.compile(close)
 "#,
-        json!({}),
     );
     let convenient = run(
         "compile-graph-convenient",
@@ -567,7 +561,6 @@ import core.map.{}
 let start = nefor.graph.source("start", "hello")
 nefor.artifact.compile_graph(start)
 "#,
-        json!({}),
     );
 
     assert_eq!(convenient, explicit);
@@ -598,7 +591,6 @@ import core.map.{}
 let result = nefor.graph.source("result", "hello")
 nefor.artifact.compile_graph(result)
 "#,
-        json!({}),
     );
     assert_eq!(
         collision["program"]["initial"]["result"]["from"]["leaves"][0]["port"]["endpoint"]["value"]
@@ -615,7 +607,6 @@ fn nefor_facade_supports_one_import_shell_and_map_error() {
 import nefor
 compile_graph(script("hello", ShellScriptParams {script: "printf 'hello\\n'", cwd: ".", timeout: Timeout.Milliseconds(30000)}))
 "#,
-        json!({}),
     );
 
     assert_eq!(artifact["program"]["initial"]["actors"][0]["id"], "hello");
@@ -633,7 +624,6 @@ let input = identity<core.types.Result<String, Int>>("input")
 let mapper = identity<String>("mapper")
 artifact(map_error(input, mapper).id)
 "#,
-        json!({}),
     );
     assert_eq!(mapped, json!("input"));
 }
@@ -648,7 +638,6 @@ import nefor.workflow.{}
 let empty = nefor.workflow.sequence<String, Int>([])
 artifact(empty)
 "#,
-        json!({}),
     );
     assert_eq!(artifact["actors"], json!([]));
     assert_eq!(artifact["nodes"], json!([]));
@@ -796,7 +785,6 @@ artifact {
   policy: policy
 }
 "#,
-        json!({}),
     );
 
     assert_eq!(artifact["source_type_matches"], json!(true));
@@ -861,7 +849,7 @@ let actual_id = str(type_id(type_evidence(work.output.type)))
 let expected_id = str(type_id(type_evidence(type_tag<List<core.types.Result<nefor.contracts.AgentError, nefor.contracts.TextAnswer>>>())))
 artifact((=)(actual_id, expected_id))
 "#);
-        let artifact = run(&format!("generic-list-{name}"), &source, json!({}));
+        let artifact = run(&format!("generic-list-{name}"), &source);
         assert_eq!(artifact, json!(true), "{name}");
     }
 }
@@ -902,11 +890,13 @@ artifact {
   text_factory: text_actor.factory
 }
 "#,
-        json!({}),
     );
 
     assert_eq!(artifact["dynamic_factory"], "nefor.factory.structured-turn");
-    assert_eq!(artifact["dynamic_params"]["value"]["dynamic"], true);
+    assert_eq!(
+        artifact["dynamic_params"]["value"]["draft_collection"],
+        true
+    );
     let schema = &artifact["dynamic_params"]["value"]["schema"];
     assert_eq!(schema["root"]["kind"], "list");
     assert_eq!(schema["root"]["item"]["kind"], "named");
@@ -916,19 +906,21 @@ artifact {
         "<program>.Nested"
     );
     assert_eq!(
-        artifact["dynamic_params"]["value"]["dynamic_item_descriptor"]["name"],
-        "<program>.Record"
-    );
-    assert_eq!(
         artifact["lookalike_factory"],
         "nefor.factory.structured-turn"
     );
-    assert_eq!(artifact["lookalike_params"]["value"]["dynamic"], false);
+    assert_eq!(
+        artifact["lookalike_params"]["value"]["draft_collection"],
+        false
+    );
     assert_eq!(
         artifact["lookalike_params"]["value"]["schema"]["root"]["name"],
         "<program>.DynamicList"
     );
-    assert_eq!(artifact["ordinary_params"]["value"]["dynamic"], false);
+    assert_eq!(
+        artifact["ordinary_params"]["value"]["draft_collection"],
+        false
+    );
     assert_eq!(
         artifact["ordinary_params"]["value"]["schema"]["root"]["name"],
         "<program>.Record"
@@ -971,7 +963,6 @@ artifact {
   agent: only_operation(agent)
 }
 "#,
-        json!({}),
     );
 
     for name in [
@@ -1017,7 +1008,7 @@ artifact {
     assert_eq!(sequence["actors"].as_array().unwrap().len(), 1);
     assert_eq!(sequence["messages"].as_array().unwrap().len(), 2);
     assert_eq!(
-        sequence["messages"][0]["transforms"][0]["value"]["kind"],
+        sequence["messages"][0]["transforms"][0]["value"]["output"]["kind"],
         "list"
     );
     assert_eq!(sequence["messages"][0]["transforms"][0]["value"]["slot"], 0);
@@ -1145,7 +1136,6 @@ let shell = script("shell", ShellScriptParams {{script: "true", cwd: ".", timeou
 artifact([first(process.actors).params, first(shell.actors).params])
 "#
             ),
-            json!({}),
         );
         for params in result.as_array().unwrap() {
             assert_eq!(params["value"]["timeout"], expected, "{variant}({payload})");
@@ -1258,7 +1248,6 @@ let other = agent<Unit, String, TextAnswer>("other", resolve, AgentConfig<Unit> 
 })
 artifact {starter: starter, other: other}
 "#,
-        json!({}),
     );
     let wire = "nefor.turn.WorkflowResult";
     for (name, tool, expected) in [("starter", "start-child", 1), ("other", "mag-apply", 0)] {
@@ -1306,7 +1295,7 @@ let config: fn(ToolApprovalPolicy) -> AgentConfig<String> = |policy| => AgentCon
 let configs = map(config, policies)
 let nodes = map(|settings| => agent<String, String, TextAnswer>("worker", resolver, settings), configs)
 artifact {configs: configs, actors: map(|node| => node.actors, nodes)}
-"#.replace("import core.map.{}", "import core.map.{}\nimport core.types.{}\nimport nefor.graph.{}").as_str(), json!({}));
+"#.replace("import core.map.{}", "import core.map.{}\nimport core.types.{}\nimport nefor.graph.{}").as_str());
     // The policy is one value from authoring to the actor that makes the
     // agent's tool calls: nothing normalizes or reinterprets it on the way.
     // Only an agent with tools has that run-tool actor.
@@ -1427,7 +1416,7 @@ let direct = nefor.graph.identity<Int>("direct")
 artifact(policy)
 "#);
     assert_eq!(
-        run("facade-import-smoke", &source, json!({})),
+        run("facade-import-smoke", &source),
         json!({"constructor": "Default", "value": null})
     );
 }
@@ -1458,7 +1447,6 @@ let sequenced = nefor.workflow.`>>>`(
 )
 artifact {compose: composed, parallel: parallel, then: then, before: before, choice: chosen, sequence: sequenced}
 "#,
-        json!({}),
     );
 
     for (name, source) in [
@@ -1528,7 +1516,6 @@ let terminal = nefor.workflow.node_named("terminal", nefor.workflow.compose(
 ))
 nefor.artifact.compile_graph(terminal)
 "#,
-        json!({}),
     );
 
     let initial = &artifact["program"]["initial"];
@@ -1570,7 +1557,6 @@ artifact {
   sequence: first(sequence.operations).template,
 }
 "#,
-        json!({}),
     );
 
     for name in ["fanout", "sequence"] {
@@ -1607,7 +1593,6 @@ import nefor.contracts
 let bounded: Timeout = Timeout.Seconds(3)
 artifact([bounded, Timeout.Unlimited])
 "#,
-        json!({}),
     );
     assert_eq!(
         artifact,
@@ -1637,7 +1622,6 @@ let dynamic = agent<String, String, DynamicList<Answer>>("dynamic", resolve, con
 let relocated = traverse("relocated", ordinary)
 artifact {ordinary: ordinary, structured: structured, dynamic: dynamic, relocated: relocated}
 "#,
-        json!({}),
     );
     let policy = json!({"constructor":"Thresholds","value":{"soft_percent":60.0,"step_percent":10.0,"hard_percent":90.0}});
     for key in ["ordinary", "structured", "dynamic"] {
@@ -1695,7 +1679,6 @@ let dynamic = agent<String, Unit, DynamicList<Answer>>("dynamic", resolve, confi
 let aliases: nefor.contracts.CompactionPolicy = CompactionPolicy.Thresholds(nefor.actors.CompactionThresholds {soft_percent: 60.0, step_percent: 10.0, hard_percent: 90.0})
 artifact {ordinary: ordinary, structured: structured, dynamic: dynamic, aliases: aliases}
 "#,
-        json!({}),
     );
     for key in ["ordinary", "structured", "dynamic"] {
         let actors = value[key]["actors"].as_array().unwrap();
@@ -1727,7 +1710,7 @@ fn toolsets_carry_their_policy_and_a_malformed_manifest_does_not_load() {
 import nefor.{general_tools, read_only_tools}
 artifact {read_only: read_only_tools, general: general_tools}
 "#;
-    let loaded = run("toolsets-typed", source, json!({}));
+    let loaded = run("toolsets-typed", source);
     assert_eq!(
         loaded["read_only"],
         json!({"policy": {"constructor": "ReadOnly", "value": null}, "tools": ["read_file"]})

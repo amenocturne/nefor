@@ -181,8 +181,7 @@ impl NodeTypes {
         self.by_identity.get(identity)
     }
 
-    /// What the compiler is told about the node types. The key of its cache has
-    /// these bytes in it, so equal declarations must give equal ones.
+    /// What each node type takes, gives and is configured with.
     pub(crate) fn contracts(&self) -> Value {
         let contracts = self.by_name.values().map(|node| node.contract.clone());
         let mut contracts = Value::Array(contracts.collect());

@@ -134,8 +134,7 @@ fn a_template_gets_ids_and_values_of_its_trigger() {
             "outputs": [slot_port(slot, OUT, &string)], "parameter_bindings": bindings})
     };
     let mut operation = growing(&agent["outputs"][1], "linked");
-    operation["captures"] = json!({"prefix": {"semantic_type": string,
-        "semantic_type_id": type_id(&string), "value": packed(json!("task-"))}});
+    operation["captures"] = json!({"prefix": {"value": packed(json!("task-"))}});
     operation["expressions"] = json!([
         expression("Trigger", "task", &task, json!({})),
         expression(
@@ -193,12 +192,12 @@ fn a_template_gets_ids_and_values_of_its_trigger() {
         {"actor": {"slot": "b"}, "path": ["peers"], "shape": "actor_id_list"},
     ]);
     let input = slot_port("a", IN, &string);
-    let content = packed(json!({"kind": IN, "value": "as it is"}));
+    let content = packed(json!({"value": "as it is"}));
     let kept = json!({"constructor": "ExistingActorRef", "value": {"id": "existing"}});
     let mut to_existing = slot_port("a", IN, &string);
     to_existing["endpoint"] = kept;
     template["messages"] = json!([
-        {"to": input, "transforms": [], "semantic_type": string, "semantic_type_id": type_id(&string),
+        {"to": input, "transforms": [], "semantic_type": string,
             "content": step("Static", content)},
     ]);
     template["routes"] = json!([

@@ -660,15 +660,14 @@ async fn run_case(kind: ProviderKind, answer: AnswerCase) {
     }
 
     let artifact = load_answer_program(&mut mag_out, &mut mag_in, temp.path(), answer).await;
-    let constructor_id = artifact
+    let result_type = artifact
         .pointer("/program/initial/actors")
         .and_then(Value::as_array)
         .expect("program artifact actors")
         .iter()
         .find(|actor| actor["id"] == "answer.llm")
-        .and_then(|actor| actor["params"]["value"]["output_type"].as_str())
-        .expect("compiler-derived output identity")
-        .to_owned();
+        .map(|actor| concrete_type_from_json(&actor["type_arguments"][0]).unwrap())
+        .expect("the actor of the model");
 
     send_event(
         &mut mag_in,
@@ -886,9 +885,8 @@ async fn run_case(kind: ProviderKind, answer: AnswerCase) {
         "nefor.contracts.AgentError"
     );
     assert_eq!(descriptor["arguments"][1]["name"], answer.type_name());
-    let output_type = concrete_type_from_json(&descriptor["arguments"][1]).unwrap();
-    assert_eq!(output_type.stable_id().as_str(), constructor_id);
     let semantic_type = concrete_type_from_json(descriptor).expect("valid Result descriptor");
+    assert_eq!(semantic_type.stable_id(), result_type.stable_id());
     assert_eq!(
         terminal["semantic_type_id"],
         semantic_type.stable_id().as_str()
@@ -900,8 +898,6 @@ async fn run_case(kind: ProviderKind, answer: AnswerCase) {
             .expect("Ok belongs to Result")
             .as_str()
     );
-    assert_ne!(terminal["semantic_type_id"], constructor_id);
-    assert_ne!(terminal["constructor_id"], constructor_id);
     assert!(result["result"].get("variant").is_none());
 
     server.await.expect("fake server");

@@ -235,7 +235,6 @@ function M.source_content(node, actor_id)
   return node.last_output or {
     value = node.params.value,
     semantic_type_id = node.params.value_type,
-    semantic_type = node.output_type,
     constructor_id = node.params.value_type,
     wire = "nefor.graph.Value",
     from = actor_id,

@@ -47,7 +47,7 @@ fn lists_that_overlap_come_out_apart_and_in_order() {
     let tests: Vec<Value> =
         serde_json::from_str(include_str!("../fixtures/test-nodes.json")).unwrap();
     let mag = Mag::with(&[example_nodes(), tests].concat(), &[]);
-    let mut program = compile(&mag, SOURCE).unwrap_or_else(|error| panic!("{error}"));
+    let mut program = compile(SOURCE).unwrap_or_else(|error| panic!("{error}"));
     let initial = &mut program["program"]["initial"];
     let mut actors = initial["actors"].as_array().unwrap().iter();
     let planner = actors.find(|actor| actor["id"] == "planner").unwrap();

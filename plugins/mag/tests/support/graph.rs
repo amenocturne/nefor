@@ -125,7 +125,7 @@ pub(crate) fn alternative(step_name: &str, constructor: &str, payload: &Value) -
 }
 
 pub(crate) fn route(from: &Value, to: &Value, steps: Value) -> Value {
-    json!({"id": format!("{from}{to}{steps}"), "from": from, "to": to, "transforms": steps})
+    json!({"from": from, "to": to, "transforms": steps})
 }
 
 pub(crate) fn message(to: &Value, value: Value) -> Value {
@@ -133,8 +133,8 @@ pub(crate) fn message(to: &Value, value: Value) -> Value {
 }
 
 pub(crate) fn message_through(to: &Value, ty: &Value, steps: Value, value: Value) -> Value {
-    json!({"to": to, "semantic_type": ty, "semantic_type_id": type_id(ty), "transforms": steps,
-        "content": packed(json!({"kind": to["wire"], "value": value}))})
+    json!({"to": to, "semantic_type": ty, "transforms": steps,
+        "content": packed(json!({"value": value}))})
 }
 
 /// A graph whose result comes from the first output of its first actor. Every
@@ -199,7 +199,7 @@ pub(crate) fn growing(on: &Value, factory: &str) -> Value {
             "parameter_bindings": []}],
         "routes": [],
         "messages": [{"to": input, "transforms": [], "semantic_type": string,
-            "semantic_type_id": type_id(&string), "content": step("Expression", json!("it"))}],
+            "content": step("Expression", json!("it"))}],
         "nodes": [{"path": [step("BoundPathSegment", json!({"value": "it"}))],
             "members": [{"slot": "slot"}]}],
         "actor_reference_relocations": [],

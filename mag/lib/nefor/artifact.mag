@@ -1,14 +1,14 @@
 // The end of a workflow program: its graph, checked and written as the artifact
 // that a run is started with.
 import nefor.basics.{is_empty, same, type_of}
-import nefor.graph.{Actor, Delta, Graph, Node, Route, edge, graph as graph_of, output}
+import nefor.graph.{Actor, Delta, Graph, Node, edge, graph as graph_of, output}
 import nefor.graph.check.{first_found, graph_problems, unreachable_problems, wiring_problems}
 import nefor.graph.feedback.{feedback_problems}
 import nefor.graph.flat.{flat, start_messages}
 import nefor.graph.steps.{with_paths}
 import nefor.mag.{
   BoundaryLeaf, Flow, LogicalNode, Message, Modification, ProgramActor, ProgramOperation,
-  ProgramRoute, ResultBoundary, StoredBoundary
+  ResultBoundary, Route, StoredBoundary
 }
 
 type Program {initial: Modification, operations: List<ProgramOperation>}
@@ -64,15 +64,8 @@ let program_actor: fn(Actor) -> ProgramActor = |actor| => ProgramActor {
   params: actor.params,
 }
 
-let program_route: fn(Route) -> ProgramRoute = |route| => {
-  let placed = assoc(route, "transforms", with_paths(route.transforms))
-  ProgramRoute {
-    id: canonical(placed),
-    from: route.from,
-    to: route.to,
-    transforms: placed.transforms,
-  }
-}
+let program_route: fn(Route) -> Route = |route| =>
+  assoc(route, "transforms", with_paths(route.transforms))
 
 let program_message: fn(Message) -> Message = |message| =>
   assoc(message, "transforms", with_paths(message.transforms))
@@ -91,7 +84,7 @@ let result_of: fn(StoredBoundary) -> StoredBoundary = |result| => assoc(
 
 type ProgramDelta {
   actors: List<ProgramActor>,
-  routes: List<ProgramRoute>,
+  routes: List<Route>,
   messages: List<Message>,
   kills: List<String>,
   nodes: List<LogicalNode>,

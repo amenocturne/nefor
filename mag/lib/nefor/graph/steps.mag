@@ -30,7 +30,6 @@ let slot_of_pair: fn(TypeDescriptor, Int) -> Transform = |pair, slot| =>
     output: pair,
     slot: slot,
     path: [],
-    kind: "product",
   })
 
 let slot_of_list: fn(List<TypeDescriptor>, Int) -> Transform = |items, slot| =>
@@ -39,7 +38,6 @@ let slot_of_list: fn(List<TypeDescriptor>, Int) -> Transform = |items, slot| =>
     output: list_type(first(items)),
     slot: slot,
     path: [],
-    kind: "list",
   })
 
 // The results of tools as the round of a turn that no nudge follows.

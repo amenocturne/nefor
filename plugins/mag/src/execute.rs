@@ -150,13 +150,7 @@ fn only_system_text(address: &str) -> String {
 /// What the compiler derived from the types of the workflow.
 fn protected_params(factory: &str) -> &'static [&'static str] {
     match factory {
-        "nefor.factory.structured-turn" => &[
-            "model_profile",
-            "schema",
-            "output_type",
-            "error_type",
-            "provider_error_type",
-        ],
+        "nefor.factory.structured-turn" => &["model_profile", "schema"],
         "nefor.factory.model-turn" | "nefor.factory.model-prompt" => &["model_profile"],
         _ => &[],
     }

@@ -1119,7 +1119,7 @@ async fn dynamic_tasks_real_agents_complete_out_of_order_and_preserve_planner_or
     );
     assert_eq!(
         initial
-            .pointer("/messages/0/content/value/kind")
+            .pointer("/messages/0/to/wire")
             .and_then(Value::as_str),
         Some("mag.Unit")
     );

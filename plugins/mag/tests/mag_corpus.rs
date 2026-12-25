@@ -602,7 +602,6 @@ nefor.artifact.compile(|graph| => nefor.graph.add_edges(graph, [nefor.graph.edge
     for (message, actor) in source_messages.iter().zip(["first", "second"]) {
         assert_eq!(message["to"]["endpoint"]["constructor"], "ActorEndpoint");
         assert_eq!(message["to"]["endpoint"]["value"]["id"], actor);
-        assert_eq!(message["content"]["value"]["kind"], message["to"]["wire"]);
     }
 
     fs::write(
@@ -639,10 +638,6 @@ nefor.artifact.delta(nefor.graph.node_delta(start))"#,
     );
     assert_eq!(delta_messages[0]["to"]["endpoint"]["value"]["id"], "start");
     assert_eq!(delta_messages[0]["to"]["wire"], "mag.Unit");
-    assert_eq!(
-        delta_messages[0]["content"]["value"]["kind"],
-        delta_messages[0]["to"]["wire"]
-    );
 
     fs::write(
         temp_root.join("node-products.mag"),
@@ -955,7 +950,7 @@ nefor.artifact.compile(|base| => {expression})"#
         initial["routes"]
             .as_array_mut()
             .expect("artifact routes")
-            .sort_by_key(|route| route["id"].as_str().unwrap_or_default().to_owned());
+            .sort_by_key(|route| route.to_string());
         initial["messages"]
             .as_array_mut()
             .expect("artifact messages")

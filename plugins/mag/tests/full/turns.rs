@@ -19,14 +19,12 @@ fn compaction_policy_pure_contract() {
 fn standalone_nudges_releases_only_at_turn_boundaries() {
     let host = Stage::new();
     let source = include_str!("../fixtures/nudges.mag");
-    let graph = compile(&host, source).unwrap();
+    let graph = compile(source).unwrap();
     let wrong = source.replace(
         "edge(prompt, \"out\", gate, \"in\")",
         "edge(prompt, \"out\", gate, \"nudge\")",
     );
-    assert!(compile(&host, &wrong)
-        .unwrap_err()
-        .contains("incompatible type"));
+    assert!(compile(&wrong).unwrap_err().contains("incompatible type"));
     let inbox = graph["program"]["initial"]["actors"]
         .as_array()
         .unwrap()
@@ -53,7 +51,7 @@ fn standalone_nudges_releases_only_at_turn_boundaries() {
 #[test]
 fn deferred_workflow_ingress_correlates_concurrent_starters() {
     let host = Stage::new();
-    let graph = compile(&host, include_str!("../fixtures/deferred-workflow.mag")).unwrap();
+    let graph = compile(include_str!("../fixtures/deferred-workflow.mag")).unwrap();
     let start = |run: &str| {
         host.start(run, &graph);
         let emits = host.drain();
@@ -124,7 +122,7 @@ fn deferred_workflow_ingress_correlates_concurrent_starters() {
 fn authored_turn_cancel_settles_without_refiring() {
     let host = Stage::new();
     let run = "cancel-turn";
-    let graph = compile(&host, include_str!("../fixtures/cancel-turn.mag")).unwrap();
+    let graph = compile(include_str!("../fixtures/cancel-turn.mag")).unwrap();
     host.start(run, &graph);
     let drain = || host.drain();
     let reply = |id: &str, result: Value| {
@@ -241,7 +239,7 @@ fn workflow_results_share_the_tool_continuation_budget() {
     let run = "workflow-result-budget";
     let source = include_str!("../fixtures/workflow-result-cause.mag")
         .replace("tools: [\"mag-apply\"]", "tools: [\"mag-apply\", \"echo\"]");
-    let graph = compile(&host, &source).unwrap();
+    let graph = compile(&source).unwrap();
     host.start(run, &graph);
     let drain = || host.drain();
     let initial = drain();
@@ -402,7 +400,7 @@ fn workflow_results_share_the_tool_continuation_budget() {
 fn authored_nudges_preserve_projected_prompt_and_workflow_result_cause() {
     let host = Stage::new();
     let run = "workflow-result-cause";
-    let graph = compile(&host, include_str!("../fixtures/workflow-result-cause.mag")).unwrap();
+    let graph = compile(include_str!("../fixtures/workflow-result-cause.mag")).unwrap();
     let original = json!([{"role":"user", "content":{
         "mag_type":{"version":2,"root":{"kind":"product","components":[{"kind":"string"},{"kind":"int"}]}},
         "value":["Start", 42],
@@ -527,7 +525,7 @@ fn authored_nudges_preserve_projected_prompt_and_workflow_result_cause() {
 fn worker_waits_for_every_workflow_it_started() {
     let host = Stage::new();
     let run = "job-wait";
-    let graph = compile(&host, include_str!("../fixtures/worker-job-wait.mag")).unwrap();
+    let graph = compile(include_str!("../fixtures/worker-job-wait.mag")).unwrap();
     host.start(run, &graph);
     let drain = || host.drain();
     let end = |call: &Event, text: &str| {
@@ -595,8 +593,8 @@ fn worker_nudges_publish_only_the_answer_after_child_and_person() {
     let host = Stage::new();
     let parent = "parent";
     let child = "child";
-    let graph = compile(&host, include_str!("../fixtures/worker-nudges.mag")).unwrap();
-    let child_graph = compile(&host, r#"
+    let graph = compile(include_str!("../fixtures/worker-nudges.mag")).unwrap();
+    let child_graph = compile(r#"
 import nefor.{>>>, AgentConfig, AuthoredModel, ResolvedModel, TextAnswer, Toolset, ToolApprovalPolicy, agent, compile_graph, disabled_compaction, no_reasoning_effort, source}
 let pick: fn(Unit) -> AuthoredModel = |_| => AuthoredModel.ResolvedModel(ResolvedModel {model: "mock-model", provider: "mock-provider", reasoning_effort: no_reasoning_effort, compaction_policy: disabled_compaction})
 compile_graph(source("task", "Child task") >>> agent<_, String, TextAnswer>("child", pick, AgentConfig<Unit> {model: nil, system: "Child", toolset: Toolset {tools: [], policy: ToolApprovalPolicy.ReadOnly}}))
@@ -713,7 +711,7 @@ fn worker_cancel_settles_explicit_output() {
 fn check_worker_cancel(tools: bool) {
     let host = Stage::new();
     let run = "worker-cancel";
-    let graph = compile(&host, include_str!("../fixtures/worker-cancel.mag")).unwrap();
+    let graph = compile(include_str!("../fixtures/worker-cancel.mag")).unwrap();
     host.start(run, &graph);
     let initial = host.drain();
     let request = provider_request(&initial);
@@ -774,7 +772,7 @@ fn check_worker_reuse(cancelled: bool) {
     } else {
         "worker-reuse"
     };
-    let graph = compile(&host, include_str!("../fixtures/worker-reuse.mag")).unwrap();
+    let graph = compile(include_str!("../fixtures/worker-reuse.mag")).unwrap();
     host.start(run, &graph);
     let drain = || host.drain();
     let initial = drain();
@@ -887,7 +885,7 @@ fn worker_reuse_after_cancel_collects_earlier_task_workflow_results() {
 fn worker_publication_feedback_reaches_the_next_task_but_its_draft_does_not() {
     let run = "worker-publication";
     let host = Stage::new();
-    let graph = compile(&host, include_str!("../fixtures/worker-publication.mag")).unwrap();
+    let graph = compile(include_str!("../fixtures/worker-publication.mag")).unwrap();
     host.start(run, &graph);
     let drain = || host.drain();
     let initial = drain();
@@ -969,7 +967,7 @@ fn worker_dynamic_nudges_hold_empty_and_nonempty_candidates() {
         ("worker-items", json!(["unpublished"])),
     ] {
         let host = Stage::new();
-        let graph = compile(&host, include_str!("../fixtures/worker-dynamic-nudges.mag")).unwrap();
+        let graph = compile(include_str!("../fixtures/worker-dynamic-nudges.mag")).unwrap();
         host.start(run, &graph);
         let drain = || host.drain();
         let initial = drain();
@@ -1077,7 +1075,7 @@ fn worker_dynamic_nudges_hold_empty_and_nonempty_candidates() {
 fn authored_structured_model_submits_a_typed_value_without_an_executor() {
     let host = Stage::new();
     let run = "authored-structured";
-    let graph = compile(&host, include_str!("../fixtures/model-node/structured.mag")).unwrap();
+    let graph = compile(include_str!("../fixtures/model-node/structured.mag")).unwrap();
     host.start(run, &graph);
     let turn = |call: Value| {
         let events = host.drain();
@@ -1127,7 +1125,7 @@ fn authored_dynamic_turn_settles_explicit_provider_interrupts() {
         let host = Stage::new();
         let source = include_str!("../fixtures/dynamic-turn.mag")
             .replace("], terminal_edges)", "], stream_edges)");
-        let graph = compile(&host, &source).unwrap();
+        let graph = compile(&source).unwrap();
         host.start(run, &graph);
         let events = host.drain();
         let request = provider_request(&events);
@@ -1200,7 +1198,7 @@ fn authored_dynamic_turn_hard_teardown_in_tool_leg_does_not_refire() {
     let run = "dynamic-tool-kill";
     let source = include_str!("../fixtures/dynamic-turn.mag")
         .replace("], terminal_edges)", "], stream_edges)");
-    let graph = compile(&host, &source).unwrap();
+    let graph = compile(&source).unwrap();
     host.start(run, &graph);
     let started = host.drain();
     let provider = provider_request(&started);
@@ -1252,7 +1250,7 @@ let config = AgentConfig<Unit> {model: nil, system: "Test workflow feedback.",
 }
 compile_graph(source("task", "Test") >>> agent<Unit, String, TextAnswer>("worker", resolve, config))
 "#;
-    let graph = compile(&host, source).unwrap();
+    let graph = compile(source).unwrap();
     host.start(run, &graph);
     let events = host.drain();
     let request = provider_request(&events);
@@ -1284,7 +1282,7 @@ fn check_dynamic_turn(draft: Value, settle: bool, provider_error: bool) {
     } else {
         source.to_owned()
     };
-    let graph = compile(&host, &source).unwrap();
+    let graph = compile(&source).unwrap();
     host.start(run, &graph);
     let drain = || host.drain();
     let request = |events: &[Event]| provider_request(events).clone();
@@ -1497,7 +1495,7 @@ fn check_repeat_collections(traverse: bool) {
     } else {
         source.to_owned()
     };
-    host.start(run, &compile(&host, &source).unwrap());
+    host.start(run, &compile(&source).unwrap());
     let drain = || host.drain();
     let request = |events: &[Event]| provider_request(events).clone();
     let respond = |request: &Event, result| host.provide_to(run, request, result);

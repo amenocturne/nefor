@@ -137,7 +137,6 @@ function M.actor_spawned(state, msg, now_ms)
     local spec = msg.spec or {}
     local node = run.nodes[msg.id] or {
       seq = place, factory = msg.factory, params = spec.params or {},
-      output_type = spec.semantic_type or spec.output_type,
       streams = {}, inputs = {}, outputs = {},
     }
     return { nodes = with(run.nodes, {

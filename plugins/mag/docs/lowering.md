@@ -75,8 +75,8 @@ by the runtime that has the factories.
 the program envelope: capability actors, top-level typed routes with ordered
 transforms, typed initial messages with ordered transforms, kills, and
 `StoredBoundary` result metadata. Every port is an actor endpoint. Each
-explicit initial message retains its destination descriptor as `semantic_type`
-even though actor factories still consume `content.kind`. Lowering also gives
+explicit initial message has the type of its value as `semantic_type`, and the
+value itself in `content`. Lowering also gives
 every exposed, unfed exact-`Unit` node input one typed bootstrap message.
 Consequently any unfed `Node<Unit, T>` is a source boundary; the same node
 behind an incoming edge remains dependency-driven. `result.from` is the
@@ -102,8 +102,7 @@ The graph runtime preflights the complete operation set before initial apply,
 registers it immutably in artifact order, and matches every canonical output
 against those subscriptions. A run-local FIFO evaluates the five expression
 forms against that exact emission's `value`, clones and relocates the template,
-regenerates canonical edge identities, validates the complete delta against the
-live-plus-new inventory, and applies it atomically. Synchronous emissions enqueue
+validates the complete delta against the live-plus-new inventory, and applies it atomically. Synchronous emissions enqueue
 nested work rather than re-entering the fold. Success becomes visible only when
 the operation queue is quiescent; an operation failure defeats a success that
 raced ahead of it.

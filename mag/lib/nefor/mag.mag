@@ -1,6 +1,7 @@
 // What a compiled workflow is: the data that the mag plugin reads and runs
 // (plugins/mag/src/program.rs says what each part does). The names of fields and
-// constructors here are the format; 'version' changes when they do.
+// constructors here are the format; 'version' changes when the plugin could not run
+// an older program any more.
 type Endpoint = ActorEndpoint {id: String}
 
 // One input or output of an actor. 'wire' names it among the others of its actor.
@@ -18,7 +19,6 @@ type Assembly {
   output: TypeDescriptor,
   slot: Int,
   path: List<Int>,
-  kind: String,
 }
 type RoundTransform {feedback: TypeDescriptor, round: TypeDescriptor}
 type Transform =
@@ -40,13 +40,12 @@ type ProgramActor {
   outputs: List<StoredPort>,
   params: PackedValue,
 }
-type ProgramRoute {id: String, from: StoredPort, to: StoredPort, transforms: List<Transform>}
-type MessageContent<T> {kind: String, value: T}
+type Route {from: StoredPort, to: StoredPort, transforms: List<Transform>}
+type MessageContent<T> {value: T}
 type Message {
   to: StoredPort,
   transforms: List<Transform>,
   semantic_type: TypeDescriptor,
-  semantic_type_id: SemanticTypeId,
   content: PackedValue,
 }
 // A step of the workflow as a person sees it: its place in the tree of steps, and
@@ -68,7 +67,7 @@ type StoredBoundary {
 type ResultBoundary {from: StoredBoundary}
 type Modification {
   actors: List<ProgramActor>,
-  routes: List<ProgramRoute>,
+  routes: List<Route>,
   messages: List<Message>,
   kills: List<String>,
   nodes: List<LogicalNode>,
@@ -77,11 +76,7 @@ type Modification {
 
 // ---- Operations: what a run adds to its graph while it runs ----
 
-type TypedCapture {
-  semantic_type: TypeDescriptor,
-  semantic_type_id: SemanticTypeId,
-  value: PackedValue,
-}
+type CapturedValue {value: PackedValue}
 // A value computed each time an operation is triggered. It names others by their
 // ids, and those come before it.
 type Expression =
@@ -118,7 +113,6 @@ type TemplateMessage {
   to: TemplatePort,
   transforms: List<Transform>,
   semantic_type: TypeDescriptor,
-  semantic_type_id: SemanticTypeId,
   content: TemplatePayload,
 }
 type PathSegment =
@@ -139,7 +133,7 @@ type DeltaTemplate {
 type ProgramOperation {
   id: String,
   on: StoredPort,
-  captures: Map<String, TypedCapture>,
+  captures: Map<String, CapturedValue>,
   expressions: List<Expression>,
   template: DeltaTemplate,
 }

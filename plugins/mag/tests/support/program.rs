@@ -225,12 +225,12 @@ pub(crate) fn module_roots() -> [PathBuf; 3] {
     ]
 }
 
-/// Compiles a program for the node types of `mag`.
-pub(crate) fn compile(mag: &Mag, source: &str) -> Result<Value, String> {
+/// Compiles a program without asking whether it can run.
+pub(crate) fn compile(source: &str) -> Result<Value, String> {
     let request = mag::CompileRequest {
         source,
         source_dir: &repository().join("plugins/mag/tests/fixtures/sources"),
-        inputs: json!({"factory_contracts": mag.hello["factory_contracts"]}),
+        inputs: json!({}),
         module_roots: &module_roots(),
         options: mag::CompilerOptions::default(),
     };

@@ -10,7 +10,7 @@ import nefor.contracts.{Toolset}
 import nefor.graph.steps.{taken_type}
 import nefor.graph.steps as steps
 import nefor.mag.{
-  BoundaryLeaf, Endpoint, Flow, LogicalNode, Message, MessageContent, ProgramOperation,
+  BoundaryLeaf, Endpoint, Flow, LogicalNode, Message, MessageContent, ProgramOperation, Route,
   StoredBoundary, StoredPort, Transform
 }
 
@@ -111,8 +111,6 @@ let actor_ids: fn(List<Actor>) -> List<String> = |actors| => map(|actor| => acto
 
 // The name of a port in errors, and what tells it from the others of its graph.
 let address: fn(StoredPort) -> String = |value| => str(actor_of(value), ".", value.wire)
-
-type Route {from: StoredPort, to: StoredPort, transforms: List<Transform>}
 
 let connect: fn(StoredBoundary, List<Transform>, StoredBoundary) -> List<Route> =
   |from, between, to| => flat_map(
@@ -287,13 +285,9 @@ let node_delta<I, O>: fn(Node<I, O>) -> Delta = |value| => Delta {
 let delta_message<T>: fn(Delta, Port<T>, T) -> Delta = |change, to, value| =>
   assoc(change, "messages", concat(change.messages, [message(store_port(to), [], value)]))
 
-let message<T>: fn(StoredPort, List<Transform>, T) -> Message = |to, transforms, value| => {
-  let type_ = value_type_evidence(value, type_of<T>())
-  Message {
-    to: to,
-    transforms: transforms,
-    semantic_type: type_,
-    semantic_type_id: type_id(type_),
-    content: pack(MessageContent {kind: to.wire, value: value}),
-  }
+let message<T>: fn(StoredPort, List<Transform>, T) -> Message = |to, transforms, value| => Message {
+  to: to,
+  transforms: transforms,
+  semantic_type: value_type_evidence(value, type_of<T>()),
+  content: pack(MessageContent {value: value}),
 }
