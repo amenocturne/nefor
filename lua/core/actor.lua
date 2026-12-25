@@ -1,7 +1,9 @@
 -- Register Lua actors and subprocess adapters so both can participate in the composition’s
 -- dispatch.
 
+local event = require("core.event")
 local listen = require("core.listen")
+local unanswered = require("nefor.unanswered")
 
 -- A process has one bus, so there is one list of who listens on it.
 -- ast-grep-ignore: changing-file-variable
@@ -10,6 +12,15 @@ local M = {
   installed = false,
   saved = nil, -- the rows of the session that is resumed, known at the install
 }
+
+local function message_of(entry)
+  local message = event.decode(entry)
+  if message then return message.body, message.decoded.from end
+end
+
+local function start_listening(spec, saved)
+  listen(unanswered.guard(spec.name, message_of, spec.receive_msg), spec.read_old, saved)
+end
 
 -- Register an actor. Three shapes:
 --
@@ -48,13 +59,13 @@ function M.spawn(spec)
 
   -- Only attach after native registration has accepted a command actor.
   M.actors[#M.actors + 1] = spec
-  if M.installed then listen(spec.receive_msg, spec.read_old, M.saved) end
+  if M.installed then start_listening(spec, M.saved) end
 end
 
 function M.install(rows)
   if M.installed then return end
   M.saved = rows
-  for _, spec in ipairs(M.actors) do listen(spec.receive_msg, spec.read_old, rows) end
+  for _, spec in ipairs(M.actors) do start_listening(spec, rows) end
   M.installed = true
 end
 

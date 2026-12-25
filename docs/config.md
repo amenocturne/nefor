@@ -156,6 +156,7 @@ what you can send and listen to.
 
 An actor that raises an error doesn't take the others with it. The error is logged, and
 `{ kind = "actor.handler_failed", message = … }` appears on the bus, for whoever wants to show it.
+If the actor was handling a tool call or a request to a model, that fails with the error.
 
 ## Plugins, tools and models
 

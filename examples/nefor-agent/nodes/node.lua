@@ -22,6 +22,8 @@
 -- An error in a module's own code is a bug, and it fails the run of the node that it was
 -- working for. All that a module does goes through the functions here, so this is the only
 -- place that catches one.
+local error_value = require("nefor.error")
+
 local M = {}
 
 local function answer_to(firing)
@@ -88,8 +90,7 @@ function M.new(publish)
     local ok, raised = pcall(work, node.state, ...)
     if ok then return end
     raised = tostring(raised)
-    local reason = raised:match("^(.-)\nstack traceback:") or raised
-    node.bug = ("step %q has a bug in its Lua code: %s"):format(id, reason)
+    node.bug = ("step %q has a bug in its Lua code: %s"):format(id, error_value.without_traceback(raised))
     fail_all(node)
     return raised
   end

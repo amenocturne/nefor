@@ -1,0 +1,18 @@
+{
+  "size": [150, 40],
+  "run": "echo 'buy milk' > notes.txt; nefor --permission-mode yolo",
+  "steps": [
+    { "see": "mock-model", "within": 30 },
+    { "enter": "Read my notes" },
+    { "see": "Lua error: runtime error: fixture: the file tools have a bug" },
+    { "match": "I was told: \\[tool error\\] basic-tools has a bug in its Lua code" },
+    { "enter": "Read my notes" },
+    { "see": "I was told: buy milk" },
+    { "enter": "Never mind" },
+    { "match": "mock-plugin has a bug in its Lua code: [^│]*fixture: the provider has a bug" },
+    { "enter": "Hello?" },
+    { "see": "All is well again." },
+    { "enter": "/quit" },
+    { "exit": 0 }
+  ]
+}

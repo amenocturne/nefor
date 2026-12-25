@@ -206,15 +206,17 @@ function M.basic_actor_spec(options)
         or invocation.actor_id ~= body.from or invocation.capability_id ~= body.id then return end
     last_sequence = body.sequence
     file_calls[body.id] = { name = body.name, subscribed = body.subscribed, session_id = invocation.session_id }
-    local dispatch = { body = body, ready = false }
-    dispatches[#dispatches + 1] = dispatch
-    local function go_on()
-      dispatch.ready = true
-      dispatch_file_calls()
+    local dispatch = { body = body, ready = not options.before_dispatch }
+    if options.before_dispatch then
+      options.before_dispatch({ id = body.id, from = body.from, invocation = invocation,
+        operation = body.name, args = body.args }, function()
+        dispatch.ready = true
+        dispatch_file_calls()
+      end)
     end
-    if not options.before_dispatch then return go_on() end
-    options.before_dispatch({ id = body.id, from = body.from, invocation = invocation,
-      operation = body.name, args = body.args }, go_on)
+    -- The next calls wait for this one, so it is here only once it can't fail any more.
+    dispatches[#dispatches + 1] = dispatch
+    dispatch_file_calls()
   end
 
   local function from_mag(body)

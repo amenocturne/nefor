@@ -48,6 +48,11 @@ had happened. The message says that there is a bug, not whose request it broke, 
 others wait for should catch what can go wrong and answer them. An error while handling
 this message is only logged.
 
+For an actor that is started with `core.actor`, [`nefor.unanswered`](../lua/nefor/unanswered.lua)
+does that when the error comes while it handles a tool call, a file or a command, or a request
+to a provider: who asked gets the error as the answer. It doesn't know what a later callback of
+the actor was about, such as one of a timer or a process.
+
 ## Stopping
 
 nefor ends when the config calls `nefor.engine.exit(code)`, or when the Lua executor ends.

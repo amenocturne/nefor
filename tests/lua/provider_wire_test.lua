@@ -103,3 +103,24 @@ for _, body in ipairs { compacted("second", checkpoint("second")) } do table.ins
 table.insert(bodies, { kind = "conversation.rewound", conversation_id = TALK, keep = 5, length = 6 })
 check("chatgpt", bodies, SHORT, "first")
 check("openai", bodies, WHOLE)
+
+-- When an answer can't be handled because of a bug, its request has failed, unless it was cancelled.
+local function after_a_bug(cancelled)
+  local hear, said
+  nefor.engine.send = function(payload) said = json.decode(payload).body end
+  local client = { stream = function(_, _, on_event)
+    hear = on_event
+    return { cancel = function() end }
+  end }
+  local side = agent_side(NAME, client, {})
+  side.read { origin = "step", payload = json.encode { type = "event", from = "someone", body = conversation()[1] } }
+  side.handle { kind = "conversation.provider.invoke", approval_policy = "Default", request_id = "request",
+    provider = NAME, model = "model", conversation_id = TALK, tools = {} }
+  if cancelled then side.handle { kind = "conversation.provider.cancel", request_id = "request", conversation_id = TALK } end
+  assert(not pcall(hear, nil))
+  return said
+end
+local failed = after_a_bug(false)
+assert(failed.event == "failed" and failed.request_id == "request" and failed.conversation_id == TALK)
+assert(failed.message:find("chatgpt has a bug in its Lua code: ", 1, true) and failed.error.code == "lua_error")
+assert(after_a_bug(true) == nil)

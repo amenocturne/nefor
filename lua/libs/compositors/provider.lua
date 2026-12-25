@@ -33,6 +33,7 @@ local session_protocol = require("nefor.session_protocol")
 local tool_protocol = require("nefor.tool_protocol")
 local context_usage = require("nefor.context_usage")
 local error_value = require("nefor.error")
+local unanswered = require("nefor.unanswered")
 local emit_as = require("core.envelope").emit_as
 local event = require("core.event")
 local json_decode = require("core.json_decode")
@@ -184,7 +185,8 @@ local function model_requests(provider)
       output_schema = body.output_schema,
       options = body.provider_options,
       additions = provider.request_additions,
-    }, function(answer) progress(request, answer) end)
+    }, unanswered.guard(name, function() return not request.cancelled and body end,
+      function(answer) progress(request, answer) end))
   end
 
   -- Whoever cancelled has already closed the request on its side.
@@ -310,7 +312,7 @@ local function compactions(provider)
       -- is not known here.
       tools = provider.registered_tools,
       options = request.provider_options,
-    }, function(answer) progress(request, answer) end)
+    }, unanswered.guard(name, function() return request end, function(answer) progress(request, answer) end))
     if running[request.request_id] then running[request.request_id] = handle end
   end
 

@@ -354,6 +354,17 @@ do -- they run in MAG's order, also when the folder of a later one is known firs
   eq(known.again or known.command, nil, "an old one, or one that is no file call")
 end
 
+do -- a bug in what comes before a call doesn't hold up the calls after it
+  fresh { before_dispatch = function(request, go_on)
+    if request.id == "bug" then error("a bug") end
+    go_on()
+  end }
+  assert(not pcall(execute, "bug", "read_image", { path = "one" }))
+  running = false
+  execute("next", "read_image", { path = "two" })
+  eq({ #files.lines, files.lines[1].args.path }, { 1, "two" })
+end
+
 do -- what is read goes to MAG without being saved twice; the bus carries only a mark
   fresh()
   execute("read", "read_file", { path = "x" })

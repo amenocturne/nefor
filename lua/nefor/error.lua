@@ -27,6 +27,12 @@ local function detail_text(value, seen)
   return table.concat(parts, ", ")
 end
 
+-- What a function raised, without the traceback that is there for the log.
+function M.without_traceback(raised)
+  local text = tostring(raised)
+  return text:match("^(.-)\nstack traceback:") or text
+end
+
 function M.normalize(value, fallback_code, fallback_message)
   fallback_code = fallback_code or "unknown_error"
   fallback_message = fallback_message or "unknown error"

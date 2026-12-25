@@ -106,6 +106,56 @@ do
   nefor.spawn, nefor.bus = previous_spawn, previous_bus
 end
 
+-- When an actor raises, whoever asked it hears that the request has failed, and the error goes on.
+do
+  local actor, previous_bus, previous_engine = fresh_actors(), nefor.bus, nefor.engine
+  local deliver, said
+  nefor.bus = { on_entry = function(handler) deliver = handler end }
+  nefor.engine = { now = function() return "now" end, send = function(payload) said = json.decode(payload) end }
+  actor.install()
+  actor.spawn { name = "clumsy", receive_msg = function(entry)
+    if not entry.payload:find("harmless", 1, true) then error("it stumbles") end
+  end }
+  local function answer_to(body)
+    said = nil
+    local ok, raised = pcall(deliver, { payload = json.encode { type = "event", from = "asker", body = body } })
+    assert_eq(ok, false)
+    assert_true(tostring(raised):find("it stumbles", 1, true))
+    return said and said.body
+  end
+  local function check_told(text)
+    assert_true(text:find("^clumsy has a bug in its Lua code: .*:%d+: it stumbles$"), text)
+  end
+
+  for _, kind in ipairs { "clumsy.tool.prepare", "clumsy.tool.invoke", "clumsy.file.execute" } do
+    local result = answer_to { kind = kind, id = "call" }
+    assert_eq(result.kind .. " " .. result.id, "tool.result call")
+    check_told(result.error)
+  end
+  for _, kind in ipairs { "conversation.provider.invoke", "conversation.provider.compact" } do
+    local failed = answer_to { kind = kind, provider = "clumsy", request_id = "r", conversation_id = "c" }
+    assert_eq(failed.kind .. " " .. failed.event, "conversation.provider.event failed")
+    assert_eq(failed.request_id .. failed.conversation_id .. failed.provider, "rcclumsy")
+    assert_eq(failed.error.message, failed.message)
+    check_told(failed.message)
+  end
+  local prepared = answer_to { kind = "conversation.compaction.prepare.request", provider = "clumsy", request_id = "p" }
+  assert_eq(prepared.kind .. prepared.request_id, "conversation.compaction.preparedp")
+  check_told(prepared.outcome.error.message)
+  local result = answer_to { kind = "action.request", executor = "clumsy", id = "a" }
+  assert_eq(result.kind .. " " .. result.id .. " " .. result.caller, "action.result a asker")
+  check_told(result.error)
+
+  -- Others are asked, or nobody is.
+  assert_eq(answer_to { kind = "another.tool.invoke", id = "call" }, nil)
+  assert_eq(answer_to { kind = "conversation.provider.invoke", provider = "another", request_id = "r" }, nil)
+  assert_eq(answer_to { kind = "action.request", executor = "another", id = "a" }, nil)
+  assert_eq(answer_to { kind = "sessions.session_start" }, nil)
+  deliver { payload = json.encode { type = "event", body = { kind = "clumsy.tool.invoke", id = "harmless" } } }
+  assert_eq(said, nil)
+  nefor.bus, nefor.engine = previous_bus, previous_engine
+end
+
 -- Actors own decoded values through nefor.json_copy; a copied [] stays an array.
 do
   local decoded = json.decode('{"arguments":[]}')
