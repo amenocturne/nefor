@@ -1,11 +1,17 @@
 -- The tool gate's questions: may this call run? One is on screen at a time, as a popup, and the
 -- others wait in `state.popup_queue`.
+--
+-- The popup takes the keys, so what somebody is typing would answer it. While they type, a
+-- question waits too, until they pause.
 local approval_protocol = require("nefor.approval_protocol")
+local clock = require("frontend.chat.clock")
 local common = require("frontend.chat.common")
 local with = common.with
 local NONE = common.NONE
 
-local M = {}
+local M = { pause_kind = "chat.typing_paused" }
+
+local PAUSE_MS = 1000
 
 local function is_question(popup)
   return popup ~= nil and popup.variant == "tool_permission"
@@ -29,14 +35,26 @@ function M.asked(msg, state)
   -- Why the gate asks, for example which nodes of a workflow could not be shown to be safe.
   if msg.reason then body = msg.reason .. "\n\n" .. body end
   local question = { variant = "tool_permission", id = msg.id, tool = msg.tool, body = body }
-  if not is_question(state.popup) then return with(state, { popup = question }), {} end
-  return with(state, { popup_queue = common.appended(state.popup_queue, question) }), {}
+  return M.show(nil, with(state, { popup_queue = common.appended(state.popup_queue, question) }))
 end
 
 local function next_question(state)
   local queue = { table.unpack(state.popup_queue) }
   local question = table.remove(queue, 1)
   return with(state, { popup = question or NONE, popup_queue = queue })
+end
+
+-- Show a question that waits, now or when the pause is long enough.
+function M.show(_msg, state)
+  if #state.popup_queue == 0 or is_question(state.popup) then return state, {} end
+  local left = (state.last_typed_ms or 0) + PAUSE_MS - clock.now_ms()
+  if left > 0 then return state, { common.later(left, { kind = M.pause_kind }) } end
+  return next_question(state), {}
+end
+
+-- The user pressed a key that isn't an answer.
+function M.typed(state)
+  return is_question(state.popup) and state or with(state, { last_typed_ms = clock.now_ms() })
 end
 
 -- Answer the question on screen.

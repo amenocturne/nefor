@@ -46,6 +46,7 @@ function M.new(fields)
     completion_sources = {},     -- what can be completed (slash.lua)
     prompt_history = {},         -- the newest first
     history_cursor = nil,        -- the place in it, while going through it
+    last_typed_ms = nil,         -- when a key was last pressed, except to answer a question
 
     -- === The model and its provider (model_selection.lua) ===
     provider = nil,
@@ -70,7 +71,7 @@ function M.new(fields)
 
     -- === Over the screen ===
     popup = nil,                 -- { variant, … } (popups.lua)
-    popup_queue = {},            -- permission questions behind the one shown
+    popup_queue = {},            -- permission questions behind the one shown, or waiting for a pause
     toasts = {},
 
     -- === Repeated keys (escape.lua, quit.lua) ===

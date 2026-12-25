@@ -79,6 +79,41 @@ do -- the tool gate asks about one call after the other
   eq(chat.state.popup, nil)
 end
 
+do -- while somebody types, a question waits for a pause. Then it has the keys
+  local chat = T.open()
+  local function asks(id) chat.hears { kind = "chat.tool.popup_request", id = id, tool = "process", args = {} } end
+  chat.types("and")
+  asks("one")
+  asks("two")
+  asks("gone")
+  chat.wait(900)
+  chat.types("and a")
+  chat.wait(900)
+  eq({ chat.state.popup, chat.widget("input").focused }, { nil, true })
+  chat.hears { kind = "chat.tool.permission_closed", id = "gone" }
+  eq(chat.sends("and a word"), { "chat.input.submit" }, "Enter sends the text")
+  chat.wait(999)
+  chat.types("a draft")
+  chat.wait(1000)
+  eq(chat.state.popup.id, "one")
+  chat.shows("A / Enter permit · D / Esc deny")
+  eq(chat.widget("input").focused, false)
+
+  -- The terminal sends this one when it doesn't know of the popup yet.
+  chat.types("a draft a")
+  eq(chat.press("enter"), { "tool.permission_response" })
+  eq({ chat.published[1].id, chat.published[1].decision }, { "one", "approve" })
+  eq(chat.press("escape"), { "tool.permission_response" })
+  eq({ chat.published[1].id, chat.published[1].decision }, { "two", "deny" })
+  -- And this one when it doesn't know yet that the popup is gone.
+  chat.press("b")
+  eq({ chat.state.popup, chat.state.input_value, chat.widget("input").focused }, { nil, "a draft ab", true })
+
+  chat.wait(1000)
+  asks("three")
+  eq(chat.state.popup.id, "three", "nobody types")
+end
+
 do -- a retry says so until its turn or its compaction is over
   local chat = T.open()
   local lead = chat.lead()

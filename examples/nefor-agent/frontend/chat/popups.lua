@@ -75,8 +75,9 @@ function views.tool_permission(_state, popup)
   return {
     title = " permission requested · " .. popup.tool, style = STYLE.popup_warn, width = 60, height = 50,
     children = {
+      -- Above what can be long, so that it is always in sight.
+      text("A / Enter permit · D / Esc deny", STYLE.status_warn, "word"),
       text(popup.body, nil, "word"),
-      text("[A]pprove   [D]eny   (Esc = deny)", STYLE.status_warn, "word"),
     },
   }
 end

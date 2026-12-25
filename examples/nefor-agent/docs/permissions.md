@@ -13,6 +13,9 @@ The chat starts in `safe` and `nefor exec` in `auto`; it can't ask, so it doesn'
 `safe`. `/safe`, `/auto` and `/yolo` change the mode of this session, `--permission-mode` sets
 it for all sessions of a start.
 
+`A` or `Enter` permits what a question is about, and `D` or `Esc` denies it. While you type, a
+question waits until you have pressed no key for a second, so that it doesn't get what you type.
+
 An agent with the policy `ReadOnly` gets only what is safe, in every mode, `yolo` too.
 
 A workflow is asked about once, before it starts. It is as doubtful as its most doubtful

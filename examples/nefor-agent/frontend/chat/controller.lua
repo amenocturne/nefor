@@ -195,6 +195,7 @@ local on = {
   ["mouse.wheel"] = scrolled,
   ["scroll"] = scrolled,
   [escape.timeout_kind] = escape.timeout,
+  [questions.pause_kind] = questions.show,
 
   [session_protocol.session_start.kind] = opening.started,
   [opening_messages.saved_runs] = of_run(runs.saved),
@@ -247,9 +248,9 @@ local function forget_expired(state)
   return with(state, { runs = kept_runs, toasts = shown })
 end
 
-local function is_from_person(kind)
-  return kind:match("^key%.") or kind:match("^input%.") or kind:match("^mouse%.")
-end
+local function is_typing(kind) return kind:match("^key%.") or kind:match("^input%.") end
+
+local function is_from_person(kind) return is_typing(kind) or kind:match("^mouse%.") end
 
 local function handle(msg, state, submit)
   local kind = msg.kind
@@ -267,6 +268,7 @@ function M.build(submit)
     state = forget_expired(state)
     -- Anything the person does between two Ctrl+C means they don't want to quit.
     if is_from_person(msg.kind) and msg.kind ~= "key.ctrl_c" then state = quit.reset(state) end
+    if is_typing(msg.kind) then state = questions.typed(state) end
 
     local next_state, effects = handle(msg, state, submit)
     next_state = sidebar.follow(state, next_state, effects, msg.kind)
