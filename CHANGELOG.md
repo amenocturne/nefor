@@ -127,7 +127,10 @@ A config made from the `starter` of 0.4.0 does not start with this version: prog
 - `openai-provider` no longer crashes when a service refuses with a long error text whose cut falls inside a character, as in Russian or Chinese.
 - With `NEFOR_DATA_DIR` set, `chatgpt-provider` keeps its installation id in that folder, beside the sign-in file. The old file in `$NEFOR_DATA_DIR/nefor/` can be deleted.
 - The cost of a session with OpenRouter is the sum of the prices that OpenRouter reports. One answer without a price no longer makes it disappear for the rest of the session. With a key of your own at the upstream provider, what that one charges is counted too.
-- An answer that breaks off is asked for again, with every provider. What you were reading stays on the screen until the new answer is there.
+- An answer that breaks off is asked for again, with every provider. What you were reading stays on the screen until the new answer is there. If you stop it before that, the model has the same text as you.
+- No letters are lost that you type while the chat changes the input, such as right after `Tab`, when a popup closes, or while `/new` and `/resume` open a session.
+- A session that is opened again gives back a prompt that the model hadn't read. It also shows what had been cut off: a workflow that ran, and a call that waited for you to allow it and so never ran.
+- A session whose provider isn't started any more says so at once, and `/model` chooses another one. It waited for ever.
 - ChatGPT: signing in, the list of models, quotas, typed answers, tool calls and pictures work more reliably. After an answer that broke off, the model goes on from what it had finished.
 
 ## v0.4.0
