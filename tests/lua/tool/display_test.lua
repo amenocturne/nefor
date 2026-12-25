@@ -56,8 +56,8 @@ do -- a mistake is named
     ["display.expanded.fields must be a JSON array"] = { expanded = { label = "read", fields = { x = 1 } } },
     ["display.expanded.fields[1].select.source must be `args` or `result`"] =
       { expanded = { label = "read", fields = { field("x", "arguments", "x", "scalar") } } },
-    ["display.expanded.fields[1].max_bytes must be a positive integer for text"] =
-      { expanded = { label = "read", fields = { field("x", "args", "x", "text", { max_lines = 1 }) } } },
+    ["display.expanded.fields[1].max_lines must be a positive integer"] =
+      { expanded = { label = "read", fields = { field("x", "args", "x", "text", { max_lines = 0 }) } } },
     ["display.result.text must be a non-empty string"] = { result = { kind = "receipt", fields = {} } },
     ["display.result.text is only valid for a receipt"] = { result = { kind = "content", text = "x", fields = {} } },
     ["display.lifecycle must be `delayed` when present"] = { lifecycle = "slow" },

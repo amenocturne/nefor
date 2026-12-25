@@ -9,7 +9,8 @@
 --     extra_tools = { ... },       -- optional: made with libs.tool
 --     skills_dir = "...",          -- for `skill`: the folder with <name>/skill.md
 --     instruction_cwd = "...",     -- for `discover_instruction_files`: where a relative path
---     most_instruction_files = N,  --   starts, and how many files it names at most
+--     most_instruction_files = N,  --   starts, how many files it names at most, and how many
+--     instruction_levels = N,      --   levels of folders it searches outside a Git repository
 --   })
 local tool = require("libs.tool")
 local display = require("nefor.tool_display")
@@ -42,7 +43,7 @@ local function discover_tool(cwd, instructions)
         field("scope", "args", "scope", "scalar", { omit = "missing" }),
       } },
       result = { kind = "content", fields = fields {
-        field("status", "result", "$", "text", { max_lines = 80, max_bytes = 6400 }),
+        field("status", "result", "$", "text"),
       } },
     },
     permission = "ReadOnly", approval = ALWAYS_SAFE,
@@ -115,7 +116,8 @@ local function build(opts)
     if name == "discover_instruction_files" then
       local cwd = assert(opts.instruction_cwd, "read-only-tools: discover_instruction_files needs instruction_cwd")
       local most = assert(opts.most_instruction_files, "read-only-tools: discover_instruction_files needs most_instruction_files")
-      tools[#tools + 1] = discover_tool(cwd, instruction_files.new { most_files = most })
+      local levels = assert(opts.instruction_levels, "read-only-tools: discover_instruction_files needs instruction_levels")
+      tools[#tools + 1] = discover_tool(cwd, instruction_files.new { most_files = most, levels = levels })
     elseif name == "skill" then
       tools[#tools + 1] = skill_tool(assert(opts.skills_dir, "read-only-tools: skill needs skills_dir"))
     else

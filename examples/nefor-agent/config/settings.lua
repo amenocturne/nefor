@@ -79,6 +79,8 @@ return {
     round_bytes = 96 * 1024,  -- of all results that it gets together
     mentioned_file_bytes = 16 * 1024, -- of a file that you name with @path
     instruction_files = 50,   -- how many AGENTS.md and CLAUDE.md of a project it is told of
+    instruction_levels = 4,   -- how many levels of folders are searched for them where there is
+                              -- no Git repository; it isn't told of deeper ones
 
     -- What the programs take on.
     command_output_bytes = 1024 * 1024,   -- of what a command prints, the first and the last half
@@ -86,7 +88,7 @@ return {
     image_file_bytes = 50 * 1024 * 1024,  -- the largest picture that read_image opens
     sent_image_bytes = 5 * 1024 * 1024,   -- a larger one is made smaller; providers refuse it
 
-    -- When to give up.
+    -- When to give up, and how long to wait.
     -- A model can write a tool call whose arguments aren't valid JSON. It is told so and
     -- tries again. After this many such answers in a row, the turn ends with an error.
     invalid_answers = 5,

@@ -71,7 +71,7 @@ do -- one skill, or several, of which some may not be there
 end
 
 do -- instruction files of the repository, which git finds. The tool waits for it
-  local tools = start { include = { "discover_instruction_files" }, most_instruction_files = 50 }
+  local tools = start { include = { "discover_instruction_files" }, most_instruction_files = 50, instruction_levels = 4 }
   local git
   nefor.spawn = function(options)
     git = options

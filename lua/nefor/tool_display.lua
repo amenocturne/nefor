@@ -10,8 +10,11 @@
 --
 --   select   { source = "args" or "result", path }: a name, a list of names on the way to it,
 --            or "$" for everything; `fallback`, another { source, path }, if nothing is there
---   kind     "text" (with `max_lines` and `max_bytes`), "scalar", "status", "path", "list",
---            "bytes" (a number of them, or how long the value is) or "structured" (as JSON)
+--   kind     "text", "scalar", "status", "path", "list", "bytes" (a number of them, or how
+--            long the value is) or "structured" (as JSON)
+--   max_lines, max_bytes    how much of a long "text" shows, before a `…`. They only say how
+--            the opened call looks: the user can always see the whole result, and the model
+--            reads what the config's limits say
 --   omit     "missing": no field when nothing is there
 --
 -- `primary` can also be { parts = { { text = "lines " }, FIELD, ... } }, one after another.
@@ -104,10 +107,10 @@ end
 
 local function wrong_bounds(field, where)
   for _, bound in ipairs { "max_lines", "max_bytes" } do
-    if field.kind == "text" and not positive_integer(field[bound]) then
-      return where .. "." .. bound .. " must be a positive integer for text"
+    if field[bound] ~= nil then
+      if field.kind ~= "text" then return where .. "." .. bound .. " is only valid for text" end
+      if not positive_integer(field[bound]) then return where .. "." .. bound .. " must be a positive integer" end
     end
-    if field.kind ~= "text" and field[bound] ~= nil then return where .. "." .. bound .. " is only valid for text" end
   end
 end
 
@@ -199,7 +202,8 @@ local function json_text(value)
   return nefor.json.encode(value) or ""
 end
 
-local function bounded_text(value, max_lines, max_bytes)
+local function bounded_text(value, field)
+  local max_lines, max_bytes = field.max_lines or math.huge, field.max_bytes or math.huge
   local kept, lines = {}, 0
   for line in (tostring(value) .. "\n"):gmatch("(.-)\n") do
     lines = lines + 1
@@ -222,7 +226,7 @@ local function list_text(list)
 end
 
 local function text_of(field, value)
-  if field.kind == "text" then return bounded_text(value or "", field.max_lines, field.max_bytes) end
+  if field.kind == "text" then return bounded_text(value or "", field) end
   if field.kind == "bytes" then return size_text(type(value) == "number" and value or #json_text(value or "")) end
   if field.kind == "structured" then return json_text(value or {}) end
   if field.kind == "list" and type(value) == "table" then return list_text(value) end

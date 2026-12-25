@@ -38,7 +38,8 @@ end
 --   session_id             the session that is opened again, if one is
 --   limits                 `result_bytes`: a longer result goes to a file, and the model gets
 --                          the first `preview_bytes` of it. `instruction_files`: how many an
---                          agent is told of at once
+--                          agent is told of at once. `instruction_levels`: how many levels of
+--                          folders are searched for them outside a Git repository
 --   action_contexts        optional: `{ name, context }` for the actions that aren't tools, such as
 --                          the steps of a workflow. `context.folders` says which folders they use
 --   publish_action_scope   say on the bus which projects a conversation works in
@@ -61,7 +62,7 @@ function M.new(name, command, opts)
   end
 
   local instructions = require("libs.instruction-files").new {
-    most_files = opts.limits.instruction_files, on_learned = remember,
+    most_files = opts.limits.instruction_files, levels = opts.limits.instruction_levels, on_learned = remember,
   }
   instructions.learn_tools(opts.action_contexts or {})
 

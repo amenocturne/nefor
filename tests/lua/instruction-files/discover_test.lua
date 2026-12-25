@@ -29,7 +29,7 @@ package.loaded["libs.instruction-files.git-root"] = function(folder, done)
   done(git.root)
 end
 local library = require("libs.instruction-files")
-local function new() return library.new { most_files = 50 } end
+local function new() return library.new { most_files = 50, levels = 4 } end
 
 -- What is found for a path. `instructions` can remember what was read.
 local function discover(path, options, instructions)
@@ -98,7 +98,7 @@ end
 
 do -- each agent hears once of a folder, the first time that it uses it, and what it knows can be saved
   local saved = {}
-  local instructions = library.new { most_files = 50, on_learned = function(...) saved[#saved + 1] = table.pack(...) end }
+  local instructions = library.new { most_files = 50, levels = 4, on_learned = function(...) saved[#saved + 1] = table.pack(...) end }
   learn_read_file(instructions)
   local text
   local function uses(who, path, tool)

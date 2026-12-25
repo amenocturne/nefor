@@ -81,6 +81,7 @@ function M.new(opts)
   local instructions = require("libs.read-only-tools").build {
     gate = names.gate, instruction_cwd = folder,
     most_instruction_files = settings.limits.instruction_files,
+    instruction_levels = settings.limits.instruction_levels,
     include = { "discover_instruction_files" },
   }
   actors[#actors + 1] = instructions

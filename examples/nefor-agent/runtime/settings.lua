@@ -81,6 +81,7 @@ local LIMITS = {
   round_bytes = whole_number,
   mentioned_file_bytes = whole_number,
   instruction_files = whole_number,
+  instruction_levels = whole_number,
   command_output_bytes = whole_number,
   edited_file_bytes = whole_number,
   image_file_bytes = whole_number,

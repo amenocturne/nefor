@@ -536,7 +536,7 @@ end
 
 -- === The gate's own program ===
 
-local GATE_LIMITS = { result_bytes = 32 * 1024, preview_bytes = 4 * 1024, instruction_files = 50 }
+local GATE_LIMITS = { result_bytes = 32 * 1024, preview_bytes = 4 * 1024, instruction_files = 50, instruction_levels = 4 }
 
 do -- it reads what concerns it, in order, with who said it; its lines are published under its name
   empty_bus()

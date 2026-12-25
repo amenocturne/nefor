@@ -6,7 +6,7 @@
 -- remembered.
 --
 -- A folder has the files of its whole Git repository. Outside Git, it has those of the
--- nearest folder with an instruction file, itself or a few above it, and what is in there.
+-- nearest folder with an instruction file, itself or one above it, and what is in there.
 local display = require("nefor.instruction_display")
 local git_root = require("libs.instruction-files.git-root")
 
@@ -14,8 +14,6 @@ local M = {}
 
 local NAMES = { "AGENTS.md", "CLAUDE.md" }
 local IS_INSTRUCTION_FILE = { ["AGENTS.md"] = true, ["CLAUDE.md"] = true }
--- Outside Git nothing says where a project ends.
-local LEVELS_UP, LEVELS_DOWN = 5, 4
 
 local SKIPPED_FOLDERS = {
   [".git"] = true, target = true, node_modules = true, dist = true, build = true,
@@ -57,11 +55,8 @@ local function has_instructions(folder)
 end
 
 local function nearest_with_instructions(folder)
-  for _ = 1, LEVELS_UP do
-    if has_instructions(folder) then return folder end
-    if folder == "/" then return end
-    folder = parent(folder)
-  end
+  if has_instructions(folder) then return folder end
+  if folder ~= "/" then return nearest_with_instructions(parent(folder)) end
 end
 
 -- The instruction files below this folder. Links aren't followed, and a folder that can't
@@ -113,6 +108,8 @@ end
 -- `opts`:
 --
 --   most_files                                  how many files an agent is told of at once
+--   levels                                      how many levels of folders are searched outside
+--                                               Git, where nothing says how large a project is
 --   on_learned(principal, kind, path, scope)    optional: what an agent knows now, for
 --                                               `restore_memory` when a session is opened again
 function M.new(opts)
@@ -151,7 +148,7 @@ function M.new(opts)
       if err then return done(nil, err) end
       if root then return done { root = absolute(root), scope = "git_repo" } end
       root = nearest_with_instructions(folder)
-      done { root = root or folder, scope = root and "nearest_ancestor" or "subfolders", depth = LEVELS_DOWN }
+      done { root = root or folder, scope = root and "nearest_ancestor" or "subfolders", depth = opts.levels }
     end)
   end
 
@@ -175,7 +172,7 @@ function M.new(opts)
   function instructions.discover(path, options, done)
     local folder = folder_of(absolute(path, options.cwd))
     if options.only_below then
-      return done(files_in({ root = folder, scope = "subfolders", depth = LEVELS_DOWN }, options))
+      return done(files_in({ root = folder, scope = "subfolders", depth = opts.levels }, options))
     end
     instructions.resolve_scope(folder, function(scope, err)
       if err then return done(nil, err) end
