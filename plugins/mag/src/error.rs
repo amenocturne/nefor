@@ -1,18 +1,12 @@
-/// Errors the mag plugin can fail with.
+/// Why the program ends early.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum MagError {
-    /// Reading a line from stdin failed.
-    #[error("stdin read failed: {0}")]
-    Input(#[from] std::io::Error),
-
-    /// The stdout writer stopped, so nothing more can be written.
-    #[error("stdout writer closed")]
-    WriterClosed,
-
-    #[error("MAG compiler task failed: {0}")]
-    CompilerTask(#[from] tokio::task::JoinError),
-
-    /// The graph runtime refused or failed a call.
-    #[error("graph runtime: {0}")]
-    Graph(String),
+    #[error("--nodes {path}: {reason}")]
+    Nodes { path: String, reason: String },
+    #[error("no thread for the compiler: {0}")]
+    Thread(std::io::Error),
+    #[error("the input cannot be read: {0}")]
+    Input(std::io::Error),
+    #[error("the output cannot be written: {0}")]
+    Output(std::io::Error),
 }

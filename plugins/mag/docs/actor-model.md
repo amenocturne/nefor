@@ -40,36 +40,23 @@ A declaration associates a factory identity with its typed ports, parameters
 and approval rules. Structural nodes run in the kernel. All other declarations
 name a message kind in `run.send`. The config actor for that kind answers
 with `graph.node.done`, naming the run, node and firing. A late answer cannot
-settle a different firing. See `src/graph/run/external.rs` for the wire format.
+settle a different firing. `Run::fire` in `src/run/routing.rs` writes a firing, and
+`read_answer` in `src/run.rs` reads its answer.
 
 ## Lifecycle
 
-Construction is lazy: spawn registers, first firing constructs. The
-convention:
+1. **On spawn the kernel registers the actor**: id, factory, params, input and
+   output ports. `mag.actor_spawned` is said here. All actors and routes of a
+   modification are registered before its first message moves.
+2. **Each value that comes to the actor's input fires it.** What an input of a
+   product type waits for is collected on the way to it, by the `Assemble` steps
+   of its routes.
+3. **Before the first firing the kernel says `mag.actor_ready`.**
 
-1. **On spawn request the kernel registers the spec** — id, factory, params,
-   input/output ports — in the inventory. Top-level topology is installed
-   atomically with these specs: senders resolve destinations, and messages to the id are accepted
-   whether or not an instance exists. The `mag.actor_spawned` lifecycle event
-   fires here, at registration.
-2. **Messages feed the id's firing machine immediately** (ir.md, Firing). A
-   single or ADT input contract is satisfied by the first compatible arriving message;
-   a product input buffers components in its sender-bound slots until every
-   slot holds one. Partial inputs queue in the machine.
-3. **The first firing marks the actor ready.** The kernel emits `mag.actor_ready`
-   before sending that firing.
-   Later activations reuse the instance.
-
-An actor whose input contract is never satisfied never constructs: no side
-effects, no timers, no provider handles — a routed-but-never-activated actor
-(the tool leg of an agent that never calls a tool) costs nothing and never
-readies. Externally the lifecycle is unchanged and monotone (never-existed →
-alive → dead): a registered-but-unconstructed actor counts as alive —
-duplicate spawns no-op, sends to it are accepted.
-
-The buffering lives in the kernel because it is the flip side of kill —
-spawn = register + buffer, kill = unroute + drop — and factory-side buffering
-would have every factory reimplement the same machinery.
+An actor that never fires never does anything: no side effects, no timers, no
+provider handles. A tool node of an agent that never calls a tool costs nothing.
+It still counts as alive, so a kill, an interrupt or the end of the run reaches
+it too.
 
 ### Canonical observation interface
 
@@ -127,24 +114,23 @@ interface and is never persisted as another payload.
 
 ### Activity (control-plane events)
 
-Construction is signaled once, by `mag.actor_ready`. Everything after is a
+`mag.actor_ready` is said once. Everything after is a
 cycle of activations, and the kernel announces each one's busy window as a
 pair of control-plane events (snake_case, run_id-stamped like the rest):
 
-- `mag.actor_busy { run_id, id }` — an activation was delivered to the
-  instance (routing's activate, after construct on the first firing). The
-  actor is doing work: an llm actor is busy for exactly its provider round,
+- `mag.actor_busy { run_id, id }` — the actor has got a firing while it had none
+  open. It is doing work: an llm actor is busy for exactly its provider round,
   a run-tool actor for exactly its tool call.
 - `mag.actor_idle { run_id, id, busy_ms }` — that activation's completion
-  settled: the config answered it with `graph.node.done`. Failed settles emit idle
-  too (alongside the failure's own routing/escalation). `busy_ms` is the
+  settled: the config answered it with `graph.node.done`, be it with an output or
+  an error. `busy_ms` is the
   window's length.
 
 The pair strictly alternates per actor. An actor that fires again immediately
 just opens a new window — busy follows idle, never nests — and overlapping
 activations extend the one open window instead of emitting a second busy.
 Consumers get activity-honest state for free: busy = working, between
-busy/idle = constructed but idle (an agent loop's actors visibly take turns).
+busy/idle = waiting (an agent loop's actors visibly take turns).
 The cost is two events per activation — accepted; the session log already
 carries per-round provider traffic, which dwarfs this.
 

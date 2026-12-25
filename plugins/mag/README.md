@@ -9,11 +9,12 @@ running workflows.
 
 ## Kernel
 
-The graph runtime (routing, topology, the actor inventory, operations, run
-contexts and the observer stream) is Rust, under `src/graph/`. The runtime runs
-the structural nodes itself (`src/graph/structural.rs`, declared in
-`src/structural-nodes.json`); a node whose declaration names `run.send`
-runs in a config actor. Supply these declarations with `--nodes <path>`.
+`src/service.rs` is the list of messages the program takes and what it does with
+each. A program is read by `src/program.rs` and checked by `src/check.rs`; `src/run.rs`
+and `src/run/routing.rs` are one run of it, over the graph of `src/graph.rs`. The
+program runs the structural nodes itself (`src/structural.rs`, declared in
+`src/structural-nodes.json`); a node whose declaration names `run.send` runs in a
+config actor. Supply these declarations with `--nodes <path>`.
 The plugin sends each firing to the declared message kind and routes the
 outputs from the matching `graph.node.done`.
 
@@ -82,13 +83,13 @@ roots, manifest version, compiler options, and bytes of the running **mag-plugin
 executable. Live execution model snapshots are not compile inputs. Cache placement
 is not identity; storage can persist independently of read-only installed source.
 
-Hits decode the exact successful compiler bytes with a depth-safe JSON Value
-parser and then use the same envelope, hash, kernel, and provider-schema preflight
-as cold loads and misses. A compiler success can be cached even when Nefor rejects
-its envelope. A hit is never proof of current kernel acceptance. Corrupt records
-fall back to compilation. No execution state, model snapshot, source environment,
-or failure is retained in this cache. Execute/apply and retained artifact lifetime
-remain unchanged; deleting cache/source after loading does not dispose an artifact.
+Hits decode the exact successful compiler bytes with a depth-safe JSON Value parser and
+then go through the same check as cold loads and misses. A compiler success can be
+cached even when Nefor rejects its envelope. A hit is never proof of current kernel
+acceptance. Corrupt records fall back to compilation. No execution state, model
+snapshot, source environment, or failure is retained in this cache. Execute/apply and
+retained artifact lifetime remain unchanged; deleting cache/source after loading does
+not dispose an artifact.
 
 ## Lines
 

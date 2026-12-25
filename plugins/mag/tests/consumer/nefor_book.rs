@@ -31,14 +31,9 @@ fn nefor_book_graph_example_compiles() {
     .unwrap_or_else(|error| panic!("MAG Book example {entry} failed: {error}"));
 }
 
-// The runtime's own registry contracts, without creating a run.
 fn book_inputs() -> serde_json::Value {
-    let mut contracts = crate::graph::registry::Registry::example()
-        .expect("the shipped declarations register")
-        .contracts();
-    contracts.sort_all_objects();
-    assert!(contracts.as_array().is_some_and(|list| !list.is_empty()));
-    serde_json::json!({"factory_contracts": contracts})
+    let mag = crate::program::Mag::with(&crate::program::example_nodes(), &[]);
+    serde_json::json!({"factory_contracts": mag.hello["factory_contracts"]})
 }
 
 // Deliberately limited to the Book's top-level triple-backtick fences. Walk

@@ -88,12 +88,10 @@ actor or route.
 
 The runtime binds each qualified factory identity to an implementation and
 revalidates its concrete input/output contract as exact semantic-type/runtime-
-wire pairs. Rust's `ConcreteType` relation is the single owner of semantic
-edge compatibility and product coverage; Lua validates protocol wiring and
-delegates non-trivial semantic checks to that host relation. The runtime
-remains authoritative for
-typed firing, sender-bound product slots, routing, lifecycle, failure handling,
-and result completion.
+wire pairs. Each value has to arrive with exactly the type of the
+input it comes to, after the transforms of its route. The runtime
+remains authoritative for typed firing, product slots, routing, lifecycle,
+failure handling, and result completion.
 
 Runtime expansion is authored as immutable operation data:
 

@@ -14,10 +14,11 @@ test = false
 
 [dependencies]
 mag = { workspace = true }
-tokio = { workspace = true }
+clap = { workspace = true }
 thiserror = { workspace = true }
-serde = { workspace = true }
+serde = { workspace = true, features = ["rc"] }
 serde_json = { workspace = true, features = ["unbounded_depth"] }
+serde_path_to_error = "0.1"
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 sha2 = "0.10"
