@@ -172,14 +172,22 @@ end
 
 -- === Workflow results ===
 
--- One that failed is red. The rest is in the expanded look.
+local STOPPED_BY_ITSELF = { failed = true, ["cut off"] = true }
+
 local function graph_result_header(entry, glyph)
   local name = entry.run_name ~= "" and entry.run_name or entry.run_id
   local parts = { glyph .. "mag result [async]", entry.invocation_label or name }
   if entry.status == "stopped" then parts[#parts + 1] = "stopped" end
   if entry.duration_ms then parts[#parts + 1] = chat_format.format_wall_clock_duration_ms(entry.duration_ms) end
   return text(table.concat(parts, " · "),
-    entry.status == "failed" and STYLE.status_danger or STYLE.graph_result)
+    STOPPED_BY_ITSELF[entry.status] and STYLE.status_danger or STYLE.graph_result)
+end
+
+local function graph_result_collapsed(entry)
+  return stack {
+    graph_result_header(entry, "◆ "),
+    entry.status == "cut off" and text(indent(entry.error), STYLE.status_danger, "word") or nil,
+  }
 end
 
 local function node_table(nodes)
@@ -193,12 +201,14 @@ end
 
 local function graph_result_expanded(entry)
   local count = #entry.nodes
-  local rows = {
-    graph_result_header(entry, "◇ "),
-    code_block("run_id: " .. entry.run_id .. "\nnodes:  " .. count .. (count == 1 and " node" or " nodes")),
-  }
-  if count > 0 then rows[#rows + 1] = code_block(node_table(entry.nodes)) end
-  if entry.status == "failed" then
+  local rows = { graph_result_header(entry, "◇ ") }
+  if count == 0 then
+    rows[2] = code_block("run_id: " .. entry.run_id)
+  else
+    rows[2] = code_block("run_id: " .. entry.run_id .. "\nnodes:  " .. count .. (count == 1 and " node" or " nodes"))
+    rows[3] = code_block(node_table(entry.nodes))
+  end
+  if STOPPED_BY_ITSELF[entry.status] then
     rows[#rows + 1] = text("  error:", STYLE.status_danger)
     if (entry.error or "") ~= "" then rows[#rows + 1] = code_block(entry.error) end
   end
@@ -252,8 +262,7 @@ function M.render(state, entry, place)
   if entry.kind == "tool_call" then
     return expanded and tool_expanded(state, entry) or tool_collapsed(state, entry)
   elseif entry.kind == "graph_result" then
-    if expanded then return graph_result_expanded(entry) end
-    return stack { graph_result_header(entry, "◆ ") }
+    return expanded and graph_result_expanded(entry) or graph_result_collapsed(entry)
   elseif entry.kind == "agents_md" then
     return instructions_entry(entry, expanded)
   elseif entry.kind == "compaction" then

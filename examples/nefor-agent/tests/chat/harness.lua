@@ -42,7 +42,8 @@ local function line(entry)
   elseif entry.kind == "tool_call" then
     local output = type(entry.output) == "table" and json.encode(entry.output) or entry.output
     return entry.name .. (entry.error and " failed" or "") .. (output and ": " .. output or "...")
-  elseif entry.kind == "graph_result" then return "workflow " .. entry.run_id
+  elseif entry.kind == "graph_result" then
+    return "workflow " .. entry.run_id .. (entry.status == "cut off" and ": " .. entry.error or "")
   elseif entry.kind == "compaction" then return "compaction " .. entry.status
   elseif entry.kind == "error" then return "error: " .. entry.title .. ": " .. entry.message
   elseif entry.kind == "agents_md" then return "read " .. entry.path .. ": " .. entry.text end

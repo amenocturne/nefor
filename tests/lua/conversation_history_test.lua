@@ -167,6 +167,9 @@ said = reopened_messages(ask("1", "Tell me."), event_of("1", "text_delta", { tex
   event_of("1", "text_delta", { text = "The first " }), event_of("1", "text_delta", { text = "ha" }))
 assert(roles(said) == "system user assistant" and said[3].content == "The first ha")
 assert(reopened_messages(ask("1", "Tell me."))[3].content == "[interrupted]")
+-- After an answer broke off, that is all there is until the model says something again.
+said = reopened_messages(ask("1", "Tell me."), event_of("1", "text_delta", { text = "The first " }), event_of("1", "retry", {}))
+assert(said[3].content == "The first ")
 assert(#reopened_messages(ask("1", "Tell me."), answer("1", full)) == 3)
 
 -- A call that was at work has a result: that nobody knows what it did. It comes before what was
@@ -180,6 +183,22 @@ assert(roles(said) == "system user assistant tool tool user")
 assert(said[4].content == "found" and said[5].tool_call_id == "b" and said[5].tool_name == "write_file")
 assert(said[5].content == "This tool was stopped halfway, so its work may be not done/partially done/fully done. "
   .. "Check before you run it again.")
+
+-- One that the user was asked about never ran. Until they have answered, that is sure.
+local approval = require("nefor.approval_protocol")
+local function made(id, call_id)
+  return { kind = "gate.tool.invoke", id = id, invocation = { conversation_id = "c", tool_call_id = call_id } }
+end
+local function results_after(...)
+  local messages = reopened_messages(ask("1", "Write."), answer("1", two_calls), made("r1", "a"), made("r2", "b"), ...)
+  return { messages[4].content:match("^This tool was (%l+ %l+)"), messages[5].content:match("^This tool was (%l+ %l+)") }
+end
+local asked = approval.gate_permission_requested { id = "r2" }
+local results = results_after(asked)
+assert(results[1] == "stopped halfway" and results[2] == "not run")
+for _, over in ipairs { approval.permission_decided { id = "r2", decision = "approve" }, approval.permission_closed { id = "r2" } } do
+  assert(results_after(asked, over)[2] == "stopped halfway")
+end
 
 -- A compaction doesn't go on either, so a late checkpoint is nobody's.
 histories = reopened(ask("1", "Tell me."), answer("1", full), compact("k"))

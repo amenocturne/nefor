@@ -134,8 +134,15 @@ fn what_was_done_is_not_done_again() {
     let calls = saved
         .iter()
         .filter(|message| message["kind"] == "tool-gate.tool.invoke");
-    let ids: BTreeSet<_> = calls.map(|call| call["id"].as_str().unwrap()).collect();
+    let ids: BTreeSet<_> = calls
+        .clone()
+        .map(|call| call["id"].as_str().unwrap())
+        .collect();
     assert_eq!(ids.len(), 4);
+    // They say which call of the model each is, for a session that ends before one is allowed.
+    for call in calls {
+        assert!(call["invocation"]["tool_call_id"].is_string(), "{call}");
+    }
 
     // The text of a file goes to the conversation, and not to everybody who listens to tools.
     for message in &saved {

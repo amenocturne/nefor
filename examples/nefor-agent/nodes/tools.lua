@@ -36,6 +36,7 @@ local function request(node, call, asked)
       session_id = run.session_id, run_id = node.run_id, run_scope = run.scope, actor_id = node.node_id,
       capability_id = id, principal = run.principal, creator_policy = policy,
       conversation_id = asked.conversation_id, provider = asked.provider, model = asked.model,
+      tool_call_id = call.id,
       -- Where the result of a workflow goes that isn't quick.
       deferred_input = starts_workflows(config, call) and config.workflow_results or nil,
     },

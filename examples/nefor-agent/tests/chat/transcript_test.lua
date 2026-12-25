@@ -186,6 +186,7 @@ do
   eq(chat.lines(), { "> whales?", "A whale is big.", "> more", "[look] ", "read..." })
 end
 
+-- The user stops it then. The model reads later what there is on the screen.
 for _, spoken in ipairs { false, true } do
   local chat = T.open()
   local lead = chat.lead()
@@ -194,7 +195,7 @@ for _, spoken in ipairs { false, true } do
   lead.says("first")
   lead.retries()
   if spoken then lead.says("second") end
-  lead.is_cut_short(spoken and "second" or nil)
+  lead.is_cut_short(spoken and "second" or "first")
   lead.ends("Cancelled")
   local lines = { "> go", spoken and "second" or "first", "interrupted by user" }
   eq(chat.lines(), lines)
@@ -253,6 +254,58 @@ for _, workflow in ipairs { false, true } do
   lead.ends()
   lines[#lines + 1], lines[#lines + 2] = "> next", "yes"
   eq(T.reopen(chat.rows).lines(), lines)
+end
+
+-- The same for a workflow that ran then. Its call has a result already: that it started.
+do
+  local chat = T.open()
+  local lead = chat.lead()
+  local function workflow(kind, run_id, conversation_id)
+    chat.saves({ kind = "workflow." .. kind, run_id = run_id, run_name = run_id .. "-name", conversation_id = conversation_id }, "lead-workflow")
+  end
+  lead.starts()
+  lead.hears("go")
+  lead.answers("", { { "tool" } })
+  workflow("started", "early", "lead")
+  workflow("started", "late", "lead")
+  workflow("started", "of another agent", "worker")
+  lead.asks(result("tool", "it runs", { started_workflow = true }))
+  chat.workflow_ends("early")
+  workflow("ended", "early", "lead")
+  local lines = { "> go", "read: it runs", "workflow early",
+    "workflow late: The workflow late-name was stopped halfway, so its work may be not done/partially done/fully done. "
+      .. "Check before you run it again." }
+  local again = T.reopen(chat.rows)
+  eq(again.lines(), lines)
+  again.shows("◆ mag result [async] · late-name\n  The workflow late-name was stopped halfway")
+  again.press("ctrl_o")
+  again.shows("run_id: late\n  error:\n  The workflow late-name was stopped halfway")
+
+  -- The lead hears of it with the next prompt, and the user has read it.
+  chat.saves_a_new_opening()
+  chat.uses("p", "m")
+  lead.starts()
+  lead.asks({ role = "user", workflow = "late", content = lines[4] }, { role = "user", content = "next" })
+  lead.answers("yes")
+  lead.ends()
+  lines[5], lines[6] = "> next", "yes"
+  eq(T.reopen(chat.rows).lines(), lines)
+end
+
+-- A call that waited for the user to allow it never ran, and the file tells so.
+do
+  local chat = T.open()
+  local lead = chat.lead()
+  lead.starts()
+  lead.hears("go")
+  lead.answers("", { { "runs" }, { "waits", "write" } })
+  for _, id in ipairs { "runs", "waits" } do
+    chat.saves({ kind = "tool-gate.tool.invoke", id = "request for " .. id,
+      invocation = { conversation_id = "lead", tool_call_id = id } }, "mag")
+  end
+  chat.saves({ kind = "chat.tool.permission_request", id = "request for waits", tool = "write", args = {} }, "tool-gate")
+  eq(T.reopen(chat.rows).lines(), { "> go", "read failed: " .. CUT_OFF,
+    "write failed: This tool was not run: nefor ended before the user had said whether it may." })
 end
 
 do -- entries go away and move while others change

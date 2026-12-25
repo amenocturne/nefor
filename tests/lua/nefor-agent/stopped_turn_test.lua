@@ -210,3 +210,20 @@ for _, slowly in ipairs { false, true } do
   assert(count > 25 and ways.Cancelled > 20 and ways.Final >= 1 and not ways.Failed,
     ("%d messages, %s"):format(count, nefor.json.encode(ways)))
 end
+
+-- An answer broke off, and the user stops the turn before the model says anything again. They have
+-- read what there was of it, so that stays in the conversation.
+do
+  local said = {}
+  local receive = require("nodes.llm").new(function(message) said[#said + 1] = message end, SERVICES)
+  receive { kind = "graph.node.llm", run_id = "run", node_id = "reader.llm", firing_id = "f", params = PARAMS.llm,
+    input = { constructor = "Messages", value = { turn = "t", messages = { { role = "user", content = "Go." } } } },
+    context = { session_id = "session", scope = "scope", model_snapshot = { profiles = { current = MODEL } } } }
+  local request_id = said[#said].request_id
+  for _, event in ipairs { { event = "text_delta", text = "The first " }, { event = "text_delta", text = "ha" }, { event = "retry" } } do
+    event.request_id = request_id
+    receive(provider.event(event))
+  end
+  receive(conversation.turn_stopped { turn = "t" })
+  assert(said[#said].kind == provider.cancel.kind and said[#said].partial.content == "The first ha")
+end

@@ -8,6 +8,7 @@
 -- new in its conversation. The conversation is kept by whoever needs it, from the same
 -- messages (lua/libs/conversation-history.lua). A node that a graph comes back to is the same
 -- node, so it goes on with the same conversation.
+local answer_so_far = require("nefor.answer_so_far")
 local conversation = require("nefor.conversation_protocol")
 local provider = require("nefor.provider_protocol")
 local chosen_model = require("nodes.chosen_model")
@@ -25,10 +26,9 @@ local NOTHING = nefor.json.decode("null")
 -- tokens it took, are for the chat.
 local on_event = {}
 
-function on_event.text_delta(node, event) node.state.said = node.state.said .. event.text end
+function on_event.text_delta(node, event) answer_so_far.says(node.state.said, event.text) end
 
--- The provider starts over, and what it had said doesn't count.
-function on_event.retry(node) node.state.said = "" end
+function on_event.retry(node) answer_so_far.breaks_off(node.state.said) end
 
 function on_event.completed(node, event)
   node.state.request_id = nil
@@ -52,7 +52,7 @@ end
 -- What the model has said so far becomes its answer, so no question stays without one.
 local function take_back(node)
   return provider.cancel { request_id = node.state.request_id, conversation_id = node.id,
-    partial = stopped_answer(node.state.said) }
+    partial = stopped_answer(answer_so_far.text(node.state.said)) }
 end
 
 -- The turn was stopped while these messages were on their way here. They belong to the
@@ -78,7 +78,7 @@ return require("nodes.ports") {
       asked = nil,      -- … and the one that was asked last
       turn = nil,       -- for which turn that was
       request_id = nil, -- while the provider works on it, …
-      said = "",        -- … what it has said of the answer
+      said = nil,       -- … what it has said of the answer (nefor.answer_so_far)
       problem = nil,    -- why the node can't ask any model
     }
     local system, no_model, no_system
@@ -97,7 +97,7 @@ return require("nodes.ports") {
       if node.is_stopped(round.turn) then return only_write_down(node, round.messages) end
       local model = node.state.model
       node.state.asked, node.state.turn = model, round.turn
-      node.state.request_id, node.state.said = uuid(), ""
+      node.state.request_id, node.state.said = uuid(), answer_so_far.new()
       return { ask = { provider.generate {
         request_id = node.state.request_id, conversation_id = node.id, messages = round.messages,
         provider = model.provider, model = model.model,

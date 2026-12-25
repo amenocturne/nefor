@@ -29,6 +29,9 @@ end
 -- The same as the result of a call. Such a result is `unanswered`, or there is none.
 M.CUT_OFF = M.cut_off("This tool")
 
+-- The same for one that the user was asked about and never answered.
+M.NOT_ALLOWED_YET = "This tool was not run: nefor ended before the user had said whether it may."
+
 -- Settlement is selected by field presence, not the diagnostic's text.
 function M.has_error(result)
   return result.error ~= nil

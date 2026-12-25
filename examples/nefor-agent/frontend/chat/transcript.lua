@@ -105,19 +105,20 @@ local function finish_answers(entries)
   end
 end
 
-local function end_all(state, output)
+-- `output_of(call)` is what a call shows that hasn't ended.
+local function end_all(state, output_of)
   finish_answers(state.entries)
   for _, call in ipairs(state.entries:all("running")) do
-    state.entries:replace(state.entries:place_of(call), with(call, { output = output, error = true }))
+    state.entries:replace(state.entries:place_of(call), with(call, { output = output_of(call), error = true }))
   end
   return with(state, { awaiting_answer = false, waiting_since = NONE })
 end
 
 -- The user stopped it, or the turn is over. A call can still get a result after that.
-function M.stop_running(state) return end_all(state, "interrupted") end
+function M.stop_running(state) return end_all(state, function() return "interrupted" end) end
 
--- Nefor was killed. Then the model reads `told` as the result of a call that has none.
-function M.cut_off(state, told) return end_all(state, told) end
+-- Nefor was killed. `results` is what the model reads as the result of each call, by its id.
+function M.cut_off(state, results) return end_all(state, function(call) return results[call.id] end) end
 
 -- === Results of workflows ===
 

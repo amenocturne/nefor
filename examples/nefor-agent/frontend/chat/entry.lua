@@ -72,7 +72,8 @@ function M.tool_call(id, raw_number)
   return { role = "tool", kind = "tool_call", id = id, raw_number = raw_number }
 end
 
--- `status` is "success", "failed" with an `error`, or "stopped" by the user.
+-- `status` is "success", "failed" with an `error`, "stopped" by the user, or "cut off" when nefor
+-- was killed. Then `error` is what the model is told.
 function M.graph_result(result)
   return {
     role = "graph", kind = "graph_result",

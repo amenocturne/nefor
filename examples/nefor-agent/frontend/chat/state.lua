@@ -34,6 +34,7 @@ function M.new(fields)
     active_turn_id = nil,        -- the turn of the lead that runs, …
     turn_started_at = nil,       -- … and since when
     request = nil,               -- what its model is asked now: { id, usage }
+    open_workflows = {},         -- while a saved session is read: those that it has no end of yet
     failure_passes = nil,        -- its last request failed, and can go well when asked again
     awaiting_answer = false,     -- something was sent and nothing has come back yet
     waiting_since = nil,         -- when it was sent, for the time beside [thinking...]

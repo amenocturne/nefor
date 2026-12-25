@@ -8,6 +8,8 @@
 --   conversation.added       the same, but the model isn't asked
 --   provider event           the model's answer, once it is complete
 --   provider cancel          what the model had said when it was stopped
+--   tool invoke, and the     a call that waits for the user to allow it
+--   gate's question
 --   provider compact         the older part is to become shorter. The provider answers with the
 --                            event `compacted`, and then has a checkpoint for that part
 --   conversation.rewound     a person went back: what came later is gone
@@ -19,6 +21,8 @@
 -- of a tool's result. That is what a provider's client takes. One with `until_compacted` is
 -- about how full the conversation is, and after a compaction it isn't true any more.
 local action = require("nefor.action_protocol")
+local answer_so_far = require("nefor.answer_so_far")
+local approval = require("nefor.approval_protocol")
 local context_usage = require("nefor.context_usage")
 local conversation = require("nefor.conversation_protocol")
 local image_media = require("nefor.image_media")
@@ -38,7 +42,10 @@ function M.new()
     --   run_id, principal   the run of its agent, and whether that is the "lead"
     --   messages            all of them, also those that a checkpoint stands for
     --   request_id          what the model is asked now, …
-    --   said                … and the pieces of the answer so far
+    --   said                … and the answer so far (nefor.answer_so_far)
+    --   requests            the calls of the last answer that were made: its id, by that of the
+    --                       request
+    --   asked               those of them that the user was asked about and hasn't answered, by id
     --   compacting          { request_id, covered } while the provider makes a checkpoint
     --   compactions         { checkpoint, covered } of each. The last one counts
     --   measured            how full it was, each time that this changed: { length, used } with
@@ -74,7 +81,7 @@ on[conversation.opened.kind] = function(histories, body)
   local messages = {}
   if body.system ~= "" then messages[1] = { role = "system", content = body.system } end
   histories.conversations[body.conversation_id] = { run_id = body.run_id, principal = body.principal,
-    messages = messages, said = {}, compactions = {}, measured = {} }
+    messages = messages, said = answer_so_far.new(), requests = {}, asked = {}, compactions = {}, measured = {} }
 end
 
 on[lead.workflow_ended.kind] = function(histories, body)
@@ -95,7 +102,7 @@ end
 on[provider.generate.kind] = function(histories, body)
   local history = histories.conversations[body.conversation_id]
   if not history then return end
-  history.request_id, history.said = body.request_id, {}
+  history.request_id, history.said = body.request_id, answer_so_far.new()
   append(history, body.messages)
 end
 
@@ -114,16 +121,16 @@ end
 local on_event = {}
 
 function on_event.text_delta(history, body)
-  if history.request_id == body.request_id then table.insert(history.said, body.text) end
+  if history.request_id == body.request_id then answer_so_far.says(history.said, body.text) end
 end
 
--- The provider starts over, and what it had said doesn't count.
 function on_event.retry(history, body)
-  if history.request_id == body.request_id then history.said = {} end
+  if history.request_id == body.request_id then answer_so_far.breaks_off(history.said) end
 end
 
 local function end_request(history, answer)
-  history.request_id, history.said = nil, {}
+  history.request_id, history.said = nil, answer_so_far.new()
+  history.requests, history.asked = {}, {}
   table.insert(history.messages, answer)
 end
 
@@ -144,7 +151,7 @@ end
 
 -- There is no answer, and what the model said of it doesn't count.
 function on_event.failed(history, body)
-  if history.request_id == body.request_id then history.request_id, history.said = nil, {} end
+  if history.request_id == body.request_id then history.request_id, history.said = nil, answer_so_far.new() end
   local compacting = history.compacting
   if compacting and compacting.request_id == body.request_id then history.compacting = nil end
 end
@@ -161,6 +168,28 @@ on[provider.cancel.kind] = function(histories, body)
   if compacting and compacting.request_id == body.request_id then history.compacting = nil end
   if body.partial and history.request_id == body.request_id then end_request(history, body.partial) end
 end
+
+-- === Calls that wait for the user ===
+
+local function call_is_made(histories, body)
+  local by = body.invocation or {}
+  local history = histories.conversations[by.conversation_id]
+  if history and by.tool_call_id then history.requests[body.id] = by.tool_call_id end
+end
+
+-- The question names only the request.
+local function set_asked(histories, body, is_asked)
+  for _, history in pairs(histories.conversations) do
+    local call_id = history.requests[body.id]
+    if call_id then history.asked[call_id] = is_asked or nil end
+  end
+end
+
+on[approval.gate_permission_requested.kind] = function(histories, body) set_asked(histories, body, true) end
+on[approval.permission_decided.kind] = function(histories, body) set_asked(histories, body, false) end
+on[approval.permission_closed.kind] = function(histories, body) set_asked(histories, body, false) end
+
+-- === Going back ===
 
 -- A person goes back to an earlier prompt. `keep` messages stay of the `length` that the person
 -- saw. Something can come up between the click and this message. Then it doesn't count, since
@@ -185,6 +214,8 @@ on[conversation.rewound.kind] = function(histories, body)
   history.measured = up_to(history.measured, "length", body.keep)
 end
 
+-- === A session that is opened again ===
+
 -- Every call must have a result, and the results come right after the answer with the calls.
 local function give_missing_results(history)
   local messages, last_answer = history.messages, 0
@@ -198,8 +229,8 @@ local function give_missing_results(history)
   end
   for _, call in ipairs(messages[last_answer] and messages[last_answer].tool_calls or {}) do
     if not has_result[call.id] then
-      table.insert(messages, place,
-        { role = "tool", tool_call_id = call.id, tool_name = call.name, content = tool.CUT_OFF })
+      table.insert(messages, place, { role = "tool", tool_call_id = call.id, tool_name = call.name,
+        content = history.asked[call.id] and tool.NOT_ALLOWED_YET or tool.CUT_OFF })
       place = place + 1
     end
   end
@@ -213,7 +244,7 @@ on[session.session_start.kind] = function(histories)
     else
       history.compacting = nil
       if history.request_id then
-        local said = table.concat(history.said)
+        local said = answer_so_far.text(history.said)
         end_request(history, { role = "assistant", content = said ~= "" and said or NO_TEXT })
       end
       give_missing_results(history)
@@ -229,7 +260,9 @@ end
 
 -- See a message of the bus. It isn't changed.
 function M.observe(histories, body)
-  if on[body.kind] then on[body.kind](histories, body) end
+  if on[body.kind] then return on[body.kind](histories, body) end
+  -- A call goes to a gate, whose name is the first part of the kind.
+  if tool.has_addressed_kind(body.kind, tool.invoke) then call_is_made(histories, body) end
 end
 
 function M.has(histories, conversation_id) return histories.conversations[conversation_id] ~= nil end

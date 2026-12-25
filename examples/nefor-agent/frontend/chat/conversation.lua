@@ -12,6 +12,7 @@
 -- user should see of it.
 --
 -- A saved session goes the same way, row by row (`replay`).
+local approval = require("nefor.approval_protocol")
 local chat = require("nefor.chat_protocol")
 local context_usage = require("nefor.context_usage")
 local conversation = require("nefor.conversation_protocol")
@@ -225,7 +226,17 @@ end
 
 -- === Beside the conversation ===
 
+-- A workflow of a saved session has ended (see below).
+local function has_ended(state, run_id)
+  local open = {}
+  for _, workflow in ipairs(state.open_workflows) do
+    if workflow.run_id ~= run_id then open[#open + 1] = workflow end
+  end
+  return with(state, { open_workflows = open })
+end
+
 on[chat.graph_result_appended.kind] = function(state, ended)
+  state = has_ended(state, ended.run_id)
   return transcript.add_graph_result(state, Entry.graph_result(ended))
 end
 
@@ -243,7 +254,7 @@ end
 function M.heard(state, message)
   if is_of_another(state, message) then return state end
   conversation_history.observe(state.histories, message)
-  return on[message.kind](state, message)
+  return on[message.kind] and on[message.kind](state, message) or state
 end
 
 on[conversation.opened.kind] = function(state) return state end
@@ -257,25 +268,50 @@ on[chat.compaction_requested.kind] = function(state)
   return with(state, { pending = with(state.pending, { compaction = true }) })
 end
 
+on[lead.workflow_started.kind] = function(state, started)
+  return with(state, { open_workflows = common.appended(state.open_workflows, started) })
+end
+
+on[lead.workflow_ended.kind] = function(state, ended) return has_ended(state, ended.run_id) end
+
+local function results_of_calls(state)
+  local results, history = {}, history_of(state)
+  for _, message in ipairs(history and history.messages or {}) do
+    if message.role == "tool" then results[message.tool_call_id] = message.content end
+  end
+  return results
+end
+
 -- Another nefor has opened the session. What the one before was doing has ended without a word.
+-- The user reads what the model is told of that.
 on[session.session_start.kind] = function(state)
-  state = transcript.cut_off(state, tool.CUT_OFF)
+  state = transcript.show_held_results(transcript.cut_off(state, results_of_calls(state)))
+  for _, workflow in ipairs(state.open_workflows) do
+    state = transcript.push(state, Entry.graph_result { run_id = workflow.run_id, run_name = workflow.run_name,
+      status = "cut off", error = tool.cut_off("The workflow " .. workflow.run_name) })
+  end
   for _, entry in ipairs(state.entries:all("compacting")) do
     state = compaction_ended(state, entry.request_id, "interrupted")
   end
-  return with(state, { active_turn_id = NONE, turn_started_at = NONE, request = NONE, pending = {} })
+  return with(state, { active_turn_id = NONE, turn_started_at = NONE, request = NONE, pending = {}, open_workflows = {} })
 end
 
-M.saved_kinds = {}
-for kind in pairs(on) do M.saved_kinds[kind] = true end
+-- For the copy of the conversation: which calls still waited for the user.
+for _, message in ipairs { approval.gate_permission_requested, approval.permission_decided, approval.permission_closed } do
+  on[message.kind] = function(state) return state end
+end
 
--- What the user sees of a session that is opened again: `messages` are those of `M.saved_kinds`
--- in the order in which they were said. They go to a chat of their own, whose state is `staged`.
+-- Whether a message of this kind says something about what the user saw.
+function M.is_needed(kind) return on[kind] ~= nil or tool.has_addressed_kind(kind, tool.invoke) end
+
+-- What the user sees of a session that is opened again: `messages` are those of the kinds that
+-- are needed, in the order in which they were said. They go to a chat of their own, whose state is
+-- `staged`.
 function M.replay(state, staged, messages)
   for _, message in ipairs(messages) do
     staged = transcript.show_held_results_if_idle(M.heard(staged, message))
   end
-  staged = transcript.show_held_results(M.heard(staged, { kind = session.session_start.kind }))
+  staged = M.heard(staged, { kind = session.session_start.kind })
   state = with(state, {
     entries = staged.entries, histories = staged.histories, conversation_id = staged.conversation_id,
     provider = staged.provider, model = staged.model, model_from_history = staged.conversation_id ~= nil,
