@@ -4,6 +4,7 @@
 mod files;
 mod messages;
 mod mistakes;
+mod nefor_pm;
 mod order;
 mod programs;
 mod values;

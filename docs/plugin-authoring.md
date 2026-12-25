@@ -90,7 +90,7 @@ translating when nearly every message of the program is one of the bus.
 ## Shipping it
 
 Put the program and the Lua into one folder, with the Lua in `lua/<name>/init.lua`. Then
-[`nefor-pm`](../examples/doorman/plugins.lua) can fetch and build it, and `require` finds it. In
+[`nefor-pm`](config.md#more-than-one-file) can fetch and build it, and `require` finds it. In
 this repository plugins live in [`plugins/`](../plugins/README.md).
 
 A tool for a model needs no plugin of its own: see

@@ -7,8 +7,7 @@ import {
 import { dirname } from "node:path";
 
 const repo = `${import.meta.dir}/..`;
-const released = "1234567890abcdef1234567890abcdef12345678";
-let root: string, checkout: string, home: string, config: string, commit: string;
+let root: string, checkout: string, home: string, config: string;
 
 function write(path: string, text: string) {
   mkdirSync(dirname(path), { recursive: true });
@@ -24,13 +23,10 @@ function run(...command: string[]) {
 }
 const install = (...args: string[]) => run("bun", "--no-env-file", "tools/install.ts", ...args);
 
-const nefor = (commit: string) => `#!/bin/sh
-case "$1" in
-  --version) echo "nefor 0.4.0 commit-g${commit}" ;;
-  --prepare-packages) touch "$HOME/prepared" ;;
-esac
+const nefor = `#!/bin/sh
+[ "$1" = --prepare-packages ] && touch "$HOME/prepared"
 `;
-const pinned = () => readFileSync(`${config}/config/packages.lua`, "utf8").match(/^local nefor_commit = (\S+)/m)?.[1];
+const installedExample = () => readFileSync(`${config}/init.lua`, "utf8");
 
 beforeEach(() => {
   mkdirSync(`${repo}/tmp`, { recursive: true });
@@ -39,21 +35,18 @@ beforeEach(() => {
   home = `${root}/home with space`;
   config = `${home}/.config/nefor`;
 
-  for (const file of ["tools/install.ts", "tools/distribution.ts", "examples/nefor-agent/config/packages.lua"]) {
+  for (const file of ["tools/install.ts", "tools/distribution.ts"]) {
     mkdirSync(dirname(`${checkout}/${file}`), { recursive: true });
     cpSync(`${repo}/${file}`, `${checkout}/${file}`);
   }
   for (const file of [
-    "examples/nefor-agent/init.lua", "examples/nefor-agent/tests/some_test.lua", "lua/some.lua", "mag/some.mag",
+    "examples/nefor-agent/init.lua", "examples/nefor-agent/config/some.lua", "examples/nefor-agent/tests/some_test.lua", "lua/some.lua", "mag/some.mag",
     "plugins/files/lua/files.lua", "plugins/files/src/main.rs", "LICENSE", "README.md", "CHANGELOG.md",
   ]) write(`${checkout}/${file}`, file);
-  run("git", "init", "-q");
-  run("git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "--allow-empty", "-qm", "First");
-  commit = run("git", "rev-parse", "HEAD").output.trim();
 
   const plugin = { manifest_path: `${checkout}/plugins/files/Cargo.toml`, targets: [{ kind: ["bin"], name: "files" }] };
   write(`${root}/metadata.json`, JSON.stringify({ packages: [plugin] }));
-  write(`${root}/nefor`, nefor(commit));
+  write(`${root}/nefor`, nefor);
   write(`${root}/bin/cargo`, `#!/bin/sh
 if [ "$1" = metadata ]; then cat "$FIXTURE/metadata.json"; exit; fi
 mkdir -p target/release
@@ -68,24 +61,23 @@ function expectPrograms() {
   expect(realpathSync(`${home}/.local/bin/nefor`)).toBe(`${home}/.local/share/nefor/bin/nefor`);
 }
 
-/** What a release of `released` has in it. */
+/** What a release has in it. */
 function release() {
-  write(`${root}/nefor`, nefor(released));
   run("cargo", "build");
   expect(run("bun", "--no-env-file", "tools/distribution.ts", "target/release", `${root}/release`).ok).toBe(true);
-  const packages = `${root}/release/share/nefor/runtime/examples/nefor-agent/config/packages.lua`;
-  writeFileSync(packages, readFileSync(packages, "utf8").replace(commit, released));
-  cpSync(packages, `${root}/release/share/nefor/examples/nefor-agent/config/packages.lua`);
+  for (const share of ["share/nefor", "share/nefor/runtime"]) {
+    writeFileSync(`${root}/release/${share}/examples/nefor-agent/init.lua`, "of the release");
+  }
 }
 
-test("a checkout is built and installed, with the example for its commit", () => {
+test("a checkout is built and installed, with its example", () => {
   write(`${home}/.local/bin/other`, "of somebody else");
   write(`${home}/.local/share/nefor/bin/old-plugin`, "");
   const { ok, output } = install("all", "source", "safe");
   expect(output).toContain(".config/nefor (copied from");
   expect(ok).toBe(true);
   expectPrograms();
-  expect(pinned()).toBe(`"${commit}"`);
+  expect(installedExample()).toBe("examples/nefor-agent/init.lua");
   expect(readdirSync(config).sort()).toEqual(["config", "init.lua"]);
   expect(existsSync(`${home}/prepared`)).toBe(true);
   expect(existsSync(`${home}/.local/bin/other`)).toBe(true);
@@ -114,7 +106,7 @@ esac
   for (const channel of ["latest", "nightly"]) {
     expect(install("all", channel, "force").ok).toBe(true);
     expectPrograms();
-    expect(pinned()).toBe(`"${released}"`);
+    expect(installedExample()).toBe("of the release");
   }
 });
 
@@ -125,16 +117,6 @@ test("Homebrew keeps the programs, and the config comes from there", () => {
 [ "$2" = amenocturne/tap/nefor ]
 `);
   expect(install("all", "latest", "safe").ok).toBe(true);
-  expect(pinned()).toBe(`"${released}"`);
+  expect(installedExample()).toBe("of the release");
   expect(existsSync(`${home}/.local/share/nefor`)).toBe(false);
-});
-
-test("an example for another commit than the programs is refused", () => {
-  release();
-  write(`${root}/nefor`, nefor(commit));
-  install("nefor", "source");
-  const { ok, output } = install("example", "force", "", `${root}/release/share/nefor/examples/nefor-agent`);
-  expect(ok).toBe(false);
-  expect(output).toContain(`is for commit ${released}`);
-  expect(existsSync(config)).toBe(false);
 });

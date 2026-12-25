@@ -101,9 +101,17 @@ local nefor_folder = os.getenv("NEFOR_DEV_DIR")
 package.path = nefor_folder .. "/lua/?.lua;" .. nefor_folder .. "/lua/?/init.lua;" .. package.path
 ```
 
-To download nefor and other packages at a fixed commit instead, see
-[`examples/doorman/plugins.lua`](../examples/doorman/plugins.lua) for a short way and
-[`lua/nefor-pm`](../lua/nefor-pm/README.md) for the one the example agent uses.
+To download nefor and other plugins instead, use
+[`nefor-pm`](../plugins/nefor-pm/lua/nefor-pm/init.lua).
+[`examples/doorman/plugins.lua`](../examples/doorman/plugins.lua) shows how to get it. A plugin
+is a line with the place where Git finds it and a `ref`, which is a tag, a commit or a branch:
+
+```lua
+{ "https://github.com/amenocturne/da", ref = "v0.3.0", build = build_da },
+```
+
+A start downloads and builds only what isn't installed with this `ref`. A branch stays where it was
+when it was installed.
 
 ## Actors
 

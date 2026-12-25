@@ -30,12 +30,12 @@ function M.load(root)
 end
 
 local function build(root, packages, skills)
-  local authoring = require("config.mag-authoring") { mag = packages.mag.path, nefor = packages.nefor.roots.mag, example = root }
+  local authoring = require("config.mag-authoring") { mag = packages.mag, nefor = packages.nefor .. "/mag", example = root }
   -- Where an `import` in a workflow looks, in this order. The compiler and the prompt use
   -- the same folders.
   local module_roots = {
-    { name = "mag", path = packages.mag.path .. "/lib" },
-    { name = "nefor-mag", path = packages.nefor.roots.mag .. "/lib" },
+    { name = "mag", path = packages.mag .. "/lib" },
+    { name = "nefor-mag", path = packages.nefor .. "/mag/lib" },
     { name = "config", path = root .. "/mag/lib" },
   }
   local docs, err = require("libs.mag-context").new {

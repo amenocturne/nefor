@@ -62,7 +62,7 @@ end
 local function before(anchor, code) replace_once(anchor, code .. anchor) end
 local function after(anchor, code) replace_once(anchor, anchor .. "\n" .. code:sub(1, -2)) end
 
-before([[local packages, packages_err = dofile]], [[
+before([[local installed, packages = pcall(dofile]], [[
 local fixture_checkouts_err
 checkouts, fixture_checkouts_err = run_fixture("package-checkouts", checkouts)
 if fixture_checkouts_err then return stop(fixture_checkouts_err) end

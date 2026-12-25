@@ -39,7 +39,7 @@ bin/nefor                       a link to share/nefor/plugins/nefor
 share/nefor/plugins/            all programs: nefor, nefor-engine, nefor-lua-executor and the plugins'
 share/nefor/plugins.manifest    their names
 share/nefor/runtime/            lua/, mag/ and the Lua of the plugins
-share/nefor/examples/nefor-agent/    the example agent, with the commit written into config/packages.lua
+share/nefor/examples/nefor-agent/    the example agent
 RUNTIME.json, SHA256SUMS        what was built from what, and a checksum of every file
 ```
 

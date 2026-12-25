@@ -2,7 +2,7 @@
 // and tools/install.ts copies it. The flow F-startup starts one.
 //
 //   bun tools/distribution.ts PROGRAMS FOLDER     from a folder with built programs, such as target/debug
-import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 
 export const example = "share/nefor/examples/nefor-agent";
@@ -30,14 +30,7 @@ function plugins(repo: string): string[] {
     .flatMap(({ targets }) => targets.filter(({ kind }) => kind.includes("bin")).map(({ name }) => name)).sort();
 }
 
-/** The commit an example agent takes nefor's Lua from. In the repository it names none. */
-const pin = /^(local nefor_commit = )(.*)( -- installed nefor commit)$/m;
-
-export function pinnedCommit(agent: string) {
-  return readFileSync(`${agent}/config/packages.lua`, "utf8").match(pin)?.[2].replaceAll('"', "");
-}
-
-/** `built` has the programs, and `repo` the commit they were built from. `folder` is made. */
+/** `built` has the programs, and `repo` is what they were built from. `folder` is made. */
 export function assemble(repo: string, built: string, folder: string) {
   if (existsSync(folder)) throw new Error(`${folder} exists already`);
   const share = join(folder, "share/nefor");
@@ -62,11 +55,6 @@ export function assemble(repo: string, built: string, folder: string) {
 
   copy("examples/nefor-agent", "examples/nefor-agent");
   rmSync(join(folder, example, "tests"), { recursive: true });
-  const packages = join(folder, example, "config/packages.lua");
-  const lua = readFileSync(packages, "utf8");
-  if (pinnedCommit(join(folder, example)) !== "nil") throw new Error(`${packages} has no commit to fill in`);
-  const commit = output("git", "-C", repo, "rev-parse", "--verify", "HEAD");
-  writeFileSync(packages, lua.replace(pin, `$1"${commit}"$3`));
   cpSync(join(folder, example), join(share, "runtime/examples/nefor-agent"), { recursive: true });
 }
 

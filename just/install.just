@@ -13,7 +13,7 @@ all channel="source" mode="safe":
 nefor channel="source":
     @bun --no-env-file tools/install.ts nefor "$@"
 
-# Only the example agent, as the config; from the installed programs, or from the ones given.
+# Only the example agent, as the config; the installed one, or the one in the folder given.
 [positional-arguments]
-example mode="safe" nefor="" agent="":
+example mode="safe" agent="":
     @bun --no-env-file tools/install.ts example "$@"

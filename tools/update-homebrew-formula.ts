@@ -49,7 +49,7 @@ const versionedCaveats = `
         #{opt_bin}/nefor
 
       To scaffold a config for this version, from a Nefor checkout run:
-        just install example safe "#{opt_bin}/nefor" "#{share}/nefor/examples/nefor-agent"
+        just install example safe "#{share}/nefor/examples/nefor-agent"
     EOS
   end
 `;

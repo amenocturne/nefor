@@ -1,68 +1,102 @@
--- Run as a config with an empty data directory.
-package.path = NEFOR_CONFIG_DIR .. "/../lua/?/init.lua;" .. package.path
-local name = "nefor-pm"
-local setup = require(name).setup
-local data = nefor.fs.data_root()
-local repo = data .. "/nefor.git"
+-- Run as a config, with the root of this repository as its argument (executor/tests/nefor_api).
+package.path = nefor.runtime.argv[1] .. "/plugins/nefor-pm/lua/?/init.lua;" .. package.path
+local setup = require("nefor-pm").setup
+local fs = nefor.fs
+local data = fs.data_root()
+local repo = NEFOR_CONFIG_DIR .. "/somebody/nefor.git"
 
-local function run(...)
-  local result = assert(nefor.engine.exec({ ... }, { cwd = data }))
-  assert(result.code == 0, result.stderr)
-  return result.stdout
+local function sh(script)
+  local result, err = nefor.engine.exec({ "sh", "-euc", script }, {
+    cwd = NEFOR_CONFIG_DIR,
+    env = { GIT_CONFIG_GLOBAL = "/dev/null", GIT_CONFIG_NOSYSTEM = "1" },
+  })
+  assert(not err, err)
+  return (result.stdout:gsub("\n$", ""))
 end
 
-run("sh", "-ec", [[
-  git init -q nefor.git
-  cd nefor.git
+-- A new state on the branch `work/one`, in which the plugin `one` returns `value`.
+local function commit(value)
+  sh("cd somebody/nefor.git; echo 'return \"" .. value .. "\"' > plugins/one/lua/one/init.lua; git commit -qam " .. value)
+end
+
+local function one()
+  package.loaded.one = nil
+  return require("one")
+end
+
+local function fails(plugin, ...)
+  local folders, err = setup { plugin }
+  assert(folders == nil)
+  for _, part in ipairs { ... } do assert(err:find(part, 1, true), err) end
+end
+
+sh [[
+  mkdir -p somebody/nefor.git && cd somebody/nefor.git
+  git init -q -b main
   git config user.name Fixture
   git config user.email fixture@example.invalid
   mkdir -p plugins/one/lua/one plugins/two/lua
-  echo 'return "pinned"' > plugins/one/lua/one/init.lua
+  echo 'return "first"' > plugins/one/lua/one/init.lua
   echo 'return 2' > plugins/two/lua/two.lua
-]])
-local build_file = assert(io.open(repo .. "/build.sh", "w"))
-assert(build_file:write([[set -eu
-mkdir -p target/release
-printf '#!/bin/sh\nprintf built' > target/release/one
-chmod +x target/release/one
-]]))
-assert(build_file:close())
-run("git", "-C", repo, "add", ".")
-run("git", "-C", repo, "commit", "-qm", "pinned")
-local commit = run("git", "-C", repo, "rev-parse", "HEAD"):match("^%x+")
-run("sh", "-ec", [[
-  cd nefor.git
-  echo 'return "new"' > plugins/one/lua/one/init.lua
   git add .
-  git commit -qam newer
-]])
+  git commit -qm first
+  git tag -a v1 -m v1
+  git checkout -qb work/one
+]]
+local first = sh "git -C somebody/nefor.git rev-parse HEAD"
+commit "second"
 
-setup { { "missing", dev = repo, folder = "plugins/one", build = { "false" } } }
-assert(require("one") == "new")
-package.loaded.one = nil
-assert(not pcall(setup, { { repo, commit = commit:sub(1, 8) } }))
+-- A tag, a commit and a branch. Each takes the place of the one before.
+local checkout = data .. "/plugins/somebody/nefor"
+for _, version in ipairs { { "v1", "first" }, { "work/one", "second" }, { first, "first" }, { "work/one", "second" } } do
+  local ref, value = table.unpack(version)
+  local folders = assert(setup { one = { repo, ref = ref, folder = "plugins/one" } })
+  assert(folders.one == checkout .. "/plugins/one", folders.one)
+  assert(one() == value)
+end
 
-local root = data .. "/plugins/nefor-" .. commit
-run("git", "clone", repo, root)
+-- What is installed is used without asking, also when the branch has moved or nobody would answer.
+commit "third"
+assert(os.rename(repo, repo .. ".away"))
+assert(setup { { repo, ref = "work/one", folder = "plugins/one" } })
+assert(one() == "second")
+fails({ repo, ref = "v1", folder = "plugins/one" }, "Cannot install plugins/one", "git clone", repo, "fatal:")
+assert(os.rename(repo .. ".away", repo))
+
+-- A folder of ours is used as it is.
+assert(setup { { repo, dev = repo, folder = "plugins/one", build = { "false" } } })
+assert(one() == "third")
+assert(not fs.exists(repo .. "/plugins/one/.nefor-built"))
+
+-- Two plugins in one checkout are built each on its own, and a failed build is tried again.
+local function count(name)
+  return { "sh", "-c", "echo x >> " .. name }
+end
 local plugins = {
-  { repo, commit = commit, folder = "plugins/one", build = { "sh", "./build.sh" } },
-  { repo, commit = commit, folder = "plugins/two", build = { "sh", "-ec", [[
-    if test ! -f partial; then touch partial; echo interrupted >&2; exit 1; fi
-    mkdir second
-  ]] } },
+  { repo, ref = "v1", folder = "plugins/one", build = count "one" },
+  { repo, ref = "v1", folder = "plugins/two", build = function(package)
+    assert(package:path() == checkout)
+    assert(package:run { "echo", "hello" } == "hello\n")
+    return package:run { "sh", "-c", "test -f tried || { touch tried; echo no compiler >&2; exit 3; }" }
+  end },
 }
-local ok, err = pcall(setup, plugins)
-assert(not ok and err:find("interrupted", 1, true), err)
-setup(plugins)
-setup(plugins)
-assert(nefor.fs.is_executable(root .. "/target/release/one"))
-assert(nefor.fs.is_dir(root .. "/second"))
-assert(require("one") == "pinned")
+local folders, build_err = setup(plugins)
+assert(not folders and build_err:find("Cannot install plugins/two. This failed: sh -c test", 1, true), build_err)
+assert(build_err:find("sh exited 3\nno compiler", 1, true), build_err)
+assert(setup(plugins) and setup(plugins))
+assert(fs.read(checkout .. "/one") == "x\n")
 assert(require("two") == 2)
-local newer = run("git", "-C", repo, "rev-parse", "HEAD"):match("^%x+")
-setup { { repo, commit = newer, folder = "plugins/one" } }
-package.loaded.one = nil
-assert(require("one") == "new")
-assert(nefor.fs.is_dir(data .. "/plugins/nefor-" .. newer))
-print("nefor-pm passed")
+
+-- A new version is built too.
+plugins = { { repo, ref = "work/one", folder = "plugins/one", build = count "one" } }
+assert(setup(plugins))
+assert(one() == "third" and fs.read(checkout .. "/one") == "x\n")
+
+fails({ repo, ref = "nowhere" }, "Cannot install " .. repo, "git checkout", "nowhere")
+fails({ repo, ref = "nowhere" }, "git checkout")
+fails({ repo }, "no `ref`")
+fails({ repo, ref = "v1", folder = "plugins/three" }, "no folder")
+local both, versions_err = setup { { repo, ref = "v1" }, { repo, ref = first } }
+assert(not both and versions_err:find("two versions of " .. repo, 1, true), versions_err)
+
 nefor.engine.exit(0)

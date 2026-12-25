@@ -76,7 +76,4 @@ An agent and its workflows:
 
 What isn't listed are helpers of these.
 
-## The others
-
-- [`nefor-pm/`](nefor-pm/README.md) installs packages at fixed commits.
-- [`meta/nefor.lua`](meta/nefor.lua) describes the `nefor` table, for editors and people.
+[`meta/nefor.lua`](meta/nefor.lua) describes the `nefor` table, for editors and people.

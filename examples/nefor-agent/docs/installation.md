@@ -45,10 +45,10 @@ cp -R "$(brew --prefix amenocturne/tap/nefor)/share/nefor/examples/nefor-agent" 
 
 ## What the first start downloads
 
-The agent names the exact commits of nefor and MAG, and the version of `da`, in
-`config/packages.lua`. What is missing is downloaded into `packages/` of the data folder; if
-that fails, the start stops and shows why. `nefor --prepare-packages` does only this.
-Nothing is updated by itself.
+`config/packages.lua` names the versions of MAG and `da`; the libraries and plugins of nefor are always
+from the commit that `nefor` was built from. What is missing is downloaded into `plugins/` of the
+data folder; if that fails, the start stops and shows why. `nefor --prepare-packages` does only
+this. When these versions are installed, a start needs no network for them.
 
 `da` decides which commands are safe. It comes as a finished program, from GitHub with
 `curl`, and its checksum is verified. On Linux it needs glibc 2.39, and on x86-64 a CPU of
@@ -57,7 +57,7 @@ level x86-64-v3. There is none for Macs with an Intel processor.
 ## Updating
 
 Update the programs with `git pull` and `just install nefor`, with `just install nefor latest`,
-or with `brew upgrade nefor`.
+or with `brew upgrade nefor`. The next start gets the libraries and plugins that belong to it.
 
 Your config belongs to the version it was copied from. Until 1.0, a new minor version
 (0.5, 0.6) can change what a config has to say; the
@@ -76,5 +76,5 @@ To remove nefor, run `brew uninstall nefor`, or delete `~/.local/bin/nefor` and
 | Sessions | `sessions/` in the data folder                 | `sessions_folder`, `NEFOR_SESSIONS_DIR`  |
 | Log      | `logs/` in the data folder                     | [CLI reference](../../../docs/reference/cli.md#diagnostics) |
 
-To let an installed config use a checkout of nefor instead of the commit it names, set
+To let an installed config use the libraries of a checkout instead of a download, set
 `NEFOR_DEV_DIR` to the checkout. `just run-example` does that.

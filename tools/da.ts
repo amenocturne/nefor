@@ -9,8 +9,8 @@ async function release() {
   const version = packages.match(/local da_version = "([^"]+)"/)?.[1];
   const system = platform() === "darwin" ? "Darwin" : "Linux";
   const machine = arch() !== "arm64" ? "x86_64" : system === "Darwin" ? "arm64" : "aarch64";
-  const entry = packages.match(new RegExp(`\\["${system}/${machine}"\\] = \\{ "([^"]+)", "([0-9a-f]{64})" \\}`));
-  if (!version || !entry) throw new Error(`config/packages.lua names no release of da for ${system}/${machine}`);
+  const entry = packages.match(new RegExp(`\\["${system} ${machine}"\\] = \\{ "([^"]+)", "([0-9a-f]{64})" \\}`));
+  if (!version || !entry) throw new Error(`config/packages.lua names no release of da for ${system} ${machine}`);
   const [, target, sha256] = entry;
   return { version, sha256, url: `https://github.com/amenocturne/da/releases/download/v${version}/da-${target}.tar.gz` };
 }

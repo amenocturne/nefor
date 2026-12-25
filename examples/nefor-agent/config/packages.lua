@@ -1,59 +1,48 @@
--- The packages this example needs, each pinned to an exact commit or tag.
--- The pins are the whole record of what is installed: there is no lock file.
--- Updating a package is changing its pin here. Packaging stamps the nefor
--- commit into its copy of this file.
+-- The packages this example needs. `ref` says which state of each one: a commit, a tag or a
+-- branch. What is installed stays as it is until the ref here is another one.
 --
--- Each package can be installed two ways: from its pinned remote, or from a
--- local directory used as it is (a checkout you are working on). `package`
--- below picks one; init.lua passes the local directories it wants used.
-local nefor_commit = nil -- installed nefor commit
-local nefor_repo = "https://github.com/amenocturne/nefor.git"
+-- `dev` is a folder to use instead of a download, such as a checkout you are working on.
+-- init.lua says which.
+local nefor_url = "https://github.com/amenocturne/nefor.git"
+-- The commit this nefor was built from, so that its libraries and plugins always fit.
+local nefor_commit = nefor.engine.version():match("commit%-g(%x+)")
 local mag_commit = "3176a61bfe3016151382b4769e7a604c6e894227"
 local da_version = "0.3.0"
-local checksums = {
-  ["Darwin/arm64"] = { "aarch64-apple-darwin", "04fd66aba05497c954e729b8e48c5eaf87d6319292bbf75cc3b4f7967078e053" },
-  ["Linux/aarch64"] = { "aarch64-unknown-linux-gnu", "0cdac8e2a4bc7488a7c4bb37ac1e475a7adabbb6b1b49156f76b2d11751b4503" },
-  ["Linux/x86_64"] = { "x86_64-unknown-linux-gnu", "06c71d7e18e9e7a9cc6027a641b400ff97e99f5900f4972eef214b77a07b2a1b" },
+local da_releases = {
+  ["Darwin arm64"] = { "aarch64-apple-darwin", "04fd66aba05497c954e729b8e48c5eaf87d6319292bbf75cc3b4f7967078e053" },
+  ["Linux aarch64"] = { "aarch64-unknown-linux-gnu", "0cdac8e2a4bc7488a7c4bb37ac1e475a7adabbb6b1b49156f76b2d11751b4503" },
+  ["Linux x86_64"] = { "x86_64-unknown-linux-gnu", "06c71d7e18e9e7a9cc6027a641b400ff97e99f5900f4972eef214b77a07b2a1b" },
 }
 
-local function command(run, cwd, argv)
-  local result = run(argv, cwd)
-  if result.code ~= 0 then return nil, result end
-  return true
-end
-
-local function build_da(dir, run)
-  local system, arch = run({ "uname", "-s" }, dir), run({ "uname", "-m" }, dir)
-  if system.code ~= 0 then return nil, system end
-  if arch.code ~= 0 then return nil, arch end
-  local platform = (system.stdout .. "/" .. arch.stdout):gsub("%s+$", ""):gsub("\n", "")
-  local release = checksums[platform]
-  if not release then return nil, "no prebuilt da binary for " .. platform end
-  local url = "https://github.com/amenocturne/da/releases/download/v" .. da_version .. "/da-" .. release[1] .. ".tar.gz"
-  return command(run, dir, { "sh", "-eu", "-c", [=[
+-- `da` comes as a finished program, so nobody needs a compiler for it. Asking for its version
+-- shows that it runs on this machine.
+local function build_da(package)
+  local machine = assert(package:run { "uname", "-sm" }):gsub("\n", "")
+  local release = da_releases[machine]
+  if not release then return nil, "There is no finished da for " .. machine .. "." end
+  local target, checksum = table.unpack(release)
+  local url = "https://github.com/amenocturne/da/releases/download/v" .. da_version .. "/da-" .. target .. ".tar.gz"
+  return package:run { "sh", "-eu", "-c", [=[
     curl -fsSL -o da.tar.gz "$1"
     if command -v sha256sum >/dev/null; then
       printf '%s  da.tar.gz\n' "$2" | sha256sum -c -
     else
       printf '%s  da.tar.gz\n' "$2" | shasum -a 256 -c -
     fi
-    mkdir -p bin
-    tar -xzf da.tar.gz --strip-components=1 -C .
+    tar -xzf da.tar.gz --strip-components=1
     rm da.tar.gz
     test "$(bin/da --version)" = "da $3"
-  ]=], "build-da", url, release[2], da_version })
-end
-
--- The local directory when one is given, otherwise the pinned remote.
-local function package(pinned, checkout)
-  if checkout and checkout ~= "" then return { name = pinned.name, path = checkout } end
-  return pinned
+  ]=], "build-da", url, checksum, da_version }
 end
 
 return function(checkouts)
   return {
-    nefor = package({ name = "nefor", repo = nefor_repo, pin = { kind = "commit", value = nefor_commit } }, checkouts.nefor),
-    mag = package({ name = "mag", repo = "https://github.com/amenocturne/mag.git", pin = { kind = "commit", value = mag_commit } }, checkouts.mag),
-    da = package({ name = "da", repo = "https://github.com/amenocturne/da.git", pin = { kind = "tag", value = "v" .. da_version }, build = build_da }, checkouts.da),
+    -- nefor's Lua libraries and what MAG programs import from nefor. Its programs are
+    -- installed already, because one of them runs this.
+    nefor = { nefor_url, ref = nefor_commit, dev = checkouts.nefor },
+    openai = { nefor_url, ref = nefor_commit, dev = checkouts.nefor, folder = "plugins/openai" },
+    chatgpt = { nefor_url, ref = nefor_commit, dev = checkouts.nefor, folder = "plugins/chatgpt" },
+    mag = { "https://github.com/amenocturne/mag.git", ref = mag_commit, dev = checkouts.mag },
+    da = { "https://github.com/amenocturne/da.git", ref = "v" .. da_version, build = build_da, dev = checkouts.da },
   }
 end

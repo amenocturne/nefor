@@ -7,11 +7,8 @@ export NEFOR_DEV_DIR=$sources
 
 nefor exec --one-shot --json 'Start the example' > answer.json
 answers answer.json '. == "Startup turn answered."'
-[[ ! -e $NEFOR_DATA_DIR/nefor-pm && ! -e $NEFOR_DATA_DIR/packages/nefor ]]
+[[ ! -e $NEFOR_DATA_DIR/plugins ]]
 
-mv sources/plugins plugins
+rm -r sources/plugins/openai
 ends_with 2 nefor exec --one-shot 'Start the example' 2> error.txt
-grep -Fq "nefor: filesystem: nefor.fs.list_dir(\"$sources/plugins\"):" error.txt
-rm -r sources/lua
-ends_with 2 nefor exec --one-shot 'Start the example' 2> error.txt
-grep -Fq "nefor: package_bootstrap: cannot open $sources/lua/nefor-pm/init.lua:" error.txt
+grep -Fxq "nefor: packages: Cannot install plugins/openai. There is no folder $sources/plugins/openai" error.txt

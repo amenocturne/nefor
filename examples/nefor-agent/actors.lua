@@ -89,7 +89,7 @@ return function(root, packages, programs, settings, providers, launch, sessions)
   tools, err = require("runtime.tools").new {
     session_id = launch.session_id,
     names = { gate = GATE, files = FILES, actions = ACTIONS },
-    settings = settings, binaries = programs, classifier = packages.classifier.roots.bin .. "/da",
+    settings = settings, binaries = programs, classifier = packages.da .. "/bin/da",
     folder = folder, projects_have_skills = skills_of_project ~= nil,
   }
   if err then return nil, err end

@@ -5,8 +5,7 @@
 -- you. It is a plugin too, the first one, so we get it by hand:
 
 local github = "https://github.com/amenocturne/nefor.git"
--- The commit this nefor was built from.
--- TODO: name the tag here when 0.5.0 is released.
+-- The commit this nefor was built from, so that its plugins always fit.
 local commit = nefor.engine.version():match("commit%-g(%x+)")
 
 local function git(...)
@@ -15,12 +14,15 @@ local function git(...)
 end
 
 local function download()
-  local folder = nefor.fs.data_root() .. "/plugins/nefor-" .. commit
-  if not nefor.fs.is_dir(folder) then
-    print("Cloning " .. github)
-    git("clone", github, folder)
-  end
+  local folder = nefor.fs.data_root() .. "/plugins/amenocturne/nefor"
+  local installed = folder .. "/.nefor-ref" -- nefor-pm looks there too
+  if nefor.fs.read(installed) == commit then return folder end
+
+  print("Downloading " .. github)
+  nefor.fs.remove_dir_all(folder)
+  git("clone", github, folder)
   git("-C", folder, "checkout", "--quiet", commit)
+  assert(nefor.fs.write_file(installed, commit))
   return folder
 end
 
@@ -32,12 +34,12 @@ local nefor_folder = checkout or download()
 package.path = nefor_folder .. "/plugins/nefor-pm/lua/?/init.lua;" .. package.path
 
 -- And now it gets the rest.
-require("nefor-pm").setup {
+assert(require("nefor-pm").setup {
   {
-    github, commit = commit, folder = "plugins/openai",
+    github, ref = commit, folder = "plugins/openai",
     dev = checkout,
     build = { "cargo", "build", "--release", "--package", "openai-provider" },
   },
-}
+})
 
 -- Nothing in nefor knows about nefor-pm. Don't like it? Write your own.

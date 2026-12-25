@@ -2,7 +2,7 @@
 //
 //   just install all [CHANNEL] [safe|force]             the programs, and the example agent as the config
 //   just install nefor [CHANNEL]                        only the programs
-//   just install example [safe|force] [NEFOR] [AGENT]   only the config, from what is installed
+//   just install example [safe|force] [AGENT]           only the config, from what is installed
 //
 // CHANNEL is `source`, which builds this checkout, or a release: `latest` or `nightly`. All of them
 // come as the same folder (distribution.ts), and it is copied: the programs to ~/.local/share/nefor/bin,
@@ -11,7 +11,7 @@
 // deletes it first.
 import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
 import { dirname, resolve } from "node:path";
-import { assemble, example, output, pinnedCommit, programs, run } from "./distribution.ts";
+import { assemble, example, output, programs, run } from "./distribution.ts";
 
 const { HOME, PREFIX = `${HOME}/.local`, XDG_CONFIG_HOME = `${HOME}/.config` } = process.env;
 if (!HOME) throw new Error("HOME must be set");
@@ -77,17 +77,12 @@ function installPrograms(channel: string): Installed {
   return own;
 }
 
-function installExample({ nefor, agent }: Installed, mode: string) {
+function installExample(agent: string, mode: string) {
   if (mode === "safe" && lstatSync(config, { throwIfNoEntry: false })) {
     console.log(`  ${config} already exists; leaving it alone.`);
     return;
   }
   if (!existsSync(`${agent}/init.lua`)) throw new Error(`no example agent at ${agent}. Run \`just install all\`.`);
-  const commit = pinnedCommit(agent);
-  const version = output(nefor, "--version");
-  if (!commit || !version.endsWith(commit)) {
-    throw new Error(`the example agent in ${agent} is for commit ${commit}, and ${nefor} says "${version}". Install both together: \`just install all\`.`);
-  }
   rmSync(config, { recursive: true, force: true });
   cpSync(agent, config, { recursive: true });
   console.log(`  ${config} (copied from ${agent})`);
@@ -100,11 +95,10 @@ try {
   if (what === "nefor") {
     installPrograms(args[0]);
   } else if (what === "example") {
-    const [, nefor, agent] = args;
-    installExample({ nefor: nefor || own.nefor, agent: agent || own.agent }, mode);
+    installExample(args[1] || own.agent, mode);
   } else {
     const installed = installPrograms(args[0]);
-    installExample(installed, mode);
+    installExample(installed.agent, mode);
     run(installed.nefor, "--prepare-packages");
   }
 } catch (error) {

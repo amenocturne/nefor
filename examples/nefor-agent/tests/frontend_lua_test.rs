@@ -12,11 +12,12 @@ use mlua::Lua;
 fn example_agent_mag_pin_matches_the_locked_mag_commit() {
     let packages = include_str!("../config/packages.lua");
     let lua = Lua::new();
+    lua.load("nefor = { engine = { version = function() return '' end } }")
+        .exec()
+        .unwrap();
     let configure = lua.load(packages).eval::<mlua::Function>().unwrap();
     let configured: mlua::Table = configure.call(lua.create_table().unwrap()).unwrap();
     let mag: mlua::Table = configured.get("mag").unwrap();
-    let pin: mlua::Table = mag.get("pin").unwrap();
-    assert_eq!(pin.get::<String>("kind").unwrap(), "commit");
 
     let lock = include_str!("../../../Cargo.lock");
     let mag_package = lock
@@ -37,21 +38,10 @@ fn example_agent_mag_pin_matches_the_locked_mag_commit() {
         .1;
 
     assert_eq!(
-        pin.get::<String>("value").unwrap(),
+        mag.get::<String>("ref").unwrap(),
         commit,
         "example MAG pin must match Cargo.lock"
     );
-}
-
-#[test]
-fn example_agent_declares_the_workspace_engine_version() {
-    let init = include_str!("../init.lua");
-    let declaration = concat!(
-        "local compatible_engine = \"",
-        env!("CARGO_PKG_VERSION"),
-        "\""
-    );
-    assert!(init.lines().any(|line| line == declaration));
 }
 
 fn repo_root() -> PathBuf {

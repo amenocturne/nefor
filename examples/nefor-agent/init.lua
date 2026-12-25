@@ -34,7 +34,8 @@
 --   mag/        the lead's graph, and what workflows can import
 --   runtime/    the parts that are too long for this file and actors.lua:
 --
---     launch_arguments.lua, settings.lua, packages.lua    what this start needs, checked
+--     launch_arguments.lua, settings.lua, packages.lua, programs.lua
+--                           what this start needs, checked
 --     prompts.lua, tools.lua, providers.lua               made for actors.lua
 --     model_snapshot.lua    which models a workflow can use
 --     write_folders.lua     where files may be written
@@ -47,23 +48,19 @@ local stop = launch_arguments.stop -- says what is wrong and ends the engine
 
 -- === What is installed ===
 
-local compatible_engine = "0.4.0"
-if nefor.engine.release_version ~= compatible_engine then
-  return stop { code = "engine_version", message = ("This example needs engine %s; running %s. Build and run the example from this checkout.")
-    :format(compatible_engine, nefor.engine.version()) }
-end
-
 local argv, channel, argv_err = launch_arguments.split(nefor.runtime.argv)
 if argv_err then return stop(argv_err) end
 
 -- First the libraries, and `da`, which knows what a shell command does. nefor-pm installs
 -- them, so that nobody who tries the example has to look for matching copies. A checkout
--- named here is used instead of the pinned nefor.
+-- named here is used instead of a download.
 local checkouts = { nefor = os.getenv("NEFOR_DEV_DIR"), mag = os.getenv("NEFOR_TEST_MAG_DIR") }
-local only_install = argv[1] == "--prepare-packages"
-local packages, packages_err = dofile(ROOT .. "/runtime/packages.lua")(ROOT, checkouts, only_install)
-if packages_err then return stop(packages_err) end
-if only_install then return nefor.engine.exit(0) end
+local installed, packages = pcall(dofile(ROOT .. "/runtime/packages.lua"), checkouts)
+if not installed then return stop { code = "packages", message = packages } end
+if argv[1] == "--prepare-packages" then return nefor.engine.exit(0) end
+
+-- Installing may wait for a program. From here on nothing can, so no actor ever does.
+nefor.engine.refuse_sync_processes()
 
 -- === What is chosen ===
 
@@ -84,7 +81,7 @@ local _, session_err = launch_arguments.choose_session(launch, saved_sessions)
 if session_err then return stop(session_err) end
 
 -- Every program has to be there before anything starts.
-local programs, programs_err = packages.programs {
+local programs, programs_err = require("runtime.programs") {
   "tool-gate", "basic-tools", "git-worktree", "mag-plugin", table.unpack(providers.binaries(chosen_providers)),
 }
 if programs_err then return stop(programs_err) end

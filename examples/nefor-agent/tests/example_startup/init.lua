@@ -3,6 +3,7 @@
 local root = assert(os.getenv("NEFOR_DEV_DIR"))
 local fixture = assert(os.getenv("NEFOR_STARTUP_FIXTURE"))
 NEFOR_CONFIG_DIR = assert(os.getenv("NEFOR_STARTUP_EXAMPLE"))
+package.path = NEFOR_CONFIG_DIR .. "/?.lua;" .. NEFOR_CONFIG_DIR .. "/?/init.lua;" .. package.path
 local read = dofile
 function dofile(path)
   local value = read(path)
