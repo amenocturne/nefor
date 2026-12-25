@@ -1,23 +1,17 @@
+//! `nefor`, the command a person starts. It runs one engine for each session, and a config talks
+//! to it over a socket:
+//!
+//! - In a terminal, `sessions` shows what the config sends and tells it what the person does.
+//! - `nefor exec` is for scripts: `exec` prints answers or events, and reads controls.
+//!
+//! `args` reads the command line, `launch` finds the directories and programs, `engine` starts
+//! and stops an engine, and `log` says where trouble is written while the screen is in use.
+
 mod args;
-mod channel;
+mod engine;
 mod exec;
-mod installed;
+mod launch;
 mod log;
-mod supervisor;
+mod sessions;
 
-pub use installed::launch_installed;
-
-use serde::Deserialize;
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Handoff {
-    next_session: Session,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Session {
-    resume: Option<String>,
-    request_id: Option<String>,
-}
+pub use launch::launch;

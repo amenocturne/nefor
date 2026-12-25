@@ -1,6 +1,12 @@
-use clap::{error::ErrorKind, Args, CommandFactory, Parser, Subcommand};
-use std::{ffi::OsString, path::PathBuf};
+//! The command line of `nefor`.
 
+use std::ffi::OsString;
+use std::path::PathBuf;
+
+use clap::error::ErrorKind;
+use clap::{Args, CommandFactory as _, Parser, Subcommand};
+
+/// What a person has asked for.
 #[derive(Debug)]
 pub(crate) struct Launch {
     pub(crate) config: Option<PathBuf>,
@@ -8,16 +14,27 @@ pub(crate) struct Launch {
     pub(crate) log_file: Option<PathBuf>,
     pub(crate) cd: Option<PathBuf>,
     pub(crate) frontend: Frontend,
+    /// The arguments for the config.
     pub(crate) argv: Vec<OsString>,
-    /// Launch choices every engine this process starts gets, including the
-    /// ones after `/new` and `/resume`; changes made inside a session stay there.
-    pub(crate) overrides: Vec<OsString>,
+    /// Those of them that also count for later sessions, after `/new` and `/resume`: the model,
+    /// the effort and the permission mode.
+    choices: Vec<OsString>,
+}
+
+impl Launch {
+    /// The arguments for the config of another session, a saved or a new one.
+    pub(crate) fn args_for_another(&self, resume: Option<String>) -> Vec<OsString> {
+        let resume = resume.map(|id| ["--resume".into(), id.into()]);
+        let resume = resume.into_iter().flatten();
+        resume.chain(self.choices.iter().cloned()).collect()
+    }
 }
 
 #[derive(Debug)]
 pub(crate) enum Frontend {
     Tui,
-    Exec(Exec),
+    Exec(ExecOptions),
+    /// Only install the packages of the config.
     Prepare,
 }
 
@@ -69,7 +86,7 @@ enum Command {
     /// Read JSON lines from stdin until stopped, even after EOF
     Exec {
         #[command(flatten)]
-        opts: Exec,
+        options: ExecOptions,
         #[command(subcommand)]
         command: Option<ExecCommand>,
     },
@@ -77,7 +94,7 @@ enum Command {
 
 #[derive(Debug, Args)]
 #[group(skip)]
-pub(crate) struct Exec {
+pub(crate) struct ExecOptions {
     /// Print events as JSON lines instead of completed answers
     #[arg(long, global = true)]
     pub(crate) json: bool,
@@ -112,22 +129,15 @@ fn usage(message: &str) -> clap::Error {
     Cli::command().error(ErrorKind::ArgumentConflict, message)
 }
 
-fn resume(argv: &mut Vec<OsString>, id: String) -> Result<(), clap::Error> {
-    if id.trim().is_empty() {
-        return Err(usage("expected a nonblank session ID"));
-    }
-    argv.extend(["--resume".into(), id.into()]);
-    Ok(())
-}
-
-pub(crate) fn parse(args: Vec<OsString>) -> Result<Launch, clap::Error> {
-    let cli = Cli::try_parse_from(std::iter::once(OsString::from("nefor")).chain(args))?;
+pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Launch, clap::Error> {
+    let cli = Cli::try_parse_from(std::iter::once("nefor".into()).chain(args))?;
     if cli.command.is_some() && (cli.prompt.is_some() || cli.prepare_packages) {
         return Err(usage(
             "cannot combine a command with a terminal prompt or --prepare-packages",
         ));
     }
     let mut argv = Vec::new();
+    let mut default_mode = "safe";
     let frontend = match cli.command {
         None if cli.prepare_packages => {
             argv.push("--prepare-packages".into());
@@ -141,69 +151,45 @@ pub(crate) fn parse(args: Vec<OsString>) -> Result<Launch, clap::Error> {
         }
         Some(Command::Resume { id, last }) => {
             match id {
-                Some(id) => resume(&mut argv, id)?,
-                None => argv.push(if last { "--last" } else { "--picker" }.into()),
+                Some(id) => argv.extend(resume(id)?),
+                None if last => argv.push("--last".into()),
+                None => argv.push("--picker".into()),
             }
             Frontend::Tui
         }
-        Some(Command::Exec { mut opts, command }) => {
+        Some(Command::Exec { options, command }) => {
             if cli.permission_mode.as_deref() == Some("safe") {
-                return Err(usage("safe mode requires manual approvals; use --permission-mode auto or yolo for exec"));
+                return Err(usage(
+                    "safe mode requires manual approvals; use --permission-mode auto or yolo for exec",
+                ));
             }
+            default_mode = "auto";
             argv.push("--exec".into());
-            if let Some(ExecCommand::Resume { last, values }) = command {
-                // With --last the first positional is already the prompt.
-                let mut values = values.into_iter();
-                if last {
-                    argv.push("--last".into());
-                } else {
-                    resume(
-                        &mut argv,
-                        values
-                            .next()
-                            .ok_or_else(|| usage("exec resume requires ID or --last"))?,
-                    )?;
-                }
-                if opts.prompt.is_some() || values.len() > 1 {
-                    return Err(usage("expected exec resume (ID | --last) [PROMPT]"));
-                }
-                opts.prompt = values.next();
-            }
-            if opts.screen && !opts.json {
-                return Err(usage("--screen requires --json"));
-            }
-            if opts.prompt.as_deref().is_some_and(|s| s.trim().is_empty()) {
-                return Err(usage("exec prompt cannot be blank"));
-            }
-            if opts.one_shot && opts.prompt.is_none() {
-                return Err(usage("--one-shot requires a nonblank positional prompt"));
-            }
-            Frontend::Exec(opts)
+            let (options, session) = exec(options, command)?;
+            argv.extend(session);
+            Frontend::Exec(options)
         }
     };
-    let mut overrides = Vec::new();
+
+    let mut choices: Vec<OsString> = Vec::new();
     if !matches!(frontend, Frontend::Prepare) {
-        let default_mode = if matches!(frontend, Frontend::Exec(_)) {
-            "auto"
-        } else {
-            "safe"
-        };
-        overrides.extend([
-            "--mode".into(),
-            cli.permission_mode
-                .as_deref()
-                .unwrap_or(default_mode)
-                .into(),
-        ]);
-        for (flag, value) in [("--model", cli.model), ("--effort", cli.effort)] {
-            if let Some(value) = value {
-                overrides.extend([flag.into(), value.into()]);
-            }
+        let mode = cli.permission_mode.or(Some(default_mode.into()));
+        let given = [
+            ("--mode", mode),
+            ("--model", cli.model),
+            ("--effort", cli.effort),
+        ];
+        for (flag, value) in given {
+            choices.extend(
+                value
+                    .into_iter()
+                    .flat_map(|value| [flag.into(), value.into()]),
+            );
         }
-        argv.extend(overrides.iter().cloned());
-        if let Some(prompt) = cli.prompt {
-            argv.extend(["--prompt".into(), prompt.into()]);
-        }
+    }
+    argv.extend(choices.iter().cloned());
+    if let Some(prompt) = cli.prompt {
+        argv.extend(["--prompt".into(), prompt.into()]);
     }
     Ok(Launch {
         config: cli.config,
@@ -212,8 +198,49 @@ pub(crate) fn parse(args: Vec<OsString>) -> Result<Launch, clap::Error> {
         cd: cli.cd,
         frontend,
         argv,
-        overrides,
+        choices,
     })
+}
+
+fn resume(id: String) -> Result<[OsString; 2], clap::Error> {
+    if id.trim().is_empty() {
+        return Err(usage("expected a nonblank session ID"));
+    }
+    Ok(["--resume".into(), id.into()])
+}
+
+/// The options with the prompt of either form, and the arguments that choose the session.
+fn exec(
+    mut options: ExecOptions,
+    command: Option<ExecCommand>,
+) -> Result<(ExecOptions, Vec<OsString>), clap::Error> {
+    let mut session = Vec::new();
+    if let Some(ExecCommand::Resume { last, values }) = command {
+        let mut values = values.into_iter();
+        if last {
+            // What follows is the prompt.
+            session.push("--last".into());
+        } else {
+            let id = values.next();
+            let id = id.ok_or_else(|| usage("exec resume requires ID or --last"))?;
+            session.extend(resume(id)?);
+        }
+        if options.prompt.is_some() || values.len() > 1 {
+            return Err(usage("expected exec resume (ID | --last) [PROMPT]"));
+        }
+        options.prompt = values.next();
+    }
+    let prompt = options.prompt.as_deref();
+    if options.screen && !options.json {
+        return Err(usage("--screen requires --json"));
+    }
+    if prompt.is_some_and(|prompt| prompt.trim().is_empty()) {
+        return Err(usage("exec prompt cannot be blank"));
+    }
+    if options.one_shot && prompt.is_none() {
+        return Err(usage("--one-shot requires a nonblank positional prompt"));
+    }
+    Ok((options, session))
 }
 
 #[cfg(test)]

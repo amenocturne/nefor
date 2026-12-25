@@ -1,162 +1,134 @@
+use std::process::Stdio;
+use std::time::Duration;
+
+use tokio::process;
+use tokio::sync::mpsc;
+
 use super::*;
-use std::{os::unix::process::ExitStatusExt, path::Path, time::Duration};
 
-/// A stand-in engine that never exits on its own and keeps a child in
-/// its process group, as the engine keeps the Lua executor.
-fn engine(dir: &Path) -> Child {
-    tokio::process::Command::new("/bin/sh")
-        .arg("-c")
-        .arg("sleep 60 & echo $! > \"$1\"; wait")
-        .arg("engine")
-        .arg(dir.join("child"))
-        .process_group(0)
-        .kill_on_drop(true)
-        .spawn()
-        .unwrap()
-}
-
-fn alive(pid: libc::pid_t) -> bool {
-    // SAFETY: signal 0 only checks that the process exists.
-    unsafe { libc::kill(pid, 0) == 0 }
-}
-
-/// Plays the config: ready, then the shutdown it is asked for, then
-/// `after_shutdown`.
-async fn stop_twice(after_shutdown: &'static str) -> (ExitStatus, u8, libc::pid_t) {
-    let dir = tempfile::tempdir().unwrap();
-    let channel = dir.path().join("channel");
-    let listener = UnixListener::bind(&channel).unwrap();
-    let opts = Exec {
+fn options(directory: &tempfile::TempDir) -> ExecOptions {
+    ExecOptions {
         json: false,
         screen: false,
         output_last_message: None,
-        control_socket: Some(dir.path().join("control")),
+        // Stdin is that of the tests.
+        control_socket: Some(directory.path().join("control")),
         one_shot: false,
         prompt: None,
-    };
-    let input = Input::new(&opts).unwrap();
-    let mut engine = engine(dir.path());
-    let (stop, requests) = mpsc::unbounded_channel();
-    let mut stops = Stops(requests);
+    }
+}
+
+/// A shell script in the place of an engine. Its first argument is the path of the channel.
+fn engine(script: &str) -> Engine {
+    let mut command = process::Command::new("/bin/sh");
+    command.args(["-c", script]).stdout(Stdio::piped());
+    Engine::start(command, &[]).unwrap()
+}
+
+/// The config's end of the channel.
+struct Config(Lines<BufReader<UnixStream>>);
+
+impl Config {
+    async fn connect(engine: &Engine) -> Self {
+        let address = engine.channel.local_addr().unwrap();
+        let stream = UnixStream::connect(address.as_pathname().unwrap()).await;
+        Self(BufReader::new(stream.unwrap()).lines())
+    }
+
+    async fn say(&mut self, message: Value) {
+        let stream = self.0.get_mut().get_mut();
+        let line = format!("{message}\n");
+        stream.write_all(line.as_bytes()).await.unwrap();
+    }
+
+    async fn hear(&mut self) -> Value {
+        let line = self.0.next_line().await.unwrap().unwrap();
+        serde_json::from_str(&line).unwrap()
+    }
+}
+
+/// Runs a session whose engine never ends by itself and has a child in its process group, as the
+/// engine has the Lua executor. Two signals come, the second one after `flushes` or not.
+async fn stop_twice(flushes: bool) {
+    let directory = tempfile::tempdir().unwrap();
+    let options = options(&directory);
+    let mut engine = engine("sleep 60 & echo $!; wait");
+    let mut child = String::new();
+    let output = engine.process.stdout.take().unwrap();
+    let mut output = BufReader::new(output);
+    output.read_line(&mut child).await.unwrap();
+
+    let (signals, received) = mpsc::unbounded_channel();
+    let mut stops = Stops(received);
+    let mut config = Config::connect(&engine).await;
+    let controls = Controls::open(&options).unwrap();
+    let session = run_session(&mut engine, &options, controls, &mut stops);
     let config = async {
-        let mut stream = UnixStream::connect(&channel).await.unwrap();
-        stream.write_all(b"{\"type\":\"ready\"}\n").await.unwrap();
-        stop.send(130).unwrap();
-        let mut lines = BufReader::new(stream).lines();
-        let shutdown = lines.next_line().await.unwrap().unwrap();
-        assert_eq!(shutdown, r#"{"type":"shutdown"}"#);
-        let open = if after_shutdown == "flush and close" {
-            let writer = lines.get_mut().get_mut();
-            writer.write_all(b"{\"type\":\"flushed\"}\n").await.unwrap();
-            let receipt = lines.next_line().await.unwrap().unwrap();
-            assert_eq!(receipt, r#"{"type":"flush_received"}"#);
+        config.say(json!({"type": "ready"})).await;
+        signals.send(130).unwrap();
+        assert_eq!(config.hear().await, json!({"type": "shutdown"}));
+        let config = if flushes {
+            config.say(json!({"type": "flushed"})).await;
+            assert_eq!(config.hear().await, json!({"type": "flush_received"}));
             None
         } else {
-            Some(lines)
+            Some(config)
         };
-        // Let nefor settle into waiting before the second request.
+        // Let `nefor` see that the channel is closed.
         tokio::time::sleep(Duration::from_millis(200)).await;
-        stop.send(143).unwrap();
-        open
+        signals.send(143).unwrap();
+        config
     };
-    let (result, _open) = tokio::time::timeout(Duration::from_secs(10), async {
-        tokio::join!(
-            run(&listener, &opts, input, &mut stops, &mut engine),
-            config
-        )
-    })
-    .await
-    .expect("a second stop request must end nefor");
-    let (status, code) = result.unwrap();
-    let child = std::fs::read_to_string(dir.path().join("child")).unwrap();
-    (status, code, child.trim().parse().unwrap())
-}
+    let both = async { tokio::join!(session, config) };
+    let ended = tokio::time::timeout(Duration::from_secs(10), both).await;
+    let (code, _config) = ended.expect("a second signal ends nefor");
+    assert_eq!(code.unwrap(), 143);
 
-async fn assert_group_killed(child: libc::pid_t) {
-    for _ in 0..100 {
-        if !alive(child) {
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    panic!("the engine's process group outlived nefor");
+    // The child had the other end.
+    let mut rest = String::new();
+    let gone = output.read_line(&mut rest);
+    let gone = tokio::time::timeout(Duration::from_secs(2), gone).await;
+    gone.expect("the engine's child has ended too").unwrap();
 }
 
 #[tokio::test]
-async fn second_stop_kills_an_engine_that_never_flushes() {
-    let (status, code, child) = stop_twice("never flush").await;
-    assert_eq!(status.signal(), Some(libc::SIGKILL));
-    assert_eq!(code, 143);
-    assert_group_killed(child).await;
+async fn a_second_signal_kills_an_engine_that_never_flushes() {
+    stop_twice(false).await;
 }
 
 #[tokio::test]
-async fn second_stop_kills_an_engine_that_closed_the_channel_but_never_exits() {
-    let (status, code, child) = stop_twice("flush and close").await;
-    assert_eq!(status.signal(), Some(libc::SIGKILL));
-    assert_eq!(code, 143);
-    assert_group_killed(child).await;
+async fn a_second_signal_kills_an_engine_that_closed_the_channel_but_never_exits() {
+    stop_twice(true).await;
 }
 
 #[tokio::test]
 async fn one_signal_during_a_one_shot_flush_lets_it_finish() {
-    let dir = tempfile::tempdir().unwrap();
-    let channel = dir.path().join("channel");
-    let listener = UnixListener::bind(&channel).unwrap();
-    let opts = Exec {
-        json: false,
-        screen: false,
-        output_last_message: None,
-        control_socket: Some(dir.path().join("control")),
+    let directory = tempfile::tempdir().unwrap();
+    let options = ExecOptions {
         one_shot: true,
         prompt: Some("hi".into()),
+        ..options(&directory)
     };
-    let input = Input::new(&opts).unwrap();
-    let done = dir.path().join("done");
-    let mut engine = tokio::process::Command::new("/bin/sh")
-        .arg("-c")
-        .arg("while [ ! -e \"$1\" ]; do sleep 0.05; done")
-        .arg("engine")
-        .arg(&done)
-        .process_group(0)
-        .kill_on_drop(true)
-        .spawn()
-        .unwrap();
-    let (stop, requests) = mpsc::unbounded_channel();
-    let mut stops = Stops(requests);
-    let config = async {
-        let stream = UnixStream::connect(&channel).await.unwrap();
-        let mut lines = BufReader::new(stream).lines();
-        let writer = lines.get_mut().get_mut();
-        writer.write_all(b"{\"type\":\"ready\"}\n").await.unwrap();
-        let prompt: Value =
-            serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
-        let finished = json!({"type":"turn_finished","request_id":prompt["request_id"],"status":"success","answer":"hi"});
-        let writer = lines.get_mut().get_mut();
-        writer
-            .write_all(format!("{finished}\n").as_bytes())
-            .await
-            .unwrap();
-        let shutdown = lines.next_line().await.unwrap().unwrap();
-        assert_eq!(shutdown, r#"{"type":"shutdown"}"#);
-        // Ctrl-C once while the journal flushes after the one-shot answer.
-        stop.send(130).unwrap();
-        tokio::time::sleep(Duration::from_millis(200)).await;
-        let writer = lines.get_mut().get_mut();
-        writer.write_all(b"{\"type\":\"flushed\"}\n").await.unwrap();
-        let receipt = lines.next_line().await.unwrap().unwrap();
-        assert_eq!(receipt, r#"{"type":"flush_received"}"#);
-        std::fs::write(&done, "").unwrap();
+    let mut engine = engine("sleep 0.5");
+    let (signals, received) = mpsc::unbounded_channel();
+    let mut stops = Stops(received);
+    let mut config = Config::connect(&engine).await;
+    let controls = Controls::open(&options).unwrap();
+    let session = run_session(&mut engine, &options, controls, &mut stops);
+    let config = async move {
+        config.say(json!({"type": "ready"})).await;
+        let prompt = config.hear().await;
+        let id = &prompt["request_id"];
+        config
+            .say(json!({"type": "turn_finished", "request_id": id, "status": "success", "answer": "hi"}))
+            .await;
+        assert_eq!(config.hear().await, json!({"type": "shutdown"}));
+        signals.send(130).unwrap();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        config.say(json!({"type": "flushed"})).await;
+        assert_eq!(config.hear().await, json!({"type": "flush_received"}));
+        signals
     };
-    let (result, ()) = tokio::time::timeout(Duration::from_secs(10), async {
-        tokio::join!(
-            run(&listener, &opts, input, &mut stops, &mut engine),
-            config
-        )
-    })
-    .await
-    .expect("the flush must finish");
-    let (status, code) = result.unwrap();
-    assert!(status.success(), "{status}");
-    assert_eq!(code, 0);
+    let (code, _signals) = tokio::join!(session, config);
+    assert_eq!(code.unwrap(), 0);
 }

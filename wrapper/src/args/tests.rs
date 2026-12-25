@@ -1,7 +1,7 @@
 use super::*;
 
 fn attempt(args: &[&str]) -> Result<Launch, clap::Error> {
-    parse(args.iter().map(OsString::from).collect())
+    parse(args.iter().map(OsString::from))
 }
 
 fn launch(args: &[&str]) -> Launch {
@@ -23,6 +23,26 @@ fn terminal_prompt_and_resume_are_config_inputs() {
     assert_eq!(
         launch(&["resume", "abc", "--permission-mode", "yolo"]).argv,
         ["--resume", "abc", "--mode", "yolo"]
+    );
+}
+
+#[test]
+fn another_session_starts_with_the_same_choices() {
+    let launch = launch(&[
+        "resume",
+        "-m",
+        "p/m",
+        "--effort",
+        "high",
+        "--permission-mode",
+        "yolo",
+    ]);
+    let choices = ["--mode", "yolo", "--model", "p/m", "--effort", "high"];
+    assert_eq!(launch.argv, [&["--picker"][..], &choices].concat());
+    assert_eq!(launch.args_for_another(None), choices);
+    assert_eq!(
+        launch.args_for_another(Some("saved".into())),
+        [&["--resume", "saved"][..], &choices].concat()
     );
 }
 
@@ -86,7 +106,7 @@ fn server_prompt_is_optional_even_on_resume() {
     ] {
         assert!(matches!(
             launch(args).frontend,
-            Frontend::Exec(Exec { prompt: None, .. })
+            Frontend::Exec(ExecOptions { prompt: None, .. })
         ));
     }
     let l = launch(&["exec", "resume", "id", "message"]);
