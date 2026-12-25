@@ -100,7 +100,7 @@ local function tool_collapsed(entry)
   local projection = tool_presentation.projection(entry)
   local is_path = projection.primary_is_path
   local rows
-  if is_path and projection.primary ~= "" and entry.name ~= "mag-apply" then
+  if is_path and projection.primary ~= "" then
     rows = { path_header(entry, projection) }
   else
     rows = { text("▸ " .. tool_presentation.title(entry, projection), tool_style(entry), is_path and "tail" or "none") }

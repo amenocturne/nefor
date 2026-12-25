@@ -306,6 +306,22 @@ do
   chat.shows("mag-apply a thing [async]")
 end
 
+-- A path that is too long for its line loses its beginning. What the call does stays, and so
+-- does the way its result comes.
+do
+  local chat = T.open()
+  local lead = chat.lead()
+  local display = require("nefor.tool_display").generic("Run workflow")
+  display.compact.primary = { label = "path", select = { source = "args", path = "path" }, kind = "path" }
+  chat.hears { kind = "tool.register", tools = { { name = "mag-apply", display = display } } }
+  lead.add("message_started", { message_id = "calls", role = "assistant" })
+  lead.call("calls", "one", "mag-apply", { path = "flows/review.mag" })
+  lead.add("tool_result_recorded", { exchange_id = "x:one", result = "running", completion_delivery = "async" })
+  local label, path = table.unpack(chat.widget("e1").children[1].children[1].children)
+  eq({ label.content, path.child.content, path.child.wrap },
+    { "▸ Run workflow [async] · ", "flows/review.mag", "tail_ellipsis" })
+end
+
 -- Only the conversation on screen is shown.
 do
   local chat = T.open()
