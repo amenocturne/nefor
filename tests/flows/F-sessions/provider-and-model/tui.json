@@ -19,6 +19,16 @@
     { "enter": "Continue the reopened session" },
     { "see": "Answer 6 from effortless-model" },
     { "enter": "/quit" },
+    { "see": "The second provider is gone" },
+    { "resize": [150, 42] },
+    { "see": "The provider \"effortless\" isn't started here. Choose another one with /model", "within": 15 },
+    { "enter": "Is anybody there?" },
+    { "see": "✗ The turn has failed" },
+    { "enter": "/model mock-plugin prior-model" },
+    { "see": "SAFE │ prior-model" },
+    { "enter": "And now?" },
+    { "see": "Answer 9 from prior-model" },
+    { "enter": "/quit" },
     { "exit": 0 }
   ]
 }

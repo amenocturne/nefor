@@ -117,7 +117,10 @@ function commands.effort(state, args)
 end
 
 -- Its entry shows once the provider is asked, which waits for the end of the turn.
-function commands.compact(state)
+function commands.compact(state, _args, options)
+  if not options.has_provider(state.provider) then
+    return warn(state, "/compact", ('The provider "%s" isn\'t started here. Choose another one with /model.'):format(state.provider))
+  end
   return taken(state, { pending = with(state.pending, { compaction = true }) }),
     { publish(chat_protocol.compaction_requested {}) }
 end
@@ -160,7 +163,7 @@ end
 
 local M = {}
 
--- `options` has the `usage_ids` that /usage shows, the `saved_sessions` of /resume, and the
+-- `options` has `has_provider(name)`, whether it was started, the `usage_ids` that /usage shows, the `saved_sessions` of /resume, and the
 -- `limits` of config/settings.lua.
 function M.build(options)
   return function(msg, state)

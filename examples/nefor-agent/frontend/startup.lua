@@ -48,6 +48,11 @@ function M.prepare(opts)
   local resuming = launch.session_id ~= nil
   local required_plugins = { agent.mag.name, agent.gate, agent.files }
   local selected_provider = providers.follow_selection(not resuming and settings.provider or nil)
+  -- A saved session can name a provider that this config doesn't start. Nobody waits for that one.
+  local function required_provider()
+    local provider = selected_provider()
+    return agent.provider_names[provider] and provider or nil
+  end
   local exec = launch.frontend == "exec" and exec_frontend.new {
     shutdown = opts.shutdown,
     required_plugins = required_plugins, selected_provider = selected_provider,
@@ -69,13 +74,12 @@ function M.prepare(opts)
   local chat = terminal_chat.new(settings, opening, {
     saved_sessions = opts.saved_sessions, popup = launch.popup,
     usage_ids = providers.usage_ids(require("config.providers"), settings),
+    providers = agent.provider_names,
   })
-  local provider_names = {}
-  for _, provider in ipairs(agent.providers) do provider_names[provider.name] = true end
   local frontend = session.new {
     exec = exec, chat = chat, open_link = open_link,
     channel = launch.channel, sessions = agent.sessions,
-    provider_peers = provider_names, tool_gate = agent.gate,
+    provider_peers = agent.provider_names, tool_gate = agent.gate,
     when_terminal_projection_ready = agent.workflows.when_terminal_projection_ready,
     resuming = resuming,
     shutdown = opts.shutdown.stop,
@@ -84,11 +88,11 @@ function M.prepare(opts)
   -- Say why nefor can't go on, and end it. The chat says it once the screen is gone.
   local fail = exec and exec.fail or frontend.fail
 
-  -- A saved session names its provider, and this config may not start that one. A person can
-  -- choose another model in the chat; a script would wait forever.
+  -- A person can choose another model in the chat when the provider isn't there. A script would
+  -- only see its turn fail.
   local function check_provider(entry)
     local provider = event.decode(entry).body.provider
-    if provider_names[provider] then return end
+    if agent.provider_names[provider] then return end
     fail(("The session uses the provider %q, which this config doesn't start. Choose another model with --model")
       :format(provider))
   end
@@ -109,7 +113,7 @@ function M.prepare(opts)
       return exec.listen()
     end
     starting = readiness.wait {
-      required_plugins = required_plugins, required_provider = selected_provider,
+      required_plugins = required_plugins, required_provider = required_provider,
       notice_after_ms = NOTICE_AFTER_MS, on_waiting = frontend.waiting_for,
     }
   end

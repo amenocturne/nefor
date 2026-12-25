@@ -25,7 +25,7 @@ local function agent(policy)
       node.given = {}
       for _, output in ipairs(message.outputs) do node.given[output.wire:match("[^.]+$")] = output.value end
     end
-  end, { compaction_policy = policy or THRESHOLDS })
+  end, { compaction_policy = policy or THRESHOLDS, has_provider = function(name) return name ~= "gone" end })
 
   local function fire(constructor, value)
     firings, node.given = firings + 1, nil
@@ -247,6 +247,15 @@ eq(node.asked.model, "large")
 
 -- A graph can have the node when the settings turn compaction off.
 node = agent({ kind = "Disabled" })
+node.messages(said("hello"))
+eq(texts(node.given.Out.messages), "hello")
+eq(node.asks, 0)
+
+-- Nobody can say how full a conversation is when its provider wasn't started. The node behind this
+-- one ends the turn then.
+node = agent()
+choice.provider = "gone"
+node.options(choice)
 node.messages(said("hello"))
 eq(texts(node.given.Out.messages), "hello")
 eq(node.asks, 0)

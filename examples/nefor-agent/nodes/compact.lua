@@ -91,7 +91,9 @@ local function request(node, message, more)
 end
 
 local function how_full(node)
-  if node.services.compaction_policy.kind == "Disabled" then return pass_on(node) end
+  local policy_is_off = node.services.compaction_policy.kind == "Disabled"
+  -- Without a provider the llm node ends the turn.
+  if policy_is_off or not node.services.has_provider(node.state.model.provider) then return pass_on(node) end
   return { ask = { request(node, conversation.compaction_prepare_request,
     { policy = node.services.compaction_policy }) } }
 end

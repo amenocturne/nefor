@@ -63,6 +63,15 @@ local function only_write_down(node, messages)
   return { say = { conversation.added { conversation_id = node.id, messages = added } }, Cancelled = NOTHING }
 end
 
+-- Nobody would ever answer a request to such a provider. So the turn fails at once, and what was
+-- said stays in the conversation for the next one.
+local function has_no_provider(node, messages)
+  local problem = ('The provider "%s" isn\'t started here, so its model can\'t answer.'):format(node.state.model.provider)
+  if node.context.principal == "lead" then problem = problem .. " Choose another one with /model." end
+  return { say = { conversation.added { conversation_id = node.id, messages = messages } },
+    Failed = { code = "provider_not_started", message = problem } }
+end
+
 return require("nodes.ports") {
   name = "llm",
   outputs = { "ToolCalls", "Final", "Failed", "Cancelled" },
@@ -96,6 +105,7 @@ return require("nodes.ports") {
       if node.state.problem then return { fail = node.state.problem } end
       if node.is_stopped(round.turn) then return only_write_down(node, round.messages) end
       local model = node.state.model
+      if not node.services.has_provider(model.provider) then return has_no_provider(node, round.messages) end
       node.state.asked, node.state.turn = model, round.turn
       node.state.request_id, node.state.said = uuid(), answer_so_far.new()
       return { ask = { provider.generate {

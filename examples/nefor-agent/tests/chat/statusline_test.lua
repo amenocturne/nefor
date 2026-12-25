@@ -92,6 +92,17 @@ do
   eq(T.open { operation = "new" }.screen():find("Opening session…", 1, true) ~= nil, true)
 end
 
+do -- a saved session goes on with a provider that isn't started any more
+  local chat = T.open(nil, { providers = { p = true } })
+  chat.uses("gone", "m")
+  chat.shows('The provider "gone" isn\'t started here. Choose another one with /model')
+  eq(chat.sends("/compact"), {})
+  eq(chat.state.popup.title, "/compact")
+  chat.press("escape")
+  chat.uses("p", "m")
+  chat.shows("Waiting for provider status…")
+end
+
 -- === What accounts have used ===
 
 do -- in the status line: what is left, and until when

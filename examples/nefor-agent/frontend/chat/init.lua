@@ -58,15 +58,18 @@ local presentation = {
 local M = {}
 
 -- `opening` says which session is about to open, if the person already chose one. `given`
--- has the `saved_sessions` to choose from, the `popup` to begin with, and the `usage_ids`
--- of the accounts the providers can report about.
+-- has the `saved_sessions` to choose from, the `popup` to begin with, the `usage_ids` of the
+-- accounts the providers can report about, and the names of the `providers` that were started,
+-- { [name] = true }. Without them every provider counts as one.
 function M.new(settings, opening, given)
   given = given or {}
   local shows_usage = presentation.shows_usage
   local usage_ids = shows_usage and given.usage_ids or {}
 
+  local function has_provider(name) return not given.providers or given.providers[name] == true end
+
   local submit = commands.build {
-    usage_ids = usage_ids, saved_sessions = given.saved_sessions, limits = settings.limits,
+    has_provider = has_provider, usage_ids = usage_ids, saved_sessions = given.saved_sessions, limits = settings.limits,
   }
   local reduce = opening_screen.wrap(controller.build(submit))
   return {
@@ -86,7 +89,7 @@ function M.new(settings, opening, given)
     view = view.build {
       banner = presentation.welcome_banner_lines,
       pasted_images = settings.pasted_images_folder or nil,
-      statusline = function(state) return statusline.view(state, usage_ids) end,
+      statusline = function(state) return statusline.view(state, usage_ids, has_provider) end,
       help = function() return keys.help() .. "\n\n" .. slash.help(shows_usage) end,
     },
   }

@@ -49,6 +49,11 @@ fn user_node_unit_tests() {
 }
 
 #[test]
+fn llm_node_unit_tests() {
+    run("llm_node_test.lua");
+}
+
+#[test]
 fn stopped_turn_unit_tests() {
     run("stopped_turn_test.lua");
 }

@@ -10,8 +10,13 @@ NEFOR_DEFAULT_MODEL=prior-model EFFORT=low nefor
 rm -r "$NEFOR_DATA_DIR"
 next_screen 'Only the session file is left' 151
 EFFORT=high nefor resume "$(saved_session)"
+# Then the settings don't start that provider any more.
+echo 'return {}' > "$NEFOR_CONFIG_DIR/config/local.lua"
+next_screen 'The second provider is gone' 150
+NEFOR_DEFAULT_MODEL=prior-model nefor resume "$(saved_session)"
 diff requests.txt - <<'REQUESTS'
 mock-plugin prior-model low
 effortless effortless-model nil
 effortless effortless-model nil
+mock-plugin prior-model nil
 REQUESTS

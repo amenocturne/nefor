@@ -15,10 +15,15 @@ local MODE = {
 }
 local DIVIDER = { text = " │ ", fg = C.status_dim }
 
--- Why there is nothing to measure yet, if so.
-local function waiting_for(state)
+-- Why there is nothing to measure yet, if so, and in which style to say it.
+local function waiting_for(state, has_provider)
   if not state.session_id or state.opening then return "Opening session…" end
   if not state.provider then return nil end
+  -- A saved session can have one that the settings don't start any more.
+  if not has_provider(state.provider) then
+    return ('The provider "%s" isn\'t started here. Choose another one with /model'):format(state.provider),
+      common.STYLE.status_danger
+  end
   local status = (state.providers[state.provider] or {}).status
   if not status then return "Waiting for provider status…" end
   if status ~= "connected" then return "Provider not connected" end
@@ -51,9 +56,9 @@ local function names(state, usage_ids)
   return spans
 end
 
-function M.view(state, usage_ids)
-  local waiting = waiting_for(state)
-  if waiting then return common.text(waiting, common.STYLE.status_dim) end
+function M.view(state, usage_ids, has_provider)
+  local waiting, style = waiting_for(state, has_provider)
+  if waiting then return common.text(waiting, style or common.STYLE.status_dim, "ellipsis") end
 
   local context = context_bar.view(state.current_context_tokens, state.max_tokens, state.max_context_tokens)
   local measured = ("%4s · %-4s "):format(context.used, context.percent .. "%")

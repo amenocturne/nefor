@@ -52,6 +52,8 @@
 --                                  its llm node
 --   agent_folder(run_id, node_id)  the folder of the agent that a node belongs to
 --   project_notice(folder)         what an agent hears of a project when it begins to work there
+--   has_provider(name)             whether this provider was started. A saved session, or a graph,
+--                                  can name another
 --   model_settings(model)          all that a run has to know of a model that the user chose, or
 --                                  nil and why it can't be used
 --   chosen_at_start                { provider, model, reasoning_effort } as far as the user named
@@ -59,7 +61,7 @@
 return function(mag, config)
   local services = {
     limits = config.limits, compaction_policy = config.compaction_policy, system_prompt = config.system_prompt, agent_folder = config.agent_folder,
-    project_notice = config.project_notice, model_settings = config.model_settings,
+    project_notice = config.project_notice, has_provider = config.has_provider, model_settings = config.model_settings,
     chosen_at_start = config.chosen_at_start, model_context = require("libs.model-context").new(config.limits), tool_outputs = mag.tool_outputs,
   }
   return {

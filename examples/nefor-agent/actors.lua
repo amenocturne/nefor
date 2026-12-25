@@ -110,6 +110,9 @@ return function(root, packages, programs, settings, providers, launch, sessions)
   if err then return nil, err end
   add(table.unpack(agent.providers))
 
+  agent.provider_names = {}
+  for _, provider in ipairs(agent.providers) do agent.provider_names[provider.name] = true end
+
   -- Now every tool is known (ChatGPT brings some to search the web). An agent whose toolset
   -- names one that doesn't exist would only find out when it calls it. And with a wrong
   -- name for the tool that starts workflows, no agent would get the results of its own.
@@ -139,6 +142,7 @@ return function(root, packages, programs, settings, providers, launch, sessions)
     agent_folder = agent.workflows.agent_folder,
     -- What an agent hears of a project when it begins to work there.
     project_notice = skills_of_project or function() end,
+    has_provider = function(name) return agent.provider_names[name] == true end,
     model_settings = function(model)
       local found, problem = snapshot(model)
       return found and found.profiles.current, problem
