@@ -56,7 +56,7 @@ return function(opts)
   function t.fire(id, kind, value)
     t.step { kind = "mag.model_turn", node_id = "model", firing_id = id, run_id = "run",
       context = { scope = "fixture/run" }, input = { constructor = kind, value = value },
-      params = { provider = opts.provider, model = "offline", conversation_id = "worker", history = opts.history, system = opts.system or "",
+      params = { provider = opts.provider, model = "offline", conversation_id = "worker", system = opts.system or "",
         tools = opts.tools, live_report = opts.live or false, schema = opts.schema, model_profile = absent,
         reasoning_effort = absent, provider_options = {}, tool_approval_policy = { constructor = "Default" },
         compaction_policy = opts.policy or { constructor = "Disabled" } } }

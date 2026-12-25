@@ -151,8 +151,7 @@ function M.open(node, firing, selection, opening)
   }
   if node.turns == 1 then
     if not node.is_session then turn.recorder:create(provenance) end
-    if opening.system and opening.system ~= "" then turn.recorder:seed_message { role = "system", content = opening.system } end
-    for _, message in ipairs(firing.params.history or {}) do turn.recorder:seed_message(message) end
+    if opening.system and opening.system ~= "" then turn.recorder:system_message(opening.system) end
   end
   turn.recorder:start_turn()
 end

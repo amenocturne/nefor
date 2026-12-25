@@ -8,9 +8,9 @@ local model_context = require("libs.model-context")
 local json = nefor.json
 nefor.log = { warn = function() end }
 
-local function continuation_request(results, label, history, following)
+local function continuation_request(results, label, following)
   local requests, errors = {}, {}
-  local t = turn { history = history, provider = "parity", tools = { "read" } }
+  local t = turn { provider = "parity", tools = { "read" } }
   t.set_provider(require("libs.compositors.provider").agent_side("parity", {
     stream = function(_, request)
       requests[#requests + 1] = request
@@ -22,10 +22,6 @@ local function continuation_request(results, label, history, following)
     now = now,
     send = function(payload) errors[#errors + 1] = payload end,
   }
-  if history then
-    t.fire("first", "Left", "read")
-    return requests[1].messages
-  end
   t.fire("first", "Left", "read")
   assert(#requests == 1, table.concat(errors))
   local calls = {}
@@ -167,7 +163,7 @@ do
           "actor message must still carry the unchanged error")
         local fact = assert(table.remove(error_facts, 1))
         local retained, size = model_context.prepare_text(entries[i].value)
-        assert(fact.error_format == "prefixed" and fact.error_content == nil and fact.result == nil)
+        assert(fact.error_format == "prefixed" and fact.result == nil)
         assert(fact.completion_delivery == r.completion_delivery)
         assert(fact.original_size == size and fact.output_path == r.output_path
           and "[tool error] " .. fact.error == retained and #retained <= model_context.ITEM_LIMIT,
@@ -195,18 +191,8 @@ do
   end
   assert(#settlements == 2)
   assert(settlements[1].kind == "tool_error_recorded" and settlements[1].error == ""
-    and settlements[1].error_format == "prefixed" and settlements[1].error_content == nil)
+    and settlements[1].error_format == "prefixed")
   assert(settlements[2].kind == "tool_result_recorded" and settlements[2].result == "")
-
-  -- Authored history is not a continuation batch. This counterexample stays
-  -- verbatim until the owner decides whether to change that contract.
-  local raw_error = string.rep("x", model_context.ITEM_LIMIT)
-  local body = "[tool error] " .. raw_error
-  local authored = continuation_request({}, "authored-error", {
-    { role = "assistant", tool_calls = { { id = "past", name = "read", arguments = {} } } },
-    { role = "tool", tool_call_id = "past", name = "read", error = raw_error, content = body },
-  })
-  assert(authored[2].role == "tool" and authored[2].content == body and #body == 32781)
 end
 
 do
@@ -235,7 +221,7 @@ do
   entries[4] = { value = workflow_a, output_path = "fixture/workflow-a" }
   entries[5] = { value = workflow_b, output_path = "fixture/workflow-b" }
   local expected, budgets = model_context.project_tool_contents_with_budgets(entries)
-  local outbound, facts, _, retained, id = continuation_request(peers, "typed mixed round", nil, following)
+  local outbound, facts, _, retained, id = continuation_request(peers, "typed mixed round", following)
   assert(budgets[1] < model_context.ITEM_LIMIT and #outbound == 8)
   local cold = manager.new()
   local k = 0

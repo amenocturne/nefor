@@ -31,17 +31,6 @@ do
   local turn = require("libs.conversation-facts").new { conversation_id = "c", turn_id = "t", emit = function(fact)
     facts[#facts + 1] = fact
   end }
-  -- What the conversation begins with is kept as it is.
-  turn:seed_message { role = "assistant", content = "", tool_calls = { { id = "a", name = "read", args = {} }, { id = "b", name = "read", args = {} } } }
-  for i, before in ipairs { { content = "text", role = "tool", tool_call_id = "a" },
-    { content = "failed: no file", error = "no file", role = "tool", tool_call_id = "b" } } do
-    facts = {}
-    turn:seed_message(before)
-    eq({ facts[2].kind, facts[2].result, facts[2].error, facts[2].error_content, facts[2].turn_id },
-      i == 1 and { "tool_result_recorded", "text" } or { "tool_error_recorded", nil, "no file", "failed: no file" })
-  end
-  facts = {}
-
   -- The facts since the last look: their kinds, and the last but one.
   local function written()
     local kinds, telling = {}, facts[#facts - 1]
@@ -49,6 +38,10 @@ do
     facts = {}
     return kinds, telling
   end
+  turn:system_message("be brief")
+  eq({ facts[1].role, facts[1].turn_id, facts[2].chunk }, { "system", nil, { kind = "text", data = "be brief" } })
+  written()
+
   local prompt = { submission_ids = { "s" }, input_cause = "internal_async_completion", delivery_id = "d",
     authored_prompt = "typed", role = "user" }
   prompt.content = { value = 1 }

@@ -142,20 +142,8 @@ function M.new(options)
 
   -- === A whole message ===
 
-  -- A result that the conversation begins with. The model reads all of it.
-  local function seed_result(message)
-    local fact = { exchange_id = exchange_of[message.tool_call_id] }
-    if tool_protocol.has_error(message) then
-      fact.error, fact.error_content = message.error, message.content
-      return record(nil, "tool_error_recorded", fact)
-    end
-    fact.result = message.content
-    record(nil, "tool_result_recorded", fact)
-  end
-
   -- What a tool returned. The names are explained in conversation-manager/domain.lua.
-  local function settle_call(turn, message)
-    if not turn then return seed_result(message) end
+  local function settle_call(message)
     local fact = { exchange_id = exchange_of[message.tool_call_id], completion_delivery = message.completion_delivery,
       allocation = "continuation", original_size = message.original_size, output_path = message.output_path,
       context_budget = message.context_budget }
@@ -164,11 +152,11 @@ function M.new(options)
       local kept, size = model_context.prepare_text(ERROR_PREFIX .. message.error)
       fact.error, fact.error_format = kept:sub(#ERROR_PREFIX + 1), "prefixed"
       fact.original_size = fact.original_size or size
-      return record(turn, "tool_error_recorded", fact)
+      return record(turn_id, "tool_error_recorded", fact)
     end
     fact.result, fact.full_tool_output_path = message.content, message.full_tool_output_path
     if type(message.content) == "string" then fact.original_size = fact.original_size or #message.content end
-    record(turn, "tool_result_recorded", fact)
+    record(turn_id, "tool_result_recorded", fact)
   end
 
   local function whole_message(turn, message)
@@ -177,15 +165,15 @@ function M.new(options)
       submission_ids = message.submission_ids, input_cause = message.input_cause,
       delivery_id = message.delivery_id, authored_prompt = message.authored_prompt,
     })
-    if message.role == "tool" then settle_call(turn, message)
+    if message.role == "tool" then settle_call(message)
     elseif type(message.content) == "string" then content(turn, id, "text", message.content)
     else content(turn, id, "structured", message.content) end
     finish_message(turn, id, message)
   end
 
   -- What the conversation begins with, before its first turn.
-  function recorder:seed_message(message)
-    whole_message(nil, message)
+  function recorder:system_message(text)
+    whole_message(nil, { role = "system", content = text })
   end
 
   function recorder:message(message)
