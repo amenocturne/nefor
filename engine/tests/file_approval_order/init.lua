@@ -55,6 +55,7 @@ local mag = require("nodes.mag_process")({
 }, settlements, require("libs.compositors.private-tool-replies").new { source = "basic-tools" })
 local delayed_approvals = {}
 local canceled, detached = false, false
+local holds_verdict = CASE == "approval-first" or CASE == "interrupt-first"
 actor.spawn(mag)
 local actions = require("libs.actions.actor").new { name = "actions", on_loss = function() end }
 actor.spawn(actions)
@@ -70,7 +71,7 @@ local operations = {}
 local function write(child, peer, payload)
   -- Hold the real verdict after MAG's log cursor advances, so both late
   -- deliveries reach the process without replaying a log position.
-  if peer == 'mag' and (CASE == 'approval-first' or CASE == 'interrupt-first') and not canceled
+  if peer == 'mag' and holds_verdict and not canceled
       and nefor.json.decode(payload).body.kind == 'tool.file_allowed' then
     delayed_approvals[#delayed_approvals + 1] = payload
     return true
@@ -151,6 +152,20 @@ end
 local function finish()
   emit { kind = "test.finish" }
 end
+local cancel_heard = false
+local function approve_after_kill()
+  if not killed or (holds_verdict and not cancel_heard) then return end
+  canceled = true
+  for _, verdict in ipairs(delayed_approvals) do
+    for _ = 1, 2 do
+      local ok, err = mag.child:write(verdict)
+      assert(ok, err and err.message)
+    end
+  end
+  delayed_approvals = {}
+  approve()
+  emit { kind = "tool-gate.set_mode", mode = "safe" }
+end
 local function finish_cancel()
   if killed and drained and source_dispatches == (CASE == "cancel-first" and 0 or 1) and native_results == source_dispatches
       and (source_dispatches == 0 or detached) then finish() end
@@ -210,8 +225,13 @@ actor.spawn { name = "test-driver", receive_msg = function(entry)
     if b.event.kind == "tool_result_recorded" or b.event.kind == "tool_error_recorded" then witness(b) end
   elseif b.kind == "tool.file_allowed" then
     witness(b)
-    if CASE == "approval-first" or CASE == "interrupt-first" then kill() end
-  elseif b.kind == "tool-gate.tool.cancel" or b.kind == "action.request"
+    if holds_verdict then kill() end
+  elseif b.kind == "tool-gate.tool.cancel" then
+    witness(b)
+    -- MAG passes a cancel on once it knows of it itself.
+    cancel_heard = true
+    if holds_verdict then approve_after_kill() end
+  elseif b.kind == "action.request"
       or b.kind == "tool-gate.tool.invoke" or b.kind == "basic-tools.tool.prepare"
       or b.kind == "alternate-files.tool.prepare" or b.kind == "alternate-files.tool.invoke"
       or b.kind == "action.result" or b.kind == require("nefor.action_protocol").pending_result_kind
@@ -239,18 +259,7 @@ actor.spawn { name = "test-driver", receive_msg = function(entry)
     witness(b)
     if b.status == "killed" or (CASE == "interrupt-first" and b.status == "failed") then
       killed = true
-      if CASE ~= "cancel-first" then
-        canceled = true
-        for _, verdict in ipairs(delayed_approvals) do
-          for _ = 1, 2 do
-            local ok, err = mag.child:write(verdict)
-            assert(ok, err and err.message)
-          end
-        end
-        delayed_approvals = {}
-        approve()
-        emit { kind = "tool-gate.set_mode", mode = "safe" }
-      end
+      if CASE ~= "cancel-first" then approve_after_kill() end
       finish_cancel()
     else finish() end
   elseif b.kind == "test.native_seen" then
