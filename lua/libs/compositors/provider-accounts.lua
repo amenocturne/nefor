@@ -2,10 +2,9 @@
 --
 -- There are two kinds of account. A plan's limits belong to the provider: its
 -- client is asked for them, and also reports them when it learns of a
--- change. A session's cost is counted here: the client reports what each
--- response cost, and each charge is published once, as is the moment the total
--- can't be told any more. A resumed session reads both again and arrives at
--- the same answer.
+-- change. A session's cost is the sum of what its answers cost, as far as the
+-- service says so. Each charge is published once, and a resumed session reads
+-- them again.
 --
 -- The config describes them in `usage`:
 --
@@ -13,65 +12,18 @@
 --                  answers for, named `<provider>/<account>`.
 --   subscription   { usage_id }: which one is the plan. Only for a client that
 --                  has `limits`.
---   contributions  { { usage_id, extension, currency, event_kind, byok_extension } }:
---                  which field of a response's usage is its price, and the kind
---                  its charge is published as. `byok_extension` names the field
---                  that says the person's own key paid the upstream; the price
---                  is not the whole cost then.
+--   contributions  { { usage_id, currency, event_kind, price } }: price(usage)
+--                  says what an answer with this usage has cost, or nil if
+--                  nobody knows. `event_kind` is what its charge is published as.
 
 local account_usage = require("nefor.account_usage_protocol")
 
 local M = {}
 
--- Prices are added as decimal text, because a sum of floats drifts. Returns
--- nil for anything that isn't an amount.
-local function decimal(value)
-  local text = tostring(value)
-  local mantissa, exponent = text:match("^([%d.]+)[eE]([%+%-]?%d+)$")
-  local whole, fraction = (mantissa or text):match("^(%d+)%.?(%d*)$")
-  if not whole then return nil end
-  local digits, point = whole .. fraction, #whole + (tonumber(exponent) or 0)
-  if point < 0 then digits, point = ("0"):rep(-point) .. digits, 0 end
-  digits = digits .. ("0"):rep(point - #digits)
-  whole = digits:sub(1, point):gsub("^0+", "")
-  fraction = digits:sub(point + 1):gsub("0+$", "")
-  if whole == "" then whole = "0" end
-  return fraction == "" and whole or whole .. "." .. fraction
-end
-
-local function add(left, right)
-  local left_whole, left_fraction = left:match("^(%d+)%.?(%d*)$")
-  local right_whole, right_fraction = right:match("^(%d+)%.?(%d*)$")
-  local scale = math.max(#left_fraction, #right_fraction)
-  left = left_whole .. left_fraction .. ("0"):rep(scale - #left_fraction)
-  right = right_whole .. right_fraction .. ("0"):rep(scale - #right_fraction)
-  local sum, carry = "", 0
-  for place = 1, math.max(#left, #right) do
-    local digits = (tonumber(left:sub(-place, -place)) or 0)
-      + (tonumber(right:sub(-place, -place)) or 0) + carry
-    sum, carry = digits % 10 .. sum, digits // 10
-  end
-  sum = carry .. sum
-  return decimal(sum:sub(1, #sum - scale) .. "." .. sum:sub(#sum - scale + 1))
-end
-
--- A response's price, or the reason its cost can't be told.
-local function price(rule, body)
-  local extensions = body.usage.extensions or {}
-  local amount = decimal(extensions[rule.extension])
-  if not amount then return nil, "authoritative_cost_missing" end
-  if (body.completion_id or "") == "" then return nil, "missing_completion_id" end
-  local byok = extensions[rule.byok_extension or ""]
-  if rule.byok_extension and byok ~= false then
-    return nil, byok == nil and "byok_status_missing" or "byok_cost_not_supported"
-  end
-  return amount
-end
-
 -- `publish(body)` sends a message from the provider.
 function M.new(provider, usage, publish, client)
   local readings = {} -- the latest reading of each account
-  local ledgers = {} -- { rule, charges, total, unknown } of each counted account
+  local ledgers = {} -- { rule, counted, total } of each counted account; `counted` by request
   local ledger_by_kind = {}
   local subscription = usage.subscription
 
@@ -86,9 +38,9 @@ function M.new(provider, usage, publish, client)
     assert(readings[subscription.usage_id] and client.limits, "provider usage: invalid subscription")
   end
   for index, rule in ipairs(usage.contributions or {}) do
-    assert(readings[rule.usage_id] and rule.extension and rule.currency and rule.event_kind,
+    assert(readings[rule.usage_id] and rule.price and rule.currency and rule.event_kind,
       "provider usage: invalid contribution")
-    local ledger = { rule = rule, charges = {} }
+    local ledger = { rule = rule, counted = {}, total = 0 }
     assert(not ledger_by_kind[rule.event_kind], "provider usage: duplicate contribution event_kind")
     for _, other in ipairs(ledgers) do
       assert(other.rule.usage_id ~= rule.usage_id, "provider usage: duplicate contribution account")
@@ -102,31 +54,13 @@ function M.new(provider, usage, publish, client)
     if #values > 0 then publish(account_usage.values { values = values }) end
   end
 
-  -- A total that misses a charge is wrong, so the cost stays unknown for the
-  -- rest of the session.
-  local function give_up(ledger, reason)
-    ledger.unknown = true
-    readings[ledger.rule.usage_id] = { kind = "unknown", reason = reason }
-  end
-
-  local function publish_unknown(ledger, request_id)
-    local rule = ledger.rule
-    publish_readings { rule.usage_id }
-    publish { kind = rule.event_kind, usage_id = rule.usage_id, request_id = request_id,
-      unknown = readings[rule.usage_id].reason }
-  end
-
   -- The one place a charge is counted, whether the client has just reported
-  -- it or it was saved in an earlier run. A response is charged once, however
+  -- it or it was saved in an earlier run. A request is charged once, however
   -- often its usage is reported. Returns whether the charge is new.
-  local function count(ledger, completion_id, amount)
-    local counted = ledger.charges[completion_id]
-    if counted then
-      if counted ~= amount then give_up(ledger, "completion_id_conflict") end
-      return false
-    end
-    ledger.charges[completion_id] = amount
-    ledger.total = add(ledger.total or "0", amount)
+  local function count(ledger, request_id, amount)
+    if ledger.counted[request_id] then return false end
+    ledger.counted[request_id] = true
+    ledger.total = ledger.total + amount
     readings[ledger.rule.usage_id] = { kind = "monetary", amount = ledger.total, currency = ledger.rule.currency }
     return true
   end
@@ -171,49 +105,25 @@ function M.new(provider, usage, publish, client)
     end
   end
 
-  -- A usage report for `request`: counts and publishes each charge in it, and
-  -- marks the request as charged. One that arrives after a cancel counts too.
+  -- A usage report for `request`: counts and publishes each charge in it. One
+  -- that arrives after a cancel counts too.
   function accounts.charge(request, body)
     for _, ledger in ipairs(ledgers) do
       local rule = ledger.rule
-      if not ledger.unknown then
-        local amount, missing = price(rule, body)
-        if missing then give_up(ledger, missing) end
-        local new = amount and count(ledger, body.completion_id, amount)
-        if ledger.unknown then
-          publish_unknown(ledger, request.id)
-        elseif new then
-          request.charged[rule.usage_id] = true
-          publish_readings { rule.usage_id }
-          publish { kind = rule.event_kind, usage_id = rule.usage_id, contribution_id = body.completion_id,
-            request_id = request.id, cancelled = request.cancelled, amount = amount, currency = rule.currency }
-        end
+      local amount = rule.price(body.usage)
+      if amount and count(ledger, request.id, amount) then
+        publish_readings { rule.usage_id }
+        publish { kind = rule.event_kind, usage_id = rule.usage_id, request_id = request.id,
+          cancelled = request.cancelled, amount = amount, currency = rule.currency }
       end
     end
   end
 
-  -- A finished request that reported no cost leaves the total short.
-  function accounts.require_charge(request)
-    for _, ledger in ipairs(ledgers) do
-      if not ledger.unknown and not request.charged[ledger.rule.usage_id] then
-        give_up(ledger, "authoritative_usage_missing")
-        publish_unknown(ledger, request.id)
-      end
-    end
-  end
-
-  -- A charge saved in an earlier run, or the row saying that the total was
-  -- lost. Nobody can have asked yet, so the reading isn't published for each.
+  -- A charge saved in an earlier run. Nobody can have asked yet, so the reading
+  -- isn't published for each.
   function accounts.restore(body)
     local ledger = ledger_by_kind[body.kind]
-    if not ledger or ledger.unknown then return end
-    if body.unknown then return give_up(ledger, body.unknown) end
-    local amount = decimal(body.amount)
-    if amount and body.currency == ledger.rule.currency then
-      count(ledger, body.contribution_id, amount)
-    else
-      give_up(ledger, "malformed_contribution_record")
-    end
+    if ledger and type(body.amount) == "number" then count(ledger, body.request_id, body.amount) end
   end
 
   function accounts.reading(id) return readings[id] end

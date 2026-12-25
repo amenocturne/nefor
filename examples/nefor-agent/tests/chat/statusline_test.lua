@@ -102,8 +102,8 @@ do -- in the status line: what is left, and until when
   local cases = {
     { plan(33), "◕ 67%" }, { plan(33, at(2026, 6, 15, 17, 21)), "◕ 67% until 17:21" },
     { plan(100, at(2026, 6, 22, 17, 21)), "○ 0% until Jun 22 17:21" }, { plan(60, at(2027, 1, 3, 8, 5)), "◑ 40% until Jan 3, 2027 08:05" },
-    { { kind = "monetary", amount = "0.01234", currency = "USD" }, "$0.01234" },
-    { { kind = "monetary", amount = "2", currency = "EUR" }, "2 EUR" }, { { kind = "free" }, "free" }, { { kind = "unknown" }, nil },
+    { { kind = "monetary", amount = 0.01234, currency = "USD" }, "$0.0123" },
+    { { kind = "monetary", amount = 2, currency = "EUR" }, "2.0000 EUR" }, { { kind = "free" }, "free" }, { { kind = "unknown" }, nil },
   }
   os.time = function() return now end
   for _, case in ipairs(cases) do eq((view.short(case[1])), case[2]) end
@@ -119,14 +119,14 @@ do -- /usage shows each account as soon as its provider answers
   eq(chat.sends("/usage"), { "account_usage.query" })
   eq(chat.published[1].usage_ids, { "plan/limits", "cost/total", "absent/total" })
   eq(popup(), "Fetching usage…\n\nUnavailable: `absent/total`.")
-  answers("cost/total", { kind = "monetary", amount = "1.5", currency = "USD" })
+  answers("cost/total", { kind = "monetary", amount = 1.5, currency = "USD" })
   answers("plan/limits", { kind = "unknown", reason = "login required" })
-  eq(popup(), "### cost/total\n\n**Cost**\n$1.5\n\nUnavailable: `plan/limits`, `absent/total`.")
+  eq(popup(), "### cost/total\n\n**Cost**\n$1.5000\n\nUnavailable: `plan/limits`, `absent/total`.")
   answers("plan/limits", { kind = "subscription", plan = "pro",
     windows = { { used_percent = 10, window_seconds = 18000 }, { used_percent = 20, window_seconds = 604800 }, { used_percent = 30 },
       { used_percent = 40, window_seconds = 86400 } } })
   eq(popup(), "### plan/limits\n\n**5-hour window**\n10% used · 90% available\n\n**Weekly window**\n20% used · 80% available\n\n"
-    .. "**Secondary window**\n30% used · 70% available\n\n**24-hour window**\n40% used · 60% available\n\nPlan: `pro`\n\n### cost/total\n\n**Cost**\n$1.5\n\nUnavailable: `absent/total`.")
+    .. "**Secondary window**\n30% used · 70% available\n\n**24-hour window**\n40% used · 60% available\n\nPlan: `pro`\n\n### cost/total\n\n**Cost**\n$1.5000\n\nUnavailable: `absent/total`.")
   chat.press("escape")
   answers("plan/limits", { kind = "free" })
   eq(chat.state.popup, nil)

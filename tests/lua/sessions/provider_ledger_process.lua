@@ -25,9 +25,7 @@ local provider = require('libs.compositors.provider').new(meter, function(hooks)
   end
   function client:stream(_, on_event)
     assert(phase == 'live', 'history must not ask the model')
-    for id, amount in pairs({ one = '0.125', two = '1.05' }) do
-      on_event { kind = 'usage', completion_id = id, usage = { extensions = { cost = amount } } }
-    end
+    on_event { kind = 'usage', usage = { cost = 1.125 } }
     on_event { kind = 'completed' }
     return { cancel = function() end }
   end
@@ -35,7 +33,7 @@ local provider = require('libs.compositors.provider').new(meter, function(hooks)
 end, {
   conversations = { context = function() return { messages = {}, watermark = 0 } end },
   usage = { exposures = {{ usage_id = usage_id, initial = { kind = 'unknown' } }},
-    contributions = {{ usage_id = usage_id, event_kind = recorded, extension = 'cost', currency = 'USD' }} },
+    contributions = {{ usage_id = usage_id, event_kind = recorded, price = function(usage) return usage.cost end, currency = 'USD' }} },
 })
 
 local provider_protocol = require('nefor.provider_protocol')
@@ -50,10 +48,10 @@ local function advance()
     emit('fixture', nil, provider_protocol.generate { provider = meter, request_id = 'request',
       conversation_id = 'c', model = 'm', approval_policy = 'Default' })
     -- Saved duplicates are idempotent and a different sender cannot contribute.
-    local duplicate = { kind = recorded, usage_id = usage_id, contribution_id = 'one', amount = '0.125', currency = 'USD' }
+    local duplicate = { kind = recorded, usage_id = usage_id, request_id = 'request', amount = 1.125, currency = 'USD' }
     emit(meter, nil, duplicate)
-    emit('other', nil, { kind = recorded, usage_id = usage_id, contribution_id = 'not-owner', amount = '9', currency = 'USD' })
-    emit(meter, 'fixture-target', { kind = recorded, usage_id = usage_id, contribution_id = 'not-broadcast', amount = '9', currency = 'USD' })
+    emit('other', nil, { kind = recorded, usage_id = usage_id, request_id = 'not-owner', amount = 9, currency = 'USD' })
+    emit(meter, 'fixture-target', { kind = recorded, usage_id = usage_id, request_id = 'not-broadcast', amount = 9, currency = 'USD' })
   else
     ask()
   end

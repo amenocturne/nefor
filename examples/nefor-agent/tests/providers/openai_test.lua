@@ -91,7 +91,7 @@ first.on_event { kind = "usage", completion_id = "a", usage = { extensions = { c
 first.on_event { kind = "completed", text = "yes", model = "small" }
 local bodies = said()
 assert(event(bodies[1], "text_delta", "first").text == "yes")
-assert(bodies[2].kind == account_usage.values.kind and bodies[2].values[1].usage.amount == "0.25")
+assert(bodies[2].kind == account_usage.values.kind and bodies[2].values[1].usage.amount == 0.25)
 assert(bodies[3].kind == "openrouter.usage.cost_contribution.recorded" and bodies[3].request_id == "first")
 event(bodies[4], "usage", "first")
 assert(event(bodies[5], "completed", "first").text == "yes" and #bodies == 5)
@@ -104,9 +104,28 @@ second.on_event { kind = "text_delta", text = "too late" }
 second.on_event { kind = "usage", completion_id = "b", usage = { extensions = { cost = 0.5, is_byok = false } } }
 second.on_event { kind = "cancelled" }
 bodies = said()
-assert(#bodies == 2 and bodies[1].values[1].usage.amount == "0.75" and bodies[2].cancelled == true)
+assert(#bodies == 2 and bodies[1].values[1].usage.amount == 0.75 and bodies[2].cancelled == true)
 tell(protocol.cancel { request_id = "second" })
 assert(second.cancelled == 1, "a request that has ended is not cancelled again")
+
+-- With a key of the person's own, the upstream provider sends a bill too. What the service
+-- doesn't say adds nothing.
+local before = 0.75
+for i, case in ipairs {
+  { { cost = 0.25, is_byok = true, cost_details = { upstream_inference_cost = 1 } }, 1.25 },
+  { { cost = 0.25, is_byok = true, cost_details = { upstream_inference_cost = nefor.json.decode("null"),
+    upstream_inference_prompt_cost = 0.5, upstream_inference_completions_cost = 1 } }, 1.75 },
+  { { cost = 0.25, is_byok = true, cost_details = nefor.json.decode("null") }, 0.25 },
+  { { is_byok = true, cost_details = { upstream_inference_cost = 1 } }, 1 },
+  { { cost = 0.25, is_byok = false, cost_details = { upstream_inference_cost = 1 } }, 0.25 },
+  { { cost = 0.25 }, 0.25 },
+  { { cost = "free" } }, { { cost = -1 } }, { nil },
+} do
+  ask("priced" .. i).on_event { kind = "usage", usage = { extensions = case[1] } }
+  local total = said()[1].values
+  assert((total and total[1].usage.amount - before or nil) == case[2], i)
+  before = total and total[1].usage.amount or before
+end
 
 ask("third").on_event { kind = "lost", message = "the program died" }
 local lost = event(said()[1], "error", "third")

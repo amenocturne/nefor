@@ -31,7 +31,8 @@ local function reset_time(window)
 end
 
 local function cost(usage)
-  return usage.currency == "USD" and "$" .. usage.amount or usage.amount .. " " .. usage.currency
+  local amount = ("%.4f"):format(usage.amount)
+  return usage.currency == "USD" and "$" .. amount or amount .. " " .. usage.currency
 end
 
 -- The status line's text for one account, and the percentage left of a plan. Nothing when

@@ -24,9 +24,8 @@ local function options()
       },
       subscription = { usage_id = "meter/plan" },
       contributions = {
-        { usage_id = "meter/a", extension = "cost_a", currency = "USD", event_kind = "meter.usage.a.recorded" },
-        { usage_id = "meter/b", extension = "cost_b", byok_extension = "byok_b", currency = "EUR",
-          event_kind = "meter.usage.b.recorded" },
+        { usage_id = "meter/a", price = function(usage) return usage.cost_a end, currency = "USD", event_kind = "meter.usage.a.recorded" },
+        { usage_id = "meter/b", price = function(usage) return usage.cost_b end, currency = "EUR", event_kind = "meter.usage.b.recorded" },
       },
     },
   }
@@ -49,9 +48,9 @@ local function new(opts)
       request_id = id, conversation_id = "c" }
     return streams[#streams]
   end
-  function meter.charge(id, completion_id, extensions)
+  function meter.charge(id, usage)
     local on_event = meter.ask(id)
-    on_event { kind = "usage", completion_id = completion_id, usage = { extensions = extensions } }
+    on_event { kind = "usage", usage = usage }
     on_event { kind = "completed" }
   end
   function meter.reading(account) return side.accounts.reading("meter/" .. account) end
@@ -68,15 +67,14 @@ assert(#change == 1 and change[1].kind == "account_usage.values" and #change[1].
 -- === Prices ===
 
 local on_event = meter.ask("r1")
-on_event { kind = "usage", completion_id = "same", usage = { prompt_tokens = 11, completion_tokens = 7,
-  extensions = { cost_a = 1e-7, cost_b = 2e-7, byok_b = false } } }
-assert(meter.reading("a").amount == "0.0000001" and meter.reading("b").amount == "0.0000002")
+on_event { kind = "usage", usage = { prompt_tokens = 11, completion_tokens = 7, cost_a = 0.5, cost_b = 2 } }
+assert(meter.reading("a").amount == 0.5 and meter.reading("b").amount == 2)
 local saw_a, saw_b = false, false
 for _, event in ipairs(published()) do
   if event.kind == "meter.usage.a.recorded" then
-    saw_a = event.body.amount == "0.0000001" and event.body.currency == "USD"
+    saw_a = event.body.amount == 0.5 and event.body.currency == "USD"
   elseif event.kind == "meter.usage.b.recorded" then
-    saw_b = event.body.amount == "0.0000002" and event.body.currency == "EUR"
+    saw_b = event.body.amount == 2 and event.body.currency == "EUR"
   elseif event.kind == "conversation.provider.event" then
     assert(event.body.latest_response_usage == nil, "the response is not known to have completed")
   end
@@ -99,12 +97,15 @@ for _, event in ipairs {
   for _, emitted in ipairs(published()) do assert(emitted.body.latest_response_usage == nil) end
 end
 
--- A contradiction makes only its own total unknown, for the rest of the session.
-meter.ask("r2") { kind = "usage", completion_id = "same",
-  usage = { extensions = { cost_a = 0.5, cost_b = 2e-7, byok_b = false } } }
-assert(meter.reading("a").reason == "completion_id_conflict")
-meter.charge("r3", "later", { cost_a = 1, cost_b = 3e-7, byok_b = false })
-assert(meter.reading("a").kind == "unknown" and meter.reading("b").amount == "0.0000005")
+-- A usage that is reported twice counts once, and what isn't known adds nothing.
+on_event = meter.ask("r2")
+on_event { kind = "usage", usage = { cost_a = 1 } }
+on_event { kind = "usage", usage = { cost_a = 1 } }
+on_event { kind = "completed" }
+meter.charge("r3", {})
+meter.ask("r4") { kind = "completed" }
+meter.charge("r5", { cost_b = 3 })
+assert(meter.reading("a").amount == 1.5 and meter.reading("b").amount == 5)
 
 -- === Questions ===
 
@@ -137,47 +138,39 @@ assert(published()[1].body.values[1].usage.plan == "pro")
 -- It counts its saved charges without publishing each one, and its next response adds to them.
 local function saved(id, amount, sender)
   return { origin = "step", payload = nefor.json.encode { type = "event", from = sender or "meter",
-    body = { kind = "meter.usage.a.recorded", usage_id = "meter/a", contribution_id = id, amount = amount, currency = "USD" } } }
+    body = { kind = "meter.usage.a.recorded", usage_id = "meter/a", request_id = id, amount = amount, currency = "USD" } } }
 end
 local resumed = new()
-local charges = { saved("one", "0.1"), saved("two", "0.2"), saved("one", "0.1"), saved("elsewhere", "9", "other") }
+local charges = { saved("one", 0.25), saved("two", 0.5), saved("one", 0.25), saved("elsewhere", 9, "other") }
 resumed.side.read_old(charges, #charges)
-assert(#published() == 0 and resumed.reading("a").amount == "0.3")
-resumed.charge("more", "three", { cost_a = 99.7000001, cost_b = 1, byok_b = false })
-assert(resumed.reading("a").amount == "100.0000001")
+assert(#published() == 0 and resumed.reading("a").amount == 0.75)
+resumed.charge("three", { cost_a = 1, cost_b = 1 })
+assert(resumed.reading("a").amount == 1.75)
 
-local damaged = new()
-local rows = { saved("bad", "free"), saved("good", "0.5") }
-damaged.side.read_old(rows, #rows)
-assert(damaged.reading("a").reason == "malformed_contribution_record")
-
--- === A charge that is missing ===
-
--- One that arrives after a cancel still counts, but doesn't stand for the one of B.
+-- One that arrives after a cancel counts too, and a session that is opened again has the
+-- same sums.
 local concurrent = new()
 local a, b = concurrent.ask("A"), concurrent.ask("B")
 published()
 concurrent.side.handle { kind = "conversation.provider.cancel", request_id = "A" }
 assert(#concurrent.cancelled == 1)
-a { kind = "usage", completion_id = "charge-A", usage = { extensions = { cost_a = 0.25, cost_b = 1, byok_b = false } } }
-assert(concurrent.reading("a").amount == "0.25")
+a { kind = "usage", usage = { cost_a = 0.25, cost_b = 1 } }
+b { kind = "usage", usage = { cost_a = 0.5 } }
 b { kind = "completed", model = "one" }
-assert(concurrent.reading("a").reason == "authoritative_usage_missing")
-
--- The session file says so too, so a reopened session doesn't show the 0.25.
-concurrent.charge("later", "charge-later", { cost_a = 1, cost_b = 1, byok_b = false })
-local lost, written = {}, {}
+local written = {}
 for i, row in ipairs(published()) do
-  if row.body.unknown then lost[row.body.usage_id] = row.body.request_id end
   written[i] = { origin = "step", payload = nefor.json.encode { type = "event", from = row.from, body = row.body } }
 end
 local reopened = new()
 reopened.side.read_old(written, #written)
-for _, account in ipairs { "a", "b" } do
-  assert(lost["meter/" .. account] == "B")
-  local live, again = concurrent.reading(account), reopened.reading(account)
-  assert(live.kind == again.kind and live.reason == again.reason and live.amount == again.amount, account)
+for _, target in ipairs { concurrent, reopened } do
+  assert(target.reading("a").amount == 0.75 and target.reading("b").amount == 1)
 end
+
+-- Thousands of small prices are right to a cent.
+local long = new()
+for i = 1, 20000 do long.charge("small-" .. i, { cost_a = 0.0123 }) end
+assert(math.abs(long.reading("a").amount - 246) < 0.000001)
 
 -- === Mistakes in the config ===
 

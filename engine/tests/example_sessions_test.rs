@@ -305,7 +305,7 @@ async fn provider_monetary_ledger_reopens_from_the_session_file_alone() {
     )
     .unwrap();
     live_root.close().unwrap();
-    let expected = json!({"kind":"monetary","amount":"1.175","currency":"USD"});
+    let expected = json!({"kind":"monetary","amount":1.125,"currency":"USD"});
     assert_eq!(
         live["reported"],
         json!([{"usage_id":"meter/session-total","usage":expected}])
@@ -475,7 +475,7 @@ async fn configured_openrouter_session_total_reopens_from_the_session_file_alone
     live_root.close().unwrap();
 
     let expected = json!([{"usage_id":"openrouter/session-total", "usage":{
-        "kind":"monetary", "amount":"1.175", "currency":"USD"
+        "kind":"monetary", "amount":1.125, "currency":"USD"
     }}]);
     let cost_kind = "openrouter.usage.cost_contribution.recorded";
     assert_eq!(live["values"], expected);
@@ -498,7 +498,7 @@ async fn configured_openrouter_session_total_reopens_from_the_session_file_alone
         "duplicate wire usage must not record a second charge"
     );
     assert_eq!(charges[0]["from"], "openrouter");
-    assert_eq!(charges[0]["body"]["contribution_id"], "priced-completion");
+    assert_eq!(charges[0]["body"]["request_id"], "priced-invocation");
     assert!(events(&bytes)
         .any(|env| env["from"] == "openrouter" && env["body"]["kind"] == "account_usage.values"));
 

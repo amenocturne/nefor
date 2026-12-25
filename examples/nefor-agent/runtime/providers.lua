@@ -37,14 +37,34 @@ function M.usage.chatgpt(usage_id)
   }
 end
 
+-- What is known of some prices together, or nothing. The service can leave out any of them.
+local function sum(...)
+  local prices, total = table.pack(...), nil
+  for i = 1, prices.n do
+    local price = prices[i]
+    if type(price) == "number" and price >= 0 then total = (total or 0) + price end
+  end
+  return total
+end
+
+-- What an answer has cost, as OpenRouter reports it. If it used a key that the person has
+-- with the upstream provider, that one sends a bill too.
+local function openrouter_price(usage)
+  local reported = usage.extensions or {}
+  local details = reported.cost_details
+  if reported.is_byok ~= true or type(details) ~= "table" then return sum(reported.cost) end
+  local upstream = sum(details.upstream_inference_cost)
+    or sum(details.upstream_inference_prompt_cost, details.upstream_inference_completions_cost)
+  return sum(reported.cost, upstream)
+end
+
 -- What the session has cost, from the price of each answer. The second value asks for it.
 function M.usage.openai(usage_id)
   return {
     exposures = { { usage_id = usage_id, initial = { kind = "unknown" } } },
     contributions = { {
       usage_id = usage_id,
-      extension = "cost",
-      byok_extension = "is_byok",
+      price = openrouter_price,
       currency = "USD",
       event_kind = "openrouter.usage.cost_contribution.recorded", -- saved sessions have it
     } },

@@ -128,7 +128,6 @@ local function model_requests(provider)
   -- By request ID, what is known of each:
   --   id, conversation_id, model, reasoning_effort
   --   running     what the client returned
-  --   charged     the accounts it has a charge on
   --   counted     its token counts, until it completes
   --   calls       the tool calls of the answer so far
   --   streamed    whether this attempt has said something
@@ -156,7 +155,6 @@ local function model_requests(provider)
     measure_context(request, body)
     gather_answer(request, body)
     if body.kind == "failed" then explain_refusal(request, body) end
-    if body.kind == "completed" then provider.accounts.require_charge(request) end
     report(request, body)
     if body.failure_message then
       nefor.log.warn("provider: failed attempt", { provider = name, request_id = request.id,
@@ -169,7 +167,7 @@ local function model_requests(provider)
     if body.provider ~= name then return end
     local id = body.request_id
     local request = { id = id, conversation_id = body.conversation_id, model = body.model,
-      reasoning_effort = body.reasoning_effort, charged = {}, calls = {} }
+      reasoning_effort = body.reasoning_effort, calls = {} }
     local function refuse(code, message)
       report(request, { kind = "failed", error = { code = code, message = message }, message = message })
     end

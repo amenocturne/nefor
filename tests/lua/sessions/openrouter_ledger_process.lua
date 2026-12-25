@@ -35,8 +35,8 @@ package.preload.openai = function()
     local out = assert(io.open(data .. '/completion-requests.jsonl', 'a'))
     assert(out:write(nefor.json.encode(request.additions), '\n'))
     assert(out:close())
-    local usage = { extensions = { cost = 1.175, is_byok = false } }
-    -- A retried observation for the same completion is not a second charge.
+    local usage = { extensions = { cost = 1.125, is_byok = false } }
+    -- A retried observation for the same request is not a second charge.
     on_event { kind = 'usage', completion_id = 'priced-completion', usage = usage }
     on_event { kind = 'usage', completion_id = 'priced-completion', usage = usage }
     on_event { kind = 'completed' }
