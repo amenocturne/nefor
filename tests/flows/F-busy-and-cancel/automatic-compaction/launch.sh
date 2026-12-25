@@ -1,12 +1,5 @@
-#!/usr/bin/env bash
-set -euo pipefail
-export NEFOR_MOCK_PROVIDER_SCRIPT="$NEFOR_FLOW_DIR/provider.lua"
+# The same session as in engine/tests/compaction_process.rs, on a screen. The example shortens no
+# conversation by itself, so its settings are changed here.
 export NEFOR_DEFAULT_MODEL=gpt-test
-# Let the disposable example agent shorten its conversations. Its input, lead graph,
-# presentation and cancellation stay as they are.
-settings="$NEFOR_CONFIG_DIR/config/settings.lua"
-awk '/compaction_policy = \{ kind = "Disabled" \}/ {
-  sub(/kind = "Disabled"/, "soft_percent = 60, step_percent = 10, hard_percent = 90"); n++
-} {print} END {if(n!=1) exit 1}' "$settings" > "$settings.fixture"
-mv "$settings.fixture" "$settings"
-exec "$NEFOR_FLOW_BIN" --permission-mode yolo
+sed -i.old 's/kind = "Disabled"/soft_percent = 60, step_percent = 10, hard_percent = 90/' "$NEFOR_CONFIG_DIR/config/settings.lua"
+nefor --permission-mode yolo

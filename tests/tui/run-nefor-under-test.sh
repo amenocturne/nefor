@@ -6,15 +6,7 @@ set -u
 repo=$(cd "$(dirname "$0")/../.." && pwd)
 target="${CARGO_TARGET_DIR:-$repo/target}"
 if [[ "$target" != /* ]]; then target="$repo/$target"; fi
-if [[ ${1:-} == --supervised ]]; then
-  shift
-  # Darwin limits the address length; use a short path relative to the launched cwd.
-  socket_dir=$(mktemp -d .nefor-pty.XXXXXX) || exit 1
-  trap 'rmdir "$socket_dir"' EXIT
-  TMPDIR="$socket_dir" NEFOR_DEV_DIR="$repo" "$target/debug/nefor" "$@"
-else
-  "$target/debug/nefor" "$@"
-fi
+"$target/debug/nefor" "$@"
 status=$?
 printf '\nNEFOR_EXIT_CODE=%s\n' "$status"
 exit "$status"

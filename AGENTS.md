@@ -74,12 +74,14 @@ code already does.
 
 - Verification breadth is part of this repository's workflow, not a generic completion ritual. During development, run only tests targeted at the code and behavior that changed.
 - For an ordinary scoped code commit, run the relevant targeted tests and then `just check default` once. This is the repository-defined completion lane; do not add broader suites merely because the work is being committed. Documentation-only changes need only their relevant documentation checks.
-- Run subsystem recipes such as `just test example`, `just test tui-chat`, only when the affected behavior requires them. Run `just test integration` only for changes crossing the process-level integration boundaries it covers. Reserve `just test full` for changes with an actual cross-workspace blast radius, release validation, or an explicit assignment naming that breadth. Reaching the end of a work unit, verification phase, or commit is not itself a trigger for any broader check. Do not run multiple broad recipes as cumulative reassurance.
+- Run subsystem recipes such as `just test example`, `just test tui-chat`, only when the affected behavior requires them. Reserve `just test full` for changes with an actual cross-workspace blast radius, release validation, or an explicit assignment naming that breadth. Reaching the end of a work unit, verification phase, or commit is not itself a trigger for any broader check. Do not run multiple broad recipes as cumulative reassurance.
 - `just run-example <example>` — build this checkout and run `examples/<example>` with it (debug build), for example `room` or `nefor-agent`. Sets `NEFOR_DEV_DIR`, so the example agent installs nefor from this checkout.
-- `just check default` — formatting, clippy with warnings as errors (as in CI), selene Lua lint, documentation, and the focused fast confidence set; the ordinary scoped pre-commit check.
+- `just check default` — formatting, clippy with warnings as errors (as in CI), selene Lua lint and `just test default`; the ordinary scoped pre-commit check.
 - `just check static` — only the formatting, lints and engine boundary of `just check default`; together with `just test default` it covers all of it.
-- `just test default` — every Rust target that needs no feature, the same ones as bare `cargo test --workspace`, plus the checks that are not Cargo targets. The pre-push hook runs it.
-- `just test full` — the default ones, the Rust targets behind their package's `full-tests` feature, and the checks of the built program. See `docs/testing.md`.
+- `just test default` — every quick Rust test, the same ones as bare `cargo test --workspace`, plus the checks that are not Cargo targets. The pre-push hook runs it.
+- `just test rust NAME...` — some Rust tests, such as `just test rust liveness openai/program`; arguments for them follow `--`.
+- `just check flows [F-NAME]` — the built agent, used like a person does, in a terminal and from a command line. See `tests/flows/README.md`.
+- `just test full` — also the slow Rust tests (`test = false` in `Cargo.toml`) and some flows. See `docs/testing.md`, also for running several test commands at a time.
 - `just lint rust` — workspace-wide Clippy with `-D warnings`, as CI runs it; `just check default` already includes it.
 - `just lint lua` — selene over every tracked Lua file, and our own ast-grep rules from `lint/rules/` (also part of `just check default`); `just lint deps` — cargo-machete for unused Cargo dependencies (CI).
 - `just diagnostics lua [paths]` / `just diagnostics rust` — editor diagnostics (lua-language-server per `.luarc.json`, rust-analyzer); informational, not in CI or any gate. Run `just diagnostics lua <path>` on Lua files you touch and fix what you introduce. `nefor.*` and test-harness globals are declared in `lua/meta/`; a new injected global needs a declaration there. Rust results carry known false positives (inactive code, generated modules).
@@ -92,7 +94,7 @@ for full debugger information, use `CARGO_PROFILE_DEV_DEBUG=2`.
 
 ### Worktree cleanup
 
-`just prune-worktrees --dry-run` shows what cleanup would remove from `.worktrees/`; it never deletes branches. Read its `keep` lines: a worktree with any tracked change or unexpected file is kept.
+`just prune-worktrees` goes through `.worktrees/` and leaves alone what a program has open or what changed within a day. Of the rest it removes the worktrees whose work is in main, and deletes `target/` and `tmp/` of the others, so keep nothing in `tmp/` that somebody needs later. `just prune-worktrees NAME` removes one that was given up. Branches stay, and so does a worktree with uncommitted files. `--dry-run` only says what would go.
 
 ## Docs
 

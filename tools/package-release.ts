@@ -1,35 +1,19 @@
-// Builds one commit of nefor and packs it for release:
+// Builds one commit of nefor and packs it for release (docs/source-install.md):
 //
-//   bun tools/package-release.ts TARGET OUTPUT [REVISION]
+//   just build package TARGET OUTPUT [REVISION]
 //
 // OUTPUT gets nefor-TARGET/, nefor-TARGET.tar.gz and its .sha256. What is packed comes only from
 // REVISION, checked out separately; the scripts that pack it are this checkout's.
 import { createHash } from "node:crypto";
 import { lstatSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
-
-const repo = resolve(import.meta.dir, "..");
+import { assemble, output, programs, run } from "./distribution.ts";
 
 const platforms: Record<string, { os: string; arch: string }> = {
   "aarch64-apple-darwin": { os: "Darwin", arch: "arm64" },
   "x86_64-unknown-linux-gnu": { os: "Linux", arch: "x86_64" },
   "aarch64-unknown-linux-gnu": { os: "Linux", arch: "aarch64" },
 };
-// bin/nefor points here, because nefor finds its engine beside its real path.
-const programs = "share/nefor/plugins";
-
-type Where = { cwd?: string; env?: Record<string, string | undefined> };
-
-function run(command: string[], { cwd = repo, env = process.env }: Where = {}) {
-  const child = Bun.spawnSync(command, { cwd, env, stdio: ["ignore", "inherit", "inherit"] });
-  if (!child.success) throw new Error(`"${command.join(" ")}" failed`);
-}
-
-function capture(command: string[], { cwd = repo, env = process.env }: Where = {}) {
-  const child = Bun.spawnSync(command, { cwd, env, stderr: "inherit" });
-  if (!child.success) throw new Error(`"${command.join(" ")}" failed`);
-  return child.stdout.toString().trim();
-}
 
 function sha256(path: string) {
   return createHash("sha256").update(readFileSync(path)).digest("hex");
@@ -52,10 +36,10 @@ export function minimumMacos(folder: string) {
   const versions = ["14.0"]; // The oldest we support.
   for (const name of readdirSync(folder)) {
     const program = join(folder, name);
-    const [, ...libraries] = capture(["otool", "-L", program]).split("\n").map(line => line.trim());
+    const [, ...libraries] = output("otool", "-L", program).split("\n").map(line => line.trim());
     const foreign = libraries.filter(library => !/^(\/usr\/lib|\/System\/Library)\//.test(library));
     if (foreign.length) throw new Error(`${name} needs libraries other Macs don't have: ${foreign.join(", ")}`);
-    const version = capture(["otool", "-l", program]).match(/\bminos (\S+)/);
+    const version = output("otool", "-l", program).match(/\bminos (\S+)/);
     if (!version) throw new Error(`${name} doesn't say which macOS it needs`);
     versions.push(version[1]);
   }
@@ -64,7 +48,7 @@ export function minimumMacos(folder: string) {
 
 /** Describes the release in RUNTIME.json, lists its files in SHA256SUMS and packs it. */
 export function finish(release: string, target: string, commits: { runtime: string; producer: string }) {
-  const version = capture([join(release, "bin/nefor"), "--version"]);
+  const version = output(join(release, "bin/nefor"), "--version");
   if (!version.endsWith(commits.runtime)) throw new Error(`built from ${commits.runtime}, but nefor says "${version}"`);
   const description = {
     arch: platforms[target].arch,
@@ -82,72 +66,62 @@ export function finish(release: string, target: string, commits: { runtime: stri
   writeFileSync(join(release, "SHA256SUMS"), checksums(release));
 
   const archive = `${release}.tar.gz`;
-  run(["tar", "-czf", archive, basename(release)], {
-    cwd: dirname(release),
-    env: { ...process.env, COPYFILE_DISABLE: "1" }, // Without macOS's own extra files.
-  });
+  // COPYFILE_DISABLE: without macOS's own extra files.
+  run("env", "COPYFILE_DISABLE=1", "tar", "-czf", archive, "-C", dirname(release), basename(release));
   writeFileSync(`${archive}.sha256`, `${sha256(archive)}  ${basename(archive)}\n`);
   console.log(JSON.stringify(description, null, 2));
   console.log(`archive: ${archive}`);
 }
 
-function build(target: string, source: string, commit: string) {
-  const cache = resolve(repo, process.env.CARGO_TARGET_DIR || "target/package");
-  const description = capture(
-    ["git", "describe", "--tags", "--always", "--long", "--abbrev=40", "--match", "v[0-9]*.[0-9]*.[0-9]*"],
-    { cwd: source },
-  );
-  const env = {
-    ...process.env,
-    CARGO_TARGET_DIR: cache,
-    NEFOR_VERSION_OVERRIDE: description.replace(/^v/, ""),
-    NEFOR_BUILD_REVISION: commit,
-  };
-  run(["cargo", "build", "--workspace", "--release", "--locked", "--target", target], { cwd: source, env });
-  return join(cache, target, "release");
+/** Returns the folder with the programs. */
+function build(target: string, source: string) {
+  const { CARGO_TARGET_DIR = "target/package" } = process.env;
+  const version = output("git", "-C", source, "describe", "--tags", "--always", "--long", "--abbrev=40",
+    "--match", "v[0-9]*.[0-9]*.[0-9]*").replace(/^v/, "");
+  run("env", `NEFOR_VERSION_OVERRIDE=${version}`, "cargo", "build", "--workspace", "--release", "--locked",
+    "--target", target, "--target-dir", CARGO_TARGET_DIR, "--manifest-path", join(source, "Cargo.toml"));
+  return join(CARGO_TARGET_DIR, target, "release");
 }
 
-function packageRelease(target: string, output: string, revision: string) {
-  const host = { os: capture(["uname", "-s"]), arch: capture(["uname", "-m"]) };
+function packageRelease(target: string, folder: string, revision: string) {
+  const host = { os: output("uname", "-s"), arch: output("uname", "-m") };
   const wanted = platforms[target];
   if (!wanted) throw new Error(`unknown target ${target}; expected ${Object.keys(platforms).join(", ")}`);
   if (host.os !== wanted.os || host.arch !== wanted.arch) {
     throw new Error(`${target} has to be built on ${wanted.os} ${wanted.arch}, and this is ${host.os} ${host.arch}`);
   }
-  if (process.env.NEFOR_VERSION_OVERRIDE) throw new Error("NEFOR_VERSION_OVERRIDE would give the release a false version");
-  if (capture(["git", "status", "--porcelain"])) throw new Error("commit your changes before packaging");
+  if (output("git", "status", "--porcelain")) throw new Error("commit your changes before packaging");
   const commits = {
-    runtime: capture(["git", "rev-parse", "--verify", "--end-of-options", `${revision}^{commit}`]),
-    producer: capture(["git", "rev-parse", "HEAD"]),
+    runtime: output("git", "rev-parse", "--verify", "--end-of-options", `${revision}^{commit}`),
+    producer: output("git", "rev-parse", "HEAD"),
   };
 
-  mkdirSync(dirname(output), { recursive: true });
-  mkdirSync(output); // Fails if there is one already.
-  const source = join(output, "source");
-  const release = join(output, `nefor-${target}`);
-  run(["git", "worktree", "add", "--detach", source, commits.runtime]);
+  mkdirSync(dirname(folder), { recursive: true });
+  mkdirSync(folder); // Fails if there is one already.
+  const source = join(folder, "source");
+  const release = join(folder, `nefor-${target}`);
+  run("git", "worktree", "add", "--detach", source, commits.runtime);
   try {
-    const binaries = build(target, source, commits.runtime);
-    run(["tools/bundle-release.sh", binaries, release], { env: { ...process.env, NEFOR_RELEASE_SOURCE_ROOT: source } });
+    assemble(source, build(target, source), release);
     if (wanted.os === "Darwin") {
       for (const name of readdirSync(join(release, programs))) {
-        run(["codesign", "--force", "--sign", "-", join(release, programs, name)]);
+        run("codesign", "--force", "--sign", "-", join(release, programs, name));
       }
     }
     finish(release, target, commits);
   } finally {
-    run(["git", "worktree", "remove", "--force", source]);
+    run("git", "worktree", "remove", "--force", source);
   }
 }
 
 if (import.meta.main) {
-  const [target, output, revision = "HEAD"] = Bun.argv.slice(2);
-  if (!target || !output) {
-    console.error("usage: bun tools/package-release.ts TARGET OUTPUT [REVISION]");
+  const [target, folder, revision = "HEAD"] = Bun.argv.slice(2);
+  if (!target || !folder) {
+    console.error("usage: just build package TARGET OUTPUT [REVISION]");
     process.exit(2);
   }
   try {
-    packageRelease(target, resolve(repo, output), revision);
+    packageRelease(target, resolve(folder), revision);
   } catch (error) {
     console.error(`package-release: ${error.message}`);
     process.exit(1);

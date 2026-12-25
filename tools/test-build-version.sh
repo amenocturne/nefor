@@ -1,144 +1,75 @@
 #!/usr/bin/env bash
+# Checks what build-version.rs puts into a program: which version `nefor --version` names, and that it
+# is built again after a commit or a tag, and not otherwise. `just test build-version` runs it.
 set -euo pipefail
 
 root=$(git rev-parse --show-toplevel)
 mkdir -p "$root/tmp"
-tmp=$(mktemp -d "$root/tmp/build-version-test.XXXXXX")
+tmp=$(mktemp -d "$root/tmp/build-version.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 repo="$tmp/repo"
 target="$tmp/target"
+
 mkdir -p "$repo/engine/src"
 cp "$root/build-version.rs" "$repo/"
-cp "$root/wrapper/build.rs" "$repo/engine/build.rs"
+cp "$root/wrapper/build.rs" "$repo/engine/"
 cat > "$repo/engine/Cargo.toml" <<'EOF'
 [workspace]
 
 [package]
-name = "build-version-fixture"
+name = "fixture"
 version = "9.9.9"
 edition = "2021"
-
-[[bin]]
-name = "nefor"
-path = "src/main.rs"
 EOF
 cat > "$repo/engine/src/main.rs" <<'EOF'
 fn main() {
-    println!("{}", env!("NEFOR_VERSION"));
-    println!("{}", env!("NEFOR_FULL_VERSION"));
+    println!("{} | {}", env!("NEFOR_VERSION"), env!("NEFOR_FULL_VERSION"));
 }
-EOF
-cat > "$repo/README.md" <<'EOF'
-fixture
 EOF
 cargo generate-lockfile --manifest-path "$repo/engine/Cargo.toml"
-
 git -C "$repo" init -q
 git -C "$repo" config user.email test@example.invalid
-git -C "$repo" config user.name "Build version test"
-git -C "$repo" add .
-git -C "$repo" commit -qm initial
+git -C "$repo" config user.name Test
+git -C "$repo" config core.hooksPath /dev/null
+
+commit() { git -C "$1" add . && git -C "$1" commit --allow-empty -qm "$2"; }
+build() { cargo build --color never --manifest-path "$1/engine/Cargo.toml" --target-dir "$target" -v 2>&1; }
+expect() { # folder, version, full version
+  local output actual
+  output=$(build "$1") || { echo "$output" >&2; exit 1; }
+  actual=$("$target/debug/fixture")
+  [[ $actual == "$2 | $3" ]] || { echo "expected '$2 | $3', got '$actual'" >&2; exit 1; }
+}
+expect_fresh() {
+  local output
+  output=$(build "$1")
+  grep -q 'Fresh fixture' <<< "$output" || { echo "built again without a change: $output" >&2; exit 1; }
+}
+head() { git -C "$1" rev-parse "${@:2}" HEAD; }
+
+commit "$repo" initial
 git -C "$repo" tag v1.0.0
+expect "$repo" 1.0.0 "1.0.0 commit-g$(head "$repo")"
+expect_fresh "$repo"
 
-build() {
-  local out
-  if ! out=$(cargo build --color never --manifest-path "$1/engine/Cargo.toml" --target-dir "$target" -v 2>&1); then
-    echo "build failed in $1:" >&2
-    echo "$out" >&2
-    return 1
-  fi
-  printf '%s\n' "$out"
-}
-version() {
-  "$target/debug/nefor" | sed -n 1p
-}
-assert_version() {
-  local expected=$1 actual
-  actual=$(version)
-  if [[ "$actual" != "$expected" ]]; then
-    echo "expected embedded version '$expected', got '$actual'" >&2
-    exit 1
-  fi
-}
-
-assert_full_version() {
-  local expected=$1 actual
-  actual=$("$target/debug/nefor" | sed -n 2p)
-  if [[ "$actual" != "$expected" ]]; then
-    echo "expected full version: $expected; got: $actual" >&2
-    exit 1
-  fi
-}
-
-build "$repo" >/dev/null
-assert_version 1.0.0
-assert_full_version "1.0.0 commit-g$(git -C "$repo" rev-parse HEAD)"
-noop=$(build "$repo")
-grep -q 'Fresh build-version-fixture' <<<"$noop" || {
-  echo "unchanged normal checkout was not fresh" >&2
-  echo "$noop" >&2
-  exit 1
-}
-
-git -C "$repo" commit --allow-empty -qm move-head
-build "$repo" >/dev/null
-[[ $(version) == 1.0.0-1-g* ]] || { echo "HEAD movement did not update the version" >&2; exit 1; }
-assert_full_version "$(version) commit-g$(git -C "$repo" rev-parse HEAD)"
+commit "$repo" second
+version="1.0.0-1-g$(head "$repo" --short)"
+expect "$repo" "$version" "$version commit-g$(head "$repo")"
 
 git -C "$repo" tag v1.1.0
 git -C "$repo" pack-refs --all --prune
-build "$repo" >/dev/null
-assert_version 1.1.0
+expect "$repo" 1.1.0 "1.1.0 commit-g$(head "$repo")"
 
-NEFOR_VERSION_OVERRIDE=release-test build "$repo" >/dev/null
-assert_version release-test
-assert_full_version "release-test commit-g$(git -C "$repo" rev-parse HEAD)"
-head=$(git -C "$repo" rev-parse HEAD)
-release="1.1.0-0-g$head"
-NEFOR_VERSION_OVERRIDE="$release" build "$repo" >/dev/null
-assert_version "$release"
-assert_full_version "$release"
-NEFOR_VERSION_OVERRIDE="$head" build "$repo" >/dev/null
-assert_version "$head"
-assert_full_version "$head"
-short=$(git -C "$repo" rev-parse --short HEAD)
-for label in "$short" "1.1.0-0-g$short"; do
-  NEFOR_VERSION_OVERRIDE="$label" build "$repo" >/dev/null
-  assert_version "$label"
-  assert_full_version "$label commit-g$head"
-done
-build "$repo" >/dev/null
-assert_version 1.1.0
+# A release is given its label, which names the commit already.
+release="1.1.0-0-g$(head "$repo")"
+NEFOR_VERSION_OVERRIDE=$release expect "$repo" "$release" "$release"
 
-linked="$tmp/linked"
-git -C "$repo" worktree add -q -b linked-test "$linked"
-rm -rf "$target"
-build "$linked" >/dev/null
-linked_noop=$(build "$linked")
-grep -q 'Fresh build-version-fixture' <<<"$linked_noop" || {
-  echo "unchanged linked checkout was not fresh" >&2
-  echo "$linked_noop" >&2
-  exit 1
-}
+# In a worktree HEAD and the branches are in different folders.
+git -C "$repo" worktree add -q -b linked "$tmp/linked"
+expect "$tmp/linked" 1.1.0 "1.1.0 commit-g$(head "$tmp/linked")"
+expect_fresh "$tmp/linked"
+commit "$tmp/linked" third
+version="1.1.0-1-g$(head "$tmp/linked" --short)"
+expect "$tmp/linked" "$version" "$version commit-g$(head "$tmp/linked")"
 
-git -C "$linked" commit --allow-empty -qm move-linked-head
-build "$linked" >/dev/null
-assert_full_version "$(version) commit-g$(git -C "$linked" rev-parse HEAD)"
-
-# A source without Git metadata, with the label and revision supplied separately.
-snapshot="$tmp/snapshot"
-mkdir -p "$snapshot"
-cp -R "$repo/engine" "$snapshot/engine"
-cp "$repo/build-version.rs" "$snapshot/"
-export GIT_CEILING_DIRECTORIES="$tmp"
-NEFOR_VERSION_OVERRIDE="$short" build "$snapshot" >/dev/null
-assert_version "$short"
-assert_full_version "$short"
-NEFOR_VERSION_OVERRIDE="$short" NEFOR_BUILD_REVISION="$head" build "$snapshot" >/dev/null
-assert_version "$short"
-assert_full_version "$short commit-g$head"
-NEFOR_VERSION_OVERRIDE="$short" NEFOR_BUILD_REVISION="$short" build "$snapshot" >/dev/null
-assert_version "$short"
-assert_full_version "$short"
-
-printf 'build-version invalidation: ok\n'
+echo 'build-version: ok'

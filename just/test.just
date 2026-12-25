@@ -1,145 +1,52 @@
 set working-directory := ".."
 
+rust_tests := "bun --no-env-file tools/rust-tests.ts"
+
 _help:
     @"{{just_executable()}}" --list test
 
-# Check that tests cannot reach the terminal, hang forever or leave processes behind.
-tty-isolation:
-    bun test --no-env-file --timeout 20000 ./tools/run-isolated.test.ts
-
-# Check nefor's exit codes, signals and the terminal it leaves, with a stand-in for the engine.
-wrapper-supervisor:
-    cargo build --quiet -p nefor-wrapper
-    $test_guard bun test --no-env-file --timeout 30000 ./wrapper/tests/supervisor.test.ts
-
-# Verify worktree cleanup against offline scratch repositories only.
-prune-worktrees:
-    bun test --no-env-file --timeout 60000 ./tools/prune-worktrees.test.ts
-
-# Verify source, artifact, and Brew example agent routing with local stubs.
-install-routes:
-    bash tools/test-install-routes.sh
-
-# Run everything that needs no feature. The timeout is in seconds, for each Rust test program.
+# Everything quick. The pre-push hook runs it.
 [parallel]
-default timeout="600": source-prerequisites tty-isolation install-routes package-release docs session-inspector prune-worktrees (_default-cargo timeout)
+default: docs scripts (rust "default")
 
-# One at a time: each of these builds binaries the others run.
-_default-cargo timeout: wrapper-supervisor
-    bun --no-env-file tools/run-cargo-tests.ts default "{{timeout}}"
+# Everything, with the slow Rust tests and the built agent on a screen. CI runs it.
+full: docs scripts build-version
+    #!/usr/bin/env bash
+    set -euo pipefail
+    NEFOR_TEST_REAL_DA=$(bun --no-env-file tools/da.ts)
+    export NEFOR_TEST_REAL_DA
+    {{rust_tests}} full
+    NEFOR_TEST_DA_BINARY=$NEFOR_TEST_REAL_DA $isolated tools/run-tui-scenarios.sh "$PWD"
+    "{{just_executable()}}" check::flows F-status-and-errors F-input-and-skills
 
-# Validate local Markdown links and anchors without network access.
-docs:
-    $test_guard bun tools/check-markdown-links.ts
+# Some Rust tests by name, and what to pass to them: just test rust liveness openai/program -- --nocapture
+[positional-arguments]
+rust *names:
+    @{{rust_tests}} "$@"
 
-# Run the fast confidence set.
-fast:
-    $test_guard bun --no-env-file tools/test-fast.ts
-
-# Exercise the example agent and bundled tools.
+# The example agent, up to a whole workflow, with a script as its model.
 example:
-    bun --no-env-file tools/test-example.ts
+    {{rust_tests}} example_sessions_test example_startup_test example_provider_test example_agentic_workflow_test \
+      example_agentic_cli_test example_lead_workflow_test example_lead_role_test example_mag_kernel_test \
+      example_adapters_test instruction_files_test read_only_tools_test
 
-# Exercise headless startup and sessions with mocks.
-headless: _build-headless
-    bun --no-env-file tools/test-headless.ts
-
-# One engine integration target, including Lua contract harnesses.
-[positional-arguments]
-engine target *args:
-    $test_guard cargo test -p nefor --features full-tests --test "$@"
-
-# One Lua executor integration target: in-process Lua contract harnesses.
-[positional-arguments]
-executor target *args:
-    $test_guard cargo test -p nefor-lua-executor --features full-tests --test "$@"
-
-# The agent's providers in Lua, without sockets or provider calls.
-[positional-arguments]
-provider-lua *args:
-    cargo test -p nefor-lua-executor --test example_provider_test "$@"
-
-# Run the tests of the providers, with local sockets.
+# The model providers, with local sockets.
 provider:
-    bun --no-env-file tools/test-provider.ts
+    {{rust_tests}} openai/program chatgpt/program example_provider_test
 
-# The tests of plugins/openai, or those whose names contain one of the arguments.
-[positional-arguments]
-openai-provider *args:
-    cargo test -p openai-provider --test program -- "$@"
+# The chat and how the terminal draws it.
+tui-chat:
+    {{rust_tests}} nefor-tui/unit screen terminal_termination \
+      frontend_lua_test chat_workflow_controls_test plugin_libs_test
 
-# The tests of plugins/chatgpt, or those whose names contain one of the arguments.
-[positional-arguments]
-chatgpt-provider *args:
-    cargo test -p chatgpt-provider --test program -- "$@"
-
-# Exercise routed web requests against a local endpoint.
-routed-web-e2e:
-    cargo build -p nefor -p nefor-wrapper -p nefor-lua-executor -p tool-gate-plugin -p chatgpt-provider
-    cargo test -p nefor --features full-tests --test routed_web_e2e -- --test-threads=1
-
-# Native TUI receiver, rendering, layout, input, and scrolling.
-tui:
-    $test_guard cargo test -p nefor-tui
-
-# Drive the real agent example through the environment-managed tui-driver.
-tui-scenarios prepared="false":
-    $test_guard bash tools/run-tui-scenarios.sh "{{ justfile_directory() }}" "{{prepared}}"
-
-# Native terminal, stock chat model, and real agent example scenarios.
-tui-all: tui-chat tui-scenarios
-
-# Check stock chat and terminal updates.
-tui-chat: tui
-    $test_guard cargo test -p nefor-lua-executor --test frontend_lua_test --test chat_workflow_controls_test --test plugin_libs_test
-
-# Run everything. The timeout is in seconds, for each Rust test program.
-[positional-arguments]
-full timeout="1800": source-prerequisites tty-isolation wrapper-supervisor install-routes package-release prune-worktrees
-    bun --no-env-file tools/test-full.ts "$@"
-
-# Validate that a built workspace becomes a complete installable distribution.
-[positional-arguments]
-release-bundle prepared="false" binaries="":
-    bun --no-env-file tools/test-release-bundle.ts "$@"
-
-# Deterministic process-level checks kept separate from the fast default suite.
-integration: release-bundle tui-scenarios
-
-# Focused version-stamp invalidation coverage for normal and linked Git worktrees.
+# The version a program says it has, after commits and tags, in a repository made for it.
 build-version:
     tools/test-build-version.sh
 
-# Focused shipped-kernel tests, including graph lowering and deterministic capability execution.
-[positional-arguments]
-mag-kernel *args:
-    cargo test -p mag-plugin --features full-tests --test mag_plugin_full "$@"
+# The links between the documents.
+docs:
+    bun --no-env-file tools/check-markdown-links.ts
 
-# Focused backend and persistence-boundary tests for the session inspector.
-session-inspector:
-    bun test ./tools/session-inspector/server.test.ts
-
-# One MAG plugin integration target; the arguments after it go to the test program.
-[positional-arguments]
-mag target="mag_plugin_default" *args:
-    target="$1"; shift; $test_guard cargo test -p mag-plugin --features full-tests --test "$target" -- "$@"
-
-# The tests of plugins/basic-tools, or those whose names contain one of the arguments.
-[positional-arguments]
-basic-tools *args:
-    $test_guard cargo test -p basic-tools-plugin --test program -- "$@"
-
-# Separate-process canonical compaction acceptance, with deterministic native mock only.
-compaction: _build-headless
-    "{{just_executable()}}" test engine compaction_process
-
-# Bounded prerequisite discovery and failure coverage.
-source-prerequisites:
-    bun test --timeout 20000 ./tools/source-prerequisites.test.ts
-
-# Check what a release archive says about itself, with small stand-in programs.
-package-release:
-    bun test --no-env-file --timeout 60000 ./tools/package-release.test.ts
-
-_build-headless:
-    "{{just_executable()}}" build headless
+# The scripts in tools/.
+scripts:
+    bun test --no-env-file --timeout 60000 ./tools

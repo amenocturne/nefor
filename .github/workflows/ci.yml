@@ -29,40 +29,24 @@ jobs:
         with:
           tool: ripgrep
 
-      - name: Install managed tui-driver
+      - name: Install tui-driver
         run: cargo install --git https://github.com/amenocturne/tui-driver.git --rev 0919a8efb130f5e5784dab227a84550284e08ad4 --locked tui-driver
 
-      - name: Run default deterministic lane
-        run: just test default
-
-      - name: Run full deterministic lane
+      - name: Tests
         run: just test full
 
-      - name: Upload TUI scenario artifacts
+      - name: Keep what failed flows left
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: tui-scenario-artifacts
-          path: tmp/tui-driver-artifacts/
-          if-no-files-found: ignore
-
-      - name: Upload giant resume diagnostics
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: giant-resume-diagnostics
+          name: flows
           path: |
-            tmp/mag-output-admission-*/resume.stdout.json
-            tmp/mag-output-admission-*/resume.stderr.log
-            tmp/mag-output-admission-*/boundary-trace.jsonl
-            tmp/mag-output-admission-*/data/nefor/logs/
+            tmp/check-flows.*
+            tmp/tui-driver-artifacts/
           if-no-files-found: ignore
 
-      - name: cargo clippy
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
-
-      - name: cargo clippy (full-tests targets)
-        run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+      - name: Clippy
+        run: just lint rust
 
       - uses: taiki-e/install-action@v2
         with:

@@ -34,13 +34,10 @@ tempfile = "3"
 [dev-dependencies]
 mag = { workspace = true }
 
-[features]
-full-tests = []
-
 [[test]]
 name = "example_lead_workflow_test"
 path = "tests/example_lead_workflow_test.rs"
-required-features = ["full-tests"]
+test = false
 
 [lints]
 workspace = true
@@ -52,12 +49,12 @@ path = "../examples/nefor-agent/tests/example_startup_test.rs"
 [[test]]
 name = "example_sessions_test"
 path = "../engine/tests/example_sessions_test.rs"
-required-features = ["full-tests"]
+test = false
 
 [[test]]
 name = "agentic_cli_mock_e2e"
 path = "../examples/nefor-agent/tests/agentic_cli_mock_e2e.rs"
-required-features = ["full-tests"]
+test = false
 
 [[test]]
 name = "chat_workflow_controls_test"

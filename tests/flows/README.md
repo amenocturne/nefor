@@ -1,156 +1,91 @@
-# Offline flow checks
+# Flows
 
-Run all flows with `just check flows`, or name a subset, e.g.
-`just check flows F-plain-turn F-sessions`. The runner does not build, install,
-or download dependencies. Prepare these beforehand:
-
-- The checkout's debug binaries (`cargo build --workspace --locked`; add
-  `--offline` if Cargo's cache is ready). `CARGO_TARGET_DIR` can select a
-  different build directory.
-- A local `da` executable at `NEFOR_TEST_DA_BINARY`, plus Bun, Bash, and Git on
-  `PATH`. TUI flows also need the environment's `tui-driver` on `PATH`.
-
-Each frontend gets its own disposable workspace, HOME, sessions, data, and
-TMPDIR, so the runner runs several at the same time (`parallelFrontends` in
-`run.ts`). It prints a frontend's output when that frontend ends; until then it
-is in `<frontend>/output.log` under the run's temp directory. The longest
-scenario sets how long a group takes: put independent checks in a scenario of
-their own instead of adding to a long one. Only the local classifier and mock provider are configured. Failures
-retain logs and driver artifacts under `tmp/check-flows.*`; a successful run
-removes its temp directories.
-
-### Stock lead cache
-
-These exact frontends share a read-only staged example config and classifier
-link. The numbers are expected engine openings per journal, not turn counts:
-
-| Scenario | Frontend | Openings per journal |
-| --- | --- | --- |
-| `F-plain-turn` | TUI and headless | 1 each |
-| `F-compaction` | TUI | 1 |
-| `F-tools`, `F-tools/settlement-inspector` | TUI | 1 each |
-| `F-busy-and-cancel/slash-stop`, `F-busy-and-cancel/sidebar-stop` | TUI | 1 each |
-| `F-sessions` | headless | 2 in the resumed journal, 1 in the separate fresh journal |
-| `F-sessions/large-history` | headless | 4 in one journal |
-| `F-startup` | TUI | 2 in one journal |
-
-When a pack invocation selects any of them, one stock `F-plain-turn` mock CLI
-turn builds the lead from an empty cache with throwaway writable roots. Each
-selected frontend starts with its own read-only copy of that cache, not the
-setup turn's data or journal. No provider, gate, or tool results are copied.
-The runner hard-links the debug binaries once at the start and runs every
-scenario from those links, so a Cargo build that re-links them mid-run cannot
-change the cache key's compiler identity. Keep the checkout runtime, classifier
-target, and config paths unchanged for the whole run: identical contents at a
-different project path are not an equivalent cache key.
-
-In each completed opening, the runner pairs the original stock lead Build and
-its `mag.loaded` reply by request ID between matching session start and end
-rows. A saved reply in a replay frame is not evidence for the new engine.
-The setup must report `MISS`; every opted-in opening must report `HIT` for
-that artifact hash, with zero publication and an unchanged cache copy. The
-headless `F-status-and-errors` error turn still starts empty and must report
-`MISS`. Help, rejected startup, and replay checks that expect no new work are
-not compiler-miss witnesses. These checks are in addition to the unchanged
-scenario assertions, routes, and deadlines.
-
-Opt-in does not propagate to siblings or to other frontends of the same flow.
-In particular, supervised session-switching and host teardown have a different
-launch and lifecycle contract, and in-flight-tool cancellation installs an
-actor callback. Keep those, mutable init/classifier/local-pref fixtures,
-custom loader paths, and authored-workflow cases on their own config and
-initially empty cache. MAG acceptance is separate: its distinct authoring
-projects, explicit `mag.load` paths, and MISS/HIT checks do not use this seed.
-
-## Writing a flow
-
-Put runnable files under `tests/flows/<F-id>/`. An optional `provider.lua`
-can script responses with `libs.mock-provider`; otherwise the shipped demo
-mock answers. A TUI-only flow needs no headless script, and vice versa.
-A flow can put a separate scenario in a named subdirectory, with its own
-disposable workspace and example agent copy. Select it alone as `F-id/scenario`,
-or select `F-id` to run the base scenario and its subdirectories. Assertions
-in a subdirectory still use the parent flow’s statement IDs.
-
-- `tui.json` is an ordinary `tui-driver` script. Use `command.cwd: "."`;
-  the runner launches it from the workspace. Use the repository launcher
-  (`["bash", "tests/tui/run-nefor-under-test.sh"]`) or invoke
-  `"$NEFOR_FLOW_BIN"` through Bash for custom startup. Relative file assertion
-  paths are workspace-relative. Beside the script, `tui-assertions.json`
-  maps each assertion's **1-based** step number (e.g. `"4"`) to its exact
-  flow-spec statement ID (e.g. `"F-plain-turn-03"`). Map text/regex waits and
-  `assert_*` steps. Use `null` for setup, synchronization or harness checks
-  that must pass but do not verify a spec statement; `wait_idle` and `wait_exit` need IDs only when checking
-  product behavior rather than synchronizing the script.
-- `headless.sh` runs with Bash from the workspace. Start with `set -euo pipefail`
-  and `source "$NEFOR_FLOW_ASSERTIONS"`. Use `flow_assert F-id-NN command ...`
-  for every product assertion (a shell function is also a valid command).
-  A headless script that executes no named assertions fails the run.
-- Both frontends receive absolute paths in `NEFOR_FLOW_BIN` (the actual Nefor
-  executable), `NEFOR_FLOW_DIR` (scenario source), `NEFOR_FLOW_WORKSPACE`,
-  `NEFOR_FLOW_DATA`, `NEFOR_FLOW_PROVIDER` (selected mock script), and
-  `NEFOR_FLOW_ASSERTIONS`. Use the workspace for writable fixtures; do not
-  mutate scenario sources. Classifier fixtures may replace the disposable
-  symlink at `NEFOR_FLOW_DA_LINK` before the frontend starts.
-
-### What a flow may depend on
-
-- User-visible contracts: keys, rendered text and ordering, CLI output,
-  exit codes, and documented output files or locations.
-- Documented flags and environment variables.
-- Scripted mock inputs and responses, including fixture-owned synchronization
-  that does not inspect runtime state.
-- MAG source authored for a scenario, and pack setup such as disposable roots,
-  prepared packages, and fixture files.
-
-Do not send or assert on bus messages, inspect internal actor state, or depend
-on private event/session schemas, actor IDs, runtime module paths, or compiled
-MAG envelopes. Keep assertions on the visible behavior rather than how it was
-implemented. Real providers, login, terminal colors, and behavior the mock
-cannot produce need separate checks.
-
-For multi-Esc gestures, put consecutive `type` steps with text
-`"\u001b[27u"` (one CSI-u Escape per step) after a bounded wait for the
-relevant screen state. Wait for the outcome only after all presses. Do not
-use screen idleness to separate keys inside the 600 ms gesture window. Do
-not map an attempted triple press to a product assertion until its outcome
-has been observed.
-
-## Stock launcher hand checks (F-startup-01–03)
-
-The automated pack supplies its own roots, so use the unmodified
-`just run-example nefor-agent` launcher from the checkout for these three checks.
-Prepare the pinned
-classifier in the disposable HOME with the stock launcher's
-`--prepare-packages`; that prerequisite may download the classifier and
-is not part of the offline turn check. If the package is already prepared
-in that same disposable HOME, skip the preparation line.
+A flow uses the built example agent like a person does, in a terminal and from a command line. Its
+model is a script. Nothing reaches the network, a real model or your own config.
 
 ```sh
-mkdir -p tmp
-home=$(mktemp -d "$PWD/tmp/startup-home.XXXXXX")
-run_example() {
-    env -i PATH="$PATH" HOME="$home" \
-        CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}" \
-        CARGO_NET_OFFLINE=true just run-example nefor-agent "$@"
-}
-run_example --prepare-packages
-run_example exec --one-shot --permission-mode auto 'count to 3'
-find "$home/.local/share/nefor-example/sessions" -name '*.jsonl' -size +0c -print
-test -s "$home/.local/share/nefor-example/logs/programs.log"
-test ! -e "$home/.local/share/nefor"
+just check flows                        # all of them
+just check flows F-sessions             # one, with its parts
+just check flows F-sessions/rewind      # one part
 ```
 
-1. **F-startup-01:** The turn exits 0 and prints `1, 2, 3` from the shipped
-   default mock. Do not inject a provider, model, mock script, or credentials.
-2. **F-startup-02:** The `find` command lists a nonempty session file under
-   the example data root; the personal data root does not exist.
-3. **F-startup-03:** The nonempty `logs/programs.log` is under that same example
-   data root.
+This builds nefor first. It needs `tui-driver`, which plays the person in the terminal, and
+the classifier `da` ([Tests](../../docs/testing.md)). When something fails, the screens, logs
+and sessions stay in `tmp/check-flows.*`.
 
-Inspect the artifacts before removing the disposable HOME. Do not pass config,
-data, session, or log overrides: this check is for the stock paths.
+| Flow | What it checks |
+| --- | --- |
+| `F-startup` | Options, mistakes in the settings, signing in; an unpacked release (`installed`) and a checkout (`dev-loader`). |
+| `F-plain-turn` | A question, a tool and an answer; the same with a service that speaks OpenAI's protocol (`openai`). |
+| `F-input-and-skills` | Writing, completion, commands; which skills and instructions the model is told of. |
+| `F-tools` | How calls and results look; their order; a tool that isn't there. |
+| `F-approval` | What runs, what asks and what is refused in each permission mode, also for an agent that may only read. |
+| `F-workflows` | Starting, following, correcting and ending workflows. |
+| `F-busy-and-cancel` | Writing while the agent works, stopping it, and what goes on without it. |
+| `F-sessions` | Resuming, going back, switching, large sessions, another provider or model. |
+| `F-compaction` | Shortening a conversation. |
+| `F-status-and-errors` | The status line, failures of the provider, and bugs in an actor or in the view. |
 
-To check startup order, set `NEFOR_FLOW_GATE_FIRST=1`. The fixture moves the
-gate to the front of the actor list; the same scenarios and assertions run,
-including scenario tool overrides.
+## Writing one
+
+A flow is a folder, and its parts are folders in it. Each has at least one of:
+
+- `tui.json`: what the person sees and does, described below.
+- `headless.sh`: Bash, run in an empty folder. Every command is a check: the first that fails ends the
+  flow. `flow.sh` has helpers such as `answers`.
+
+Beside them can be `provider.lua`, the script of the model (`libs.mock-provider`; without it, the
+example's demo answers), and `fixture.lua`, which changes the running agent (`example-fixture.lua`).
+
+```json
+{
+  "size": [120, 40],
+  "run": "nefor --permission-mode yolo",
+  "steps": [
+    { "see": "mock-model", "within": 30 },
+    { "enter": "Hello" },
+    { "gone": "[thinking" },
+    { "key": "CtrlC", "times": 2 },
+    { "exit": 0 }
+  ]
+}
+```
+
+`run` is Bash, and without it `nefor` is started. `provider` names another script than `provider.lua`.
+A step is one of these:
+
+| Step | |
+| --- | --- |
+| `see`, `gone`, `match` | Waits until a text is on the screen, or isn't, or a regular expression matches. |
+| `idle` | Waits until the screen hasn't changed for so many milliseconds. |
+| `enter`, `paste`, `type` | Pastes a text and presses Enter; only pastes it; types it key by key. |
+| `key` | Presses a key, such as `Tab` or `CtrlC`. |
+| `resize` | Gives the terminal other columns and rows. |
+| `exit` | Waits until the program ends with this code. |
+
+A step waits up to 10 seconds, or `within` so many. `times` repeats it.
+
+Check what a person would notice: text on the screen, output, exit codes, files. Don't look at
+messages on the bus or at names inside the program, which can change without anybody noticing. Each flow has its
+own home, config and folder, and several run at a time, so put independent checks into a part
+of their own instead of making a long one longer.
+
+`NEFOR_FLOW_GATE_FIRST=1 just check flows` starts the actors in another order, which must make no difference.
+
+## By hand
+
+The flows bring their own folders, so nothing here checks the usual ones. In a home that is
+thrown away afterwards:
+
+```sh
+mkdir -p tmp && home=$(mktemp -d "$PWD/tmp/home.XXXXXX")
+agent() {
+    env -i PATH="$PATH" HOME="$home" CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" \
+        RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}" just run-example nefor-agent "$@"
+}
+agent --prepare-packages   # downloads da
+agent exec --one-shot --permission-mode auto 'count to 3'
+```
+
+It prints `1, 2, 3`. The session and `logs/programs.log` are in
+`$home/.local/share/nefor-example`, and `$home/.local/share/nefor` doesn't exist.

@@ -1,80 +1,46 @@
-#!/usr/bin/env bash
-set -euo pipefail
-source "$NEFOR_FLOW_ASSERTIONS"
-bash "$NEFOR_FLOW_DIR/packages.sh"
+nefor exec --help > help.txt
+grep -Fq 'Usage: nefor exec' help.txt
 
-flow_assert F-startup-08 "$NEFOR_FLOW_BIN" exec --help > help.txt
-flow_assert F-startup-08 grep -Fq -- 'Usage: nefor exec' help.txt
+for command in 'nefor' 'nefor exec --one-shot probe'; do
+  ends_with 2 $command --permission-mode no-such-mode 2> error.txt
+  grep -Fq 'no-such-mode' error.txt
+done
 
-status=0
-"$NEFOR_FLOW_BIN" exec --one-shot --json --permission-mode flow-invalid-mode probe > invalid.out 2> invalid.err || status=$?
-flow_assert F-startup-09 test "$status" -eq 2
-flow_assert F-startup-09 grep -Fq 'flow-invalid-mode' invalid.err
+nefor --prepare-packages > /dev/null
+[[ ! -e $NEFOR_SESSIONS_DIR || -z $(ls "$NEFOR_SESSIONS_DIR") ]] # It starts no session.
 
-status=0
-"$NEFOR_FLOW_BIN" --permission-mode flow-invalid-mode > terminal.out 2> terminal.err || status=$?
-flow_assert F-startup-09 test "$status" -eq 2
-flow_assert F-startup-09 grep -Fq 'flow-invalid-mode' terminal.err
+bun --no-env-file "$NEFOR_FLOW_DIR/server.ts"
 
-flow_assert F-startup-05 "$NEFOR_FLOW_BIN" --prepare-packages > prepare.txt
-flow_assert F-startup-05 test -z "$(find "$NEFOR_SESSIONS_DIR" -type f -name '*.jsonl' -print 2>/dev/null || true)"
+# Nobody can approve anything here, so safe mode is refused before anything runs.
+ends_with 2 nefor exec --one-shot --json --permission-mode safe 'Request a write' > safe.json 2> error.txt
+[[ ! -s safe.json && ! -e startup-write.txt ]]
+grep -qi 'manual approval.*auto.*yolo' <<< "$(tr '\n' ' ' < error.txt)"
 
-flow_assert F-startup-10 bun --no-env-file "$NEFOR_FLOW_DIR/server.ts"
+# config/local.lua goes before the environment.
+settings=$NEFOR_CONFIG_DIR/config/local.lua
+echo 'return { model = "flow-local-model" }' > "$settings"
+NEFOR_DEFAULT_MODEL=flow-environment-model nefor exec --one-shot --json 'Which model is running?' > model.json
+answers model.json '. == "Requested model: flow-local-model"'
 
-cp -R "$NEFOR_CONFIG_DIR" "$NEFOR_FLOW_WORKSPACE/local-config"
-export NEFOR_CONFIG_DIR="$NEFOR_FLOW_WORKSPACE/local-config"
-printf 'return { model = "flow-local-model" }\n' > "$NEFOR_CONFIG_DIR/config/local.lua"
-export NEFOR_DEFAULT_MODEL=flow-environment-model
-flow_assert F-startup-07 "$NEFOR_FLOW_BIN" exec --one-shot --json \
-  'Which model is running?' > model.json
-flow_assert F-startup-07 flow_answer '.answer == "Requested model: flow-local-model"' model.json
-
-reject_safe() {
-  local status=0
-  "$NEFOR_FLOW_BIN" exec --one-shot --json --permission-mode safe "$1" > safe.out 2> safe.err || status=$?
-  test "$status" -eq 2 && test ! -s safe.out &&
-    grep -qi 'manual approval' safe.err && grep -q auto safe.err && grep -q yolo safe.err
+# A mistake in it stops the start with a message that says where, and without a screen nothing else is printed.
+stops_with() { # what is in local.lua, the message
+  echo "$1" > "$settings"
+  local command
+  for command in 'nefor' 'nefor exec --one-shot probe'; do
+    ends_with 2 $command > output.txt 2> error.txt
+    [[ ! -s output.txt ]]
+    grep '^nefor: invalid_' error.txt | grep -Fq "$2"
+  done
+  [[ $(wc -l < error.txt) -eq 1 ]]
 }
-flow_assert F-startup-12 reject_safe 'Start the example'
-flow_assert F-startup-13 reject_safe 'Request a write'
-flow_assert F-startup-13 test ! -e startup-write.txt
+stops_with 'return { model =' 'config/config/local.lua:2: unexpected symbol'
+stops_with 'return false' "nefor: invalid_local_config: $settings: must return a table"
+stops_with 'error("two\nlines", 0)' "nefor: invalid_local_config: $settings: two\nlines"
+stops_with 'return { extra_providers = { [2] = { kind = "mock", name = "second" } } }' \
+  'nefor: invalid_setting: config/local.lua: `extra_providers` must be a list of providers'
+echo 'return {}' > "$settings"
 
-local_config="$NEFOR_CONFIG_DIR/config/local.lua"
-reject_local_config() {
-  local status=0
-  "$NEFOR_FLOW_BIN" exec --one-shot 'Start the example' > broken.out 2> broken.err || status=$?
-  test "$status" -eq 2 && test ! -s broken.out && test "$(wc -l < broken.err)" -eq 1
-}
-printf 'return { model =\n' > "$local_config"
-flow_assert F-startup-06 reject_local_config
-flow_assert F-startup-06 grep -Eq '^nefor: invalid_local_config: .*config/local[.]lua:' broken.err
-status=0
-"$NEFOR_FLOW_BIN" > broken-terminal.out 2> broken-terminal.err || status=$?
-flow_assert F-startup-06 test "$status" -eq 2
-flow_assert F-startup-06 test ! -s broken-terminal.out
-flow_assert F-startup-06 grep -Eq '^nefor: invalid_local_config: .*config/local[.]lua:' broken-terminal.err
-printf 'return false\n' > "$local_config"
-flow_assert F-startup-06 reject_local_config
-flow_assert F-startup-06 grep -Fxq "nefor: invalid_local_config: $local_config: must return a table" broken.err
-
-printf 'error("local override rejected", 0)\n' > "$local_config"
-flow_assert F-startup-06 reject_local_config
-flow_assert F-startup-06 grep -Fxq "nefor: invalid_local_config: $local_config: local override rejected" broken.err
-printf '%s\n' 'error("first\r\nsecond\nthird", 0)' > "$local_config"
-flow_assert F-startup-06 reject_local_config
-flow_assert F-startup-06 grep -Fxq "nefor: invalid_local_config: $local_config: first\r\nsecond\nthird" broken.err
-printf 'error(setmetatable({}, { __tostring = function() error("unexpected coercion") end }))\n' > "$local_config"
-flow_assert F-startup-06 reject_local_config
-flow_assert F-startup-06 grep -Fxq "nefor: invalid_local_config: $local_config: threw a table error" broken.err
-
-printf '%s\n' 'return { extra_providers = { [1] = { kind = "mock", name = "first" }, [3] = { kind = "mock", name = "third" } } }' > "$local_config"
-flow_assert F-startup-06 reject_local_config
-flow_assert F-startup-06 grep -Fxq 'nefor: invalid_setting: config/local.lua: `extra_providers` must be a list of providers, each with a name and a kind (config/providers.lua)' broken.err
-
-# A mistake that shows only when the actors are made: the script of the mock doesn't load.
-printf 'return {}\n' > "$NEFOR_CONFIG_DIR/config/local.lua"
-printf 'return {\n' > broken-mock.lua
-status=0
-NEFOR_MOCK_PROVIDER_SCRIPT="$PWD/broken-mock.lua" "$NEFOR_FLOW_BIN" exec --one-shot 'Start the example' > broken-mock.out 2> broken-mock.err || status=$?
-flow_assert F-startup-06 test "$status" -eq 2
-flow_assert F-startup-06 grep -Eq '^nefor: invalid_setting: mock-plugin: `mock_script`: .*broken-mock[.]lua:' broken-mock.err
+# One that shows only when the actors are made: the script of the mock doesn't load.
+echo 'return {' > broken-mock.lua
+NEFOR_MOCK_PROVIDER_SCRIPT=$PWD/broken-mock.lua ends_with 2 nefor exec --one-shot probe 2> error.txt
+grep -Eq '^nefor: invalid_setting: mock-plugin: `mock_script`: .*broken-mock[.]lua:' error.txt

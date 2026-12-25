@@ -63,31 +63,17 @@ end
 
 local function problem(code, message) return nil, { code = code, message = message } end
 
--- The path of one of nefor's programs. Where they are depends on how nefor was installed
--- (`layout`): `just install all` puts them under the home folder, and every other way
--- ships them beside the engine.
-function M.program(layout, name)
-  local folder, remedy
-  if layout == "user-install" then
-    local home = os.getenv("HOME")
-    if not home or home:sub(1, 1) ~= "/" then
-      return problem("nefor_executable_root", "The user install needs an absolute HOME to locate its installed plugins.")
-    end
-    folder, remedy = home .. "/.local/share/nefor/bin", "Reinstall the matching engine and plugins with 'just install all'."
-  elseif layout == "distribution" then
-    local running, err = engine.executable()
-    folder = running and running:match("^(.*)/[^/]+$")
-    if not folder then
-      return problem("nefor_executable_root",
-        "Cannot locate shipped plugins from the running engine: " .. (err or running or "path unavailable") .. ".")
-    end
-    remedy = "Reinstall the matching engine and its shipped plugins together."
-  else
-    return problem("nefor_executable_root", "Unknown Nefor executable layout: " .. tostring(layout))
+-- The path of one of nefor's programs. Every way to install nefor puts them beside the engine.
+function M.program(name)
+  local running, err = engine.executable()
+  local folder = running and running:match("^(.*)/[^/]+$")
+  if not folder then
+    return problem("nefor_executable_root", "Cannot find the folder of the running engine: " .. (err or running))
   end
   local path = folder .. "/" .. name
   if fs.is_executable(path) then return path end
-  return problem("nefor_executable_missing", "Missing or non-executable Nefor binary " .. path .. ". " .. remedy)
+  return problem("nefor_executable_missing",
+    "Missing or non-executable Nefor binary " .. path .. ". Reinstall the matching engine and its shipped plugins together.")
 end
 
 return M

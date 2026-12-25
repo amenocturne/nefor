@@ -7,7 +7,6 @@
 -- local directory used as it is (a checkout you are working on). `package`
 -- below picks one; init.lua passes the local directories it wants used.
 local nefor_commit = nil -- installed nefor commit
-local nefor_layout = "distribution" -- installed executable layout
 local nefor_repo = "https://github.com/amenocturne/nefor.git"
 local mag_commit = "6366c3ef7d6495c143b7b9b8a025afcf687223b7"
 local da_version = "0.3.0"
@@ -53,7 +52,6 @@ end
 
 return function(checkouts)
   return {
-    executable_layout = nefor_layout,
     nefor = package({ name = "nefor", repo = nefor_repo, pin = { kind = "commit", value = nefor_commit } }, checkouts.nefor),
     mag = package({ name = "mag", repo = "https://github.com/amenocturne/mag.git", pin = { kind = "commit", value = mag_commit } }, checkouts.mag),
     da = package({ name = "da", repo = "https://github.com/amenocturne/da.git", pin = { kind = "tag", value = "v" .. da_version }, build = build_da }, checkouts.da),

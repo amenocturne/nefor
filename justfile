@@ -1,16 +1,16 @@
 # Away from the terminal, with a time limit, and with nothing left running afterwards.
-export test_guard := "bun --no-env-file tools/run-isolated.ts"
+export isolated := "bun --no-env-file tools/run-isolated.ts"
 
 _help:
     @"{{just_executable()}}" --list
 
-# Run deterministic lanes or focused tests.
+# Run tests.
 mod test 'just/test.just'
 
 # Check the checkout before committing.
 mod check 'just/check.just'
 
-# Install the runtime or example config.
+# Install the programs or the example agent.
 mod install 'just/install.just'
 
 # Find Rust, Lua or dependency issues.
@@ -22,11 +22,8 @@ mod diagnostics 'just/diagnostics.just'
 # Format source files.
 mod fmt 'just/fmt.just'
 
-# Build binaries and distribution archives.
+# Build programs and distribution archives.
 mod build 'just/build.just'
-
-# Prepare dependencies and test helpers.
-mod prepare 'just/prepare.just'
 
 # Build this checkout and run an example by its folder name: just run-example room
 [positional-arguments]
@@ -34,15 +31,11 @@ mod prepare 'just/prepare.just'
 run-example *args:
     @bun --no-env-file tools/run-example.ts "$@"
 
-# Remove clean landed worktrees; preview with --dry-run.
+# Free the space of worktrees nobody uses and remove the landed ones; preview with --dry-run.
 [positional-arguments]
 prune-worktrees *args:
-    @BUN_RUNTIME_TRANSPILER_CACHE_PATH=0 bun --no-env-file "{{justfile_directory()}}/tools/prune-worktrees.ts" "$@"
+    @bun --no-env-file "{{justfile_directory()}}/tools/prune-worktrees.ts" "$@"
 
-# Browse aggregate byte anatomy for sessions in the resolved Nefor data directory.
-inspect-sessions host="127.0.0.1" port="3939":
+# See in the browser what the saved sessions are made of. Port 0 takes a free one.
+inspect-sessions host="127.0.0.1" port="0":
     NEFOR_SESSION_INSPECTOR_HOST={{host}} NEFOR_SESSION_INSPECTOR_PORT={{port}} bun tools/session-inspector/server.ts
-
-# Print the workspace package version from Cargo.toml.
-version:
-    @cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name=="nefor") | .version'

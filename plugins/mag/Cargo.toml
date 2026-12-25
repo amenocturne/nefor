@@ -31,9 +31,6 @@ git-worktree-plugin = { path = "../git-worktree" }
 nefor-lua-executor = { path = "../../executor" }
 tempfile = "3"
 
-[features]
-full-tests = []
-
 [[test]]
 name = "mag_plugin_default"
 path = "tests/mag_plugin_default.rs"
@@ -41,32 +38,32 @@ path = "tests/mag_plugin_default.rs"
 [[test]]
 name = "mag_plugin_full"
 path = "tests/mag_plugin_full.rs"
-required-features = ["full-tests"]
+test = false
 
 [[test]]
 name = "acceptance"
 path = "tests/acceptance.rs"
-required-features = ["full-tests"]
+test = false
 
 [[test]]
 name = "chatgpt_tools_e2e"
 path = "tests/chatgpt_tools_e2e.rs"
-required-features = ["full-tests"]
+test = false
 
 [[test]]
 name = "lead_turn"
 path = "tests/lead_turn.rs"
-required-features = ["full-tests"]
+test = false
 
 [[test]]
 name = "mag_corpus"
 path = "tests/mag_corpus.rs"
-required-features = ["full-tests"]
+test = false
 
 [[test]]
 name = "structured_provider_e2e"
 path = "tests/structured_provider_e2e.rs"
-required-features = ["full-tests"]
+test = false
 
 [[test]]
 name = "compaction_bridge"

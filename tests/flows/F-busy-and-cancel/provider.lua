@@ -32,7 +32,7 @@ end
 local function held_until(columns, response)
   local deadline, width = os.time() + 60, nil
   repeat
-    nefor.spawn { command = { '/bin/sh', '-c', 'stty size < "$NEFOR_BUSY_TTY"' },
+    nefor.spawn { command = { '/bin/sh', '-c', 'stty size < "$NEFOR_FLOW_TTY"' },
       on_stdout = function(line) width = tonumber(line:match('%d+%s+(%d+)')) end, on_exit = function() end }
     mock.sleep(25)
     if width == columns then return response end

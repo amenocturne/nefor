@@ -1,7 +1,7 @@
 local mock = require('libs.mock-provider')
 local root = assert(os.getenv('NEFOR_FLOW_DIR'))
 local gestures = dofile(root .. '/../gestures.lua')
-local reopened = os.getenv('NEFOR_COLD_FLOW_STAGE') == 'reopened'
+local reopened = os.getenv('NEFOR_FLOW_REOPENED') == '1'
 local fresh = 'Human input after cold reopen'
 local interrupted = 'Interrupt just before cold reopen'
 local prefix = 'Accepted prefix before cold reopen'

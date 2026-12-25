@@ -5,13 +5,11 @@ How to build nefor and make an archive to give to others. To install it for your
 
 ## What has to be there
 
-- Linux or macOS with Bash, Git and a C compiler (`cc`): on Debian `build-essential git jq`, on
+- Linux or macOS with Bash, Git and a C compiler (`cc`): on Debian `build-essential git`, on
   macOS Apple's command-line developer tools. Debian's own Rust can be too old.
-- Current [Rust](https://rustup.rs), [Just](https://just.systems) and [Bun](https://bun.sh), and
-  jq, with which the installers list nefor's programs.
+- Current [Rust](https://rustup.rs), [Just](https://just.systems) and [Bun](https://bun.sh).
 
-`just check source-install` says what is missing. It installs and downloads nothing, and both
-installers run it first. CMake isn't needed: aws-lc-sys, which has the cryptography, is
+CMake isn't needed: aws-lc-sys, which has the cryptography, is
 built with the C compiler alone on these systems. When compiling for another system, or
 with other options of that library, it may want more.
 
@@ -49,9 +47,8 @@ The programs find each other beside their real path, so the folder can be anywhe
 linked to. On macOS they are signed ad hoc: that shows that they are unchanged, not
 who made them. `da` and MAG aren't in the archive, so the first start needs the network.
 
-`just test package-release` checks the metadata, the checksums and that programs with
-libraries other Macs don't have are refused. `tools/test-release-bundle.sh` checks
-the folders.
+`just test scripts` checks the archive and that programs with libraries other Macs don't have are
+refused, and `just check flows F-startup/installed` that the agent runs from such a folder.
 
 ## A release
 

@@ -258,7 +258,7 @@ fn advertisement_gate_lua_dispatcher_client_and_outer_result_run_cross_process()
     for binary in [&engine, &gate, &provider] {
         assert!(
             binary.is_file(),
-            "missing {}; run `just test routed-web-e2e`",
+            "missing {}; run `just build tests`",
             binary.display()
         );
     }

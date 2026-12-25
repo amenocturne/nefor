@@ -7,7 +7,7 @@ config. Updating the programs never touches the config.
 
 ## From a checkout
 
-You need Linux or macOS, Git, a C compiler, jq, and current versions of
+You need Linux or macOS, Git, a C compiler, and current versions of
 [Rust](https://rustup.rs), [Just](https://just.systems) and [Bun](https://bun.sh).
 
 ```sh

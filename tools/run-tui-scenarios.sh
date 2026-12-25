@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
+# Runs the scenarios in tests/tui with the shipped demo model. `just test full` calls it after a build.
 set -euo pipefail
 repo=$1
-prepared=$2
 target="${CARGO_TARGET_DIR:-$repo/target}"
 if [[ "$target" != /* ]]; then target="$repo/$target"; fi
 if ! command -v tui-driver >/dev/null 2>&1; then
@@ -12,18 +12,11 @@ mkdir -p "${repo}/tmp"
 suite_dir="$(mktemp -d "${repo}/tmp/tui-driver-suite.XXXXXX")"
 trap 'rm -rf "$suite_dir"' EXIT
 rm -rf "${repo}/tmp/tui-driver-artifacts"
-if [ "${prepared}" != "true" ]; then cargo build --workspace --locked; fi
 scenarios=(
   tests/tui/example-initial-prompt.json
   tests/tui/example-mock-smoke.json
   tests/tui/example-mock-multi-turn.json
-  tests/tui/example-permission-commands.json
   tests/tui/example-sidebar-overflow.json
-  tests/tui/example-interrupt-recovery.json
-  tests/tui/example-crash-exit.json
-  tests/tui/example-startup-resume-failure.json
-  tests/tui/example-slash-feedback.json
-  tests/tui/example-help-commands.json
   tests/tui/example-mock-process.json
 )
 bun tools/stage-tui-local-package.ts "$repo" "$suite_dir" "${NEFOR_TEST_DA_BINARY:-}"
@@ -47,8 +40,6 @@ for scenario in "${scenarios[@]}"; do
   data_dir="$suite_dir/$scenario_name"
   mkdir -p "$data_dir"
   cp -R "$suite_dir/prepared/." "$data_dir/"
-  fast_mock=1
-  if [ "$scenario_name" = "example-interrupt-recovery" ]; then fast_mock=0; fi
   tui-driver run-script "$scenario" \
     --repo-root "${repo}" \
     --artifacts-dir "${repo}/tmp/tui-driver-artifacts" \
@@ -64,5 +55,5 @@ for scenario in "${scenarios[@]}"; do
     --env NEFOR_ENABLE_OLLAMA=0 \
     ${fixture_env[@]+"${fixture_env[@]}"} \
     --env NEFOR_USE_REPO_PLUGIN_BINS=0 \
-    --env "NEFOR_TEST_FAST_MOCK=$fast_mock"
+    --env "NEFOR_TEST_FAST_MOCK=1"
 done

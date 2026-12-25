@@ -3,21 +3,18 @@ set working-directory := ".."
 _help:
     @"{{just_executable()}}" --list build
 
-# Build only the deterministic headless example agent's runtime processes.
-headless:
-    cargo build -p nefor -p nefor-wrapper -p nefor-lua-executor -p mag-plugin -p tool-gate-plugin -p basic-tools-plugin -p git-worktree-plugin -p chatgpt-provider -p openai-provider
+# Every program and test. After it, NEFOR_TESTS_BUILT=1 runs tests without building (see docs/testing.md).
+tests:
+    bun --no-env-file tools/rust-tests.ts build
 
 # Release build of the whole workspace into target/release/.
 release:
     cargo build --workspace --release
 
-# Remove the entire target/ directory. Next build is a full cold compile.
-clean:
-    cargo clean
-
 # Build and archive a native runtime from a committed revision into an absent directory.
+[positional-arguments]
 package target output revision="HEAD":
-    bun --no-env-file tools/package-release.ts "{{target}}" "{{output}}" "{{revision}}"
+    bun --no-env-file tools/package-release.ts "$@"
 
 # Build a dependency-only Cargo target for new worktrees (macOS).
 [positional-arguments]
@@ -28,9 +25,8 @@ seed directory:
     export CARGO_TARGET_DIR="$(cd "$1" && pwd)/dependencies"
     cargo build --workspace --locked
     # Local executables and build scripts embed checkout paths and Git state.
-    packages=$(cargo metadata --locked --format-version 1 --no-deps | bun --no-env-file -e 'for (const p of (await Bun.stdin.json()).packages) console.log(p.name)')
     args=()
-    while read -r name; do args+=(-p "$name"); done <<< "$packages"
+    while read -r name; do args+=(-p "$name"); done < <(cargo metadata --locked --no-deps --format-version 1 | jq -r '.packages[].name')
     cargo clean --locked "${args[@]}"
     mv "$CARGO_TARGET_DIR" "$1/ready"
 

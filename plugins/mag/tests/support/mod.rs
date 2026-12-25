@@ -46,7 +46,7 @@ pub(crate) fn require_prepared_binaries(
 
     assert!(
         missing.is_empty(),
-        "{test_target} requires prepared runtime binaries in the active Cargo target. Missing: {}. Run `just prepare mag-e2e` with the same CARGO_TARGET_DIR, then retry the test.",
+        "{test_target} requires prepared runtime binaries in the active Cargo target. Missing: {}. Run `just build tests` with the same CARGO_TARGET_DIR, then retry the test.",
         missing.join(", ")
     );
     binaries

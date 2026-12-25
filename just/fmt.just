@@ -5,7 +5,7 @@ _help:
 
 # Rust formatting check only.
 check:
-    $test_guard cargo fmt --all --check
+    $isolated cargo fmt --all --check
 
 # Format Rust without touching unrelated Markdown files.
 rust:

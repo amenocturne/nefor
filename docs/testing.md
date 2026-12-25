@@ -2,10 +2,12 @@
 
 | Command | What it runs |
 | --- | --- |
-| `just check default` | Formatting, lints, documentation and the fast tests. Run it before a commit. |
-| `just test default` | Everything that needs no feature. The pre-push hook runs it. |
-| `just test full` | Also the slow Rust tests (feature `full-tests`) and the checks of the built program. |
+| `just check default` | Formatting, lints and `just test default`. Run it before a commit. |
+| `just test default` | Everything quick. The pre-push hook runs it. |
+| `just test full` | Also the slow Rust tests and the built agent on a screen. CI runs it. |
+| `just test rust NAME...` | Some Rust tests: `just test rust liveness openai/program -- --nocapture`. |
 | `just test` | Lists the recipes for one part, such as `just test provider`. |
+| `just check flows` | The built agent, used like a person does. |
 
 ## Where a new test goes
 
@@ -15,14 +17,26 @@
   An installed agent doesn't have this folder.
 - What `nefor` does as a whole, seen from outside: a flow in
   [`tests/flows/`](../tests/flows/README.md).
-- A slow Rust test gets `required-features = ["full-tests"]` in its `Cargo.toml`. Nothing else has to
-  know of it.
+- A slow Rust test gets `test = false` in its `Cargo.toml`. A bare `cargo test` leaves it out, and
+  `just test full` runs it. Nothing else has to know of it.
 - A test that isn't a Cargo target gets a recipe in `just/test.just`, and is added to
   `default` there.
 
-`tools/run-cargo-tests.ts` builds the Rust tests once and runs several programs at a time, in
-`just test full` one at a time, because some measure time. After a failure the others still run,
-and the failed ones are named at the end. The `timeout` of a recipe is the limit in seconds for one program.
+`tools/rust-tests.ts` builds the Rust tests once and runs several programs at a time, the slow
+ones alone, because some measure time. After a failure the others still run, and the
+failed ones are named at the end.
+
+## Several test commands at a time
+
+Cargo puts the programs into `target/debug` anew with every build, even when nothing changed. A
+test that starts one at that moment fails. So build once, and tell the commands that run
+beside each other not to build:
+
+```sh
+just build tests
+NEFOR_TESTS_BUILT=1 just test rust liveness &
+NEFOR_TESTS_BUILT=1 just check flows F-sessions
+```
 
 ## Tests can't reach your terminal
 
@@ -44,13 +58,11 @@ bun tools/run-isolated.ts --limit 600 cargo test -p nefor-tui
 
 ## Without the network
 
-Tests download nothing and use no model. Two things have to be there before:
+Tests use no model and download nothing, with one exception. Two things have to be there before:
 
-- **`da`**, the classifier of commands. `just test full` downloads the release that
-  `examples/nefor-agent/config/packages.lua` names, checks it and keeps it in
-  `~/.cache/nefor-test`; `NEFOR_TEST_REAL_DA` names another one. `just check flows` takes it from
-  `NEFOR_TEST_DA_BINARY`. So do the scenarios in the terminal (`just test tui-all`), which
-  otherwise install it like a first start does, before their clocks run.
+- **`da`**, the classifier of commands. `just test full` and `just check flows` download the release
+  that `examples/nefor-agent/config/packages.lua` names once, check it and keep it in
+  `~/.cache/nefor-test`; `NEFOR_TEST_REAL_DA` names another one.
 - **MAG**, at the commit in `config/packages.lua`, which Cargo has fetched for the build.
 
 The example's tests run the real program with its real plugins, on a copy of the config. Only the model is a

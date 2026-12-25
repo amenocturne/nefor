@@ -1,155 +1,28 @@
 {
-  "name": "F-sessions-rewind",
-  "command": {
-    "argv": [
-      "bash",
-      "-c",
-      "exec bash \"$NEFOR_DEV_DIR/tests/tui/run-nefor-under-test.sh\" --supervised"
-    ],
-    "cwd": ".",
-    "cols": 150,
-    "rows": 36
-  },
+  "size": [150, 36],
   "steps": [
-    {
-      "kind": "wait_text",
-      "text": "SAFE │ mock-model",
-      "timeout_ms": 30000
-    },
-    {
-      "kind": "paste",
-      "text": "Keep the first page"
-    },
-    {
-      "kind": "key",
-      "key": "Enter"
-    },
-    {
-      "kind": "wait_regex",
-      "regex": "(?s)First page saved[.].*tok/s",
-      "timeout_ms": 30000
-    },
-    {
-      "kind": "paste",
-      "text": "Write the old ending"
-    },
-    {
-      "kind": "key",
-      "key": "Enter"
-    },
-    {
-      "kind": "wait_regex",
-      "regex": "(?m)^Original ending[.] *│[^\\n]*\\n(?:^ *│[^\\n]*\\n)?^▣ mock-model · [^\\n]* tok/s[^\\n]*\\n[^\\n]*\\n^╭─+╮[^\\n]*\\n^│ +│[^\\n]*\\n^╰─+╯[^\\n]*\\n^SAFE │ mock-model",
-      "timeout_ms": 30000
-    },
-    {
-      "kind": "wait_text",
-      "text": "○ idle lead",
-      "timeout_ms": 10000
-    },
-    {
-      "kind": "type",
-      "text": "\u001b[27u"
-    },
-    {
-      "kind": "type",
-      "text": "\u001b[27u"
-    },
-    {
-      "kind": "wait_text",
-      "text": "rewind to a prompt",
-      "timeout_ms": 10000
-    },
-    {
-      "kind": "key",
-      "key": " "
-    },
-    {
-      "kind": "wait_regex",
-      "regex": "(?m)^│ *Write the old ending +│[^\\n]*\\n╰[^\\n]*\\nRewound to before this prompt",
-      "timeout_ms": 15000
-    },
-    {
-      "kind": "wait_not_text",
-      "text": "Original ending.",
-      "timeout_ms": 10000
-    },
-    {
-      "kind": "paste",
-      "text": " instead"
-    },
-    {
-      "kind": "key",
-      "key": "Enter"
-    },
-    {
-      "kind": "wait_regex",
-      "regex": "(?s)Revised ending[.].*tok/s",
-      "timeout_ms": 30000
-    },
-    {
-      "kind": "paste",
-      "text": "/new"
-    },
-    {
-      "kind": "key",
-      "key": "Enter"
-    },
-    {
-      "kind": "wait_not_text",
-      "text": "Revised ending.",
-      "timeout_ms": 30000
-    },
-    {
-      "kind": "paste",
-      "text": "/resume"
-    },
-    {
-      "kind": "key",
-      "key": "Enter"
-    },
-    {
-      "kind": "wait_text",
-      "text": "resume a session",
-      "timeout_ms": 30000
-    },
-    {
-      "kind": "key",
-      "key": "Enter"
-    },
-    {
-      "kind": "wait_text",
-      "text": "Revised ending.",
-      "timeout_ms": 30000
-    },
-    {
-      "kind": "paste",
-      "text": "Check the saved branch"
-    },
-    {
-      "kind": "key",
-      "key": "Enter"
-    },
-    {
-      "kind": "wait_text",
-      "text": "Only the revised branch survived resume.",
-      "timeout_ms": 30000
-    },
-    {
-      "kind": "paste",
-      "text": "/quit"
-    },
-    {
-      "kind": "key",
-      "key": "Enter"
-    },
-    {
-      "kind": "wait_exit",
-      "timeout_ms": 10000
-    },
-    {
-      "kind": "assert_exit_code",
-      "expected": 0
-    }
+    { "see": "SAFE │ mock-model", "within": 30 },
+    { "enter": "Keep the first page" },
+    { "match": "(?s)First page saved[.].*tok/s", "within": 30 },
+    { "enter": "Write the old ending" },
+    { "match": "(?m)^Original ending[.] *│[^\\n]*\\n(?:^ *│[^\\n]*\\n)?^▣ mock-model · [^\\n]* tok/s[^\\n]*\\n[^\\n]*\\n^╭─+╮[^\\n]*\\n^│ +│[^\\n]*\\n^╰─+╯[^\\n]*\\n^SAFE │ mock-model", "within": 30 },
+    { "see": "○ idle lead" },
+    { "type": "\u001b[27u", "times": 2 },
+    { "see": "rewind to a prompt" },
+    { "key": " " },
+    { "match": "(?m)^│ *Write the old ending +│[^\\n]*\\n╰[^\\n]*\\nRewound to before this prompt", "within": 15 },
+    { "gone": "Original ending." },
+    { "enter": " instead" },
+    { "match": "(?s)Revised ending[.].*tok/s", "within": 30 },
+    { "enter": "/new" },
+    { "gone": "Revised ending.", "within": 30 },
+    { "enter": "/resume" },
+    { "see": "resume a session", "within": 30 },
+    { "key": "Enter" },
+    { "see": "Revised ending.", "within": 30 },
+    { "enter": "Check the saved branch" },
+    { "see": "Only the revised branch survived resume.", "within": 30 },
+    { "enter": "/quit" },
+    { "exit": 0 }
   ]
 }

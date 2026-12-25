@@ -15,7 +15,7 @@ local hold = 'Hold the lead before collecting'
 local collection_phase
 
 local function apply(spec)
-  local tty = assert(os.getenv('NEFOR_BUSY_TTY'))
+  local tty = assert(os.getenv('NEFOR_FLOW_TTY'))
   assert(tty:match('^/dev/[%w/]+$'), 'expected fixture PTY path')
   local function resize_gate(name, width)
     local poll = ('until test "$(stty size < %s | awk \'{print $2}\')" = %d; do sleep 0.05; done')

@@ -1,21 +1,12 @@
-#!/usr/bin/env bash
-set -euo pipefail
-source "$NEFOR_FLOW_ASSERTIONS"
+mkdir origin elsewhere
+(cd origin && NEFOR_DEFAULT_MODEL=opening-model nefor exec --one-shot --json 'Save the copper lantern') > seed.json
+answers seed.json 'endswith("Model: opening-model")'
+session=$(session_of seed.json)
 
-mkdir session-origin session-relocated
-(
-  cd session-origin
-  NEFOR_DEFAULT_MODEL=opening-model "$NEFOR_FLOW_BIN" exec --one-shot --json \
-    'Save the copper lantern'
-) > seed.json
-session_id=$(flow_session seed.json)
-flow_answer '.answer | endswith("Model: opening-model")' seed.json
-cd session-relocated
-flow_assert F-sessions-04 "$NEFOR_FLOW_BIN" exec --one-shot --json resume "$session_id" \
-  'Recall the saved item' > resumed.json
-flow_assert F-sessions-04 flow_answer '.answer | startswith("Recalled copper lantern once.")' resumed.json
-flow_assert F-sessions-05 test "$(flow_session resumed.json)" = "$session_id"
-flow_assert F-sessions-07 flow_answer '.answer | endswith("Origin: session-origin")' resumed.json
-flow_assert F-sessions-06 flow_answer '.answer | contains("Model: opening-model.")' resumed.json
-"$NEFOR_FLOW_BIN" exec --one-shot --json 'Save the copper lantern' > fresh.json
-flow_answer '.answer | endswith("Model: mock-model")' fresh.json
+# In another folder and with another default model, a resumed session keeps its own.
+cd elsewhere
+nefor exec --one-shot --json resume "$session" 'Recall the saved item' > resumed.json
+answers resumed.json '. == "Recalled copper lantern once. Model: opening-model. Origin: origin"'
+[[ $(session_of resumed.json) == "$session" ]]
+nefor exec --one-shot --json 'Save the copper lantern' > fresh.json
+answers fresh.json 'endswith("Model: mock-model")'

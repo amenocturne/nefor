@@ -5,9 +5,10 @@ ast_grep := "uvx --from ast-grep-cli==0.51.4 ast-grep"
 _help:
     @"{{just_executable()}}" --list lint
 
-# Clippy across the workspace with warnings promoted to errors — matches CI.
+# Clippy with warnings as errors. The second run is for the slow tests, which --all-targets leaves out.
 rust:
     cargo clippy --workspace --all-targets --locked -- -D warnings
+    cargo clippy --workspace --test '*' --locked -- -D warnings
 
 # ast-grep calls every `ast-grep-ignore` in Lua unused, also those it needs, so that report is off.
 # Lint Lua files with selene and with our own rules in lint/rules.

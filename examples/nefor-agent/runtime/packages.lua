@@ -89,7 +89,7 @@ return function(root, checkouts, only_install)
   function packages.programs(names)
     local paths = {}
     for _, name in ipairs(names) do
-      local path, program_err = host.program(wanted.executable_layout, name)
+      local path, program_err = host.program(name)
       if not path then return nil, program_err end
       paths[name] = path
     end

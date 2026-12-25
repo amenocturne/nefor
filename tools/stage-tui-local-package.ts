@@ -14,7 +14,7 @@ if (binary) {
   symlinkSync(realpathSync(binary), join(packageRoot, "bin", "da"));
   writeFileSync(join(suite, "local-da-fixture.lua"), localClassifierFixture(packageRoot));
 }
-for (const name of ["example-initial-prompt", "example-mock-smoke", "example-mock-multi-turn", "example-permission-commands", "example-sidebar-overflow", "example-interrupt-recovery"]) {
+for (const name of ["example-initial-prompt", "example-mock-smoke", "example-mock-multi-turn", "example-sidebar-overflow"]) {
   const scenario = JSON.parse(readFileSync(join(repo, "tests/tui", `${name}.json`), "utf8"));
   scenario.command.argv = scenario.command.argv.map((arg: string) => arg.replaceAll("NEFOR_CONFIG_DIR=$PWD/examples/nefor-agent", `NEFOR_CONFIG_DIR=${JSON.stringify(config)}`));
   writeFileSync(join(suite, `${name}.json`), JSON.stringify(scenario));

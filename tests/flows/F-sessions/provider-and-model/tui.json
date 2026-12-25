@@ -1,0 +1,24 @@
+{
+  "size": [150, 42],
+  "run": "source \"$NEFOR_FLOW_DIR/launch.sh\"",
+  "steps": [
+    { "see": "SAFE │ prior-model", "within": 15 },
+    { "enter": "Before switching provider" },
+    { "see": "Answer 2 from prior-model" },
+    { "enter": "/model effortless effortless-model" },
+    { "see": "SAFE │ effortless-model" },
+    { "enter": "After switching provider" },
+    { "see": "Answer 4 from effortless-model" },
+    { "enter": "/quit" },
+    { "see": "Only the session file is left" },
+    { "resize": [151, 42] },
+    { "see": "Before switching provider", "within": 15 },
+    { "see": "Answer 4 from effortless-model" },
+    { "see": "SAFE │ effortless-model" },
+    { "gone": "effortless-model · high" },
+    { "enter": "Continue the reopened session" },
+    { "see": "Answer 6 from effortless-model" },
+    { "enter": "/quit" },
+    { "exit": 0 }
+  ]
+}

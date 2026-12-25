@@ -3,23 +3,24 @@ set working-directory := ".."
 _help:
     @"{{just_executable()}}" --list check
 
-# Run pre-commit checks and fast tests.
+# What to run before a commit.
 default: static
-    "{{just_executable()}}" test::docs test::fast test::tty-isolation
+    "{{just_executable()}}" test::default
 
-# The part of `default` that `just test default` doesn't also run.
+# The part of `default` that runs no tests: formatting, lints and the engine boundary.
 static: engine-boundary
     "{{just_executable()}}" fmt::check lint::rust lint::lua
 
 # Keep Lua and config loading out of the engine.
 engine-boundary:
-    bun --no-env-file tools/check-engine-boundary.ts
+    #!/usr/bin/env bash
+    set -euo pipefail
+    packages=$(cargo tree --locked -p nefor --all-features --target all -e normal,build,dev --prefix none)
+    if grep '^mlua' <<< "$packages"; then echo 'The engine must not depend on mlua.' >&2; exit 1; fi
+    if grep -rnF init.lua engine/src; then echo 'The engine must not load a config.' >&2; exit 1; fi
 
-# Run the offline black-box flow pack (see tests/flows/README.md).
+# See and use the built agent like a person does (tests/flows/README.md): just check flows F-sessions
 [positional-arguments]
-flows *ids:
-    $test_guard bun --no-env-file tests/flows/run.ts "$@"
-
-# Validate locally installed prerequisites without downloading or installing anything.
-source-install:
-    tools/preflight-source-install.sh
+flows *names:
+    bun --no-env-file tools/rust-tests.ts build
+    $isolated bun --no-env-file tests/flows/run.ts "$@"

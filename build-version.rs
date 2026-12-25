@@ -15,7 +15,6 @@ pub(crate) fn stamp() {
         emit_git_watch(&symbolic_head);
     }
     println!("cargo:rerun-if-env-changed=NEFOR_VERSION_OVERRIDE");
-    println!("cargo:rerun-if-env-changed=NEFOR_BUILD_REVISION");
 
     let version = if let Ok(v) = std::env::var("NEFOR_VERSION_OVERRIDE") {
         // Lets release jobs stamp an exact version without git state.
@@ -26,11 +25,7 @@ pub(crate) fn stamp() {
 
     println!("cargo:rustc-env=NEFOR_VERSION={version}");
 
-    // Installers and packages supply the revision, since their build source may have no .git.
-    let commit = std::env::var("NEFOR_BUILD_REVISION")
-        .ok()
-        .filter(|rev| matches!(rev.len(), 40 | 64) && rev.bytes().all(|b| b.is_ascii_hexdigit()))
-        .or_else(|| git_output(&["rev-parse", "--verify", "HEAD"]));
+    let commit = git_output(&["rev-parse", "--verify", "HEAD"]);
     let full_version = match commit {
         Some(commit) if version != commit && !version.ends_with(&format!("-g{commit}")) => {
             format!("{version} commit-g{commit}")

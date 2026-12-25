@@ -62,7 +62,7 @@ await Bun.write(`${process.env.NEFOR_CONFIG_DIR}/config/local.lua`, `return {
 `);
 const { NEFOR_DEFAULT_PROVIDER, NEFOR_DEFAULT_MODEL, ...env } = process.env;
 const agent = Bun.spawn(
-  [env.NEFOR_FLOW_BIN!, "exec", "--one-shot", "--json", "--permission-mode", "yolo", ...args, ask],
+  ["nefor", "exec", "--one-shot", "--json", "--permission-mode", "yolo", ...args, ask],
   { stdout: "inherit", stderr: "inherit", timeout: 60_000, killSignal: "SIGKILL", env },
 );
 if (ask.includes("silent")) {
