@@ -128,6 +128,7 @@ fn entry_source<'a>(chapter: &str, source: &'a str) -> Option<std::borrow::Cow<'
     let entry = match (chapter, first) {
         ("01. MAG's Place Inside Nefor.md", "import nefor.{compile_graph}" | "import nefor.{Graph, add_edges, compile_topology, edge}" | "import nefor.graph.{}" | "type Modification {") => return None,
         ("03. Hierarchical Composition.md", "import agents.{}") => return None,
+        ("03. Hierarchical Composition.md", "import core.types.{Either, Option}") => "artifact(())",
         ("04. Development Workflows.md", "import nefor.{ProcessResult, ProcessTermination}") => "import nefor.{ProcessExited}\nartifact(classify_build(ProcessResult {stdout: \"\", stderr: \"Build failed\", termination: ProcessTermination.ProcessExited(ProcessExited {code: 1})}))",
         ("06. Capability Nodes.md", line) if line.starts_with("import nefor.{ProcessExecParams,") || line.starts_with("import nefor.{ShellScriptParams,") => {
             let (imports, expression) = source.split_once("\n\n").unwrap();

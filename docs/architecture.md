@@ -102,7 +102,7 @@ finished answer; it is never estimated.
 MAG itself knows no agents. Its compiler turns a program into data, and nefor's library in
 [`mag/lib/nefor/`](../mag/lib/nefor.mag) says what the data means. The modules that authors
 write with are public: `contracts`, `workflow`, `shell`, `process`, `path`, `worktree`,
-`collections`, `retry` and `actors`. `import nefor.{...}` gives their names. The others
+`collections`, `loop` and `actors`. `import nefor.{...}` gives their names. The others
 build graphs from them and are not for authors. A private module may import a public one that only
 has types, never one with functions.
 

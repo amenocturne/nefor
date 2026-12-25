@@ -499,35 +499,6 @@ nefor.artifact.compile(|graph| => nefor.graph.add_edges(graph, [nefor.graph.edge
     );
 
     fs::write(
-        temp_root.join("retry-gate-graph.mag"),
-        r#"import nefor.artifact.{}
-import core.types.{}
-import nefor.retry.{}
-import nefor.contracts.{}
-import nefor.graph.{}
-type InvestigationInput {prompt: String}
-let start = nefor.graph.source("start", InvestigationInput {prompt: "retry"})
-let gate = nefor.retry.retry_gate<InvestigationInput>("retry", nefor.retry.RetryGateConfig {max_retries: 3})
-let result = nefor.graph.output_for("result", gate)
-nefor.artifact.compile(|graph| => nefor.graph.add_edges(graph, [nefor.graph.edge(start, gate), nefor.graph.edge(gate, result)]))"#,
-    )
-    .expect("write retry gate graph regression");
-    let retry_gate = load(
-        &mut reader,
-        &mut stdin,
-        "retry-gate-graph",
-        &temp_root,
-        Path::new("retry-gate-graph.mag"),
-        &module_roots,
-    )
-    .await;
-    assert_eq!(
-        retry_gate.get("kind").and_then(Value::as_str),
-        Some("mag.loaded"),
-        "the typed RetryGate graph must compile against runtime contracts: {retry_gate:#?}"
-    );
-
-    fs::write(
         temp_root.join("node-sequence.mag"),
         r#"import nefor.artifact.{}
 import nefor.graph.{}

@@ -43,7 +43,8 @@ let flat: fn(Graph) -> FlatGraph = |graph| => {
   FlatGraph {
     actors: distinct(flat_map(|node| => node.actors, nodes)),
     routes: routes,
-    messages: start_messages(starts, map(|route| => route.to, routes)),
+    // The routes inside a root don't count: a loop leads back to where it starts.
+    messages: start_messages(starts, map(|route| => route.to, joints)),
     operations: distinct(flat_map(|node| => node.operations, nodes)),
     nodes: distinct(flat_map(|node| => node.nodes, nodes)),
     result: gives(feeds, output_of(graph)),

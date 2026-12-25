@@ -1851,21 +1851,21 @@
       }
     },
     {
-      "identity": "nefor.factory.retry-gate",
-      "implementation": "retry-gate",
+      "identity": "nefor.factory.repeat",
+      "implementation": "repeat",
       "params": {
-        "max_retries": "int"
+        "retries": "int"
       },
       "signals": [],
       "type_scheme": {
         "input_tags": [
-          "nefor.retry.Input"
+          "nefor.repeat.Input"
         ],
         "inputs": {
-          "value": "nefor.retry.Input"
+          "value": "nefor.repeat.Input"
         },
         "outputs": [
-          "nefor.retry.Result"
+          "nefor.repeat.Result"
         ],
         "semantic": {
           "input": {
@@ -1878,7 +1878,7 @@
                 "kind": "variable",
                 "name": "T"
               },
-              "wire": "nefor.retry.Input"
+              "wire": "nefor.repeat.Input"
             }
           ],
           "output": {
@@ -1891,7 +1891,7 @@
                 "kind": "variable",
                 "name": "R"
               },
-              "wire": "nefor.retry.Result"
+              "wire": "nefor.repeat.Result"
             }
           ]
         },
@@ -2856,14 +2856,14 @@
         "kind": "noop"
       }
     },
-    "nefor.factory.retry-gate": {
+    "nefor.factory.repeat": {
       "cancel": {
         "kind": "noop"
       },
       "judge": {
         "kind": "noop"
       },
-      "noun": "retry gate",
+      "noun": "loop",
       "permission": {
         "kind": "noop"
       }

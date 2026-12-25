@@ -656,21 +656,21 @@
       "judge": {
         "kind": "noop"
       },
-      "noun": "retry gate",
+      "noun": "loop",
       "permission": {
         "kind": "noop"
       }
     },
     "inputs": {
-      "value": "nefor.retry.Input"
+      "value": "nefor.repeat.Input"
     },
-    "name": "retry-gate",
-    "run": { "send": "graph.node.retry_gate" },
+    "name": "repeat",
+    "run": { "send": "graph.node.repeat" },
     "outputs": [
-      "nefor.retry.Result"
+      "nefor.repeat.Result"
     ],
     "params": {
-      "max_retries": "int"
+      "retries": "int"
     },
     "semantic": {
       "input": {
@@ -683,7 +683,7 @@
             "kind": "variable",
             "name": "T"
           },
-          "wire": "nefor.retry.Input"
+          "wire": "nefor.repeat.Input"
         }
       ],
       "output": {
@@ -696,7 +696,7 @@
             "kind": "variable",
             "name": "R"
           },
-          "wire": "nefor.retry.Result"
+          "wire": "nefor.repeat.Result"
         }
       ]
     },

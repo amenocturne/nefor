@@ -12,7 +12,7 @@ import nefor.contracts.{}
 import nefor.graph.{}
 import nefor.path.{}
 import nefor.process.{}
-import nefor.retry.{}
+import nefor.loop.{}
 import nefor.shell.{}
 import nefor.tools.{}
 import nefor.toolsets.{}
@@ -84,10 +84,8 @@ type DynamicList<T> = nefor.collections.DynamicList<T>
 let traverse = nefor.collections.traverse
 let context = nefor.collections.context
 
-// nefor.retry: retry loops.
-type RetryGateConfig = nefor.retry.RetryGateConfig
-type RetryDecision<T> = nefor.retry.RetryDecision<T>
-let retry_gate = nefor.retry.retry_gate
+// nefor.loop: doing something again until it is done.
+let repeat = nefor.loop.repeat
 
 // nefor.tools: execute a batch without a model turn.
 type ToolCall = nefor.tools.ToolCall

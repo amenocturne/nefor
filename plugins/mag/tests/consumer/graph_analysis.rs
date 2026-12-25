@@ -724,7 +724,6 @@ import nefor.contracts.{}
 import nefor.dynamic.{}
 import nefor.graph.{}
 import nefor.workflow.{}
-import nefor.retry.{}
 
 type Input {value: Int}
 type Output {value: String}
@@ -766,7 +765,6 @@ let no_policy = nefor.contracts.ToolApprovalPolicy.Default
 let resolve_model: fn(String) -> nefor.actors.AuthoredModel = |model| => nefor.actors.AuthoredModel.ResolvedModel(nefor.actors.ResolvedModel {compaction_policy: nefor.actors.disabled_compaction, provider: "test", model: model, reasoning_effort: nefor.actors.no_reasoning_effort})
 let agent = nefor.actors.agent<String, Input, Output>("agent", resolve_model, nefor.actors.AgentConfig<String> {model: "mock", system: "test", toolset: nefor.contracts.Toolset {policy: policy, tools: ["lookup"]}})
 let dynamic_agent = nefor.actors.agent<String, Input, nefor.dynamic.DynamicList<Output>>("dynamic-agent", resolve_model, nefor.actors.AgentConfig<String> {model: "mock", system: "test", toolset: nefor.contracts.Toolset {policy: no_policy, tools: []}})
-let retry = nefor.retry.retry_gate<Input>("retry", nefor.retry.RetryGateConfig {max_retries: 2})
 let agent_actors: List<nefor.graph.Actor> = agent.actors
 let run_tool_actor = first(filter(|candidate| => (=)(candidate.id, "agent.tools"), agent_actors))
 
@@ -780,7 +778,7 @@ artifact {
   sequence_ids: [nonempty_sequence.id, repeated_sequence.id, reordered_sequence.id, collision_sequence_left.id, collision_sequence_right.id],
   result_ids: [lifted.id, mapped.id, mapped_error.id, bound.id, operator_bound.id],
   map_error_output_matches: (=)(canonical(type_id(type_evidence(mapped_error.output.type))), canonical(type_id(type_evidence(type_tag<core.types.Result<Unit, Int>>())))),
-  actor_ids: [agent.id, dynamic_agent.id, retry.id],
+  actor_ids: [agent.id, dynamic_agent.id],
   run_tool_params: run_tool_actor.params,
   policy: policy
 }
@@ -808,10 +806,7 @@ artifact {
         ])
     );
     assert_eq!(artifact["map_error_output_matches"], json!(true));
-    assert_eq!(
-        artifact["actor_ids"],
-        json!(["agent", "dynamic-agent", "retry"])
-    );
+    assert_eq!(artifact["actor_ids"], json!(["agent", "dynamic-agent"]));
     assert_eq!(
         artifact["policy"],
         json!({"constructor": "ReadOnly", "value": null})
@@ -1332,7 +1327,7 @@ fn nefor_facade_exports_exact_authoring_allowlist() {
             Some(name.to_owned())
         })
         .collect();
-    let expected: std::collections::BTreeSet<_> = "Graph output add_edges compile_topology Node NodeType NamedNode PortSpec InputPort OutputPort port node_type node subgraph whole_input whole_output wire_output input_alternative input_port output_port edge edge_into source identity compile_graph Into AgentConfig agent llm ModelPorts Round Cancelled GenerationSelection options NudgeRelease NudgeTiming PersonNudge nudges nudges_until_completion edge_case round_edge prompt_projection AuthoredModel ResolvedModel CompactionPolicy CompactionThresholds disabled_compaction ModelProfile model_profile OptionalReasoningEffort reasoning_effort no_reasoning_effort read_only_tools general_tools ToolApprovalPolicy Toolset ToolCall ToolCalls ToolHandle tool_call tools ProviderInput TextAnswer ProviderError AgentErrorReason AgentError RetryGateConfig retry_gate RetryDecision node_named rename compose >>> discard then *> keep_left before <* fanout &&& parallel *** choose +++ sequence lift and_then >=> result_map_named result_map map_error_named map_error DynamicList traverse context Timeout ProcessExecParams exec ShellScriptParams script ProcessExited ProcessSignaled ProcessTermination ProcessResult cwd CreateSpec OpenSpec Worktree WorktreeError create open join".split_whitespace().map(str::to_owned).collect();
+    let expected: std::collections::BTreeSet<_> = "Graph output add_edges compile_topology Node NodeType NamedNode PortSpec InputPort OutputPort port node_type node subgraph whole_input whole_output wire_output input_alternative input_port output_port edge edge_into source identity compile_graph Into AgentConfig agent llm ModelPorts Round Cancelled GenerationSelection options NudgeRelease NudgeTiming PersonNudge nudges nudges_until_completion edge_case round_edge prompt_projection AuthoredModel ResolvedModel CompactionPolicy CompactionThresholds disabled_compaction ModelProfile model_profile OptionalReasoningEffort reasoning_effort no_reasoning_effort read_only_tools general_tools ToolApprovalPolicy Toolset ToolCall ToolCalls ToolHandle tool_call tools ProviderInput TextAnswer ProviderError AgentErrorReason AgentError repeat node_named rename compose >>> discard then *> keep_left before <* fanout &&& parallel *** choose +++ sequence lift and_then >=> result_map_named result_map map_error_named map_error DynamicList traverse context Timeout ProcessExecParams exec ShellScriptParams script ProcessExited ProcessSignaled ProcessTermination ProcessResult cwd CreateSpec OpenSpec Worktree WorktreeError create open join".split_whitespace().map(str::to_owned).collect();
     assert_eq!(actual, expected);
     for name in [
         "Task",
@@ -1404,7 +1399,6 @@ fn nefor_facade_imports_specialize_and_construct() {
     source.push_str(r#"
 let timeout = Timeout.Seconds(1)
 let policy = ToolApprovalPolicy.Default
-let retry = RetryDecision<Int>.Continue(1)
 let process = exec("process", ProcessExecParams {argv: ["true"], cwd: ".", timeout: timeout})
 let shell = script("shell", ShellScriptParams {script: "true", cwd: ".", timeout: Timeout.Unlimited})
 let value = source("value", 1)

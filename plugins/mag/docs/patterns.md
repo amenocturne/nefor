@@ -56,16 +56,16 @@ typed exit-or-signal termination. These are semantic values. A workflow may
 route them, retry them, continue with partial evidence, or make them its final
 business result.
 
-The bounded retry gate is an ordinary node whose output distinguishes
-`Continue T` from `Exhausted T`. Unhandled factory failures instead escalate to
+`repeat` runs a node again with each `Left` it gives, until it gives a `Right` or
+its retries are used up. Unhandled factory failures instead escalate to
 `mag.run_failed`: execution escaped the typed business model. `kill` retires an
 actor and voids late outputs; it is not a routeable semantic error.
 
 ## Cycles and absence
 
 Cycles are ordinary graph topology. Their termination must be visible in typed
-exits or in a finite runtime actor such as the retry gate; an unrestricted
-feedback edge may never terminate.
+exits or in a finite runtime actor such as the counter of `repeat`; an
+unrestricted feedback edge, or `repeat` without a limit, may never terminate.
 
 There is no implicit "fire when X did not happen." Absence becomes positive
 data produced by a timeout, failure, or another actor whose result can be

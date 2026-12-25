@@ -1,0 +1,48 @@
+// Doing something again until it is done.
+import core.types.{Either, Option}
+import nefor.graph.{Node, connect, single, store_node}
+import nefor.node.{combined, named, pack_adt, unpack_adt}
+import nefor.workflow.{>>>}
+
+// Runs body, and again with every Left it gives, until it gives a Right. With
+// Some(n) it runs again at most n times, and the Left after that is the result; with
+// None it goes on for as long as it takes. A loop that is entered again, as one
+// inside another loop is, has all its retries again.
+let repeat<S, O>: fn(
+  String, Option<Int>, Node<S, Either<S, O>>,
+) -> Node<S, Either<S, O>> = |id, retries, body| => named(id, match retries {
+  case None => around(
+    id,
+    body,
+    unpack_adt(id, "Left"),
+    unpack_adt<Either<S, O>, O>(id, "Right") >>> pack_adt(id, "Right"),
+  ),
+  case Some(most) => around(
+    id,
+    body >>> counter<S, O>(id, most),
+    unpack_adt(id, "Again"),
+    unpack_adt(id, "Over"),
+  ),
+})
+
+// 'again' leads back to the start of body, and 'over' out of the loop.
+let around<S, T, O>: fn(String, Node<S, T>, Node<T, S>, Node<T, O>) -> Node<S, O> =
+  |id, body, again, over| => {
+    let part = store_node(body)
+    let back = connect(store_node(body >>> again).output, [], part.input)
+    combined(id, [part], back, body.input, (body >>> over).output)
+  }
+
+type Round<S, O> = Again(S) | Over(Either<S, O>)
+type RepeatConfig {retries: Int}
+
+// Counts how often the loop went round.
+let counter<S, O>: fn(String, Int) -> Node<Either<S, O>, Round<S, O>> = |id, retries| =>
+  if int_gt(0, retries) then fail([str("repeat ", id, ": retries is ", retries)]) else single(
+    str(id, ".repeat"),
+    "nefor.factory.repeat",
+    [type_evidence(type_tag<Either<S, O>>()), type_evidence(type_tag<Round<S, O>>())],
+    RepeatConfig {retries: retries},
+    "nefor.repeat.Input",
+    "nefor.repeat.Result",
+  )

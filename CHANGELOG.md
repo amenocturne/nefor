@@ -56,6 +56,7 @@ A config made from the `starter` of 0.4.0 does not start with this version: prog
 - **Commands are `nefor.shell.script` and `nefor.process.exec`**, with a timeout you name and a result that has the output, the error output and how it ended. They replace the Bash helpers.
 - **The config does the work of the nodes: models, inboxes, tool calls and programs.** MAG runs no Lua any more and only moves values between them. Without actors like those in `examples/nefor-agent/nodes/`, no agent begins.
 - `mag.modification_applied`, `mag.run_interrupted` and `mag.goodbye` are gone. `mag.actor_spawned` and `mag.actor_killed` say what a change did, and each node that is interrupted gets `graph.node.cancel` with the reason `interrupt`.
+- **`repeat` replaces `retry_gate`.** It is the whole loop: `repeat(id, retries, body)` runs a `Node<S, Either<S, O>>` again with every `Left`, until a `Right` or for as many retries as `Option<Int>` says.
 - **MAG no longer says `mag.Unit` when a node has answered.** An edge that only orders two nodes makes `Unit` of the first one's answer.
 - `mag.hello` and `mag.loaded` have no `factories`. `mag.hello` has the contracts of the node types, and both say what the nodes mean for whoever approves a workflow (`factory_approvals`).
 - `params_overlay` of `mag.execute` is only for the lead and for its workflows; from anyone else it is an error.

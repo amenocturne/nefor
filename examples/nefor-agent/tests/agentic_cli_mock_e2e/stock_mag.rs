@@ -11,8 +11,7 @@ const TRACE: &str = r#"
 local kinds = {}
 for _, kind in ipairs {
   "action.request", "action.result", "graph.node.done", "graph.node.process_exec",
-  "graph.node.retry_gate", "lead-workflow.tool.invoke", "lead-workflow.tool.prepare",
-  "mag.execute", "tool.prepared",
+  "lead-workflow.tool.invoke", "lead-workflow.tool.prepare", "mag.execute", "tool.prepared",
 } do kinds[kind] = true end
 return function(phase, value)
   if phase ~= "session-opening" then return value end
@@ -28,11 +27,11 @@ return function(phase, value)
 end"#;
 
 fn apply(argv: Value) -> (String, Vec<Value>) {
-    let program = r#"import nefor.{>>>, ProcessExecParams, ProcessResult, RetryGateConfig, Timeout, compile_graph, exec, retry_gate}
+    let program = r#"import nefor.{ProcessExecParams, Timeout, compile_graph, exec}
 let command = exec("probe", ProcessExecParams {
   argv: __ARGV__, cwd: ".", timeout: Timeout.Seconds(5),
 })
-compile_graph(command >>> retry_gate<ProcessResult>("again", RetryGateConfig {max_retries: 1}))
+compile_graph(command)
 "#;
     apply_program(&program.replace("__ARGV__", &argv.to_string()))
 }
@@ -117,7 +116,7 @@ fn assessment(events: &[Value], decision: &str) -> usize {
 }
 
 #[test]
-fn gate_approves_before_process_dispatch_and_retry_receives_the_nonzero_exit() {
+fn gate_approves_before_process_dispatch_and_a_nonzero_exit_is_a_result() {
     if deadline::supervise() {
         return;
     }
@@ -158,18 +157,13 @@ fn gate_approves_before_process_dispatch_and_retry_receives_the_nonzero_exit() {
         })
     };
     let finished = done(process);
-    let retry = one(&events, "graph.node.retry_gate", |_| true);
-    let retried = done(retry);
-    assert!(request < exit && exit < finished && finished < retry && retry < retried);
+    assert!(request < exit && exit < finished);
     let result = json!({
         "stdout":"", "stderr":"",
         "termination":{"constructor":"ProcessExited", "value":{"code":1}}
     });
     assert_eq!(body(finished)["output"]["value"], result);
-    assert_eq!(body(retry)["input"], result);
-    let decision = json!({"constructor":"Continue", "value":result});
-    assert_eq!(body(retried)["output"]["value"], decision);
-    assert_eq!(output["value"], decision);
+    assert_eq!(output["value"], result);
 }
 
 // Actions removes its waiter on cancellation. Replay the actual firing and
@@ -194,29 +188,4 @@ fn replay_after_retirement(fire: &Value, result: &Value) {
         receive(held)
         assert(#sent == 2)
     "#).exec().unwrap();
-}
-
-#[test]
-fn retry_preserves_explicit_null_for_unit_through_typed_completion() {
-    if deadline::supervise() {
-        return;
-    }
-    let (answer, events) = apply_program(
-        r#"import nefor.{RetryGateConfig, compile_graph, retry_gate}
-compile_graph(retry_gate<Unit>("again", RetryGateConfig {max_retries: 1}))"#,
-    );
-    let (run_id, output) = completed(&answer);
-    let retry = one(&events, "graph.node.retry_gate", |_| true);
-    let fire = &events[retry]["body"];
-    assert_eq!(fire.get("input"), Some(&Value::Null));
-    assert_eq!(fire["run_id"], run_id);
-    let done = one(&events, "graph.node.done", |b| {
-        b["run_id"] == fire["run_id"]
-            && b["node_id"] == fire["node_id"]
-            && b["firing_id"] == fire["firing_id"]
-    });
-    assert!(retry < done);
-    let decision = json!({"constructor":"Continue", "value":null});
-    assert_eq!(events[done]["body"]["output"]["value"], decision);
-    assert_eq!(output["value"], decision);
 }

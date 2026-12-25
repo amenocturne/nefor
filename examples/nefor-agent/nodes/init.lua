@@ -20,7 +20,7 @@
 --   adapter                     adapter.lua        an agent's task as a message for its model
 --   run-tool                    run_tool.lua       the tool calls of a model, or of the graph itself
 --   options                     options.lua        a new choice of model, on its way there
---   retry-gate                  retry_gate.lua     how often something is tried again
+--   repeat                      repeat.lua         how often a loop goes round
 --   process-exec, shell-script, actions.lua        a program, a script, a Git worktree
 --   worktree-create, -open
 --
@@ -64,7 +64,7 @@ return function(mag, actions, tools, max_invalid_answers)
     mag.node(require("nodes.model_prompt")),
     mag.node(require("nodes.nudges")),
     mag.node(require("nodes.options")),
-    mag.node(require("nodes.retry_gate")),
+    mag.node(require("nodes.repeat")),
     mag.node(require("nodes.actions"), actions),
   }
 end

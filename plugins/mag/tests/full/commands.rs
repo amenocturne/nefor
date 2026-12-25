@@ -1,7 +1,7 @@
 use serde_json::{json, Value};
 
 use crate::program::{answer, answer_to, compile, Event};
-use crate::stage::{dispatched, mag, shell_step, Stage, EXEC, SHELL};
+use crate::stage::{dispatched, shell_step, Stage, EXEC, SHELL};
 
 /// Starts a program that does the one thing `expression` says.
 fn start(host: &Stage, run: &str, expression: &str) -> Vec<Event> {
@@ -133,48 +133,75 @@ fn process_exec_rejects_untyped_termination() {
     host.failure("strict");
 }
 
+/// Runs a workflow of one or more loops. Every `attempt` gives the next of `answers`.
+/// Returns what the attempts got, and the result.
+fn run_loop(workflow: &str, answers: &[Value]) -> (Vec<Value>, Value) {
+    let source = format!(
+        r#"
+import core.types.{{Either, Option}}
+import nefor.{{>>>, Node, compile_graph, identity, repeat, source}}
+import nefor.graph.{{single}}
+let attempt<S, O>: fn(String) -> Node<S, Either<S, O>> = |id| =>
+  single(id, "nefor.factory.stub", [], (), "stub.In", "stub.Out")
+compile_graph({workflow})
+"#
+    );
+    let host = Stage::new();
+    host.start("loop", &compile(&source).unwrap());
+    let mut answers = answers.iter();
+    let mut taken = Vec::new();
+    loop {
+        let said = host.take_events();
+        if said.is_empty() {
+            break;
+        }
+        for body in said {
+            if body["kind"] == "test.stub" {
+                taken.push(body["input"].clone());
+                let value = answers.next().expect("one attempt too many").clone();
+                assert!(host.done(&answer(&body, "stub.Out", value)));
+            } else {
+                host.act("mag", &json!(body));
+            }
+        }
+    }
+    assert!(answers.next().is_none(), "not every attempt was made");
+    (taken, host.result("loop")["value"].clone())
+}
+
+fn left(value: impl Into<Value>) -> Value {
+    json!({"constructor": "Left", "value": value.into()})
+}
+
+fn right(value: impl Into<Value>) -> Value {
+    json!({"constructor": "Right", "value": value.into()})
+}
+
 #[test]
-fn retry_gate_duplicate_cannot_answer_the_next_live_firing() {
-    const GATE: &str = "graph.node.retry_gate";
-    let host = mag();
-    let program = compile(r#"
-import nefor.artifact.{}
-import nefor.graph.{}
-import nefor.node.{}
-import nefor.retry.{}
-let start = nefor.graph.source("start", "task")
-let gate = nefor.retry.retry_gate<String>("retry", nefor.retry.RetryGateConfig {max_retries: 1})
-let result = nefor.graph.output<String>("result")
-let again = nefor.node.unpack_adt<nefor.retry.RetryDecision<String>, String>("again", "Continue")
-let exhausted = nefor.node.unpack_adt<nefor.retry.RetryDecision<String>, String>("exhausted", "Exhausted")
-nefor.artifact.compile(|graph| => nefor.graph.add_edges(graph, [
-  nefor.graph.edge(start, gate),
-  nefor.graph.edge(gate, again),
-  nefor.graph.edge(again, gate),
-  nefor.graph.edge(gate, exhausted),
-  nefor.graph.edge(exhausted, result),
-]))
-"#,
-    )
-    .unwrap();
-    let decide = |step: &Event, decision: &str| {
-        let value = json!({"constructor": decision, "value": "task"});
-        host.done(&answer(step, "nefor.retry.Result", value))
+fn a_loop_goes_round_with_each_left_until_a_right_or_the_last_retry() {
+    let looped = |retries: &str, answers: &[Value]| {
+        let attempt = r#"attempt<String, Int>("attempt")"#;
+        let repeated = format!(r#"repeat("loop", Option<Int>.{retries}, {attempt})"#);
+        run_loop(&format!(r#"source("task", "a") >>> {repeated}"#), answers)
     };
-    host.start("loop", &program);
-    let events = host.take_events();
-    let first = only_step(&events, GATE, "loop", "retry.retry-gate");
-    assert_eq!(first["input"], "task");
-    assert_eq!(first["params"]["max_retries"], 1);
-    assert!(decide(first, "Continue"));
-    let events = host.take_events();
-    let second = only_step(&events, GATE, "loop", "retry.retry-gate");
-    assert_eq!(second["input"], "task");
-    assert_ne!(first["firing_id"], second["firing_id"]);
-    assert!(!decide(first, "Continue"));
-    assert!(!host.has_ended("loop"));
-    assert!(decide(second, "Exhausted"));
-    assert_eq!(host.result("loop")["value"], "task");
+    let taken = |values: &[&str]| -> Vec<Value> { values.iter().map(|v| json!(v)).collect() };
+    for retries in ["Some(5)", "Some(2)", "None"] {
+        let result = looped(retries, &[left("b"), left("c"), right(7)]);
+        assert_eq!(result, (taken(&["a", "b", "c"]), right(7)), "{retries}");
+    }
+    let given_up = looped("Some(1)", &[left("b"), left("c")]);
+    assert_eq!(given_up, (taken(&["a", "b"]), left("c")));
+    assert_eq!(looped("Some(0)", &[left("b")]), (taken(&["a"]), left("b")));
+}
+
+#[test]
+fn a_loop_inside_a_loop_has_all_its_retries_each_time() {
+    let inner = r#"repeat("inner", Option<Int>.Some(1), attempt<Unit, Int>("attempt"))"#;
+    let outer = format!(r#"repeat("outer", Option<Int>.Some(2), {inner})"#);
+    let answers = [(); 5].map(|()| left(Value::Null));
+    let (taken, result) = run_loop(&outer, &[&answers[..], &[right(7)]].concat());
+    assert_eq!(taken, [(); 6].map(|()| Value::Null));
+    assert_eq!(result, right(7));
 }
 
 #[test]
