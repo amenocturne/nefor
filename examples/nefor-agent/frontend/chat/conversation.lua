@@ -151,8 +151,7 @@ end
 
 function on.tool_started(state, action)
   return prompt.refresh_completion(transcript.show_tool_call(state, action.exchange_id, {
-    name = action.name, arguments = action.arguments, display = state.tool_displays[action.name],
-    turn_id = action.turn_id,
+    name = action.name, arguments = action.arguments, turn_id = action.turn_id,
   }))
 end
 
@@ -318,7 +317,8 @@ end
 -- ended with, or its rows one by one with workflow results between them.
 
 function M.show_saved(state, saved)
-  return carry_out(with(state, { conversations = saved }), conversations.saved_conversation(saved))
+  state = carry_out(with(state, { conversations = saved }), conversations.saved_conversation(saved))
+  return with(state, { entries = transcript.nothing_running(state.entries) })
 end
 
 -- One row of a saved session, on a state of its own: nothing shows yet.

@@ -15,13 +15,14 @@ function M.resolve(entries, asked)
 end
 
 -- What `/raw ` completes to, the last call first.
-function M.candidates(entries, typed)
-  local found = {}
+function M.candidates(state, typed)
+  local entries, found = state.entries, {}
   for index = #entries, 1, -1 do
     local entry = entries[index]
     local number = entry.raw_number and tostring(entry.raw_number)
     if number and number:sub(1, #typed) == typed then
-      found[#found + 1] = { name = "raw " .. number, hint = tool_presentation.title(entry, tool_presentation.projection(entry)) }
+      local projection = tool_presentation.projection(state, entry)
+      found[#found + 1] = { name = "raw " .. number, hint = tool_presentation.title(entry, projection) }
     end
   end
   return found

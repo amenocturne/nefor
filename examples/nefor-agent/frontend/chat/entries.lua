@@ -96,8 +96,8 @@ local function path_header(entry, projection)
   } }
 end
 
-local function tool_collapsed(entry)
-  local projection = tool_presentation.projection(entry)
+local function tool_collapsed(state, entry)
+  local projection = tool_presentation.projection(state, entry)
   local is_path = projection.primary_is_path
   local rows
   if is_path and projection.primary ~= "" then
@@ -130,8 +130,9 @@ local function tool_raw(entry)
   return stack(rows)
 end
 
-local function tool_expanded(entry, raw)
-  local projection = tool_presentation.projection(entry)
+local function tool_expanded(state, entry)
+  local projection = tool_presentation.projection(state, entry)
+  local raw = entry.id == state.raw_tool_id
   local result = projection.result
   local rows = {}
   local function add(row) rows[#rows + 1] = row end
@@ -229,17 +230,17 @@ end
 
 -- Whether to leave the entry out for now. A call that starts a workflow shows
 -- once it is known how the workflow goes on.
-function M.is_hidden(entry)
-  return entry.kind == "tool_call" and entry.output == nil
-    and entry.display ~= nil and entry.display.lifecycle == "delayed"
+function M.is_hidden(state, entry)
+  if entry.kind ~= "tool_call" or entry.output ~= nil or entry.abandoned then return false end
+  local display = state.tool_displays[entry.name]
+  return display ~= nil and display.lifecycle == "delayed"
 end
 
--- `place` is the entry's place in the transcript. `raw_tool_id` is the call that
--- shows its raw arguments and result.
-function M.render(entry, place, expanded, raw_tool_id)
+-- `place` is the entry's place in the transcript.
+function M.render(state, entry, place)
+  local expanded = state.expanded_details
   if entry.kind == "tool_call" then
-    if expanded then return tool_expanded(entry, raw_tool_id == entry.id) end
-    return tool_collapsed(entry)
+    return expanded and tool_expanded(state, entry) or tool_collapsed(state, entry)
   elseif entry.kind == "graph_result" then
     if expanded then return graph_result_expanded(entry) end
     return stack { graph_result_header(entry, "◆ ") }

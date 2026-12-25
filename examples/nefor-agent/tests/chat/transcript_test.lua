@@ -306,6 +306,29 @@ do
   chat.shows("mag-apply a thing [async]")
 end
 
+-- The tools say how their calls are shown only after a saved session is on screen. Its calls
+-- are then shown that way too.
+do
+  local saved = T.open()
+  local lead = saved.lead()
+  lead.add("message_started", { message_id = "calls", role = "assistant" })
+  lead.call("calls", "one", "read_file", { path = "notes.md" })
+  lead.add("tool_result_recorded", { exchange_id = "x:one", result = "text" })
+  lead.call("calls", "two", "mag-apply")
+  local chat = T.reopen(saved.rows)
+  chat.shows("▸ read_file")
+  local display = require("nefor.tool_display").generic("Read")
+  display.compact.primary = { label = "path", select = { source = "args", path = "path" }, kind = "path" }
+  local delayed = require("nefor.tool_display").generic("Run workflow")
+  delayed.lifecycle = "delayed"
+  chat.hears { kind = "tool.register", tools = { { name = "read_file", display = display }, { name = "mag-apply", display = delayed } } }
+  assert(not chat.screen():find("read_file", 1, true), chat.screen())
+  chat.shows("▸ Run workflow …")
+  chat.shows("▸ Read · \nnotes.md")
+  chat.types("/raw ")
+  eq(chat.state.completion.matches[2].hint, "Read · notes.md")
+end
+
 -- A path that is too long for its line loses its beginning. What the call does stays, and so
 -- does the way its result comes.
 do

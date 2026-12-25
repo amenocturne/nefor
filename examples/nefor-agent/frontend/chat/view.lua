@@ -46,14 +46,14 @@ end
 local function visible_entries(state)
   local visible = {}
   for _, entry in ipairs(state.entries) do
-    if not entries.is_hidden(entry) and entry.unrecorded ~= "queued" then visible[#visible + 1] = entry end
+    if not entries.is_hidden(state, entry) and entry.unrecorded ~= "queued" then visible[#visible + 1] = entry end
   end
   return visible
 end
 
 -- `failed` hears why an entry could not be drawn, and a line says so in its place.
 local function draw_entry(state, entry, place, failed)
-  local drawn, result = pcall(entries.render, entry, place, state.expanded_details, state.raw_tool_id)
+  local drawn, result = pcall(entries.render, state, entry, place)
   if drawn then return result end
   result = tostring(result)
   failed(result)
@@ -68,8 +68,11 @@ local function transcript(state, banner, failed)
     entries = shown,
     draw = function(entry, place) return draw_entry(state, entry, place, failed) end,
     look = function(entry)
-      local raw = entry.id ~= nil and entry.id == state.raw_tool_id
-      return (state.expanded_details and "expanded" or "collapsed") .. (raw and " raw" or "")
+      local look = state.expanded_details and "expanded" or "collapsed"
+      if entry.kind ~= "tool_call" then return look end
+      if entry.id == state.raw_tool_id then look = look .. " raw" end
+      -- Another description of the tool is another table, with another address.
+      return look .. " " .. tostring(state.tool_displays[entry.name])
     end,
     last = state.awaiting_answer and not answering and thinking(state) or nil,
   }
@@ -81,7 +84,7 @@ end
 -- What the person sent and the lead hasn't taken yet.
 local function queued_message(state)
   local entry = queued_input.queued(state)
-  return entry and tui.column { key = "queued-message", children = { entries.render(entry) } } or nil
+  return entry and tui.column { key = "queued-message", children = { entries.render(state, entry) } } or nil
 end
 
 -- === The input ===

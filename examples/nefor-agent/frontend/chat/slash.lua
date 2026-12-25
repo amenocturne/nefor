@@ -84,7 +84,7 @@ function M.completion(shows_usage)
       -- After `/raw ` come the numbers of the tool calls. No other command completes what
       -- follows it.
       local name, args = typed:match("^(%S+)%s+(.*)$")
-      if name == "raw" then return raw_selector.candidates(state.entries, args) end
+      if name == "raw" then return raw_selector.candidates(state, args) end
       return name and {} or matching(typed, shows_usage)
     end,
     line = function(command) return ("/%-16s  %s"):format(command.name, command.hint) end,
