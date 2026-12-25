@@ -544,9 +544,8 @@ async fn assert_survivor(shape: ResultShape) {
                             &mut stdin,
                             completion_event(
                                 &request_id,
-                                "retry_decision",
+                                "retry",
                                 json!({
-                                    "retry": true,
                                     "retry_reason": "retryable_pre_output_failure",
                                     "failure_message": "retry-marker"
                                 })
@@ -648,7 +647,7 @@ async fn assert_survivor(shape: ResultShape) {
                             fact.get("provenance")
                                 .and_then(|value| value.get("event"))
                                 .and_then(Value::as_str),
-                            Some("retry_decision")
+                            Some("retry")
                         );
                         _retry_diagnostic_seen = true;
                     }

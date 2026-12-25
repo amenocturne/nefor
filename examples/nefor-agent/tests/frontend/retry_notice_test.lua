@@ -81,7 +81,7 @@ feed(round)
 assert(#private == 4 and private[1].body.kind == session.session_start.kind)
 check(private[2], 'attempt'); check(private[4], 'round')
 for k, v in pairs(legacy.body) do assert(private[3].body[k] == v, k) end
-feed(wrong_source); feed(report('round', { event = 'retry_decision' }))
+feed(wrong_source)
 assert(#private == 4)
 -- One that says only why it failed, not when it tries again.
 feed(env(provider.event { event = 'retry', request_id = 'plain', provider = 'mock-provider',

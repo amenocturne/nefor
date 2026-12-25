@@ -25,10 +25,6 @@ function on.retry(turn, body)
   turn.recorder:retry(body.failure_message or "provider retry", body)
 end
 
-function on.retry_decision(turn, body)
-  if body.retry then on.retry(turn, body) end
-end
-
 function on.tool_call(turn, body)
   turn.streamed_calls[#turn.streamed_calls + 1] = body
 end
