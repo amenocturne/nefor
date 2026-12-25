@@ -67,7 +67,7 @@ local function test_mag_live_inputs()
   end
   local done = { kind = "graph.node.done", node_id = "node", firing_id = "fire", run_id = "run",
     outputs = { { wire = "example", value = 42 } } }
-  spec.receive_msg(row { kind = "mag.host.input" })
+  spec.receive_msg(row { kind = "mag.deferred_reply" })
   spec.on_stdout('{"ready":true}')
   for _, entry in ipairs({ row { kind = "graph.node.signal" }, row(done), row { kind = "mag.interrupt_run" },
       row { kind = "mag.kill_run" }, row { kind = "mag.signal_node" } }) do
@@ -79,7 +79,7 @@ local function test_mag_live_inputs()
     kinds[#kinds + 1] = line.body.kind
     if line.body.kind == done.kind then assert_eq(line.body.outputs[1].value, 42) end
   end
-  assert_eq(table.concat(kinds, ","), "mag.host.input,graph.node.done,mag.interrupt_run,mag.kill_run,mag.signal_node")
+  assert_eq(table.concat(kinds, ","), "mag.deferred_reply,graph.node.done,mag.interrupt_run,mag.kill_run,mag.signal_node")
 end
 
 local function test_mag_addressed_inputs()
@@ -89,14 +89,14 @@ local function test_mag_addressed_inputs()
     return { origin = "step", target = target, payload = json.encode(event) }
   end
   for _, entry in ipairs({ step("mag.load", "other"), step("mag.build", "mag"), step("mag.execute", "mag"),
-      step("mag.kill_run", "other"), step("graph.node.done"), step("mag.host.input", "mag"),
+      step("mag.kill_run", "other"), step("graph.node.done"), step("mag.deferred_reply", "mag"),
       step("mag.ping", nil, "mag"),
       { origin = "engine", payload = json.encode { type = "event", from = "engine", body = { kind = "mag.ping" } } } }) do
     spec.receive_msg(entry)
   end
   local kinds = {}
   for _, line in ipairs(lines_to_mag()) do kinds[#kinds + 1] = line.body.kind end
-  assert_eq(table.concat(kinds, ","), "mag.build,mag.execute,graph.node.done,mag.host.input")
+  assert_eq(table.concat(kinds, ","), "mag.build,mag.execute,graph.node.done,mag.deferred_reply")
 end
 
 local function test_mag_publications()

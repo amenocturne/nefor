@@ -2,7 +2,7 @@
 //! what they are doing. Values move through its graph as in [`routing`].
 //!
 //! Each thing that happens is said as an event, with the run and its place in the
-//! run's order. What is for a node, or for a host, is said without them.
+//! run's order. What is for a node is said without them.
 
 mod routing;
 
@@ -13,10 +13,9 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::host_ports::HostPorts;
 use crate::lines::Lines;
 use crate::nodes::{NodeType, NodeTypes, Work};
-use crate::program::{ActorSpec, InitialMessage, Port, Program};
+use crate::program::{ActorSpec, InitialMessage, Program};
 use crate::tools::{text, Body};
 use crate::transform::Assemblies;
 
@@ -49,7 +48,7 @@ impl About {
     }
 }
 
-/// Something said to a node or a host.
+/// Something said to a node.
 #[derive(Serialize)]
 struct Told<'a, T> {
     run_id: &'a str,
@@ -71,7 +70,6 @@ pub(crate) struct Run {
     context: Value,
     program: Arc<Program>,
     actors: BTreeMap<String, Actor>,
-    host_ports: Option<HostPorts>,
     assemblies: Assemblies,
     /// How the run has ended, once it has.
     outcome: Option<Outcome>,
@@ -106,18 +104,12 @@ impl Actor {
 }
 
 impl Run {
-    pub(crate) fn start(
-        about: About,
-        program: Arc<Program>,
-        host_ports: Option<HostPorts>,
-        types: &NodeTypes,
-    ) -> Self {
+    pub(crate) fn start(about: About, program: Arc<Program>, types: &NodeTypes) -> Self {
         let mut run = Self {
             context: about.context(),
             about,
             program: program.clone(),
             actors: BTreeMap::new(),
-            host_ports,
             assemblies: Assemblies::default(),
             outcome: None,
             counts: Counts::default(),
@@ -236,23 +228,6 @@ impl Run {
         }
     }
 
-    /// Takes a packet from the host.
-    pub(crate) fn host_input(
-        &mut self,
-        session_id: &str,
-        binding: &str,
-        name: &str,
-        packet: &Value,
-    ) -> Result<(), String> {
-        let ports = self.host_ports.as_mut();
-        let ports = ports
-            .filter(|_| session_id == self.about.session_id)
-            .ok_or("stale host binding")?;
-        let (to, packet) = ports.admit(binding, name, packet)?;
-        self.send_value(to, packet);
-        Ok(())
-    }
-
     /// Takes the reply of a workflow for the node that waits for it. False when
     /// there is no such node, or its input is of another type.
     pub(crate) fn deferred_reply(&mut self, node: &str, value: &Value) -> bool {
@@ -263,12 +238,8 @@ impl Run {
         if input.ty.violation(value).is_some() {
             return false;
         }
-        self.send_value(input, value.clone());
+        self.send_initial(&InitialMessage::plain(input, value.clone()));
         true
-    }
-
-    fn send_value(&mut self, to: Port, value: Value) {
-        self.send_initial(&InitialMessage::plain(to, value));
     }
 
     /// Passes a signal on to a node that takes signals of that name.
@@ -332,7 +303,7 @@ impl Run {
         });
     }
 
-    /// Says something to a node or a host.
+    /// Says something to a node.
     fn tell(&mut self, message: impl Serialize) {
         self.lines.say(&Told {
             run_id: &self.about.run_id,

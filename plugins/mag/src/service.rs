@@ -12,7 +12,6 @@ use serde_json::{json, Value};
 use crate::check::checked_program;
 use crate::compile::{Compiled, Job, Refusal};
 use crate::execute::read_about;
-use crate::host_ports::HostPorts;
 use crate::lines::Lines;
 use crate::nodes::NodeTypes;
 use crate::program::Program;
@@ -94,7 +93,6 @@ impl Service {
             "mag.interrupt_run" => self.step(run_id, Run::interrupt),
             "graph.node.done" => self.step(run_id, |run| run.answer(body)),
             "mag.signal_node" => self.step(run_id, |run| run.signal(body)),
-            "mag.host.input" => self.host_input(body),
             "mag.deferred_reply" => self.deferred_reply(run_id, body),
             "tool.invoke" => self.tools.invoke(body, &mut self.lines),
             "tool.cancel" => self.tools.cancel(body, &mut self.lines),
@@ -172,12 +170,6 @@ impl Service {
     /// Starts a run. It is answered when that ends, or at once when it cannot start.
     fn execute(&mut self, from: &str, body: &Body) -> Result<(), String> {
         let program = self.program_of(body)?;
-        let binding = match body.get("host_binding") {
-            None => None,
-            Some(Value::String(binding)) if !binding.is_empty() => Some(binding.as_str()),
-            Some(_) => return Err("host_binding must be a non-empty string".into()),
-        };
-        let host_ports = HostPorts::bind(&program, binding)?;
         let scope = format!("r{}", self.runs_begun + 1);
         let about = read_about(from, body, scope)?;
         let run_id = about.run_id.clone();
@@ -188,7 +180,7 @@ impl Service {
         let live = LiveRun {
             started_at: Instant::now(),
             request_id: text(body, "id").map(str::to_owned),
-            run: Run::start(about, program, host_ports, &self.types),
+            run: Run::start(about, program, &self.types),
         };
         self.runs.insert(run_id.clone(), live);
         self.settle(&run_id);
@@ -249,35 +241,6 @@ impl Service {
         }
     }
 
-    /// Feeds a packet of the host into its run.
-    fn host_input(&mut self, body: &Body) {
-        let id = text(body, "id");
-        let filled = |field| text(body, field).filter(|text| !text.is_empty());
-        let (Some(_), Some(run_id), Some(session_id), Some(binding), Some(port), Some(packet)) = (
-            id,
-            filled("run_id"),
-            filled("session_id"),
-            filled("host_binding"),
-            filled("port"),
-            body.get("packet"),
-        ) else {
-            let needed =
-                "mag.host.input requires id, run_id, session_id, host_binding, port and packet";
-            return self.refuse(id, needed);
-        };
-        let taken = match self.runs.get_mut(run_id) {
-            Some(live) => live.run.host_input(session_id, binding, port, packet),
-            None => Err(unknown_run(run_id)),
-        };
-        match taken {
-            Ok(()) => self.settle(run_id),
-            Err(error) => {
-                let rejected = json!({"run_id": run_id, "error": error});
-                self.reply(id, "mag.host.rejected", rejected);
-            }
-        }
-    }
-
     /// Hands the reply of a workflow to the node that waits for it, or says that none does.
     fn deferred_reply(&mut self, run_id: &str, body: &Body) {
         let Some(id) = text(body, "id") else { return };
@@ -320,8 +283,4 @@ impl LiveRun {
         }
         result
     }
-}
-
-fn unknown_run(run_id: &str) -> String {
-    format!("unknown run '{run_id}' (not begun, or already ended)")
 }

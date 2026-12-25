@@ -8,8 +8,6 @@ mod graph;
 mod graph_analysis;
 #[path = "default/graphs.rs"]
 mod graphs;
-#[path = "default/host.rs"]
-mod host;
 #[path = "../../../tests/mag_checkout.rs"]
 mod mag_checkout;
 #[path = "consumer/nefor_book.rs"]

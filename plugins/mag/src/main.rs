@@ -13,7 +13,6 @@ mod check;
 mod compile;
 mod error;
 mod execute;
-mod host_ports;
 mod lines;
 mod nodes;
 mod program;

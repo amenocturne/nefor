@@ -219,16 +219,6 @@ impl Run {
         );
     }
 
-    /// Tells the host of a value that has come to an outcome port.
-    fn tell_host(&mut self, actor: &str, arrival: &Arrival) {
-        let ports = self.host_ports.as_ref();
-        match ports.and_then(|ports| ports.outcome(&self.about.session_id, actor, arrival)) {
-            Some(Ok(outcome)) => self.tell(outcome),
-            Some(Err(error)) => self.end_with(Outcome::Failed(error)),
-            None => {}
-        }
-    }
-
     /// Fires an actor with a value. A structural node answers at once.
     fn fire(&mut self, id: &str, arrival: Arrival) {
         let Some(actor) = self.actors.get_mut(id) else {
@@ -251,7 +241,6 @@ impl Run {
         }
         self.observe("mag.firing", firing);
         self.open_firing(id, &firing_id);
-        self.tell_host(id, &arrival);
         match &node.work {
             Work::Config(kind) => {
                 #[derive(Serialize)]
@@ -276,11 +265,10 @@ impl Run {
                 });
             }
             Work::Structural(structural) => {
-                if let Some((wire, value)) = structural.answer(&spec.params, arrival.value()) {
-                    match self.output(id, wire, value) {
-                        Ok(arrival) => self.route(arrival),
-                        Err(error) => return self.fail(id, "typed-output", error),
-                    }
+                let (wire, value) = structural.answer(&spec.params, arrival.value());
+                match self.output(id, wire, value) {
+                    Ok(arrival) => self.route(arrival),
+                    Err(error) => return self.fail(id, "typed-output", error),
                 }
                 self.close_firing(id, &firing_id);
             }

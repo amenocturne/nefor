@@ -8,7 +8,6 @@ import nefor.artifact.{compile}
 import nefor.basics.{flatten}
 import nefor.graph as graphs
 import nefor.graph.named as named
-import nefor.host as host
 import nefor.node as nodes
 type Inner = Red(Int) | Blue(String) | Dark
 type Outer = Plain(Int) | Nested(Inner) | Pair((Int, Inner))
@@ -67,29 +66,5 @@ fn a_mapping_to_nothing_still_has_to_lead_to_the_end() {
     );
     let expected = r#"node \"nowhere\" does not lead to the output node"#;
     let error = error.unwrap();
-    assert!(error.contains(expected), "{error}");
-}
-
-#[test]
-fn what_the_host_is_told_is_taken() {
-    let program = |takes: &str| {
-        format!(
-            r#"{NAMES}
-let said = host.input<Outer>("said", "person")
-let content = nodes.project<host.Packet<Outer>, Outer>("content", 1)
-let heard = named.subgraph(said, [], [named.whole_output("packet", said)])
-let rest: List<graphs.Edge> = {takes}
-compile(|graph| => graphs.add_edges(graph, concat([
-  graphs.edge(said, content),
-  graphs.edge(content, of<Outer, Int>("plain", "Plain")),
-  graphs.edge(of<Outer, Int>("plain", "Plain"), discard<Int>("done")),
-  graphs.edge(discard<Int>("done"), end),
-], rest)))"#
-        )
-    };
-    let told = r#"[named.edge(heard, "packet", host.outcome<Outer>("told", "host"), "packet")]"#;
-    compile(&program(told)).unwrap();
-    let error = compile(&program("[]")).unwrap_err();
-    let expected = "but no edge takes Nested, Pair";
     assert!(error.contains(expected), "{error}");
 }

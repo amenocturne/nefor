@@ -7,7 +7,6 @@ use std::sync::Arc;
 
 use serde_json::Value;
 
-use crate::host_ports::HostPorts;
 use crate::nodes::NodeTypes;
 use crate::program::{
     read_program, ActorSpec, InitialMessage, Port, Program, ResultBoundary, Route, Transform,
@@ -28,7 +27,6 @@ pub(crate) fn checked_program(artifact: &Value, types: &NodeTypes) -> Result<Pro
     }
     check_actors(types, &program.actors)?;
     checker.check_result(&program.result)?;
-    HostPorts::of(&program)?;
     Ok(program)
 }
 

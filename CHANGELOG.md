@@ -73,7 +73,7 @@ A config made from the `starter` of 0.4.0 does not start with this version: prog
 - **`AgentError` is `Failed(Failure)`, `Cancelled(Unit)` or `AnswerDoesNotFit(String)`**, and `Failure` has a `code` and a `message`. The text that the model had written before is no longer in it.
 - **Stopping an agent lets its running tools end.** Calls that wait for an answer or for their turn are refused, those that run go on, and the model isn't asked again. Only ending a workflow ends its programs. For the gate these are two messages, `tool.cancel` and `tool.kill`.
 - **A node of the config answers with a list:** `graph.node.done` has `outputs = { { wire = ..., value = ... } }` instead of `output`. The list can have several values, or none.
-- **`nefor.host.input` needs no edge before it, and `nefor.host.outcome` gives nothing.** What comes to an outcome is told to the host and leaves the graph there; its port is `packet`.
+- **`nefor.host` is gone**, with the messages `mag.host.input`, `mag.host.outcome` and `mag.host.rejected` and the `host_binding` of `mag.execute`. A graph that has to hear something from outside while it runs has a node for it, which the config answers when there is something to hear, such as `user` of the example's lead.
 - **MAG no longer says `mag.Unit` when a node has answered.** An edge that only orders two nodes makes `Unit` of the first one's answer.
 - `mag.hello` and `mag.loaded` have no `factories`. `mag.hello` has the contracts of the node types, and both say what the nodes mean for whoever approves a workflow (`factory_approvals`).
 - `params_overlay` of `mag.execute` is gone: a program runs as it was compiled.

@@ -1,7 +1,7 @@
 // A graph without its nodes: the actors, and the routes between their ports. Nodes
 // that have no actors are gone, and their steps are a part of the routes.
 import core.map.{}
-import nefor.basics.{==, and, any, contains, distinct, flatten, is_empty}
+import nefor.basics.{==, and, contains, distinct, is_empty}
 import nefor.graph.{
   Actor, Edge, Graph, StoredNode, address, connect, message, onward, passing
 }
@@ -30,16 +30,10 @@ let roots_of: fn(Graph) -> List<StoredNode> = |graph| => {
   filter(|node| => not(contains(fed, node.id)), nodes_of(graph))
 }
 
-// The host gives such a node its input, and an edge may do so too.
-let is_fed_by_host: fn(StoredNode) -> Bool = |node| => {
-  let inputs = map(address, map(|leaf| => leaf.port, node.input.leaves))
-  any(|actor| => actor.fed_by_host and contains(inputs, address(actor.input)), node.actors)
-}
-
 let output_of: fn(Graph) -> StoredNode = |graph| =>
   first(filter(|node| => node.is_output, nodes_of(graph)))
 
-// 'graph' has one output, and its roots take Unit or are fed by the host.
+// 'graph' has one output, and its roots take Unit.
 let flat: fn(Graph) -> FlatGraph = |graph| => {
   let nodes = nodes_of(graph)
   let feeds = Feeds {edges: group_by(|edge| => edge.to.id, graph.edges), after: []}
@@ -48,8 +42,7 @@ let flat: fn(Graph) -> FlatGraph = |graph| => {
     graph.edges,
   )
   let routes = distinct(concat(flat_map(|node| => node.routes, nodes), joints))
-  let starting = filter(|root| => not(is_fed_by_host(root)), roots_of(graph))
-  let starts = flat_map(|root| => root.input.leaves, starting)
+  let starts = flat_map(|root| => root.input.leaves, roots_of(graph))
   FlatGraph {
     actors: distinct(flat_map(|node| => node.actors, nodes)),
     routes: routes,

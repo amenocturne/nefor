@@ -22,7 +22,7 @@ local NAME = "mag"
 local READ_BY_MAG = {
   -- What others ask of it.
   [graph.load.kind] = true, [graph.build.kind] = true, [graph.execute.kind] = true,
-  [graph.host_input.kind] = true, [graph.deferred_reply.kind] = true,
+  [graph.deferred_reply.kind] = true,
   [graph.kill_run.kind] = true, [graph.interrupt_run.kind] = true,
   ["mag.ping"] = true, ["mag.signal_node"] = true,
   -- What the nodes answer.

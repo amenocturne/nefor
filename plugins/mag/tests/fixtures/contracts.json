@@ -169,58 +169,6 @@
       }
     },
     {
-      "identity": "nefor.factory.host-port",
-      "implementation": "host-port",
-      "params": {
-        "direction": "string",
-        "name": "string"
-      },
-      "signals": [],
-      "type_scheme": {
-        "input_tags": [
-          "nefor.graph.Value"
-        ],
-        "inputs": {
-          "packet": "nefor.graph.Value"
-        },
-        "outputs": [
-          "nefor.graph.Value"
-        ],
-        "semantic": {
-          "input": {
-            "kind": "variable",
-            "name": "Packet"
-          },
-          "inputs": [
-            {
-              "type": {
-                "kind": "variable",
-                "name": "Packet"
-              },
-              "wire": "nefor.graph.Value"
-            }
-          ],
-          "output": {
-            "kind": "variable",
-            "name": "Packet"
-          },
-          "outputs": [
-            {
-              "required": false,
-              "type": {
-                "kind": "variable",
-                "name": "Packet"
-              },
-              "wire": "nefor.graph.Value"
-            }
-          ]
-        },
-        "variables": [
-          "Packet"
-        ]
-      }
-    },
-    {
       "identity": "nefor.factory.llm",
       "implementation": "llm",
       "params": {
@@ -779,18 +727,6 @@
     },
     "nefor.factory.exit-code": {
       "noun": "exit code",
-      "permission": {
-        "kind": "noop"
-      },
-      "judge": {
-        "kind": "noop"
-      },
-      "cancel": {
-        "kind": "noop"
-      }
-    },
-    "nefor.factory.host-port": {
-      "noun": "host-port",
       "permission": {
         "kind": "noop"
       },

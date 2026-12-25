@@ -64,64 +64,6 @@
       "judge": {
         "kind": "noop"
       },
-      "noun": "host-port",
-      "permission": {
-        "kind": "noop"
-      }
-    },
-    "inputs": {
-      "packet": "nefor.graph.Value"
-    },
-    "name": "host-port",
-    "outputs": [
-      "nefor.graph.Value"
-    ],
-    "params": {
-      "direction": "string",
-      "name": "string"
-    },
-    "semantic": {
-      "input": {
-        "kind": "variable",
-        "name": "Packet"
-      },
-      "inputs": [
-        {
-          "type": {
-            "kind": "variable",
-            "name": "Packet"
-          },
-          "wire": "nefor.graph.Value"
-        }
-      ],
-      "output": {
-        "kind": "variable",
-        "name": "Packet"
-      },
-      "outputs": [
-        {
-          "required": false,
-          "type": {
-            "kind": "variable",
-            "name": "Packet"
-          },
-          "wire": "nefor.graph.Value"
-        }
-      ]
-    },
-    "signals": {},
-    "type_variables": [
-      "Packet"
-    ]
-  },
-  {
-    "approval": {
-      "cancel": {
-        "kind": "noop"
-      },
-      "judge": {
-        "kind": "noop"
-      },
       "noun": "workflow results",
       "permission": {
         "kind": "noop"

@@ -159,7 +159,7 @@ routing, or scheduling.
 
 The actors and routes of a run are those of its program from beginning to end.
 Nothing adds one or takes one away; what reaches a run while it goes on are
-values (through its host ports), signals to its nodes, and requests to stop.
+replies of workflows (`mag.deferred_reply`), answers and signals to its nodes, and requests to stop.
 
 Each capability actor is treated as a function: the kernel fires its input message,
 and the actor is a black box until it returns its output. The output follows
@@ -287,35 +287,3 @@ and a node of the config is told to cancel. See actor-model.md.
 | Checking the program, firing, routing, lifecycle, settlement                              | Kernel (this plugin)            |
 | What an actor actually does with a message                                                | The factory, entirely           |
 | Capability quirks (provider protocols, aborts)                                            | The capability plugin's own API |
-
-### Named host ports
-
-A composition can start a program once and deliver typed values to that live
-run without producing new artifacts. The program declares the names
-with `nefor.host.input<T>(node_id, name)` and
-`nefor.host.outcome<T>(node_id, name)`. Both have to do with a `Packet<T>` (the
-product `(Int, T)`). An input gives what the host sends, so it needs no edge before
-it. A packet that comes to an outcome is told to the host and leaves the graph there,
-so an outcome gives nothing. The ordinary graph still has one result boundary; an
-outcome does not settle it. The artifact must declare the endpoints of each such node
-on its own actor, even if a different actor has the same packet type.
-
-The composition supplies a fresh non-empty `host_binding` with `mag.execute`
-and retains it alongside `session_id` and `run_id`. It routes `mag.host.input`
-with those three fields, a unique request `id`, the declared `port` name, and a
-`packet` object containing `occurrence` and `value`. This binding fences run
-incarnations; it is not sender identity or a permission grant. Composition
-routing determines who can send. There is one contiguous occurrence sequence
-per run, starting at one across all its input ports. Invalid, stale and
-duplicate packets do not advance the sequence or fire the graph.
-
-A successful host input produces no receipt. `mag.host.rejected` reports a
-rejected input by `run_id` and `in_reply_to`, with an `error`. Compositions
-advance the occurrence on send and reconcile rejected commands by request ID
-before reusing an occurrence. `mag.host.outcome`
-reports `session_id`, `run_id`, `host_binding`, the outcome `port`, the packet
-and its MAG product `semantic_type` and `semantic_type_id`. The graph explicitly
-carries the occurrence in its outputs; it may report more than one observation
-for an occurrence. `mag.run_result` remains the terminal reply for an execute
-that began a run. After termination, deliveries to the old
-binding are rejected. Host input is not a replay log.
