@@ -5,5 +5,4 @@ mod calls;
 mod decisions;
 mod file_calls;
 mod gate;
-mod senders;
 mod tools;

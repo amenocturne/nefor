@@ -7,7 +7,8 @@ an answer according to the caller's policy and the permission mode.
 It is a plain program with JSON lines. It writes `{"ready":true}`, reads bus messages as
 `{"from", "body"}` and writes bodies. Its actor,
 [`lua/libs/compositors/gate.lua`](../../lua/libs/compositors/gate.lua), carries both to
-and from the bus, and announces it as `tool-gate.hello`.
+and from the bus, and announces it as `tool-gate.hello`. The gate doesn't look at who sent a
+message: everything on the bus is trusted.
 
 ## What happens to a call
 
@@ -71,9 +72,9 @@ listed in this answer.
 ## File calls of a workflow
 
 MAG starts a file call itself once it is allowed, so that the call survives the node that made
-it. Such an invoke has a `file_approval`, a number that grows with each one, and its tool
-is one of the source given with `--file-tool-source`. The gate decides as above, but
-instead of running the call it answers `tool.file_allowed { id, args }`. If the program
+it. Such an invoke has a `file_approval`, and its tool is one of the source given with
+`--file-tool-source`. The gate decides as above, but instead of running the call it answers
+`tool.file_allowed { id, args }`. If the program
 behind that source stops, `tool.file_source_lost { dependency }` closes the open questions
 and refuses every later call.
 

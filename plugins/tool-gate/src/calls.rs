@@ -26,14 +26,14 @@ pub(crate) struct Calls {
     file_source_lost: bool,
 }
 
-pub(crate) struct Call {
+struct Call {
     caller_id: String,
-    pub(crate) source: String,
+    source: String,
     name: String,
     policy: ApprovalPolicy,
     /// MAG starts an approved file call itself, so for these the gate only
     /// decides.
-    pub(crate) file_only: bool,
+    file_only: bool,
     phase: Phase,
     /// What the source was sent. The approved call is the same message under
     /// another kind.
@@ -140,18 +140,6 @@ impl Calls {
         Ok(request)
     }
 
-    pub(crate) fn preparing(&self, id: &str) -> Option<&Call> {
-        self.open
-            .get(id)
-            .filter(|call| call.phase == Phase::Preparing)
-    }
-
-    pub(crate) fn asked(&self, caller_id: &str) -> Option<(&String, &Call)> {
-        self.open
-            .iter()
-            .find(|(_, call)| call.caller_id == caller_id && call.phase == Phase::Asked)
-    }
-
     /// The source says what the call means.
     pub(crate) fn prepared(&mut self, id: &str, answer: &Value, mode: Mode) -> Vec<Value> {
         let Some((id, call)) = self.take(id, Phase::Preparing) else {
@@ -175,7 +163,9 @@ impl Calls {
     /// The person decides. An approval may replace the arguments; a refusal
     /// may say why.
     pub(crate) fn answered(&mut self, caller_id: &str, answer: &Value) -> Vec<Value> {
-        let id = self.asked(caller_id).map(|(id, _)| id.clone());
+        let asked = |call: &Call| call.caller_id == caller_id && call.phase == Phase::Asked;
+        let id = self.open.iter().find(|(_, call)| asked(call));
+        let id = id.map(|(id, _)| id.clone());
         let Some((id, mut call)) = id.and_then(|id| self.take(&id, Phase::Asked)) else {
             return Vec::new();
         };

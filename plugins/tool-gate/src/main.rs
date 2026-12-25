@@ -21,7 +21,6 @@ mod calls;
 mod messages;
 mod policy;
 mod registry;
-mod senders;
 
 use std::io::{BufRead, Write};
 
@@ -32,7 +31,6 @@ use calls::Calls;
 use messages::text;
 use policy::Mode;
 use registry::Registry;
-use senders::{Check, Senders};
 
 fn main() {
     tracing_subscriber::fmt()
@@ -76,12 +74,12 @@ fn answer_lines(gate: &mut Gate, input: impl BufRead, out: &mut impl Write) -> s
     for line in input.lines() {
         let line = line?;
         let message: Value = serde_json::from_str(&line).unwrap_or_default();
-        let (Some(from), Some(body)) = (text(&message, "from"), message.get("body")) else {
+        let Some(body) = message.get("body") else {
             tracing::warn!(line = %line.chars().take(200).collect::<String>(),
-                "ignoring a line that is not {{\"from\": string, \"body\": object}}");
+                "ignoring a line that is not an object with a `body`");
             continue;
         };
-        for body in gate.receive(from, body) {
+        for body in gate.receive(body) {
             writeln!(out, "{body}")?;
         }
     }
@@ -92,7 +90,6 @@ struct Gate {
     mode: Mode,
     registry: Registry,
     calls: Calls,
-    senders: Senders,
 }
 
 impl Gate {
@@ -102,17 +99,11 @@ impl Gate {
             mode: Mode::Safe,
             registry: Registry::default(),
             calls: Calls::new(denied, options.file_tool_source),
-            senders: Senders::default(),
         }
     }
 
     /// What one message makes the gate say.
-    fn receive(&mut self, from: &str, body: &Value) -> Vec<Value> {
-        match self.senders.check(from, body, &self.calls) {
-            Check::Passed => {}
-            Check::Ignored => return Vec::new(),
-            Check::Refused(answer) => return vec![answer],
-        }
+    fn receive(&mut self, body: &Value) -> Vec<Value> {
         match (text(body, "kind").unwrap_or_default(), text(body, "id")) {
             ("tool-gate.tools.advertise", _) => self.registry.advertise(body).into_iter().collect(),
             ("tool-gate.set_mode", _) => self.set_mode(body),

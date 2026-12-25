@@ -91,8 +91,7 @@ actor.spawn(gate)
 
 local OUTER_ID = "r1/capability-outer"
 local state = {{ advertised = false, connected = false, invoked = false, inner_id = nil }}
--- The gate accepts MAG invocation provenance only from MAG, so the driver
--- stands in for it.
+-- The driver stands in for MAG.
 local function emit(body)
   nefor.engine.send(nefor.json.encode({{
     type = "event", from = "mag", ts = nefor.engine.now(), body = body,
