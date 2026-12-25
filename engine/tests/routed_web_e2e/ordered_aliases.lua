@@ -2,30 +2,21 @@ package.path = table.concat({ ROOT .. '/lua/?.lua', ROOT .. '/lua/?/init.lua',
   ROOT .. '/plugins/chatgpt/lua/?/init.lua', package.path }, ';')
 local actor = require('core.actor')
 local emit = require('core.envelope').emit_as
+local conversation = require('nefor.conversation_protocol')
 local protocol = require('nefor.provider_protocol')
 actor.install()
 
-local selected, model, cid, seq = 'alias-a', 'gpt-test', 'ordered-conversation', 0
 for _, name in ipairs({ 'alias-a', 'alias-b' }) do
   actor.spawn(require('libs.compositors.provider').new(name, function(hooks)
     return require('chatgpt').start { name = name, program = PROVIDER_BINARY, base_url = ENDPOINT,
       token = 'witness-' .. name, on_ready = hooks.on_ready, on_account = hooks.on_account }
-  end, { conversations = require('libs.provider-history').new() }))
+  end, {}))
 end
 
-local function fact(kind, fields)
-  seq = seq + 1
-  fields.kind, fields.event_id, fields.conversation_id, fields.sequence = kind, 'fact-' .. seq, cid, seq
-  emit('conversation-manager', nil, { kind = 'conversation.fact.recorded', session_id = 's', event = fields })
-end
-local function message(id, text)
-  fact('message_started', { message_id = id, role = 'user' })
-  fact('content_chunk_appended', { message_id = id, chunk = { kind = 'text', data = text } })
-  fact('message_completed', { message_id = id })
-end
-local function generate(id)
-  emit('conversation-manager', nil, protocol.generate { request_id = id, conversation_id = cid,
-    model = model, provider = selected, approval_policy = 'Default', watermark = seq })
+local function generate(id, provider, prompt)
+  emit('conversation', nil, protocol.generate { request_id = id, conversation_id = 'ordered-conversation',
+    model = 'gpt-test', provider = provider, approval_policy = 'Default',
+    messages = { { role = 'user', content = prompt } } })
 end
 local function finish(code, reason)
   io.stderr:write(reason, '\n')
@@ -42,11 +33,9 @@ actor.spawn { name = 'ordered-alias-driver', receive_msg = function(entry)
     ready[b.provider] = true
     if launched or not ready['alias-a'] or not ready['alias-b'] then return end
     launched = true
-    fact('created', { provenance = { provider = selected, model = model } })
-    message('before', 'before first request')
-    generate('first')
-    -- This is on the bus already when the provider reads the first request.
-    message('after', 'after first request')
+    emit('conversation', nil, conversation.opened { conversation_id = 'ordered-conversation', run_id = 'lead',
+      principal = 'lead', system = '' })
+    generate('first', 'alias-a', 'first prompt')
   elseif b.kind == protocol.event.kind then
     local id = b.request_id
     if not target[id] or b.provider ~= target[id] then finish(1, 'unexpected provider event: ' .. nefor.json.encode(b)); return end
@@ -57,8 +46,7 @@ actor.spawn { name = 'ordered-alias-driver', receive_msg = function(entry)
       assert(observed:flush())
     end
     if b.event == 'completed' and id == 'first' then
-      selected = 'alias-b'
-      generate('second')
+      generate('second', 'alias-b', 'second prompt')
     elseif b.event == 'completed' and id == 'second' then
       observed:close()
       finish(0, 'both physical peers settled their own invocation')

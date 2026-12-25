@@ -1,9 +1,8 @@
--- What the tools returned, for readers that aren't the model which called them.
+-- What the tools returned that a graph calls itself (run_tool.lua).
 --
--- A graph carries a list of results, each naming its reply by id, because the model has
--- the replies already (turn/tool_replies.lua). But the same list can be an agent's task
--- (task.lua) or the result of a workflow (mag_process.lua). Whoever reads it there
--- hasn't followed the calls, so there every result carries what its tool returned.
+-- The graph carries a list of results, each naming its reply by id, since a reply can be long.
+-- The list can become an agent's task (task.lua) or the result of a workflow
+-- (mag_process.lua). There every result carries what its tool returned.
 --
 -- Only the last list of each node is kept, until its run ends: a list becomes a task or a
 -- result as soon as it is there.

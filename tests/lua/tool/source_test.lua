@@ -119,14 +119,12 @@ do -- what a tool says for one policy is added to its description once, for the 
     read = { name = "read", owner = "files", description = "Reads." },
   }
   local names = { "read", "write", "gone" }
-  local specs = tool.request_tool_specs(names, registered, nil, "ReadOnly")
+  local specs = tool.request_tool_specs(names, registered, "ReadOnly")
   eq(specs, { { name = "write", owner = "files", description = "Writes.\n\nNot for you." } })
   eq(registered.write.description, "Writes.")
-  eq(#tool.request_tool_specs(names, registered, nil, "Default"), 0)
-  eq(#tool.request_tool_specs({ "read" }, registered, nil, "ReadOnly"), 0)
-  local own = { { name = "write", description = "The request's own." } }
-  eq(tool.request_tool_specs(names, registered, own, "ReadOnly"), own)
-  local none, err = tool.request_tool_specs(names, registered, nil, nil)
+  eq(#tool.request_tool_specs(names, registered, "Default"), 0)
+  eq(#tool.request_tool_specs({ "read" }, registered, "ReadOnly"), 0)
+  local none, err = tool.request_tool_specs(names, registered, nil)
   eq(none, nil)
   has(err, "the request names no approval policy")
 end

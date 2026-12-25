@@ -81,21 +81,13 @@ equals `invocation.capability_id`), not the gate-private request or result
 ID. A `generic-tool.ToolHandle` arrival instead names the `executor` and its
 `firing_id`; its results keep input slot order. In either case, use the run
 and firing IDs to find the executor's `mag.firing`, then follow its input
-arrival ID to the calls, a `nefor.tools.ToolCalls` (the lead's model gives them on the wire
-`nefor.model.ToolCalls`), and take the call with the same one-based `index`. Its
-`caller` says whether a model asked, and in which conversation.
+arrival ID to the calls, a `nefor.tools.ToolCalls`, and take the call with the
+same one-based `index`. What the tool returned is in the `tool.result` that the
+handle names, and in no arrival.
 
-That entry carries `conversation_id` and `tool_call_id`. It identifies a call,
-not a durable result: the inspector reads the text from that conversation, if
-there is one. Standalone calls have no conversation reference; request-local
-settlements do not become executor slots. No arrival contains the final
-allocated text used for display.
-
-The calls of an agent in a workflow have no `tool_slot`. Its `tools` node gives their
+The calls of an agent have no `tool_slot`. Its `tools` node gives their
 results on `nefor.tools.Results`, in the order of the calls.
-- `mag.diagnostic { run_id, from, diagnostic }` carries serializable domain
-  diagnostics such as validation failures or process exit facts. Diagnostics
-  describe what happened; they do not prescribe a view.
+
 - Provider completion and tool events remain their canonical bus events. MAG
   preserves invocation provenance on requests so a consumer can correlate the
   subsequent request-id stream locally; MAG does not wrap or replay those

@@ -45,7 +45,6 @@ local graph = require('nefor.graph_protocol')
 local conversation = require('nefor.conversation_protocol')
 local approval = require('nefor.approval_protocol')
 local preflights = {}
-local validate = function() end
 local on_open
 local function install(resuming, current_id)
   write_error = nil
@@ -70,12 +69,12 @@ local function install(resuming, current_id)
       end,
     },
     channel = 'channel', tool_gate = 'custom-gate', provider_peers = { ['mock-plugin'] = true },
-    resuming = resuming, validate_import = validate,
+    resuming = resuming,
     sessions = {
       producer_id = function() return 'recorder' end,
       current_id = function() if current_id ~= false then return 'current' end end,
       check_import = function(id, validator)
-        assert(validator == validate)
+        assert(validator == require('frontend.saved_session').check)
         preflights[#preflights + 1] = id
         if id == 'bad' then return 'invalid import' end
       end,

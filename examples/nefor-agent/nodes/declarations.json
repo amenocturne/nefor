@@ -7,40 +7,6 @@
       "judge": {
         "kind": "noop"
       },
-      "noun": "model",
-      "permission": {
-        "kind": "noop"
-      }
-    },
-    "inputs": {
-      "turn_input": "nefor.model.Input"
-    },
-    "name": "model-turn",
-    "run": {
-      "send": "mag.model_turn"
-    },
-    "outputs": [
-      "nefor.model.Report",
-      "nefor.model.ToolCalls"
-    ],
-    "params": {
-      "model_profile": "string",
-      "tools": "table",
-      "tool_approval_policy": "table"
-    },
-    "signals": [
-      "kill",
-      "steer"
-    ]
-  },
-  {
-    "approval": {
-      "cancel": {
-        "kind": "noop"
-      },
-      "judge": {
-        "kind": "noop"
-      },
       "noun": "task",
       "permission": {
         "kind": "noop"

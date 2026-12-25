@@ -58,9 +58,6 @@ gets the same answer as one that doesn't exist, with the tools the caller has:
 unknown tool `bash`; available tools: read_file, mag-apply
 ```
 
-`request_local_tools` in a call names tools the caller offers its model by itself. They are only
-listed in this answer.
-
 ## Other messages
 
 - `tool-gate.set_mode { mode }` sets `safe`, `auto` or `yolo`; `tool-gate.mode_changed` says it

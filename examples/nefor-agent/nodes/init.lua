@@ -23,8 +23,7 @@
 --   process-exec,         actions.lua     a program, a script
 --   shell-script
 --   exit-code             exit_code.lua   what the end of a program means
---   run-tool              run_tool.lua    tool calls that a graph makes itself, and the lead's
---   model-turn            model_turn.lua  the model of the lead
+--   run-tool              run_tool.lua    tool calls that a graph makes itself
 --
 -- declarations.json lists every node with the types of its values and says which need an
 -- actor (`run.send`, the kind of the firing). It belongs to nefor's MAG library
@@ -34,15 +33,7 @@
 -- `compact` when the settings turn that off. Each of them does one thing. What they have in
 -- common, their ports, is in ports.lua.
 --
--- The lead is a single node that does all of this itself. What a turn of it goes through is in
--- turn/phases.lua, and the other files of turn/ hold a part of it each:
---
---   firing.lua        which model, in which conversation, under which policy
---   messages.lua      prompts and tool results as messages for the model
---   tools.lua         the tools it is offered
---   stream.lua        the answer while it comes
---   tool_replies.lua  what the tools returned, until the turn takes it
---   compaction.lua    keeping the conversation within what the model can read
+-- The lead is made of the same nodes, with `user` in the place of a task (mag/lead.mag).
 --
 -- To change what a node does, replace its actor: put a module of your own in its place in
 -- the list below. It is given the same firings and owes the same answers (node.lua), and no
@@ -56,7 +47,6 @@
 --
 --   actions                        the name of the actions actor
 --   limits, compaction_policy      those of config/settings.lua
---   registered_tools               the names of the tools the lead may be offered (turn/tools.lua)
 --   system_prompt(config, run_id, node_id)
 --                                  what the model of an agent is told first, for the `config` of
 --                                  its llm node
@@ -67,11 +57,10 @@
 --   chosen_at_start                { provider, model, reasoning_effort } as far as the user named
 --                                  them when nefor was started
 return function(mag, config)
-  local model_context = require("libs.model-context").new(config.limits)
   local services = {
     limits = config.limits, compaction_policy = config.compaction_policy, system_prompt = config.system_prompt, agent_folder = config.agent_folder,
     project_notice = config.project_notice, model_settings = config.model_settings,
-    chosen_at_start = config.chosen_at_start, model_context = model_context, tool_outputs = mag.tool_outputs,
+    chosen_at_start = config.chosen_at_start, model_context = require("libs.model-context").new(config.limits), tool_outputs = mag.tool_outputs,
   }
   return {
     mag.node(require("nodes.task"), services),
@@ -85,6 +74,5 @@ return function(mag, config)
     mag.node(require("nodes.actions"), config.actions),
     mag.node(require("nodes.exit_code")),
     mag.node(require("nodes.run_tool"), mag.tool_outputs),
-    mag.node(require("nodes.model_turn"), config.registered_tools, model_context, config.limits.invalid_answers),
   }
 end

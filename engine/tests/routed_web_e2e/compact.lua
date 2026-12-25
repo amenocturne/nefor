@@ -6,55 +6,72 @@ package.path = table.concat({
 }, ";")
 
 local actor = require("core.actor")
-actor.install()
+local conversation = require("nefor.conversation_protocol")
 local emit = require("core.envelope").emit_as
-local T = dofile(ROOT .. "/tests/lua/conversation-manager/harness.lua")
+local protocol = require("nefor.provider_protocol")
 
 local function finish(code, reason)
   io.stderr:write(reason, "\n")
   nefor.engine.exit(code)
 end
 
-local history = require("libs.provider-history").new()
+-- The conversation has a checkpoint already when the session opens.
+local function saved()
+  local format = COMPATIBLE and "chatgpt.responses.compaction.v1" or "opaque.other.v1"
+  local bodies = {
+    conversation.opened { conversation_id = "c", run_id = "lead", principal = "lead", system = "You are the lead." },
+    conversation.added { conversation_id = "c", messages = { { role = "user", content = "prefix" },
+      { role = "system", content = "Project skills for /project: probe." } } },
+    protocol.compact { conversation_id = "c", request_id = "seed", provider = "p", model = "m" },
+    protocol.event { conversation_id = "c", request_id = "seed", provider = "p", event = "compacted", checkpoint = {
+      provider = "p", model = "m", format = format,
+      artifact = { items = { { type = "compaction", encrypted_content = "seed artifact" } } } } },
+  }
+  local rows = {}
+  for i, body in ipairs(bodies) do
+    rows[i] = { origin = "step", payload = nefor.json.encode { type = "event", from = "saved", ts = "then", body = body } }
+  end
+  return rows
+end
+
+actor.install(saved())
 actor.spawn(require("libs.compositors.provider").new("p", function(hooks)
   return require("chatgpt").start {
     name = "p", base_url = ENDPOINT, program = PROVIDER_BINARY, token = "synthetic-test-token",
     on_ready = hooks.on_ready, on_account = hooks.on_account, on_limits = hooks.on_limits,
   }
-end, { conversations = history }))
+end, {}))
 
--- The conversation has a checkpoint already when the session opens.
-local opened = false
-local chat = T.chat("c", nil, function(event)
-  local recorded = { kind = "conversation.fact.recorded", session_id = "s", event = event }
-  if opened then return emit("conversation-manager", nil, recorded) end
-  history.observe(T.row(recorded, "conversation-manager"), true)
-end)
+local function say(body) emit("conversation", nil, body) end
+local OPTIONS = { service_tier = "fast" }
+
+local function add(role, text)
+  say(conversation.added { conversation_id = "c", messages = { { role = role, content = text } } })
+end
 
 local function compact()
-  local format = COMPATIBLE and "chatgpt.responses.compaction.v1" or "opaque.other.v1"
-  chat.message("prompt", "system", "You are the lead.")
-  chat.message("prefix", "user", "prefix")
-  chat.message("skills", "system", "Project skills for /project: probe.")
-  chat.add("context_compaction_completed", chat.compacted(chat.compact("seed", 3), {
-    provider = "p", model = "m", format = format,
-    artifact = { items = { { type = "compaction", encrypted_content = "seed artifact" } } } }))
-  opened = true
-  chat.add("message_started", { message_id = "late", role = "assistant" })
-  chat.add("content_chunk_appended", { message_id = "late", chunk = { kind = "text", data = "late close" } })
-  chat.message("tail", "user", "accepted \"tail\"\\\r\n\t雪 ")
-  chat.compact("target", 4, { provider_options = { service_tier = "fast" } })
+  add("user", "accepted \"tail\"\\\r\n\t雪 ")
+  say(protocol.compact { conversation_id = "c", request_id = "target", provider = "p", model = "m",
+    provider_options = OPTIONS })
   -- By the time the provider asks, the conversation has gone on.
-  chat.add("message_completed", { message_id = "late" })
-  chat.message("new tail", "assistant", "new tail")
+  add("assistant", "new tail")
 end
 
-local function generate(id)
-  -- On the bus right behind the facts it is about.
-  emit("conversation-manager", nil, { kind = "conversation.provider.invoke", request_id = id, provider = "p", model = "m",
-    conversation_id = "c", watermark = chat.state().last_sequence, approval_policy = "Default",
-    provider_options = { service_tier = "fast" } })
+local function generate(id, messages)
+  say(protocol.generate { request_id = id, provider = "p", model = "m", conversation_id = "c",
+    messages = nefor.json.mark_array(messages), approval_policy = "Default", provider_options = OPTIONS })
 end
+
+-- What comes after the end of each request.
+local after = {
+  target = function() generate("after-checkpoint", {}) end,
+  ["after-checkpoint"] = function()
+    -- The first three messages stay, and the answer was the sixth.
+    say(conversation.rewound { conversation_id = "c", length = 6, keep = 3 })
+    generate("after-rewind", { { role = "user", content = "replacement branch" } })
+  end,
+  ["after-rewind"] = function() finish(0, "the compaction and both requests after it completed") end,
+}
 
 local started = false
 actor.spawn {
@@ -65,22 +82,9 @@ actor.spawn {
     if not started and body.kind == "chat.auth.status" and body.provider == "p" and body.state == "connected" then
       started = true
       compact()
-    elseif body.kind == "conversation.context.compact.complete" and body.request_id == "target" then
-      body.kind = nil
-      chat.add("context_compaction_completed", body)
-      generate("after-checkpoint")
-    elseif body.kind == "conversation.context.compact.failed" and body.request_id == "target" then
-      finish(1, "compaction: " .. nefor.json.encode(body))
-    elseif body.kind == "conversation.provider.event" then
-      if body.event == "failed" or body.event == "error" then
-        finish(1, "provider request: " .. nefor.json.encode(body))
-      elseif body.event == "completed" and body.request_id == "after-checkpoint" then
-        chat.rewind("tail")
-        chat.message("branch", "user", "replacement branch")
-        generate("after-rewind")
-      elseif body.event == "completed" and body.request_id == "after-rewind" then
-        finish(0, "the compaction and both requests after it completed")
-      end
+    elseif body.kind == protocol.event.kind then
+      if body.event == "failed" then finish(1, "provider request: " .. nefor.json.encode(body)) end
+      if body.event == "completed" or body.event == "compacted" then after[body.request_id]() end
     end
   end,
 }

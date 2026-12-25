@@ -1,4 +1,4 @@
-//! The mag program with the example config's nodes, conversation manager and provider.
+//! The mag program with the example config's nodes and provider.
 //! The test plays the model, the tools, the commands and the person.
 
 use std::cell::RefCell;
@@ -57,7 +57,7 @@ impl Stage {
         };
         Self {
             mag: mag(),
-            nodes: ExampleNodes::new("table", data.path(), |_| tools.map(spec).to_vec()),
+            nodes: ExampleNodes::new("table", data.path(), &tools.map(spec)),
             events: RefCell::default(),
             pending: RefCell::default(),
             data,
@@ -71,13 +71,10 @@ impl Stage {
         let mut answers = Vec::new();
         for (i, row) in self.nodes.step(source, body).into_iter().enumerate() {
             let event = row["event"]["body"].as_object().unwrap();
-            if let Some(admitted) = row["private_append"].as_object() {
-                self.events.borrow_mut().push(admitted.clone());
-            } else if i == 0 && event["kind"] == "mag.model_turn.pending" {
-                self.events.borrow_mut().push(body.clone());
-            } else if row["event"]["from"] != "conversation-manager" {
-                self.events.borrow_mut().push(event.clone());
-            }
+            // The bus has only the receipt of what a node of an agent is given.
+            let is_receipt = i == 0 && event["kind"] == "graph.node.pending";
+            let said = if is_receipt { body } else { event };
+            self.events.borrow_mut().push(said.clone());
             if event["kind"] == ASKED {
                 let delivered = row["delivered"].as_array().unwrap();
                 assert_eq!(delivered.len(), 1, "{row}");

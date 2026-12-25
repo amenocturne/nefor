@@ -19,11 +19,6 @@ fn notices_and_compaction() {
 }
 
 #[test]
-fn compaction_request_to_the_provider() {
-    lua_file::run("conversation-manager/compaction_test.lua");
-}
-
-#[test]
 fn what_a_killed_nefor_left_open() {
     lua_file::run("conversation-manager/left_open_test.lua");
 }
@@ -46,14 +41,4 @@ fn texts_past_the_bus() {
 #[test]
 fn saved_positions() {
     lua_file::run("conversation-manager/saved_positions_test.lua");
-}
-
-#[test]
-fn provider_history() {
-    lua_file::run("conversation-manager/provider_history_test.lua");
-}
-
-#[test]
-fn a_turn_written_down() {
-    lua_file::run("conversation-manager/recorder_test.lua");
 }

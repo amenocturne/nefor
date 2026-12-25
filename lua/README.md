@@ -21,7 +21,7 @@ place to see a library at work.
 [`nefor.actor`](nefor/actor.lua) defines an actor by the messages it takes, and
 [`nefor.message_type`](nefor/message_type.lua) makes those. The messages themselves are in the
 `*_protocol.lua` files: `chat`, `conversation`, `provider`, `tool`, `action`, `approval`,
-`graph` (workflows), `session`, `agentic_loop` (the lead), `account_usage` and `actor`.
+`graph` (workflows), `session`, `lead`, `account_usage` and `actor`.
 
 The rest are values that several parts have to read in the same way. The ones a config is
 likely to need:
@@ -67,8 +67,8 @@ An agent and its workflows:
 | [`libs.compositors.provider`](libs/compositors/provider.lua) | Makes a model provider for agents out of a client such as `plugins/openai`. |
 | [`libs.compositors.gate`](libs/compositors/gate.lua) | The actor of the tool gate. It also tells agents of the instruction files in a folder. |
 | [`libs.compositors.tools`](libs/compositors/tools.lua) | The actor of `basic-tools`. |
-| [`libs.conversation-manager`](libs/conversation-manager/init.lua) | Keeps what was said, and makes the context of the next request from it. |
-| [`libs.agentic-loop`](libs/agentic-loop/init.lua) | Runs the agent a person talks to: what it hears when, and when a request is done. |
+| [`libs.conversation-history`](libs/conversation-history.lua) | Puts conversations together from what the bus says, and makes the context of the next request from them. |
+| [`libs.conversation-manager`](libs/conversation-manager/init.lua) | Records conversations as numbered facts. The example agent doesn't use it. |
 | [`libs.lead-workflow`](libs/lead-workflow/README.md) | The tools with which an agent writes, starts and stops workflows. |
 | [`libs.mag-context`](libs/mag-context/init.lua) | What a model is told about MAG. |
 | [`libs.mag-workspace`](libs/mag-workspace/init.lua) | The folders with the MAG files of agents. [`program.lua`](libs/mag-workspace/program.lua) reads what MAG compiled. |

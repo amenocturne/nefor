@@ -6,9 +6,8 @@
 --                    escape.lua, quit.lua         Esc and stopping, Ctrl+C
 --   the prompt       prompt.lua, history.lua, input_history_codec.lua
 --                    commands.lua, slash.lua, at_path.lua    what Enter does with it
---                    queued_input.lua             what was sent, and not recorded yet
+--                    queued_input.lua             what was sent, and not read yet
 --   the conversation conversation.lua             what a change of it does
---                    conversations.lua            the chat's own copy of them all
 --   the transcript   entry.lua, entry_list.lua    what is in it
 --                    transcript.lua               its changes
 --                    entries.lua                  how it is drawn

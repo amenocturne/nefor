@@ -7,7 +7,6 @@ return {
   cancel_requested = message("chat.interrupt"),
   -- Still distinct from cancel_requested on the wire and in the receiver.
   interrupt_all = message("chat.interrupt_all"),
-  surface_ready = message("chat.surface.ready"),
   error_appended = message("chat.error.append"),
   instruction_notice = message("chat.instruction.notice"),
   graph_result_appended = message("chat.graph_result.append"),
@@ -21,6 +20,4 @@ return {
   login_requested = message("chat.login_requested"),
   logout_requested = message("chat.logout_requested"),
   compaction_requested = message("chat.compaction.request"),
-  compaction_failed = message("chat.compaction.failed"),
-  compaction_commit = message("chat.compaction.commit"),
 }

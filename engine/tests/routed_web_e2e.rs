@@ -113,7 +113,7 @@ local function maybe_invoke()
         provider = "chatgpt", model = "gpt-test", session_id = "session-1",
         run_id = "run-1", run_scope = "r1", actor_id = "worker.run-tool",
         capability_id = OUTER_ID, principal = "lead",
-        conversation_id = "conversation-stable", root_conversation_id = "root",
+        conversation_id = "conversation-stable",
       }},
     }})
   end
@@ -510,14 +510,11 @@ fn compact_and_go_on(compatible: bool) {
     );
     assert!(captured[0].contains(r#"accepted \"tail\"\\\r\n\t雪 "#));
     let checkpoint_turn: Value = serde_json::from_str(&captured[1]).expect("checkpoint follow-up");
-    // A message opened before acceptance closes later; the stock
-    // context still includes the accepted user tail exactly once along
-    // with the newer turn, not the pre-checkpoint prefix.
+    // The checkpoint stands for all that was said before it was asked for.
     assert_eq!(
         checkpoint_turn["input"],
         json!([
             {"type":"compaction", "encrypted_content":"sealed"},
-            user("accepted \"tail\"\\\r\n\t雪 "),
             {"type":"message", "role":"assistant", "content":[{"type":"output_text", "text":"new tail"}]},
         ]),
         "{checkpoint_turn}"
@@ -553,9 +550,9 @@ fn private_histories_keep_same_model_provider_alias_invocations_distinct() {
         assert_eq!(
             text,
             if index == 0 {
-                vec!["before first request"]
+                vec!["first prompt"]
             } else {
-                vec!["before first request", "after first request"]
+                vec!["first prompt", "reply from alias-a", "second prompt"]
             }
         );
     }

@@ -16,7 +16,8 @@ prompt, lists all keys, and typing `/` lists the commands.
 What you send while the agent works waits until its turn is over. `Esc` hands it over
 earlier, after the model's current answer. `Esc Esc` stops the turn and gives you the text
 back, and once more stops the workflows too. In an idle chat, `Esc Esc` lets you go back to
-an earlier message, change it and continue from there.
+an earlier message, change it and continue from there. Another model or effort and `/compact`
+wait for the end of the turn too, and count before the messages that wait.
 
 The bottom line shows the model, the permission mode and how full the model's context is.
 `/usage` shows what is left of a ChatGPT plan, and what a session has cost where the

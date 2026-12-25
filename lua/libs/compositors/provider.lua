@@ -7,8 +7,8 @@
 --   bus ◄──events── cost, context window ◄────────────── on_event
 --
 -- A request names a conversation instead of carrying its messages. The actor
--- keeps its own copy of each conversation, folded from the same rows everyone
--- reads, and builds the model's context from it. Nothing behind the client
+-- keeps its own copy of each conversation (lua/libs/conversation-history.lua), folded
+-- from the same rows everyone reads, and builds the model's context from it. Nothing behind the client
 -- remembers anything between requests.
 --
 -- This is what the actor uses of a client:
@@ -38,20 +38,10 @@ local event = require("core.event")
 local json_decode = require("core.json_decode")
 local provider_accounts = require("libs.compositors.provider-accounts")
 local replay = require("libs.sessions.replay")
+local conversation_history = require("libs.conversation-history")
 local tool = require("libs.tool")
 
 local M = {}
-
--- Whether the model will read the notice that the sender says is in the context. The
--- notice counts as read only then.
-local function has_notice(context, body)
-  local notice = context.policy_state.notices[body.notice_id]
-  if not notice or notice.epoch_id ~= body.epoch_id then return false end
-  for _, message in ipairs(context.compaction and context.short_messages or context.messages) do
-    if message.id == notice.message_id then return true end
-  end
-  return false
-end
 
 -- How much of the context window the finished response took, added to the
 -- event for whoever records it. Plain token counts can arrive before it is
@@ -72,8 +62,8 @@ local function measure_context(request, body)
   end
 end
 
--- The definitions of the tools a request names. `own` are those the request brings
--- itself, and those that say more to an agent with its approval policy.
+-- The definitions of the tools a request names. `own` are those that say more to an agent with
+-- its approval policy.
 local function named_tools(body, own, registered)
   local own_by_name, tools = {}, {}
   for _, spec in ipairs(own) do own_by_name[spec.name] = spec end
@@ -90,8 +80,8 @@ end
 
 -- The conversation from its latest checkpoint on, for a model that can read that.
 local function shortened(context)
-  local checkpoint = context.compaction and context.compaction.checkpoint
-  return checkpoint and { checkpoint = checkpoint, messages = context.short_messages }
+  local compaction = context.compaction
+  return compaction and { checkpoint = compaction.checkpoint, messages = context.short_messages }
 end
 
 local ENDINGS = { completed = true, failed = true, error = true, cancelled = true, lost = true }
@@ -176,17 +166,12 @@ local function model_requests(provider)
       report(request, { kind = "failed", error = { code = code, message = message }, message = message })
     end
 
-    local context, unavailable = provider.conversations:context(body.conversation_id)
+    local context, unavailable = conversation_history.context(provider.histories, body.conversation_id)
     if not context then
-      local reason = unavailable and unavailable.code or "conversation_not_found"
-      return refuse("provider_history_unavailable", "Provider history is unavailable: " .. reason)
+      return refuse("provider_history_unavailable", "Provider history is unavailable: " .. unavailable.code)
     end
-    local own_tools, no_policy = tool.request_tool_specs(body.tools, registered_tools,
-      body.tool_specs, body.approval_policy)
+    local own_tools, no_policy = tool.request_tool_specs(body.tools, registered_tools, body.approval_policy)
     if not own_tools then return refuse("invalid_provider_invocation", no_policy) end
-    if body.notice_id and not has_notice(context, body) then
-      return refuse("notice_not_in_submitted_context", "Canonical notice is absent from submitted model context")
-    end
 
     open[id] = request
     request.running = provider.client:stream({
@@ -200,12 +185,6 @@ local function model_requests(provider)
       options = body.provider_options,
       additions = provider.request_additions,
     }, function(answer) progress(request, answer) end)
-    if body.notice_id and open[id] then
-      provider.publish(provider_protocol.context_included { provider = name, model = body.model,
-        request_id = id, conversation_id = body.conversation_id,
-        context_watermark = context.watermark, history_id = context.history_id,
-        notice_id = body.notice_id, epoch_id = body.epoch_id })
-    end
   end
 
   -- Whoever cancelled has already closed the request on its side.
@@ -266,7 +245,7 @@ local function compactions(provider)
     end
     prepared(request, failure and { kind = "Error", error = failure }
       or { kind = "Ready", regular_window = window, capability = compaction.capability,
-        used = request.conversation_id and provider.conversations:used(request.conversation_id) })
+        used = request.conversation_id and conversation_history.used(provider.histories, request.conversation_id) })
   end
 
   function compaction.models_listed(list, failure)
@@ -283,58 +262,44 @@ local function compactions(provider)
     end
   end
 
-  -- How whoever asked hears of the end, with a `checkpoint` or an `error`: the lead's
-  -- conversation takes it as a fact, and an agent as an event of its request.
-  local function tell_the_lead(request, fields)
-    for _, key in ipairs({ "request_id", "conversation_id", "epoch_id", "history_id", "provider", "model" }) do
-      fields[key] = request[key]
-    end
-    local message = fields.checkpoint and conversation_protocol.context_compact_complete
-      or conversation_protocol.context_compact_failed
-    publish(message(fields))
-  end
-
-  local function tell_the_agent(request, fields)
+  -- How it ended, with a `checkpoint` or an `error`.
+  local function settle(request, fields)
+    running[request.request_id] = nil
     fields.event = fields.checkpoint and "compacted" or "failed"
     fields.provider, fields.request_id, fields.conversation_id = name, request.request_id, request.conversation_id
     publish(provider_protocol.event(fields))
   end
 
-  local function settle(request, tell, fields)
-    running[request.request_id] = nil
-    tell(request, fields)
-  end
-
-  local function fail(request, tell, failure)
+  local function fail(request, failure)
     local failed = error_value.normalize(failure, "provider_compaction_failed", "context compaction failed")
     failed.outcome = type(failure) == "table" and failure.outcome or nil
-    settle(request, tell, { error = failed })
+    settle(request, { error = failed })
   end
 
-  local function progress(request, tell, body)
+  local function progress(request, body)
     if body.kind == "retry" then
       -- The notice has the compaction's own ID: it lasts until the next attempt,
       -- and whoever shows it can drop it once the compaction settles.
       publish(chat_protocol.toast { id = request.request_id, level = "warn", ttl_ms = body.delay_ms + 1500,
         text = ("Compaction retries in %d s: %s"):format(math.ceil(body.delay_ms / 1000), body.message) })
     elseif body.kind == "completed" then
-      settle(request, tell, { checkpoint = body.checkpoint })
+      settle(request, { checkpoint = body.checkpoint })
     elseif body.kind == "failed" then
-      fail(request, tell, body)
+      fail(request, body)
     elseif body.kind == "lost" then
-      fail(request, tell, { code = "provider_delivery_failed", outcome = "unknown",
+      fail(request, { code = "provider_delivery_failed", outcome = "unknown",
         message = "Provider compaction delivery failed; prior effects are unknown" })
     end
   end
 
-  -- `read()` gives the part of the conversation to compact, or nil and why not. This provider
-  -- has read as far as the message that asks for it, so its copy of the conversation is as long
-  -- as that of whoever asks.
-  local function start(request, tell, read)
+  -- This provider has read as far as the message that asks for it, so its copy of the
+  -- conversation is as long as that of whoever asks.
+  function compaction.start(request)
+    if request.provider ~= name then return end
     local failure = unsupported()
-    if failure then return fail(request, tell, failure) end
-    local context, unavailable = read()
-    if not context then return fail(request, tell, unavailable) end
+    if failure then return fail(request, failure) end
+    local context, unavailable = conversation_history.context(provider.histories, request.conversation_id, true)
+    if not context then return fail(request, unavailable) end
     running[request.request_id] = true
     local handle = client:compact({
       model = request.model,
@@ -345,14 +310,8 @@ local function compactions(provider)
       -- is not known here.
       tools = provider.registered_tools,
       options = request.provider_options,
-    }, function(answer) progress(request, tell, answer) end)
+    }, function(answer) progress(request, answer) end)
     if running[request.request_id] then running[request.request_id] = handle end
-  end
-
-  -- An agent asks.
-  function compaction.compact(request)
-    if request.provider ~= name then return end
-    start(request, tell_the_agent, function() return provider.conversations:to_compact(request.conversation_id) end)
   end
 
   function compaction.cancel(request)
@@ -361,36 +320,19 @@ local function compactions(provider)
     running[request.request_id] = nil
   end
 
-  -- The conversation accepted a compaction, or gave one up: the person
-  -- cancelled it, or its result was refused.
-  function compaction.fact_recorded(body)
-    local fact = body.event
-    if body.duplicate then return end
-    if fact.kind == "context_compaction_requested" and fact.provider == name then
-      start(fact, tell_the_lead, function()
-        return provider.conversations:context(fact.conversation_id,
-          { provider = name, model = fact.model, history_cutoff = fact.history_cutoff })
-      end)
-    elseif fact.kind == "context_compaction_failed" then
-      compaction.cancel(fact)
-    end
-  end
-
   return compaction
 end
 
--- What the agent does with a provider, whatever is behind its client. `opts`:
+-- What the agent does with a provider, whatever is behind its client. `opts`, each of which
+-- can be left out:
 --
---   conversations         this provider's own copy of the conversations,
---                         `libs.provider-history`.
 --   request_additions     fields added to every request to the upstream.
---   project_skill_notice  (root) -> text for an agent that starts working in `root`.
 --   usage                 the accounts, as `provider-accounts` describes them.
 function M.agent_side(name, client, opts)
-  local conversations = assert(opts.conversations, "provider: conversations required")
+  local histories = conversation_history.new()
   local function publish(body) emit_as(name, nil, body) end
   local accounts = provider_accounts.new(name, opts.usage or {}, publish, client)
-  local side = { name = name, client = client, conversations = conversations, publish = publish,
+  local side = { name = name, client = client, histories = histories, publish = publish,
     accounts = accounts, request_additions = opts.request_additions, registered_tools = {} }
   local requests, compaction = model_requests(side), compactions(side)
   side.compaction_capability = compaction.capability
@@ -408,28 +350,18 @@ function M.agent_side(name, client, opts)
     publish(listed)
   end
 
-  local enter_project = opts.project_skill_notice
-    and require("libs.compositors.project-skill-context").new(conversations, opts.project_skill_notice,
-      function(fact) publish(conversation_protocol.fact_append { fact = fact }) end)
-
   local from_bus = {
     [provider_protocol.generate.kind] = requests.start,
     [provider_protocol.cancel.kind] = function(body)
       requests.cancel(body)
       compaction.cancel(body)
     end,
-    [provider_protocol.compact.kind] = compaction.compact,
+    [provider_protocol.compact.kind] = compaction.start,
     [account_usage.query.kind] = accounts.answer,
-    [conversation_protocol.fact_recorded.kind] = compaction.fact_recorded,
     [conversation_protocol.compaction_prepare_request.kind] = function(body)
       if body.provider == name then compaction.prepare(body) end
     end,
     [tool_protocol.registered.kind] = function(body) requests.remember_tools(body.tools) end,
-    [tool_protocol.action_scope_entered.kind] = function(body)
-      if enter_project and body.invocation.provider == name then
-        enter_project(body.invocation.conversation_id, body.root)
-      end
-    end,
   }
 
   function side.handle(body)
@@ -437,9 +369,16 @@ function M.agent_side(name, client, opts)
     if handle then handle(body) end
   end
 
+  -- What a row says to everybody, or nothing.
+  local function broadcast(entry)
+    local message = replay.broadcast_step(entry) and json_decode.shared(entry.payload)
+    return type(message) == "table" and type(message.body) == "table" and message
+  end
+
   -- The body of a row that is for this actor, and who said it.
   function side.read(entry)
-    if conversations.observe and replay.broadcast_step(entry) then conversations.observe(entry) end
+    local said = broadcast(entry)
+    if said then conversation_history.observe(histories, said.body) end
     if entry.origin ~= "step" or (entry.target ~= nil and entry.target ~= name) then return end
     local decoded = event.decode(entry)
     if decoded and decoded.decoded.type == "event" then return decoded.body, decoded.decoded.from end
@@ -447,14 +386,12 @@ function M.agent_side(name, client, opts)
 
   function side.read_old(rows, file_count)
     for i, entry in ipairs(rows) do
-      if replay.broadcast_step(entry) then
-        if conversations.observe then conversations.observe(entry) end
-        local env = json_decode.shared(entry.payload)
-        if type(env) == "table" and type(env.body) == "table" then
-          if opts.usage and env.from == name then accounts.restore(env.body) end
-          if i > file_count and env.type == "event" and env.body.kind == tool_protocol.registered.kind then
-            requests.remember_tools(env.body.tools)
-          end
+      local said = broadcast(entry)
+      if said then
+        conversation_history.observe(histories, said.body)
+        if opts.usage and said.from == name then accounts.restore(said.body) end
+        if i > file_count and said.type == "event" and said.body.kind == tool_protocol.registered.kind then
+          requests.remember_tools(said.body.tools)
         end
       end
     end
@@ -468,8 +405,7 @@ local LIMITS_REFRESH_MS = 5 * 60 * 1000
 
 -- The actor for a provider plugin. `start(hooks)` returns the client; the plugin gets the
 -- hooks as options. Whoever starts the actor can set its `on_stderr` and `on_exit`.
--- `opts` are those of `agent_side`, and `model`, the client's own, and `has_key`, for a
--- service one doesn't sign in to.
+-- `opts` are those of `agent_side`, and `has_key`, for a service one doesn't sign in to.
 function M.new(name, start, opts)
   local actor = { name = name, on_stderr = function(_line) end, on_exit = function(_code) end }
   local client, side
@@ -477,9 +413,6 @@ function M.new(name, start, opts)
   local refreshing = false
 
   local function publish(body) emit_as(name, nil, body) end
-  local function in_use(model, origin)
-    publish(session_protocol.model_selection_ack { provider = name, model = model, selection_origin = origin })
-  end
 
   local function refresh_limits()
     refreshing = true
@@ -511,7 +444,6 @@ function M.new(name, start, opts)
       if not client.sign_in then
         publish(chat_protocol.auth_status { provider = name, state = opts.has_key and "connected" or "login_required" })
       end
-      if opts.model then in_use(opts.model, "provider_boot") end
     end,
     on_account = account_changed,
     on_limits = function(limits) side.accounts.limits_changed(limits) end,
@@ -530,7 +462,7 @@ function M.new(name, start, opts)
       return publish(session_protocol.model_selection_failed { provider = name, model = model,
         error = ("model %q has no known context window and cannot be selected"):format(model) })
     end
-    in_use(model)
+    publish(session_protocol.model_selection_ack { provider = name, model = model })
     -- Picking one of this provider's models is as good as asking to sign in.
     if signed_in == "login_required" or signed_in == "error" then client:sign_in() end
   end

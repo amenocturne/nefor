@@ -248,32 +248,6 @@
       }
     },
     {
-      "identity": "nefor.factory.model-turn",
-      "implementation": "model-turn",
-      "params": {
-        "model_profile": "string",
-        "tool_approval_policy": "table",
-        "tools": "table"
-      },
-      "signals": [
-        "kill",
-        "steer"
-      ],
-      "type_scheme": {
-        "input_tags": [
-          "nefor.model.Input"
-        ],
-        "inputs": {
-          "turn_input": "nefor.model.Input"
-        },
-        "outputs": [
-          "nefor.model.Report",
-          "nefor.model.ToolCalls"
-        ],
-        "variables": []
-      }
-    },
-    {
       "identity": "nefor.factory.nudges",
       "implementation": "nudges",
       "params": {
@@ -828,18 +802,6 @@
       }
     },
     "nefor.factory.llm": {
-      "noun": "model",
-      "permission": {
-        "kind": "noop"
-      },
-      "judge": {
-        "kind": "noop"
-      },
-      "cancel": {
-        "kind": "noop"
-      }
-    },
-    "nefor.factory.model-turn": {
       "noun": "model",
       "permission": {
         "kind": "noop"

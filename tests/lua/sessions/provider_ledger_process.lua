@@ -16,7 +16,6 @@ local request_id = 'probe-open'
 local opening = { session_id = restored, producer_id = sessions.producer_id(), request_id = request_id }
 local query_seen = false
 local meter, usage_id, recorded = 'meter', 'meter/session-total', 'meter.usage.cost_contribution.recorded'
-local manager = require('libs.conversation-manager.runtime')
 local provider = require('libs.compositors.provider').new(meter, function(hooks)
   local client = {}
   function client:connect()
@@ -31,7 +30,6 @@ local provider = require('libs.compositors.provider').new(meter, function(hooks)
   end
   return client
 end, {
-  conversations = { context = function() return { messages = {}, watermark = 0 } end },
   usage = { exposures = {{ usage_id = usage_id, initial = { kind = 'unknown' } }},
     contributions = {{ usage_id = usage_id, event_kind = recorded, price = function(usage) return usage.cost end, currency = 'USD' }} },
 })
@@ -45,8 +43,10 @@ local function advance()
   asked = true
   if phase == 'live' then
     emit('fixture', nil, { kind = 'chat.input.submit', text = 'open durable accounting witness' })
+    emit('fixture', nil, require('nefor.conversation_protocol').opened { conversation_id = 'c', run_id = 'lead',
+      principal = 'lead', system = '' })
     emit('fixture', nil, provider_protocol.generate { provider = meter, request_id = 'request',
-      conversation_id = 'c', model = 'm', approval_policy = 'Default' })
+      conversation_id = 'c', model = 'm', approval_policy = 'Default', messages = { { role = 'user', content = 'hi' } } })
     -- Saved duplicates are idempotent and a different sender cannot contribute.
     local duplicate = { kind = recorded, usage_id = usage_id, request_id = 'request', amount = 1.125, currency = 'USD' }
     emit(meter, nil, duplicate)
@@ -86,7 +86,7 @@ actor.spawn { name = 'ledger-witness', receive_msg = function(entry)
   end
 end }
 if phase == 'cold' then
-  local saved = assert(sessions.open_saved(restored, manager.validate_import))
+  local saved = assert(sessions.open_saved(restored, function() return true end))
   actor.install(saved.rows)
   saved.activate()
 else

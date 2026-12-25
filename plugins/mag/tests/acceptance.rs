@@ -12,17 +12,11 @@ use tokio::process::Child;
 
 #[path = "support/example_nodes.rs"]
 mod example_nodes;
-fn gate_specs(_: &mlua::Lua) -> Vec<Value> {
-    vec![
-        json!({"name":"echo","owner":"fixture-tools","description":"Echo a slot",
-        "parameters":{"type":"object","properties":{"slot":{"type":["integer","string"]}},"required":["slot"]}}),
-    ]
-}
 
 #[path = "../../../tests/mag_checkout.rs"]
 mod mag_checkout;
-#[path = "support/regression_conversation_process.rs"]
-mod regression_conversation_process;
+#[path = "support/nodes_process.rs"]
+mod nodes_process;
 #[path = "support/wire.rs"]
 #[allow(dead_code)]
 mod wire;
@@ -148,8 +142,7 @@ fn actor_free_program() -> Value {
 async fn actor_free_result_has_an_output_arrival() {
     let scratch = tempfile::tempdir().expect("temp data dir");
     let mut child = spawn_mag(scratch.path()).await;
-    let (mut stdin, mut reader) =
-        regression_conversation_process::attach(&mut child, "table", None);
+    let (mut stdin, mut reader) = nodes_process::attach(&mut child);
     expect_ready(&mut reader).await;
     send_event(
         &mut stdin,
@@ -201,8 +194,7 @@ async fn project_build_process_restart_hit_and_cold_load_equivalence() {
     for status in ["miss", "hit"] {
         let data = tempfile::tempdir().unwrap();
         let mut child = spawn_mag(data.path()).await;
-        let (mut stdin, mut reader) =
-            regression_conversation_process::attach(&mut child, "table", None);
+        let (mut stdin, mut reader) = nodes_process::attach(&mut child);
         expect_ready(&mut reader).await;
         for kind in ["mag.build", "mag.load"] {
             send_event(
@@ -332,8 +324,7 @@ async fn run_authored_tools(
         }
     }
     let mut child = spawn_mag(temp.path()).await;
-    let (mut stdin, mut reader) =
-        regression_conversation_process::attach(&mut child, "table", None);
+    let (mut stdin, mut reader) = nodes_process::attach(&mut child);
     expect_ready(&mut reader).await;
     let object = |v: Value| v.as_object().expect("event object").clone();
     send_event(
@@ -397,7 +388,6 @@ async fn run_authored_tools(
                             slot,
                             &json!({
                                 "id": id, "name": tool,
-                                "origin": {"constructor": "Standalone", "value": null},
                                 "settlement": {"constructor": expected, "value": INVALID_ARGUMENTS},
                                 "error": INVALID_ARGUMENTS
                             })
@@ -432,14 +422,13 @@ async fn run_authored_tools(
                     }
                 );
                 assert_eq!(body["approval_policy"], "ReadOnly");
-                assert!(!body.contains_key("request_local_tools"));
                 assert!(!body.contains_key("workflow_node"));
                 let slot = body["args"]["slot"].as_u64().expect("authored args");
                 assert!(ids
                     .insert(slot, body["id"].as_str().expect("gate id").to_owned())
                     .is_none());
             }
-            "mag.run_result" | "mag.run_failed" | "conversation.provider.invoke.request" => {
+            "mag.run_result" | "mag.run_failed" => {
                 panic!("unexpected event before gate replies: {body:?}");
             }
             _ => {}
@@ -464,9 +453,6 @@ async fn run_authored_tools(
             let outgoing = read_outgoing(&mut reader, "batch result or pong").await;
             let body = &outgoing;
             match body_kind(body).expect("event kind") {
-                "mag.diagnostic" if body["diagnostic"]["kind"] == "unused_tool_results" => {
-                    panic!("terminal leaf consumes this batch: {body:?}");
-                }
                 "mag.run_complete" => {
                     assert_eq!(body["result"]["kind"], "out");
                     assert!(body["result"]["value"]["results"][0]
@@ -499,7 +485,7 @@ async fn run_authored_tools(
                         };
                         assert_eq!(
                             slots[i],
-                            json!({"id":id,"name":tool,"origin":{"constructor":"Standalone","value":null},"settlement":{"constructor":state,"value":ids[&(i as u64 + 1)]},field:reply})
+                            json!({"id":id,"name":tool,"settlement":{"constructor":state,"value":ids[&(i as u64 + 1)]},field:reply})
                         );
                     }
                     return;

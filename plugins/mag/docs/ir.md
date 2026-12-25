@@ -319,13 +319,3 @@ carries the occurrence in its outputs; it may report more than one observation
 for an occurrence. `mag.run_result` remains the terminal reply for an execute
 that began a run. After termination, deliveries to the old
 binding are rejected. Host input is not a replay log.
-
-For the model of a session's lead, `nefor.live_model.live_model` accepts an explicit
-`nefor.turn.TurnStart` at `begin`. It uses that turn's canonical identity,
-prompt provenance, and generation selection for the entire model/tool round.
-Typed steering and cancellation refer to that turn, not just the run. The
-`report` output carries the occurrence from `Begin`; an error reported there
-fails the conversation turn without terminating the graph. The host still
-needs to wait for canonical settlement and delivery reconciliation before
-starting a new turn. See `mag/lead.mag` of the example agent for a graph using this with
-the generic host ports.

@@ -76,7 +76,6 @@ function M.prepare(opts)
     exec = exec, chat = chat, open_link = open_link,
     channel = launch.channel, sessions = agent.sessions,
     provider_peers = provider_names, tool_gate = agent.gate,
-    validate_import = agent.validate_saved,
     when_terminal_projection_ready = agent.workflows.when_terminal_projection_ready,
     resuming = resuming,
     shutdown = opts.shutdown.stop,

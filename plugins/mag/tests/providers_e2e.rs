@@ -31,7 +31,7 @@ impl Config {
     fn new(kind: ProviderKind, data: &Path) -> Self {
         let echo = json!({"name": ECHO, "owner": "test", "description": "Says it again.",
             "parameters": {"type": "object", "properties": {"text": {"type": "string"}}}});
-        let nodes = example_nodes::ExampleNodes::new(kind.library(), data, |_| vec![echo]);
+        let nodes = example_nodes::ExampleNodes::new(kind.library(), data, &[echo]);
         Self { nodes }
     }
 

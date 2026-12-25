@@ -40,65 +40,70 @@ it says otherwise.
 1. **The chat** ([`frontend/`](../examples/nefor-agent/frontend/startup.lua)) turns a key press into
    `chat.input.submit`. It is a state, a function that changes it and one that draws it. `nefor` only
    draws what it gets, and `nefor exec` uses the same actor without a screen.
-2. **The loop** ([`agentic-loop`](../lua/libs/agentic-loop/init.lua)) keeps prompts and results of workflows
-   in one list, in the order in which they came, and begins a turn with everything that waits. A result belongs to
-   the turn that runs; a prompt waits for the next one. The loop also knows when a request is over,
-   which can take several turns.
-3. **MAG** ([`plugins/mag`](../plugins/mag/README.md)) runs the lead as a graph that stays open for
-   the session. It decides which node is due and moves values between them. What a node does, such
-   as asking a model or running tool calls, is done by actors in
-   [`nodes/`](../examples/nefor-agent/nodes/init.lua).
+2. **The lead** ([`lead.mag`](../examples/nefor-agent/mag/lead.mag)) is the agent that answers: a graph
+   that runs as long as the session is open. Its node [`user`](../examples/nefor-agent/nodes/user.lua)
+   hears the prompt and gives it to the graph. While a turn runs, it keeps what the user says until the
+   turn is over. The node [`nudges`](../examples/nefor-agent/nodes/nudges.lua) decides when the model hears
+   of prompts, results of tools and ends of workflows, and says when a turn begins and ends.
+3. **MAG** ([`plugins/mag`](../plugins/mag/README.md)) runs this graph, and those of workflows. It
+   decides which node is due and moves values between them. What a node does, such as asking a model
+   or running tool calls, is done by actors in [`nodes/`](../examples/nefor-agent/nodes/init.lua).
 4. **The provider** ([`compositors/provider`](../lua/libs/compositors/provider.lua)) is asked by
    the node that needs a model. It builds the messages from its own copy of the conversation and
    calls the plugin's client.
 5. **Tool calls** in the answer go to the [gate](../plugins/tool-gate/README.md), which asks the
    tool what the call means, decides, and lets it run. Results go back to the model, until it answers without
    a tool call.
-6. **The conversation manager** ([`conversation-manager`](../lua/libs/conversation-manager/init.lua))
-   records every message, call and result as a fact with a number. Whoever shows or sends a
-   conversation makes it from these facts: the chat, the provider, `nefor exec`. Nobody else
-   keeps a transcript. This is for the lead. The conversation of an agent in a workflow is what the bus says
-   to and from its model, and whoever needs it puts it together from there
-   ([`conversation-history`](../lua/libs/conversation-history.lua)).
+6. **The conversation** is what the bus says to and from the model. Whoever needs it puts it together
+   from there and keeps a copy of its own: the chat, the provider, the nodes that ask a model. All of them
+   use [`conversation-history`](../lua/libs/conversation-history.lua), so the copies are the same.
 7. **Sessions** ([`sessions`](../lua/libs/sessions/init.lua)) writes the bus to the session's file.
+
+The answer is complete when no turn runs and no workflow of the lead does. `nefor exec` ends then.
 
 A **workflow** is a graph like the lead's. It is complete when it is compiled: nothing adds
 to it while it runs. An agent writes it in MAG and starts it with `mag-apply`;
 [`lead-workflow`](../lua/libs/lead-workflow/README.md) compiles it, has it approved as a whole
-and brings back its result. An agent in it is a few nodes of the config that the graph connects
-([`nefor/agent.mag`](../mag/lib/nefor/agent.mag)): one asks the model, one runs the tools, one decides
-when the model hears something, one keeps the conversation short enough, and one checks an answer
-that has a type. Its commands run through the
+and brings back its result. An agent in it is made like the lead
+([`nefor/agent.mag`](../mag/lib/nefor/agent.mag)), of a few nodes of the config that the graph connects:
+one asks the model, one runs the tools, one decides when the model hears something, one keeps the
+conversation short enough, and one checks an answer that has a type. Its commands run through the
 [actions actor](../lua/libs/actions/actor.lua), which also serves the file tools.
 
 Some things are too long for the bus, where every actor would read them and the session would
-save them: the text of a file, the content of a model's request. They go from one actor to
-another directly, and a short message on the bus keeps the order. `actors.lua` lists them.
+save them, such as the text of a file. They go from one actor to another directly, and a short
+message on the bus keeps the order. `actors.lua` lists them.
 
 ## The conversation
 
-A message follows the one that was last when it started. Going back to an earlier message
-only moves that place; what comes next is a new branch, and the old one stays in the file.
-Facts about a branch, such as a compaction, count only on that branch.
+A request says only what is new for the model, and names the conversation. The provider's copy has the
+rest. Nobody numbers the messages: everybody reads the bus in the same order.
 
-A message can be marked `diagnostic`: the model reads it and the chat doesn't show it. An answer
-that broke off and was asked for again is `discarded`: the model doesn't read it, and the chat
-shows it only until the next attempt is whole.
+When the user goes back to an earlier prompt, what came after it is gone from every copy, also
+a compaction from that time. The session's file still has it.
+
+What the model said before it was stopped stays in the conversation. When an attempt broke off and was
+asked for again, only the attempt that was completed counts.
+
+A session that is opened again can have ended in the middle of something. Then every call without a
+result gets one that says so, since a model can't be asked while one is missing.
 
 A provider can return something with an answer that only it understands, such as encrypted
 thinking. It is kept with that message and sent back only to the same provider and model.
 
 ## The model of a session
 
-`/model` is a request, not a fact: `chat.model.set` asks, the provider answers with
-`chat.model.set_ack` or `chat.model.set_failed`, and only then the chat and the loop
-use the new model. Nothing checks beforehand whether a provider has a model.
+`/model` is a request, not a fact: `chat.model.set` asks, and the provider answers with
+`chat.model.set_ack` or `chat.model.set_failed`. Nothing else checks whether a provider has a model.
+The node `user` uses the new one from the next turn on and says so with `lead.model_in_use`
+([`nodes/model_choice.lua`](../examples/nefor-agent/nodes/model_choice.lua)). Until then the chat
+shows it above the prompt.
 
-Each turn of the lead and each workflow gets a snapshot of the models it may use when it starts
+Each workflow gets a snapshot of the models it may use when it starts
 ([`model_snapshot.lua`](../examples/nefor-agent/runtime/model_snapshot.lua)). A later `/model`
 doesn't change what already runs.
 
-A long conversation is shortened by the provider (`compact` of `plugins/chatgpt`). The facts
+A long conversation is shortened by the provider (`compact` of `plugins/chatgpt`). The messages
 stay, and the shortened version stands in for them in the next request.
 `compaction_policy` in [`config/settings.lua`](../examples/nefor-agent/config/settings.lua)
 says when it happens by itself. How full the context is comes from the token count of the last

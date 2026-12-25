@@ -44,9 +44,8 @@ function M.new(publish, executor)
       -- folder the step works in, for as long as the run lasts.
       invocation = {
         session_id = context.session_id, run_id = firing.run_id, run_scope = context.scope,
-        actor_id = firing.node_id, model_actor_id = firing.node_id, capability_id = queue.id,
+        actor_id = firing.node_id, capability_id = queue.id,
         principal = context.principal, conversation_id = context.conversation_id,
-        root_conversation_id = context.conversation_id,
       },
     })
   end

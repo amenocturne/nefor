@@ -152,7 +152,7 @@ function M.source(provider, client)
     local request = {
       model = call.request.model or invocation.model,
       -- What one call finds, the others of the conversation can open.
-      conversation = invocation.conversation_id or invocation.root_conversation_id or invocation.session_id,
+      conversation = invocation.conversation_id or invocation.session_id,
     }
     for key, value in pairs(args) do request[key] = value end
     running[call.id] = client[name](client, request, function(found, err)

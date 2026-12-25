@@ -3,13 +3,11 @@ package.path = table.concat({ ROOT .. "/examples/nefor-agent/?.lua",
 local actor = require("core.actor")
 actor.install()
 
-local settlements = require("libs.conversation-manager.settlement-ingress").new()
-actor.spawn(require("libs.conversation-manager.runtime").build { settlement_ingress = settlements })
 actor.spawn(require("libs.compositors.provider").new("gpt", function(hooks)
   local options = dofile(DIR .. "/provider.lua")
   options.on_ready, options.on_exit = hooks.on_ready, hooks.on_exit
   return require("libs.mock-provider").start(options)
-end, { conversations = require("libs.provider-history").new() }))
+end, {}))
 -- tool-gate reads `{ from, body }` lines and writes message bodies; this
 -- actor carries the bus to it and publishes what it writes.
 local function gate_actor(command)
@@ -51,7 +49,7 @@ end
 local mag = require("nodes.mag_process")({
   BIN .. "/mag-plugin", "--nodes", ROOT .. "/examples/nefor-agent/nodes/declarations.json",
   "--tool-gate", "tool-gate", "--file-tool-source", "basic-tools",
-}, settlements, require("libs.private-bodies").new())
+}, require("libs.private-bodies").new())
 local delayed_approvals = {}
 local canceled, detached = false, false
 local holds_verdict = CASE == "approval-first" or CASE == "interrupt-first"
@@ -131,7 +129,7 @@ end
 actor.spawn(basic)
 watch(basic)
 for _, node in ipairs(require("nodes")(mag, {
-  actions = actions.name, registered_tools = require("nodes.turn.tools").registered({ advertised }),
+  actions = actions.name,
   limits = { result_bytes = 32768, round_bytes = 98304, invalid_answers = 5 },
   system_prompt = function(config) return config.system end,
   agent_folder = function() return DIR .. "/agent" end,

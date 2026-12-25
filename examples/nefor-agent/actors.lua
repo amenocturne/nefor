@@ -9,7 +9,6 @@
 --   workflows       the tools to write and run workflows
 --   providers       the models
 --   mag, nodes      the graphs, and the work of their nodes
---   conversations   what was said, for the providers and the chat
 --
 -- Some things are too long for the bus, where every actor would read them and the session
 -- would save them. They go from one actor to another directly, and the bus gets a short
@@ -17,8 +16,7 @@
 --
 --   a file that was read       from the file tools to `mag`, for the model that asked
 --                              (`tools.file_replies`)
---   the result of a tool       from `mag` to the conversation (`settlements`)
---   what a model or an inbox   between `mag` and the actors of these nodes
+--   what a node of an agent    between `mag` and the actors of these nodes
 --     is given, and answers    (nodes/private_firings.lua)
 --
 -- Three things are said about each actor: who it is (a name others use), what it may do
@@ -108,7 +106,6 @@ return function(root, packages, programs, settings, providers, launch, sessions)
 
   agent.providers, err = require("runtime.providers").actors(providers, {
     settings = settings, binaries = programs, root = root, tool_gate = GATE,
-    project_skills = skills_of_project,
   })
   if err then return nil, err end
   add(table.unpack(agent.providers))
@@ -128,19 +125,17 @@ return function(root, packages, programs, settings, providers, launch, sessions)
 
   -- === Graphs ===
 
-  local settlements = require("libs.conversation-manager.settlement-ingress").new()
   agent.mag = require("nodes.mag_process")({
     programs["mag-plugin"],
     "--nodes", root .. "/nodes/declarations.json",
     "--tool-gate", GATE,
     "--file-tool-source", FILES,
-  }, settlements, tools.file_replies)
+  }, tools.file_replies)
   add(agent.mag)
   add(table.unpack(require("nodes")(agent.mag, {
     actions = ACTIONS,
     limits = settings.limits,
     compaction_policy = settings.compaction_policy,
-    registered_tools = require("nodes.turn.tools").registered(sources),
     agent_folder = agent.workflows.agent_folder,
     -- What an agent hears of a project when it begins to work there.
     project_notice = skills_of_project or function() end,
@@ -164,11 +159,5 @@ return function(root, packages, programs, settings, providers, launch, sessions)
     end,
   })))
 
-  -- === Conversations ===
-
-  local conversations = require("libs.conversation-manager.runtime")
-  agent.validate_saved = conversations.validate_import
-  agent.manager = conversations.build { session_id = launch.session_id, settlement_ingress = settlements }
-  add(agent.manager)
   return agent
 end

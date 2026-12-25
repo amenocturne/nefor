@@ -6,12 +6,11 @@
 --   bus ──> this actor ──> mag process ──> this actor ──> bus
 --
 -- It also gives every node module (nodes/init.lua) its actor, because the two share some
--- of what doesn't go over the bus (actors.lua): the firings of models and inboxes with
--- their answers, and the files that were read.
+-- of what doesn't go over the bus (actors.lua): what the nodes of agents are given and answer,
+-- and the files that were read.
 local envelope = require("core.envelope")
 local event = require("core.event")
 local json_decode = require("core.json_decode")
-local conversation = require("nefor.conversation_protocol")
 local graph = require("nefor.graph_protocol")
 local json_lines_plugin = require("libs.json-lines-plugin")
 local private_firings = require("nodes.private_firings")
@@ -37,9 +36,8 @@ local READ_BY_MAG = {
 local ASKED_OF_MAG = { [tool.invoke.kind] = true, [tool.cancel.kind] = true, [tool.kill.kind] = true,
   ["mag.schema"] = true }
 
--- `settlements` takes the results of tools on their way into a conversation, and
 -- `file_replies` holds the files that were read until this actor takes them.
-return function(command, settlements, file_replies)
+return function(command, file_replies)
   local bodies = private_firings.new()
   local nodes = {}    -- what the node modules do with a message, …
   local remember = {} -- … and those that also learn from the messages of a saved session
@@ -51,7 +49,7 @@ return function(command, settlements, file_replies)
     local reply = file_replies.take(receipt)
     if not reply then return end
     mag.send { from = from, body = reply }
-    -- The model that asked for the file has to see it too (turn/tool_replies.lua).
+    -- So does the node of the agent that asked for the file (tools.lua).
     for _, receive in ipairs(nodes) do receive(reply) end
   end
 
@@ -73,7 +71,6 @@ return function(command, settlements, file_replies)
   local function from_process(body)
     outputs.complete(body)
     if private_firings.keeps(body.kind) then return bodies.leave(NAME, private_firings.firing, body) end
-    if settlements.publish { from = NAME, body = body } then return end
     envelope.emit_as(NAME, nil, body)
   end
 
@@ -102,7 +99,6 @@ return function(command, settlements, file_replies)
       if ASKED_OF_MAG[body.kind] or (body.kind == "graph.node.done" and private_firings.keeps(next(module.kinds))) then
         return bodies.leave(module.name, private_firings.done, body)
       end
-      if body.kind == conversation.fact_append.kind and settlements.publish { from = NAME, body = body } then return end
       envelope.emit_as(module.name, nil, body)
     end
     local receive, learn = module.new(publish, ...)

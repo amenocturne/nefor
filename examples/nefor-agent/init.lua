@@ -97,7 +97,7 @@ local sessions, recorder_err = require("libs.sessions").new {
 if recorder_err then return stop(recorder_err) end
 local function open_saved()
   if launch.session_id then
-    return sessions.open_saved(launch.session_id, require("libs.conversation-manager.runtime").validate_import)
+    return sessions.open_saved(launch.session_id, require("frontend.saved_session").check)
   end
 end
 local saved, problem = open_saved()

@@ -4,7 +4,6 @@
 -- A provider keeps its own copy of every conversation, so a request names only the
 -- conversation. All of them stay up while the person switches between their models.
 local provider_actor = require("libs.compositors.provider")
-local provider_history = require("libs.provider-history")
 
 local M = {}
 
@@ -174,7 +173,7 @@ local make = {}
 function make.openai(provider, program, agent)
   local key = provider.static_token or os.getenv("OPENAI_PROVIDER_API_KEY")
   if key == "" then key = nil end
-  agent.model, agent.has_key = provider.model, key ~= nil
+  agent.has_key = key ~= nil
   return provider_actor.new(provider.name, function(hooks)
     return require("openai").start {
       name = provider.name, base_url = provider.base_url, key = key, model = provider.model,
@@ -216,7 +215,7 @@ function make.mock(provider, _, agent, opts)
   local options = {}
   for name, value in pairs(returned) do options[name] = value end
   options.name, options.model = provider.name, options.model or "mock-model"
-  agent.model, agent.has_key = options.model, true
+  agent.has_key = true
   return provider_actor.new(provider.name, function(hooks)
     options.on_ready, options.on_exit = hooks.on_ready, hooks.on_exit
     return require("libs.mock-provider").start(options)
@@ -224,13 +223,11 @@ function make.mock(provider, _, agent, opts)
 end
 
 -- `opts`: the paths of the programs by name (`binaries`), the config's folder (`root`), the
--- `settings`, the `tool_gate`, and `project_skills`, which says what skills a folder has
--- (skills.lua).
+-- `settings`, and the `tool_gate`.
 function M.actors(chosen, opts)
   local actors = {}
   for i, provider in ipairs(chosen) do
-    local agent = { conversations = provider_history.new(), project_skill_notice = opts.project_skills }
-    local usage_id = M.usage_id(provider)
+    local agent, usage_id = {}, M.usage_id(provider)
     if usage_id then agent.usage, agent.request_additions = M.usage[provider.kind](usage_id) end
     local actor, err = make[provider.kind](provider, opts.binaries[KINDS[provider.kind].binary], agent, opts)
     if err then return nil, err end

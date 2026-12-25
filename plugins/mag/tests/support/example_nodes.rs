@@ -1,7 +1,7 @@
-//! The example config's part of a graph: the actors of its nodes, its conversation
-//! manager and the agent side of a provider, in one Lua state. The test plays the rest.
+//! The example config's part of a graph: the actors of its nodes and the agent side of a
+//! provider, in one Lua state. The test plays the rest.
 use mlua::{Function, Lua, LuaSerdeExt, Table, Value as LuaValue};
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value};
 use std::path::{Path, PathBuf};
 
 pub(crate) struct ExampleNodes {
@@ -14,9 +14,8 @@ pub(crate) struct ExampleNodes {
 impl ExampleNodes {
     /// `kind` is the provider: "openai" or "chatgpt" for a plugin with the output of its
     /// program left to the test, or "table" for a plain Lua client. `data` is the folder that
-    /// `nefor.fs` writes to. `prepare` can change the Lua state before the actors are made,
-    /// and returns the tools that the gate has, with their owners.
-    pub(crate) fn new(kind: &str, data: &Path, prepare: impl FnOnce(&Lua) -> Vec<Value>) -> Self {
+    /// `nefor.fs` writes to. `specs` are the tools that the gate has, with their owners.
+    pub(crate) fn new(kind: &str, data: &Path, specs: &[Value]) -> Self {
         let lua = Lua::new();
         let nefor = lua.create_table().unwrap();
         nefor_lua_executor::lua::bindings::install_json(&lua, &nefor).unwrap();
@@ -57,31 +56,17 @@ impl ExampleNodes {
                 Ok(())
             })
             .unwrap();
-        lua.load(include_str!(
-            "../../../../tests/lua/mag-kernel/canonical_conversation.lua"
-        ))
-        .call::<()>((check_frame, log_error))
-        .unwrap();
-        let specs = prepare(&lua);
-        let build: Function = lua
+        let receive = lua
             .load(include_str!(
-                "../../../../tests/lua/mag-kernel/stock_turn.lua"
+                "../../../../tests/lua/mag-kernel/example_nodes.lua"
             ))
-            .eval()
+            .call((check_frame, log_error, lua.to_value(specs).unwrap(), kind))
             .unwrap();
-        let install: Function = lua.globals().get("canonical_stock_install").unwrap();
-        let receive = install
-            .call((build, lua.to_value(&specs).unwrap(), kind))
-            .unwrap();
-        let nodes = Self { lua, receive };
-        // The provider's agent side takes the definitions of the tools from here.
-        let register = json!({"kind": "tool.register", "tools": specs});
-        nodes.step("tool-gate", register.as_object().unwrap());
-        nodes
+        Self { lua, receive }
     }
 
     /// Hand over a message of `source`: a line of the `mag` process, or anything from the
-    /// bus. Returns what then happens, as the rows that stock_turn.lua describes.
+    /// bus. Returns what then happens, as the rows that example_nodes.lua describes.
     pub(crate) fn step(&self, source: &str, body: &Map<String, Value>) -> Vec<Value> {
         let rows: LuaValue = self
             .receive

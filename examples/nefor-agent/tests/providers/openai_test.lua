@@ -6,7 +6,6 @@ local protocol = require("nefor.provider_protocol")
 local session = require("nefor.session_protocol")
 
 local given, asked, list, connected
-local context = { messages = { { id = "m1", role = "user", content = "hello" } }, watermark = 3, history_id = "m1" }
 local client = {}
 function client:stream(request, on_event)
   asked = { request = request, on_event = on_event, cancelled = 0 }
@@ -16,15 +15,12 @@ end
 function client:models(reply) list = reply end
 function client:connect() connected = true; return self end
 package.loaded.openai = { start = function(options) given = options; return client end }
-package.loaded["libs.provider-history"] = { new = function()
-  return { context = function() return context end }
-end }
 local providers = require("runtime.providers")
 
 local entry = { name = "lab", kind = "openai", base_url = "http://localhost/v1", model = "small", static_token = "sesame",
   reports_cost = true, transport_retry = { max_attempts = 1 }, extra_args = { "--more" } }
 local actor = assert(providers.actors({ entry }, {
-  binaries = { ["openai-provider"] = "/bin/openai-provider" }, project_skills = nil,
+  binaries = { ["openai-provider"] = "/bin/openai-provider" },
   settings = { provider = "other" },
 }))[1]
 
@@ -53,10 +49,9 @@ assert(given.key == "sesame" and given.program == "/bin/openai-provider")
 assert(given.retry == entry.transport_retry and given.arguments == entry.extra_args)
 assert(actor.connect() == client and connected)
 given.on_ready()
-local hello, status, boot = table.unpack(said())
+local hello, status = table.unpack(said())
 assert(hello.kind == "lab.hello")
 assert(status.kind == chat.auth_status.kind and status.state == "connected" and status.provider == "lab")
-assert(boot.kind == session.model_selection_ack.kind and boot.model == "small" and boot.selection_origin == "provider_boot")
 local line, code
 actor.on_stderr, actor.on_exit = function(value) line = value end, function(value) code = value end
 given.on_stderr("oops")
@@ -70,8 +65,10 @@ assert(chosen.kind == session.model_selection_ack.kind and chosen.model == "larg
 
 -- === A request ===
 
+tell(require("nefor.conversation_protocol").opened { conversation_id = "talk", run_id = "lead", principal = "lead",
+  system = "" })
 local function ask(id, extra)
-  local body = { kind = protocol.generate.kind, provider = "lab", request_id = id, conversation_id = "talk", model = "small", approval_policy = "Default", tools = { "look" } }
+  local body = { kind = protocol.generate.kind, messages = { { role = "user", content = "hello" } }, provider = "lab", request_id = id, conversation_id = "talk", model = "small", approval_policy = "Default", tools = { "look" } }
   for key, value in pairs(extra or {}) do body[key] = value end
   tell(body)
   return asked
@@ -79,7 +76,6 @@ end
 tell(require("nefor.tool_protocol").registered { tools = { { name = "look", description = "Looks.", parameters = { type = "object" } } } })
 
 local first = ask("first", { reasoning_effort = "high" })
-assert(first, nefor.json.encode(said()))
 assert(first.request.model == "small" and first.request.reasoning_effort == "high")
 assert(first.request.messages[1].content == "hello" and #first.request.messages == 1)
 assert(#first.request.tools == 1 and first.request.tools[1].description == "Looks.")
@@ -145,18 +141,6 @@ assert(refusal("thinking_unsupported", "none")
   == "small can't think, and its service takes no effort for it, not even `none`. Choose another model, or take "
   .. "`reasoning_effort` out of config/settings.lua and start a new session.\nHTTP 400: no")
 assert(refusal(nil, "high") == "HTTP 400: no")
-
--- The notice of a full context counts as read only when the model gets it.
-context.policy_state = { notices = { full = { message_id = "m1", epoch_id = "e" } } }
-ask("told", { notice_id = "full", epoch_id = "e" })
-bodies = said()
-assert(#bodies == 1 and bodies[1].kind == protocol.context_included.kind and bodies[1].request_id == "told")
-assert(bodies[1].notice_id == "full" and bodies[1].context_watermark == 3 and bodies[1].history_id == "m1")
-for _, untold in ipairs { { notice_id = "other", epoch_id = "e" }, { notice_id = "full", epoch_id = "old" } } do
-  asked = nil
-  assert(not ask("untold", untold))
-  assert(event(said()[1], "failed", "untold").error.code == "notice_not_in_submitted_context")
-end
 
 -- === The models ===
 

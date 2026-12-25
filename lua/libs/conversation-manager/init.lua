@@ -14,8 +14,7 @@
 --   rows.lua         reads facts from the rows of a session, and images.lua the images
 --   settlement-ingress.lua   how the results of tools get here without the bus
 --
--- Whoever writes a turn down uses libs/conversation-facts.lua. A provider keeps its own
--- conversations with libs/provider-history.lua, and the chat with domain.lua directly.
+-- The example agent keeps its conversations with libs/conversation-history.lua instead.
 
 local domain = require("libs.conversation-manager.domain")
 local projection = require("libs.conversation-manager.projection")

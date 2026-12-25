@@ -132,7 +132,7 @@ function M.new(options)
   --   4. this engine stops, and the nefor program starts the next one
   local function switch(request)
     if leaving or flush or closed or not (phase == "active" or can_retry) then return end
-    local problem = request.resume and recorder.check_import(request.resume, options.validate_import)
+    local problem = request.resume and recorder.check_import(request.resume, saved_session.check)
     if problem then
       tell { kind = messages.switch_refused, message = problem }
       return

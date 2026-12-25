@@ -60,26 +60,17 @@ local function build(root, packages, skills, limits)
   prompts.module_roots = {}
   for i, module_root in ipairs(module_roots) do prompts.module_roots[i] = module_root.path end
 
-  -- The whole prompt of an agent, made when it starts: a role prompt with the MAG part,
-  -- the skills there are now, and `sections` from whoever starts it.
-  function prompts.compose(base, opts)
-    local given = opts or {}
-    local whole = {}
-    for name, value in pairs(given) do whole[name] = value end
-    whole.trailing_sections = { table.unpack(given.trailing_sections or {}) }
-    local available = skills.context()
-    if available ~= "" then table.insert(whole.trailing_sections, available) end
-    return docs:compose(base, whole)
-  end
-
-  -- The system prompt of an agent in a workflow with one of the roles here, or nil and what is
-  -- wrong. `system` are the agent's own instructions. One that can write workflows is taught
-  -- MAG, and writes them in `mag_folder`.
+  -- The system prompt of an agent that starts, with one of the roles here and the skills that
+  -- there are now, or nil and what is wrong. `system` are the agent's own instructions. One that
+  -- can write workflows is taught MAG, and writes them in `mag_folder`.
   function prompts.of_role(role, system, mag_folder)
     local prompt = prompts[role]
     if type(prompt) ~= "string" then return nil, ("there is no prompt for the role %q"):format(role) end
     if system:match("%S") then prompt = prompt .. "\n\n---\n\n" .. system end
-    return prompts.compose(prompt, mag_folder and { workspace = mag_folder } or { mag_context = false })
+    local whole = mag_folder and { workspace = mag_folder } or { mag_context = false }
+    local available = skills.context()
+    whole.trailing_sections = available ~= "" and { available } or nil
+    return docs:compose(prompt, whole)
   end
   return prompts
 end

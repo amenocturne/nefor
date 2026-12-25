@@ -1,7 +1,5 @@
-// What a model is told: its settings, how a workflow ended that it started, and for the lead
-// (nefor.live_model) what one turn begins with and how it ended.
+// What a model is told besides text: its settings, and how a workflow ended that it started.
 import nefor.contracts as contracts
-import nefor.wire as wire
 
 // text is apart from what is written before and after it, because the byte ranges
 // of a truncated result count from its own start. A result too long for the model's
@@ -15,35 +13,11 @@ type WorkflowResult {
   after: String,
   output_path: contracts.OptionalIdentifier,
 }
-// Already resolved by the author-wired source. Compaction policy belongs to
-// the model node; changing generation settings does not change that policy.
+
+// When a conversation is compacted isn't among them: that stays as it is when the model changes.
 type GenerationSelection {
   provider: String,
   model: String,
   reasoning_effort: contracts.OptionalIdentifier,
   provider_options: Map<String, JsonValue>,
 }
-type Cancelled {reason: String}
-// A host already has canonical identities and should not encode them in
-// prompt text, the program artifact, or run metadata.
-type PromptMessage {
-  content: String,
-  submission_ids: List<String>,
-  delivery_id: contracts.OptionalIdentifier,
-  input_cause: contracts.OptionalIdentifier,
-  authored_prompt: contracts.OptionalIdentifier,
-}
-type TurnStart {
-  occurrence: Int,
-  turn_id: String,
-  messages: List<PromptMessage>,
-  selection: GenerationSelection,
-}
-type TurnSteer {turn_id: String, messages: List<PromptMessage>}
-type TurnCancel {turn_id: String, reason: String}
-type TurnReport<O> = Settled(O) | Cancelled(Cancelled)
-type ModelInput =
-  | Begin(TurnStart)
-  | Steer(TurnSteer)
-  | StopTurn(TurnCancel)
-  | Results(wire.ToolHandle)

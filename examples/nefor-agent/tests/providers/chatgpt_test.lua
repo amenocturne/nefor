@@ -26,16 +26,6 @@ local client = {
 function client:connect() return self end
 package.loaded.chatgpt = { start = function(options) given = options; return client end }
 
-local context = { messages = { { role = "user", content = "all of it" } }, short_messages = {}, watermark = 3 }
-local unreadable, cutoff
-package.loaded["libs.provider-history"] = { new = function()
-  return { context = function(_, id, asked)
-    assert(id == "talk")
-    cutoff = asked and asked.history_cutoff
-    if unreadable then return nil, unreadable end
-    return context
-  end }
-end }
 local later -- what `nefor.process.after` was last asked to do
 nefor.process = { after = function(ms, act) later = { ms = ms, act = act } end }
 local warnings = {}
@@ -68,6 +58,7 @@ end
 
 -- === The start, and the account ===
 
+tell(conversation.opened { conversation_id = "talk", run_id = "lead", principal = "lead", system = "" })
 assert(given.name == "plan" and given.base_url == "http://localhost" and given.program == "/bin/chatgpt-provider")
 assert(given.response_headers_timeout_ms == 5 and given.stream_idle_timeout_ms == 6 and given.arguments == entry.extra_args)
 given.on_ready()
@@ -117,15 +108,15 @@ assert(only(chat.auth_status) and not limits_reply, "nobody is signed in, so the
 
 -- === A request ===
 
-local function ask(id)
+local function ask(id, prompt)
   tell { kind = protocol.generate.kind, provider = "plan", request_id = id, conversation_id = "talk", model = "small",
-    approval_policy = "Default", provider_options = { service_tier = "fast" } }
+    approval_policy = "Default", provider_options = { service_tier = "fast" }, messages = { { role = "user", content = prompt } } }
   return running
 end
 
-local first = ask("first")
+local first = ask("first", "one")
 assert(first.request.conversation == "talk" and first.request.options.service_tier == "fast")
-assert(first.request.messages[1].content == "all of it" and not first.request.shortened)
+assert(first.request.messages[1].content == "one" and not first.request.shortened)
 local failed_attempt = { kind = "retry", attempt = 1, delay_ms = 250, status = 503, category = "endpoint",
   message = "HTTP 503", failure_message = "HTTP 503: untrusted text" }
 first.on_event(failed_attempt)
@@ -138,15 +129,15 @@ assert(logged.fields.error == "HTTP 503: untrusted text")
 failed_attempt.kind = "retry"
 first.on_event(failed_attempt)
 assert(only(protocol.event).event == "retry")
-first.on_event { kind = "completed", text = "yes" }
-assert(only(protocol.event).event == "completed")
 
-local checkpoint = { provider = "plan", model = "small", format = "f", artifact = "sealed" }
-context = { messages = context.messages, short_messages = { { role = "user", content = "after" } },
-  compaction = { checkpoint = checkpoint }, watermark = 4 }
-local second = ask("second").request
-assert(second.shortened.checkpoint.artifact == "sealed" and second.shortened.messages[1].content == "after")
-assert(second.messages[1].content == "all of it", "the client chooses; a checkpoint can be of no use to it")
+-- What it publishes, it reads on the bus too, like everybody else.
+local function answers(on_event, text)
+  on_event { kind = "completed", text = text }
+  local answer = only(protocol.event)
+  assert(answer.event == "completed")
+  tell(answer)
+end
+answers(first.on_event, "yes")
 
 -- === Shortening a conversation ===
 
@@ -164,53 +155,56 @@ assert(only(conversation.compaction_prepared).outcome.error.code == "compaction_
 
 local function compact(id)
   running = nil
-  tell(conversation.fact_recorded { event = { kind = "context_compaction_requested", conversation_id = "talk",
-    request_id = id, provider = "plan", model = "small", epoch_id = "epoch", history_id = "m1", history_cutoff = 7 } })
+  tell(protocol.compact { provider = "plan", conversation_id = "talk", request_id = id, model = "small" })
   return running
 end
-local function given_up(id)
-  tell(conversation.fact_recorded { event = { kind = "context_compaction_failed", conversation_id = "talk", sequence = 99, request_id = id } })
+local function cancel(id) tell(protocol.cancel { conversation_id = "talk", request_id = id }) end
+-- It tells how a compaction has ended, and reads that itself.
+local function ended(id, how)
+  local body = only(protocol.event)
+  assert(body.request_id == id and body.conversation_id == "talk" and body.event == how)
+  tell(body)
+  return body
 end
 
+local checkpoint = { provider = "plan", model = "small", format = "f", artifact = "sealed" }
 local done = compact("done")
-assert(done.request.messages[1].content == "all of it" and done.request.model == "small")
-assert(done.request.conversation == "talk" and cutoff == 7)
+assert(#done.request.messages == 2 and done.request.messages[1].content == "one" and done.request.model == "small")
+assert(done.request.conversation == "talk" and not done.request.shortened)
 silent()
 done.on_event { kind = "retry", delay_ms = 3200, message = "HTTP 503 Service Unavailable" }
 local notice = only(chat.toast)
 assert(notice.id == "done" and notice.text == "Compaction retries in 4 s: HTTP 503 Service Unavailable")
 assert(notice.ttl_ms > 3200, "the notice lasts until the next attempt")
 done.on_event { kind = "completed", checkpoint = checkpoint }
-local complete = only(conversation.context_compact_complete)
-assert(complete.request_id == "done" and complete.epoch_id == "epoch" and complete.history_id == "m1")
-assert(complete.checkpoint.artifact == "sealed")
+assert(ended("done", "compacted").checkpoint.artifact == "sealed")
+
+assert(not compact("again"), "nothing was said since, so the service is not asked")
+assert(ended("again", "failed").error.code == "nothing_to_compact")
+
+local second = ask("second", "two")
+assert(second.request.shortened.checkpoint.artifact == "sealed")
+assert(#second.request.shortened.messages == 1 and second.request.shortened.messages[1].content == "two")
+assert(second.request.messages[1].content == "one", "the client chooses; a checkpoint can be of no use to it")
+answers(second.on_event, "yes")
 
 compact("fails").on_event { kind = "failed", code = "request_shape_invalid", message = "bad request", detail = { field = "model" } }
-local failure = only(conversation.context_compact_failed)
-assert(failure.request_id == "fails" and failure.error.code == "request_shape_invalid")
-assert(failure.error.message == "bad request" and failure.error.detail.field == "model")
+local failure = ended("fails", "failed").error
+assert(failure.code == "request_shape_invalid" and failure.message == "bad request" and failure.detail.field == "model")
 compact("dies").on_event { kind = "lost", message = "it died" }
-assert(only(conversation.context_compact_failed).error.outcome == "unknown")
+assert(ended("dies", "failed").error.outcome == "unknown")
 
 local cancelled = compact("cancelled")
-given_up("another")
+cancel("another")
 assert(cancelled.cancelled == 0)
-given_up("cancelled")
-given_up("cancelled")
+cancel("cancelled")
+cancel("cancelled")
 assert(cancelled.cancelled == 1)
-cancelled.on_event { kind = "cancelled" }
-silent() -- the conversation has already recorded the cancel
-
-unreadable = { code = "noncontiguous_sequence", detail = { expected = 3 } }
-assert(not compact("unreadable"), "the service is not asked")
-failure = only(conversation.context_compact_failed)
-assert(failure.request_id == "unreadable" and failure.conversation_id == "talk" and failure.epoch_id == "epoch")
-assert(failure.error.code == "noncontiguous_sequence" and failure.error.detail.expected == 3)
 
 -- === Another provider, that lists its models late and can't shorten anything ===
 
 local function other(table_client)
-  local side = require("libs.compositors.provider").agent_side("plan", table_client, { conversations = {} })
+  local side = require("libs.compositors.provider").agent_side("plan", table_client, {})
   return function(id, policy)
     side.handle { kind = conversation.compaction_prepare_request.kind, provider = "plan", request_id = id,
       model = "small", policy = policy }
@@ -238,9 +232,8 @@ prepare_never("a", THRESHOLDS)
 assert(only(conversation.compaction_prepared).outcome.error.code == "compaction_unsupported")
 prepare_never("b")
 assert(only(conversation.compaction_prepared).outcome.capability.kind == "unsupported")
-never.handle(conversation.fact_recorded { event = { kind = "context_compaction_requested", conversation_id = "talk", sequence = 1,
-  request_id = "c", provider = "plan" } })
-assert(only(conversation.context_compact_failed).error.message == "context compaction is not supported by plan")
+never.handle(protocol.compact { provider = "plan", conversation_id = "talk", request_id = "c" })
+assert(only(protocol.event).error.message == "context compaction is not supported by plan")
 
 -- === Looking at the web ===
 

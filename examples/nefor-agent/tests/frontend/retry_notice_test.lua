@@ -67,7 +67,7 @@ local frontend = require('frontend.session').new {
     end,
   },
   channel = 'channel', provider_peers = providers, tool_gate = 'gate',
-  validate_import = error, shutdown = error,
+  shutdown = error,
   sessions = { producer_id = function() return 'recorder' end, current_id = function() return 's' end },
 }
 frontend.start()

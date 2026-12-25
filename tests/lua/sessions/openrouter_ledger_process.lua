@@ -28,7 +28,6 @@ end
 assert(p and p.kind == 'openai')
 local providers = require('runtime.providers')
 assert(providers.usage_id(p) == usage_id)
-local manager = require('libs.conversation-manager.runtime')
 package.preload.openai = function()
   local client = {}
   function client:stream(request, on_event)
@@ -62,17 +61,16 @@ local function advance()
   started = true
   if phase == 'live' then
     emit(source, nil, { kind = 'chat.input.submit', text = 'open durable accounting witness' })
-    emit(source, nil, protocol.fact_append { fact = {
-      kind = 'created', event_id = 'create-openrouter-ledger', conversation_id = conversation_id,
-      provenance = { session = sessions.current_id(), purpose = 'lead' },
-    } })
+    emit(source, nil, protocol.opened { conversation_id = conversation_id, run_id = 'lead', principal = 'lead', system = '' })
+    emit(source, nil, provider_protocol.generate { conversation_id = conversation_id,
+      request_id = 'priced-invocation', provider = p.name, model = 'offline-model', approval_policy = 'Default',
+      messages = { { role = 'user', content = 'hi' } } })
   else
     query()
   end
 end
 
 actor.spawn(sessions)
-actor.spawn(manager.build {  })
 actor.spawn(provider)
 actor.spawn { name = source, receive_msg = function(entry)
   local decoded = event.decode(entry)
@@ -86,10 +84,6 @@ actor.spawn { name = source, receive_msg = function(entry)
       and body.producer_id == opening.producer_id then
     opened = true
     advance()
-  elseif phase == 'live' and from == 'conversation-manager' and body.kind == protocol.fact_recorded.kind
-      and body.event.event_id == 'create-openrouter-ledger' then
-    emit(source, nil, provider_protocol.invoke_requested { conversation_id = conversation_id,
-      request_id = 'priced-invocation', provider = p.name, model = 'offline-model', approval_policy = 'Default' })
   elseif phase == 'live' and from == p.name and body.kind == provider_protocol.event.kind
       and body.request_id == 'priced-invocation' and body.event == 'completed' then
     assert(not asked)
@@ -108,7 +102,7 @@ actor.spawn { name = source, receive_msg = function(entry)
   end
 end }
 if phase == 'cold' then
-  local saved = assert(sessions.open_saved(restored, manager.validate_import))
+  local saved = assert(sessions.open_saved(restored, function() return true end))
   actor.install(saved.rows)
   saved.activate()
 else

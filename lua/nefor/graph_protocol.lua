@@ -27,5 +27,4 @@ return {
   run_failed = message_type.new("mag.run_failed"),
   arrival = message_type.new("mag.arrival"),
   firing = message_type.new("mag.firing"),
-  diagnostic = message_type.new("mag.diagnostic"),
 }

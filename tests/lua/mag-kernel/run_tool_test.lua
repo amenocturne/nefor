@@ -1,6 +1,6 @@
 -- The node that runs tool calls: which reply belongs to which batch, what an interruption
 -- and the end of a node leave behind, and who can still read what the tools returned.
-local array, null = nefor.json.mark_array, nefor.json.decode("null")
+local array = nefor.json.mark_array
 local outputs = require("nodes.tool_outputs").new()
 local sent
 local receive = require("nodes.run_tool").new(function(body) sent[#sent + 1] = body end, outputs)
@@ -11,11 +11,7 @@ local function tell(body)
   return sent
 end
 
-local function call(id, name, conversation)
-  return { id = id, name = name, args = {}, caller = conversation and { constructor = "Model", value = {
-    actor_id = conversation .. ".llm", conversation_id = conversation, turn_id = "turn", provider = "mock", model = "test",
-    cancel_group = "group:" .. conversation, request_local_tools = array {} } } or { constructor = "Graph", value = null } }
-end
+local function call(id, name) return { id = id, name = name, args = {} } end
 
 local function run_tools(node, firing, calls, params)
   return tell { kind = "graph.node.run_tool", run_id = "run", node_id = node, firing_id = firing, context = { scope = "scope" },
@@ -34,7 +30,7 @@ local function how(done)
   return table.concat(settled, ", ")
 end
 
-do -- a graph's own calls; replies come in any order
+do -- replies come in any order
   local asked = run_tools("tools", "first", { call("a", "read_file"), call("b", "lookup") })
   assert(#asked == 2 and asked[1].args.file_continuation and not asked[2].args.file_continuation)
   assert(asked[1].invocation.tool_slot.firing_id == "first" and asked[2].invocation.tool_slot.index == 2)
@@ -43,10 +39,10 @@ do -- a graph's own calls; replies come in any order
   assert(#done == 1 and done[1].firing_id == "first" and how(done[1]) == "a Failed, b Returned")
 end
 
-do -- providers number their calls again in every answer, so two batches can have the same ids
-  local first = run_tools("tools", "one", { call("same", "read_file", "one") })
-  local second = run_tools("tools", "two", { call("same", "read_file", "two") })
-  local other = run_tools("others", "three", { call("same", "read_file", "three") })
+do -- two lists can have calls with the same ids
+  local first = run_tools("tools", "one", { call("same", "read_file") })
+  local second = run_tools("tools", "two", { call("same", "read_file") })
+  local other = run_tools("others", "three", { call("same", "read_file") })
   assert(reply(second[1], { output = "2" })[1].firing_id == "two")
   assert(#reply(second[1], { output = "again" }) == 0)
   -- An interruption cancels the calls of its node, and no others. One that runs has a result.
@@ -57,22 +53,11 @@ do -- providers number their calls again in every answer, so two batches can hav
   assert(how(reply(other[1], { output = "3" })[1]) == "same Returned")
 end
 
-do -- a turn stops its own calls; the ones that are done keep their results
-  local asked = run_tools("tools", "f", { call("a", "read_file", "one"), call("b", "read_file", "one") })
-  reply(asked[1], { output = "done" })
-  assert(#tell { kind = "mag.cancel_batch", cancel_group = "group:other" } == 0)
-  local stopped = tell { kind = "mag.cancel_batch", cancel_group = "group:one", reason = "stop" }
-  assert(#stopped == 1 and stopped[1].kind == "tool.cancel" and stopped[1].id == asked[2].id)
-  assert(how(reply(asked[2], { error = "not run" })[1]) == "a Returned, b Failed")
-end
-
-do -- when the node goes, the inspector hears of the results that nobody will read
+do -- when the node goes, what it runs is killed
   local asked = run_tools("gone", "f", { call("a", "read_file"), call("b", "read_file") })
   reply(asked[2], { output = "done" })
   local said = tell { kind = "graph.node.cancel", reason = "retired", run_id = "run", node_id = "gone" }
-  assert(#said == 2 and said[1].kind == "tool.kill" and said[1].id == asked[1].id)
-  local unused = said[2].diagnostic
-  assert(unused.reason == "incomplete_batch_killed" and #unused.slots == 1 and unused.slots[1].id == "b")
+  assert(#said == 1 and said[1].kind == "tool.kill" and said[1].id == asked[1].id)
   assert(#reply(asked[1], { output = "late" }) == 0)
 end
 

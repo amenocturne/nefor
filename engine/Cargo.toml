@@ -35,8 +35,8 @@ tempfile = "3"
 tiny_http = "0.12"
 
 [[test]]
-name = "compaction_process"
-path = "tests/compaction_process.rs"
+name = "mag_compile_process"
+path = "tests/mag_compile_process.rs"
 test = false
 
 [lints]

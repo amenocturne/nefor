@@ -11,21 +11,6 @@ fn repo_root() -> PathBuf {
 }
 
 #[test]
-fn example_mag_kernel_generation_selection() {
-    run_lua_test("tests/lua/mag-kernel/llm_test.lua");
-}
-
-#[test]
-fn example_mag_kernel_provider_round_metadata() {
-    run_lua_test("tests/lua/mag-kernel/provider_round_metadata_test.lua");
-}
-
-#[test]
-fn example_mag_kernel_tool_primitives() {
-    run_lua_test("tests/lua/mag-kernel/tools_test.lua");
-}
-
-#[test]
 fn example_mag_kernel_run_tool() {
     run_lua_test("tests/lua/mag-kernel/run_tool_test.lua");
 }
@@ -89,19 +74,4 @@ fn set_package_path(lua: &Lua) -> mlua::Result<()> {
 #[test]
 fn example_mag_kernel_compaction_policy() {
     run_lua_test("tests/lua/mag-kernel/compaction_policy_test.lua");
-}
-
-#[test]
-fn example_mag_kernel_authored_compaction_cancel() {
-    run_lua_test("tests/lua/mag-kernel/compaction_authored_cancel_test.lua");
-}
-
-#[test]
-fn example_mag_kernel_tool_truncation_parity() {
-    run_lua_test("tests/lua/mag-kernel/tool_truncation_parity_test.lua");
-}
-
-#[test]
-fn example_mag_kernel_compaction_boundary() {
-    run_lua_test("tests/lua/mag-kernel/compaction_boundary_test.lua");
 }

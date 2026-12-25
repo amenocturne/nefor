@@ -15,7 +15,6 @@ end
 
 local function options()
   return {
-    conversations = { context = function() return { messages = {}, watermark = 0 } end },
     usage = {
       exposures = {
         { usage_id = "meter/plan", initial = { kind = "unknown" } },
@@ -42,6 +41,8 @@ local function new(opts)
     end,
   }
   local side = agent_side("meter", client, opts or options())
+  side.read { origin = "step", payload = nefor.json.encode { type = "event", from = "mag-llm", body = {
+    kind = "conversation.opened", conversation_id = "c", run_id = "lead", principal = "lead", system = "" } } }
   local meter = { side = side, cancelled = cancelled }
   function meter.ask(id)
     side.handle { kind = "conversation.provider.invoke", approval_policy = "Default", provider = "meter", model = "one",

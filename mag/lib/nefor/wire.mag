@@ -7,6 +7,5 @@ type Settlement =
   | Returned(String)
   | Failed(String)
   | Unanswered(String)
-type Origin = Conversation(String) | Standalone(Unit)
-type ToolReference {origin: Origin, id: String, name: String, settlement: Settlement}
+type ToolReference {id: String, name: String, settlement: Settlement}
 type ToolHandle {executor: String, firing_id: String, results: List<ToolReference>}

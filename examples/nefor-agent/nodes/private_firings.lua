@@ -6,12 +6,12 @@
 local private_bodies = require("libs.private-bodies")
 
 local M = {
-  firing = "mag.model_turn.pending", -- the receipt of a firing …
-  done = "graph.node.done.pending",  -- … and of its answer
+  firing = "graph.node.pending",    -- the receipt of a firing …
+  done = "graph.node.done.pending", -- … and of its answer
 }
 
 local PRIVATE = {
-  ["mag.model_turn"] = true, ["graph.node.run_tool"] = true,
+  ["graph.node.run_tool"] = true,
   ["graph.node.task"] = true, ["graph.node.nudges"] = true, ["graph.node.compact"] = true,
   ["graph.node.llm"] = true, ["graph.node.tools"] = true, ["graph.node.user"] = true,
 }

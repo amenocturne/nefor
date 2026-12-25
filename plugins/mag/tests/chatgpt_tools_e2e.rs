@@ -1,11 +1,9 @@
-//! Canonical MAG → conversation-manager → tool-gate regression.
+//! An agent of a workflow, its provider and the tools as real programs.
 //!
 //! This routes real MAG, tool-gate and basic-tools processes over their JSON
-//! lines. The
-//! harness plays the provider behind conversation-manager's generic relay: the
-//! first response calls the shipped `read_file` tool and the second returns the
-//! structured final answer after observing the real file contents. It also
-//! plays the Lua basic-tools tool source: it advertises the Lua-owned tool
+//! lines. The harness plays the provider: the first response calls the shipped
+//! `read_file` tool and the second returns the final answer after observing the
+//! real file contents. It also plays the Lua basic-tools tool source: it advertises the Lua-owned tool
 //! definitions (the fixture `tests/lua/tool/capability_tools_test.lua` proves
 //! equal to `libs.basic-tools`) and turns the gate's forwarded invocation into
 //! a real basic-tools request line. Provider native request/HTTP
@@ -33,7 +31,7 @@ struct Peer {
 
 impl Peer {
     fn new(data: &Path, specs: &[Value]) -> Self {
-        let nodes = example_nodes::ExampleNodes::new("table", data, |_| specs.to_vec());
+        let nodes = example_nodes::ExampleNodes::new("table", data, specs);
         Self {
             nodes,
             native_request: None,
@@ -510,10 +508,6 @@ compile_graph(source("task", InvestigationInput {prompt: "read fixture"}) >>> an
                     .as_deref()
                     .expect("companion LLM conversation identity captured"),
                 "tool invocation must use the exact companion LLM conversation identity"
-            );
-            assert_eq!(
-                source_invoke["invocation"]["root_conversation_id"],
-                "chatgpt-tools-conversation"
             );
             // The tools actor takes provider and model from the model's own batch.
             assert_eq!(source_invoke["invocation"]["provider"], PROVIDER);

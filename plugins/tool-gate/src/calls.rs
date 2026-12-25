@@ -88,8 +88,7 @@ impl Calls {
         let name = text(body, "name")
             .ok_or("tool-gate.tool.invoke missing required string field `name`")?;
         let allowlist = tool_names(body, "allowlist")?;
-        let request_local = tool_names(body, "request_local_tools")?.unwrap_or_default();
-        let source = registry.source_of(name, allowlist.as_deref(), &request_local)?;
+        let source = registry.source_of(name, allowlist.as_deref())?;
         let policy = text(body, "approval_policy").and_then(ApprovalPolicy::parse).ok_or(
             "tool.invoke requires `approval_policy`, the calling agent's policy: `ReadOnly` or `Default`",
         )?;

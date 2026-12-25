@@ -85,7 +85,7 @@ end
 local function test_mag_addressed_inputs()
   local spec = mag_owner()
   local function step(kind, target, from)
-    local event = { type = "event", from = from or "agentic-loop", body = { kind = kind } }
+    local event = { type = "event", from = from or "mag-worker", body = { kind = kind } }
     return { origin = "step", target = target, payload = json.encode(event) }
   end
   for _, entry in ipairs({ step("mag.load", "other"), step("mag.build", "mag"), step("mag.execute", "mag"),

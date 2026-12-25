@@ -29,7 +29,8 @@ end
 
 do -- Nothing is rebuilt from the progress of tools and workflows, which is most of what the bus
   -- says. It isn't copied, or opening a session would get slower with everything it ever did.
-  local manager = require("libs.conversation-manager.runtime")
+  local histories = require("libs.conversation-history")
+  local saved_session = require("frontend.saved_session")
   local function open(saved)
     local rows = {}
     for i, item in ipairs(saved) do
@@ -38,22 +39,19 @@ do -- Nothing is rebuilt from the progress of tools and workflows, which is most
       rows[i] = { origin = "step", payload = json.encode { type = "event", from = from, body = body } }
     end
     local before = copies
-    assert(manager.validate_import(rows))
-    assert(require("frontend.saved_session").prepare(rows, "s"))
-    local history = require("libs.provider-history").new()
-    for _, row in ipairs(rows) do history.observe(row, true) end
-    manager.build({ emit = function() end }).read_old(rows, #rows)
-    eq(select(2, history:peek("c")), nil)
-    return copies - before
+    local can_open = saved_session.check(rows)
+    assert(saved_session.prepare(rows, "s"))
+    local history = histories.new()
+    for _, row in ipairs(rows) do histories.observe(history, require("core.json_decode").shared(row.payload).body) end
+    return copies - before, can_open
   end
-  eq(open {
-    { "agentic-loop", "mag.execute", { principal = "lead", artifact = { program = {} } } },
+  eq({ open {
+    { "lead", "mag.execute", { principal = "lead", artifact = { program = {} } } },
     { "mag", "mag.arrival", { value = {} } },
     { "tool-gate", "tool.register", { tools = {} } },
-    { "lead", "conversation.fact.append", { fact = { kind = "created", conversation_id = "c" } } },
     { "tool-gate", "tool.result", { id = "call", output = "text" } },
-  }, 0)
-  open {
+  } }, { 0, nil })
+  local _, can_open = open {
     { "mag-llm", "conversation.opened", { conversation_id = "c", run_id = "lead", principal = "lead", system = "s" } },
     { "mag-llm", "conversation.provider.invoke",
       { conversation_id = "c", request_id = "r", messages = { { role = "user", content = "hello" } } } },
@@ -61,6 +59,7 @@ do -- Nothing is rebuilt from the progress of tools and workflows, which is most
       message = { role = "assistant", content = "", tool_calls = { { id = "a", name = "read", arguments = "{" } } } } },
     { "sessions", "sessions.session_start", {} },
   }
+  assert(can_open)
   for _, row in ipairs(parsed) do
     eq(row.value, decode(row.payload), "one reader changed what the next one reads")
   end

@@ -15,11 +15,3 @@ globals:
   tui:
     property: full-write
   # Test-harness globals read by name from another file or from Rust.
-  # Flow provider.lua files set these for engine/tests/compaction_process/provider.lua.
-  CASE:
-    property: full-write
-  DIR:
-    property: full-write
-  # Set by tests/lua/mag-kernel/canonical_conversation.lua.
-  canonical_test_handle:
-    property: full-write

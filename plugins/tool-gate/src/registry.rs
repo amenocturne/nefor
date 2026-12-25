@@ -102,37 +102,24 @@ impl Registry {
     ///
     /// A name outside `allowlist` and a name nobody advertises get the same
     /// answer: the caller learns which tools it can call, not which exist.
-    /// `request_local` names tools of the caller's own that the gate never
-    /// routes.
-    pub(crate) fn source_of(
-        &self,
-        name: &str,
-        allowlist: Option<&[&str]>,
-        request_local: &[&str],
-    ) -> Result<&str, String> {
+    pub(crate) fn source_of(&self, name: &str, allowlist: Option<&[&str]>) -> Result<&str, String> {
         let allowed = allowlist.is_none_or(|names| names.contains(&name));
         let tool = self.0.get(name).filter(|tool| tool.is_offered() && allowed);
         let Some(tool) = tool else {
-            return Err(self.unknown_tool(name, allowlist, request_local));
+            return Err(self.unknown_tool(name, allowlist));
         };
         Ok(&tool.source)
     }
 
     /// Names the tools in the order the caller's model was offered them.
     /// `libs.tool` words the same message for a single source.
-    fn unknown_tool(
-        &self,
-        name: &str,
-        allowlist: Option<&[&str]>,
-        request_local: &[&str],
-    ) -> String {
+    fn unknown_tool(&self, name: &str, allowlist: Option<&[&str]>) -> String {
         let mut available: Vec<&str> = self.offered().map(|(name, _)| name.as_str()).collect();
         if let Some(names) = allowlist {
             let mut names = names.to_vec();
             names.retain(|name| available.contains(name));
             available = names;
         }
-        available.extend(request_local);
         let mut listed = HashSet::new();
         available.retain(|name| listed.insert(*name));
         if available.is_empty() {

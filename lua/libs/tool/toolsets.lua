@@ -6,23 +6,18 @@ local json_data = require("nefor.json_copy")
 local M = {}
 
 -- The definitions of tools for one request of an agent with `policy`. A provider knows
--- those of all registered tools, and one in the request comes before that. So the request
--- needs its own (`tool_specs`), and those that say something about this policy: with the
--- text added to the description. `names` are the agent's tools, and `registered` has the
--- definitions as the gate announces them.
-function M.request_tool_specs(names, registered, tool_specs, policy)
+-- those of all registered tools, so these are only the ones that say something about this
+-- policy, with the text added to the description. `names` are the agent's tools, and
+-- `registered` has the definitions as the gate announces them.
+function M.request_tool_specs(names, registered, policy)
   if not approval.is_policy(policy) then
     return nil, "tool.request_tool_specs: the request names no approval policy (got `" .. tostring(policy) .. "`)"
   end
-  local specs, defined = {}, {}
-  for i, spec in ipairs(tool_specs or {}) do
-    specs[i], defined[spec.name] = spec, true
-  end
+  local specs = {}
   for _, name in ipairs(names or {}) do
     local spec = registered[name]
     local text = spec and spec.policy_descriptions and spec.policy_descriptions[policy]
-    if text and not defined[name] then
-      defined[name] = true
+    if text then
       specs[#specs + 1] = json_data.copy {
         name = name, owner = spec.owner, description = spec.description .. "\n\n" .. text,
         parameters = spec.parameters,

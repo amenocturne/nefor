@@ -1,9 +1,7 @@
 -- A conversation that gets too long: the notice to the model, the compaction, and
 -- what the model reads afterwards.
 local T = dofile(_repo_root .. "/tests/lua/conversation-manager/harness.lua")
-local policy = require("nefor.compaction_policy")
 local domain, eq = T.domain, T.eq
-local thresholds = assert(policy.validate { soft_percent = 60, step_percent = 10, hard_percent = 90 })
 
 -- The model hears once per threshold that its context fills up. Only a request
 -- that got its answer counts as told.
@@ -13,9 +11,6 @@ do
   chat.message("first", "user", "first")
   local function context(model) return chat.context { provider = "p", model = model or "m" } end
   local function state() return context().policy_state end
-  local function decide(tokens)
-    return assert(policy.preflight(thresholds, state(), { kind = "completed_response", total_tokens = tokens }, 100))
-  end
   local function bound(id, fields)
     local c = context()
     local out = { notice_id = id, epoch_id = c.policy_state.epoch_id, provider = "p", model = "m", history_id = c.history_id }
@@ -27,11 +22,8 @@ do
       milestone_percent = 80, measured_percent = 81, total_tokens = 81, regular_window = 100 })
   end
 
-  eq({ decide(59).kind, decide(81).kind, decide(90).kind }, { "Allow", "Notice", "Compact" })
-  eq(decide(81).notice_data.milestone_percent, 80)
   chat.add("context_notice_appended", notice("n"))
   eq({ context().messages[3].role, context().messages[3].content }, { "system", "nearly full" })
-  eq(decide(81).kind, "Allow")
 
   local first = bound("n", { request_id = "first", context_watermark = context().watermark })
   chat.refuses("notice_request_mismatch", "context_notice_delivered", first)
@@ -45,15 +37,9 @@ do
     stale[field] = "other"
     chat.refuses(code, "context_notice_delivered", stale)
   end
-  local asks = { kind = "supported", provider = "p", model = "m", history_id = context().history_id }
-  local allowed, code = policy.self_eligibility(thresholds, state(), asks)
-  eq({ allowed == nil, code }, { true, "compaction_notification_required" })
   chat.add("context_notice_delivered", retry)
   eq({ state().delivered_notice_id, state().outstanding_notice }, { "n" })
   chat.message("later", "assistant", "goes on")
-  asks.history_id = context().history_id
-  eq(policy.self_eligibility(thresholds, state(), asks).kind, "Allowed")
-  eq(decide(81).kind, "Allow")
 
   chat.add("response_usage_recorded", { provider = "p", model = "m", request_id = "retry",
     latest_response_usage = { kind = "completed_response", total_tokens = 81 } })

@@ -114,7 +114,6 @@ impl ToolCalls {
             ),
             ("name", name.filter(|name| name.is_string())),
             ("allowlist", request.get("allowlist")),
-            ("request_local_tools", request.get("request_local_tools")),
             ("approval_policy", request.get("approval_policy")),
         ];
         for (field, value) in fields {

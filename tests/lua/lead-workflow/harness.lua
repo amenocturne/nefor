@@ -135,7 +135,7 @@ function T.program(nodes, tree)
   } }
 end
 
-T.READER = T.program { { "worker.llm", "model-turn", { system = "Answer the task.", tools = { "read_file" } } } }
+T.READER = T.program { { "worker.llm", "llm", { system = "Answer the task.", tools = { "read_file" } } } }
 
 -- The tree of an agent as `nefor.llm` declares it, under the nodes named in `above`.
 function T.agent_tree(id, above)

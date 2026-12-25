@@ -15,5 +15,4 @@ return {
   -- `compacted` with a `checkpoint`, or `failed`.
   compact = message("conversation.provider.compact"),
   invoke_rejected = message("conversation.provider.invoke.rejected"),
-  context_included = message("conversation.provider.context_included"),
 }

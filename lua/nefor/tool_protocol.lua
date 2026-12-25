@@ -1,4 +1,4 @@
--- Tool source, gate, and native capability messages keep their wire spellings.
+-- What the sources of tools, the tool gate and those who call a tool say to each other.
 local message = require("nefor.message_type").new
 
 local M = {
@@ -16,7 +16,6 @@ local M = {
   set_mode = message("tool-gate.set_mode"),
   mode_changed = message("tool-gate.mode_changed"),
   advertise_error = message("tool-gate.advertise_error"),
-  capability_invoke = message("capability.invoke"),
   pending_result_kind = "tool.result.pending",
 
   -- What a model reads as the result of a call that ended without one. Such a result is

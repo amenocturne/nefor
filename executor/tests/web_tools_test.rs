@@ -149,7 +149,7 @@ fn a_call_asks_the_client_with_the_model_and_the_conversation_of_its_agent() {
             kind = "chatgpt-web.tool.invoke", id = "gate-" .. index, name = case[1], args = case[2],
             model = "gpt-test", invocation = {
               provider = "chatgpt", model = "gpt-test", session_id = "session-1",
-              conversation_id = "actor-conversation", root_conversation_id = "lead",
+              conversation_id = "actor-conversation",
             },
           }
           local call = asked[index]

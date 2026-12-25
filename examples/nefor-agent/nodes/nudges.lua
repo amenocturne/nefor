@@ -162,7 +162,7 @@ local function forget(memory, run_id)
 end
 
 local function forget_those_in(memory, message)
-  for _, said in ipairs(message.messages or {}) do
+  for _, said in ipairs(message.messages) do
     if said.workflow then forget(memory, said.workflow) end
   end
 end

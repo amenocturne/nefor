@@ -61,7 +61,7 @@ local function setup(empty)
       end,
     },
     channel = 'channel' , tool_gate = 'gate', provider_peers = {},
-    resuming = true, validate_import = function() end,
+    resuming = true,
     sessions = { producer_id = function() return expected.producer_id end,
       current_id = function() return expected.session_id end },
     shutdown = function() shutdowns = shutdowns + 1 end,

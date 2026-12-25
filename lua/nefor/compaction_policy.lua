@@ -1,6 +1,5 @@
 -- When a conversation has to become shorter, and when its model hears that it is getting
--- full. This only decides; in the example agent nodes/compact.lua acts on it for workers, and
--- nodes/turn/compaction.lua for the lead.
+-- full. In the example agent nodes/compact.lua does both.
 --
 -- A config says { kind = "Disabled" }, or in percent of what the model can read:
 --
@@ -8,7 +7,6 @@
 --   step_percent   it gets another one each time so much more is in use
 --   hard_percent   here the conversation is compacted before the next request
 
-local context_usage = require("nefor.context_usage")
 local json_data = require("nefor.json_copy")
 
 local M = {}
@@ -65,41 +63,8 @@ function M.milestone(policy, percent)
   return percent - math.fmod(percent - policy.soft_percent, policy.step_percent)
 end
 
--- === What to do ===
---
--- `state` is what `reduce` made of the conversation's facts.
-
--- What comes before the next request: { kind = "Allow" } for nothing, "Compact", or "Notice"
--- with its `notice_data`. `measured` is how much the last response says is in use, if known.
-function M.preflight(policy, state, measured, regular_window)
-  if policy.kind == "Disabled" then return { kind = "Allow" } end
-  if not finite(regular_window) or regular_window <= 0 then
-    return nil, "compaction_policy requires a positive regular_window"
-  end
-  local total = context_usage.total(measured)
-  if not total then return { kind = "Allow" } end
-  local percent = 100 * (total / regular_window)
-  if percent >= policy.hard_percent then return { kind = "Compact", trigger = "hard" } end
-  if percent < policy.soft_percent or state.outstanding_notice then return { kind = "Allow" } end
-  local milestone = M.milestone(policy, percent)
-  if milestone >= policy.hard_percent or milestone <= (state.notified_through or 0) then return { kind = "Allow" } end
-  return { kind = "Notice", notice_data = { milestone_percent = milestone, measured_percent = percent,
-    total_tokens = total, regular_window = regular_window } }
-end
-
 local function is_about(notice, scope)
   return notice.provider == scope.provider and notice.model == scope.model and notice.history_id == scope.history_id
-end
-
--- Whether the model may compact its conversation itself: once it has read a notice about
--- this model and history, `capability`. Returns nil and why not.
-function M.self_eligibility(policy, state, capability)
-  if capability.kind ~= "supported" then return nil, "compaction_unsupported" end
-  local notice = (state.notices or {})[state.delivered_notice_id]
-  if policy.kind == "Disabled" or not notice or notice.epoch_id ~= state.epoch_id or not is_about(notice, capability) then
-    return nil, "compaction_notification_required"
-  end
-  return { kind = "Allowed" }
 end
 
 -- === What the facts of a conversation come to ===
