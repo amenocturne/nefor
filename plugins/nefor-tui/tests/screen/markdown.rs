@@ -177,6 +177,11 @@ fn what_is_not_drawn_is_shown_as_it_was_written() {
         "- [error]: failed\n- b",
         "term\n: definition",
         "[!NOTE]\nbe careful",
+        "if \\(x\\) or \\[x\\] then",
+        "\\(\\{a*b\\}\\,\\) and c*, \\[a",
+        "\\[\n\\mathbf{x}_{i} + \\mathbf{y}_{j} \\\\\n+ c\n\\]\n\nd",
+        "- a \\(b*c\\)\n- b*",
+        "in C:\\{id} say \\\"hi\\\" to \\d",
     ] {
         assert_eq!(shown(60, 20, markdown(source)), source);
     }
@@ -185,6 +190,9 @@ fn what_is_not_drawn_is_shown_as_it_was_written() {
         shown(60, 3, markdown("---\na: b")).lines().last(),
         Some("a: b")
     );
+    let escaped = r"\*a\* \_b\_ \# \` 1\. \<c> \~ \$ \| \& \\ and `\(d\)`";
+    let read = r"*a* _b_ # ` 1. <c> ~ $ | & \ and \(d\)";
+    assert_eq!(shown(60, 3, markdown(escaped)), read);
     // An address that a link uses is behind that link.
     assert_eq!(shown(60, 3, markdown("see [A][a]\n\n[a]: b")), "see A");
 }

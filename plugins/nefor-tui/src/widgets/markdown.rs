@@ -108,6 +108,7 @@ impl Markdown {
             .into_iter()
             .peekable();
         let mut events = events.into_offset_iter();
+        let mut formula = 0..0;
         while let Some((event, at)) = events.next() {
             let reached = match event {
                 Event::End(_) => at.end,
@@ -116,7 +117,18 @@ impl Markdown {
             while let Some(definition) = unused.next_if(|definition| definition.start < reached) {
                 writer.write_paragraph(definition);
             }
-            if is_shown_as_written(&event, &self.source[at.clone()]) {
+            if formula.contains(&at.start) {
+                // What begins in it may end behind it, such as an `_a_` or a list.
+                if at.end > formula.end {
+                    let rest = self.source[formula.end..at.end].trim_end();
+                    writer.push(rest, writer.style());
+                    formula.end = at.end;
+                }
+            } else if let Some(end) = writer.formula_end(&event, at.start) {
+                formula = at.start..end;
+                writer.push("\\", writer.style());
+                writer.push(&self.source[formula.clone()], writer.style());
+            } else if is_shown_as_written(&event, &self.source[at.clone()]) {
                 writer.push(&self.source[at.clone()], writer.style());
                 events.find(|(event, end)| matches!(event, Event::End(_)) && *end == at);
             } else {
@@ -136,6 +148,13 @@ fn is_shown_as_written(event: &Event<'_>, written: &str) -> bool {
         Event::Start(Tag::Link { .. }) => written.starts_with("[]"),
         _ => false,
     }
+}
+
+/// Whether the `\` before this is one of Markdown. Others are shown: before what means nothing to
+/// Markdown, as in `C:\{id}`, and before a bracket, because models write formulas as `\(x\)` and
+/// `\[x\]`.
+fn is_escaped(text: &str) -> bool {
+    text.starts_with(|ch| r"\`*_#+-.!<>|~$&".contains(ch))
 }
 
 /// Where `[name]: address` stands without a link that uses it. Often it is no address at all,
@@ -186,6 +205,9 @@ impl Writer<'_> {
             Event::End(tag) => self.end(tag, at),
             Event::Text(text) if self.in_code_block => self.push_code(&text),
             Event::Text(text) | Event::Html(text) | Event::InlineHtml(text) => {
+                if self.follows_backslash(at.start) && !is_escaped(&text) {
+                    self.push("\\", self.style());
+                }
                 self.push(&text, self.style());
             }
             Event::Code(text) => self.push(&text, self.theme.code),
@@ -205,6 +227,28 @@ impl Writer<'_> {
                 self.push(&self.source[at], self.style());
             }
         }
+    }
+
+    /// Whether the parser took a `\` before this place for an escape.
+    fn follows_backslash(&self, at: usize) -> bool {
+        let before = self.source[..at].bytes().rev();
+        before.take_while(|byte| *byte == b'\\').count() % 2 == 1
+    }
+
+    /// Where the `\)` or `\]` of the formula is that begins with this text.
+    fn formula_end(&self, event: &Event<'_>, at: usize) -> Option<usize> {
+        if self.in_code_block || !matches!(event, Event::Text(_)) || !self.follows_backslash(at) {
+            return None;
+        }
+        let rest = &self.source[at..];
+        let end = match rest.as_bytes().first()? {
+            b'(' => rest.find("\\)")?,
+            b'[' => rest.find("\\]")?,
+            _ => return None,
+        };
+        let formula = &rest[..end];
+        let is_split = formula.contains("\n\n") || self.table.is_some() && formula.contains('|');
+        (!is_split).then_some(at + end)
     }
 
     fn start(&mut self, tag: Tag<'_>) {
@@ -257,7 +301,7 @@ impl Writer<'_> {
 
     fn end(&mut self, tag: TagEnd, at: Range<usize>) {
         match tag {
-            TagEnd::Paragraph => self.end_line(),
+            TagEnd::Paragraph => self.finish_line(),
             TagEnd::Heading(_) => {
                 self.styles.pop();
                 self.end_line();

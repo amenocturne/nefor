@@ -99,7 +99,7 @@ A config made from the `starter` of 0.4.0 does not start with this version: prog
 - In a list that is scrolled, a click, the wheel and a drag of the mouse find the widget that is seen under the pointer.
 - The columns of a table with `⚠️` or another sign with an emoji form are straight.
 - A list no longer jumps back when it is scrolled by one row, from its start or from its end.
-- Formulas, footnotes, the addresses of pictures and other Markdown without a look of its own are shown as the model wrote them; they were left out. Quotes and dashes stay as they are too, so `--flag` is no longer drawn as `–flag`.
+- Formulas, footnotes, the addresses of pictures and other Markdown without a look of its own are shown as the model wrote them; they were left out. Quotes and dashes stay as they are too, so `--flag` is no longer drawn as `–flag`. A backslash is left out only before a character that Markdown would read otherwise, such as `*`, so `\(x\)`, `\[x\]` and `C:\{id}` keep theirs.
 - Shift+Tab moves between the sidebar and the prompt, as Tab does.
 - A letter written as several characters is drawn whole, such as the `й` in file names on macOS, which looked like `и`. In the prompt it is one letter for the cursor and for deleting, and so is an emoji such as `👩‍💻`. Such an emoji is drawn as its parts side by side, and one with a skin color in yellow, because terminals disagree on their width; what you copy is complete.
 - `gpt-6` models on the ChatGPT provider think with the effort you choose; it was dropped before.
