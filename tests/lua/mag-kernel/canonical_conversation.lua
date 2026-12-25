@@ -5,6 +5,17 @@ if type(host_log) == "function" then
   setmetatable(nefor.log, { __call = function(_, ...) return host_log(...) end })
 end
 local store = require("libs.conversation-manager").new()
+-- The lead's conversation is with the manager, and those of agents are as anybody can put
+-- them together from the bus.
+local histories = require("libs.conversation-history")
+local agents = histories.new()
+local conversations = {}
+function conversations.peek(_, id) return store:peek(id) end
+function conversations.context(_, id, options)
+  if not histories.has(agents, id) then return store:context(id, options) end
+  local messages, problem = histories.messages(agents, id)
+  return messages and { messages = messages }, problem
+end
 local emitted, delivered, providers = {}, {}, {}
 local function capture(payload) emitted[#emitted+1] = nefor.json.decode(payload) end
 local function now() return "test" end
@@ -46,7 +57,7 @@ local function tell(name, kind, body)
   local side = providers[name]
   if not side then
     local client = kind == "table" and table_client() or plugin(name, kind)
-    side = require("libs.compositors.provider").agent_side(name, client, { conversations=store })
+    side = require("libs.compositors.provider").agent_side(name, client, { conversations=conversations })
     providers[name] = side
     if registered then side.handle(registered) end
   end
@@ -58,7 +69,7 @@ function _G.canonical_stock_install(build, specs, kind)
 end
 -- What the model reads of a conversation.
 function _G.canonical_test_messages(conversation_id)
-  return nefor.json.mark_array(store:context(conversation_id).messages)
+  return nefor.json.mark_array(assert(conversations:context(conversation_id)).messages)
 end
 -- `kind`: which provider answers, "openai" or "chatgpt" for a plugin, or "table".
 function canonical_test_handle(source, body, kind, payload)
@@ -66,7 +77,9 @@ function canonical_test_handle(source, body, kind, payload)
   emitted, delivered = {}, {}
   local env={type="event",from=source,ts="test",body=body}
   manager.receive_msg{origin=payload and "step" or source,payload=payload or nefor.json.encode(env)}
-  if body.kind=="conversation.compaction.prepare.request" then
+  histories.observe(agents, body)
+  -- A node of an agent asks the provider itself.
+  if body.kind=="conversation.compaction.prepare.request" or body.kind=="conversation.provider.invoke" then
     tell(body.provider, kind, body)
   end
   local cursor=1

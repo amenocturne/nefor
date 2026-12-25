@@ -4,9 +4,7 @@ import nefor.basics.{
   ==, constructors_of, contains, declared_name, flatten, is_empty, is_pair, member_type, parts_of,
   type_name, type_of
 }
-import nefor.mag.{AdtTransform, Assembly, Projection, RoundTransform, Transform}
-import nefor.turn.{Round}
-import nefor.wire.{ToolHandle}
+import nefor.mag.{AdtTransform, Assembly, Projection, Transform}
 
 let pack_as: fn(TypeDescriptor, String) -> Transform = |owner, constructor| =>
   Transform.Pack(alternative(owner, constructor))
@@ -43,12 +41,6 @@ let slot_of_list: fn(List<TypeDescriptor>, Int) -> Transform = |items, slot| =>
     path: [],
   })
 
-// The results of tools as the round of a turn that no nudge follows.
-let round_without_nudges = Transform.EmptyNudgeRound(RoundTransform {
-  feedback: type_of<ToolHandle>(),
-  round: type_of<Round>(),
-})
-
 type Indexed<T> {index: Int, value: T}
 let item_at<T>: fn(List<T>, Int) -> T = |values, index| => first(filter(
   |entry| => entry.index == index,
@@ -64,7 +56,6 @@ let taken_type: fn(TypeDescriptor, List<Transform>) -> TypeDescriptor = |whole, 
     case Unpack(step) => step.owner,
     case Assemble(step) => item_at(step.inputs, step.slot),
     case EmptyList(_) => whole,
-    case EmptyNudgeRound(step) => step.feedback,
   }
 
 // ---- Aiming an edge at part of an input ----
@@ -130,5 +121,5 @@ let place: fn(Transform) -> List<Int> = |step| => match step {
     |index, member| => if member.name == alternative.constructor then [index] else [],
     constructors_of(alternative.owner),
   ))),
-  case Unit(_) => [], case Unpack(_) => [], case EmptyList(_) => [], case EmptyNudgeRound(_) => [],
+  case Unit(_) => [], case Unpack(_) => [], case EmptyList(_) => [],
 }

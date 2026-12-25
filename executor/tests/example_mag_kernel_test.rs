@@ -21,18 +21,8 @@ fn example_mag_kernel_provider_round_metadata() {
 }
 
 #[test]
-fn example_mag_kernel_structured_output() {
-    run_lua_test("tests/lua/mag-kernel/structured_output_test.lua");
-}
-
-#[test]
 fn example_mag_kernel_tool_primitives() {
     run_lua_test("tests/lua/mag-kernel/tools_test.lua");
-}
-
-#[test]
-fn example_mag_kernel_adapter() {
-    run_lua_test("tests/lua/mag-kernel/adapter_test.lua");
 }
 
 #[test]

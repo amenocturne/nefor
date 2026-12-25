@@ -1,0 +1,12 @@
+import core.types.{Option}
+import nefor.{
+  >>>, AgentConfig, Model, TextAnswer, ToolApprovalPolicy, Toolset, agent, compile_graph, source
+}
+
+compile_graph(source("task", "begin") >>> agent<String, TextAnswer>("worker", AgentConfig {
+  model: Model.Profile("worker"),
+  role: Option.None,
+  system: "Say what you see.",
+  toolset: Toolset {policy: ToolApprovalPolicy.Default, tools: []},
+  corrections: 0,
+}))

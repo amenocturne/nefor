@@ -99,6 +99,7 @@ local function probe_for_run(run)
 end
 
 local parent_id
+local answer_file -- of the worker with a typed answer
 local inline_duplicate = false
 local saw_detached = false
 
@@ -119,16 +120,15 @@ function M.respond(request, decoded)
   end
 
   if system:find('FLOW_RETRY_WORKER', 1, true) then
-    if last.role == 'user' then
-      return mock.tool_call('write_output', {new_string = '{"count":"not an integer"}', validate = true})
+    if last.role == 'tool' then return mock.text('The count is in its file.') end
+    local path = last.content:match('to this file, with `write_file`:%s+(%S+)')
+    if path then
+      answer_file = path
+      return mock.tool_call('write_file', {path = path, new_string = '{"count":"not an integer"}'})
+    elseif last.content:find("isn't a value of the type", 1, true) then
+      return mock.tool_call('write_file', {path = answer_file, old_string = '"not an integer"', new_string = '17'})
     end
-    if last.name == 'write_output' and receipt and receipt.validation then
-      if receipt.validation.status == 'invalid' then
-        return mock.tool_call('write_output', {old_string = '"not an integer"', new_string = '17', validate = true})
-      end
-      if receipt.validation.status == 'valid' then return mock.tool_call('submit_output', {}) end
-    end
-    return mock.error('Expected validation to permit a typed correction: ' .. nefor.json.encode(last))
+    return mock.error('Expected the check to ask for a correction: ' .. nefor.json.encode(last))
   end
 
   -- Observe ordinary provider inputs, including a completion steered into a

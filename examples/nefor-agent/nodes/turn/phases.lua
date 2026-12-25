@@ -18,7 +18,6 @@
 --   feedback   after.calls          the graph runs the tools; spec.calls has asked for it
 --   answer     answered             the final answer is being written
 --   closing    after.answer, finish the end of the turn is being written, however it ended
---   schema     answer_type.lua      MAG says what the type of the answer is, or checks a draft
 --
 -- Three more belong to compaction:
 --
@@ -31,19 +30,17 @@
 --   function     who asks for it                the conversation has  the graph gets
 --   answered     the model has answered         a completed turn      the answer
 --   M.fail       the provider, compaction or    a failed turn         the error, as the
---                the conversation says no                             agent's result
+--                the conversation says no                             result
 --   M.fail_run   the request can't be made, or  a failed turn         a failed node, and
 --                the graph is wired wrong                             with it a failed run
---   M.stop       the person or the graph stops  an interrupted turn   Cancelled, or an error
---                it, the run is interrupted,                          if it has no such output
---                or the node is gone                                  (when the node is gone,
---                                                                     nobody reads it)
+--   M.stop       the person or the graph stops  an interrupted turn   that it was cancelled
+--                it, the run is interrupted,                          (when the node is gone,
+--                or the node is gone                                  nobody reads it)
 --
 -- A provider can also break off by itself (provider_failed). That is written like a stop,
 -- and the graph gets an error, because nobody asked for it.
 --
--- Two nodes use this file: model_turn.lua and model_prompt.lua. Each gives it a table,
--- called `spec` here:
+-- model_turn.lua gives this file a table, called `spec` here:
 --
 --   name, kinds                as for every node (node.lua)
 --   fire(node, firing)         start a turn or go on with one
@@ -52,9 +49,11 @@
 --   read_calls(turn, result)   the tool calls of an answer; an error; and whether
 --                              the model can correct it
 --   finished(node, turn)       the turn is over, and turn.result says how
---   calls(node, turn), correct(node, turn, err), after_siblings(node, turn),
---   prepare(node, ready), remind(node, turn),
---   signal, compaction         only model_turn.lua has these
+--   calls(node, turn)          the calls of the answer are written
+--   correct(node, turn, err)   the answer has calls that can't be read
+--   after_siblings(node, turn) the results are written, and the model compacts
+--   signal                     as for every node
+--   compaction                 compaction.lua
 local conversation = require("nefor.conversation_protocol")
 local facts = require("libs.conversation-facts")
 local nodes = require("nodes.node")
@@ -65,14 +64,10 @@ local usage = require("nefor.context_usage")
 
 local M = {}
 
--- What a model node answers when there is no answer from the model.
+-- What the lead's host hears when there is no answer from the model.
 function M.failure(message)
-  return { constructor = "Error", value = {
-    last_output = nefor.json.decode("null"),
-    reason = { constructor = "ProviderError", value = {
-      message = message, detail = { present = false, value = "" },
-    } },
-  } }
+  return { constructor = "Error", value = { constructor = "Failed",
+    value = { code = "model_failed", message = message } } }
 end
 
 -- MAG's OptionalIdentifier.
@@ -82,15 +77,12 @@ end
 
 -- === Asking ===
 
--- Start a turn with `opening`: { turn_id, policy, offer, compaction_policy, system,
--- occurrence }. The first one also starts the conversation, unless it is the
--- session's own.
+-- Start a turn with `opening`: { turn_id, policy, offer, compaction_policy, occurrence }.
 function M.open(node, firing, selection, opening)
-  node.turns = node.turns + 1
   -- Everything that is remembered of a turn, and who writes it.
   local turn = {
     -- What it was opened with.
-    turn_id = opening.turn_id or ("turn:" .. node.turns),
+    turn_id = opening.turn_id,
     occurrence = opening.occurrence,  -- the number the lead's host gave the prompt; the report names it
     policy = opening.policy,          -- the approval policy of its tool calls
     offer = opening.offer,            -- the tools the model is told of (tools.lua)
@@ -126,14 +118,9 @@ function M.open(node, firing, selection, opening)
     cancel_group = nil,              -- the calls the graph runs, to stop them together
     steer = nil, delivered = nil,    -- what the person said meanwhile, and what of it came already
     stopping = nil,                  -- why the turn will stop when the tools have ended
-    compacts = nil,                  -- one of the calls is the model's own compaction …
-    held_nudges = nil,               -- … and these wait for it
+    compacts = nil,                  -- one of the calls is the model's own compaction
     invalid_answers = 0,             -- how many in a row had tool calls that can't be read
     reported = nil,                  -- the lead's host knows already that it was stopped
-    draft = nil,                     -- of an answer with a type (draft.lua)
-    cancel_check = nil,              -- MAG was asked something about it (answer_type.lua)
-    ordered = nil,                   -- the calls of the round, but for the compaction …
-    draft_replies = nil,             -- … and the replies of the draft among them, by their place
   }
   node.turn = turn
   local provenance = { run_id = firing.run_id, actor_id = firing.node_id,
@@ -143,23 +130,16 @@ function M.open(node, firing, selection, opening)
     conversation_id = node.id, turn_id = turn.turn_id, provenance = provenance,
     emit = function(fact)
       turn.pending[fact.event_id] = true
-      if fact.kind == "message_completed" or fact.kind == "generation_pair_selected" then
-        turn.last_input = fact.event_id
-      end
+      if fact.kind == "message_completed" then turn.last_input = fact.event_id end
       node.publish(conversation.fact_append { fact = fact })
     end,
   }
-  if node.turns == 1 then
-    if not node.is_session then turn.recorder:create(provenance) end
-    if opening.system and opening.system ~= "" then turn.recorder:system_message(opening.system) end
-  end
   turn.recorder:start_turn()
 end
 
 -- Write messages to the conversation and, once they are in it, ask the provider.
 function M.ask(node, firing, selection, messages)
   local turn = node.turn
-  local before = turn.selection
   turn.phase, turn.firing, turn.selection = "input", firing, selection
   turn.watermark, turn.calls = nil, nil
   -- After a compaction there may be nothing new to say. Then what the compaction
@@ -169,16 +149,11 @@ function M.ask(node, firing, selection, messages)
   for _, message in ipairs(messages) do
     turn.recorder:message(message)
   end
-  -- The person switched models since the last request. It goes after the results of
-  -- that request, which belong to the model before.
-  if before and (before.provider ~= selection.provider or before.model ~= selection.model) then
-    turn.recorder:select_generation_pair(selection.provider, selection.model)
-  end
 end
 
 local function send_request(node, id)
   local turn, context = node.turn, node.turn.firing.context
-  local selection, offer = turn.selection, turn.offer or {}
+  local selection, offer = turn.selection, turn.offer
   turn.phase, turn.request = "provider", id
   node.publish(provider.invoke_requested {
     request_id = id, conversation_id = node.id, context_watermark = turn.watermark,
@@ -200,7 +175,6 @@ local function prepare_request(node)
   node.requests = node.requests + 1
   local id = node.prefix .. ":attempt:" .. node.requests
   turn.phase, turn.measurement, turn.usage = "preflight", nil, nil
-  if not node.compaction then return send_request(node, id) end
   node.compaction.before(node, turn, function() send_request(node, id) end, function(reason)
     -- Not being able to ask at all fails the run; a failed answer is the turn's.
     if turn.phase == "preflight" then M.fail_run(node, reason) else M.fail(node, reason) end
@@ -214,8 +188,6 @@ end
 local function finish(node, reason, ending, detail)
   local turn = node.turn
   turn.result = M.failure(reason)
-  if node.last_output then turn.result.value.last_output = node.last_output end
-  if turn.cancel_check then turn.cancel_check() end
   if turn.phase == "closing" then return end
   turn.phase = "closing"
   local function close()
@@ -240,7 +212,6 @@ local function finish(node, reason, ending, detail)
     turn.calls = nil
     if ending == "interrupted" then turn.recorder:interrupt_turn(detail) else turn.recorder:fail_turn(detail) end
   end
-  if not node.compaction then return close() end
   turn.compaction_ends = true
   node.compaction.give_up(node, close)
 end
@@ -291,7 +262,6 @@ local function answered(node, spec, body, measurement)
   local calls, err, correctable = spec.read_calls(turn, result)
   if correctable then return spec.correct(node, turn, err) end
   if err then return M.fail(node, err) end
-  if turn.draft then node.last_output = result end
   -- The person has read the streamed text, so it stays. The final text can go on
   -- from there, or differ from it; then only the graph gets the final one.
   local streamed = table.concat(turn.text)
@@ -309,7 +279,6 @@ local function answered(node, spec, body, measurement)
   })
   turn.message, turn.calls = nil, calls
   turn.phase = calls and "calls" or "answer"
-  if turn.draft and not calls then return spec.remind(node, turn) end
   if not calls then turn.result = { constructor = "Ok", value = text } end
 end
 
@@ -319,7 +288,6 @@ local function provider_completed(node, spec, body)
   if result.finish_reason == "error" or result.finish_reason == "interrupted" then
     return provider_failed(node, body, result.finish_reason)
   end
-  if not node.compaction then return answered(node, spec, body) end
   turn.phase = "delivery"
   node.compaction.success(node, body, function(measurement) answered(node, spec, body, measurement) end)
 end
@@ -348,12 +316,7 @@ end
 -- What follows when everything a phase has written is in the conversation.
 local after = {}
 
-function after.input(node, spec)
-  if spec.prepare and not node.turn.draft and node.turn.firing.params.schema then
-    return spec.prepare(node, prepare_request)
-  end
-  prepare_request(node)
-end
+function after.input(node) prepare_request(node) end
 
 function after.calls(node, spec)
   node.turn.phase = "feedback"
@@ -404,23 +367,15 @@ function M.receiver(publish, spec)
       local node = {
         run_id = firing.run_id, node_id = firing.node_id, publish = publish, replies = replies,
         compaction = spec.compaction,
-        id = name,          -- of its conversation
-        is_session = false, -- the conversation is the session's own, the lead's
+        id = firing.context.conversation_id, -- it writes the session's own conversation
         -- Of its requests. A resumed session counts its nodes from one again, so the
         -- run is in it; the tool gate and the inspector expect the scope first.
         prefix = firing.context.scope .. "/" .. name,
-        turns = 0, requests = 0,
+        requests = 0,
         turn = nil,         -- the one that is open
         queue = {},         -- the prompts that wait for it to end
       }
-      conversations[name] = node
-      -- Write to this conversation instead, unless another node does.
-      function node.bind(id)
-        if conversations[id] and conversations[id] ~= node then return nil, "conversation already open" end
-        conversations[node.id] = nil
-        node.id, conversations[id] = id, node
-        return true
-      end
+      conversations[node.id] = node
       return node
     end,
     fire = spec.fire,
@@ -434,7 +389,7 @@ function M.receiver(publish, spec)
 
   return function(body)
     replies.observe(body, conversations)
-    if spec.compaction then spec.compaction.receive(body) end
+    spec.compaction.receive(body)
     if body.kind == conversation.fact_recorded.kind then
       local node = conversations[body.event.conversation_id]
       if node then receipt(node, spec, body.event) end

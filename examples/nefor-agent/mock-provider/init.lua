@@ -7,7 +7,7 @@
 local mock = require("libs.mock-provider")
 
 -- The demo keeps the first summary while the second worker runs. It recognises
--- its agents by their system instructions and writes their typed results directly.
+-- its agents by their system instructions.
 local MAG_FILE = "octo-lighthouse.mag"
 local PROCESS_PROGRAM = [=[
 import nefor.{ProcessExecParams, Timeout, compile_graph, exec}
@@ -35,28 +35,26 @@ local OCTOPUS_SYSTEM = "Summarise octopuses in one sentence."
 local LIGHTHOUSE_SYSTEM = "Summarise lighthouses in one sentence."
 local COMBINE_SYSTEM = "Combine the two summaries above into one paragraph."
 local MAG_PROGRAM = [=[
-import core.types.{}
-import nefor.actors.{}
-import nefor.{&&&, >>>, compile_graph, identity}
-import nefor.contracts.{}
-import nefor.graph.{}
+import agents.{}
+import core.types.{Result}
+import nefor.{&&&, >>>, AgentError, TextAnswer, compile_graph, identity, read_only_tools, source}
 
-type InvestigationInput {prompt: String}
 type OctopusSummary {content: String}
 type LighthouseSummary {content: String}
+type OctopusResult = Result<AgentError, OctopusSummary>
+type LighthouseResult = Result<AgentError, LighthouseSummary>
 
-let exact_model: fn(nefor.actors.ResolvedModel) -> nefor.actors.AuthoredModel = |model| => nefor.actors.AuthoredModel.ResolvedModel(model)
-let resolved_model_value = nefor.actors.ResolvedModel {compaction_policy: nefor.actors.disabled_compaction, provider: "mock-plugin", model: "mock-model", reasoning_effort: nefor.actors.reasoning_effort("medium")}
-
-let start = nefor.graph.source("task", InvestigationInput {prompt: "<initial task text>"})
-let sx = nefor.actors.agent<nefor.actors.ResolvedModel, InvestigationInput, OctopusSummary>("sx", exact_model, nefor.actors.AgentConfig<nefor.actors.ResolvedModel> {model: resolved_model_value, system: "Summarise octopuses in one sentence.", toolset: nefor.contracts.Toolset {policy: nefor.contracts.ToolApprovalPolicy.Default, tools: ["discover_instruction_files"]}})
-let sy = nefor.actors.agent<nefor.actors.ResolvedModel, core.types.Result<nefor.contracts.AgentError, OctopusSummary>, LighthouseSummary>("sy", exact_model, nefor.actors.AgentConfig<nefor.actors.ResolvedModel> {model: resolved_model_value, system: "Summarise lighthouses in one sentence.", toolset: nefor.contracts.Toolset {policy: nefor.contracts.ToolApprovalPolicy.Default, tools: ["discover_instruction_files"]}})
-type OctopusResult = core.types.Result<nefor.contracts.AgentError, OctopusSummary>
-type LighthouseResult = core.types.Result<nefor.contracts.AgentError, LighthouseSummary>
-
-let combine = nefor.actors.agent<nefor.actors.ResolvedModel, (OctopusResult, LighthouseResult), nefor.contracts.TextAnswer>("combine", exact_model, nefor.actors.AgentConfig<nefor.actors.ResolvedModel> {model: resolved_model_value, system: "Combine the two summaries above into one paragraph.", toolset: nefor.contracts.Toolset {policy: nefor.contracts.ToolApprovalPolicy.Default, tools: ["discover_instruction_files"]}})
-let summaries = identity<OctopusResult>("keep-octopus") &&& sy
-compile_graph(start >>> sx >>> summaries >>> combine)
+let octopus = agents.agent<String, OctopusSummary>("sx", agents.AgentConfig {
+  system: "Summarise octopuses in one sentence.", toolset: read_only_tools,
+})
+let lighthouse = agents.agent<OctopusResult, LighthouseSummary>("sy", agents.AgentConfig {
+  system: "Summarise lighthouses in one sentence.", toolset: read_only_tools,
+})
+let combine = agents.agent<(OctopusResult, LighthouseResult), TextAnswer>("combine", agents.AgentConfig {
+  system: "Combine the two summaries above into one paragraph.", toolset: read_only_tools,
+})
+let summaries = identity<OctopusResult>("keep-octopus") &&& lighthouse
+compile_graph(source("task", "<initial task text>") >>> octopus >>> summaries >>> combine)
 ]=]
 
 local OCTOPUS_TEXT = "Octopuses are highly intelligent invertebrate cephalopods known for problem-solving, dynamic camouflage, and eight prehensile arms lined with chemosensitive suckers."
@@ -184,27 +182,23 @@ local function latest_user(messages)
   end
 end
 
--- A typed demo agent writes its result, validates it, then submits.
-local function typed_result(last, value)
-  if last and last.role == "tool" and last.name == "write_output" then
-    local receipt = last.content
-    if type(receipt) == "string" then receipt = nefor.json.decode(receipt) end
-    if type(receipt) == "table" and type(receipt.validation) == "table"
-        and receipt.validation.status == "valid" then
-      return mock.tool_call("submit_output", {})
-    end
-  end
-  if last and last.role == "tool" and last.name == "submit_output" then
-    return mock.error("demo typed result was rejected: " .. text_of(last.content))
-  end
-  return mock.tool_call("write_output", { new_string = nefor.json.encode(value), validate = true },
-    { delay_ms = 5000 })
+-- An agent whose answer has a type writes it to the file that its task names, and is done
+-- after that.
+local function typed_result(messages, value)
+  local last = messages[#messages]
+  if last.role == "tool" then return mock.text("The summary is in its file.") end
+  local path = text_of(last.content):match("to this file, with `write_file`:%s+(%S+)")
+  if not path then return mock.error("the demo's task doesn't name a file for the answer") end
+  return mock.tool_call("write_file", { path = path, new_string = nefor.json.encode(value) }, { delay_ms = 5000 })
 end
 
 local function demo_agent(request)
-  local last = request.messages[#request.messages]
-  if contains(request.system, OCTOPUS_SYSTEM) then return typed_result(last, { content = OCTOPUS_TEXT }) end
-  if contains(request.system, LIGHTHOUSE_SYSTEM) then return typed_result(last, { content = LIGHTHOUSE_TEXT }) end
+  if contains(request.system, OCTOPUS_SYSTEM) then
+    return typed_result(request.messages, { content = OCTOPUS_TEXT })
+  end
+  if contains(request.system, LIGHTHOUSE_SYSTEM) then
+    return typed_result(request.messages, { content = LIGHTHOUSE_TEXT })
+  end
   if contains(request.system, COMBINE_SYSTEM) then
     local has_octopus, has_lighthouse = false, false
     for _, message in ipairs(request.messages) do

@@ -24,7 +24,6 @@ local function request(firing, policy, call, index)
   local turn = turn_of(call)
   local run, params = firing.context, firing.params
   local id = run.scope .. "/tool:" .. uuid()
-  local deferred = call.name == params.workflow_start_tool and params.workflow_results or nil
   local local_tools = turn.request_local_tools
   return tool.invoke {
     id = id, from = firing.node_id, name = call.name,
@@ -38,7 +37,7 @@ local function request(firing, policy, call, index)
       capability_id = id, principal = run.principal, creator_policy = policy,
       conversation_id = turn.conversation_id or run.conversation_id, root_conversation_id = run.conversation_id,
       turn_id = turn.turn_id, provider = turn.provider, model = turn.model,
-      tool_slot = { firing_id = firing.firing_id, index = index }, deferred_input = deferred,
+      tool_slot = { firing_id = firing.firing_id, index = index },
       tool_call_id = call.name == "read_image" and call.id or nil,
     },
   }
@@ -96,10 +95,9 @@ function M.new(publish, outputs)
         pending[ask.id] = function(reply)
           pending[ask.id] = nil
           if reply.unanswered then return settle("Unanswered", reply.error) end
-          local started = ask.invocation.deferred_input and reply.completion_delivery == "async"
           local output = reply.output
           if output == nil then output = reply.result end
-          settle(tool.has_error(reply) and "Failed" or started and "Started" or "Returned", reply.id, {
+          settle(tool.has_error(reply) and "Failed" or "Returned", reply.id, {
             id = reply.id, output = output, error = reply.error, output_path = reply.output_path,
             full_tool_output_path = reply.full_tool_output_path })
         end

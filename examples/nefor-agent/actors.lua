@@ -91,6 +91,7 @@ return function(root, packages, programs, settings, providers, launch, sessions)
     names = { gate = GATE, files = FILES, actions = ACTIONS },
     settings = settings, binaries = programs, classifier = packages.da .. "/bin/da",
     folder = folder, projects_have_skills = skills_of_project ~= nil,
+    folder_of = function(call) return agent.workflows.caller_folder(call) end,
   }
   if err then return nil, err end
   agent.tools = tools
@@ -101,8 +102,6 @@ return function(root, packages, programs, settings, providers, launch, sessions)
   -- judged later, call by call.
   agent.workflows, err = require("libs.lead-workflow").new {
     tool_gate = GATE,
-    agent_system = prompts.worker,
-    compose_context = prompts.compose,
     resolve_model_snapshot = snapshot,
     decide_capability = tools.judge,
     max_result_bytes = settings.limits.result_bytes,
@@ -146,8 +145,27 @@ return function(root, packages, programs, settings, providers, launch, sessions)
     "--file-tool-source", FILES,
   }, settlements, tools.file_replies)
   add(agent.mag)
-  add(table.unpack(require("nodes")(agent.mag, ACTIONS, require("nodes.turn.tools").registered(sources),
-    settings.limits)))
+  add(table.unpack(require("nodes")(agent.mag, {
+    actions = ACTIONS,
+    limits = settings.limits,
+    registered_tools = require("nodes.turn.tools").registered(sources),
+    agent_folder = agent.workflows.agent_folder,
+    -- What an agent hears of a project when it begins to work there.
+    project_notice = skills_of_project or function() end,
+    -- What the model of an agent is told first, for the `config` of its llm node. Without a
+    -- role of runtime/prompts.lua that is what the graph says.
+    system_prompt = function(config, run_id, node_id)
+      if config.role.constructor == "None" then return config.system end
+      local writes_workflows = false
+      for _, name in ipairs(config.tools) do
+        writes_workflows = writes_workflows or agent.workflows.source.get(name) ~= nil
+      end
+      if not writes_workflows then return prompts.of_role(config.role.value, config.system) end
+      local mag_folder, problem = agent.workflows.agent_folder(run_id, node_id)
+      if not mag_folder then return nil, problem end
+      return prompts.of_role(config.role.value, config.system, mag_folder)
+    end,
+  })))
 
   -- === Conversations ===
 

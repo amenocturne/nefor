@@ -1,10 +1,15 @@
-// Nodes that run tool calls through the configured gate, without a model turn.
+// Nodes that run tool calls through the configured gate.
 import core.types.{Option}
-import nefor.contracts.{Toolset, ToolApprovalPolicy}
-import nefor.graph.{Node, node, single}
+import nefor.contracts.{OptionalIdentifier, Toolset, ToolApprovalPolicy}
+import nefor.graph.{Node, actor_ids, logical_node, single}
 import nefor.graph.named as named
+import nefor.graph.ports.{gives, node_with_ports}
+import nefor.llm as llm
+import nefor.toolsets.{workflow_tool}
 import nefor.turn.{WorkflowResult}
 import nefor.wire.{}
+
+// ---- Tools without a model ----
 
 // Who asked for a call: the graph itself, or a model in one of its turns. Then
 // the reply goes back into its conversation, and the calls of the turn can be
@@ -27,55 +32,74 @@ let tool_call: fn(String, String, JsonValue) -> ToolCall = |id, name, args| =>
   ToolCall {id: id, name: name, args: args, caller: Caller.Graph(nil)}
 
 type ToolsParams {tools: List<String>, tool_approval_policy: ToolApprovalPolicy}
-let tools: fn(String, Toolset) -> Node<ToolCalls, ToolHandle> = |id, toolset| => runner(
+let tools: fn(String, Toolset) -> Node<ToolCalls, ToolHandle> = |id, toolset| => single(
   id,
-  toolset,
+  "nefor.factory.run-tool",
+  [],
   ToolsParams {tools: toolset.tools, tool_approval_policy: toolset.policy},
+  "nefor.tools.ToolCalls",
+  "generic-tool.ToolHandle",
 )
 
-let runner<P>: fn(String, Toolset, P) -> Node<ToolCalls, ToolHandle> = |id, toolset, params| => {
-  let made: Node<ToolCalls, ToolHandle> = single(
-    id, "nefor.factory.run-tool", [], params, "nefor.tools.ToolCalls", "generic-tool.ToolHandle",
-  )
-  let scoped = map(|actor| => assoc(actor, "toolset", Option.Some(toolset)), made.actors)
-  assoc(made, "actors", scoped)
+// ---- The tools of a model ----
+
+type AgentToolsInput = Calls(llm.ToolCalls)
+
+// Of a long text 'content' has only the two ends, 'size' is how many bytes it had, and all of
+// it is in the file 'output_path'. 'started_workflow' says that the call goes on, and its end
+// comes as a WorkflowResult. 'unreadable' says that the arguments weren't JSON, so nothing was
+// called.
+type ToolResult {
+  call_id: String,
+  name: String,
+  content: JsonValue,
+  size: Int,
+  output_path: OptionalIdentifier,
+  started_workflow: Bool,
+  unreadable: Bool,
 }
 
-// A call of 'workflow_start_tool' has two results: the ToolHandle says that the
-// workflow has started, and 'workflow_result' is what it ends with. The host sends
-// that one later, to an actor of its own that run-tool names.
-type WorkflowToolsParams {
+// The one tool that starts workflows, if the toolset has it, and the node that takes their
+// results.
+type AgentToolsConfig {
   tools: List<String>,
   tool_approval_policy: ToolApprovalPolicy,
-  workflow_start_tool: String,
+  workflow_start_tool: Option<String>,
   workflow_results: String,
 }
-type WorkflowResultsParams {}
-let tools_with_workflow_results: fn(String, Toolset, String) -> named.NamedNode =
-  |id, toolset, workflow_start_tool| => {
-    let results_id = str(id, ".workflow_results")
-    let results: Node<WorkflowResult, WorkflowResult> = single(
-      results_id,
-      "nefor.factory.workflow-results",
-      [],
-      WorkflowResultsParams {},
-      "nefor.turn.WorkflowResult",
-      "nefor.turn.WorkflowResult",
-    )
-    let calls = runner(id, toolset, WorkflowToolsParams {
-      tools: toolset.tools,
-      tool_approval_policy: toolset.policy,
-      workflow_start_tool: workflow_start_tool,
-      workflow_results: results_id,
-    })
-    let actors = concat(
-      calls.actors,
-      map(|actor| => assoc(actor, "fed_by_host", true), results.actors),
-    )
-    let both = node(id, actors, [], calls.input, calls.output)
-    named.subgraph(
-      both,
-      [named.whole_input("calls", both)],
-      [named.whole_output("handle", both), named.wire_output("workflow_result", results.output)],
-    )
+type NoConfig {}
+
+// Has the calls of one answer done and gives a result for each. A Notice is about a project
+// that the agent begins to work in.
+let agent_tools: fn(String, Toolset) -> named.NamedNode = |id, toolset| => {
+  let config = AgentToolsConfig {
+    tools: toolset.tools,
+    tool_approval_policy: toolset.policy,
+    workflow_start_tool: workflow_tool(toolset),
+    workflow_results: str(id, ".workflow_results"),
   }
+  let running = node_with_ports<AgentToolsInput, _>(id, "tools", [], config, [
+    gives<String>("Notice"),
+    gives<List<ToolResult>>("Results"),
+  ])
+  // How the workflows ended that the calls have started. The host sends that later, to an
+  // actor of its own.
+  let ended: Node<WorkflowResult, WorkflowResult> = single(
+    config.workflow_results,
+    "nefor.factory.workflow-results",
+    [],
+    NoConfig {},
+    "nefor.turn.WorkflowResult",
+    "nefor.turn.WorkflowResult",
+  )
+  let fed = map(|actor| => assoc(actor, "fed_by_host", true), ended.actors)
+  let actors = concat(running.backing.actors, fed)
+  let both = assoc(assoc(running.backing, "actors", actors), "nodes", [
+    logical_node([id], actor_ids(actors)),
+  ])
+  named.NamedNode {
+    backing: both,
+    in_ports: running.in_ports,
+    out_ports: concat(running.out_ports, [named.wire_output("WorkflowResult", ended.output)]),
+  }
+}

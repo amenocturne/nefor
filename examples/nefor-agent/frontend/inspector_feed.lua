@@ -1,10 +1,9 @@
 -- What the inspector shows of an agent while it works: what it asks the model and
 -- its tools, the answer as it streams, and what the tools print and return.
 --
--- The graph host (`mag`) asks for tools, and the config's own model node
--- (nodes/model_turn.lua) asks the model. What comes back names only the
--- request, so this file remembers which node of which workflow made it. A node
--- that was stopped can still have output on its way; that is left out.
+-- Nodes of the config (nodes/llm.lua, nodes/tools.lua) ask for both. What comes back
+-- names only the request, so this file remembers which node of which workflow made it.
+-- A node that was stopped can still have output on its way; that is left out.
 local graph = require("nefor.graph_protocol")
 local provider = require("nefor.provider_protocol")
 local tool = require("nefor.tool_protocol")
@@ -34,7 +33,7 @@ function M.new(gate)
   local on = {
     [graph.actor_spawned.kind] = function(b) running[node(b.run_id, b.id)] = true end,
     [graph.actor_killed.kind] = function(b) running[node(b.run_id, b.id)] = nil end,
-    [provider.invoke_requested.kind] = function(b) return asked(b.request_id, b.invocation) end,
+    [provider.generate.kind] = function(b) return asked(b.request_id, b.invocation) end,
     [provider.event.kind] = function(b) return ANSWER[b.event] and answered(b.request_id) end,
     [tool.addressed(gate, tool.invoke).kind] = function(b) return asked(b.id, b.invocation) end,
     [tool.stream.kind] = function(b) return answered(b.id) end,

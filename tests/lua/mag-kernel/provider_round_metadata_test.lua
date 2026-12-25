@@ -8,7 +8,7 @@ end
 local turn = dofile(_repo_root .. "/tests/lua/mag-kernel/turn_fixture.lua")
 local t = turn { provider = "p", tools = { "read_file" } }
 local facts = t.facts
-t.fire("start", "Left", "inspect")
+t.prompt("start", "inspect")
 t.event { event = "usage", usage = { input_tokens = 12, output_tokens = 7 },
   latest_response_usage = { kind = "completed_response", total_tokens = 19 },
 }
@@ -37,10 +37,10 @@ assert_eq(tool_completion.usage.output_tokens, 7, "tool-call completion keeps wh
 assert_eq(tool_completion.provider_context.artifact.items[1].encrypted_content, "sealed",
   "tool-call completion keeps provider-native continuation state")
 
-t.feedback({ { id = "call-footer", name = "read_file", output = "result" } })
+t.results({ { id = "call-footer", name = "read_file", output = "result" } })
 assert(#t.requests == 2)
 t.event { event = "completed", result = { text = "done", finish_reason = "stop", usage = { total_tokens = 22 } } }
-assert(t.done.feedback.value.value == "done")
+assert(t.ended("results").value.value == "done")
 assert_eq(facts[#facts].kind, "turn_completed", "the final provider round still completes the turn")
 
 local final_assistant

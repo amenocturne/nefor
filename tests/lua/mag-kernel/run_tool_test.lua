@@ -19,8 +19,8 @@ end
 
 local function run_tools(node, firing, calls, params)
   return tell { kind = "graph.node.run_tool", run_id = "run", node_id = node, firing_id = firing, context = { scope = "scope" },
-    input = { calls = calls }, params = params or { tools = array { "read_file", "read_image", "start" },
-      tool_approval_policy = { constructor = "Default" }, workflow_start_tool = "start", workflow_results = "later" } }
+    input = { calls = calls }, params = params or { tools = array { "read_file", "read_image", "lookup" },
+      tool_approval_policy = { constructor = "Default" } } }
 end
 
 local function reply(ask, body)
@@ -34,13 +34,13 @@ local function how(done)
   return table.concat(settled, ", ")
 end
 
-do -- a graph's own calls; replies come in any order, and a started workflow answers later
-  local asked = run_tools("tools", "first", { call("a", "read_file"), call("b", "start") })
-  assert(#asked == 2 and asked[1].args.file_continuation and asked[2].invocation.deferred_input == "later")
+do -- a graph's own calls; replies come in any order
+  local asked = run_tools("tools", "first", { call("a", "read_file"), call("b", "lookup") })
+  assert(#asked == 2 and asked[1].args.file_continuation and not asked[2].args.file_continuation)
   assert(asked[1].invocation.tool_slot.firing_id == "first" and asked[2].invocation.tool_slot.index == 2)
-  assert(#reply(asked[2], { completion_delivery = "async" }) == 0)
+  assert(#reply(asked[2], { output = "found" }) == 0)
   local done = reply(asked[1], { error = "no" })
-  assert(#done == 1 and done[1].firing_id == "first" and how(done[1]) == "a Failed, b Started")
+  assert(#done == 1 and done[1].firing_id == "first" and how(done[1]) == "a Failed, b Returned")
 end
 
 do -- providers number their calls again in every answer, so two batches can have the same ids

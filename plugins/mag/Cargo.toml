@@ -60,8 +60,8 @@ path = "tests/mag_corpus.rs"
 test = false
 
 [[test]]
-name = "structured_provider_e2e"
-path = "tests/structured_provider_e2e.rs"
+name = "providers_e2e"
+path = "tests/providers_e2e.rs"
 
 [[test]]
 name = "compaction_bridge"

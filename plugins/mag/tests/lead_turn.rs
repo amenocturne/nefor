@@ -1,10 +1,9 @@
-//! Process coverage for hosted lead turns, typed model output and agents that work side by side.
+//! The mag program as a process: programs that outlive their source, and the turns of the lead.
 
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::time::Duration;
 
-use mag::json::concrete_type_from_json;
 use serde_json::{json, Map, Value};
 use tokio::io::DuplexStream as ChildStdin;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -76,7 +75,6 @@ struct ProcessReader {
 struct ProviderRequest {
     body: Map<String, Value>,
     run_id: String,
-    actor_id: String,
 }
 
 impl std::ops::Deref for ProviderRequest {
@@ -129,7 +127,6 @@ impl ProcessReader {
         let request = ProviderRequest {
             body,
             run_id: fire["run_id"].as_str().unwrap().to_owned(),
-            actor_id: fire["id"].as_str().unwrap().to_owned(),
         };
         let (selected, pending) =
             std::mem::take(&mut self.facts)
@@ -180,36 +177,6 @@ fn copy_tree(from: &std::path::Path, to: &std::path::Path) {
             std::fs::copy(entry.path(), destination).expect("copy module file");
         }
     }
-}
-
-fn assert_typed_result(result: &Map<String, Value>) {
-    let terminal = result.get("result").expect("terminal result");
-    let descriptor = terminal
-        .get("semantic_type")
-        .expect("terminal result carries semantic type descriptor");
-    let semantic_type = concrete_type_from_json(descriptor).expect("valid terminal descriptor");
-    assert_eq!(descriptor["name"], "core.types.Result", "{result:?}");
-    assert_eq!(
-        descriptor["arguments"][0]["name"], "nefor.contracts.AgentError",
-        "{result:?}"
-    );
-    assert_eq!(
-        terminal["semantic_type_id"],
-        semantic_type.stable_id().as_str(),
-        "{result:?}"
-    );
-    let selected = terminal["value"]["constructor"]
-        .as_str()
-        .expect("terminal result selects a constructor");
-    assert_eq!(
-        terminal["constructor_id"],
-        semantic_type
-            .constructor_id(selected)
-            .expect("selected constructor belongs to Result")
-            .as_str(),
-        "{result:?}"
-    );
-    assert!(terminal.get("variant").is_none(), "{result:?}");
 }
 
 async fn spawn_mag(data_dir: &std::path::Path) -> Child {
@@ -374,10 +341,6 @@ async fn next_provider_request(reader: &mut ProcessReader, provider: &str) -> Pr
     next_provider_request_with_facts(reader, provider).await.0
 }
 
-fn facts_json(facts: &[Value]) -> String {
-    serde_json::to_string(facts).expect("serialize canonical facts")
-}
-
 fn completed(provider: &str, request_id: &str, fields: Value) -> Map<String, Value> {
     let mut body = fields.as_object().expect("completion fields").clone();
     body.insert(
@@ -390,398 +353,14 @@ fn completed(provider: &str, request_id: &str, fields: Value) -> Map<String, Val
     body
 }
 
-async fn load_typed_task_program(reader: &mut ProcessReader, stdin: &mut ChildStdin) -> Value {
-    send_event(
-        stdin,
-        obj(json!({
-            "kind": "mag.load",
-            "id": "typed-task-load",
-            "source_dir": fixture_dir().to_string_lossy(),
-            "module_roots": module_roots(),
-            "entry": "typed-task.mag",
-        })),
-    )
-    .await;
-    let loaded = next_event_of_kind(reader, "mag.loaded").await;
-    loaded
-        .get("artifact")
-        .cloned()
-        .expect("typed task artifact")
-}
-
-#[tokio::test]
-async fn typed_task_contract_lowers_and_corrects_mock_provider_json() {
-    const MOCK: &str = "mock-provider";
-    let data_dir = std::env::temp_dir().join(format!("mag-typed-task-{}", std::process::id()));
-    std::fs::remove_dir_all(&data_dir).ok();
-    std::fs::create_dir_all(&data_dir).expect("mkdir data dir");
-    let mut child = spawn_mag(&data_dir).await;
-    let (mut stdin, mut reader) = ProcessReader::new(regression_conversation_process::attach(
-        &mut child,
-        "table",
-        Some(CONVERSATION_ID),
-    ));
-    expect_ready(&mut reader).await;
-
-    let artifact = load_typed_task_program(&mut reader, &mut stdin).await;
-    let actors = artifact
-        .pointer("/program/actors")
-        .and_then(Value::as_array)
-        .unwrap();
-    let structured = actors
-        .iter()
-        .find(|actor| actor.get("id").and_then(Value::as_str) == Some("typed-task.llm"))
-        .expect("structured actor lowered");
-    assert_eq!(
-        structured.get("factory").and_then(Value::as_str),
-        Some("nefor.factory.structured-turn")
-    );
-    assert_eq!(
-        structured.pointer("/params/value/schema/version"),
-        Some(&json!(2))
-    );
-    send_event(
-        &mut stdin,
-        obj(json!({
-            "kind": "mag.execute",
-            "id": "typed-schema-tamper",
-            "run_id": "typed-schema-tamper-run",
-            "session_id": SESSION_ID,
-            "principal": "lead",
-            "conversation_id": CONVERSATION_ID,
-            "artifact": artifact.clone(),
-            "params_overlay": {
-                "typed-task.llm": {
-                    "schema": {"version": 1, "root": {"kind": "data"}}
-                }
-            }
-        })),
-    )
-    .await;
-    let rejected = next_event_of_kind(&mut reader, "mag.error").await;
-    assert_eq!(
-        rejected.get("in_reply_to").and_then(Value::as_str),
-        Some("typed-schema-tamper")
-    );
-    assert!(rejected
-        .get("message")
-        .and_then(Value::as_str)
-        .is_some_and(|message| message.contains("protected compiler-derived param \"schema\"")));
-
-    send_event(
-        &mut stdin,
-        obj(json!({
-            "kind": "mag.execute",
-            "id": "typed-exec",
-            "run_id": "typed-run",
-            "run_name": "typed-task",
-            "session_id": SESSION_ID,
-            "principal": "lead",
-            "conversation_id": CONVERSATION_ID,
-            "artifact": artifact,
-            "params_overlay": {
-                "typed-task.llm": { "provider": MOCK, "model": "mock-model" }
-            }
-        })),
-    )
-    .await;
-
-    let create = next_provider_request(&mut reader, MOCK).await;
-    let first_chat = create["request_id"].as_str().unwrap().to_owned();
-    assert_output_tools(&create);
-    send_event(
-        &mut stdin,
-        completed(MOCK, &first_chat, output_write("```json\n{}\n```", true)),
-    )
-    .await;
-
-    let (create2, correction_facts) = next_provider_request_with_facts(&mut reader, MOCK).await;
-    let second_chat = create2
-        .get("request_id")
-        .and_then(Value::as_str)
-        .unwrap()
-        .to_owned();
-    let correction_history = facts_json(&correction_facts);
-    assert!(
-        correction_history.contains("malformed_json")
-            || correction_history.contains("invalid_json"),
-        "correction diagnostics are retained as canonical facts: {correction_facts:?}"
-    );
-    complete_chat(
-        &mut reader,
-        &mut stdin,
-        &second_chat,
-        "{\"task\":\"build\",\"description\":\"Implement it\",\"dependent_tasks\":[]}",
-    )
-    .await;
-    let result = next_event_of_kind(&mut reader, "mag.run_result").await;
-    assert_eq!(
-        result.get("status").and_then(Value::as_str),
-        Some("completed")
-    );
-    assert_typed_result(&result);
-    assert_eq!(
-        result.pointer_str("/result/value/value/task"),
-        Some("build")
-    );
-    shutdown(stdin, child).await;
-}
-
-#[tokio::test]
-async fn whole_agent_error_union_can_drive_a_recovery_agent() {
-    const MOCK: &str = "mock-provider";
-    let data_dir = std::env::temp_dir().join(format!("mag-recovery-chain-{}", std::process::id()));
-    std::fs::remove_dir_all(&data_dir).ok();
-    std::fs::create_dir_all(&data_dir).expect("mkdir data dir");
-    let mut child = spawn_mag(&data_dir).await;
-    let (mut stdin, mut reader) = ProcessReader::new(regression_conversation_process::attach(
-        &mut child,
-        "table",
-        Some(CONVERSATION_ID),
-    ));
-    expect_ready(&mut reader).await;
-
-    send_event(
-        &mut stdin,
-        obj(json!({
-            "kind": "mag.load",
-            "id": "recovery-chain-load",
-            "source_dir": fixture_dir().to_string_lossy(),
-            "module_roots": module_roots(),
-            "entry": "recovery-chain.mag",
-        })),
-    )
-    .await;
-    let loaded = next_event_of_kind(&mut reader, "mag.loaded").await;
-    let artifact = loaded.get("artifact").cloned().expect("recovery artifact");
-    send_event(
-        &mut stdin,
-        obj(json!({
-            "kind": "mag.execute",
-            "id": "recovery-chain-exec",
-            "run_id": "recovery-chain-run",
-            "session_id": SESSION_ID,
-            "principal": "lead",
-            "conversation_id": CONVERSATION_ID,
-            "artifact": artifact,
-        })),
-    )
-    .await;
-
-    let builder_create = next_provider_request(&mut reader, MOCK).await;
-    let builder_id = builder_create["request_id"].as_str().unwrap().to_owned();
-    send_event(
-        &mut stdin,
-        obj(json!({"kind": "conversation.provider.event", "provider": MOCK, "request_id": builder_id, "event": "error", "message": "partial builder notes"})),
-    )
-    .await;
-
-    let (reviewer_create, reviewer_facts) =
-        next_provider_request_with_facts(&mut reader, MOCK).await;
-    let reviewer_id = reviewer_create["request_id"].as_str().unwrap().to_owned();
-    let reviewer_history = facts_json(&reviewer_facts);
-    assert!(
-        reviewer_history.contains("partial builder notes"),
-        "builder output was not recorded before the reviewer invocation"
-    );
-    complete_chat(
-        &mut reader,
-        &mut stdin,
-        &reviewer_id,
-        r#"{"assessment":"continue from partial work"}"#,
-    )
-    .await;
-    let result = next_event_of_kind(&mut reader, "mag.run_result").await;
-    assert_typed_result(&result);
-    assert_eq!(
-        result.pointer_str("/result/value/value/assessment"),
-        Some("continue from partial work")
-    );
-    shutdown(stdin, child).await;
-}
-
-fn assert_output_tools(request: &Map<String, Value>) {
-    assert!(request.get("output_schema").is_none());
-    let specs = request["tool_specs"]
-        .as_array()
-        .expect("intrinsic output definitions");
-    for name in ["write_output", "submit_output"] {
-        assert!(specs
-            .iter()
-            .any(|spec| spec["name"] == name && spec["owner"] == "mag-runtime"));
-    }
-}
-
-fn output_write(text: &str, validate: bool) -> Value {
-    static NEXT_WRITE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-    let id = format!(
-        "draft-write-{}",
-        NEXT_WRITE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-    );
-    json!({"tool_calls": [{"id": id, "name": "write_output", "args": {"new_string": text, "validate": validate}}]})
-}
-
-async fn complete_chat(
-    reader: &mut ProcessReader,
-    stdin: &mut ChildStdin,
-    request_id: &str,
-    text: &str,
-) {
-    send_event(
-        stdin,
-        completed("mock-provider", request_id, output_write(text, true)),
-    )
-    .await;
-    let (request, facts) = next_provider_request_with_facts(reader, "mock-provider").await;
-    assert_output_tools(&request);
-    let receipt = facts
-        .iter()
-        .filter(|fact| fact["kind"] == "tool_result_recorded")
-        .filter_map(|fact| {
-            fact["result"]
-                .as_str()
-                .and_then(|text| serde_json::from_str::<Value>(text).ok())
-        })
-        .find(|receipt| receipt["operation"] == "write")
-        .expect("draft write receipt");
-    assert_eq!(receipt["write"], "saved", "{receipt}");
-    assert_eq!(
-        receipt["validation"]["status"], "valid",
-        "canonical output fixture rejected: {receipt}"
-    );
-    send_event(
-        stdin,
-        completed(
-            "mock-provider",
-            request["request_id"].as_str().unwrap(),
-            json!({"tool_calls": [{"id": "draft-submit", "name": "submit_output", "args": {}}]}),
-        ),
-    )
-    .await;
-}
-
-fn structured_input<'a>(facts: &'a [Value], actor_id: &str) -> &'a Value {
-    facts
-        .iter()
-        .find_map(|fact| {
-            (fact.get("actor_id").and_then(Value::as_str) == Some(actor_id)
-                && fact.get("kind").and_then(Value::as_str) == Some("content_chunk_appended")
-                && fact.pointer("/chunk/kind") == Some(&json!("structured")))
-            .then(|| {
-                let data = fact.pointer("/chunk/data")?;
-                Some(data.get("value").unwrap_or(data))
-            })
-            .flatten()
-        })
-        .expect("actor receives one structured input record")
-}
-
-#[tokio::test]
-async fn two_workers_finish_in_any_order_and_their_answers_keep_that_of_the_list() {
-    let data_dir = tempfile::tempdir().unwrap();
-    let mut child = spawn_mag(data_dir.path()).await;
-    let (mut stdin, mut reader) = ProcessReader::new(regression_conversation_process::attach(
-        &mut child,
-        "table",
-        Some(CONVERSATION_ID),
-    ));
-    expect_ready(&mut reader).await;
-    let assert_snapshot = |request: &ProviderRequest| {
-        assert_eq!(request["model"], "snapshot-two-workers");
-        assert_eq!(request["reasoning_effort"], "high");
-    };
-    let load = json!({
-        "kind": "mag.load", "id": "load", "source_dir": fixture_dir(),
-        "module_roots": module_roots(), "entry": "two-workers.mag",
-    });
-    send_event(&mut stdin, obj(load)).await;
-    let loaded = next_event_of_kind(&mut reader, "mag.loaded").await;
-    let artifact = &loaded["artifact"];
-    let execute = json!({
-        "kind": "mag.execute", "id": "execute", "run_id": "two-workers",
-        "session_id": SESSION_ID, "principal": "lead", "conversation_id": CONVERSATION_ID,
-        "artifact": artifact,
-        "model_snapshot": model_snapshot("mock-provider", "snapshot-two-workers"),
-    });
-    send_event(&mut stdin, obj(execute)).await;
-
-    let mut requests = Vec::new();
-    for actor in ["first.llm", "second.llm"] {
-        let (request, facts) = next_provider_request_with_facts(&mut reader, "mock-provider").await;
-        assert_eq!(request.actor_id, actor);
-        assert_snapshot(&request);
-        assert!(facts_json(&facts).contains("Complete the task."));
-        assert_eq!(
-            structured_input(&facts, actor),
-            &json!({"task": "same", "description": "repeated"})
-        );
-        requests.push(request["request_id"].as_str().unwrap().to_owned());
-    }
-    assert_ne!(requests[0], requests[1]);
-    for (request, answer) in [
-        (
-            &requests[1],
-            r#"{"task":"same","description":"done second"}"#,
-        ),
-        (
-            &requests[0],
-            r#"{"task":"same","description":"done first"}"#,
-        ),
-    ] {
-        complete_chat(&mut reader, &mut stdin, request, answer).await;
-    }
-
-    let (summary, facts) = next_provider_request_with_facts(&mut reader, "mock-provider").await;
-    assert_eq!(summary.actor_id, "summarizer.llm");
-    assert_snapshot(&summary);
-    assert_eq!(
-        structured_input(&facts, "summarizer.llm"),
-        &json!([
-            {"constructor": "Ok", "value": {"task": "same", "description": "done first"}},
-            {"constructor": "Ok", "value": {"task": "same", "description": "done second"}},
-        ])
-    );
-    let summary = summary["request_id"].as_str().unwrap();
-    complete_chat(&mut reader, &mut stdin, summary, r#"{"content":"done"}"#).await;
-    let result = next_event_of_kind(&mut reader, "mag.run_result").await;
-    assert_eq!(result["status"], "completed", "{result:?}");
-    assert_typed_result(&result);
-    assert_eq!(result["result"]["value"]["value"]["content"], "done");
-
-    let ids = |list: &Value| -> Vec<String> {
-        let actors = list.as_array().unwrap().iter();
-        actors
-            .map(|actor| actor["id"].as_str().unwrap().to_owned())
-            .collect()
-    };
-    let mut expected = ids(&artifact["program"]["actors"]);
-    let completed_at = reader
-        .events
-        .iter()
-        .position(|event| event["kind"] == "mag.run_complete")
-        .expect("the run completes before its actors end");
-    let killed = |event: &&Value| event["kind"] == "mag.actor_killed";
-    assert!(!reader.events[..completed_at].iter().any(|e| killed(&e)));
-    let ended: Vec<Value> = (reader.events[completed_at..].iter())
-        .filter(killed)
-        .cloned()
-        .collect();
-    assert!(ended.iter().all(|event| event["reason"] == "run_complete"));
-    let mut ended = ids(&json!(ended));
-    ended.sort();
-    expected.sort();
-    assert_eq!(ended, expected, "each actor ends once");
-    shutdown(stdin, child).await;
-}
-
 #[tokio::test]
 async fn a_compiled_program_runs_without_its_source_and_in_another_process() {
     let root = tempfile::tempdir().unwrap();
     let source = root.path().join("source/agentic-loop");
     std::fs::create_dir_all(&source).unwrap();
     std::fs::copy(
-        fixture_dir().join("typed-task.mag"),
-        source.join("typed-task.mag"),
+        fixture_dir().join("command.mag"),
+        source.join("command.mag"),
     )
     .unwrap();
     let modules = ["core", "nefor", "config"].map(|name| root.path().join("modules").join(name));
@@ -806,7 +385,7 @@ async fn a_compiled_program_runs_without_its_source_and_in_another_process() {
             "kind": "mag.build", "id": "retained-load",
             "project_root": root.path().join("source"),
             "cache_dir": root.path().join("cache"), "no_cache": status == "bypass",
-            "module_roots": modules, "entry": "agentic-loop/typed-task.mag",
+            "module_roots": modules, "entry": "agentic-loop/command.mag",
         });
         send_event(&mut compiler_stdin, obj(build)).await;
         let loaded = next_event_of_kind(&mut compiler_reader, "mag.loaded").await;
@@ -838,40 +417,11 @@ async fn a_compiled_program_runs_without_its_source_and_in_another_process() {
         });
         send_event(&mut stdin, obj(execute)).await;
     }
-    let first = next_provider_request(&mut reader, "mock-provider").await;
-    let second = next_provider_request(&mut reader, "mock-provider").await;
-    assert_ne!(first.run_id, second.run_id);
-    for request in [&second, &first] {
-        assert_eq!(request.actor_id, "typed-task.llm");
-        let answer = json!({"task": request.run_id, "description": "d", "dependent_tasks": []});
-        let id = request["request_id"].as_str().unwrap();
-        complete_chat(&mut reader, &mut stdin, id, &answer.to_string()).await;
-        let result = next_event_of_kind(&mut reader, "mag.run_result").await;
-        assert_eq!(result["run_id"], request.run_id.as_str());
-        assert_eq!(result["status"], "completed");
-        assert_typed_result(&result);
-        assert_eq!(
-            result.pointer_str("/result/value/value/task"),
-            Some(request.run_id.as_str())
-        );
+    for run in ["retained-a", "retained-b"] {
+        let step = next_event_of_kind(&mut reader, "graph.node.shell_script").await;
+        assert_eq!(step["run_id"], run);
     }
     shutdown(stdin, runtime_process).await;
-}
-
-trait PointerStr {
-    fn pointer_str(&self, pointer: &str) -> Option<&str>;
-}
-
-impl PointerStr for Map<String, Value> {
-    fn pointer_str(&self, pointer: &str) -> Option<&str> {
-        let mut parts = pointer.trim_start_matches('/').splitn(2, '/');
-        let first = parts.next()?;
-        let v = self.get(first)?;
-        match parts.next() {
-            Some(rest) => v.pointer(&format!("/{rest}"))?.as_str(),
-            None => v.as_str(),
-        }
-    }
 }
 
 async fn start_lead(
@@ -916,7 +466,7 @@ async fn a_kept_program_runs_by_its_own_hash_and_no_other() {
     let mut kept = Vec::new();
     for (dir, entry) in [
         (example_dir(), "mag/lead.mag"),
-        (fixture_dir(), "typed-task.mag"),
+        (fixture_dir(), "command.mag"),
     ] {
         send_event(
             &mut stdin,
@@ -945,14 +495,10 @@ async fn a_kept_program_runs_by_its_own_hash_and_no_other() {
     assert_eq!(rejected["in_reply_to"], "missing");
     let message = rejected["message"].as_str().unwrap();
     assert!(message.contains("not kept: sha256:unknown"), "{message}");
-    send_event(&mut stdin, execute("typed", &kept[1])).await;
+    send_event(&mut stdin, execute("command", &kept[1])).await;
     let spawned = next_event_of_kind(&mut reader, "mag.actor_spawned").await;
-    assert_eq!(spawned["run_id"], "typed");
-    assert!(
-        spawned["id"].as_str().unwrap().starts_with("typed-task"),
-        "{}",
-        spawned["id"]
-    );
+    assert_eq!(spawned["run_id"], "command");
+    assert_eq!(spawned["id"], "command");
     shutdown(stdin, child).await;
 }
 
@@ -1125,7 +671,7 @@ async fn shipped_lead_graph_keeps_distinct_turns_after_provider_error() {
         loop {
             let event = next_event(&mut reader, "hosted turn outcome").await;
             if event["kind"] == "mag.arrival" && event["from"] == "lead-model" {
-                assert_eq!(event["wire"], "nefor.llm.Report");
+                assert_eq!(event["wire"], "nefor.model.Report");
                 let output = &event["value"]["value"];
                 assert_eq!(output[0], occurrence);
                 assert!(report.replace(output[1].clone()).is_none());
@@ -1146,11 +692,8 @@ async fn shipped_lead_graph_keeps_distinct_turns_after_provider_error() {
                     assert_eq!(event["port"], "turns");
                     let payload = &event["packet"]["value"]["value"]["value"];
                     if failed {
-                        assert_eq!(payload["reason"]["constructor"], "ProviderError");
-                        assert_eq!(
-                            payload["reason"]["value"]["message"],
-                            "temporarily unavailable"
-                        );
+                        assert_eq!(payload["constructor"], "Failed");
+                        assert_eq!(payload["value"]["message"], "temporarily unavailable");
                     } else {
                         assert_eq!(payload, &json!(format!("answer {occurrence}")));
                     }

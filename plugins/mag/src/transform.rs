@@ -21,7 +21,6 @@ pub(crate) fn transformed_type(ty: &Type, steps: &[Transform]) -> Result<Type, S
             Transform::Assemble(assembly) => {
                 (assembly.inputs.get(assembly.slot), assembly.output.clone())
             }
-            Transform::EmptyNudgeRound { feedback, round } => (Some(feedback), round.clone()),
             Transform::EmptyList(item) => return Ok(Type::list_of(item)),
         };
         if let Transform::Pack(step) | Transform::Unpack(step) = step {
@@ -93,11 +92,6 @@ impl Assemblies {
                     arrival.with(output, part)
                 }
                 Transform::Assemble(assembly) => self.assemble(destination, assembly, arrival)?,
-                Transform::EmptyNudgeRound { round, .. } => {
-                    let nothing = json!({"following": []});
-                    let value = with_field(nothing, "feedback", arrival.value.as_ref());
-                    arrival.with(round, Some(value))
-                }
                 Transform::EmptyList(item) => arrival.with(&Type::list_of(item), Some(json!([]))),
             })
         })

@@ -1,32 +1,25 @@
--- The `model-turn` node: the model of an agent. The lead's lives as long as the
--- session (mag/lead.mag); each worker has its own, with a draft for typed answers.
+-- The `model-turn` node: the model of the lead, for as long as the session lasts
+-- (mag/lead.mag). The agents of workflows are made of smaller nodes (init.lua).
 --
 -- What reaches the node is one of its inputs, and each gets an answer. What the graph is
--- to hear goes out on a wire of its own: ToolCalls, Finished, Cancelled or Report. It has
--- nothing to do because of Options, a Steer, a StopTurn or a Cancel, so the answer to
--- those is empty.
+-- to hear goes out on a wire of its own: ToolCalls or Report. It has nothing to do because
+-- of a Steer or a StopTurn, so the answer to those is empty.
 --
---   Begin, Left, Messages, Followup    a prompt, in the forms it can have.
---                    It starts a turn. The turn ends with Finished, or with Cancelled if the
---                    graph has a use for that; the lead's host hears of its turns as a Report.
---   Right            what the tools returned for the calls of the turn. (An edge that can
---                    bring one of two things brings MAG's Either: Left is the prompt and
---                    Right the results.)
---   Options          the person chose another model; it is used from the next request on
---   Steer            what the person says during the turn; it goes with the next request
---   StopTurn, Cancel end the turn
+--   Begin     a prompt of the person. It starts a turn, and the turn ends with a Report for
+--             the lead's host (lua/libs/agentic-loop)
+--   Results   what the tools returned for the calls of the turn
+--   Steer     what the person says during the turn; it goes with the next request
+--   StopTurn  ends the turn
 --
 -- When the model wants tools, the answer to the firing is ToolCalls and the turn stays
--- open. The graph runs the tools and comes back with Right:
+-- open. The graph runs the tools and comes back with their results:
 --
 --   prompt ──> [model-turn] ──ToolCalls──> [run-tool]
 --                   ^                          │
---                   └────────── Right ─────────┘
+--                   └───────── Results ────────┘
 --
 -- A prompt that comes during a turn waits for its end. Everything else acts at once.
-local answer_types = require("nodes.turn.answer_type")
 local compaction = require("nodes.turn.compaction")
-local draft = require("nodes.turn.draft")
 local firings = require("nodes.turn.firing")
 local messages = require("nodes.turn.messages")
 local nodes = require("nodes.node")
@@ -34,14 +27,7 @@ local tools = require("nodes.turn.tools")
 local tool_replies = require("nodes.turn.tool_replies")
 local turns = require("nodes.turn.phases")
 
-local M = { name = "mag-model-turn", kinds = { ["mag.model_turn"] = true, ["mag.schema_result"] = true } }
-
--- What the model is told when it calls both in one response.
-local SUBMIT_OR_COMPACT = "submit_output and self_compact can't be in the same response, so none of its calls was made. "
-  .. "If your draft is finished, call submit_output alone. "
-  .. "Otherwise call self_compact now, and submit_output in a later response."
-
-local PROMPTS = { Begin = true, Left = true, Messages = true, Followup = true }
+local M = { name = "mag-model-turn", kinds = { ["mag.model_turn"] = true } }
 
 -- The calls of an answer, or why it can't be used. Providers name the fields of a
 -- call in two ways. Arguments that aren't JSON are the model's mistake, and it can
@@ -81,26 +67,20 @@ end
 -- `invalid_answers` of config/settings.lua.
 function M.new(publish, registered, model_context, max_invalid_answers)
   local spec = { name = M.name, kinds = M.kinds, read_calls = read_calls, compaction = compaction.new(publish) }
-  local answer_type = answer_types.new(publish)
 
   -- === Answers ===
 
   local function answer(firing, output, value)
-    publish(nodes.done(firing, "nefor.llm." .. output, value))
+    publish(nodes.done(firing, "nefor.model." .. output, value))
   end
 
   local function answer_nothing(firing) publish(nodes.answered(firing, {})) end
 
   -- The end of a turn: its result, or why it was cancelled.
   local function report(firing, occurrence, result, cancelled)
-    local value = cancelled and { reason = cancelled } or result
-    if occurrence then
-      answer(firing, "Report", { occurrence, { constructor = cancelled and "Cancelled" or "Settled", value = value } })
-    elseif cancelled and firing.params.cancelled then
-      answer(firing, "Cancelled", value)
-    else
-      answer(firing, "Finished", result or turns.failure(cancelled))
-    end
+    answer(firing, "Report", { occurrence, cancelled
+      and { constructor = "Cancelled", value = { reason = cancelled } }
+      or { constructor = "Settled", value = result } })
   end
 
   -- === Asking ===
@@ -112,13 +92,10 @@ function M.new(publish, registered, model_context, max_invalid_answers)
       if waiting.cancelled then
         report(firing, settings.occurrence, nil, waiting.cancelled)
       else
-        -- The lead's host sends the person's choice with every prompt. Any other node
-        -- keeps its model until Options changes it.
-        if firing.input.constructor == "Begin" or not node.selection then node.selection = settings.selection end
-        -- What nudges bring is still about the same assignment.
-        if firing.input.constructor ~= "Followup" then node.draft, node.last_output = nil, nil end
+        -- The host sends the person's choice of a model with every prompt.
+        node.selection = settings.selection
         turns.open(node, firing, node.selection, settings)
-        turns.ask(node, firing, node.selection, messages.of(firing, model_context))
+        turns.ask(node, firing, node.selection, messages.of_person(firing.input.value.messages))
       end
     end
   end
@@ -130,39 +107,15 @@ function M.new(publish, registered, model_context, max_invalid_answers)
     turns.ask(node, firing, node.selection, said)
   end
 
-  local function prompt(node, firing)
-    local start = firing.input.constructor == "Begin" and firing.input.value or {}
-    local occurrence = firing.params.live_report and start.occurrence or nil
-    local function reject(reason) report(firing, occurrence, turns.failure(reason)) end
+  local function prompt(node, firing, start)
+    local function reject(reason) report(firing, start.occurrence, turns.failure(reason)) end
     local settings, err = firings.settings(firing)
     if not settings then return reject(err) end
-    if node.turns == 0 then
-      local bound, taken = node.bind(settings.conversation_id)
-      if not bound then return reject(taken) end
-      node.is_session = settings.is_session
-    end
-    settings.offer, err = tools.offer(firing.params.tools, registered, settings.compaction_policy.kind == "Thresholds", firing.params.schema)
+    settings.offer, err = tools.offer(firing.params.tools, registered, settings.compaction_policy.kind == "Thresholds")
     if not settings.offer then return reject(err) end
-    settings.turn_id, settings.occurrence = start.turn_id, occurrence
+    settings.turn_id, settings.occurrence = start.turn_id, start.occurrence
     node.queue[#node.queue + 1] = { firing = firing, settings = settings }
     start_next(node)
-  end
-
-  -- A typed answer needs the type for the model, and a draft.
-  function spec.prepare(node, ready)
-    local turn = node.turn
-    answer_type.ask(node, nil, function(schema)
-      tools.add_result_tools(turn.offer, schema)
-      node.draft = node.draft or draft.new(function(text, done) answer_type.ask(node, text, done) end)
-      turn.draft = node.draft
-      ready(node)
-    end)
-  end
-
-  -- The model has stopped without handing in its draft.
-  function spec.remind(node, turn)
-    turn.recorder:retry("output_submission_required")
-    ask_again(node, turn.firing, { { role = "system", visibility = "diagnostic", content = draft.reminder } })
   end
 
   -- The model wrote arguments that aren't JSON. None of its calls was made. It may try
@@ -182,57 +135,19 @@ function M.new(publish, registered, model_context, max_invalid_answers)
 
   -- === Tool calls ===
 
-  -- Handing in the answer ends the turn, and a compaction goes on with it.
-  local function submits_and_compacts(calls)
-    local called = {}
-    for _, call in ipairs(calls) do called[call.name] = true end
-    return called.submit_output and called.self_compact
-  end
-
-  local function refuse_submit_and_compact(node, turn)
-    local replies = {}
-    for i, call in ipairs(turn.calls) do
-      replies[i] = { role = "tool", name = call.name, tool_call_id = call.id,
-        content = "[tool error] " .. SUBMIT_OR_COMPACT, error = SUBMIT_OR_COMPACT }
-    end
-    turn.recorder:retry("compaction_terminal_conflict")
-    ask_again(node, turn.firing, replies)
-  end
-
-  -- The draft was handed in and has the type. `receipt` is the reply to that call.
-  local function take_answer(turn, receipt, result)
-    turn.recorder:message({ role = "tool", name = receipt.name, tool_call_id = receipt.id,
-      content = nefor.json.encode(receipt.output) })
-    turn.calls, turn.phase, turn.result = nil, "answer", result
-  end
-
-  -- `calls` are all of the round. The draft has answered some of them: `draft_replies`, by
-  -- the place of the call. `others` go to the graph, even when there are none, because a
-  -- nudge may wait for the results there.
-  local function hand_to_graph(node, turn, calls, others, draft_replies)
-    turn.phase, turn.calls = "feedback", others
-    turn.ordered, turn.draft_replies = calls, draft_replies
-    answer(turn.firing, "ToolCalls", tools.batch(node, turn))
-  end
-
   function spec.calls(node, turn)
     turn.invalid_answers = 0
-    if turn.draft and submits_and_compacts(turn.calls) then return refuse_submit_and_compact(node, turn) end
     -- A call to compact the conversation is done here, after the others (spec.after_siblings).
     local calls = spec.compaction.split(node, turn.calls)
     turn.compacts = #calls < #turn.calls
-    if not turn.draft then return hand_to_graph(node, turn, calls, calls, {}) end
-    turn.draft(calls, function(others, draft_replies, result)
-      if result then return take_answer(turn, draft_replies[1], result) end
-      hand_to_graph(node, turn, calls, others, draft_replies)
-    end)
+    turn.phase, turn.calls = "feedback", calls
+    answer(turn.firing, "ToolCalls", tools.batch(node, turn))
   end
 
   function spec.after_siblings(node, turn)
     turn.phase = "self"
     spec.compaction.self_compact(node, function()
-      ask_again(node, turn.firing, turn.held_nudges)
-      turn.held_nudges = nil
+      ask_again(node, turn.firing, {})
     end, function(err) turns.fail(node, err) end)
   end
 
@@ -243,15 +158,14 @@ function M.new(publish, registered, model_context, max_invalid_answers)
     turns.stop(node, reason)
     -- The lead's host can go on at once. The next prompt still waits until the end of
     -- the turn is in the conversation.
-    if turn.occurrence and not turn.compaction_ends then
+    if not turn.compaction_ends then
       turn.reported = true
       report(turn.firing, turn.occurrence, nil, reason)
     end
   end
 
-  -- Stop the turn, or only the one with this id if it is given; it may still wait.
-  -- While the tools run, the graph is told to stop them and brings back what they
-  -- have done, so that isn't lost.
+  -- Stop the turn, or only the one with this id if it is given; it may still wait. When tools
+  -- run, it stops after them, so that what they have done isn't lost.
   local function stop(node, reason, turn_id)
     for _, waiting in ipairs(node.queue) do
       if not turn_id or waiting.settings.turn_id == turn_id then waiting.cancelled = reason end
@@ -302,35 +216,18 @@ function M.new(publish, registered, model_context, max_invalid_answers)
     answer_nothing(firing)
   end
 
-  function on.Cancel(node, firing, reason)
-    stop(node, reason)
-    answer_nothing(firing)
-  end
-
   function on.Steer(node, firing, which)
-    if node.turn and node.turn.turn_id == which.turn_id then steer(node.turn, messages.of(firing, model_context)) end
+    if node.turn and node.turn.turn_id == which.turn_id then steer(node.turn, messages.of_person(which.messages)) end
     answer_nothing(firing)
   end
 
-  function on.Options(node, firing, selection)
-    if selection.provider == "" or selection.model == "" then
-      local field = selection.model == "" and "model" or "provider"
-      return answer(firing, "Finished", turns.failure(field .. " must be a non-empty string"))
-    end
-    node.selection = selection
-    -- A prompt that waits was sent with the older choice.
-    for _, waiting in ipairs(node.queue) do waiting.settings.selection = selection end
-    answer_nothing(firing)
-  end
-
-  function on.Right(node, firing, round)
-    local turn, handle = node.turn, round.feedback
+  function on.Results(node, firing, handle)
+    local turn = node.turn
     if not turn or turn.phase ~= "feedback" then
+      -- The host has heard how that turn ended.
       node.replies.take(handle, node.id)
       tool_replies.report_unused(publish, node.run_id, handle, "feedback_without_waiting_turn")
-      -- The lead's host has heard how that turn ended.
-      if firing.params.live_report then return answer_nothing(firing) end
-      return answer(firing, "Finished", turns.failure("no outstanding tool batch"))
+      return answer_nothing(firing)
     end
     turn.firing = firing
     local results, err = node.replies.take(handle, node.id)
@@ -338,11 +235,7 @@ function M.new(publish, registered, model_context, max_invalid_answers)
       err = ("Tool result batch has %s results than pending calls"):format(#results > #turn.calls and "more" or "fewer")
     end
     local told
-    if not err then
-      local replies = messages.in_call_order(turn.ordered, turn.draft_replies, results)
-      told, err = messages.of_results(turn.ordered, replies, round.following, model_context)
-    end
-    turn.ordered, turn.draft_replies = nil, nil
+    if not err then told, err = messages.of_results(turn.calls, results, model_context) end
     if err then
       -- The graph is wired wrong. That fails the run, and nothing of these results
       -- belongs in the conversation.
@@ -350,35 +243,21 @@ function M.new(publish, registered, model_context, max_invalid_answers)
       turn.calls = nil
       return turns.fail_run(node, err)
     end
-    local stopped = turn.stopping
-    for _, result in ipairs(handle.results) do
-      if result.settlement.constructor == "Interrupted" then stopped = stopped or result.settlement.value end
-    end
-    if not (stopped or turn.compacts) then return ask_again(node, firing, told) end
+    if not (turn.stopping or turn.compacts) then return ask_again(node, firing, told) end
     -- The results are written now, and there is no next request, or not before the
-    -- compaction. What the nudges say waits for it.
-    turn.held_nudges = {}
-    for _, message in ipairs(told) do
-      if message.role == "tool" then turn.recorder:message(message)
-      else turn.held_nudges[#turn.held_nudges + 1] = message end
-    end
+    -- compaction.
+    for _, message in ipairs(told) do turn.recorder:message(message) end
     turn.calls = nil
-    if stopped then return stop_now(node, stopped) end
+    if turn.stopping then return stop_now(node, turn.stopping) end
     turn.phase = "siblings"
     if not next(turn.pending) then spec.after_siblings(node, turn) end
   end
 
-  function spec.fire(node, firing)
-    local constructor = firing.input.constructor
-    if PROMPTS[constructor] then return prompt(node, firing) end
-    on[constructor](node, firing, firing.input.value)
-  end
+  on.Begin = prompt
 
-  local receive = turns.receiver(publish, spec)
-  return function(body)
-    if body.kind == "mag.schema_result" then return answer_type.receive(body) end
-    receive(body)
-  end
+  function spec.fire(node, firing) on[firing.input.constructor](node, firing, firing.input.value) end
+
+  return turns.receiver(publish, spec)
 end
 
 return M

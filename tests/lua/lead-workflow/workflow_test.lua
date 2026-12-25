@@ -12,7 +12,7 @@ end
 
 do -- a config with a mistake is told which setting is wrong
   for name, value in pairs { current_session_id = false, resolve_model_snapshot = false, decide_capability = false,
-      tool_gate = "", compose_context = "x", agent_system = 1, sessions_root = "", project_build = "/cache",
+      tool_gate = "", sessions_root = "", project_build = "/cache",
       max_result_bytes = false } do
     local actor, problem = require("libs.lead-workflow").new(T.options { [name] = value })
     eq(actor, nil, name)
@@ -68,30 +68,7 @@ do -- what MAG is asked to run, and for whom
   eq(execute.invocation_label, "nested/deep/graph-name.mag")
   eq(execute.run_name, "nested-deep-graph-na", "a name of at most 20 bytes")
   T.same(execute.model_snapshot, T.MODEL)
-  eq(execute.params_overlay, nil)
   eq(T.apply("плагины/граф.mag").execute.run_name, "плагины-гр", "it isn't cut inside a character")
-end
-
-do -- each agent's prompt: the config's, its own, and where its folder is when it can write MAG
-  T.fresh {
-    agent_system = "You are an agent.",
-    compose_context = function(prompt, context)
-      return prompt .. " | " .. tostring(context.workspace or context.mag_context)
-    end,
-  }
-  local execute = T.apply("a.mag", { program = T.program({
-    { "reader.llm", "model-turn", { system = "Read.", tools = { "read_file" } } },
-    { "writer.llm", "model-turn", { system = "Write.", tools = { "mag-apply" } } },
-    { "plain.llm", "structured-turn", { system = " " } },
-    { "tool", "stub", { system = "not an agent" } },
-  }, { T.agent_tree("writer") }) }).execute
-  local prompts = {}
-  for id, params in pairs(execute.params_overlay) do prompts[id] = params.system end
-  local runs = T.sessions_root .. "/" .. T.session_id .. "/mag/runs/" .. execute.run_id
-  eq(prompts["reader.llm"], "You are an agent.\n\n---\n\nRead. | false")
-  eq(prompts["writer.llm"], "You are an agent.\n\n---\n\nWrite. | " .. runs .. "/writer")
-  eq(prompts["plain.llm"], "You are an agent. | false")
-  eq(prompts.tool, nil)
 end
 
 do -- the model is the one in use now; without a usable one nothing starts

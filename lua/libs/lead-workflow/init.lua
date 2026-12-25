@@ -67,12 +67,6 @@ local STOPPED_WITH_ALL = "interrupt-all"
 local CALL_CANCELLED = "dispatch-canceled"
 local REQUEST_FAILED = "request-failed"
 
--- The kinds of node that talk to a model, and so get a system prompt.
-local MODEL_NODES = {
-  ["nefor.factory.model-turn"] = true, ["nefor.factory.model-prompt"] = true,
-  ["nefor.factory.structured-turn"] = true,
-}
-
 local function contains(list, value)
   for _, item in ipairs(list) do if item == value then return true end end
   return false
@@ -96,7 +90,7 @@ local OPTIONS = {
   tool_gate = "string", current_session_id = "function", sessions_root = "string",
   dependency_module_roots = "strings?", project_build = "table?",
   resolve_model_snapshot = "function", decide_capability = "function",
-  max_result_bytes = "number", agent_system = "string?", compose_context = "function?",
+  max_result_bytes = "number",
 }
 
 -- `opts`:
@@ -113,8 +107,6 @@ local OPTIONS = {
 --                            worktree means to this config.
 --   max_result_bytes         how much of what a workflow returned its agent reads; a longer
 --                            result goes to a file.
---   agent_system             the prompt every agent of a workflow starts with.
---   compose_context          (prompt, opts) -> that agent's whole prompt.
 local function new(opts)
   local problem = settings.problem(opts, OPTIONS)
   if problem then
@@ -164,19 +156,25 @@ local function new(opts)
 
   -- An agent's folder is named by its workflow and the node it is part of, as the
   -- sidebar shows them.
-  local function node_folder(run, actor_id)
+  local function agent_folder(run_id, actor_id)
+    local run = registry:get(run_id)
+    if not run then return nil, "the calling node's run is not known: " .. run_id end
     local path = run_projection.enclosing_path(run, actor_id)
-    if not path then return nil, "actor " .. actor_id .. " has no workflow node in run " .. run.run_id end
-    return folders.node_workspace(session_id(), run.run_id, path)
+    if not path then return nil, "actor " .. actor_id .. " has no workflow node in run " .. run_id end
+    return folders.node_workspace(session_id(), run_id, path)
   end
 
   -- The lead's program gets a new run id each time the session is opened, and
   -- its files must still be there, so its folder has a name of its own.
   local function folder_of(caller)
     if caller.principal ~= "subagent" then return folders.lead_workspace(session_id()) end
-    local run = registry:get(caller.run_id)
-    if not run then return nil, "the calling node's run is not known: " .. caller.run_id end
-    return node_folder(run, caller.actor_id)
+    return agent_folder(caller.run_id, caller.actor_id)
+  end
+
+  -- For others: a folder that is there. In it an agent can write whatever its policy is.
+  local function made(folder, reason)
+    if not folder then return nil, reason end
+    return folders.make(folder)
   end
 
   -- The caller and its folder, or nil once the call has ended with an error.
@@ -311,32 +309,6 @@ local function new(opts)
 
   -- === Starting it ===
 
-  local function knows_mag(params)
-    for _, name in ipairs(type(params.tools) == "table" and params.tools or {}) do
-      if source.get(name) then return true end
-    end
-    return false
-  end
-
-  -- The prompt of each agent in `program`, by the id of its node. An agent is taught
-  -- MAG only if it has one of the tools of this file, and then it is told where its
-  -- folder is.
-  local function agent_prompts(program, run)
-    if not opts.agent_system then return nil end
-    local prompts = {}
-    for _, node in ipairs(program.nodes) do
-      if MODEL_NODES[node.factory] then
-        local params, prompt, context = node.params, opts.agent_system, { mag_context = false }
-        if type(params.system) == "string" and params.system:match("%S") then
-          prompt = prompt .. "\n\n---\n\n" .. params.system
-        end
-        if knows_mag(params) then context = { workspace = node_folder(run, node.id) } end
-        prompts[node.id] = { system = opts.compose_context and opts.compose_context(prompt, context) or prompt }
-      end
-    end
-    return next(prompts) and prompts or nil
-  end
-
   local function current_model()
     local snapshot, reason = opts.resolve_model_snapshot(selection)
     if reason then return nil, "model snapshot resolver failed: " .. reason end
@@ -374,7 +346,7 @@ local function new(opts)
       id = run.run_id, run_id = run.run_id, run_name = run.run_name, session_id = session_id(),
       parent_run_id = caller.run_id, conversation_id = caller.conversation_id,
       principal = "subagent", invocation_kind = "apply", invocation_label = file,
-      artifact = judged.artifact, model_snapshot = model, params_overlay = agent_prompts(program, run),
+      artifact = judged.artifact, model_snapshot = model,
     })
     local started = receipt(run, judged.hash)
     after(QUICK_S, function()
@@ -790,6 +762,14 @@ local function new(opts)
   return {
     name = SOURCE,
     source = source,
+    -- The folder of the agent that an actor of a workflow belongs to, or nil and why not.
+    agent_folder = function(run_id, actor_id) return made(agent_folder(run_id, actor_id)) end,
+    -- The same for the agent that makes this call.
+    caller_folder = function(request)
+      local caller, reason = caller_of(request)
+      if not caller then return nil, reason end
+      return made(folder_of(caller))
+    end,
     receive_msg = receive_msg,
     read_old = read_old,
     when_terminal_projection_ready = saved.when_ready,

@@ -71,6 +71,16 @@ local function build(root, packages, skills, limits)
     if available ~= "" then table.insert(whole.trailing_sections, available) end
     return docs:compose(base, whole)
   end
+
+  -- The system prompt of an agent in a workflow with one of the roles here, or nil and what is
+  -- wrong. `system` are the agent's own instructions. One that can write workflows is taught
+  -- MAG, and writes them in `mag_folder`.
+  function prompts.of_role(role, system, mag_folder)
+    local prompt = prompts[role]
+    if type(prompt) ~= "string" then return nil, ("there is no prompt for the role %q"):format(role) end
+    if system:match("%S") then prompt = prompt .. "\n\n---\n\n" .. system end
+    return prompts.compose(prompt, mag_folder and { workspace = mag_folder } or { mag_context = false })
+  end
   return prompts
 end
 

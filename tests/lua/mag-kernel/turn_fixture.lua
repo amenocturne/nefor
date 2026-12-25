@@ -28,6 +28,9 @@ return function(opts)
       type = "event", from = "mag-model-turn", ts = now(), body = body,
     } }
   end
+  -- The lead's host has begun the conversation.
+  t.send { kind = "conversation.fact.append", fact = { event_id = "created", conversation_id = "lead", kind = "created" } }
+  t.facts, t.persisted = {}, { t.persisted[1] }
   local registered = {}
   for _, name in ipairs(opts.tools) do registered[name] = true end
   local receive = require("nodes.model_turn").new(function(body)
@@ -36,9 +39,6 @@ return function(opts)
       assert(not t.done[body.firing_id] and (body.outputs or body.error), json.encode(body))
       local given = body.outputs and body.outputs[1]
       t.done[body.firing_id] = body.error or given or "nothing"
-    elseif kind == "mag.schema" then
-      assert(body.schema == opts.schema and not body.source)
-      enqueue { kind = "mag.schema_result", id = body.id, json_schema = { type = "string" } }
     elseif kind == "conversation.compaction.prepare.request" then
       enqueue { kind = "conversation.compaction.prepared", request_id = body.request_id, provider = body.provider,
         outcome = { kind = "Ready", regular_window = 100, capability = { kind = "supported" } } }
@@ -56,11 +56,25 @@ return function(opts)
   end
   function t.fire(id, kind, value)
     t.step { kind = "mag.model_turn", node_id = "model", firing_id = id, run_id = "run",
-      context = { scope = "fixture/run" }, input = { constructor = kind, value = value },
-      params = { provider = opts.provider, model = "offline", conversation_id = "worker", system = opts.system or "",
-        tools = opts.tools, live_report = opts.live or false, schema = opts.schema, model_profile = absent,
-        reasoning_effort = absent, provider_options = {}, tool_approval_policy = { constructor = "Default" },
-        compaction_policy = opts.policy or { constructor = "Disabled" } } }
+      context = { scope = "fixture/run", conversation_id = "lead", model_snapshot = {
+        profiles = { current = {} }, compaction_policy = opts.policy or { kind = "Disabled" } } },
+      input = { constructor = kind, value = value },
+      params = { model_profile = "current", tools = opts.tools, tool_approval_policy = { constructor = "Default" } } }
+  end
+  local occurrence = 0
+  -- The person says something, and the turn that it starts has the id of the firing.
+  function t.prompt(id, text, model)
+    occurrence = occurrence + 1
+    t.fire(id, "Begin", { turn_id = id, occurrence = occurrence,
+      selection = { provider = opts.provider, model = model or "offline", reasoning_effort = absent, provider_options = {} },
+      messages = { { content = text, submission_ids = json.mark_array({}), delivery_id = absent, input_cause = absent,
+        authored_prompt = { present = true, value = text } } } })
+  end
+  -- How the turn has ended that this firing belongs to.
+  function t.ended(id)
+    local done = t.done[id]
+    assert(done.wire == "nefor.model.Report", json.encode(done))
+    return done.value[2]
   end
   function t.event(body)
     local request = assert(t.requests[#t.requests])
@@ -68,20 +82,20 @@ return function(opts)
     body.conversation_id, body.request_id = request.conversation_id, request.request_id
     t.step(body)
   end
-  function t.feedback(results, following)
-    local handle = { executor = "worker.run-tool", firing_id = "firing:1", results = json.mark_array({}) }
+  function t.results(results)
+    local handle = { executor = "lead-tools", firing_id = "firing:1", results = json.mark_array({}) }
     for i, result in ipairs(results) do
       local id = "cap:" .. i
       t.step { kind = "gate.tool.invoke", id = id, name = result.name, invocation = { capability_id = id,
-        conversation_id = "worker", run_id = "run", actor_id = handle.executor, model_actor_id = "model",
+        conversation_id = "lead", run_id = "run", actor_id = handle.executor, model_actor_id = "model",
         tool_slot = { firing_id = handle.firing_id, index = i } } }
       local reply = json.decode(json.encode(result))
       reply.kind, reply.id = "tool.result", id
       t.step(reply)
-      handle.results[i] = { id = result.id, name = result.name, origin = { constructor = "Conversation", value = "worker" },
+      handle.results[i] = { id = result.id, name = result.name, origin = { constructor = "Conversation", value = "lead" },
         settlement = { constructor = result.error and "Failed" or "Returned", value = id } }
     end
-    t.fire("feedback", "Right", { feedback = handle, following = following or json.mark_array({}) })
+    t.fire("results", "Results", handle)
     return handle
   end
   return t

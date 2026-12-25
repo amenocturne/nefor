@@ -3,6 +3,10 @@ local message = require("nefor.message_type").new
 
 return {
   input_cause = { internal_async_completion = "internal_async_completion" },
+  -- The conversation of an agent in a workflow begins and ends. Between the two it is made of
+  -- what a provider is asked and answers (lua/libs/conversation-history.lua).
+  opened = message("conversation.opened"),
+  closed = message("conversation.closed"),
   active_set = message("conversation.active.set"),
   compaction_prepare_request = message("conversation.compaction.prepare.request"),
   compaction_prepared = message("conversation.compaction.prepared"),

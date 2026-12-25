@@ -109,10 +109,7 @@ async fn check(case: &str, dispatches: usize, completes: bool, mode: &str) {
         if completes { 2 } else { 1 },
         "{case}: {model}"
     );
-    let settlements = rows("conversation.fact.recorded");
-    assert_eq!(settlements.len(), usize::from(completes), "{case}: {trace}");
     if completes {
-        assert_eq!(settlements[0]["event"]["kind"], "tool_result_recorded");
         let second = model.lines().nth(1).unwrap();
         assert!(
             second.contains("write-occurrence") && second.contains("edited.txt"),
@@ -246,7 +243,6 @@ fn check_mixed(mode: &str, dir: &std::path::Path, events: &[Value], read_only: b
         ("capability.result", actions),
         ("action.result", if read_only { 0 } else { actions }),
         ("action.result.pending", if read_only { actions } else { 0 }),
-        ("conversation.fact.recorded", 2),
         ("mag.run_result", 1),
         ("action.cancel", 0),
     ] {
@@ -393,10 +389,8 @@ fn check_alternate_owner(dir: &std::path::Path, events: &[Value], trace: &str) {
     };
     assert_eq!(one("mag.run_result")["status"], "completed", "{trace}");
     let popup = one("chat.tool.permission_request");
-    assert_eq!(
-        one("conversation.fact.recorded")["event"]["kind"],
-        "tool_result_recorded"
-    );
+    let model = fs::read_to_string(dir.join("model.jsonl")).unwrap();
+    assert_eq!(model.lines().count(), 2, "the model hears the result");
     assert!(!dir.join("original.txt").exists());
     assert_eq!(
         fs::read_to_string(dir.join("edited.txt")).unwrap(),

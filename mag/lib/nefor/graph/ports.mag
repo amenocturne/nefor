@@ -1,0 +1,57 @@
+// Nodes with a named port for everything they take and give.
+import nefor.basics.{constructors_of, distinct, type_of}
+import nefor.graph.{
+  Edge, Node, StoredNode, actor, boundary, edge_routes, logical_node, node, port, store_port
+}
+import nefor.graph.named.{
+  InputPort, NamedNode, OutputPort, actor_output, input_alternative, subgraph
+}
+
+// An output of a node: its name, and the type of what the node gives there.
+type Output {name: String, port: fn(String, String) -> nefor.graph.named.ActorOutput}
+let gives<T>: fn(String) -> Output = |name| =>
+  Output {name: name, port: |actor, wire| => actor_output<T>(name, actor, wire)}
+
+// The node that nodes/<kind>.lua of the configuration describes. It has an input for each
+// constructor of I.
+let node_with_ports<I, P>: fn(
+  String, String, List<TypeDescriptor>, P, List<Output>,
+) -> NamedNode = |id, kind, type_arguments, config, outputs| => {
+  let input = port(id, type_tag<I>(), str("nefor.", kind, ".In"))
+  let given = map(|output| => output.port(id, str("nefor.", kind, ".", output.name)), outputs)
+  let factory = str("nefor.factory.", kind)
+  let ports = map(|output| => output.port, given)
+  let made = actor(id, factory, type_arguments, config, store_port(input), ports)
+  let alone: Node<I, Unit> = node(id, [made], [], input, boundary([], []))
+  subgraph(
+    alone,
+    map(
+      |constructor| => input_alternative(constructor.name, alone, constructor.name),
+      constructors_of(type_of<I>()),
+    ),
+    map(|output| => output.named, given),
+  )
+}
+
+// The nodes that these edges join, as one node with ports of its own.
+let network: fn(String, List<InputPort>, List<OutputPort>, List<Edge>) -> NamedNode =
+  |id, in_ports, out_ports, edges| => {
+    let members = distinct(flat_map(|edge| => [edge.from, edge.to], edges))
+    let inner = flat_map(|member| => member.nodes, members)
+    NamedNode {
+      backing: StoredNode {
+        id: id,
+        is_output: false,
+        actors: flat_map(|member| => member.actors, members),
+        routes: concat(flat_map(|member| => member.routes, members), flat_map(edge_routes, edges)),
+        nodes: concat(
+          [logical_node([id], [])],
+          map(|node| => logical_node(concat([id], node.path), node.members), inner),
+        ),
+        input: first(in_ports).boundary,
+        output: first(out_ports).boundary,
+      },
+      in_ports: in_ports,
+      out_ports: out_ports,
+    }
+  }

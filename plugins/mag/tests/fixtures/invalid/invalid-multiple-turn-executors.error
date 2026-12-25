@@ -1,1 +1,0 @@
-model 'model' sends tool_calls to multiple stock executors

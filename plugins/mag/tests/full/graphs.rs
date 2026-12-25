@@ -547,23 +547,18 @@ fn a_nested_result_type_loads() {
     let loaded = compile_for(
         &host,
         r#"
-import core.types.{}
-import nefor.actors.{}
-import nefor.artifact.{}
-import nefor.contracts.{}
-import nefor.graph.{}
-type InvestigationInput {prompt: String}
-let exact_model: fn(nefor.actors.ResolvedModel) -> nefor.actors.AuthoredModel = |selected| => nefor.actors.AuthoredModel.ResolvedModel(selected)
-let configured_model = nefor.actors.ResolvedModel {compaction_policy: nefor.actors.disabled_compaction, provider: "mock-provider", model: "mock-model", reasoning_effort: nefor.actors.reasoning_effort("medium")}
-let start = nefor.graph.source("task", InvestigationInput {prompt: "test"})
-let worker = nefor.actors.agent<nefor.actors.ResolvedModel, InvestigationInput, core.types.Result<nefor.contracts.AgentError, nefor.contracts.TextAnswer>>("worker", exact_model, nefor.actors.AgentConfig<nefor.actors.ResolvedModel> {model: configured_model, system: "Answer.", toolset: nefor.contracts.Toolset {policy: nefor.contracts.ToolApprovalPolicy.Default, tools: []}})
-let result = nefor.graph.output<core.types.Result<nefor.contracts.AgentError, core.types.Result<nefor.contracts.AgentError, nefor.contracts.TextAnswer>> >("result")
-nefor.artifact.compile(|graph| => nefor.graph.add_edges(graph, [nefor.graph.edge(start, worker), nefor.graph.edge(worker, result)]))
+import agents.{AgentConfig, agent}
+import core.types.{Result}
+import nefor.{>>>, AgentError, TextAnswer, compile_graph, read_only_tools, source}
+type Task {prompt: String}
+type Answer = Result<AgentError, TextAnswer>
+let config = AgentConfig {system: "Answer.", toolset: read_only_tools}
+compile_graph(source("task", Task {prompt: "test"}) >>> agent<Task, Answer>("worker", config))
 "#,
     );
     assert_eq!(loaded["kind"], "mag.loaded", "{loaded:?}");
     let mut actors = part(&loaded["artifact"], "actors").iter();
-    assert!(actors.any(|actor| actor["factory"] == "nefor.factory.structured-turn"));
+    assert!(actors.any(|actor| actor["factory"] == "nefor.factory.check"));
 }
 
 /// Has the program itself compile `source`, and gives its answer.

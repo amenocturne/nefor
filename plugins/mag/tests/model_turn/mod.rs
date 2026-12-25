@@ -66,16 +66,6 @@ fn graceful_interrupt_preserves_completed_tool_before_inbox_resume() {
 }
 
 #[test]
-fn options_after_a_queued_begin_apply_to_its_first_round() {
-    check("queued_begin_options");
-}
-
-#[test]
-fn empty_model_options_report_the_invalid_field_without_invoking() {
-    check("options");
-}
-
-#[test]
 fn answers_do_not_repeat_streamed_facts_across_scoped_attempts() {
     check("stream");
 }

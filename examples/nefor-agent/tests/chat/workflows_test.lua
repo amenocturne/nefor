@@ -5,7 +5,10 @@ local eq = T.eq
 
 local AGENT = {
   { path = { "stage" }, members = {} },
-  { path = { "stage", "agent" }, members = { "agent.entry", "agent.llm", "agent.run-tool", "agent.inbox" } },
+  { path = { "stage", "agent" }, members = { "agent.nudges" } },
+  { path = { "stage", "agent", "task" }, members = { "agent.task" } },
+  { path = { "stage", "agent", "llm" }, members = { "agent.llm" } },
+  { path = { "stage", "agent", "tools" }, members = { "agent.tools" } },
   { path = { "result" }, members = { "result" } },
 }
 
@@ -16,7 +19,7 @@ local function with_run(nodes, actors)
   chat.mag("nodes_declared", { run_id = "run", nodes = nodes or {} })
   for _, id in ipairs(actors) do
     local name = id:match("[^.]+$")
-    chat.mag("actor_spawned", { run_id = "run", id = id, factory = name == "inbox" and "nudges" or name })
+    chat.mag("actor_spawned", { run_id = "run", id = id, factory = name })
     chat.mag("actor_ready", { run_id = "run", id = id })
   end
   return chat, {
@@ -40,17 +43,17 @@ end
 -- === The sidebar ===
 
 do -- a node's time is the time it worked, and it ends when it stops working
-  local chat, actor = with_run(AGENT, { "agent.llm", "agent.run-tool", "result" })
+  local chat, actor = with_run(AGENT, { "agent.llm", "agent.tools", "result" })
   eq(chat.sidebar(), { "MAG 00s review (0/2)", "○ 00s stage", "○ 00s result" })
   chat.wait(5000)
   actor.busy("agent.llm")
   chat.wait(1000)
-  actor.busy("agent.run-tool")
+  actor.busy("agent.tools")
   chat.wait(1000)
   actor.idle("agent.llm")
   chat.wait(1000)
   eq(chat.sidebar(), { "MAG 08s review (0/2)", "● 03s stage", "○ 00s result" })
-  actor.idle("agent.run-tool")
+  actor.idle("agent.tools")
   chat.wait(5000)
   eq({ chat.sidebar()[2], chat.ticks() }, { "✓ 03s stage", true })
   actor.busy("agent.llm")
@@ -75,9 +78,9 @@ do -- the workflows of a session that is opened again: how they ended is all the
 end
 
 do -- Enter unfolds a node
-  local chat = with_run(AGENT, { "agent.llm", "agent.run-tool", "result" })
+  local chat = with_run(AGENT, { "agent.llm", "agent.tools", "result" })
   chat.press("tab", "down", "enter")
-  eq(chat.sidebar(), { "MAG 00s review (0/2)", "○ 00s stage", "  ○ 00s agent (2)", "○ 00s result" })
+  eq(chat.sidebar(), { "MAG 00s review (0/2)", "○ 00s stage", "  ○ 00s agent (3)", "○ 00s result" })
   chat.press("enter")
   eq(#chat.sidebar(), 3)
 end
@@ -123,29 +126,29 @@ do -- a node with others in it: how it is doing follows from them
 end
 
 do -- an agent whose answer waits for its own workflow isn't done
-  local chat, actor = with_run(AGENT, { "agent.inbox", "agent.run-tool" })
+  local chat, actor = with_run(AGENT, { "agent.nudges", "agent.tools" })
   local function hears(firing_id, gives)
-    actor.busy("agent.inbox")
-    chat.mag("firing", { run_id = "run", id = "agent.inbox", firing_id = firing_id, arrivals = {} })
-    actor.idle("agent.inbox")
+    actor.busy("agent.nudges")
+    chat.mag("firing", { run_id = "run", id = "agent.nudges", firing_id = firing_id, arrivals = {} })
+    actor.idle("agent.nudges")
     if not gives then return end
-    chat.mag("arrival", { run_id = "run", arrival_id = firing_id, from = "agent.inbox", wire = "nefor.nudges." .. gives, value = {} })
+    chat.mag("arrival", { run_id = "run", arrival_id = firing_id, from = "agent.nudges", wire = "nefor.nudges." .. gives, value = {} })
   end
-  hears("task", "Prompt")
+  hears("task", "Out")
   chat.wait(1)
   chat.mag("run_started", { run_id = "inner", run_name = "checks", principal = "subagent" })
   chat.hears { kind = "tool-gate.tool.invoke", id = "apply", name = "mag-apply", args = {},
-    invocation = { run_id = "run", actor_id = "agent.run-tool" } }
+    invocation = { run_id = "run", actor_id = "agent.tools" } }
   chat.hears { kind = "tool.result", id = "apply", output = { status = "executing", run_id = "inner" } }
   hears("provisional answer")
   eq({ chat.sidebar()[1], chat.sidebar()[2] }, { "MAG 00s review (0/2)", "○ waits stage" })
   inspect(chat, 2)
   chat.shows("waits for checks")
   chat.press("escape", "enter")
-  eq(chat.sidebar()[3], "  ○ waits agent (2)")
+  eq(chat.sidebar()[3], "  ○ waits agent (3)")
   completes(chat, "inner")
-  hears("answer", "Answer")
-  eq(chat.sidebar()[3], "  ✓ 00s agent (2)")
+  hears("answer", "Final")
+  eq(chat.sidebar()[3], "  ✓ 00s agent (3)")
 end
 
 do -- the lead's own program is there for the whole session
@@ -176,15 +179,13 @@ local function arrives(chat, from, wire, value, fields)
   chat.mag("arrival", body)
 end
 
--- The first actor of an agent says what the agent is asked.
-local function asks(chat, content)
-  arrives(chat, "agent.entry", "nefor.turn.Projection",
-    { kind = "nefor.turn.Projection", value = { messages = { { role = "user", content = content } } } })
+local function asks(chat, prompt)
+  arrives(chat, "agent.task", "nefor.task.Out", { kind = "nefor.task.Out", value = prompt })
 end
 
 do -- an agent: what it was asked, what it does, and its answer, or why there is none
   for _, answered in ipairs { true, false } do
-    local chat = with_run(AGENT, { "agent.entry" })
+    local chat = with_run(AGENT, { "agent.task", "agent.nudges" })
     chat.mag("actor_spawned", { run_id = "run", id = "agent.llm", factory = "llm",
       spec = { params = { system = "rules\n\n---\n\nmore rules" } } })
     chat.press("tab", "down", "enter")
@@ -194,8 +195,7 @@ do -- an agent: what it was asked, what it does, and its answer, or why there is
     asks(chat, "Review the change.")
     chat.shows("Initial assignment\nReview the change.")
     if answered then
-      arrives(chat, "agent.llm", "nefor.llm.Finished",
-        { value = { content = "Looks good." } }, { semantic_type = { name = "FinalAnswer" } })
+      arrives(chat, "agent.nudges", "nefor.nudges.Final", { value = "Looks good." }, { semantic_type = { name = "FinalAnswer" } })
     end
     chat.mag("run_failed", { run_id = "run", from = "agent.llm", failure = "actor", error = "provider disconnected" })
     chat.shows(answered and "Result\nLooks good." or "Result\nprovider disconnected")
@@ -204,11 +204,16 @@ do -- an agent: what it was asked, what it does, and its answer, or why there is
   end
 end
 
-do -- one that is given a value: its type goes to the model too, and isn't shown
-  local chat = with_run(AGENT, { "agent.entry", "agent.llm" })
-  asks(chat, { value = { file = "main.rs", line = 3 }, mag_type = { kind = "record" } })
+do -- one whose answer is a value: what was found in its file, and not what it said at the end
+  local chat = with_run(AGENT, { "agent.task", "agent.llm", "agent.nudges", "agent.check" })
+  asks(chat, "Find the line.")
+  arrives(chat, "agent.nudges", "nefor.nudges.Final", { value = "It is in the file." })
+  arrives(chat, "agent.check", "nefor.check.Out", { value = { constructor = "Left", value = "It isn't JSON" } })
   inspect(chat, 2)
-  chat.shows("Initial assignment\n{\n  file: main.rs,\n  line: 3\n}")
+  chat.shows("Initial assignment\nFind the line.")
+  assert(not chat.screen():find("Result", 1, true))
+  arrives(chat, "agent.check", "nefor.check.Out", { value = { constructor = "Right", value = { file = "main.rs", line = 3 } } })
+  chat.shows("Result\n{\n  file: main.rs,\n  line: 3\n}")
 end
 
 do -- a command: what it was started with and what it prints, in order; and a node that only holds a value
@@ -234,8 +239,8 @@ do -- a command: what it was started with and what it prints, in order; and a no
 end
 
 do -- what an agent thinks, its lines under each other, and answers
-  local chat = with_run(AGENT, { "agent.entry", "agent.llm" })
-  chat.hears { kind = "conversation.provider.invoke.request", request_id = "one", invocation = { run_id = "run", actor_id = "agent.llm" } }
+  local chat = with_run(AGENT, { "agent.task", "agent.llm" })
+  chat.hears { kind = "conversation.provider.invoke", request_id = "one", invocation = { run_id = "run", actor_id = "agent.llm" } }
   chat.hears { kind = "conversation.provider.event", request_id = "one", event = "reasoning_delta", text = "first\nsecond" }
   chat.hears { kind = "conversation.provider.event", request_id = "one", event = "text_delta", text = "done" }
   inspect(chat, 2)

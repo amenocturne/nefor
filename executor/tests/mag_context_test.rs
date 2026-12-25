@@ -32,13 +32,11 @@ fn public_modules_and_toolsets_render_from_configured_files() {
     run(&lua, "render_test.lua");
 }
 
-/// The selection test replaces `nefor` with its own mock-provider host stubs.
 #[test]
-fn worker_first_request_carries_mag_context_only_when_selected() {
+fn a_prompt_has_the_mag_context_only_when_it_is_selected() {
     let lua = Lua::new();
     let root = repo_root().display().to_string();
     let lua_root = format!("{root}/lua");
-    let example = format!("{root}/examples/nefor-agent");
     let nefor = lua.create_table().unwrap();
     nefor_lua_executor::lua::bindings::install_json(&lua, &nefor).unwrap();
     nefor
@@ -54,7 +52,7 @@ fn worker_first_request_carries_mag_context_only_when_selected() {
         .set("_repo_root", root)
         .expect("set repo root");
     lua.load(format!(
-        r#"package.path = "{lua_root}/?.lua;{lua_root}/?/init.lua;{example}/?.lua;{example}/?/init.lua;" .. package.path"#
+        r#"package.path = "{lua_root}/?.lua;{lua_root}/?/init.lua;" .. package.path"#
     ))
     .exec()
     .expect("set package.path");

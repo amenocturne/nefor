@@ -38,10 +38,6 @@ do
     facts = {}
     return kinds, telling
   end
-  turn:system_message("be brief")
-  eq({ facts[1].role, facts[1].turn_id, facts[2].chunk }, { "system", nil, { kind = "text", data = "be brief" } })
-  written()
-
   local prompt = { submission_ids = { "s" }, input_cause = "internal_async_completion", delivery_id = "d",
     authored_prompt = "typed", role = "user" }
   prompt.content = { value = 1 }

@@ -3,9 +3,7 @@
 // A node is a set of actors behind one typed input and one typed output. Neither
 // has to be a port of an actor: a boundary lists the ports behind it, each with
 // the steps a value takes there. So nodes combine without any actor of their own.
-import core.types.{Option}
 import nefor.basics.{accepts, any, distinct, flatten, same, type_name, type_of}
-import nefor.contracts.{Toolset}
 import nefor.graph.steps.{taken_type}
 import nefor.graph.steps as steps
 import nefor.mag.{
@@ -86,9 +84,7 @@ type Actor {
   params: PackedValue,
   input: StoredPort,
   outputs: List<StoredPort>,
-  // What only the compiler reads: the tools of a model or an executor, and whether
-  // the host gives the actor its input.
-  toolset: Option<Toolset>,
+  // Whether the host gives the actor its input. Only the compiler reads this.
   fed_by_host: Bool,
 }
 
@@ -100,7 +96,6 @@ let actor<P>: fn(String, String, List<TypeDescriptor>, P, StoredPort, List<Store
     params: pack(params),
     input: input,
     outputs: outputs,
-    toolset: Option.None,
     fed_by_host: false,
   }
 

@@ -130,8 +130,13 @@ if CASE == "alternate-owner" then
 end
 actor.spawn(basic)
 watch(basic)
-for _, node in ipairs(require("nodes")(mag, actions.name, require("nodes.turn.tools").registered({ advertised }),
-    { result_bytes = 32768, round_bytes = 98304, invalid_answers = 5 })) do
+for _, node in ipairs(require("nodes")(mag, {
+  actions = actions.name, registered_tools = require("nodes.turn.tools").registered({ advertised }),
+  limits = { result_bytes = 32768, round_bytes = 98304, invalid_answers = 5 },
+  system_prompt = function(config) return config.system end,
+  agent_folder = function() return DIR .. "/agent" end,
+  project_notice = function() end,
+})) do
   actor.spawn(node)
 end
 
@@ -223,8 +228,6 @@ actor.spawn { name = "test-driver", receive_msg = function(entry)
     detached = true
     release_results()
     finish_killed()
-  elseif b.kind == "conversation.fact.recorded" then
-    if b.event.kind == "tool_result_recorded" or b.event.kind == "tool_error_recorded" then witness(b) end
   elseif b.kind == "tool.file_allowed" then
     witness(b)
     if holds_verdict then kill() end

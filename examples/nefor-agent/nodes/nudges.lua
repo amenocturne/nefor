@@ -1,139 +1,147 @@
--- The `nudges` node, an agent's inbox: it decides what the agent's model is asked
--- next, and when the agent is done.
+-- The `nudges` node of an agent. Everything on its way to the model comes through here, and
+-- so does every way a turn can end. So this node knows whether a turn runs, and decides when
+-- the model hears something new.
 --
---   a prompt ────────────┐          ┌─> Prompt      the prompt, as it came
---   a nudge ─────────────┤          ├─> Resume      tool results, with the nudges
---   tool results ────────┼─> inbox ─┤               that came in the meantime
---   a workflow's result ─┤          ├─> Followup    nudges alone
---   the model's answer ──┘          └─> Answer      what the agent answers
+--   Prompt, Nudge, WorkflowResult ─┐            ┌─> Out                       to the model
+--   Results of the tools ──────────┼─> nudges ──┤
+--   Notice (comes with results) ───┤
+--   Final, Failed, Cancelled ──────┘            └─> Final, Failed, Cancelled  the turn is over
 --
--- Each of these is a wire of its own. An arrival that changes nothing for the model and
--- the agent yet gives nothing.
+-- What comes during a turn, such as a word of a person or the end of a workflow that the
+-- agent started, must not get between a tool call and its result. So it is held, and goes
+-- with the next results, or after the answer as one more round.
 --
--- The model works on one prompt at a time; other prompts wait. A nudge is
--- something said while the model works, by the person or by a workflow that
--- ended. It reaches the model with the next tool results, or after the answer.
---
--- An inbox is one of two kinds. A persistent one takes prompts for as long as its
--- run lasts, and a nudge can start a turn. One with `one_shot` belongs to a
--- worker, which has one task: its answer counts only when no nudge is left and
--- every workflow it started has ended. Until then each of their results is
--- another turn.
---
--- `completion-nudges` is the same for a model whose answer goes elsewhere. It
--- hears only that the turn ended (Completed).
-local node = require("nodes.node")
-local tool_replies = require("nodes.turn.tool_replies")
+-- An agent with one task `waits_for_workflows`: its answer counts only when every workflow it
+-- started has ended and it has read their results.
+local NOTHING = nefor.json.decode("null")
 
-local M = { name = "mag-nudges", kinds = { ["graph.node.nudges"] = true, ["graph.node.completion_nudges"] = true } }
+local function user(text) return { role = "user", content = text } end
 
--- One of the things an inbox gives.
-local function output(wire, value) return { wire = "nefor.nudges." .. wire, value = value } end
-
-local function list(items) return nefor.json.mark_array(items) end
-
--- What an input does, by its constructor. Each returns the outputs it leads to, at most
--- two: the end of a turn, and what the model is asked next.
-local function inbox(params)
-  local working = false -- the model has a turn
-  local waiting = false -- it has answered, and workflows it started still run
-  local running = 0     -- how many of them; a result can come before the batch
-                        -- that says its workflow started, so it can be negative
-  local prompts, nudges = {}, {}
-
-  local function take_nudges()
-    local taken = list(nudges)
-    nudges = {}
-    return taken
-  end
-
-  local function nudge(kind, value)
-    nudges[#nudges + 1] = { constructor = kind, value = value }
-    if waiting or not (working or params.one_shot) then
-      working, waiting = true, false
-      return output("Followup", take_nudges())
-    end
-  end
-
-  local function turn_ended()
-    if not params.one_shot and #nudges > 0 then return output("Followup", take_nudges()) end
-    working = #prompts > 0
-    if working then return output("Prompt", table.remove(prompts, 1)) end
-  end
-
-  local on = {}
-
-  function on.Prompt(asked)
-    if working then
-      prompts[#prompts + 1] = asked
-      return
-    end
-    working = true
-    return output("Prompt", asked)
-  end
-
-  function on.Nudge(said) return nudge("Person", said) end
-
-  function on.WorkflowResult(result)
-    running = running - 1
-    return nudge("InternalAsyncCompletion", result)
-  end
-
-  function on.Results(handle)
-    -- After an interruption the model isn't asked again, so the nudges stay.
-    local hold = params.hold_until_completion
-    for _, result in ipairs(handle.results) do
-      if result.settlement.constructor == "Interrupted" then hold = true end
-      if result.settlement.constructor == "Started" then running = running + 1 end
-    end
-    return output("Resume", { feedback = handle, following = hold and list({}) or take_nudges() })
-  end
-
-  function on.Answer(answer)
-    if params.one_shot and answer.constructor == "Ok" then
-      if #nudges > 0 then return output("Followup", take_nudges()) end
-      waiting = running > 0
-      if waiting then return end
-    end
-    return output("Answer", answer), turn_ended()
-  end
-
-  function on.Completed() return turn_ended() end
-
-  function on.Cancelled(reason)
-    working, waiting, prompts, nudges = false, false, {}, {}
-    if params.publish_cancelled then return output("Cancelled", reason) end
-  end
-
-  -- These answer a turn, so without one the graph is wired around the inbox.
-  local needs_turn = { Results = true, Answer = true, Completed = true }
-
-  return function(firing)
-    local input = firing.input
-    if needs_turn[input.constructor] and not working then
-      return nil, ("nudges '%s' received feedback without an open turn; route the starting input through this node")
-        :format(firing.node_id)
-    end
-    return { on[input.constructor](input.value) }
-  end
+local function append(list, more)
+  for _, item in ipairs(more) do list[#list + 1] = item end
 end
 
-function M.new(publish)
-  return node.receiver(M.kinds, {
-    open = function(firing) return inbox(firing.params) end,
-    fire = function(decide, firing)
-      local outputs, err = decide(firing)
-      if err then
-        if firing.input.constructor == "Results" then
-          tool_replies.report_unused(publish, firing.run_id, firing.input.value, "feedback_without_waiting_turn")
-        end
-        return publish(node.failed(firing, err))
-      end
-      -- All of them leave in one answer: with two, the first could bring in another input
-      -- before the next prompt was chosen.
-      publish(node.answered(firing, outputs))
+local function path_of(result) return result.output_path.present and result.output_path.value or nil end
+
+-- What the model reads of the results of tools and of workflows. All that it hears at once
+-- share the room that a request has, so long ones are cut.
+local function read_results(node)
+  local of_tools, of_workflows, entries = node.state.results, node.state.workflows, {}
+  for i, result in ipairs(of_tools) do
+    entries[i] = { value = result.content, original_size = result.size, output_path = path_of(result) }
+  end
+  for i, workflow in ipairs(of_workflows) do
+    entries[#of_tools + i] = { value = workflow.text, output_path = path_of(workflow) }
+  end
+  local contents = node.services.model_context.project_tool_contents(entries)
+  local tools, workflows = {}, {}
+  for i, result in ipairs(of_tools) do
+    tools[i] = { role = "tool", tool_call_id = result.call_id, tool_name = result.name, content = contents[i] }
+  end
+  for i, workflow in ipairs(of_workflows) do
+    workflows[i] = user(workflow.before .. contents[#of_tools + i] .. workflow.after)
+  end
+  return tools, workflows
+end
+
+-- The next round: everything that is held goes to the model.
+local function ask_model(node)
+  local messages = nefor.json.mark_array({})
+  local tools, workflows = read_results(node)
+  append(messages, tools)
+  append(messages, node.state.said)
+  append(messages, workflows)
+  node.state.results, node.state.said, node.state.workflows = {}, {}, {}
+  node.state.in_turn = true
+  return { Out = messages }
+end
+
+local function has_news(node) return #node.state.said + #node.state.workflows > 0 end
+
+-- What is still held waits for the next turn.
+local function end_turn(node, how, value)
+  node.state.in_turn, node.state.stopping, node.state.unreadable = false, false, 0
+  return { [how] = value }
+end
+
+local function hear(node, text)
+  table.insert(node.state.said, user(text))
+  if not node.state.in_turn then return ask_model(node) end
+end
+
+-- A model can write calls whose arguments aren't JSON. It hears so and tries again, but not
+-- for ever.
+local function gives_up(node, results)
+  local unreadable = false
+  for _, result in ipairs(results) do unreadable = unreadable or result.unreadable end
+  node.state.unreadable = unreadable and node.state.unreadable + 1 or 0
+  return node.state.unreadable >= node.services.limits.invalid_answers
+end
+
+return require("nodes.ports") {
+  name = "nudges",
+  outputs = { "Out", "Final", "Failed", "Cancelled" },
+
+  open = function(node)
+    node.state = {
+      in_turn = false,
+      stopping = false, -- a person stopped the turn, and its tools haven't ended yet
+      -- What the model hasn't heard, in the order in which it will.
+      results = {},     -- of tools
+      said = {},        -- what persons said and notices, as messages
+      workflows = {},   -- how workflows ended
+      running = 0,      -- how many workflows of the agent still run. One can end before the
+                        -- result that says it started
+      unreadable = 0,   -- how many answers in a row had calls that can't be read
+    }
+  end,
+
+  input = {
+    Prompt = hear,
+    Nudge = hear,
+
+    -- What nefor itself has to say, such as which skills a project has. The results of the
+    -- calls that caused it come right after it, so it never asks the model by itself.
+    Notice = function(node, text)
+      table.insert(node.state.said, { role = "system", content = text })
     end,
-  })
-end
 
-return M
+    WorkflowResult = function(node, ended)
+      node.state.running = node.state.running - 1
+      table.insert(node.state.workflows, ended)
+      if not node.state.in_turn then return ask_model(node) end
+    end,
+
+    Results = function(node, results)
+      node.state.results = results
+      for _, result in ipairs(results) do
+        if result.started_workflow then node.state.running = node.state.running + 1 end
+      end
+      -- When the turn ends here, the results stay for the next one: every call must have one.
+      if node.state.stopping then return end_turn(node, "Cancelled", NOTHING) end
+      if gives_up(node, results) then
+        return end_turn(node, "Failed", { code = "invalid_tool_calls",
+          message = ("The model's tool calls had invalid arguments %d times in a row, so the turn has ended.")
+            :format(node.services.limits.invalid_answers) })
+      end
+      return ask_model(node)
+    end,
+
+    Final = function(node, answer)
+      if node.state.stopping then return end_turn(node, "Final", answer) end
+      if has_news(node) then return ask_model(node) end
+      if node.config.waits_for_workflows and node.state.running > 0 then
+        node.state.in_turn = false
+        return
+      end
+      return end_turn(node, "Final", answer)
+    end,
+
+    Failed = function(node, reason) return end_turn(node, "Failed", reason) end,
+    Cancelled = function(node) return end_turn(node, "Cancelled", NOTHING) end,
+  },
+
+  hears = {},
+  cancel = function(node) node.state.stopping = node.state.in_turn end,
+  close = function() end,
+}

@@ -133,12 +133,19 @@ function M.new(options)
     return folder
   end
 
-  -- Makes a folder a MAG project, which is a folder with a manifest. One that is
-  -- there is the author's, whatever is in it.
-  function folders.ensure_project(folder)
+  -- Makes a folder of an agent, unless it is there.
+  function folders.make(folder)
     if has_link(folder) then return nil, "workspace is a symlink" end
     local made, problem = fs.mkdir_p(folder)
     if not made then return nil, "failed to create workspace: " .. folder .. ": " .. problem end
+    return folder
+  end
+
+  -- Makes a folder a MAG project, which is a folder with a manifest. One that is
+  -- there is the author's, whatever is in it.
+  function folders.ensure_project(folder)
+    local made, problem = folders.make(folder)
+    if not made then return nil, problem end
     local manifest = folder .. "/mag.toml"
     if fs.exists(manifest) then return folder end
     made, problem = fs.create_file(manifest, "version = 1\n")

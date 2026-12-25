@@ -593,13 +593,10 @@ fn core_nefor_api_uses_inferred_evidence_explicit_ids_and_unit_sequences() {
         r#"
 import core.map.{}
 import core.types.{}
-import nefor.actors.{}
-import nefor.contracts.{}
 import nefor.graph.{}
 import nefor.workflow.{}
 
 type Input {value: Int}
-type Output {value: String}
 
 let source = nefor.graph.source("source", Input {value: 1})
 let int_identity = nefor.graph.identity<Int>("int")
@@ -631,13 +628,6 @@ let error_mapper = nefor.workflow.discard<String>("error-mapper")
 let mapped_error = nefor.workflow.map_error(result_input, error_mapper)
 let bound = nefor.workflow.and_then("bound", result_input, lifted)
 let operator_bound = nefor.workflow.`>=>`(result_input, lifted)
-let policy = nefor.contracts.ToolApprovalPolicy.ReadOnly
-let no_policy = nefor.contracts.ToolApprovalPolicy.Default
-let resolve_model: fn(String) -> nefor.actors.AuthoredModel = |model| => nefor.actors.AuthoredModel.ResolvedModel(nefor.actors.ResolvedModel {compaction_policy: nefor.actors.disabled_compaction, provider: "test", model: model, reasoning_effort: nefor.actors.no_reasoning_effort})
-let agent = nefor.actors.agent<String, Input, Output>("agent", resolve_model, nefor.actors.AgentConfig<String> {model: "mock", system: "test", toolset: nefor.contracts.Toolset {policy: policy, tools: ["lookup"]}})
-let list_agent = nefor.actors.agent<String, Input, List<Output>>("list-agent", resolve_model, nefor.actors.AgentConfig<String> {model: "mock", system: "test", toolset: nefor.contracts.Toolset {policy: no_policy, tools: []}})
-let agent_actors: List<nefor.graph.Actor> = agent.actors
-let run_tool_actor = first(filter(|candidate| => (=)(candidate.id, "agent.tools"), agent_actors))
 
 artifact {
   source_type_matches: (=)(canonical(type_id(type_evidence(source.output.type))), canonical(type_id(type_evidence(type_tag<Input>())))),
@@ -647,10 +637,7 @@ artifact {
   parallel_ids: [explicit_parallel.id, operator_parallel.id],
   sequence_ids: [nonempty_sequence.id, repeated_sequence.id, reordered_sequence.id, collision_sequence_left.id, collision_sequence_right.id],
   result_ids: [lifted.id, mapped.id, mapped_error.id, bound.id, operator_bound.id],
-  map_error_output_matches: (=)(canonical(type_id(type_evidence(mapped_error.output.type))), canonical(type_id(type_evidence(type_tag<core.types.Result<Unit, Int>>())))),
-  actor_ids: [agent.id, list_agent.id],
-  run_tool_params: run_tool_actor.params,
-  policy: policy
+  map_error_output_matches: (=)(canonical(type_id(type_evidence(mapped_error.output.type))), canonical(type_id(type_evidence(type_tag<core.types.Result<Unit, Int>>()))))
 }
 "#,
     );
@@ -675,15 +662,6 @@ artifact {
         ])
     );
     assert_eq!(artifact["map_error_output_matches"], json!(true));
-    assert_eq!(artifact["actor_ids"], json!(["agent", "list-agent"]));
-    assert_eq!(
-        artifact["policy"],
-        json!({"constructor": "ReadOnly", "value": null})
-    );
-    assert_eq!(
-        artifact["run_tool_params"]["value"]["tool_approval_policy"],
-        json!({"constructor": "ReadOnly", "value": null})
-    );
 }
 
 #[test]
@@ -716,53 +694,6 @@ artifact((=)(actual_id, expected_id))
         let artifact = run(&format!("generic-list-{name}"), &source);
         assert_eq!(artifact, json!(true), "{name}");
     }
-}
-
-#[test]
-fn an_agent_is_given_the_schema_of_its_answer() {
-    let artifact = run(
-        "agent-output-contracts",
-        r#"
-import core.types.{}
-import nefor.actors.{}
-import nefor.contracts.{}
-import nefor.graph.{}
-
-type Nested {label: String}
-type Record {nested: Nested}
-type RecordAlias = Record
-
-let resolve: fn(String) -> nefor.actors.AuthoredModel = |model| => nefor.actors.AuthoredModel.ResolvedModel(nefor.actors.ResolvedModel {compaction_policy: nefor.actors.disabled_compaction, provider: "test", model: model, reasoning_effort: nefor.actors.no_reasoning_effort})
-let config = nefor.actors.AgentConfig<String> {model: "mock", system: "test", toolset: nefor.contracts.Toolset {policy: nefor.contracts.ToolApprovalPolicy.Default, tools: []}}
-let list = nefor.actors.agent<String, Unit, List<RecordAlias>>("list", resolve, config)
-let ordinary = nefor.actors.agent<String, Unit, Record>("ordinary", resolve, config)
-let text = nefor.actors.agent<String, Unit, nefor.contracts.TextAnswer>("text", resolve, config)
-let list_actor = first(filter(|actor| => (=)(actor.id, "list.llm"), list.actors))
-let ordinary_actor = first(filter(|actor| => (=)(actor.id, "ordinary.llm"), ordinary.actors))
-let text_actor = first(filter(|actor| => (=)(actor.id, "text.llm"), text.actors))
-artifact {
-  list_factory: list_actor.factory,
-  list_params: list_actor.params,
-  ordinary_params: ordinary_actor.params,
-  text_factory: text_actor.factory
-}
-"#,
-    );
-
-    assert_eq!(artifact["list_factory"], "nefor.factory.structured-turn");
-    let schema = &artifact["list_params"]["value"]["schema"];
-    assert_eq!(schema["root"]["kind"], "list");
-    assert_eq!(schema["root"]["item"]["kind"], "named");
-    assert_eq!(schema["root"]["item"]["name"], "<program>.Record");
-    assert_eq!(
-        schema["root"]["item"]["body"]["fields"][0]["schema"]["name"],
-        "<program>.Nested"
-    );
-    assert_eq!(
-        artifact["ordinary_params"]["value"]["schema"]["root"]["name"],
-        "<program>.Record"
-    );
-    assert_eq!(artifact["text_factory"], "nefor.factory.model-turn");
 }
 
 #[test]
@@ -920,83 +851,76 @@ artifact(nefor.shell.script("script", nefor.shell.ShellScriptParams {script: "tr
     }
 }
 
+/// What the nodes of an agent are given is what its author wrote, and what follows from the
+/// type of its answer.
 #[test]
-fn a_worker_whose_toolset_starts_workflows_gets_their_results() {
-    let graph = run(
-        "worker-workflow-results",
+fn an_agent_has_the_tools_and_the_checks_that_its_config_asks_for() {
+    let made = run(
+        "agent-nodes",
         r#"
-import nefor.{AgentConfig, AuthoredModel, TextAnswer, Toolset, ToolApprovalPolicy, agent, model_profile}
-let resolve: fn(Unit) -> AuthoredModel = |value| => AuthoredModel.ModelProfile(model_profile("test"))
-let starter = agent<Unit, String, TextAnswer>("starter", resolve, AgentConfig<Unit> {
-  model: nil, system: "", toolset: Toolset {tools: ["start-child"], policy: ToolApprovalPolicy.ReadOnly},
-})
-let other = agent<Unit, String, TextAnswer>("other", resolve, AgentConfig<Unit> {
-  model: nil, system: "", toolset: Toolset {tools: ["mag-apply"], policy: ToolApprovalPolicy.ReadOnly},
-})
-artifact {starter: starter, other: other}
+import core.types.{Option}
+import nefor.{AgentConfig, FixedModel, Model, TextAnswer, ToolApprovalPolicy, Toolset, agent}
+type Nested {label: String}
+type Record {nested: Nested}
+let config: fn(ToolApprovalPolicy, String) -> AgentConfig = |policy, tool| => AgentConfig {
+  model: Model.Profile("some"), role: Option.Some("worker"), system: "Work.", corrections: 3,
+  toolset: Toolset {policy: policy, tools: [tool]},
+}
+artifact {
+  text: agent<String, TextAnswer>("text", config(ToolApprovalPolicy.ReadOnly, "start-child")),
+  list: agent<String, List<Record>>("list", config(ToolApprovalPolicy.Default, "lookup")),
+}
 "#,
     );
-    let wire = "nefor.turn.WorkflowResult";
-    for (name, tool, expected) in [("starter", "start-child", 1), ("other", "mag-apply", 0)] {
-        let executor = graph[name]["actors"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|actor| actor["factory"] == "nefor.factory.run-tool")
-            .expect("the toolset still has an ordinary executor");
-        let params = &executor["params"]["value"];
-        assert_eq!(params["tools"], json!([tool]));
-        assert_eq!(
-            params.get("workflow_start_tool").and_then(Value::as_str),
-            (expected != 0).then_some(tool)
-        );
-        let feedback: Vec<_> = graph[name]["routes"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter(|route| route["from"]["wire"] == wire)
-            .collect();
-        assert_eq!(feedback.len(), expected, "{name}");
-        for route in feedback {
-            assert_eq!(
-                route["from"]["endpoint"]["value"]["id"],
-                format!("{name}.tools.workflow_results")
-            );
-            assert_eq!(
-                route["to"]["endpoint"]["value"]["id"],
-                format!("{name}.inbox")
-            );
-            assert_eq!(route["to"]["wire"], "nefor.nudges.Input");
+    let params = |agent: &str, node: &str| {
+        let mut actors = made[agent]["actors"].as_array().unwrap().iter();
+        let id = format!("{agent}.{node}");
+        let actor = actors.find(|actor| actor["id"] == id);
+        actor.map(|actor| actor["params"]["value"].clone())
+    };
+    let some = |value: &str| json!({"constructor": "Some", "value": value});
+    let none = json!({"constructor": "None", "value": null});
+    for (agent, policy, tools, starts) in [
+        (
+            "text",
+            "ReadOnly",
+            json!(["start-child"]),
+            some("start-child"),
+        ),
+        (
+            "list",
+            "Default",
+            json!(["lookup", "write_file"]),
+            none.clone(),
+        ),
+    ] {
+        let policy = json!({"constructor": policy, "value": null});
+        for node in ["llm", "tools"] {
+            let params = params(agent, node).unwrap();
+            assert_eq!(params["tools"], tools);
+            assert_eq!(params["tool_approval_policy"], policy);
         }
+        assert_eq!(
+            params(agent, "tools").unwrap()["workflow_start_tool"],
+            starts
+        );
     }
-}
+    let llm = params("text", "llm").unwrap();
+    assert_eq!(
+        llm["model"],
+        json!({"constructor": "Profile", "value": "some"})
+    );
+    assert_eq!(
+        (&llm["role"], &llm["system"]),
+        (&some("worker"), &json!("Work."))
+    );
 
-#[test]
-fn authored_tool_policies_lower_without_changing_agent_configuration() {
-    let result = run("policy-alternatives", r#"
-import nefor
-import core.map.{}
-let resolver: fn(String) -> AuthoredModel = |model| => AuthoredModel.ResolvedModel(ResolvedModel {compaction_policy: disabled_compaction, provider: "test", model: model, reasoning_effort: no_reasoning_effort})
-let policies = [ToolApprovalPolicy.ReadOnly, ToolApprovalPolicy.Default]
-let config: fn(ToolApprovalPolicy) -> AgentConfig<String> = |policy| => AgentConfig<String> {model: "test", system: "", toolset: Toolset {policy: policy, tools: ["lookup"]}}
-let configs = map(config, policies)
-let nodes = map(|settings| => agent<String, String, TextAnswer>("worker", resolver, settings), configs)
-artifact {configs: configs, actors: map(|node| => node.actors, nodes)}
-"#.replace("import core.map.{}", "import core.map.{}\nimport core.types.{}\nimport nefor.graph.{}").as_str());
-    // The policy is one value from authoring to the actor that makes the
-    // agent's tool calls: nothing normalizes or reinterprets it on the way.
-    // Only an agent with tools has that run-tool actor.
-    for (index, name) in ["ReadOnly", "Default"].into_iter().enumerate() {
-        let policy = json!({"constructor": name, "value": null});
-        assert_eq!(result["configs"][index]["toolset"]["policy"], policy);
-        let run_tool = result["actors"][index]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|actor| actor["factory"] == "nefor.factory.run-tool")
-            .unwrap();
-        assert_eq!(run_tool["params"]["value"]["tool_approval_policy"], policy);
-    }
+    assert_eq!(params("text", "task").unwrap()["answer"], none);
+    assert!(params("text", "check").is_none() && params("text", "repeat").is_none());
+    let schema = params("list", "check").unwrap()["schema"].clone();
+    assert_eq!(params("list", "task").unwrap()["answer"]["value"], schema);
+    assert_eq!(schema["root"]["kind"], "list");
+    assert_eq!(schema["root"]["item"]["name"], "<program>.Record");
 }
 
 #[test]
@@ -1019,12 +943,11 @@ fn nefor_facade_exports_exact_authoring_allowlist() {
             Some(name.to_owned())
         })
         .collect();
-    let expected: std::collections::BTreeSet<_> = "Graph output add_edges compile_topology Node NodeType NamedNode PortSpec InputPort OutputPort port node_type node subgraph whole_input whole_output wire_output input_alternative input_port output_port edge edge_into source identity wrap compile_graph Into AgentConfig agent llm ModelPorts Round Cancelled GenerationSelection options NudgeTiming PersonNudge nudges nudges_until_completion edge_case round_edge prompt_projection AuthoredModel ResolvedModel CompactionPolicy CompactionThresholds disabled_compaction ModelProfile model_profile OptionalReasoningEffort reasoning_effort no_reasoning_effort read_only_tools general_tools ToolApprovalPolicy Toolset ToolCall ToolCalls ToolHandle tool_call tools ProviderInput TextAnswer ProviderError AgentErrorReason AgentError repeat node_named rename compose >>> discard then *> keep_left before <* fanout &&& parallel *** branch on otherwise sequence lift and_then >=> result_map map_error Timeout ProcessExecParams exec exit by_exit_code ShellScriptParams script ProcessExited ProcessSignaled ProcessTermination ProcessResult cwd CreateSpec OpenSpec Worktree WorktreeError create open join".split_whitespace().map(str::to_owned).collect();
+    let expected: std::collections::BTreeSet<_> = "Node compile_graph source identity discard >>> compose *> then <* before &&& fanout *** parallel keep_left sequence node_named rename lift and_then >=> result_map map_error branch on otherwise wrap TextAnswer ProviderInput Failure AgentError ToolApprovalPolicy Toolset Timeout ProcessExited ProcessSignaled ProcessTermination ProcessResult ShellScriptParams script ProcessExecParams exec exit by_exit_code cwd join CreateSpec OpenSpec Worktree WorktreeError create open repeat ToolCall ToolCalls ToolHandle tool_call tools read_only_tools general_tools Model FixedModel AgentConfig agent agent_with_ports llm LlmToolCall LlmToolCalls nudges NudgesConfig agent_tools ToolResult WorkflowResult task check GenerationSelection Graph Into output add_edges compile_topology PortSpec NodeType NamedNode InputPort OutputPort port node_type node subgraph whole_input whole_output wire_output input_alternative input_port output_port edge edge_into edge_case".split_whitespace().map(str::to_owned).collect();
     assert_eq!(actual, expected);
     for name in [
         "Task",
         "Text",
-        "ToolResult",
         "Approved",
         "ApprovalDecision",
         "SettledToolResult",
@@ -1248,80 +1171,6 @@ artifact([bounded, Timeout.Unlimited])
             {"constructor": "Unlimited", "value": null}
         ])
     );
-}
-
-#[test]
-fn compaction_policy_propagates_to_text_record_and_list_agents() {
-    let value = run(
-        "compaction-authoring",
-        r#"
-import nefor
-import nefor.graph.{}
-import core.types.{}
-type Answer {answer: String}
-let thresholds = CompactionThresholds {soft_percent: 60.0, step_percent: 10.0, hard_percent: 90.0}
-let policy = CompactionPolicy.Thresholds(thresholds)
-let resolve: fn(String) -> AuthoredModel = |model| => AuthoredModel.ResolvedModel(ResolvedModel {provider: "p", model: model, reasoning_effort: no_reasoning_effort, compaction_policy: policy})
-let config = AgentConfig<String> {model: "m", system: "", toolset: Toolset {policy: ToolApprovalPolicy.Default, tools: ["lookup"]}}
-let ordinary = agent<String, String, TextAnswer>("ordinary", resolve, config)
-let structured = agent<String, String, Answer>("structured", resolve, config)
-let list = agent<String, String, List<Answer>>("list", resolve, config)
-artifact {ordinary: ordinary, structured: structured, list: list}
-"#,
-    );
-    let policy = json!({"constructor":"Thresholds","value":{"soft_percent":60.0,"step_percent":10.0,"hard_percent":90.0}});
-    for key in ["ordinary", "structured", "list"] {
-        let actors = value[key]["actors"].as_array().unwrap();
-        let model = actors
-            .iter()
-            .find(|actor| actor["id"] == format!("{key}.llm"))
-            .unwrap();
-        assert_eq!(model["params"]["value"]["compaction_policy"], policy);
-        let tools = actors
-            .iter()
-            .find(|actor| actor["id"] == format!("{key}.tools"))
-            .unwrap();
-        assert!(tools["params"]["value"].get("compaction_policy").is_none());
-    }
-}
-
-#[test]
-fn profile_models_lower_disabled_placeholders_with_canonical_policy_identity() {
-    let value = run(
-        "compaction-profile-placeholders",
-        r#"
-import nefor
-import nefor.actors.{}
-import nefor.contracts.{}
-import core.types.{}
-type Answer {answer: String}
-let resolve: fn(String) -> AuthoredModel = |name| => AuthoredModel.ModelProfile(model_profile(name))
-let config = AgentConfig<String> {model: "current", system: "", toolset: Toolset {policy: ToolApprovalPolicy.Default, tools: []}}
-let ordinary = agent<String, Unit, TextAnswer>("ordinary", resolve, config)
-let structured = agent<String, Unit, Answer>("structured", resolve, config)
-let list = agent<String, Unit, List<Answer>>("list", resolve, config)
-let aliases: nefor.contracts.CompactionPolicy = CompactionPolicy.Thresholds(nefor.actors.CompactionThresholds {soft_percent: 60.0, step_percent: 10.0, hard_percent: 90.0})
-artifact {ordinary: ordinary, structured: structured, list: list, aliases: aliases}
-"#,
-    );
-    for key in ["ordinary", "structured", "list"] {
-        let actors = value[key]["actors"].as_array().unwrap();
-        let actor = actors
-            .iter()
-            .find(|actor| actor["id"] == format!("{key}.llm"))
-            .unwrap();
-        let params = &actor["params"]["value"];
-        assert_eq!(
-            params["compaction_policy"],
-            json!({"constructor":"Disabled","value":null})
-        );
-        assert_eq!(
-            params["model_profile"],
-            json!({"present":true,"value":"current"})
-        );
-        assert_eq!(params["provider"], "");
-        assert_eq!(params["model"], "");
-    }
 }
 
 /// A toolset is its tools together with its approval policy, and the manifest

@@ -1,110 +1,30 @@
-// Inboxes: what decides when a model starts its next turn. An inbox gathers what a
-// person, the tools and finished workflows send meanwhile, and lets it on as one
-// value, so that results and nudges never race to the model by two edges.
-import nefor.basics.{flatten, type_of}
-import nefor.graph.{Node, Port, actor, node, port, port_of, store_port}
-import nefor.graph.named as named
-import nefor.llm.{ModelAnswer}
-import nefor.turn as turn
-import nefor.wire as wire
+// The nudges node: what decides when a model hears something new. A prompt, the results of
+// tools, the word of a person and the end of a workflow all come here, and leave as the next
+// messages for the model. So they never race to it by different edges.
+import nefor.contracts.{Failure, TextAnswer}
+import nefor.graph.named.{NamedNode}
+import nefor.graph.ports.{gives, node_with_ports}
+import nefor.tools.{ToolResult}
+import nefor.turn.{WorkflowResult}
 
-type PersonNudge = turn.PersonNudge
+type NudgesInput =
+  | Prompt(String)
+  | Nudge(String)
+  | Notice(String)
+  | Results(List<ToolResult>)
+  | WorkflowResult(WorkflowResult)
+  | Final(TextAnswer)
+  | Failed(Failure)
+  | Cancelled(Unit)
 
-// What an inbox lets on to the model, each on an output of its own: a prompt as it came,
-// the results of tools with the nudges that follow them, and nudges alone. When the model
-// needn't hear of an arrival yet, the inbox gives nothing.
-let released<P>: fn(String, Bool) -> List<named.ActorOutput> = |id, has_tools| => concat(
-  [
-    named.actor_output<P>("prompt", id, "nefor.nudges.Prompt"),
-    named.actor_output<List<turn.TurnNudge>>("followup", id, "nefor.nudges.Followup"),
-  ],
-  if has_tools then [
-    named.actor_output<turn.Round>("resume", id, "nefor.nudges.Resume"),
-  ] else [],
-)
+// With 'waits_for_workflows' a turn isn't over while a workflow runs that the model started.
+type NudgesConfig {waits_for_workflows: Bool}
 
-// ---- An inbox that sees the model's answers ----
-
-type Input<P, A> =
-  | Cancelled(turn.Cancelled)
-  | Prompt(P)
-  | Nudge(PersonNudge)
-  | Results(wire.ToolHandle)
-  | Answer(A)
-  | WorkflowResult(turn.WorkflowResult)
-
-// A one-shot inbox is for one task: its answer ends the work.
-type Params {one_shot: Bool, publish_cancelled: Bool}
-
-let inbox<P, A>: fn(String, Params, Bool) -> named.NamedNode = |id, params, has_tools| => {
-  let input = port(id, type_tag<Input<P, A>>(), "nefor.nudges.Input")
-  let answer = named.actor_output<A>("answer", id, "nefor.nudges.Answer")
-  let outputs = flatten([
-    [answer],
-    if params.publish_cancelled then [
-      named.actor_output<turn.Cancelled>("cancelled", id, "nefor.nudges.Cancelled"),
-    ] else [],
-    released<P>(id, has_tools),
+// Out is for the model. The other outputs say how the turn ended.
+let nudges: fn(String, NudgesConfig) -> NamedNode = |id, config| =>
+  node_with_ports<NudgesInput, _>(id, "nudges", [], config, [
+    gives<List<JsonValue>>("Out"),
+    gives<TextAnswer>("Final"),
+    gives<Failure>("Failed"),
+    gives<Unit>("Cancelled"),
   ])
-  let deciding = actor(
-    id,
-    "nefor.factory.nudges",
-    [type_of<P>(), type_of<A>()],
-    params,
-    store_port(input),
-    map(|output| => output.port, outputs),
-  )
-  let made: Node<Input<P, A>, A> =
-    node(id, [deciding], [], input, port_of(answer.named.boundary))
-  named.subgraph(
-    made,
-    concat(common_inputs(made), [named.input_alternative("answer", made, "Answer")]),
-    map(|output| => output.named, outputs),
-  )
-}
-
-let common_inputs<I, O>: fn(Node<I, O>) -> List<named.InputPort> = |made| => [
-  named.input_alternative("cancelled", made, "Cancelled"),
-  named.input_alternative("prompt", made, "Prompt"),
-  named.input_alternative("nudge", made, "Nudge"),
-  named.input_alternative("results", made, "Results"),
-  named.input_alternative("workflow_result", made, "WorkflowResult"),
-]
-
-let nudges<P>: fn(String) -> named.NamedNode = |id| =>
-  inbox<P, ModelAnswer>(id, Params {one_shot: false, publish_cancelled: false}, true)
-
-// ---- An inbox that only hears that a turn is over ----
-
-type CompletionInput<P> =
-  | Cancelled(turn.Cancelled)
-  | Prompt(P)
-  | Nudge(PersonNudge)
-  | Results(wire.ToolHandle)
-  | Completed(Unit)
-  | WorkflowResult(turn.WorkflowResult)
-
-// Whether nudges wait for the end of the turn or go along with its tool results.
-type NudgeTiming = AfterTurn | WithFeedback
-type CompletionParams {hold_until_completion: Bool}
-
-let nudges_until_completion<P>: fn(String, NudgeTiming) -> named.NamedNode = |id, timing| => {
-  let input = port(id, type_tag<CompletionInput<P>>(), "nefor.nudges.CompletionInput")
-  let outputs = released<P>(id, true)
-  let holds = match timing { case AfterTurn => true, case WithFeedback => false }
-  let deciding = actor(
-    id,
-    "nefor.factory.completion-nudges",
-    [type_of<P>()],
-    CompletionParams {hold_until_completion: holds},
-    store_port(input),
-    map(|output| => output.port, outputs),
-  )
-  let prompt: Port<P> = port_of(first(outputs).named.boundary)
-  let made = node(id, [deciding], [], input, prompt)
-  named.subgraph(
-    made,
-    concat(common_inputs(made), [named.input_alternative("completed", made, "Completed")]),
-    map(|output| => output.named, outputs),
-  )
-}

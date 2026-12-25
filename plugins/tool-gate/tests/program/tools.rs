@@ -118,9 +118,9 @@ fn a_tool_the_caller_cannot_use_is_refused_before_anyone_hears_of_the_call() {
         let allowlist = ["write_file", "bash", "read_file", "write_file"];
         let offered = "available tools: write_file, read_file";
         unknown("bash", json!({"allowlist": allowlist}), offered);
-        let own = ["write_output", "submit_output"];
+        let own = ["self_compact", "take_note"];
         let says = json!({"allowlist": ["write_file"], "request_local_tools": own});
-        let offered = "available tools: write_file, write_output, submit_output";
+        let offered = "available tools: write_file, self_compact, take_note";
         unknown("mag-apply", says, offered);
         for (name, allowlist) in [("read_file", json!([])), ("run_step", json!(["run_step"]))] {
             unknown(

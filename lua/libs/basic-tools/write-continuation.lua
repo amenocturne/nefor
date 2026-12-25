@@ -11,16 +11,26 @@
 -- The gate asks under an id of its own, and the write has another one for MAG, which the
 -- question names as `file_approval_id`. If the write ends in any other way, the program lets
 -- the file go (`write.discard`).
+--
+-- An agent may always write in the folder that is its own, also one that only reads
+-- otherwise: that is where it leaves its answer.
 local approval = require("nefor.tool_approval")
 local tool = require("libs.tool")
 
 local M = {}
 
+-- Why an agent that otherwise only reads can't write a file.
+local NOT_ITS_FOLDER = "it writes a file outside your own folder"
+
 -- `opts`:
 --
 --   name, gate      of the program and of the gate
 --   cwd             where a relative path starts
---   decide(path)    what it means to write this file: a result and a reason
+--   decide(path)    what it means for an agent with the policy Default to write this file: a
+--                   result and a reason
+--   own_folder(call)
+--                   optional: the real path of the folder of the agent that makes this
+--                   call, with a slash at the end; or nil when it has none
 --   send(line)      tell the program. Returns true, or nil and why not
 --   cancel(id)      end the question of this id without an answer
 function M.new(opts)
@@ -100,13 +110,25 @@ function M.new(opts)
     call.err("Approved write refused: " .. problem.message)
   end
 
+  -- What the program found is the real path, so a link can't lead out of the folder.
+  local function decision(call, path)
+    local result, reason = approval.denied, NOT_ITS_FOLDER
+    if call.policy == approval.Default then
+      result, reason = approval.ask("prepared_writes.decide", opts.decide, path)
+      if result == approval.safe then return result, reason end
+    end
+    local own = opts.own_folder and opts.own_folder(call.request)
+    if own and path:sub(1, #own) == own then return approval.safe end
+    return result, reason
+  end
+
   local function looked_up(write, line)
     if line.error then
       write.call.err(line.error)
       return discard(write)
     end
     write.state, write.handle = "decided", line.output.handle
-    write.call.decided(approval.ask("prepared_writes.decide", opts.decide, line.output.resolved))
+    write.call.decided(decision(write.call, line.output.resolved))
     if write.call.settled() then discard(write) end -- `decide` gave no valid answer
   end
 

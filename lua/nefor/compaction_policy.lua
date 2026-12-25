@@ -58,16 +58,6 @@ function M.raw(policy)
     hard_percent = policy.hard_percent }
 end
 
--- The same as `validate`, also for a `CompactionPolicy` of a MAG program.
-function M.lower(value)
-  if type(value) ~= "table" or value.constructor == nil then return M.validate(value) end
-  local unknown = field_except(value, "constructor", "value")
-  if unknown then return nil, "invalid CompactionPolicy field " .. unknown end
-  if value.constructor == "Disabled" and absent(value.value) then return M.validate { kind = "Disabled" } end
-  if value.constructor == "Thresholds" and not absent(value.value) then return M.validate(value.value) end
-  return nil, "invalid CompactionPolicy variant"
-end
-
 -- === What to do ===
 --
 -- `state` is what `reduce` made of the conversation's facts.

@@ -2,7 +2,7 @@
 --
 -- A graph carries a list of results, each naming its reply by id, because the model has
 -- the replies already (turn/tool_replies.lua). But the same list can be an agent's task
--- (adapter.lua) or the result of a workflow (mag_process.lua). Whoever reads it there
+-- (task.lua) or the result of a workflow (mag_process.lua). Whoever reads it there
 -- hasn't followed the calls, so there every result carries what its tool returned.
 --
 -- Only the last list of each node is kept, until its run ends: a list becomes a task or a

@@ -3,9 +3,6 @@
 use super::{deadline, nefor::Nefor};
 use serde_json::{json, Value};
 
-#[path = "model_prompt.rs"]
-mod model_prompt;
-
 /// Writes to a file who said what, for the kinds of messages that these tests look at.
 const TRACE: &str = r#"
 local kinds = {}

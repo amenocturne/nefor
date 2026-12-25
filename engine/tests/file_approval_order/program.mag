@@ -1,16 +1,12 @@
+import core.types.{Option}
 import nefor.{
-  >>>, AuthoredModel, AgentConfig, ModelProfile, ToolApprovalPolicy, Toolset, TextAnswer, agent,
-  compile_graph, model_profile, source
+  >>>, AgentConfig, Model, TextAnswer, ToolApprovalPolicy, Toolset, agent, compile_graph, source
 }
-let resolve: fn(Unit) -> AuthoredModel = |value| =>
-  AuthoredModel.ModelProfile(model_profile("worker"))
-let worker = agent<Unit, String, TextAnswer>(
-  "worker",
-  resolve,
-  AgentConfig<Unit>{
-    model:nil,
-    system:"file approval ordering",
-    toolset: Toolset {policy: ToolApprovalPolicy.Default, tools: ["write_file"]},
-  },
-)
-compile_graph(source("task", "begin") >>> worker)
+
+compile_graph(source("task", "begin") >>> agent<String, TextAnswer>("worker", AgentConfig {
+  model: Model.Profile("worker"),
+  role: Option.None,
+  system: "file approval ordering",
+  toolset: Toolset {policy: ToolApprovalPolicy.Default, tools: ["write_file"]},
+  corrections: 0,
+}))

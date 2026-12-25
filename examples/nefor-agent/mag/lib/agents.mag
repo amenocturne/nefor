@@ -1,13 +1,13 @@
-// Every agent shares the acknowledged session model. Its task-specific
-// instructions and tools are authored by the workflow.
-import core.types.{}
-import nefor.actors.{}
+// The agents of this configuration. A workflow says what an agent's task is and which tools
+// it has. The rest is the same for all of them.
+import core.types.{Option}
+import nefor.agent.{}
 import nefor.contracts.{}
 import nefor.graph.{}
+import nefor.llm.{}
 
 type AgentConfig {
-  // The runtime places these instructions after the common agent prompt
-  // and before the MAG context.
+  // These instructions follow the prompt that all agents share (prompt-sources/worker.md).
   system: String,
   // nefor.read_only_tools rejects writes in every permission mode;
   // nefor.general_tools uses the session's configured approval behaviour.
@@ -17,20 +17,19 @@ type AgentConfig {
   toolset: nefor.contracts.Toolset,
 }
 
-// "current" is the runtime snapshot binding, not a workflow model choice.
-let resolve_model: fn(Unit) -> nefor.actors.AuthoredModel = |value| =>
-  nefor.actors.AuthoredModel.ModelProfile(nefor.actors.model_profile("current"))
+// The model that the person has chosen when the workflow starts
+// (runtime/model_snapshot.lua). Another profile there would let a workflow choose.
+let model = nefor.llm.Model.Profile("current")
 
 // A task I produces Ok(O), or Error(AgentError) when no result is returned.
 let agent<I, O>: fn(
   String, AgentConfig,
-) -> nefor.graph.Node<I, core.types.Result<nefor.contracts.AgentError, O>> = |id, config| =>
-  nefor.actors.agent<Unit, I, O>(
-    id,
-    resolve_model,
-    nefor.actors.AgentConfig<Unit> {
-      model: nil,
-      system: config.system,
-      toolset: config.toolset,
-    },
-  )
+) -> nefor.graph.Node<I, nefor.agent.Answer<O>> = |id, config| =>
+  nefor.agent.agent<I, O>(id, nefor.agent.AgentConfig {
+    model: model,
+    // runtime/prompts.lua has the prompt of this role.
+    role: Option.Some("worker"),
+    system: config.system,
+    toolset: config.toolset,
+    corrections: 5,
+  })

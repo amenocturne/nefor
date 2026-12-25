@@ -14,8 +14,8 @@ end
 
 local function call(id, name, arguments) return { id = id, name = name, arguments = arguments } end
 
--- What the first notice of the graph says is `tokens` full, and what comes of it.
-local function a_worker(count)
+-- What the first notice of the turn says is `tokens` full, and what comes of it.
+local function a_long_turn(count)
   if count == 1 then
     return mock.tool_calls({ call("probe", "self_compact") }, { tokens = CASE == "hard" and 95 or 65 })
   elseif CASE == "hard" then
@@ -23,13 +23,6 @@ local function a_worker(count)
   elseif count == 2 then
     if CASE == "partial" then return mock.error("later native round failed", { tokens = 70 }) end
     return mock.tool_calls { call("self1", "self_compact"), call("sibling", "echo"), call("self2", "self_compact") }
-  elseif CASE == "structured" then
-    if count == 3 then
-      return mock.tool_call("write_output",
-        { new_string = '{"answer":"done"}', validate = true })
-    elseif count == 4 then
-      return mock.tool_call("submit_output")
-    end
   end
   return mock.text("done")
 end
@@ -42,11 +35,6 @@ local function after_a_cancel(count, request)
     return mock.error("fresh human prompt did not reach the native provider via its new checkpoint")
   end
   return mock.text("Fresh answer after hard-compaction cancellation")
-end
-
-local function a_batch(count)
-  if count ~= 2 then return mock.text("mock answer") end
-  return mock.tool_calls { call("first", "echo"), call("second", "echo"), call("rejected", "not_in_scope") }
 end
 
 local function under_pressure()
@@ -69,11 +57,10 @@ local function respond(request)
   witness("request", { count = requests, request = request })
   if CASE == "compile-pressure" then return under_pressure() end
   if CASE == "authored-cancel" then return after_a_cancel(requests, request) end
-  if CASE == "tool-batch" then return a_batch(requests) end
   if CASE:match("^admission%-") or CASE == "seeded-session" or CASE:match("^resume%-") then
     return mock.text(RESUME_ANSWERS and assert(RESUME_ANSWERS[requests]) or "mock answer")
   end
-  return a_worker(requests)
+  return a_long_turn(requests)
 end
 
 local function compact(request)
@@ -92,7 +79,7 @@ return {
   respond = respond,
   compact = CASE ~= "unsupported" and compact or nil,
   model = "gpt-test",
-  models = { "gpt-test", CASE == "tool-batch" and "gpt-changed" or nil },
-  context_windows = CASE == "missing" and {} or { ["gpt-test"] = 100, ["gpt-changed"] = 100 },
+  models = { "gpt-test" },
+  context_windows = CASE == "missing" and {} or { ["gpt-test"] = 100 },
   chunk_codepoints = CASE == "compile-pressure" and 262 or nil,
 }

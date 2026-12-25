@@ -2,6 +2,8 @@
 //! programs that start and die, signals, a session that a second process opens again, and tools
 //! that really run. The model answers from a script (nefor.rs, which has an example).
 
+#[path = "agentic_cli_mock_e2e/agents.rs"]
+mod agents;
 #[path = "agentic_cli_mock_e2e/answers.rs"]
 mod answers;
 #[path = "agentic_cli_mock_e2e/checks.rs"]
@@ -20,8 +22,6 @@ mod listening;
 mod mag_checkout;
 #[path = "agentic_cli_mock_e2e/nefor.rs"]
 mod nefor;
-#[path = "agentic_cli_mock_e2e/nodes.rs"]
-mod nodes;
 #[path = "agentic_cli_mock_e2e/reopening.rs"]
 mod reopening;
 #[path = "agentic_cli_mock_e2e/stock_mag.rs"]

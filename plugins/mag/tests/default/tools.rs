@@ -14,7 +14,7 @@ fn call(name: &str) -> Value {
     json!({"kind": "tool.invoke", "id": "call", "from": "worker", "name": name,
         "invocation": {"run_id": "run", "actor_id": "worker", "capability_id": "call"},
         "args": {"name": name, "args": {"path": "a.txt"}, "allowlist": [name],
-            "request_local_tools": ["submit_output"], "approval_policy": "ReadOnly"}})
+            "request_local_tools": ["self_compact"], "approval_policy": "ReadOnly"}})
 }
 
 /// The same call as the gate gets it.
@@ -22,7 +22,7 @@ fn gated(name: &str) -> Value {
     json!({"kind": "gate.tool.invoke", "id": "call", "from": "worker", "name": name,
         "invocation": {"run_id": "run", "actor_id": "worker", "capability_id": "call"},
         "args": {"path": "a.txt"}, "allowlist": [name],
-        "request_local_tools": ["submit_output"], "approval_policy": "ReadOnly"})
+        "request_local_tools": ["self_compact"], "approval_policy": "ReadOnly"})
 }
 
 fn unanswered(id: &str, error: &str) -> Value {

@@ -390,7 +390,7 @@ local state = { runs = {} }
 local reducers = {
   [graph.run_started.kind] = runs.run_started, [graph.actor_spawned.kind] = runs.actor_spawned,
   [graph.actor_killed.kind] = runs.actor_killed,
-  [provider.invoke_requested.kind] = preview.call_started, [gate_invoke.kind] = preview.call_started,
+  [provider.generate.kind] = preview.call_started, [gate_invoke.kind] = preview.call_started,
   [provider.event.kind] = preview.provider_event,
   [tool.stream.kind] = preview.tool_event, [tool.result.kind] = preview.tool_event,
 }
@@ -410,7 +410,7 @@ local function invocation(id, run, actor, slot)
     conversation_id = 'c', principal = 'subagent', tool_slot = slot }
 end
 local function ask_model(id, run)
-  return provider.invoke_requested { request_id = id, provider = 'mock-plugin', conversation_id = 'c',
+  return provider.generate { request_id = id, provider = 'mock-plugin', conversation_id = 'c',
     invocation = invocation(id, run, 'model') }
 end
 local function answer(id, kind, fields)
@@ -439,7 +439,7 @@ drops(answer('r1/1', 'completed', { result = {} }), 'mock-plugin')
 -- A config can call tools and models itself, outside any workflow.
 for i, own in ipairs { false, {}, { run_id = 'run' } } do
   drops(gate_invoke { id = 'own/' .. i, name = 'check', args = {}, invocation = own or nil }, 'own-actor')
-  drops(provider.invoke_requested { request_id = 'own/m' .. i, invocation = own or nil }, 'own-actor')
+  drops(provider.generate { request_id = 'own/m' .. i, invocation = own or nil }, 'own-actor')
 end
 shows(gate_invoke { id = 'r1/2', from = 'tools', name = 'check', args = { path = 'fixture' },
   invocation = invocation('r1/2', 'run', 'tools', { firing_id = 'firing:1', index = 1 }) }, 'mag')

@@ -36,8 +36,8 @@ function M.new()
     if result.origin.constructor == "Conversation" and result.origin.value ~= conversation then
       return nil, "wrong tool conversation"
     end
-    -- These have no reply; the value says why.
-    if how == "Interrupted" or how == "Unanswered" then
+    -- It has no reply, and the value says why.
+    if how == "Unanswered" then
       return { id = result.id, name = result.name, error = value }
     end
     local reply = calls[value] and calls[value].reply
@@ -72,10 +72,10 @@ function M.report_unused(publish, run_id, handle, reason, count)
   for i = 1, count or #handle.results do
     local result = handle.results[i]
     local how = result and result.settlement.constructor
-    if how and how ~= "Interrupted" then
+    if how then
       slots[#slots + 1] = { index = i, id = result.id, name = result.name,
         conversation_id = result.origin.constructor == "Conversation" and result.origin.value or nil,
-        status = (how == "Returned" or how == "Started") and "ok" or "error" }
+        status = how == "Returned" and "ok" or "error" }
     end
   end
   if #slots == 0 then return end

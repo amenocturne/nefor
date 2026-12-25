@@ -442,7 +442,6 @@ async fn shipped_mag_corpus_compiles_with_runtime_contracts() {
     fs::write(
         temp_root.join("task-source.mag"),
         r#"import core.types.{}
-import nefor.actors.{}
 import nefor.artifact.{}
 import nefor.contracts.{}
 import nefor.graph.{}
@@ -1185,39 +1184,8 @@ nefor.artifact.compile(|graph| => nefor.graph.add_edges(graph, [nefor.graph.edge
     fs::write(test_data_root.join("args.json"), "{}").expect("write test program args");
     let mut test_program_roots = module_roots.clone();
     test_program_roots.push(test_data_root);
-    let model_root = root.join("plugins/mag/tests/fixtures/model-node");
-    let missing_answer = load(
-        &mut reader,
-        &mut stdin,
-        "corpus-missing-staged-answer",
-        &model_root,
-        Path::new("missing-staged-answer.mag"),
-        &test_program_roots,
-    )
-    .await;
-    assert_eq!(missing_answer["kind"], "mag.error", "{missing_answer:#?}");
-    assert!(
-        missing_answer["message"].as_str().is_some_and(|message| {
-            message.contains("staged tool feedback for model 'model' is missing its Answer edge to inbox 'inbox'")
-        }),
-        "{missing_answer:#?}"
-    );
-    // Acceptance splices these into `model-node/main.mag` or expects their
-    // build errors, so they are not standalone programs.
-    let acceptance_parts = [
-        "bad-feedback.mag",
-        "missing-feedback.mag",
-        "missing-staged-answer.mag",
-        "project-answer.mag",
-        "split-ports.mag",
-    ]
-    .map(|name| model_root.join(name));
     let mut failed_programs = Vec::new();
-    for (index, path) in test_programs
-        .iter()
-        .enumerate()
-        .filter(|(_, path)| !acceptance_parts.contains(path))
-    {
+    for (index, path) in test_programs.iter().enumerate() {
         let directory = path.parent().expect("test program directory");
         let entry = path.strip_prefix(directory).expect("test program name");
         let result = load(

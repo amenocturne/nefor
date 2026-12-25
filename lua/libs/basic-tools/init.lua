@@ -7,8 +7,10 @@
 --     invoke = function(call, operation, args) end,
 --     cancel = function(call) end,        nobody waits for the call any more
 --     decide_write = decision,            what a write means for an agent with the policy
---   }                                     Default, as `decide` of libs.tool. A ReadOnly
---                                         agent can't write.
+--                                         Default, as `decide` of libs.tool
+--     decide_own_write = decision,        optional: the same for one with the policy ReadOnly,
+--   }                                     which can write only in its own folder then, and
+--                                         otherwise nowhere
 
 local tool = require("libs.tool")
 local approval = require("nefor.tool_approval")
@@ -24,6 +26,7 @@ local SAFE = { decide = approval.safe, describe = tool.nothing }
 local READS = { ReadOnly = SAFE, Default = SAFE }
 
 local NO_WRITES = "it writes a file"
+local OWN_WRITES = "Your approval policy is ReadOnly, so you can write only in your own folder. Any other call to this tool is rejected."
 
 local function display(label, fields, result)
   return {
@@ -49,10 +52,15 @@ local function absolute_cwd(args)
   end
 end
 
+local function of_write_args(decide)
+  if type(decide) ~= "function" then return decide end
+  return function(args, call) return decide(write_args(args), call) end
+end
+
 function M.tools(opts)
-  local decide_write = opts.decide_write
-  if type(decide_write) == "function" then
-    decide_write = function(args, call) return opts.decide_write(write_args(args), call) end
+  local read_only = { decide = { approval.denied, NO_WRITES }, describe = approval.read_only_rejection(NO_WRITES) }
+  if opts.decide_own_write then
+    read_only = { decide = of_write_args(opts.decide_own_write), describe = OWN_WRITES }
   end
 
   return {
@@ -129,8 +137,8 @@ function M.tools(opts)
       display = display("write file", {}, { kind = "receipt", text = "file written", fields = tool_display.fields {} }),
       context = FOLDERS, permission = approval.Default,
       approval = {
-        ReadOnly = { decide = { approval.denied, NO_WRITES }, describe = approval.read_only_rejection(NO_WRITES) },
-        Default = { decide = decide_write, describe = tool.nothing },
+        ReadOnly = read_only,
+        Default = { decide = of_write_args(opts.decide_write), describe = tool.nothing },
       },
       prepare = tool.nothing, cancel = opts.cancel,
       execute = function(args, call) opts.invoke(call, "write_file", write_args(args)) end,

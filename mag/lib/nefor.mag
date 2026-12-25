@@ -1,11 +1,11 @@
 // The convenience import for workflow authors: import nefor.{...} selects any
 // of these names. Each is declared, with its description, in the module it is
 // taken from below; every other nefor.* module is an internal detail.
+import nefor.agent.{}
+import nefor.answer.{}
 import nefor.llm.{}
-import nefor.turn.{}
 import nefor.nudges.{}
-import nefor.options.{}
-import nefor.actors.{}
+import nefor.turn.{}
 import nefor.artifact.{}
 import nefor.branch.{}
 import nefor.contracts.{}
@@ -54,8 +54,7 @@ let wrap = nefor.branch.wrap
 // nefor.contracts: what agents and commands take and return.
 type TextAnswer = nefor.contracts.TextAnswer
 type ProviderInput = nefor.contracts.ProviderInput
-type ProviderError = nefor.contracts.ProviderError
-type AgentErrorReason = nefor.contracts.AgentErrorReason
+type Failure = nefor.contracts.Failure
 type AgentError = nefor.contracts.AgentError
 type ToolApprovalPolicy = nefor.contracts.ToolApprovalPolicy
 type Toolset = nefor.contracts.Toolset
@@ -98,30 +97,24 @@ let tools = nefor.tools.tools
 let read_only_tools = nefor.toolsets.read_only
 let general_tools = nefor.toolsets.general
 
-// nefor.actors: building agent nodes, for a configuration's agent module.
-type OptionalReasoningEffort = nefor.actors.OptionalReasoningEffort
-let reasoning_effort = nefor.actors.reasoning_effort
-let no_reasoning_effort = nefor.actors.no_reasoning_effort
-type ModelProfile = nefor.actors.ModelProfile
-let model_profile = nefor.actors.model_profile
-type CompactionThresholds = nefor.actors.CompactionThresholds
-type CompactionPolicy = nefor.actors.CompactionPolicy
-let disabled_compaction = nefor.actors.disabled_compaction
-type ResolvedModel = nefor.actors.ResolvedModel
-type AuthoredModel = nefor.actors.AuthoredModel
-type AgentConfig<M> = nefor.actors.AgentConfig<M>
-let agent = nefor.actors.agent
-type ModelPorts = nefor.actors.ModelPorts
-let llm = nefor.actors.llm
-let round_edge = nefor.llm.round_edge
-let prompt_projection = nefor.llm.prompt_projection
+// nefor.agent: agents, for a configuration's own agent module.
+type Model = nefor.llm.Model
+type FixedModel = nefor.llm.FixedModel
+type AgentConfig = nefor.agent.AgentConfig
+let agent = nefor.agent.agent
+let agent_with_ports = nefor.agent.agent_with_ports
+
+// The nodes that an agent is made of, for loops of another shape.
+let llm = nefor.llm.llm
+type LlmToolCall = nefor.llm.ToolCall
+type LlmToolCalls = nefor.llm.ToolCalls
 let nudges = nefor.nudges.nudges
-type NudgeTiming = nefor.nudges.NudgeTiming
-let nudges_until_completion = nefor.nudges.nudges_until_completion
-let options = nefor.options.options
-type PersonNudge = nefor.turn.PersonNudge
-type Cancelled = nefor.turn.Cancelled
-type Round = nefor.turn.Round
+type NudgesConfig = nefor.nudges.NudgesConfig
+let agent_tools = nefor.tools.agent_tools
+type ToolResult = nefor.tools.ToolResult
+type WorkflowResult = nefor.turn.WorkflowResult
+let task = nefor.answer.task
+let check = nefor.answer.check
 type GenerationSelection = nefor.turn.GenerationSelection
 
 // Named graph authoring. edge and edge_into take port names; they are not

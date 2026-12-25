@@ -11,7 +11,7 @@ use serde_json::{json, Value};
 
 use crate::check::checked_program;
 use crate::compile::{Compiled, Job, Refusal};
-use crate::execute::{apply_overlay, read_about};
+use crate::execute::read_about;
 use crate::host_ports::HostPorts;
 use crate::lines::Lines;
 use crate::nodes::NodeTypes;
@@ -171,10 +171,7 @@ impl Service {
 
     /// Starts a run. It is answered when that ends, or at once when it cannot start.
     fn execute(&mut self, from: &str, body: &Body) -> Result<(), String> {
-        let mut program = self.program_of(body)?;
-        if let Some(overlay) = body.get("params_overlay").and_then(Value::as_object) {
-            apply_overlay(from, Arc::make_mut(&mut program), overlay)?;
-        }
+        let program = self.program_of(body)?;
         let binding = match body.get("host_binding") {
             None => None,
             Some(Value::String(binding)) if !binding.is_empty() => Some(binding.as_str()),

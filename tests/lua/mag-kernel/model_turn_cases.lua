@@ -50,32 +50,30 @@ local function receipts(reject)
 end
 
 local absent = { present = false, value = "" }
-local function prompt(id, occurrence, control, thresholds)
-  local input = control or { constructor = "Left", value = id }
-  if occurrence then
-    input = { constructor = "Begin", value = { occurrence = occurrence, turn_id = id,
-      selection = { provider = "mock", model = "test", reasoning_effort = absent, provider_options = {} },
-      messages = { { content = id, submission_ids = { id }, delivery_id = absent,
-        input_cause = absent, authored_prompt = absent } } } }
-  end
+-- Something reaches the node. Without a `control` that is a prompt of the person.
+local function prompt(id, occurrence, control, compaction_policy)
+  local input = control or { constructor = "Begin", value = { occurrence = occurrence or 1, turn_id = id,
+    selection = { provider = "mock", model = "test", reasoning_effort = absent, provider_options = {} },
+    messages = { { content = id, submission_ids = { id }, delivery_id = absent,
+      input_cause = absent, authored_prompt = absent } } } }
   receive { kind = "mag.model_turn", run_id = "run", node_id = "model", firing_id = id,
-    context = { conversation_id = "root", scope = "run-scope" }, input = input,
-    params = { system = "", tools = thresholds and { "echo" } or {}, tool_approval_policy = { constructor = "Default" },
-      live_report = occurrence ~= nil, cancelled = true, provider = "mock", model = "test", model_profile = absent,
-      reasoning_effort = absent, provider_options = {}, compaction_policy = thresholds or { constructor = "Disabled" } } }
+    context = { conversation_id = "root", scope = "run-scope", model_snapshot = {
+      profiles = { current = {} }, compaction_policy = compaction_policy or { kind = "Disabled" } } },
+    input = input, params = { model_profile = "current", tools = { "echo" },
+      tool_approval_policy = { constructor = "Default" } } }
 end
 
--- The one value that the node gave: a report of `occurrence` that says `name`, or what is
--- on the wire of that name.
+-- The one value that the node gave: the calls of tools, or what the report of `occurrence`
+-- says, whose constructor is `name`.
 local function terminal(id, occurrence, name)
   local done = only("graph.node.done")
   assert(done.firing_id == id and #done.outputs == 1)
   local output = done.outputs[1]
-  if not occurrence then
-    assert(output.wire == "nefor.llm." .. name, output.wire)
+  if name == "ToolCalls" then
+    assert(output.wire == "nefor.model.ToolCalls", output.wire)
     return output.value
   end
-  assert(output.wire == "nefor.llm.Report" and output.value[1] == occurrence)
+  assert(output.wire == "nefor.model.Report" and output.value[1] == (occurrence or 1))
   local report = output.value[2]
   assert(report.constructor == name, report.constructor)
   return report.value
@@ -104,8 +102,8 @@ local function complete(request, result)
 end
 
 local function failed(id)
-  local result = terminal(id, nil, "Finished")
-  assert(result.constructor == "Error" and result.value.reason.constructor == "ProviderError")
+  local result = terminal(id, nil, "Settled")
+  assert(result.constructor == "Error" and result.value.constructor == "Failed")
 end
 
 function cases.reject_input()
@@ -133,7 +131,7 @@ function cases.late_completion()
   complete(request)
   assert(#published == count)
   receipts()
-  assert(terminal("first", nil, "Finished").constructor == "Ok")
+  assert(terminal("first", nil, "Settled").constructor == "Ok")
   count = #published
   complete(request)
   assert(#published == count)
@@ -168,7 +166,7 @@ function cases.retire()
   assert(#published == count)
   complete(fresh)
   receipts()
-  assert(terminal("first", nil, "Finished").constructor == "Ok")
+  assert(terminal("first", nil, "Settled").constructor == "Ok")
 end
 
 local function steer()
@@ -183,7 +181,7 @@ function cases.final_steer()
     complete(request, ending == "error" and { finish_reason = "error", error = "failed" } or nil)
     steer()
     receipts()
-    assert(terminal("first", nil, "Finished").constructor == (ending == "error" and "Error" or "Ok"))
+    assert(terminal("first", nil, "Settled").constructor == (ending == "error" and "Error" or "Ok"))
     published, cursor = {}, 0
     steer()
     prompt("next")
@@ -202,7 +200,7 @@ function cases.final_steer()
 end
 
 function cases.bad_feedback()
-  local thresholds = { constructor = "Thresholds", value = { soft_percent = 60, step_percent = 10, hard_percent = 90 } }
+  local thresholds = { soft_percent = 60, step_percent = 10, hard_percent = 90 }
   for _, mixed in ipairs({ false, true }) do
     receive = new_actor()
     published, cursor = {}, 0
@@ -226,7 +224,7 @@ function cases.bad_feedback()
     local null = nefor.json.decode("null")
     local wrong = nefor.json.mark_array({ { id = "wrong", name = "echo",
       origin = {constructor="Standalone", value=null}, settlement = {constructor="Unanswered", value="rejected"} } })
-    prompt("feedback", nil, { constructor = "Right", value = { feedback = { executor="tools", firing_id="bad", results = wrong }, following = {} } })
+    prompt("feedback", nil, { constructor = "Results", value = { executor = "tools", firing_id = "bad", results = wrong } })
     assert(table.remove(published, 1).diagnostic.kind == "unused_tool_results")
     assert(#published == 1 and published[1].fact.kind == "turn_failed")
     receipts(mixed and "turn_failed" or nil)
@@ -261,32 +259,29 @@ function cases.failure()
     assert(fact.detail.error.code == "delivery" and fact.detail.duration_ms == 31)
     assert(fact.detail.text == nil and fact.detail.provider_context == nil and fact.detail.result == nil)
     receipts()
-    local result = terminal("A", nil, "Finished")
-    assert(result.constructor == "Error" and result.value.reason.value.message == "lost")
+    local result = terminal("A", nil, "Settled")
+    assert(result.constructor == "Error" and result.value.value.message == "lost")
     published, cursor = {}, 0
   end
 end
 
 function cases.interruption()
-  for _, live in ipairs({ false, true }) do
+  for _, as_event in ipairs({ false, true }) do
     receive = new_actor()
-    local a, b
-    if live then a, b = 41, 42 end
-    local ending = live and "Settled" or "Finished"
-    prompt("A", a)
+    prompt("A", 41)
     receipts()
     local first = only(provider.invoke_requested.kind)
     published, cursor = {}, 0
-    prompt("B", b)
+    prompt("B", 42)
     assert(#published == 0)
-    if live then observe(first, { event = "interrupted", message = "lost" })
+    if as_event then observe(first, { event = "interrupted", message = "lost" })
     else complete(first, { finish_reason = "interrupted", error = "lost" }) end
     for _, body in ipairs(published) do
       assert(body.kind ~= provider.invoke_requested.kind and body.kind ~= "graph.node.done")
     end
     receipts()
-    local failure = terminal("A", a, ending)
-    assert(failure.constructor == "Error" and failure.value.reason.constructor == "ProviderError")
+    local failure = terminal("A", 41, "Settled")
+    assert(failure.constructor == "Error" and failure.value.constructor == "Failed")
     local second = only(provider.invoke_requested.kind)
     assert(second.request_id ~= first.request_id and second.conversation_id == first.conversation_id)
     published, cursor = {}, 0
@@ -294,7 +289,7 @@ function cases.interruption()
     assert(#published == 0)
     complete(second)
     receipts()
-    assert(terminal("B", b, ending).constructor == "Ok")
+    assert(terminal("B", 42, "Settled").constructor == "Ok")
     published, cursor = {}, 0
   end
 end
@@ -310,16 +305,7 @@ end
 
 function cases.cancel_mixed_batch()
   receive = new_actor()
-  local released
-  local inbox = require("nodes.nudges").new(function(done)
-    released = done.outputs[1]
-  end)
-  local function put(tag, value)
-    inbox { kind = "graph.node.nudges", run_id = "run", node_id = "inbox", firing_id = tag,
-      params = {}, input = { constructor = tag, value = value } }
-  end
-  put("Prompt", "hello")
-  prompt("first", nil, { constructor = "Left", value = released.value }, { constructor = "Disabled" })
+  prompt("first")
   receipts()
   local request = only(provider.invoke_requested.kind)
   complete(request, { finish_reason = "tool_calls", tool_calls = {
@@ -341,12 +327,10 @@ function cases.cancel_mixed_batch()
   receive { kind = "tool.result", id = "A", output = "completed A" }
   receive { kind = "graph.node.cancel", run_id = "run", node_id = "model", reason = "interrupt" }
   local origin = { constructor = "Conversation", value = request.conversation_id }
-  put("Results", { executor = "tools", firing_id = "batch", results = {
+  prompt("results", nil, { constructor = "Results", value = { executor = "tools", firing_id = "batch", results = {
     { id = "A", name = "echo", origin = origin, settlement = { constructor = "Returned", value = "A" } },
-    { id = "B", name = "echo", origin = origin, settlement = { constructor = "Interrupted", value = "interrupt" } },
-  } })
-  assert(released.wire == "nefor.nudges.Resume")
-  prompt("feedback", nil, { constructor = "Right", value = released.value }, { constructor = "Disabled" })
+    { id = "B", name = "echo", origin = origin, settlement = { constructor = "Unanswered", value = "refused" } },
+  } } })
   receipts()
   local settled = {}
   for _, body in ipairs(published) do
@@ -358,8 +342,8 @@ function cases.cancel_mixed_batch()
   end
   assert(#settled == 2)
   assert(settled[1].exchange_id == exchanges.A and settled[1].result == "completed A")
-  assert(settled[2].exchange_id == exchanges.B and settled[2].error == "interrupt")
-  assert(terminal("feedback", nil, "Cancelled").reason == "interrupt")
+  assert(settled[2].exchange_id == exchanges.B and settled[2].error == "refused")
+  assert(terminal("results", nil, "Cancelled").reason == "interrupt")
 end
 
 function cases.stop_queued()
@@ -388,32 +372,6 @@ function cases.stop_queued()
   assert(terminal("A", 21, "Settled").constructor == "Ok")
   published = { results[2] }
   assert(terminal("B", 22, "Cancelled").reason == "skip")
-end
-
-function cases.queued_begin_options()
-  receive = new_actor()
-  prompt("A", 31)
-  receipts()
-  local first = only(provider.invoke_requested.kind)
-  published, cursor = {}, 0
-  prompt("B", 32)
-  local next = { provider = "mock", model = "next", reasoning_effort = absent, provider_options = {} }
-  prompt("options", nil, { constructor = "Options", value = next })
-  gave_nothing("options")
-  published, cursor = {}, 0
-  complete(first)
-  receipts()
-  local second = only(provider.invoke_requested.kind)
-  assert(second.model == "next", "queued Begin kept the model from before Options")
-end
-
-function cases.options()
-  receive = new_actor()
-  prompt("invalid", nil, { constructor = "Options", value = {
-    provider = "mock", model = "", reasoning_effort = absent, provider_options = {} } })
-  local failure = terminal("invalid", nil, "Finished")
-  assert(failure.constructor == "Error" and failure.value.reason.value.message == "model must be a non-empty string")
-  assert(#published == 1)
 end
 
 function cases.stream()
@@ -466,7 +424,6 @@ end
 
 function cases.unreadable_calls()
   receive = new_actor()
-  local disabled = { constructor = "Disabled" }
   local conversation_id
   local function answer(arguments)
     local request = only(provider.invoke_requested.kind)
@@ -476,21 +433,21 @@ function cases.unreadable_calls()
       tool_calls = { { id = "call", name = "echo", arguments = arguments } } })
     receipts()
   end
-  prompt("A", nil, nil, disabled)
+  prompt("A")
   receipts()
   for _ = 1, MAX_INVALID_ANSWERS - 1 do answer('{"text": ') end
   -- One that can be read starts the count again.
   answer("{}")
   assert(#terminal("A", nil, "ToolCalls").calls == 1)
   published, cursor = {}, 0
-  prompt("B", nil, { constructor = "Right", value = { following = {}, feedback = { executor = "tools", firing_id = "batch",
+  prompt("B", nil, { constructor = "Results", value = { executor = "tools", firing_id = "batch",
     results = { { id = "call", name = "echo", origin = { constructor = "Conversation", value = conversation_id },
-      settlement = { constructor = "Unanswered", value = "nobody was there" } } } } } }, disabled)
+      settlement = { constructor = "Unanswered", value = "nobody was there" } } } } })
   receipts()
   for _ = 1, MAX_INVALID_ANSWERS do answer('{"text": ') end
-  local result = terminal("B", nil, "Finished")
+  local result = terminal("B", nil, "Settled")
   assert(result.constructor == "Error")
-  local message = result.value.reason.value.message
+  local message = result.value.value.message
   assert(message:find(MAX_INVALID_ANSWERS .. " times in a row", 1, true) and message:find("invalid JSON arguments for echo", 1, true), message)
   for _, body in ipairs(published) do assert(body.kind ~= provider.invoke_requested.kind) end
 end
@@ -508,7 +465,7 @@ function cases.retry()
   complete(request, result)
   complete(request, result)
   receipts()
-  local answer = terminal("A", nil, "Finished")
+  local answer = terminal("A", nil, "Settled")
   assert(answer.constructor == "Ok" and answer.value == "replacement")
   only(provider.invoke_requested.kind)
   local discarded, retries, usage = 0, 0, 0

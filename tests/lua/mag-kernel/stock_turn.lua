@@ -20,8 +20,15 @@ return function(settlements, specs, kind, canonical_test_handle)
       return sent
     end,
   }, { wire_open = function() return true end })
-  local actors = require("nodes")(mag, "actions", registered,
-    { result_bytes = 32 * 1024, round_bytes = 96 * 1024, invalid_answers = 5 })
+  local actors = require("nodes")(mag, {
+    actions = "actions", registered_tools = registered,
+    limits = { result_bytes = 32 * 1024, round_bytes = 96 * 1024, invalid_answers = 5 },
+    system_prompt = function(config) return config.system end,
+    agent_folder = function(run_id, node_id)
+      return nefor.fs.data_root() .. "/" .. run_id .. "/" .. node_id:match("^[^.]+")
+    end,
+    project_notice = function(folder) return "Skills of " .. folder end,
+  })
   local queue
   local function enqueue(payload, target)
     assert(target == nil, "expected a broadcast")

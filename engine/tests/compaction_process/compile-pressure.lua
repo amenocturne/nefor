@@ -4,7 +4,6 @@ local function emit(body)
 end
 local roots = {MAG .. "/lib", ROOT.."/mag/lib", ROOT.."/examples/nefor-agent/mag/lib"}
 local events = {}
-local assistant_id
 local function finish(result, code)
   local f = assert(io.open(DIR.."/result.json", "w"))
   f:write(nefor.json.encode{events=events,result=result}); f:close()
@@ -19,14 +18,8 @@ actor.spawn{name="test-driver",receive_msg=function(entry)
   if kind == "conversation.provider.event" then
     -- Keep only the identity, event, and text; the terminal graph result is recorded separately.
     events[#events+1] = {from=env.from,body={kind=kind,request_id=b.request_id,event=b.event,text=b.text}}
-  elseif kind == "conversation.fact.recorded" and b.event.kind == "message_started" and b.event.role == "assistant" then
-    assert(not assistant_id, "duplicate assistant message")
-    assistant_id = b.event.message_id
-  elseif kind == "conversation.fact.recorded" and b.event.kind == "content_chunk_appended" then
-    if b.event.message_id ~= assistant_id or b.event.chunk.kind ~= "text" then return end
-    events[#events+1] = {from=env.from,body={kind=kind,event=b.event}}
   elseif kind == "mag.pong" or kind == "mag.error" or kind == "mag.loaded" or kind == "mag.run_result"
-      or kind == "conversation.provider.invoke.request" then
+      or kind == "conversation.provider.invoke" then
     events[#events+1] = {from=env.from,body=b}
   end
 
@@ -34,7 +27,7 @@ actor.spawn{name="test-driver",receive_msg=function(entry)
     emit{kind="mag.load",id="initialize",source_dir=DIR,entry="program.mag",module_roots=roots}
   elseif kind == "mag.loaded" and b.in_reply_to == "initialize" then
     emit{kind="mag.execute",id="execute",run_id="pressure",run_name="pressure",session_id="test-session",principal="lead",artifact=b.artifact,model_snapshot={provider="gpt",model="gpt-test",compaction_policy={kind="Disabled"},profiles={worker={provider="gpt",model="gpt-test",compaction_policy={kind="Disabled"}}}}}
-  elseif kind == "conversation.provider.invoke.request" then
+  elseif kind == "conversation.provider.invoke" then
     emit{kind="mag.build",id="held-build",project_root=DIR,entry="program.mag",module_roots=roots,cache_dir=DIR.."/cache",no_cache=true}
     emit{kind="mag.build",id="sibling-build",project_root=DIR.."/sibling",entry="program.mag",module_roots=roots,cache_dir=DIR.."/cache",no_cache=true}
     emit{kind="mag.load",id="sibling-load",source_dir=DIR,entry="program.mag",module_roots=roots}

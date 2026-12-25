@@ -96,14 +96,29 @@ end
 
 local ENDINGS = { completed = true, failed = true, error = true, cancelled = true, lost = true }
 
+-- What the model has answered, as one message of the conversation, goes with the end of the
+-- answer. The calls come one by one before it.
+local function gather_answer(request, body)
+  if body.kind == "retry" then request.calls = {} end
+  if body.kind == "tool_call" then
+    request.calls[#request.calls + 1] = { id = body.id, name = body.name, arguments = body.arguments }
+  elseif body.kind == "completed" then
+    body.message = { role = "assistant", content = body.text or "", tool_calls = nefor.json.mark_array(request.calls),
+      provider_context = body.provider_context }
+  end
+end
+
 -- Model requests, from the invocation to the last event about it.
 local function model_requests(provider)
   local name = provider.name
-  -- By request ID: `id`, `conversation_id` and `model`; `running`, what the client
-  -- returned; `charged`, the accounts it has a charge on; `counted`, its token counts
-  -- until it completes; `streamed`, whether this attempt has said something; and
-  -- `cancelled`. A cancelled request stays until it has ended, because its charge can still
-  -- arrive.
+  -- By request ID, what is known of each:
+  --   id, conversation_id, model
+  --   running     what the client returned
+  --   charged     the accounts it has a charge on
+  --   counted     its token counts, until it completes
+  --   calls       the tool calls of the answer so far
+  --   streamed    whether this attempt has said something
+  --   cancelled   it stays until it has ended, because its charge can still arrive
   local open = {}
   local registered_tools = {} -- the gate's, by name
   local requests = {}
@@ -125,6 +140,7 @@ local function model_requests(provider)
           message = "Provider delivery failed; prior effects are unknown" } }
     end
     measure_context(request, body)
+    gather_answer(request, body)
     if body.kind == "completed" then provider.accounts.require_charge(request) end
     report(request, body)
     if body.failure_message then
@@ -137,7 +153,7 @@ local function model_requests(provider)
   function requests.start(body)
     if body.provider ~= name then return end
     local id = body.request_id
-    local request = { id = id, conversation_id = body.conversation_id, model = body.model, charged = {} }
+    local request = { id = id, conversation_id = body.conversation_id, model = body.model, charged = {}, calls = {} }
     local function refuse(code, message)
       report(request, { kind = "failed", error = { code = code, message = message }, message = message })
     end

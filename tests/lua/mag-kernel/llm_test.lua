@@ -13,18 +13,10 @@ local function find_kind(msgs, kind)
   return nil
 end
 
-local function count_kind(messages, kind)
-  local count = 0
-  for _, message in ipairs(messages) do
-    if message.kind == kind then count = count + 1 end
-  end
-  return count
-end
-
--- Selection changes at the next provider round, not at conversation creation.
+-- Each prompt brings the choice of a model, and the turn before it goes on with its own.
 package.path = _repo_root .. "/examples/nefor-agent/?.lua;" .. package.path
 local stock = require("nodes.model_turn")
-local function generation_selection_with_compaction(tokens, same_turn)
+local function each_turn_has_its_model(tokens)
   local json = nefor.json
   local cid = "generation:conversation"
   local reader = require("libs.conversation-manager").new()
@@ -38,16 +30,11 @@ local function generation_selection_with_compaction(tokens, same_turn)
     assert_eq(pair.model, "new")
   end
   local receive = stock.new(function(body)
-    if same_turn and body.provider == "q" and (body.kind == "conversation.provider.invoke.request"
-        or body.kind == "conversation.compaction.prepare.request") then
-      assert_eq(count_kind(recorded, "generation_pair_selected"), 1, "preflight and invoke wait for pair receipt")
-    end
     commands[#commands + 1] = json.decode(json.encode(body))
   end, { read = true }, require("libs.model-context").new { result_bytes = 32 * 1024, round_bytes = 96 * 1024 })
-  local params = { provider = "p", model = "old", conversation_id = cid, tools = { "read" },
-    live_report = false, model_profile = { present = false, value = "" },
-    reasoning_effort = { present = true, value = "low" }, tool_approval_policy = { constructor = "Default" },
-    compaction_policy = { constructor = "Thresholds", value = { soft_percent = 60, step_percent = 10, hard_percent = 90 } } }
+  local params = { model_profile = "current", tools = { "read" }, tool_approval_policy = { constructor = "Default" } }
+  local context_of_run = { scope = "fixture/run", conversation_id = cid, model_snapshot = { profiles = { current = {} },
+    compaction_policy = { soft_percent = 60, step_percent = 10, hard_percent = 90 } } }
   local accepted, compact
   local function manager(body)
     runtime.receive_msg({ origin = "step", payload = json.encode({ type = "event", from = "mag-model-turn", ts = "test", body = body }) })
@@ -82,8 +69,13 @@ local function generation_selection_with_compaction(tokens, same_turn)
   end
   local function input(id, kind, value)
     receive(json.decode(json.encode({ kind = "mag.model_turn", run_id = "run", node_id = "model", firing_id = id,
-      params = params, context = { scope = "fixture/run" }, input = { constructor = kind, value = value } })))
+      params = params, context = context_of_run, input = { constructor = kind, value = value } })))
     pump()
+  end
+  local absent = { present = false, value = "" }
+  local function prompt(id, occurrence, selection)
+    input(id, "Begin", { turn_id = id, occurrence = occurrence, selection = selection, messages = { { content = id,
+      submission_ids = json.mark_array({}), delivery_id = absent, input_cause = absent, authored_prompt = absent } } })
   end
   local function provider_requests(n)
     assert_eq(#requests, n)
@@ -94,76 +86,53 @@ local function generation_selection_with_compaction(tokens, same_turn)
       request_id = request.request_id, conversation_id = cid, result = result })
     pump()
   end
-  local function tool_round(request, prompt, usage)
-    local id = "call-" .. prompt
+  local function tool_round(request, firing, usage)
+    local id = "call-" .. firing
     reply(request, { tool_calls = {{ id = id, name = "read", arguments = {} }},
       latest_response_usage = usage and { kind = "completed_response", total_tokens = usage } })
-    assert_eq(done[prompt].wire, "nefor.llm.ToolCalls")
-    assert_eq(done[prompt].value.calls[1].id, id)
+    assert_eq(done[firing].wire, "nefor.model.ToolCalls")
+    assert_eq(done[firing].value.calls[1].id, id)
     receive({ kind = "gate.tool.invoke", id = id, name = "read", invocation = { capability_id = id,
       run_id = "run", actor_id = "tools", model_actor_id = "model", conversation_id = cid,
       tool_slot = { firing_id = id, index = 1 } } })
     receive({ kind = "tool.result", id = id, output = "ok" })
-    input(id, "Right", { feedback = { executor = "tools", firing_id = id, results = json.mark_array({{
+    input(id, "Results", { executor = "tools", firing_id = id, results = json.mark_array({{
       id = id, name = "read", origin = { constructor = "Conversation", value = cid },
-      settlement = { constructor = "Returned", value = id } }}) },
-      following = json.mark_array({}) })
+      settlement = { constructor = "Returned", value = id } }}) })
   end
-  input("A", "Left", "A")
-  if not same_turn then input("B", "Left", "B") end
+  manager({ kind = "conversation.fact.append", fact = { event_id = "created", conversation_id = cid, kind = "created",
+    provenance = { provider = "p", model = "old" } } })
+  prompt("A", 1, { provider = "p", model = "old", reasoning_effort = { present = true, value = "low" }, provider_options = {} })
+  prompt("B", 2, { provider = "q", model = "new", reasoning_effort = absent, provider_options = { mode = "exact" } })
   local first = provider_requests(1)
-  local selection = { provider = "q", model = "new", reasoning_effort = { present = false, value = "" },
-    provider_options = { mode = "exact" } }
-  input("options", "Options", selection)
-  assert_eq(done.options, "nothing")
-  assert(not done.A and not done.B)
-  provider_requests(1)
-  input("invalid", "Options", { provider = "r", model = "", reasoning_effort = selection.reasoning_effort, provider_options = {} })
-  assert_eq(done.invalid.wire, "nefor.llm.Finished")
-  assert_eq(done.invalid.value.constructor, "Error")
-  assert_eq(done.invalid.value.value.reason.constructor, "ProviderError")
-  local diagnostic = assert(done.invalid.value.value.reason.value.message)
-  provider_requests(1)
-  selection.provider_options.mode = "changed input"
-  assert_eq(first.provider, "p")
   assert_eq(first.model, "old")
   assert_eq(first.reasoning_effort, "low")
-  assert_eq(count_kind(recorded, "generation_pair_selected"), 0, "Options leaves the active request unchanged")
   tool_round(first, "A")
   local continued = provider_requests(2)
   assert(continued.request_id ~= first.request_id)
-  assert_eq(continued.provider, "q")
-  assert_eq(continued.model, "new")
-  assert_eq(continued.reasoning_effort, nil)
-  assert_eq(continued.provider_options.mode, "exact")
+  assert_eq(continued.provider, "p")
+  assert_eq(continued.model, "old")
   local history = reader:context(cid).messages
   assert_eq(history[#history].tool_call_id, "call-A")
   assert(not done.B and not done["call-A"])
-  if same_turn then
-    tool_round(continued, "call-A", tokens)
-    assert(not done["call-call-A"])
-  else
-    receive({ kind = "graph.node.signal", run_id = "run", node_id = "model", name = "steer",
-      message = { text = "only for A" } })
-    pump()
-    provider_requests(2)
-    reply(continued, { text = "A done" })
-    assert_eq(done["call-A"].wire, "nefor.llm.Finished")
-    assert_eq(done["call-A"].value.value, "A done")
-    local queued = provider_requests(3)
-    assert_eq(queued.provider, "q")
-    assert_eq(queued.model, "new")
-    assert_eq(queued.reasoning_effort, nil)
-    assert_eq(queued.provider_options.mode, "exact")
-    history = reader:context(cid).messages
-    assert_eq(history[#history].content, "B")
-    tool_round(queued, "B", tokens)
-    for _, message in ipairs(reader:context(cid).messages) do
-      assert(message.content ~= "only for A", "terminal steer cannot restart A or leak into B")
-    end
+  receive({ kind = "graph.node.signal", run_id = "run", node_id = "model", name = "steer",
+    message = { text = "only for A" } })
+  pump()
+  provider_requests(2)
+  reply(continued, { text = "A done" })
+  assert_eq(done["call-A"].wire, "nefor.model.Report")
+  assert_eq(done["call-A"].value[2].value.value, "A done")
+  local queued = provider_requests(3)
+  changed_pair(queued)
+  assert_eq(queued.reasoning_effort, nil)
+  assert_eq(queued.provider_options.mode, "exact")
+  history = reader:context(cid).messages
+  assert_eq(history[#history].content, "B")
+  tool_round(queued, "B", tokens)
+  for _, message in ipairs(reader:context(cid).messages) do
+    assert(message.content ~= "only for A", "terminal steer cannot restart A or leak into B")
   end
-  local invocation = same_turn and 3 or 4
-  local answer = same_turn and "A done" or "B done"
+  local invocation, answer = 4, "B done"
 
   local function context(provider, name)
     return reader:context(cid, { provider = provider, model = name })
@@ -207,61 +176,15 @@ local function generation_selection_with_compaction(tokens, same_turn)
     assert_eq(context("p", "old").compaction, nil)
     reply(request, { text = answer })
   end
-  local finished = done[same_turn and "call-call-A" or "call-B"]
-  assert_eq(finished.wire, "nefor.llm.Finished")
-  assert_eq(finished.value.value, answer)
+  local finished = done["call-B"]
+  assert_eq(finished.wire, "nefor.model.Report")
+  assert_eq(finished.value[2].value.value, answer)
   provider_requests(invocation)
-  if same_turn then
-    assert_eq(count_kind(recorded, "generation_pair_selected"), 1)
-    local selected = find_kind(recorded, "generation_pair_selected")
-    changed_pair(selected)
-    local function check_turn(snapshot)
-      assert_eq(#snapshot.turns, 1)
-      local opening = snapshot.turns[1].provenance
-      for _, provenance in ipairs({ snapshot.provenance, opening }) do
-        assert_eq(provenance.provider, "p")
-        assert_eq(provenance.model, "old")
-      end
-      assert_eq(selected.actor_id, opening.actor_id)
-      assert_eq(selected.run_id, opening.run_id)
-      changed_pair(snapshot.turns[1].generation_pair)
-    end
-    check_turn(reader:peek(cid))
-    local replay = require("libs.conversation-manager").new()
-    local binding = tokens < 90 and "context_notice_appended" or "context_compaction_requested"
-    assert_eq(count_kind(recorded, binding), 1)
-    for _, event in ipairs(recorded) do
-      if event.kind == binding then
-        changed_pair(event)
-        assert_eq(event.turn_id, assert(selected.turn_id))
-        -- At the identical history and watermark, only the selected pair is valid.
-        local function reject_pair(provider, model_name)
-          local wrong = json.decode(json.encode(event))
-          wrong.sequence, wrong.provider, wrong.model = nil, provider, model_name
-          local appended, failure = replay:append(wrong)
-          assert_eq(appended, nil)
-          assert_eq(failure.code, tokens < 90 and "stale_notice_binding" or "stale_compaction_binding")
-          assert_eq(replay:peek(cid).last_sequence, event.sequence - 1)
-        end
-        reject_pair("p", "old")
-        reject_pair("p", "new")
-        reject_pair("q", "old")
-      end
-      local applied, failure = replay:apply_recorded(event)
-      assert(applied, failure and failure.code)
-    end
-    check_turn(replay:peek(cid))
-  end
-  return diagnostic
 end
 
-local notice_error = generation_selection_with_compaction(81)
-local compact_error = generation_selection_with_compaction(95)
-local same_turn_notice = generation_selection_with_compaction(81, true)
-local same_turn_checkpoint = generation_selection_with_compaction(95, true)
-for _, diagnostic in ipairs({ notice_error, compact_error, same_turn_notice, same_turn_checkpoint }) do
-  assert(diagnostic:find("model must be a non-empty string", 1, true), diagnostic)
-end
+each_turn_has_its_model(81)
+each_turn_has_its_model(95)
+
 -- A resumed process restarts run numbering, so the same scope and sequence meet
 -- an already stored conversation; only the run id tells the two apart.
 local function usage_of_resumed_request()
@@ -299,14 +222,12 @@ local function usage_of_resumed_request()
       end
     end
   end
-  local params = { provider = "p", model = "m", conversation_id = cid, tools = {}, root_conversation = true,
-    live_report = false, model_profile = { present = false, value = "" },
-    reasoning_effort = { present = false, value = "" }, tool_approval_policy = { constructor = "Default" },
-    compaction_policy = { constructor = "Disabled", value = json.decode("null") } }
+  local params = { model_profile = "current", tools = {}, tool_approval_policy = { constructor = "Default" } }
+  local snapshot = { profiles = { current = {} }, compaction_policy = { kind = "Disabled" } }
   local function process(run_id, firing)
     receive = stock.new(function(body) commands[#commands + 1] = json.decode(json.encode(body)) end, {})
     receive(json.decode(json.encode({ kind = "mag.model_turn", run_id = run_id, node_id = "model", firing_id = firing,
-      params = params, context = { scope = "r1", session_id = "session", conversation_id = cid },
+      params = params, context = { scope = "r1", session_id = "session", conversation_id = cid, model_snapshot = snapshot },
       input = { constructor = "Begin", value = { turn_id = "turn-" .. firing, occurrence = 1,
         selection = { provider = "p", model = "m", reasoning_effort = { present = false, value = "" }, provider_options = {} },
         messages = {{ content = firing, submission_ids = json.mark_array({}), delivery_id = { present = false, value = "" },
@@ -319,7 +240,7 @@ local function usage_of_resumed_request()
     manager(answer)
     receive(answer)
     pump()
-    assert_eq(done[firing].wire, "nefor.llm.Finished", json.encode(done[firing]))
+    assert_eq(done[firing].wire, "nefor.model.Report", json.encode(done[firing]))
     return request
   end
   local first, second = process("run-before-restart", "a"), process("run-after-restart", "b")

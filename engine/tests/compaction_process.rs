@@ -52,28 +52,17 @@ fn run_case_with_resume(case: &str, resume: bool) -> (PathBuf, Value, Vec<Value>
         format!("{preamble}dofile(ROOT..'/engine/tests/compaction_process/{init}.lua')\n"),
     )
     .unwrap();
-    let mut source =
-        fs::read_to_string(root.join("engine/tests/compaction_process/program.mag")).unwrap();
+    let mut source = include_str!("compaction_process/lead.mag");
     if case == "compile-pressure" {
-        source = source.replace("[\"echo\"]", "[]");
+        source = include_str!("compaction_process/worker.mag");
         fs::write(dir.join("broken.mag"), "let =").unwrap();
         project_manifest_fifo(&dir);
         let sibling = dir.join("sibling");
         fs::create_dir(&sibling).unwrap();
-        fs::write(sibling.join("program.mag"), &source).unwrap();
+        fs::write(sibling.join("program.mag"), source).unwrap();
         fs::write(sibling.join("mag.toml"), "version = 1\n").unwrap();
     } else if case == "authored-cancel" {
-        source = include_str!("../../examples/nefor-agent/mag/lead.mag").to_owned();
-    } else if case == "tool-batch" {
-        source = include_str!("compaction_process/tool-batch.mag").to_owned();
-    } else if case == "structured" {
-        source = format!(
-            "type Reply {{answer:String}}\n{}",
-            source.replace(
-                "agent<Unit, String, TextAnswer>",
-                "agent<Unit, String, Reply>"
-            )
-        );
+        source = include_str!("../../examples/nefor-agent/mag/lead.mag");
     }
     fs::write(dir.join("program.mag"), source).unwrap();
     let run = |phase: &str| {
@@ -321,14 +310,14 @@ fn assert_pairing(messages: &[Value]) {
     assert_eq!(calls, paired, "incomplete tool pairing");
 }
 
-fn assert_worker_tool_batches(case: &str, events: &[Value]) {
+fn assert_tool_batches(case: &str, events: &[Value]) {
     use serde_json::json;
 
-    const CALLS: &str = "nefor.llm.ToolCalls";
+    const CALLS: &str = "nefor.model.ToolCalls";
     let mut batches = Vec::new();
     for event in events {
         let body = &event["body"];
-        if body["kind"] != "mag.arrival" || body["from"] != "worker.llm" || body["wire"] != CALLS {
+        if body["kind"] != "mag.arrival" || body["from"] != "model" || body["wire"] != CALLS {
             continue;
         }
         assert_eq!(body["value"]["kind"], CALLS, "{case}");
@@ -349,10 +338,9 @@ fn assert_worker_tool_batches(case: &str, events: &[Value]) {
         "missing" => vec![],
         "hard" | "partial" => vec![empty],
         "soft" | "disabled" | "unsupported" | "cancel" => vec![empty, sibling],
-        "structured" => vec![empty.clone(), sibling, empty],
         _ => unreachable!(),
     };
-    assert_eq!(batches, expected, "{case}: ordered worker ToolCalls");
+    assert_eq!(batches, expected, "{case}: ordered ToolCalls");
 }
 
 #[test]
@@ -386,11 +374,6 @@ fn a_later_provider_failure_keeps_the_delivered_notice() {
 }
 
 #[test]
-fn structured_output_survives_compaction() {
-    check_production_compaction("structured");
-}
-
-#[test]
 fn cancelled_compaction_does_not_commit_late() {
     check_production_compaction("cancel");
 }
@@ -407,7 +390,7 @@ fn check_production_compaction(case: &str) {
     };
     if case != "missing" && case != "cancel" {
         assert_eq!(
-            terminal["result"]["value"]["constructor"],
+            terminal["turn"]["value"]["constructor"],
             if case == "partial" { "Error" } else { "Ok" },
             "typed outcome"
         );
@@ -420,7 +403,7 @@ fn check_production_compaction(case: &str) {
     );
     assert_barriers(&result);
     let events = result["events"].as_array().unwrap();
-    assert_worker_tool_batches(case, events);
+    assert_tool_batches(case, events);
     for event in events {
         let body = &event["body"];
         if body["kind"] == "conversation.compaction.prepared"
@@ -445,7 +428,7 @@ fn check_production_compaction(case: &str) {
         .collect();
     let compact_count = native.iter().filter(|e| e["kind"] == "compact").count();
     let requests: Vec<_> = native.iter().filter(|e| e["kind"] == "request").collect();
-    if ["soft", "hard", "structured"].contains(&case) {
+    if ["soft", "hard"].contains(&case) {
         assert_eq!(commits.len(), 1, "{}: canonical COMMIT", dir.display());
         assert_eq!(compact_count, 1, "coalesced native operation");
         let last = &requests[requests.len() - 1]["body"]["request"];
@@ -472,7 +455,7 @@ fn check_production_compaction(case: &str) {
                 !serde_json::to_string(frozen).unwrap().contains("self1"),
                 "batch excluded from frozen prefix"
             );
-            assert_eq!(requests.len(), if case == "soft" { 3 } else { 4 });
+            assert_eq!(requests.len(), 3);
         } else {
             assert_eq!(requests.len(), 2);
             assert!(facts
@@ -664,82 +647,6 @@ fn rewind_publishes_no_history_and_keeps_its_prefix_after_a_restart() {
     assert!((1..1024).contains(&bytes), "rewind_bytes: {bytes}");
 }
 
-#[test]
-fn authored_tool_batch_reaches_real_gate_with_selected_model_context() {
-    let (_, witness, native) = run_case("tool-batch");
-    assert_eq!(native[0]["body"]["request"]["model"], "gpt-test");
-    assert_eq!(native[1]["body"]["request"]["model"], "gpt-changed");
-    let events = witness["events"].as_array().unwrap();
-    let generation = events
-        .iter()
-        .filter(|event| event["body"]["kind"] == "conversation.provider.invoke.request")
-        .nth(1)
-        .unwrap();
-    let request = &generation["body"];
-    let invokes: Vec<_> = events
-        .iter()
-        .filter(|event| event["body"]["kind"] == "tool-gate.tool.invoke")
-        .map(|event| &event["body"])
-        .collect();
-    assert_eq!(invokes.len(), 3);
-    for (index, call) in invokes.iter().enumerate() {
-        assert_eq!(call["allowlist"], serde_json::json!(["echo"]));
-        assert_eq!(
-            call["request_local_tools"],
-            serde_json::json!(["self_compact"])
-        );
-        assert_eq!(call["from"], "execute");
-        assert_eq!(call["approval_policy"], "ReadOnly");
-        let invocation = &call["invocation"];
-        assert_eq!(invocation["conversation_id"], request["conversation_id"]);
-        assert_ne!(invocation["conversation_id"], Value::Null);
-        assert_eq!(invocation["provider"], "gpt");
-        assert_eq!(invocation["model"], "gpt-changed");
-        assert_eq!(invocation["actor_id"], "execute");
-        assert_eq!(invocation["run_id"], "acceptance");
-        assert_eq!(invocation["session_id"], "test-session");
-        assert_eq!(invocation["capability_id"], call["id"]);
-        assert_eq!(invocation["tool_slot"]["index"], index + 1);
-    }
-    let prepared: Vec<_> = events
-        .iter()
-        .map(|event| &event["body"])
-        .filter(|body| body["kind"] == "test-tools.tool.prepare")
-        .collect();
-    assert_eq!(prepared.len(), 2);
-    for (prepare, call) in prepared.iter().zip(&invokes) {
-        assert_eq!(prepare["caller_id"], call["id"]);
-        assert_eq!(prepare["invocation"], call["invocation"]);
-    }
-    let replies: Vec<_> = events
-        .iter()
-        .map(|event| &event["body"])
-        .filter(|body| {
-            body["kind"] == "tool.result" && invokes.iter().any(|call| call["id"] == body["id"])
-        })
-        .filter_map(|body| body["output"].as_str())
-        .collect();
-    assert_eq!(replies, ["second reply", "first reply"]);
-    assert_eq!(
-        witness["result"]["status"], "completed",
-        "{}",
-        witness["result"]
-    );
-    let results = witness["result"]["result"]["value"]["results"]
-        .as_array()
-        .unwrap();
-    assert_eq!(results.len(), 3);
-    assert_eq!(results[0]["id"], "first");
-    assert_eq!(results[0]["output"], "first reply");
-    assert_eq!(results[1]["id"], "second");
-    assert_eq!(results[1]["output"], "second reply");
-    assert_eq!(results[2]["id"], "rejected");
-    assert!(results[2]["error"]
-        .as_str()
-        .unwrap()
-        .contains("self_compact"));
-}
-
 fn project_manifest_fifo(dir: &std::path::Path) -> PathBuf {
     let path = dir.join("mag.toml");
     let fifo = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).unwrap();
@@ -848,7 +755,7 @@ fn provider_stream_and_settlement_progress_during_held_mag_build() {
     assert!(built < sibling_built && sibling_built < sibling_loaded && sibling_loaded < failed);
     assert_eq!(&outcome["result"], syntax);
 
-    let invokes = matching("conversation.provider.invoke.request");
+    let invokes = matching("conversation.provider.invoke");
     assert_eq!(invokes.len(), 1);
     let request = &invokes[0]["body"]["request_id"];
     assert!(request.is_string());
@@ -863,15 +770,12 @@ fn provider_stream_and_settlement_progress_during_held_mag_build() {
         .collect();
     assert_eq!(terminal.len(), 1);
     assert_eq!(&terminal[0]["body"]["request_id"], request);
-    let facts = matching("conversation.fact.recorded");
     assert_eq!(deltas.len(), 300);
-    assert_eq!(facts.len(), deltas.len());
     let mut answer = String::new();
-    for (i, (delta, fact)) in deltas.iter().zip(facts).enumerate() {
+    for (i, delta) in deltas.iter().enumerate() {
         let text = format!("{:04}:{}\n", i + 1, "x".repeat(256));
         assert_eq!(&delta["body"]["request_id"], request);
         assert_eq!(delta["body"]["text"], text);
-        assert_eq!(fact["body"]["event"]["chunk"]["data"], text);
         answer.push_str(&text);
     }
     assert_eq!(run["result"]["value"]["value"], answer);

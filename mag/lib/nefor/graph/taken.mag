@@ -73,7 +73,6 @@ let walked: fn(Walk, Transform) -> Walk = |walk, step| => match step {
   },
   case Unit(_) => replaced(walk),
   case EmptyList(_) => replaced(walk),
-  case EmptyNudgeRound(_) => replaced(walk),
 }
 
 let chosen: fn(Walk, Choice) -> Walk = |walk, choice| =>

@@ -48,6 +48,7 @@ end
 --   binaries, classifier  the paths of the programs
 --   folder                where nefor was started
 --   projects_have_skills  the gate then says in which project an agent works
+--   folder_of(call)       the folder of the agent that makes this call
 function M.new(opts)
   local names, settings, folder = opts.names, opts.settings, opts.folder
   local actors, gate = {}, nil
@@ -86,7 +87,7 @@ function M.new(opts)
     actions = actions,
     gate = names.gate,
     limits = settings.limits,
-    prepared_writes = require("runtime.write_folders").new(folder, settings.write_folders),
+    prepared_writes = require("runtime.write_folders").new(folder, settings.write_folders, opts.folder_of),
     before_dispatch = announce_folder,
     file_replies = file_replies,
   }

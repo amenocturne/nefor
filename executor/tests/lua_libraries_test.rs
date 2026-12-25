@@ -22,3 +22,8 @@ fn a_provider_counts_what_its_accounts_have_used() {
 fn a_provider_request_carries_one_history_and_its_media_once_after_rewind() {
     lua_file::run("provider_wire_test.lua");
 }
+
+#[test]
+fn everybody_who_reads_the_bus_has_the_same_conversation() {
+    lua_file::run("conversation_history_test.lua");
+}

@@ -1,14 +1,11 @@
 // What a tools node gives: how each of its calls ended, with the id of the reply
 // and not the reply itself.
 
-// Returned, Started and Failed carry the id of the call's tool.result. Started
-// is a workflow still running, whose one WorkflowResult comes later. An
-// interrupted or unanswered call has no tool.result, so its error travels here.
+// Returned and Failed carry the id of the call's tool.result. An unanswered call has
+// none, so its error travels here.
 type Settlement =
   | Returned(String)
-  | Started(String)
   | Failed(String)
-  | Interrupted(String)
   | Unanswered(String)
 type Origin = Conversation(String) | Standalone(Unit)
 type ToolReference {origin: Origin, id: String, name: String, settlement: Settlement}

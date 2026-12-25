@@ -1,7 +1,0 @@
-import nefor.llm as model_nodes
-import nefor.turn.{Projection}
-
-let project_answer: NamedNode = {
-  let node = model_nodes.prompt_projection<Result<AgentError, TextAnswer>>("project-answer")
-  subgraph(node, [whole_input("in", node)], [whole_output("out", node)])
-}

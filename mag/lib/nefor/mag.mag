@@ -20,7 +20,6 @@ type Assembly {
   slot: Int,
   path: List<Int>,
 }
-type RoundTransform {feedback: TypeDescriptor, round: TypeDescriptor}
 type Transform =
   | Unit(TypeDescriptor)
   | Project(Projection)
@@ -28,7 +27,6 @@ type Transform =
   | Unpack(AdtTransform)
   | Assemble(Assembly)
   | EmptyList(TypeDescriptor)
-  | EmptyNudgeRound(RoundTransform)
 
 // ---- The graph ----
 

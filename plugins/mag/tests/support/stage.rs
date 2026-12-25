@@ -11,6 +11,9 @@ use crate::program::{answer, answer_to, example_nodes, Event, Mag};
 
 pub(crate) const SHELL: &str = "graph.node.shell_script";
 pub(crate) const EXEC: &str = "graph.node.process_exec";
+/// A node asks a provider. `messages` are only what is new, and the stage adds the whole
+/// `conversation`, as the provider sends it to its model.
+pub(crate) const ASKED: &str = "conversation.provider.invoke";
 
 pub(crate) struct Stage {
     mag: Mag,
@@ -18,7 +21,7 @@ pub(crate) struct Stage {
     events: RefCell<Vec<Event>>,
     /// Requests to the provider and calls of tools that wait for an answer.
     pending: RefCell<HashMap<String, Event>>,
-    _data: tempfile::TempDir,
+    pub(crate) data: tempfile::TempDir,
 }
 
 /// The program with the node types of the example, and one that only tests use.
@@ -57,7 +60,7 @@ impl Stage {
             nodes: ExampleNodes::new("table", data.path(), |_| tools.map(spec).to_vec()),
             events: RefCell::default(),
             pending: RefCell::default(),
-            _data: data,
+            data,
         }
     }
 
@@ -75,11 +78,14 @@ impl Stage {
             } else if row["event"]["from"] != "conversation-manager" {
                 self.events.borrow_mut().push(event.clone());
             }
-            if event["kind"] == "conversation.provider.invoke.request" {
+            if event["kind"] == ASKED {
                 let delivered = row["delivered"].as_array().unwrap();
-                self.wait_for(&event["request_id"], event);
                 assert_eq!(delivered.len(), 1, "{row}");
                 assert_eq!(delivered[0]["request_id"], event["request_id"]);
+                let mut events = self.events.borrow_mut();
+                let asked = events.last_mut().unwrap();
+                asked.insert("conversation".into(), delivered[0]["messages"].clone());
+                self.wait_for(&event["request_id"], asked);
             }
             for line in row["to_mag"].as_array().into_iter().flatten() {
                 answers.extend(self.to_mag(&line["body"]));
@@ -150,26 +156,35 @@ impl Stage {
         }
     }
 
-    /// The provider's answer to a request.
-    pub(crate) fn provide(&self, request: &Event, result: Value) -> Vec<Event> {
-        let event = json!({"kind": "conversation.provider.event", "event": "completed",
-            "provider": request["provider"], "conversation_id": request["conversation_id"],
-            "request_id": request["request_id"], "result": result});
-        self.act("conversation-manager", &event)
+    /// The answer of the model: a text, or calls of tools `{id, name, arguments}`.
+    pub(crate) fn say(&self, request: &Event, text: &str) {
+        self.model_answers(
+            request,
+            json!({"role": "assistant", "content": text, "tool_calls": []}),
+        );
     }
 
-    /// The same, for a request whose model then answers `run`.
-    pub(crate) fn provide_to(&self, run: &str, request: &Event, result: Value) {
-        let answers = self.provide(request, result);
-        let [answer] = &answers[..] else {
-            panic!("expected one answer: {answers:?}")
-        };
-        assert_eq!(answer["run_id"], run);
-        let outputs = answer["outputs"].as_array().unwrap();
-        assert!(outputs.iter().all(|output| {
-            let wire = output["wire"].as_str().unwrap();
-            wire.starts_with("nefor.llm.")
-        }));
+    pub(crate) fn call(&self, request: &Event, calls: Value) {
+        self.model_answers(
+            request,
+            json!({"role": "assistant", "content": "", "tool_calls": calls}),
+        );
+    }
+
+    fn model_answers(&self, request: &Event, message: Value) {
+        let heard = self.provider_says(request, "completed", message);
+        assert!(heard, "nobody waits for {request:?}");
+    }
+
+    /// How a request ended. Whether a node still waited for it.
+    pub(crate) fn provider_says(&self, request: &Event, event: &str, message: Value) -> bool {
+        self.pending
+            .borrow_mut()
+            .remove(request["request_id"].as_str().unwrap());
+        let event = json!({"kind": "conversation.provider.event", "event": event,
+            "provider": request["provider"], "conversation_id": request["conversation_id"],
+            "request_id": request["request_id"], "message": message});
+        !self.act("provider", &event).is_empty()
     }
 
     /// The result of a tool call. Whether a node still waited for it.
@@ -177,7 +192,7 @@ impl Stage {
         if self.pending.borrow_mut().remove(id).is_none() {
             return false;
         }
-        let mut body = json!({"kind": "tool.result", "id": id, "result": result});
+        let mut body = json!({"kind": "tool.result", "id": id, "output": result});
         if let Some(delivery) = delivery {
             body["completion_delivery"] = json!(delivery);
         }
@@ -198,19 +213,6 @@ impl Stage {
             "termination": {"constructor": constructor, "value": {key: termination[key]}},
         });
         self.mag.done(&answer(step, "nefor.process.Result", value))
-    }
-
-    /// Answers a request of a node, whatever it is for.
-    pub(crate) fn reply(&self, call: &Event, value: Value, delivery: Option<&str>) {
-        let taken = match call["kind"].as_str().unwrap() {
-            SHELL => self.finish_shell(call, &value),
-            "conversation.provider.invoke.request" => {
-                self.provide(call, value);
-                true
-            }
-            _ => self.tool_result(call["id"].as_str().unwrap(), &value, delivery),
-        };
-        assert!(taken, "nobody waits for {call:?}");
     }
 }
 
@@ -236,20 +238,13 @@ pub(crate) fn provider_request(events: &[Event]) -> &Event {
 
 /// The only request to a provider among `events`.
 pub(crate) fn request_to<'a>(events: &'a [Event], provider: &str) -> &'a Event {
-    let mut requests = events
-        .iter()
-        .filter(|e| e["kind"] == "conversation.provider.invoke.request");
+    let mut requests = events.iter().filter(|e| e["kind"] == ASKED);
     let request = requests
         .next()
         .unwrap_or_else(|| panic!("missing request: {events:?}"));
     assert_eq!(request["provider"], provider);
     assert!(requests.next().is_none());
     request
-}
-
-/// Whether a model gave this value on the wire `nefor.llm.<name>`.
-pub(crate) fn turn_output(e: &Event, name: &str) -> bool {
-    e["kind"] == "mag.arrival" && e["wire"] == format!("nefor.llm.{name}")
 }
 
 /// The first shell step sent to the config, or the one for `node`.
@@ -269,5 +264,5 @@ pub(crate) fn tool_invoke<'a>(events: &'a [Event], name: &str) -> &'a Event {
 
 /// Whether a node asks for something that the test has to answer.
 pub(crate) fn dispatched(e: &Event) -> bool {
-    e["kind"] == "tool.invoke" || e["kind"] == "conversation.provider.invoke.request"
+    e["kind"] == "tool.invoke" || e["kind"] == ASKED
 }

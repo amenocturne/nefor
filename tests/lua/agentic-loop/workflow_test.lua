@@ -136,8 +136,8 @@ local function recorded(message) records { kind = "message_started", delivery_id
 local OK = { constructor = "Settled", value = { constructor = "Ok", value = "answer" } }
 local CANCELLED = { constructor = "Cancelled", value = { reason = "interrupted by user" } }
 local function provider_error(message)
-  return { constructor = "Settled", value = { constructor = "Error", value = {
-    reason = { constructor = "ProviderError", value = { message = message } } } } }
+  return { constructor = "Settled", value = { constructor = "Error",
+    value = { constructor = "Failed", value = { code = "failed", message = message } } } }
 end
 
 -- The end of a turn comes in two halves: MAG says how, the conversation that.

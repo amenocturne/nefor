@@ -105,7 +105,7 @@ function M.new(limits)
     return head_of(text, head) .. tail_of(text, limits.result_bytes - head), #text
   end
 
-  local function fit(entries, keep_values)
+  local function fit(entries)
     local texts, sizes, shown = {}, {}, {}
     for i, entry in ipairs(entries) do
       texts[i] = as_text(entry.value)
@@ -115,15 +115,14 @@ function M.new(limits)
     for i, size in ipairs(sizes) do wanted[i] = math.min(size, limits.result_bytes) end
     local budgets = share_out(wanted, limits.round_bytes)
     for i, entry in ipairs(entries) do
-      if keep_values and sizes[i] <= budgets[i] then shown[i] = entry.value
-      else shown[i] = render(texts[i], budgets[i], entry.output_path, sizes[i]) end
+      shown[i] = render(texts[i], budgets[i], entry.output_path, sizes[i])
     end
     return shown, budgets
   end
 
-  -- What the model reads of each entry. With `keep_values`, a value that fits stays a value.
-  function context.project(entries, keep_values)
-    return (fit(entries, keep_values))
+  -- What the model reads of each entry.
+  function context.project(entries)
+    return (fit(entries))
   end
 
   -- The same for results of tools, some of which can be images: those stay as they are, and

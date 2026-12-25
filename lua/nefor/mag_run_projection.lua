@@ -126,6 +126,7 @@ end
 -- What a node says of the actors and nodes in it.
 local function sum_up(node, run)
   local actors = run.nodes
+  local only_holds_others = #node.children > 0 and #(node.declared.members or {}) == 0
   for _, id in ipairs(node.declared.members or {}) do
     if actors[id] then node.members[#node.members + 1] = { id = id, node = actors[id] } end
   end
@@ -135,13 +136,13 @@ local function sum_up(node, run)
   end
   local activity = (run.group_activity or {})[node.key] or {}
   node.active_ms, node.active_since_ms = activity.active_ms or 0, activity.active_since_ms
-  if #node.children > 0 then
+  -- One with actors of its own, such as an agent, has parts that may never be needed.
+  if only_holds_others then
     node.status = status_of_children(node.children)
-    node.display_count = #node.children
   else
     node.status = node.declared.status or status_of_actors(node.members, run)
-    node.display_count = #node.members
   end
+  node.display_count = #node.children > 0 and #node.children or #node.members
   node.display_count = node.declared.display_count or node.display_count
   node.declared = nil
 end

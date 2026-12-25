@@ -1,6 +1,5 @@
--- What a model is told, as messages for its conversation: prompts, nudges and what
--- the tools returned.
-local causes = require("nefor.conversation_protocol").input_cause
+-- What a model is told, as messages for its conversation: prompts and what the tools
+-- returned.
 local facts = require("libs.conversation-facts")
 local image_media = require("nefor.image_media")
 
@@ -12,28 +11,13 @@ local function optional(field)
   if field.present then return field.value end
 end
 
--- Add nudges after `messages`, the results of the tools of the same round. One
--- request has room for so much: the results and what the workflows of the nudges
--- returned share it, so a long one is cut. What the person said is never cut.
-function M.with_nudges(messages, nudges, model_context)
-  local entries, entry_of = {}, {}
+-- The results of the tools of one round get the room that one request has for them. The
+-- conversation keeps a result whole, with the room it had.
+local function share_room(messages, model_context)
+  local entries = {}
   for i, message in ipairs(messages) do entries[i] = facts.tool_context_entry(message) end
-  for i, nudge in ipairs(nudges) do
-    if nudge.constructor == "InternalAsyncCompletion" then
-      entries[#entries + 1] = { value = nudge.value.text, output_path = optional(nudge.value.output_path) }
-      entry_of[i] = #entries
-    end
-  end
-  local shortened, budgets = model_context.project_tool_contents(entries)
-  -- The conversation keeps a result whole, with the room it had.
+  local _, budgets = model_context.project_tool_contents(entries)
   for i, message in ipairs(messages) do message.context_budget = budgets[i] end
-  for i, nudge in ipairs(nudges) do
-    local said = nudge.value
-    messages[#messages + 1] = entry_of[i]
-      and { role = "user", content = said.before .. shortened[entry_of[i]] .. said.after,
-        input_cause = causes.internal_async_completion }
-      or { role = "user", content = said.text }
-  end
   return messages
 end
 
@@ -43,23 +27,11 @@ local function from_host(prompt)
     authored_prompt = optional(prompt.authored_prompt) }
 end
 
-local on = {}
-
 -- What the person wrote, from the lead's host (lua/libs/agentic-loop).
-function on.Begin(start)
+function M.of_person(prompts)
   local messages = {}
-  for i, prompt in ipairs(start.messages) do messages[i] = from_host(prompt) end
+  for i, prompt in ipairs(prompts) do messages[i] = from_host(prompt) end
   return messages
-end
-on.Steer = on.Begin
-
-function on.Left(text) return { { role = "user", content = text } } end
-function on.Messages(value) return value.messages end
-function on.Followup(nudges, model_context) return M.with_nudges({}, nudges, model_context) end
-
--- The prompt a firing brings.
-function M.of(firing, model_context)
-  return on[firing.input.constructor](firing.input.value, model_context)
 end
 
 local function of_result(result, model_context)
@@ -80,22 +52,8 @@ local function of_result(result, model_context)
   return message
 end
 
--- A round's replies in the order of its calls. The draft of a typed answer has given some of
--- them, by the place of the call; the others are the results of the tools.
-function M.in_call_order(calls, draft_replies, results)
-  local replies, next_result = {}, 1
-  for i in ipairs(calls) do
-    replies[i] = draft_replies[i]
-    if not replies[i] then
-      replies[i], next_result = results[next_result], next_result + 1
-    end
-  end
-  return replies
-end
-
--- The results of a turn's calls and the nudges that came with them, or an error
--- when they aren't the results of those calls: then the graph is wired wrong.
-function M.of_results(calls, results, nudges, model_context)
+-- The results of a turn's calls, or an error when they aren't the results of those calls: then the graph is wired wrong.
+function M.of_results(calls, results, model_context)
   local messages = {}
   for i, call in ipairs(calls) do
     if results[i].id ~= call.id or results[i].name ~= call.name then
@@ -103,7 +61,7 @@ function M.of_results(calls, results, nudges, model_context)
     end
     messages[i] = of_result(results[i], model_context)
   end
-  return M.with_nudges(messages, nudges, model_context)
+  return share_room(messages, model_context)
 end
 
 return M

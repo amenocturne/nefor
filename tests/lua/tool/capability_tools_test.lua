@@ -411,6 +411,23 @@ end
 
 -- === Writes that a person or a rule allows ===
 
+do -- in its own folder an agent may always write, wherever a link in the path leads
+  fresh { prepared_writes = { cwd = "/tree", decide = function() return "denied", "outside" end,
+    own_folder = function(call) return call.invocation and call.invocation.run_id == "run" and "/runs/run/agent/" or nil end } }
+  local function decides(id, policy, run_id, resolved)
+    says("tool-gate", { kind = "basic-tools.tool.prepare", id = id, file_approval_id = id .. " outer", name = "write_file",
+      approval_policy = policy, invocation = { run_id = run_id }, args = { path = "answer.json", new_string = "1" } })
+    files.says { id = id, output = { handle = "handle", resolved = resolved } }
+    return last("tool.prepared", id).decision
+  end
+  for _, policy in ipairs { "ReadOnly", "Default" } do
+    eq(decides(policy .. " own", policy, "run", "/runs/run/agent/answer.json"), "safe")
+    eq(decides(policy .. " outside", policy, "run", "/runs/run/other/answer.json"), "denied")
+    eq(decides(policy .. " beside", policy, "run", "/runs/run/agent2/answer.json"), "denied")
+    eq(decides(policy .. " nobody", policy, "elsewhere", "/runs/run/agent/answer.json"), "denied")
+  end
+end
+
 do -- the program looks up the destination, the decision is about that, and MAG says when it is written
   local decision = "unsure"
   fresh { prepared_writes = { cwd = "/tree", decide = function(path)

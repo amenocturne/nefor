@@ -11,9 +11,8 @@ local M = {
 }
 
 local PRIVATE = {
-  ["mag.model_turn"] = true, ["graph.node.nudges"] = true, ["graph.node.completion_nudges"] = true,
-  ["graph.node.adapter"] = true, ["graph.node.run_tool"] = true,
-  ["mag.schema_result"] = true, -- what MAG says about the type of an answer
+  ["mag.model_turn"] = true, ["graph.node.run_tool"] = true,
+  ["graph.node.task"] = true, ["graph.node.llm"] = true, ["graph.node.nudges"] = true, ["graph.node.tools"] = true,
 }
 
 -- Whether the firings of this kind, and their answers, stay off the bus.

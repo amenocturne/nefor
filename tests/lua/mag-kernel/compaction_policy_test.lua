@@ -77,14 +77,7 @@ assert(snapshot.copy({provider="p",model="m",compaction_policy=disabled,profiles
 assert(snapshot.copy({provider="p",model="m",compaction_policy=disabled,profiles={worker={provider="p",model="m",compaction_policy=nefor.json.decode("null")}}}) == nil)
 print("compaction pure policy assertions passed")
 
-assert(policy.lower(nil) == nil)
-assert(policy.lower(nefor.json.decode("null")) == nil)
 assert(policy.self_eligibility(policy.validate(disabled),state,{kind="supported",provider="p",model="m",history_id="m1"}) == nil)
-assert(policy.lower({constructor="Thresholds"}) == nil)
-assert(policy.lower({constructor="Thresholds",value=nefor.json.decode("null")}) == nil)
-assert(policy.lower({constructor="Disabled",value={}}) == nil)
-assert(policy.lower({constructor="Disabled",value=nefor.json.decode("null")}).kind == "Disabled")
-assert(policy.lower({constructor="Thresholds",value={soft_percent=60,step_percent=10,hard_percent=90}}).kind == "Thresholds")
 local options = {nested={value="preserved"}}
 local source = {provider="p",model="m",compaction_policy=disabled,provider_options=options,profiles={worker={provider="p",model="m",provider_options=options,compaction_policy={soft_percent=60,step_percent=10,hard_percent=90}}}}
 local copy = assert(snapshot.copy(source))

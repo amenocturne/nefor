@@ -60,7 +60,11 @@ fn work_until(checks: &str, provider_down: Option<u32>) -> (Value, Vec<Value>) {
     let seen = nefor.exec(&["--one-shot", "--json", "--permission-mode", "yolo", "go"]);
     let (_, result) = completed(&seen.answer());
     let asked: Vec<Value> = serde_json::from_str(&nefor.read("asked.json")).unwrap();
-    let asked = asked.iter().map(|task| task["value"].clone()).collect();
+    let value_of = |task: &Value| {
+        let task: Value = serde_json::from_str(task.as_str().unwrap()).unwrap();
+        task["value"].clone()
+    };
+    let asked = asked.iter().map(value_of).collect();
     (result["value"].clone(), asked)
 }
 

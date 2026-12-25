@@ -114,7 +114,7 @@ function M.call_started(state, msg, now_ms)
     return { capabilities = with(run.capabilities, { [id] = call }) }
   end)
   -- What a model is asked isn't shown, only what it answers.
-  if msg.kind == provider_protocol.invoke_requested.kind then return state end
+  if msg.kind == provider_protocol.generate.kind then return state end
   return did(state, call.run_id, call.actor_id, "capability",
     { kind = "tool_call", value = { id = id, name = msg.name, arguments = msg.args } }, now_ms, call)
 end
@@ -202,19 +202,11 @@ function M.tool_result_ref(run, actor_id, firing_id, index)
   end
 end
 
--- The list of results in what arrived: a tools node sends it, and the inbox of an agent
--- passes it on.
-local function results_in(arrival)
-  local value = arrival.value.value
-  if arrival.wire == "generic-tool.ToolHandle" then return value end
-  if arrival.wire == "nefor.nudges.Resume" then return value.feedback end
-end
-
--- Those results, and by their place in the list where to find each. Nothing when no model
--- read any of them.
+-- The results in what arrived, and by their place in the list where to find each. Nothing
+-- when no model read any of them.
 function M.model_results(run, arrival)
-  local list = results_in(arrival)
-  if not list then return nil end
+  if arrival.wire ~= "generic-tool.ToolHandle" then return nil end
+  local list = arrival.value.value
   local refs = {}
   for index in ipairs(list.results) do
     refs[index] = M.tool_result_ref(run, list.executor, list.firing_id, index)
@@ -241,7 +233,7 @@ function M.source_content(node, actor_id)
 end
 
 -- Whether an agent among these actors has answered but isn't done, because a workflow it
--- started still runs: its inbox passed on neither the answer nor more work.
+-- started still runs: its nudges node passed on neither the answer nor more work.
 function M.waits(run, actor_ids)
   local waits = false
   for _, actor_id in ipairs(actor_ids) do
@@ -268,27 +260,29 @@ end
 
 -- === Agents ===
 --
--- An agent is several actors whose names begin with its own (`group`): agent.entry gives the
--- task to agent.llm, and so on.
+-- An agent is several actors whose names begin with its own (`group`): agent.task says what
+-- agent.llm is asked, agent.nudges how its turn ended, and so on (mag/lib/nefor/agent.mag).
+
+local ENDED = { ["nefor.nudges.Final"] = true, ["nefor.nudges.Failed"] = true, ["nefor.nudges.Cancelled"] = true }
 
 -- What the agent answered, or why the workflow ended before it did.
 function M.agent_result(run, group)
-  local output = run.nodes[group .. ".llm"].last_output
-  if output and output.wire == "nefor.llm.Finished" then
-    return with(output, { value = output.value.value })
+  local check, nudges = run.nodes[group .. ".check"], run.nodes[group .. ".nudges"]
+  local checked = check and check.last_output
+  if checked and checked.value.value.constructor == "Right" then
+    return with(checked, { value = checked.value.value.value })
   end
+  local last = nudges and nudges.last_output
+  if last and not check and ENDED[last.wire] then return with(last, { value = last.value.value }) end
   local failure = run.failure
   if failure and (failure.from == group or failure.from:sub(1, #group + 1) == group .. ".") then return failure end
 end
 
--- The first message the agent was sent. Its content is a text, or a value together with its
--- type.
+-- What the agent was told to do.
 function M.agent_assignment(run, group)
-  local entry = run.nodes[group .. ".entry"]
-  local task = entry and entry.outputs["nefor.turn.Projection"]
-  if not task then return nil end
-  local content = task.value.value.messages[1].content
-  return with(task, { value = type(content) == "table" and content.value or content })
+  local task = run.nodes[group .. ".task"]
+  local told = task and task.outputs["nefor.task.Out"]
+  return told and with(told, { value = told.value.value })
 end
 
 return M

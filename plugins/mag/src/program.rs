@@ -131,11 +131,6 @@ pub(crate) enum Transform {
     /// Waits, in one slot of a product, for the values of the others.
     Assemble(Assembly),
     EmptyList(Type),
-    /// Makes tool results the round of a turn that nothing followed.
-    EmptyNudgeRound {
-        feedback: Type,
-        round: Type,
-    },
 }
 
 #[derive(Debug, Clone, Deserialize)]

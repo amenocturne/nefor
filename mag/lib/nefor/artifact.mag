@@ -3,7 +3,6 @@
 import nefor.basics.{is_empty}
 import nefor.graph.{Actor, Graph, Node, edge, graph as graph_of, output}
 import nefor.graph.check.{first_found, graph_problems, unreachable_problems, wiring_problems}
-import nefor.graph.feedback.{feedback_problems}
 import nefor.graph.flat.{flat}
 import nefor.graph.steps.{with_paths}
 import nefor.mag.{
@@ -24,8 +23,6 @@ let compile: fn(fn(Graph) -> Graph) -> Artifact = |build| => {
     graph.messages,
   )
   let problems = first_found([
-    // Tools without a way back to their model lead nowhere as well, and this says more.
-    |_| => feedback_problems(graph.actors, graph.routes),
     |_| => unreachable_problems(built),
     |_| => wiring_problems(graph.actors, graph.routes, starts, graph.result),
   ])

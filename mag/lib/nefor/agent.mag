@@ -1,0 +1,173 @@
+// Agents. An agent is three nodes and the edges between them:
+//
+//                     ┌────────┐ Out      ┌─────┐ ToolCalls  ┌───────┐
+//   Prompt, Nudge ──> │        │ ───────> │ llm │ ─────────> │ tools │
+//                     │ nudges │ <─────── └─────┘            └───────┘
+//                     │        │  Final, Failed, Cancelled       │
+//                     │        │ <───────────────────────────────┘
+//                     └────────┘  Results, Notice, WorkflowResult
+//                         │
+//                         └─> Final, Failed, Cancelled
+//
+// The results come back to the same llm node, so it goes on with the same conversation. A
+// workflow doesn't use this module directly: a configuration wraps 'agent' in a module that
+// names its own models (examples/nefor-agent/mag/lib/agents.mag).
+import core.types.{Either, Option, Result}
+import nefor.answer.{answers_in_text, check, task}
+import nefor.basics.{==, distinct, is_empty, type_of}
+import nefor.branch.{branch_unnamed, on, wrap}
+import nefor.contracts.{AgentError, TextAnswer, Toolset}
+import nefor.graph.{Node, actor_ids, boundary, input_with_steps, logical_node, port_of}
+import nefor.graph.named.{NamedNode, edge, input_of, input_port, output_of, output_port}
+import nefor.graph.ports.{network}
+import nefor.graph.steps.{pack_as}
+import nefor.llm.{Model}
+import nefor.llm as llm_node
+import nefor.loop.{repeat}
+import nefor.mag.{BoundaryLeaf, LogicalNode, Transform}
+import nefor.node.{combined, rename}
+import nefor.nudges.{NudgesConfig}
+import nefor.nudges as nudges_node
+import nefor.tools.{agent_tools}
+import nefor.workflow.{>>>, identity}
+
+// What one agent is. 'role' names a prompt of the configuration, and 'system' are the agent's
+// own instructions, which follow it. The toolset is the tools that it may call, together with
+// the approval policy its calls are decided under. An agent whose answer doesn't have the type
+// O hears what is wrong with it, at most 'corrections' times.
+type AgentConfig {
+  model: Model,
+  role: Option<String>,
+  system: String,
+  toolset: Toolset,
+  corrections: Int,
+}
+
+type Answer<O> = Result<AgentError, O>
+
+// Receives an I as its task and gives Ok(O), or Error(AgentError) when it ends without a
+// result. With O = TextAnswer that is what the agent says at the end. A value of any other
+// type the agent writes into a file, with write_file like any other file.
+//
+// An agent whose toolset has the tool that starts workflows (nefor.toolsets) also gets the
+// results of those it starts, and isn't done while one of them runs.
+let agent<I, O>: fn(String, AgentConfig) -> Node<I, Answer<O>> = |id, config| => {
+  let told = rename("task", task<I, O>(str(id, ".task")))
+  let answering: Node<String, Answer<O>> = if answers_in_text<O>() then one_task<O>(id, config) else {
+    correcting<O>(id, config)
+  }
+  shown_as_one(id, told >>> answering)
+}
+
+// The agent and the check of its answer, over and over until the answer has the type. Left
+// is what the agent hears of its answer, and Right how it ended.
+type Corrected<O> = Either<String, Answer<O>>
+
+let correcting<O>: fn(String, AgentConfig) -> Node<String, Answer<O>> = |id, config| => {
+  let toolset = with_write_file(config.toolset)
+  let writing = one_task<TextAnswer>(id, assoc(config, "toolset", toolset))
+  let ended = wrap<Answer<O>, Corrected<O>>("Right")
+  let checking: Node<TextAnswer, Corrected<O>> =
+    rename("check", check<O>(str(id, ".check"))) >>> branch_unnamed("", [
+      on("Left", wrap<String, Corrected<O>>("Left")),
+      on("Right", wrap<O, Answer<O>>("Ok") >>> ended),
+    ])
+  let once: Node<String, Corrected<O>> = writing >>> branch_unnamed("", [
+    on("Error", wrap<AgentError, Answer<O>>("Error") >>> ended),
+    on("Ok", checking),
+  ])
+  repeat(id, Option.Some(config.corrections), once) >>> branch_unnamed("", [
+    on("Left", wrap<String, AgentError>("AnswerDoesNotFit") >>> wrap<_, Answer<O>>("Error")),
+    on("Right", identity<Answer<O>>("")),
+  ])
+}
+
+let with_write_file: fn(Toolset) -> Toolset = |toolset| =>
+  assoc(toolset, "tools", distinct(concat(toolset.tools, ["write_file"])))
+
+// An agent that ends when it has answered. O is TextAnswer.
+let one_task<O>: fn(String, AgentConfig) -> Node<String, Answer<O>> = |id, config| => {
+  let whole = agent_with_ports(id, config, NudgesConfig {waits_for_workflows: true})
+  let taken = input_of(whole, "Prompt")
+  let ending: fn(String, List<Transform>) -> List<BoundaryLeaf> = |name, steps| => map(
+    |leaf| => assoc(leaf, "steps", concat(leaf.steps, steps)),
+    output_of(whole, name).boundary.leaves,
+  )
+  let error_as: fn(String) -> List<Transform> = |constructor| => [
+    pack_as(type_of<AgentError>(), constructor),
+    pack_as(type_of<Answer<O>>(), "Error"),
+  ]
+  combined(
+    id,
+    [whole.backing],
+    [],
+    input_with_steps<String, _>(taken.steps, port_of<Unit>(taken.boundary)),
+    boundary<Answer<O>>(concat(
+      ending("Final", [pack_as(type_of<Answer<O>>(), "Ok")]),
+      concat(
+        ending("Failed", error_as("Failed")),
+        ending("Cancelled", error_as("Cancelled")),
+      ),
+    ), []),
+  )
+}
+
+// The agent with a port for everything that can be said to it and that it says. It goes on
+// after an answer, when something else is said to it.
+let agent_with_ports: fn(String, AgentConfig, NudgesConfig) -> NamedNode =
+  |id, config, nudging| => {
+    let nudges = nudges_node.nudges(str(id, ".nudges"), nudging)
+    let llm = llm_node.llm(
+      str(id, ".llm"),
+      config.model,
+      config.role,
+      config.system,
+      config.toolset,
+    )
+    let tools = agent_tools(str(id, ".tools"), config.toolset)
+    let whole = network(id, [
+      input_port("Prompt", nudges, "Prompt"),
+      input_port("Nudge", nudges, "Nudge"),
+      input_port("Options", llm, "Options"),
+    ], [
+      output_port("Final", nudges, "Final"),
+      output_port("Failed", nudges, "Failed"),
+      output_port("Cancelled", nudges, "Cancelled"),
+    ], [
+      edge(nudges, "Out", llm, "Messages"),
+      edge(llm, "ToolCalls", tools, "Calls"),
+      edge(tools, "Notice", nudges, "Notice"),
+      edge(tools, "Results", nudges, "Results"),
+      edge(tools, "WorkflowResult", nudges, "WorkflowResult"),
+      edge(llm, "Final", nudges, "Final"),
+      edge(llm, "Failed", nudges, "Failed"),
+      edge(llm, "Cancelled", nudges, "Cancelled"),
+    ])
+    let steps = [step_of(id, "llm", llm), step_of(id, "tools", tools)]
+    let nodes = concat([logical_node([id], actor_ids(nudges.backing.actors))], steps)
+    assoc(whole, "backing", assoc(whole.backing, "nodes", nodes))
+  }
+
+// ---- The agent as a person sees it ----
+//
+// A step with the name of the agent, and the others under it. The nudges node knows whether
+// the agent still has something to do, so it is the step of the agent itself.
+
+let step_of: fn(String, String, NamedNode) -> LogicalNode = |id, name, node| =>
+  logical_node([id, name], actor_ids(node.backing.actors))
+
+// The same with the nodes around it, however they were put together. All of them share the
+// folder of the agent, which is named after this step.
+let shown_as_one<I, O>: fn(String, Node<I, O>) -> Node<I, O> = |id, value| => {
+  let name_of: fn(List<String>) -> String = |path| => {
+    let name = fold(|_, part| => part, "", path)
+    if name == str(id, ".repeat") then "repeat" else name
+  }
+  let itself = [str(id, ".nudges")]
+  let others = filter(|node| => not(node.members == itself), value.nodes)
+  let steps = filter(|node| => not(is_empty(node.members)), others)
+  assoc(assoc(value, "id", id), "nodes", concat(
+    [logical_node([id], itself)],
+    map(|node| => logical_node([id, name_of(node.path)], node.members), steps),
+  ))
+}

@@ -175,12 +175,14 @@ function M.basic_actor_spec(options)
 
   writes = options.prepared_writes and require("libs.basic-tools.write-continuation").new {
     name = name, gate = gate, cwd = options.prepared_writes.cwd, decide = options.prepared_writes.decide,
+    own_folder = options.prepared_writes.own_folder,
     send = function(line) return plugin.send(line) end,
     cancel = function(id) source.cancel { id = id } end,
   }
   source = tool.source { name = name, emit = publish, tools = require("libs.basic-tools").tools {
     max_read_bytes = options.limits.result_bytes, invoke = invoke, cancel = cancel,
     decide_write = writes and writes.assess or options.decide_write,
+    decide_own_write = writes and options.prepared_writes.own_folder and writes.assess,
   } }
 
   -- === File calls of MAG ===

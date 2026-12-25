@@ -187,9 +187,12 @@ end
 local OPTIONS = {
   llm = { hide_printed = true },
   ["run-tool"] = { whole_calls = true, terminal = true },
+  tools = { whole_calls = true, terminal = true },
   ["process-exec"] = { terminal = true },
   ["shell-script"] = { terminal = true },
 }
+
+local RUNS_TOOLS = { ["run-tool"] = true, tools = true }
 
 local function section(title, values, draw)
   local rows = { text(title, STYLE.popup) }
@@ -198,7 +201,7 @@ local function section(title, values, draw)
 end
 
 local function activities(state, run, actor_id, kind)
-  local items = kind == "run-tool" and inspector_state.latest_tool_batch(run.nodes[actor_id])
+  local items = RUNS_TOOLS[kind] and inspector_state.latest_tool_batch(run.nodes[actor_id])
     or inspector_state.activity(run, { [actor_id] = true })
   local rows = {}
   for index, item in ipairs(items) do
@@ -233,7 +236,7 @@ function M.actor(state, run, actor_id)
   if #activity > 0 then
     add(text("Activity", STYLE.popup))
     table.move(activity, 1, #activity, #rows + 1, rows)
-  elseif kind == "run-tool" then
+  elseif RUNS_TOOLS[kind] then
     add(text("No tools run", STYLE.status_dim))
   end
   return tui.column { gap = 1, children = rows }

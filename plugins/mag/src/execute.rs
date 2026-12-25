@@ -1,12 +1,9 @@
-//! What `mag.execute` asks for: who the run is for, and what it adds to the
-//! params of the program's actors.
+//! What `mag.execute` says about a run: who it is for.
 
-use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use serde_json::{Map, Value};
+use serde_json::Value;
 
-use crate::program::{ActorSpec, Program};
 use crate::run::About;
 use crate::tools::{text, Body};
 
@@ -14,13 +11,6 @@ use crate::tools::{text, Body};
 /// are workflows.
 const LEAD: &str = "agentic-loop";
 const WORKFLOWS: &str = "lead-workflow";
-
-/// The factories of the nodes that ask a model.
-const MODELS: [&str; 3] = [
-    "nefor.factory.model-turn",
-    "nefor.factory.model-prompt",
-    "nefor.factory.structured-turn",
-];
 
 /// Reads who the run is for from a request of `source`.
 pub(crate) fn read_about(source: &str, body: &Body, scope: String) -> Result<About, String> {
@@ -79,63 +69,4 @@ fn principal(source: &str, declared: Option<&Value>) -> Result<&'static str, Str
 fn default_run_id() -> String {
     let now = SystemTime::now().duration_since(UNIX_EPOCH);
     format!("mag-run-{}", now.map_or(0, |since| since.as_millis()))
-}
-
-/// Puts the params of `overlay` into the actors it names by id. Someone has
-/// judged a workflow without its overlay, so there it may only be what a model is
-/// told about its surroundings.
-pub(crate) fn apply_overlay(
-    source: &str,
-    program: &mut Program,
-    overlay: &Map<String, Value>,
-) -> Result<(), String> {
-    if ![LEAD, WORKFLOWS].contains(&source) {
-        return Err(format!("params_overlay is not for runs of {source:?}"));
-    }
-    let judged = source == WORKFLOWS;
-    let mut unknown: Vec<&String> = overlay.keys().collect();
-    for actor in &mut program.actors {
-        let Some(patch) = overlay.get(&actor.id).and_then(Value::as_object) else {
-            continue;
-        };
-        unknown.retain(|known| **known != actor.id);
-        check_patch(actor, patch, judged)?;
-        let params = &mut Arc::make_mut(actor).params;
-        for (name, value) in patch {
-            params[name] = value.clone();
-        }
-    }
-    match unknown.first() {
-        Some(actor) if judged => Err(only_system_text(actor)),
-        _ => Ok(()),
-    }
-}
-
-/// Whether these params of `actor` may be replaced.
-fn check_patch(actor: &ActorSpec, patch: &Map<String, Value>, judged: bool) -> Result<(), String> {
-    let ActorSpec { id, factory, .. } = actor;
-    let is_system_text = patch.len() == 1 && patch.get("system").is_some_and(Value::is_string);
-    if judged && !(MODELS.contains(&factory.as_str()) && is_system_text) {
-        return Err(only_system_text(id));
-    }
-    let mut protected = protected_params(factory).iter();
-    match protected.find(|name| patch.contains_key(**name)) {
-        Some(param) => Err(format!(
-            "params_overlay for actor {id:?} cannot replace protected compiler-derived param {param:?}"
-        )),
-        None => Ok(()),
-    }
-}
-
-fn only_system_text(actor: &str) -> String {
-    format!("assessed workflow overlay for actor {actor:?} must only compose model system text")
-}
-
-/// What the compiler derived from the types of the workflow.
-fn protected_params(factory: &str) -> &'static [&'static str] {
-    match factory {
-        "nefor.factory.structured-turn" => &["model_profile", "schema"],
-        "nefor.factory.model-turn" | "nefor.factory.model-prompt" => &["model_profile"],
-        _ => &[],
-    }
 }

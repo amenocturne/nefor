@@ -1,0 +1,71 @@
+// What an agent is told of its task, and whether its answer has the right type.
+import core.types.{Either, Option}
+import nefor.basics.{==, type_of}
+import nefor.contracts.{ProviderInput, TextAnswer}
+import nefor.graph.{Node, input_with_steps, single}
+import nefor.graph.steps.{pack_as}
+
+// A prompt as it is, or a value that the agent reads together with its type.
+type TaskInput<I> = Prompt(ProviderInput) | Task(I)
+
+// 'answer' is the type of the agent's answer, unless that is text. The prompt then says into
+// which file the agent writes it.
+type TaskConfig {schema: TypeSchema, answer: Option<TypeSchema>}
+
+let task<I, O>: fn(String) -> Node<I, String> = |id| => {
+  let told: Node<TaskInput<I>, String> = single(
+    id,
+    "nefor.factory.task",
+    [type_of<I>()],
+    TaskConfig {
+      schema: type_schema(type_tag<I>()),
+      answer: if answers_in_text<O>() then Option.None else {
+        Option.Some(type_schema(type_tag<O>()))
+      },
+    },
+    "nefor.task.In",
+    "nefor.task.Out",
+  )
+  let taken_as = if type_of<I>() == type_of<ProviderInput>() then "Prompt" else "Task"
+  let entry = input_with_steps<I, _>([pack_as(type_of<TaskInput<I>>(), taken_as)], told.input)
+  Node<I, String> {
+    id: id,
+    is_output: false,
+    actors: told.actors,
+    routes: [],
+    nodes: told.nodes,
+    input: entry,
+    output: told.output,
+  }
+}
+
+let answers_in_text<O>: fn() -> Bool = | | => type_of<O>() == type_of<TextAnswer>()
+
+type CheckInput = Written(TextAnswer)
+type CheckConfig {schema: TypeSchema}
+
+// Reads the file that the agent wrote. Right is the value in it, and Left says in words for
+// the agent what is wrong with it.
+let check<O>: fn(String) -> Node<TextAnswer, Either<String, O>> = |id| => {
+  let checked: Node<CheckInput, Either<String, O>> = single(
+    id,
+    "nefor.factory.check",
+    [type_of<O>()],
+    CheckConfig {schema: type_schema(type_tag<O>())},
+    "nefor.check.In",
+    "nefor.check.Out",
+  )
+  let entry = input_with_steps<TextAnswer, CheckInput>(
+    [pack_as(type_of<CheckInput>(), "Written")],
+    checked.input,
+  )
+  Node<TextAnswer, Either<String, O>> {
+    id: id,
+    is_output: false,
+    actors: checked.actors,
+    routes: [],
+    nodes: checked.nodes,
+    input: entry,
+    output: checked.output,
+  }
+}

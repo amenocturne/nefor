@@ -319,7 +319,7 @@ function M.new(opts)
     elseif result.constructor == "Ok" then
       turn_ended { status = "success", answer = result.value }
     else
-      local shown = describe_failure(result.value.reason.value.message, opts.login_message)
+      local shown = describe_failure(result.value.value.message, opts.login_message)
       turn_ended { status = "error", error = { code = "agent_error", message = shown.message }, shown = shown }
     end
   end

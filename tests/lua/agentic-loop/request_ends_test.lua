@@ -77,8 +77,7 @@ local function play(seed, saved)
     node { kind = "mag.model_turn", run_id = graph.run_id, node_id = "model", firing_id = firing_id, input = input,
       context = { scope = "scope", session_id = session_id, principal = "lead", conversation_id = graph.conversation_id,
         model_snapshot = graph.snapshot },
-      params = { root_conversation = true, live_report = true, tools = { "read" },
-        model_profile = { present = true, value = "current" }, tool_approval_policy = { constructor = "Default" } } }
+      params = { model_profile = "current", tools = { "read" }, tool_approval_policy = { constructor = "Default" } } }
   end
 
   local function tools_done(batch)
@@ -89,9 +88,8 @@ local function play(seed, saved)
         settlement = batch.ended[i] and { constructor = "Returned", value = call.bus_id }
           or { constructor = "Interrupted", value = "interrupted by user" } }
     end
-    send("test", { kind = "test.tools_done", input = { constructor = "Right", value = {
-      feedback = { executor = "tools", firing_id = batch.firing_id, results = results },
-      following = json.mark_array({}) } } })
+    send("test", { kind = "test.tools_done", input = { constructor = "Results",
+      value = { executor = "tools", firing_id = batch.firing_id, results = results } } })
   end
 
   local function graph_dies()
@@ -135,10 +133,10 @@ local function play(seed, saved)
       if body.error then return graph_dies() end
       local output = body.outputs[1]
       if not output then return end
-      if output.wire == "nefor.llm.Report" then
+      if output.wire == "nefor.model.Report" then
         send("mag", { kind = "mag.host.outcome", run_id = graph.run_id, port = "turns",
           packet = { occurrence = output.value[1], value = output.value[2] } })
-      elseif output.wire == "nefor.llm.ToolCalls" then
+      elseif output.wire == "nefor.model.ToolCalls" then
         batches[#batches + 1] = { firing_id = body.firing_id, calls = output.value.calls, ended = {} }
         for _, call in ipairs(output.value.calls) do
           call.bus_id = body.firing_id .. "/" .. call.id

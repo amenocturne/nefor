@@ -10,7 +10,7 @@ local M = {}
 -- (compaction.lua). No tool source has this one, so the request brings its schema.
 local SELF_COMPACT = {
   name = "self_compact", owner = "mag-runtime",
-  description = "Compact the current context after a context-usage notice has been received. Takes no arguments. Do not combine with submit_output.",
+  description = "Compact the current context after a context-usage notice has been received. Takes no arguments.",
   parameters = { type = "object", properties = {}, additionalProperties = false },
 }
 
@@ -27,14 +27,11 @@ end
 
 -- What a request offers of the tools a graph names. The gate checks every call
 -- against the whole list; a name nobody registered has nothing to offer.
-function M.offer(names, registered, compacts, typed)
+function M.offer(names, registered, compacts)
   local list = nefor.json.mark_array
   local offer = { names = list({}), specs = list({}), request_only = list({}) }
   for _, name in ipairs(names) do
     if name == SELF_COMPACT.name then return nil, "configured tool conflicts with intrinsic self_compact" end
-    if typed and (name == "write_output" or name == "submit_output") then
-      return nil, "configured tool conflicts with intrinsic result tool: " .. name
-    end
     if registered[name] then offer.names[#offer.names + 1] = name end
   end
   if compacts then
@@ -58,36 +55,6 @@ function M.batch(node, turn)
     calls[i] = { id = call.id, name = call.name, args = call.args, caller = caller }
   end
   return { calls = calls }
-end
-
-function M.add_result_tools(offer, output_schema)
-  local specs = {
-    { name = "write_output", owner = "mag-runtime",
-      description =
-        "Writes your result draft: the JSON value of your result for this assignment. It must match this schema:\n"
-        .. nefor.json.encode(output_schema) .. "\n\n"
-        .. "- new_string only: replaces the whole draft.\n"
-        .. "- old_string and new_string: replaces the single exact occurrence of old_string. If it occurs zero or several times, the draft is unchanged and an error is returned.\n\n"
-        .. "With validate: true, the saved draft is also checked against the schema and any problems are returned. Validation does not submit anything; an invalid draft stays saved so it can be fixed.",
-      parameters = { type = "object", additionalProperties = false, required = { "new_string" },
-        properties = {
-          new_string = { type = "string", description = "Whole draft contents when old_string is absent, or literal replacement text for its unique match." },
-          old_string = { type = "string", description = "Optional literal substring to replace. It must occur exactly once in the existing draft; zero or multiple matches fail without changing it." },
-          validate = { type = "boolean", default = false, description = "Also check the saved draft against the schema. Defaults to false." },
-        } } },
-    { name = "submit_output", owner = "mag-runtime",
-      description =
-        "Submits your result draft and finishes the assignment. The draft is checked against the result schema. "
-        .. "If it matches, it becomes your result and your work on this assignment ends. If not, nothing is submitted, "
-        .. "the problems are returned, and you can fix the draft and submit again.\n\n"
-        .. "Takes no arguments. It is accepted only as the only tool call in a response; alongside other calls it is rejected and the other calls still run.",
-      parameters = { type = "object", additionalProperties = false, properties = {} } },
-  }
-  for i, tool in ipairs(specs) do
-    table.insert(offer.names, #offer.names - #offer.specs + i, tool.name)
-    table.insert(offer.specs, i, tool)
-    table.insert(offer.request_only, i, tool.name)
-  end
 end
 
 return M

@@ -9,7 +9,7 @@ local model_context = require("libs.model-context").new(LIMITS)
 local json = nefor.json
 nefor.log = { warn = function() end }
 
-local function continuation_request(results, label, following)
+local function continuation_request(results, label)
   local requests, errors = {}, {}
   local t = turn { provider = "parity", tools = { "read" } }
   t.set_provider(require("libs.compositors.provider").agent_side("parity", {
@@ -23,7 +23,7 @@ local function continuation_request(results, label, following)
     now = now,
     send = function(payload) errors[#errors + 1] = payload end,
   }
-  t.fire("first", "Left", "read")
+  t.prompt("first", "read")
   assert(#requests == 1, table.concat(errors))
   local calls = {}
   for i, result in ipairs(results) do
@@ -31,13 +31,13 @@ local function continuation_request(results, label, following)
   end
   t.event { event = "completed", result = { tool_calls = calls } }
   local batch = t.done.first.value
-  local handle = t.feedback(results, following)
-  local prepared = assert(messages_api.of_results(batch.calls, results, {}, model_context))
+  local handle = t.results(results)
+  local prepared = assert(messages_api.of_results(batch.calls, results, model_context))
   local invocations = { t.requests[1].request_id, t.requests[2].request_id }
   assert(#requests == 2, label .. ": no unique continuation request: " .. table.concat(errors, "\n"))
   local request = requests[2]
   assert(invocations[2] ~= invocations[1], label .. ": expected a continuation request of its own")
-  return request.messages, t.facts, prepared, t.persisted, "worker", handle
+  return request.messages, t.facts, prepared, t.persisted, "lead", handle
 end
 
 local function result(id, lines)
@@ -195,51 +195,4 @@ do
   assert(settlements[2].kind == "tool_result_recorded" and settlements[2].result == "")
 end
 
-do
-  dofile(root .. "/tests/lua/mag-kernel/tool_artifact_parity_fixture.lua")(continuation_request, cases[2].results)
-  -- A real typed Right round reaches the same provider compositor with both
-  -- tool settlements and ordered workflow/person nudges. Cold canonical fold
-  -- must reconstruct those bytes without a stored second preview.
-  local peers = { large, result("mixed-peer", 1900), result("mixed-error", 2200) }
-  peers[3].error, peers[3].output = peers[3].output, nil
-  local workflow_a = result("workflow-a", 1800).output
-  local workflow_b = result("workflow-b", 1700).output
-  local function workflow(text, path)
-    return { constructor = "InternalAsyncCompletion", value = {
-      before = "[[", text = text, after = "]]", output_path = { present = true, value = path },
-    } }
-  end
-  local following = nefor.json.mark_array({
-    workflow(workflow_a, "fixture/workflow-a"),
-    { constructor = "Person", value = { text = "person outside the budget" } },
-    workflow(workflow_b, "fixture/workflow-b"),
-  })
-  local entries = {}
-  for i, peer in ipairs(peers) do
-    entries[i] = require("libs.conversation-facts").tool_context_entry(assert(messages_api.of_results({ peer }, { peer }, {}, model_context)[1]))
-  end
-  entries[4] = { value = workflow_a, output_path = "fixture/workflow-a" }
-  entries[5] = { value = workflow_b, output_path = "fixture/workflow-b" }
-  local expected, budgets = model_context.project_tool_contents(entries)
-  local outbound, facts, _, retained, id = continuation_request(peers, "typed mixed round", following)
-  assert(budgets[1] < LIMITS.result_bytes and #outbound == 8)
-  local cold = manager.new()
-  local k = 0
-  for _, line in ipairs(retained) do assert(cold:apply_recorded(json.decode(line).body.event)) end
-  for _, fact in ipairs(facts) do
-    if fact.kind == "tool_result_recorded" or fact.kind == "tool_error_recorded" then
-      k = k + 1
-      assert(fact.context_budget == budgets[k])
-    end
-  end
-  assert(k == #peers)
-  local restored = assert(cold:context(id, { provider = "parity", model = "offline" }))
-  assert(#restored.messages == #outbound)
-  for i, peer in ipairs(peers) do
-    assert(outbound[i + 2].tool_call_id == peer.id and outbound[i + 2].content == expected[i])
-    assert(restored.messages[i + 2].tool_call_id == peer.id and restored.messages[i + 2].content == expected[i])
-  end
-  assert(outbound[6].content == "[[" .. expected[4] .. "]]" and outbound[7].content == "person outside the budget"
-    and outbound[8].content == "[[" .. expected[5] .. "]]")
-  for i = 6, 8 do assert(outbound[i].content == restored.messages[i].content) end
-end
+dofile(root .. "/tests/lua/mag-kernel/tool_artifact_parity_fixture.lua")(continuation_request, cases[2].results)

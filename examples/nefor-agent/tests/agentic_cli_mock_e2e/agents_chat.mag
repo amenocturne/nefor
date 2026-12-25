@@ -1,0 +1,49 @@
+// A conversation with a person: the agent stays, and every prompt is a turn. This is the
+// smallest form of the lead.
+import core.types.{Option}
+import nefor.agent.{AgentConfig, agent_with_ports}
+import nefor.artifact as artifacts
+import nefor.contracts.{Failure, TextAnswer}
+import nefor.graph as graph
+import nefor.graph.named.{
+  edge, edge_case, input_alternative, subgraph, whole_input, whole_output
+}
+import nefor.host as host
+import nefor.llm.{Model}
+import nefor.node.{project}
+import nefor.nudges.{NudgesConfig}
+import nefor.toolsets.{read_only}
+import nefor.workflow.{&&&, >>>, discard, identity}
+
+type Said = Prompt(String) | End(Unit)
+type Turn = Answered(TextAnswer) | Failed(Failure) | Cancelled(Unit)
+
+let person = host.input<Said>("person", "person") >>> project<host.Packet<Said>, Said>("said", 1)
+let user = subgraph(person, [], [whole_output("said", person)])
+let reader = agent_with_ports("reader", AgentConfig {
+  model: Model.Profile("current"),
+  role: Option.None,
+  system: "AGENT UNDER TEST",
+  toolset: read_only,
+  corrections: 0,
+}, NudgesConfig {waits_for_workflows: false})
+
+// Nobody counts the turns.
+let zero = discard<Turn>("drop") >>> graph.source("zero", 0)
+let numbered = zero &&& identity<Turn>("same")
+let ended = subgraph(numbered, [
+  input_alternative("Final", numbered, "Answered"),
+  input_alternative("Failed", numbered, "Failed"),
+  input_alternative("Cancelled", numbered, "Cancelled"),
+], [whole_output("turn", numbered)])
+let turns = host.outcome<Turn>("turns", "turns")
+let result = graph.output<Unit>("result")
+
+artifacts.compile(|g| => graph.add_edges(g, [
+  edge_case(user, "said", "Prompt", reader, "Prompt"),
+  edge(reader, "Final", ended, "Final"),
+  edge(reader, "Failed", ended, "Failed"),
+  edge(reader, "Cancelled", ended, "Cancelled"),
+  edge(ended, "turn", turns, "packet"),
+  edge_case(user, "said", "End", subgraph(result, [whole_input("in", result)], []), "in"),
+]))

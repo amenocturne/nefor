@@ -49,7 +49,7 @@ impl Peer {
         let mut thin = None;
         for row in self.nodes.step(from, body) {
             let event = &row["event"]["body"];
-            if event["kind"] == "conversation.provider.invoke.request" {
+            if event["kind"] == "conversation.provider.invoke" {
                 assert!(thin.replace(object(event.clone())).is_none());
             }
             for native in row["delivered"].as_array().into_iter().flatten() {
@@ -335,23 +335,25 @@ async fn chatgpt_projects_stale_allowlist_and_returns_tool_result_through_gate()
         .expect("fixture content");
 
     let source = r#"
-import core.types.{}
-import nefor.actors.{}
-import nefor.artifact.{}
-import nefor.contracts.{}
-import nefor.graph.{}
+import core.types.{Option}
+import nefor.{
+  >>>, AgentConfig, FixedModel, Model, TextAnswer, ToolApprovalPolicy, Toolset, agent, compile_graph,
+  source
+}
 type InvestigationInput {prompt: String}
 
-let exact_model: fn(nefor.actors.ResolvedModel) -> nefor.actors.AuthoredModel = |model| => nefor.actors.AuthoredModel.ResolvedModel(model)
-let resolved = nefor.actors.ResolvedModel {compaction_policy: nefor.actors.disabled_compaction, provider: "provider", model: "test-model", reasoning_effort: nefor.actors.reasoning_effort("medium")}
-let start = nefor.graph.source("task", InvestigationInput {prompt: "read fixture"})
-let answer = nefor.actors.agent<nefor.actors.ResolvedModel, InvestigationInput, nefor.contracts.TextAnswer>("answer", exact_model, nefor.actors.AgentConfig<nefor.actors.ResolvedModel> {model: resolved, system: "Read fixture.txt, then answer.", toolset: nefor.contracts.Toolset {policy: nefor.contracts.ToolApprovalPolicy.Default, tools: ["read_file", "unavailable_fixture_tool"]}})
-let output = nefor.graph.output<core.types.Result<nefor.contracts.AgentError, nefor.contracts.TextAnswer>>("result")
-let topology: fn(nefor.graph.Graph) -> nefor.graph.Graph = |graph| => nefor.graph.add_edges(graph, [
-  nefor.graph.edge(start, answer),
-  nefor.graph.edge(answer, output),
-])
-nefor.artifact.compile(topology)
+let answer = agent<InvestigationInput, TextAnswer>("answer", AgentConfig {
+  model: Model.Fixed(FixedModel {
+    provider: "chatgpt-tools-e2e", model: "test-model", reasoning_effort: Option.Some("medium"),
+  }),
+  role: Option.None,
+  system: "Read fixture.txt, then answer.",
+  toolset: Toolset {
+    policy: ToolApprovalPolicy.Default, tools: ["read_file", "unavailable_fixture_tool"],
+  },
+  corrections: 0,
+})
+compile_graph(source("task", InvestigationInput {prompt: "read fixture"}) >>> answer)
 "#;
     tokio::fs::write(temp.path().join("tool.mag"), source)
         .await
@@ -372,7 +374,7 @@ nefor.artifact.compile(topology)
     send(&mut mag_in, "agentic-loop", object(json!({
         "kind": "mag.execute", "id": "execute", "run_id": "tool-run", "session_id": "tool-session",
         "principal": "lead", "conversation_id": "chatgpt-tools-conversation",
-        "artifact": artifact, "params_overlay": {"answer.llm": {"provider": PROVIDER}}
+        "artifact": artifact
     }))).await;
 
     let registered = register["tools"].as_array().unwrap();
@@ -383,7 +385,7 @@ nefor.artifact.compile(topology)
             &mut mag_out,
             &mut mag_in,
             &mut manager,
-            "conversation.provider.invoke.request",
+            "conversation.provider.invoke",
         )
         .await;
         assert_eq!(request["provider"], PROVIDER);
@@ -396,19 +398,7 @@ nefor.artifact.compile(topology)
         } else {
             companion_conversation_id = Some(request_conversation_id.clone());
         }
-        assert!(
-            request.get("messages").is_none(),
-            "thin invoke has no history"
-        );
-        assert!(
-            request.get("system").is_none(),
-            "thin invoke has no system prompt"
-        );
         let native = manager.native_request.take().unwrap();
-        assert_eq!(request["tools"], json!(["read_file"]));
-        if let Some(specs) = request.get("tool_specs") {
-            assert_eq!(specs, &json!([]), "registered tools must not be shadowed");
-        }
         // The definition comes from the gate's `tool.register`.
         let tools = native["tools"].as_array().unwrap();
         assert_eq!(tools.len(), 1);
@@ -424,19 +414,11 @@ nefor.artifact.compile(topology)
                 .reply(
                     &mut mag_in,
                     &request,
-                    json!({
-                        "event":"tool_call", "id":"call_1", "name":"read_file",
-                        "arguments":{"path":"fixture.txt"}
-                    }),
-                )
-                .await;
-            manager
-                .reply(
-                    &mut mag_in,
-                    &request,
-                    json!({
-                        "event":"completed", "text":"", "finish_reason":"tool_calls"
-                    }),
+                    json!({"event": "completed", "message": {
+                        "role": "assistant", "content": "",
+                        "tool_calls": [{"id": "call_1", "name": "read_file",
+                            "arguments": {"path": "fixture.txt"}}]
+                    }}),
                 )
                 .await;
         } else {
@@ -449,16 +431,9 @@ nefor.artifact.compile(topology)
                 .reply(
                     &mut mag_in,
                     &request,
-                    json!({"event":"text_delta", "text":answer}),
-                )
-                .await;
-            manager
-                .reply(
-                    &mut mag_in,
-                    &request,
-                    json!({
-                        "event":"completed", "text":answer, "finish_reason":"stop"
-                    }),
+                    json!({"event": "completed", "message": {
+                        "role": "assistant", "content": answer, "tool_calls": []
+                    }}),
                 )
                 .await;
         }

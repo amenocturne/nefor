@@ -11,39 +11,34 @@
 -- node.lua describes a firing and what an actor owes for it. These are the nodes, by
 -- what a graph's author writes, with the actor that answers each:
 --
---   node                        actor              what it does
---   model-turn                  model_turn.lua     the model of the lead or of an agent
---   structured-turn             the same           … whose answer has a type (turn/draft.lua)
---   model-prompt                model_prompt.lua   one question to a fixed model
---   nudges, completion-nudges   nudges.lua         an agent's inbox: what the model is
---                                                  asked next, and when the agent is done
---   adapter                     adapter.lua        an agent's task as a message for its model
---   run-tool                    run_tool.lua       the tool calls of a model, or of the graph itself
---   options                     options.lua        a new choice of model, on its way there
---   repeat                      repeat.lua         how often a loop goes round
---   process-exec, shell-script, actions.lua        a program, a script, a Git worktree
+--   node                  file            what it does
+--   task                  task.lua        an agent's task as a prompt, and where its answer goes
+--   llm                   llm.lua         messages in, one reply of a model out
+--   nudges                nudges.lua      when the model hears something new
+--   tools                 tools.lua       the tool calls of one reply, and their results
+--   check                 check.lua       whether the answer that an agent wrote has its type
+--   repeat                repeat.lua      how often a loop goes round
+--   process-exec,         actions.lua     a program, a script, a Git worktree
+--   shell-script,
 --   worktree-create, -open
---   exit-code                   exit_code.lua      what the end of a program means
+--   exit-code             exit_code.lua   what the end of a program means
+--   run-tool              run_tool.lua    tool calls that a graph makes itself, and the lead's
+--   model-turn            model_turn.lua  the model of the lead
 --
 -- declarations.json lists every node with the types of its values and says which need an
 -- actor (`run.send`, the kind of the firing). It belongs to nefor's MAG library
 -- (mag/lib/nefor), whose functions make these nodes, and has to match it.
 --
--- One turn of the lead, or of a worker:
+-- An agent of a workflow is made of the first five (mag/lib/nefor/agent.mag draws how), and
+-- each of them does one thing. What they have in common, their ports, is in ports.lua.
 --
---   prompt ─> nudges ─> model-turn ─┬─ tool calls ─> run-tool ─> results ─> nudges ─> model-turn …
---                                   └─ answer ─────> nudges ─> the agent's answer
---
--- (The lead has no inbox. Its host, lua/libs/agentic-loop, does that part.) What a
--- model turn goes through is in turn/phases.lua. The other files of turn/ hold a part of
--- it each:
+-- The lead is a single node that does all of this itself. What a turn of it goes through is in
+-- turn/phases.lua, and the other files of turn/ hold a part of it each:
 --
 --   firing.lua        which model, in which conversation, under which policy
---   messages.lua      prompts, nudges and tool results as messages for the model
+--   messages.lua      prompts and tool results as messages for the model
 --   tools.lua         the tools it is offered
 --   stream.lua        the answer while it comes
---   draft.lua         the draft of an answer with a type
---   answer_type.lua   what MAG says about that type
 --   tool_replies.lua  what the tools returned, until the turn takes it
 --   compaction.lua    keeping the conversation within what the model can read
 --
@@ -55,19 +50,32 @@
 -- declarations.json, answer it with a module that you add below, and write a MAG function
 -- that makes it, for the graphs that use it.
 
--- `actions` is the name of the actions actor, `tools` the names of the tools a model
--- may be offered (turn/tools.lua), and `limits` those of config/settings.lua.
-return function(mag, actions, tools, limits)
-  local model_context = require("libs.model-context").new(limits)
+-- `config` is what the nodes need of the rest of the config:
+--
+--   actions                        the name of the actions actor
+--   limits                         those of config/settings.lua
+--   registered_tools               the names of the tools the lead may be offered (turn/tools.lua)
+--   system_prompt(config, run_id, node_id)
+--                                  what the model of an agent is told first, for the `config` of
+--                                  its llm node
+--   agent_folder(run_id, node_id)  the folder of the agent that a node belongs to
+--   project_notice(folder)         what an agent hears of a project when it begins to work there
+return function(mag, config)
+  local model_context = require("libs.model-context").new(config.limits)
+  local services = {
+    limits = config.limits, system_prompt = config.system_prompt, agent_folder = config.agent_folder,
+    project_notice = config.project_notice, model_context = model_context, tool_outputs = mag.tool_outputs,
+  }
   return {
-    mag.node(require("nodes.adapter"), mag.tool_outputs, model_context),
-    mag.node(require("nodes.run_tool"), mag.tool_outputs),
-    mag.node(require("nodes.model_turn"), tools, model_context, limits.invalid_answers),
-    mag.node(require("nodes.model_prompt"), model_context),
-    mag.node(require("nodes.nudges")),
-    mag.node(require("nodes.options")),
+    mag.node(require("nodes.task"), services),
+    mag.node(require("nodes.llm"), services),
+    mag.node(require("nodes.nudges"), services),
+    mag.node(require("nodes.tools"), services),
+    mag.node(require("nodes.check"), services),
     mag.node(require("nodes.repeat")),
-    mag.node(require("nodes.actions"), actions),
+    mag.node(require("nodes.actions"), config.actions),
     mag.node(require("nodes.exit_code")),
+    mag.node(require("nodes.run_tool"), mag.tool_outputs),
+    mag.node(require("nodes.model_turn"), config.registered_tools, model_context, config.limits.invalid_answers),
   }
 end
