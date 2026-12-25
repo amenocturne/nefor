@@ -105,6 +105,16 @@ fn a_link_is_followed_by_a_click_on_any_row_of_it() {
     assert_eq!(link((4, 0), (0, 1)).as_deref(), Some("docs/a.md"));
     assert_eq!(link((0, 0), (0, 0)), None);
     assert_eq!(link((4, 0), (0, 0)), None);
+    assert_eq!(link((0, 0), (4, 0)), None);
+    // A click with a key held is for the terminal.
+    screen.mouse(DOWN, 4, 0);
+    screen.0.handle(Event::Mouse(MouseEvent {
+        kind: UP,
+        column: 4,
+        row: 0,
+        modifiers: KeyModifiers::CONTROL,
+    }));
+    assert_eq!(screen.inputs()[1]["link"], json!(null));
     // A drag selects its text instead.
     assert_eq!(screen.select((4, 0), (8, 0)).unwrap(), "click");
 }

@@ -62,3 +62,14 @@ fn a_wide_character_takes_two_columns() {
         assert!(bytes.contains(&format!("{content}{blanks}│")), "{bytes:?}");
     }
 }
+
+#[test]
+fn half_of_a_wide_character_is_not_drawn() {
+    let narrow = json!({"kind": "constrained", "max_width": 1, "child": text("x")});
+    let shown = shown(
+        4,
+        1,
+        json!({"kind": "stack", "children": [text("ab"), text("你"), narrow]}),
+    );
+    assert_eq!(shown, "x");
+}

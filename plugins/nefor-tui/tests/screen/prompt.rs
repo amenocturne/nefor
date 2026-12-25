@@ -166,8 +166,11 @@ fn other_keys_go_to_the_config() {
             .filter_map(|input| Some(input["kind"].as_str()?.strip_prefix("key.")?.to_owned()));
         keys.collect::<Vec<_>>().join(" ")
     };
-    let keys = "ctrl+c ctrl+b ctrl+s alt+x super+v escape tab f5 pageup ctrl+left ctrl+backspace alt+enter ctrl+enter";
-    assert_eq!(told(typed(20, 6, "hi"), keys), keys.replace('+', "_"));
+    let keys = "ctrl+c ctrl+b ctrl+s alt+x super+v alt+up super+down escape tab f5 pageup ctrl+left ctrl+backspace alt+enter ctrl+enter";
+    assert_eq!(
+        told(typed(20, 6, "two\nrows"), keys),
+        keys.replace('+', "_")
+    );
     // Up and down scroll the transcript when the cursor has no row to go to.
     let keys = "down up up down";
     assert_eq!(told(typed(20, 6, "one\ntwo"), keys), "down up");
@@ -225,14 +228,15 @@ fn a_long_draft_wraps_and_scrolls_with_the_cursor() {
 
 #[test]
 fn a_word_wider_than_the_prompt_is_cut_into_rows() {
-    for (value, expected) in [
-        ("see abcdefghijkl on", "see\nabcdefgh\nijkl on▮"),
-        ("abcdefghijkl", "abcdefgh\nijkl▮"),
-        ("abcdefgh", "abcdefgh▮"),
+    for (value, keys, expected) in [
+        ("see abcdefghijkl on", "", "see\nabcdefgh\nijkl on▮"),
+        ("abcdefghijkl", "", "abcdefgh\nijkl▮"),
+        ("abcdefgh", "", "abcdefgh▮"),
         // A tab takes no column, and still belongs to the first row.
-        ("\tabcdefghijkl", "abcdefgh\nijkl▮"),
+        ("\tabcdefghijkl", "", "abcdefgh\nijkl▮"),
+        ("\tabcdefghijkl", "up home", "[a]bcdefgh\nijkl"),
     ] {
-        assert_eq!(with_cursor(9, value, ""), expected);
+        assert_eq!(with_cursor(9, value, keys), expected, "{value:?} {keys}");
     }
 }
 
@@ -293,8 +297,8 @@ fn a_draft_is_replaced_only_if_it_still_is_what_the_config_expects() {
     let mut screen = typed(20, 3, "/mo");
     screen.press("shift+left");
     let set = |value, expected| json!({"kind": "set_value", "key": "prompt", "value": value, "expected": expected});
-    screen.send(set("/new", "/m"));
     screen.send(set("/model ", "/mo"));
+    screen.send(set("/new", "/mo"));
     // The cursor is at its end.
     assert_eq!(value_after(&mut screen, "x"), "/model x");
     screen.press("left");

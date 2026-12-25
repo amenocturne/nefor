@@ -131,6 +131,15 @@ fn a_wide_table_is_made_to_fit() {
     let narrowed = shown(25, 6, markdown(source));
     assert!(narrowed.starts_with(narrow), "{narrowed}");
 
+    // Every column gives up some of its width.
+    let long = "some longer words in a cell";
+    let source = format!("| a | b | c | d |\n| - | - | - | - |\n| 1 | {long} | {long} | {long} |");
+    let table = shown(50, 9, markdown(&source));
+    assert!(table.lines().count() > 3, "{table}");
+    for row in table.lines() {
+        assert_eq!(row.chars().count(), 50, "{table}");
+    }
+
     // A row is as high as its highest cell.
     let source = "| a | b |\n| --- | --- |\n| one two six | 1 |";
     let expected = "\

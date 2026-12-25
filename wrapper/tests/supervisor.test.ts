@@ -22,10 +22,14 @@ echo "engine diagnostic" >&2
 (: <&3) 2>/dev/null && touch inherited-a-file
 echo $PPID > nefor-pid
 echo $$ > engine-pid
+echo "$NEFOR_PRIVATE_SESSION_REQUEST_ID" > request-id
+[ -e is-slow-to-stop ] && trap 'touch was-told-to-stop' TERM
 printf '%s\\n' "$@" > arguments.part
 mv arguments.part arguments
-while [ ! -e exit-code ]; do sleep 0.02; done
-exit "$(cat exit-code)"
+while [ -e arguments ] && [ ! -s exit-code ]; do sleep 0.02; done
+code=$(cat exit-code)
+rm arguments exit-code
+exit "$code"
 `;
 writeFileSync(`${scratch}/nefor-engine`, engineScript, { mode: 0o755 });
 writeFileSync(`${scratch}/nefor-lua-executor`, "#!/bin/sh\n", { mode: 0o755 });
@@ -55,8 +59,12 @@ function read(name: string) {
   return readFileSync(`${root}/${name}`, "utf8").trim();
 }
 
+async function fileAppears(name: string) {
+  while (!existsSync(`${root}/${name}`)) await Bun.sleep(10);
+}
+
 async function engineStarted() {
-  while (!existsSync(`${root}/arguments`)) await Bun.sleep(10);
+  await fileAppears("arguments");
   return read("arguments").split("\n");
 }
 
@@ -86,7 +94,10 @@ function expectEngineGone() {
 function startExec() {
   return Bun.spawn(
     [`${root}/nefor`, "--config", `${root}/config`, "--data-dir", `${root}/data`, "exec", "line one\nline two"],
-    { stdio: ["ignore", "ignore", "ignore", openSync(built, "r")] }, // The fourth is for nefor alone.
+    {
+      stdio: ["ignore", "ignore", "ignore", openSync(built, "r")], // The fourth is for nefor alone.
+      env: { ...process.env, NEFOR_PRIVATE_SESSION_REQUEST_ID: "of the session it was started from" },
+    },
   );
 }
 
@@ -96,6 +107,7 @@ test("the engine gets nefor's folders, the channel and the config's own argument
   expect([executor, config, data]).toEqual([`${root}/nefor-lua-executor`, `${root}/config`, `${root}/data`]);
   expect(own).toEqual(["--exec", "--mode", "auto"]);
   expect(existsSync(`${root}/inherited-a-file`)).toBe(false);
+  expect(read("request-id")).toBe("");
   nefor.kill("SIGTERM");
   await nefor.exited;
 });
@@ -169,7 +181,7 @@ function startScreen() {
       terminal.stdin.flush();
     },
     async end() {
-      while (!existsSync(`${root}/finished`)) await Bun.sleep(10);
+      await fileAppears("finished");
       terminal.stdin.end();
       expect(terminalSettings("terminal-after")).toBe(terminalSettings("terminal-before"));
       return { exitCode: Number(read("status")), output: (await output).replaceAll("\r", "") };
@@ -230,5 +242,92 @@ test("Ctrl+C before the screen is up stops the engine and shows what it said", a
   expect(exitCode).toBe(143);
   expectPointerToLog(output);
   expect(output).toContain("for details\nengine diagnostic\n");
+  expectEngineGone();
+});
+
+test("the config can close the screen and say why", async () => {
+  const screen = startScreen();
+  const channel = await screenIsUp(screen);
+  channel.say({ kind: "close", message: "nothing to show" });
+  expect(await channel.hear()).toEqual({ frontend_quit: true });
+  channel.close();
+  endEngine(0);
+  const { exitCode, output } = await screen.end();
+  expect(exitCode).toBe(0);
+  expect(output).toContain("\x1b[?25hnefor: nothing to show\n");
+});
+
+test("a drag that rests at the edge of a list keeps scrolling it", async () => {
+  const screen = startScreen();
+  const channel = await screenIsUp(screen);
+  const children = Array.from({ length: 100 }, (_, at) => ({ kind: "text", content: `line ${at}` }));
+  const list = { kind: "scrollable", key: "list", child: { kind: "column", children } };
+  channel.say({ kind: "view", root: list });
+  // The place of a list is told when the config moves it.
+  const moveDown = async () => {
+    channel.say({ kind: "scroll_by", key: "list", delta: 1 });
+    return (await channel.hear()).input.scroll_y;
+  };
+  expect(await moveDown()).toBe(1);
+  screen.type("\x1b[<0;1;1M\x1b[<32;1;24M");
+  expect((await channel.hear()).input.kind).toBe("mouse.click");
+  let row = await moveDown();
+  while (await moveDown() === row + 1) {
+    row += 1;
+    await Bun.sleep(10);
+  }
+  screen.type("\x1b[<0;9;24m");
+  const { kind, selected_text } = (await channel.hear()).input;
+  expect(kind).toBe("mouse.release");
+  expect(selected_text).toStartWith("line 1\nline 2\n");
+  expect(selected_text.split("\n").length).toBeGreaterThan(24);
+  channel.close();
+  endEngine(0);
+  await screen.end();
+});
+
+async function askForAnotherSession(channel: Awaited<ReturnType<typeof openChannel>>) {
+  channel.say({ next_session: { resume: "saved", request_id: "request" } });
+  expect(await channel.hear()).toEqual({ accepted: true });
+}
+
+test("another session gets an engine of its own and the same screen", async () => {
+  const screen = startScreen();
+  const first = await screenIsUp(screen);
+  await askForAnotherSession(first);
+  screen.type("y"); // Nobody is there to hear it yet.
+  first.close();
+  endEngine(0);
+  while (existsSync(`${root}/arguments`)) await Bun.sleep(10);
+  const second = await openChannel();
+  expect(read("arguments")).toContain("--resume\nsaved");
+  expect(read("request-id")).toBe("request");
+  expect(await second.hear()).toEqual({ input: { kind: "key.y" } });
+  second.close();
+  endEngine(3);
+  expect((await screen.end()).exitCode).toBe(3);
+});
+
+test("no other session starts after a signal", async () => {
+  writeFileSync(`${root}/is-slow-to-stop`, "");
+  const screen = startScreen();
+  const channel = await screenIsUp(screen);
+  await askForAnotherSession(channel);
+  process.kill(Number(read("nefor-pid")), "SIGTERM");
+  await fileAppears("was-told-to-stop");
+  channel.close();
+  endEngine(0);
+  expect((await screen.end()).exitCode).toBe(0);
+  expect(existsSync(`${root}/arguments`)).toBe(false);
+});
+
+test("a second signal kills an engine that is slow to stop", async () => {
+  writeFileSync(`${root}/is-slow-to-stop`, "");
+  const screen = startScreen();
+  await screenIsUp(screen);
+  process.kill(Number(read("nefor-pid")), "SIGTERM");
+  await fileAppears("was-told-to-stop");
+  process.kill(Number(read("nefor-pid")), "SIGTERM");
+  expect((await screen.end()).exitCode).toBe(137);
   expectEngineGone();
 });

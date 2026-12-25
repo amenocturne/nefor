@@ -118,6 +118,7 @@ fn sigterm_restores_raw_mode_and_alternate_screen() {
         let teardown = read_until(&mut master, b"\x1b[?25h");
         assert!(teardown.windows(8).any(|bytes| bytes == b"\x1b[?1049l"));
         assert!(teardown.windows(8).any(|bytes| bytes == b"\x1b[?2004l"));
+        assert!(teardown.windows(8).any(|bytes| bytes == b"\x1b[?1000l"));
         let deadline = Instant::now() + Duration::from_secs(3);
         loop {
             if let Some(status) = child.try_wait().unwrap() {

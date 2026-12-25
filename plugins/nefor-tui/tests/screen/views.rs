@@ -37,6 +37,21 @@ fn a_widget_of_the_same_kind_and_key_stays_the_same() {
 }
 
 #[test]
+fn a_widget_takes_the_room_its_new_content_needs() {
+    for kind in ["text", "markdown"] {
+        let view = |content| {
+            let content = json!({"kind": kind, "content": content, "source": content});
+            column([content, text("below")])
+        };
+        let mut screen = Screen::with(10, 5, view("one"));
+        for content in ["one\n\ntwo", "one"] {
+            screen.view(view(content));
+            assert_eq!(screen.shown(), shown(10, 5, view(content)));
+        }
+    }
+}
+
+#[test]
 fn a_kept_child_stays_as_it_is() {
     let whole = |clock| {
         let list = expanded(1, transcript(lines(12)));
