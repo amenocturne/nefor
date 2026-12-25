@@ -457,8 +457,8 @@ compile_graph(source("task", "Read the notes.") >>> parts.agent<String, TextAnsw
     assert_eq!(error, r#"there is no prompt for the role "nobody""#);
 }
 
-/// The bug is in the config's own Lua code. The lead hears of it and goes on, and the exit status
-/// says that something in nefor has crashed.
+/// The bug is in the config's own Lua code. nefor ends with it, and the workflow has failed before
+/// that.
 #[test]
 fn a_bug_in_a_node_fails_the_workflow_and_names_the_step() {
     if deadline::supervise() {
@@ -483,7 +483,7 @@ end"#,
     );
     let seen = nefor.exec(&["--one-shot", "--json", "--permission-mode", "auto", "go"]);
     assert_eq!(seen.code(), Some(1), "{seen:?}");
-    assert_eq!(seen.turn()["status"], "success", "{seen:?}");
+    assert_eq!(seen.turn()["error"]["code"], "lua_error", "{seen:?}");
     let run = left_by(&nefor, &seen.session());
     let error = run.ended()["error"].to_string();
     assert!(error.contains("reader.task"), "{error}");

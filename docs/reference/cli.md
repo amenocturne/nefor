@@ -111,10 +111,13 @@ starting the engine; if it cannot, for example because a file is left at
   doesn't judge its answer.
 - **1:** a turn of the lead couldn't finish, for example because every retry of
   a request failed, also when a later turn was fine. Or something in nefor
-  crashed: a program, or an actor or hook with a bug, also when the answer came
-  all the same. Or the session couldn't be opened or saved. With `--one-shot`,
-  also a run that was stopped before its answer. Without that option a failed
-  turn doesn't end the process: the status waits until it is stopped.
+  crashed: a program, or the Lua code of the config. Or the session couldn't be
+  opened or saved. With `--one-shot`, also a run that was stopped before its
+  answer. Without that option a failed turn doesn't end the process: the status
+  waits until it is stopped. An error in the Lua code always ends it at once, and
+  so does the end of a program that every turn needs, because an answer that
+  waits for one of them would never come. The unanswered prompts fail with that
+  error.
 - **2:** usage or startup configuration error, including an `init.lua` that does
   not load or raises an error. `--one-shot` requires a nonblank
   positional prompt.

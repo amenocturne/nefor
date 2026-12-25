@@ -26,8 +26,7 @@ fn a_script_gets_the_answer_and_nothing_else() {
     assert!(seen.stderr.contains("the model is on holiday"), "{seen:?}");
 }
 
-/// A mistake in the config ends no turn, and isn't told where the answer is. The exit status has
-/// it all the same.
+/// It isn't told where the answer is.
 #[test]
 fn what_goes_wrong_beside_a_turn_is_told_on_stderr() {
     if deadline::supervise() {
@@ -37,7 +36,6 @@ fn what_goes_wrong_beside_a_turn_is_told_on_stderr() {
     nefor.hook(
         r#"return function(phase, value)
           if phase ~= "composition-start" then return value end
-          nefor.bus.on_event("chat.input.submit", function() error("a mistake in an actor", 0) end)
           nefor.bus.on_event("tool-gate.hello", function()
             require("core.envelope").emit_as("extra", nil, { kind = "tool-gate.tools.advertise", source = "extra",
               tools = { { name = "broken", description = "no display", input_schema = {} } } })
@@ -45,18 +43,13 @@ fn what_goes_wrong_beside_a_turn_is_told_on_stderr() {
           return value
         end"#,
     );
-    let told = [
-        "Tool advertisement rejected: extra: Invalid display for broken",
-        "Lua error: runtime error: a mistake in an actor",
-    ];
+    let told = "Tool advertisement rejected: extra: Invalid display for broken";
     let seen = nefor.exec(&["--one-shot", "hello"]);
-    assert_eq!((seen.code(), &*seen.stdout), (Some(1), "hello\n"));
+    assert_eq!((seen.code(), &*seen.stdout), (Some(0), "hello\n"));
     let mut lines: Vec<_> = seen.stderr.lines().collect();
     lines.retain(|line| line.starts_with("nefor: "));
-    assert_eq!(lines.len(), told.len(), "{seen:?}");
-    for (line, told) in lines.iter().zip(told) {
-        assert!(line["nefor: ".len()..].starts_with(told), "{line}");
-    }
+    assert_eq!(lines.len(), 1, "{seen:?}");
+    assert!(lines[0]["nefor: ".len()..].starts_with(told), "{seen:?}");
 
     let seen = nefor.ask("hello");
     let turn = seen.turn();
@@ -66,12 +59,10 @@ fn what_goes_wrong_beside_a_turn_is_told_on_stderr() {
     );
     let mut events = seen.events();
     events.retain(|event| event["type"] == "error");
-    assert_eq!(events.len(), told.len(), "{events:?}");
-    for (event, told) in events.iter().zip(told) {
-        let part = |name: &str| event[name].as_str().unwrap().to_owned();
-        let text = part("title") + ": " + &part("message");
-        assert!(text.starts_with(told), "{event}");
-    }
+    assert_eq!(events.len(), 1, "{events:?}");
+    let part = |name: &str| events[0][name].as_str().unwrap().to_owned();
+    let text = part("title") + ": " + &part("message");
+    assert!(text.starts_with(told), "{text}");
 }
 
 #[test]

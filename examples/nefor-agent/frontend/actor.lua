@@ -5,7 +5,7 @@
 --                                   └──> effects ──> bus, timers, terminal
 --
 -- An error in the config's own code is shown over the screen, and everything goes
--- on.
+-- on. Only `nefor exec` ends with it (exec.lua).
 local event = require("core.event")
 local actor_protocol = require("nefor.actor_protocol")
 local display = require("frontend.display")
@@ -112,13 +112,12 @@ function M.install(options)
   -- causes the next ones, so it stays until the person presses a key or sends
   -- a message; typing leaves it. The engine log has every one in full.
   nefor.bus.on_event(actor_protocol.handler_failed.kind, function(entry)
-    if closing or quitting then return end
-    local body = event.decode(entry).body
-    if options.exec then return options.exec.observe(body) end
-    if error_shown then return end
+    local message = event.decode(entry).body.message
+    message = "Lua error: " .. (message:match("^(.-)\nstack traceback:") or message)
+    if options.exec then return options.exec.crashed("lua_error", message) end
+    if closing or quitting or error_shown then return end
     error_shown = true
-    local reason = body.message:match("^(.-)\nstack traceback:") or body.message
-    send { kind = "frontend_error", message = "Lua error: " .. reason }
+    send { kind = "frontend_error", message = message }
   end)
 
   render()

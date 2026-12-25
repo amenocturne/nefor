@@ -104,7 +104,7 @@ A config made from the `starter` of 0.4.0 does not start with this version: prog
 - **MAG programs can depend on the settings.** `mag.load` and `mag.build` take `inputs`, and a program reads one with `host_input("name", type_tag<Int>())`. The example passes on how often an agent may correct a typed answer (`answer_corrections` in `limits`) and whether agents compact.
 - After five seconds of starting, the chat shows which programs nefor waits for, and `nefor exec` says it once on stderr. There is no deadline. Ctrl+C ends a start too.
 - When a program that the agent needs stops, the terminal says which one, its exit code and its last lines, once the screen is gone. What programs write to stderr is in `logs/programs.log`.
-- An error in a config's own Lua is logged and put on the bus as `actor.handler_failed`; the chat shows it and everything else goes on.
+- An error in a config's own Lua is logged and put on the bus as `actor.handler_failed`; the chat shows it and everything else goes on, and `nefor exec` ends at once with status 1.
 - Every opening of a session begins in `safe`, unless the command line says otherwise. Questions from before are not asked again.
 - Messages of any size can be sent. A program that reads slowly is never cut off.
 - `lua/meta/nefor.lua` describes all of the `nefor` table, and three examples show configs of different sizes: `room`, `doorman` and `nefor-agent`. `just run-example NAME` runs one from the checkout.

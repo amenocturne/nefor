@@ -196,17 +196,12 @@ do -- the lead has ended: nobody will answer
   assert(run.has_failed() == true)
 end
 
-do -- what goes wrong beside a turn is told at once. Only a crash makes a failure of it
+do -- what goes wrong beside a turn is told at once, and is no failure
   local run = start()
   run.hears(chat.error_appended { title = "Tool rejected", message = "no display" })
   local told = run.frames[#run.frames]
   assert(told.type == "error" and told.title == "Tool rejected" and told.message == "no display")
   assert(run.has_failed() == false)
-
-  run = start()
-  run.exec.observe(require("nefor.actor_protocol").handler_failed { message = "boom" })
-  assert(run.last().title == "Lua error" and run.last().message == "boom")
-  assert(run.has_failed() == true)
 end
 
 do -- a lead whose program is wrong ends before nefor is ready, and that is told
@@ -239,4 +234,15 @@ do -- a program that it can't go on without
   run.control("a", "prompt", "hello")
   run.exec.process_exit("mag", "mag stopped")
   assert(run.finished() == "a error plugin_terminated" and run.exits[1] == 1)
+  -- What crashes because of that adds nothing.
+  run.exec.crashed("lua_error", "nobody there")
+  assert(run.finished() == "a error plugin_terminated" and #run.exits == 1)
+end
+
+do -- a crash after it was told to stop: whatever it waits for may never come
+  local run = start()
+  run.tell { type = "shutdown" }
+  assert(run.flushes() == 1 and #run.exits == 0)
+  run.exec.crashed("lua_error", "boom")
+  assert(run.exits[1] == 1)
 end

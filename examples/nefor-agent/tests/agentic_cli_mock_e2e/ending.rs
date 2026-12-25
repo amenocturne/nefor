@@ -178,6 +178,69 @@ fn a_tool_whose_program_dies_at_work_has_no_answer() {
     assert_eq!(results[0]["unanswered"], true, "{results:?}");
 }
 
+/// Whoever waits for the part with the mistake would wait forever, so nobody waits.
+#[test]
+fn a_mistake_in_the_lua_code_ends_it() {
+    if deadline::supervise() {
+        return;
+    }
+    let actor = |name: &str, kind: &str| {
+        let hook = format!(
+            r#"for _, actor in ipairs(phase == "actor-start" and value or {{}}) do
+              local receive = actor.receive_msg
+              actor.receive_msg = function(entry)
+                if actor.name == "{name}" and entry.payload:find('"kind":"{kind}"', 1, true) then
+                  error("a mistake in {name}", 0)
+                end
+                return receive(entry)
+              end
+            end"#
+        );
+        (name.to_owned(), hook)
+    };
+    let module = |name: &str, function: &str| {
+        let hook = format!(
+            r#"if phase == "composition-start" then
+              require("{name}").{function} = function() error("a mistake in {name}", 0) end
+            end"#
+        );
+        (name.to_owned(), hook)
+    };
+    let fails = |(place, hook): (String, String)| {
+        let nefor = Nefor::new(OBEYS);
+        nefor.write("notes.txt", "text");
+        nefor.hook(&format!(
+            "return function(phase, value) {hook} return value end"
+        ));
+        let read = json!([{"name": "read_file", "arguments": {"path": "notes.txt"}}]);
+        let seen = nefor.exec(&["--one-shot", &read.to_string()]);
+        assert_eq!((seen.code(), &*seen.stdout), (Some(1), ""), "{seen:?}");
+        let told = format!("nefor: Lua error: runtime error: a mistake in {place}\n");
+        assert!(seen.stderr.contains(&told), "{seen:?}");
+        nefor
+    };
+    thread::scope(|scope| {
+        for mistake in [
+            module("frontend.chat.entry", "finished"),
+            module("nodes.chosen_model", "first"),
+            actor("mag-llm", "conversation.provider.event"),
+            actor("mock-plugin", "conversation.provider.invoke"),
+            actor("basic-tools", "basic-tools.file.execute"),
+        ] {
+            scope.spawn(move || {
+                let nefor = fails(mistake);
+                let saved = nefor.saved(&nefor.only_session());
+                assert_eq!(saved.last().unwrap()["kind"], "sessions.session_end");
+            });
+        }
+        // It ends before it takes the prompt, and then there is nothing to save.
+        scope.spawn(|| {
+            let nefor = fails(actor("lead", "sessions.session_start"));
+            assert!(!nefor.path("data/nefor/sessions").exists());
+        });
+    });
+}
+
 fn assert_lost(nefor: &Nefor, seen: &Seen, told: &str) {
     assert_eq!(seen.code(), Some(1), "{seen:?}");
     let turn = seen.turn();

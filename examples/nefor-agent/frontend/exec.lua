@@ -11,9 +11,12 @@
 -- turns since then couldn't finish, the prompt has failed, also when the lead went on after
 -- that. A workflow that fails is for the lead to judge.
 --
--- The end says whether anything failed since the beginning: a turn, or nefor itself.
+-- When something of nefor itself crashes, a program it can't do without or the Lua code of the
+-- config, it ends at once: whatever waits for that part would wait forever, and nobody is there to
+-- see it.
+--
+-- The end says whether anything failed since the beginning.
 local chat = require("nefor.chat_protocol")
-local actor = require("nefor.actor_protocol")
 local conversation = require("nefor.conversation_protocol")
 local lead = require("nefor.lead_protocol")
 local provider = require("nefor.provider_protocol")
@@ -34,7 +37,7 @@ function M.new(opts)
   local answer = ""       -- the last one
   local has_ended = false -- its graph has. Every prompt gets the reason then
   local failure           -- why a turn couldn't finish: the first since the last answer
-  local has_failed = false -- whether anything of nefor or of the lead has, ever
+  local has_failed = false -- whether a turn, the lead or a program has, ever
 
   -- === Answering prompts ===
 
@@ -119,11 +122,6 @@ function M.new(opts)
     end,
 
     [chat.error_appended.kind] = function(body) report_error(body.title, body.message) end,
-
-    [actor.handler_failed.kind] = function(body)
-      has_failed = true
-      report_error("Lua error", body.message)
-    end,
   }
 
   -- Everything that the chat gets, too.
@@ -209,20 +207,24 @@ function M.new(opts)
     }
   end
 
+  local function crashed(code, message)
+    if phase == "closed" then return end
+    phase = "closed"
+    if not next(prompts) then return fail(message) end
+    finish("all", "error", { code = code, message = message })
+    opts.shutdown.stop(1)
+  end
+
   local function process_exit(peer, reason)
     local required = peer == opts.selected_provider()
     for _, name in ipairs(opts.required_plugins) do
       if peer == name then required = true end
     end
     has_failed = true
-    if not required or phase == "closed" then return end
-    if not next(prompts) then return fail(reason) end
-    phase = "closed"
-    finish("all", "error", { code = "plugin_terminated", message = reason })
-    opts.shutdown.stop(1)
+    if required then crashed("plugin_terminated", reason) end
   end
   return { fail = fail, receive = receive, observe = observe, bind = bind, opened = opened,
-    flushed = flushed, listen = listen, process_exit = process_exit }
+    flushed = flushed, listen = listen, crashed = crashed, process_exit = process_exit }
 end
 
 return M
