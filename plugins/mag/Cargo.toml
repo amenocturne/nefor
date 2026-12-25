@@ -49,11 +49,6 @@ name = "chatgpt_tools_e2e"
 path = "tests/chatgpt_tools_e2e.rs"
 
 [[test]]
-name = "lead_turn"
-path = "tests/lead_turn.rs"
-test = false
-
-[[test]]
 name = "mag_corpus"
 path = "tests/mag_corpus.rs"
 test = false

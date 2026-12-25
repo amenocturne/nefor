@@ -253,7 +253,8 @@ impl Session<'_> {
                 self.stop(has_failed.into()).await?;
             }
             (Some("flushed"), Phase::Stopping(code)) => {
-                self.phase = Phase::Saved(code);
+                let has_failed = event["has_failed"] == true;
+                self.phase = Phase::Saved(if code == 0 { has_failed.into() } else { code });
                 self.send(json!({"type": "flush_received"})).await?;
             }
             _ => {}

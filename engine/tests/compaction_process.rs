@@ -61,8 +61,6 @@ fn run_case_with_resume(case: &str, resume: bool) -> (PathBuf, Value, Vec<Value>
         fs::create_dir(&sibling).unwrap();
         fs::write(sibling.join("program.mag"), source).unwrap();
         fs::write(sibling.join("mag.toml"), "version = 1\n").unwrap();
-    } else if case == "authored-cancel" {
-        source = include_str!("../../examples/nefor-agent/mag/lead.mag");
     }
     fs::write(dir.join("program.mag"), source).unwrap();
     let run = |phase: &str| {
@@ -133,83 +131,6 @@ fn run_case_with_resume(case: &str, resume: bool) -> (PathBuf, Value, Vec<Value>
 
 fn run_case(case: &str) -> (PathBuf, Value, Vec<Value>) {
     run_case_with_resume(case, false)
-}
-
-#[test]
-fn addressed_cancel_during_hard_compaction_does_not_commit_or_strand_next_turn() {
-    let (_, witness, native) = run_case("authored-cancel");
-    assert_eq!(
-        witness["answer"],
-        "Fresh answer after hard-compaction cancellation"
-    );
-    let requested = witness["cancelled_request"]
-        .as_str()
-        .expect("held actual request ID");
-    let cancellations: Vec<_> = native
-        .iter()
-        .filter(|row| row["kind"] == "cancel")
-        .collect();
-    assert_eq!(cancellations.len(), 1, "{native:?}");
-    let provider_requests: Vec<_> = native
-        .iter()
-        .filter(|row| row["kind"] == "request")
-        .collect();
-    assert_eq!(
-        provider_requests.len(),
-        2,
-        "seed and fresh only: {native:?}"
-    );
-    let facts: Vec<_> = witness["events"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|row| row["kind"] == "conversation.fact.recorded")
-        .map(|row| &row["event"])
-        .collect();
-    assert!(facts
-        .iter()
-        .any(|e| e["kind"] == "context_compaction_requested"
-            && e["trigger"] == "hard"
-            && e["request_id"] == requested));
-    assert!(facts
-        .iter()
-        .any(|e| e["kind"] == "context_compaction_failed" && e["request_id"] == requested));
-    assert!(!facts
-        .iter()
-        .any(|e| e["kind"] == "context_compaction_completed" && e["request_id"] == requested));
-    assert_eq!(
-        facts
-            .iter()
-            .filter(|e| e["kind"] == "turn_interrupted" && e["turn_id"] == "held-turn")
-            .count(),
-        1
-    );
-    assert!(facts
-        .iter()
-        .any(|e| e["kind"] == "turn_completed" && e["turn_id"] == "fresh-turn"));
-    assert!(!facts.iter().any(|e| e["kind"] == "turn_failed"));
-}
-
-#[test]
-fn resume_compacted_history_before_next_request() {
-    let (_, result, native) = run_case_with_resume("resume-compacted", true);
-    assert_eq!(result["answer"], "mock answer");
-    let requests: Vec<_> = native
-        .iter()
-        .filter(|row| row["kind"] == "request")
-        .collect();
-    assert_eq!(requests.len(), 2);
-    let body = &requests[1]["body"]["request"];
-    let context = &body["shortened"];
-    assert_eq!(
-        context["checkpoint"]["artifact"]["items"][0]["encrypted_content"],
-        "opaque-native-test"
-    );
-    let messages = context["messages"].as_array().unwrap();
-    assert_eq!(messages.len(), 7);
-    assert_eq!(messages[0]["content"], "Synthetic lead");
-    assert!(messages[1..].iter().all(|said| said["role"] == "user"));
-    assert_eq!(messages[6]["content"], "continued");
 }
 
 fn assert_barriers(result: &Value) {
@@ -534,66 +455,6 @@ fn a_recorded_image_result_carries_metadata_only() {
         1,
         "image not duplicated"
     );
-}
-
-#[test]
-fn manual_compaction_sends_the_whole_history_once() {
-    let (dir, result, native) = run_case("seeded-session");
-    for key in [
-        "session_id",
-        "conversation_id",
-        "compaction_id",
-        "continued_turn",
-    ] {
-        assert!(result[key].as_str().is_some_and(|s| !s.is_empty()), "{key}");
-    }
-    let labels: HashSet<String> = fs::read_to_string(dir.join("frames.jsonl"))
-        .unwrap()
-        .lines()
-        .map(|line| {
-            let row: Value = serde_json::from_str(line).unwrap();
-            row["label"].as_str().unwrap().to_owned()
-        })
-        .collect();
-    for label in ["history_before_compaction", "pending", "completed"] {
-        assert!(labels.contains(label), "{label}");
-    }
-    let effects: Vec<_> = native
-        .iter()
-        .filter(|e| matches!(e["kind"].as_str(), Some("request" | "compact")))
-        .collect();
-    assert_eq!(
-        effects
-            .iter()
-            .map(|e| e["kind"].as_str().unwrap())
-            .collect::<Vec<_>>(),
-        ["request", "compact", "request"]
-    );
-    let seed_messages: Vec<_> = effects[1]["body"]["messages"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|message| message["content"].as_str())
-        .filter(|content| content.len() == 4096)
-        .collect();
-    assert_eq!(
-        seed_messages.len(),
-        5,
-        "all seeded messages reach the native mock"
-    );
-    for (index, content) in seed_messages.iter().enumerate() {
-        assert!(content.bytes().all(|byte| byte == b'1' + index as u8));
-    }
-    let context = &effects[2]["body"]["request"]["shortened"];
-    assert_eq!(
-        context["checkpoint"]["artifact"]["items"][0]["encrypted_content"],
-        "opaque-native-test"
-    );
-    let messages = context["messages"].as_array().unwrap();
-    assert_eq!(messages.len(), 2);
-    assert_eq!(messages[0]["role"], "system");
-    assert_eq!(messages[0]["content"], "Synthetic lead");
-    assert_eq!(messages[1]["content"], "continued");
 }
 
 #[test]

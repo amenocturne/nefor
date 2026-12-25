@@ -45,17 +45,18 @@ local legacy = env(chat.toast { id = 'legacy', text = 'legacy', ttl_ms = 500 })
 local opening = env(session.session_start { session_id = 's', producer_id = 'recorder' }, 'sessions')
 opening.session_control = opening.body.kind
 
+-- The chat gets the report as it is, and shows of it only what it is for.
 local function check(frame, phase)
-  local expected = { kind = chat.toast.kind, id = phase, request_id = phase, provider = 'mock-provider',
-    text = 'safe ' .. phase, level = 'warn', ttl_ms = 1525 }
-  for k, v in pairs(expected) do assert(frame.body[k] == v, k) end
-  for k in pairs(frame.body) do assert(expected[k] ~= nil, 'unexpected frontend field: ' .. k) end
+  assert(frame.body.kind == provider.event.kind and frame.body.phase == phase)
+  local expected = { id = phase, text = 'safe ' .. phase, level = 'warn', ttl_ms = 1525 }
+  local shown = notices.toast(frame.body)
+  for k, v in pairs(expected) do assert(shown[k] == v, k) end
+  for k in pairs(shown) do assert(expected[k] ~= nil, 'unexpected field: ' .. k) end
 end
 
 local wrong_source = report('round'); wrong_source.from = 'another'
 
--- Private delivery shares live admission, keeps deferred neighbor order, and
--- never hands the retry report (or its diagnostics) to the chat.
+-- Private delivery shares live admission and keeps deferred neighbor order.
 local frontend = require('frontend.session').new {
   chat = {
     initial_state = false,
@@ -84,9 +85,7 @@ for k, v in pairs(legacy.body) do assert(private[3].body[k] == v, k) end
 feed(wrong_source)
 assert(#private == 4)
 -- One that says only why it failed, not when it tries again.
-feed(env(provider.event { event = 'retry', request_id = 'plain', provider = 'mock-provider',
-  message = 'HTTP 503', delay_ms = 2000 }))
-assert(#private == 5 and private[5].body.text == 'Retrying in 2 s: HTTP 503')
-assert(notices.ttl_ms(30000) > 30000, 'the notice outlives the wait')
-assert(notices.ttl_ms(nil) > 0)
+local plain = notices.toast { request_id = 'plain', message = 'HTTP 503', delay_ms = 30000 }
+assert(plain.text == 'Retrying in 30 s: HTTP 503')
+assert(plain.ttl_ms > 30000, 'the notice outlives the wait')
 print('retry_notice: toasts and private live projection passed')

@@ -18,9 +18,10 @@ What a model is told about them is in [`tools.lua`](tools.lua).
 A workflow that ends within a few seconds (`QUICK_S` in `init.lua`) is the result of the
 `mag-apply` call. A longer one gives back a `run_id` at once, and its result comes later:
 
-- to the lead as a message, with which its next turn begins;
-- to an agent inside a workflow as another turn of its own. What such an agent answers while a
-  workflow it started still runs isn't its result; the answer after the last one is.
+- to the lead as a message, which begins a turn or goes into the one that runs. When the user has
+  stopped the workflow, the lead hears of it with the next prompt;
+- to an agent inside a workflow in the same way. What such an agent answers while a workflow it
+  started still runs isn't its result; the answer after the last one is.
 
 The lead can look at and stop any workflow, another agent only those it started. Changing a
 source file never changes a workflow that runs.
@@ -61,8 +62,7 @@ Each agent has a folder of its own in the session's folder, and its tools reach 
   runs/<run id>/<node>/…/<node>/     an agent's in a workflow, named after its nodes in the sidebar
 ```
 
-The lead's folder has no run id because the lead gets a new one whenever the session is
-opened, and its files should still be there. Letters other than lowercase ones, and signs
+The lead finds its files again whenever the session is opened. Letters other than lowercase ones, and signs
 that not every file system tells apart, are written as `%XX` in folder names.
 
 A folder appears with its first file, together with a `mag.toml`. A program can import

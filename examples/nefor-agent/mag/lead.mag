@@ -1,44 +1,54 @@
-// One lead graph stays open across turns. Begin, Steer and Cancel drive the
-// model; tool calls go through the lead toolset, and results feed the next
-// model round. Turn reports go to the host. End ends the graph; a session keeps
-// its lead until it closes, so nothing sends it here.
-
+// The lead: the agent that the user talks to. It is made like an agent of a workflow, and stays
+// as long as nefor does. In the place of a task it has the user:
+//
+//                    Nudge, Options, Compact
+//   start ──> you ─────────────────────────────> lead
+//             ^ │ ^                                │
+//       Listen└─┘ └────────────────────────────────┘
+//               │      Final, Failed, Cancelled
+//               └─ Fatal ──> result
+//
+// The nudges node of the lead decides when its model hears something. It begins a turn when the
+// user says something, and when a workflow has ended that the lead started.
+import core.types.{Option}
+import nefor.agent.{AgentConfig, agent_with_ports}
 import nefor.artifact as artifacts
-import nefor.toolsets.{}
+import nefor.compact.{Compaction}
+import nefor.contracts.{Failure}
 import nefor.graph as graph
-import nefor.graph.named as named
-import nefor.host as host
-import nefor.live_model.{Report, live_model}
-import nefor.node.{project}
-import nefor.tools as tools
-import nefor.turn as turn
+import nefor.graph.named.{edge, subgraph, whole_input, whole_output}
+import nefor.llm.{Model}
+import nefor.nudges.{NudgesConfig}
+import nefor.toolsets.{toolset}
+import nefor.user.{user}
 
-type Command = Begin(turn.TurnStart) | Steer(turn.TurnSteer) | Cancel(turn.TurnCancel) | End(Unit)
-let scope = nefor.toolsets.toolset("lead")
-let commands = host.input<Command>("commands", "person")
-let payload = project<host.Packet<Command>, Command>("payload", 1)
-let entry = named.subgraph(
-  payload,
-  [named.whole_input("packet", payload)],
-  [named.whole_output("command", payload)],
-)
-let model = live_model("lead-model", "current", scope)
-let executor = tools.tools("lead-tools", scope)
-let calls = named.subgraph(
-  executor,
-  [named.whole_input("calls", executor)],
-  [named.whole_output("results", executor)],
-)
-let reports = host.outcome<Report>("reports", "turns")
-let result = graph.output<Unit>("result")
-let ending = named.subgraph(result, [named.whole_input("in", result)], [])
+let lead = agent_with_ports("lead", AgentConfig {
+  // Until the user chooses another one, which comes as Options.
+  model: Model.Profile("current"),
+  // runtime/prompts.lua has the prompt of this role.
+  role: Option.Some("lead"),
+  system: "",
+  toolset: toolset("lead"),
+  corrections: 0,
+  compaction: if host_input("agents_compact", type_tag<Bool>()) then Compaction.BeforeFull else {
+    Compaction.WhenAsked
+  },
+}, NudgesConfig {waits_for_workflows: false})
+
+let you = user("user", "lead.llm")
+let start = graph.source("start", nil)
+let begun = subgraph(start, [], [whole_output("out", start)])
+let result = graph.output<Failure>("result")
+let ended = subgraph(result, [whole_input("why", result)], [])
+
 artifacts.compile(|g| => graph.add_edges(g, [
-  graph.edge(commands, payload),
-  named.edge_case(entry, "command", "Begin", model, "begin"),
-  named.edge_case(entry, "command", "Steer", model, "steer"),
-  named.edge_case(entry, "command", "Cancel", model, "cancel"),
-  named.edge(model, "tool_calls", calls, "calls"),
-  named.edge(calls, "results", model, "tool_results"),
-  named.edge(model, "report", reports, "packet"),
-  named.edge_case(entry, "command", "End", ending, "in"),
+  edge(begun, "out", you, "Listen"),
+  edge(you, "Listen", you, "Listen"),
+  edge(you, "Nudge", lead, "Nudge"),
+  edge(you, "Options", lead, "Options"),
+  edge(you, "Compact", lead, "Compact"),
+  edge(lead, "Final", you, "Final"),
+  edge(lead, "Failed", you, "Failed"),
+  edge(lead, "Cancelled", you, "Cancelled"),
+  edge(you, "Fatal", ended, "why"),
 ]))

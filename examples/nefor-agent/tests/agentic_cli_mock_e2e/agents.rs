@@ -2,9 +2,10 @@
 
 use super::{
     deadline,
-    nefor::{all_end, Nefor, Seen},
+    nefor::{all_end, Nefor},
 };
 use serde_json::{json, Value};
+use std::{fs, thread, time::Duration};
 
 /// A nefor whose lead starts a workflow with one agent of `config`. The agent's answer is an
 /// `answer`, and its model is `model`: a Lua function of the messages it gets.
@@ -31,6 +32,28 @@ let config = AgentConfig {system: "AGENT UNDER TEST", toolset: read_only_tools}
     nefor
 }
 
+/// A nefor whose lead has this model.
+pub(super) fn with_lead(model: &str) -> Nefor {
+    let nefor = with_workflow("", model);
+    nefor.write("lead-is-under-test.txt", "");
+    nefor
+}
+
+/// The user of agents_user.lua talks to the lead, until so many turns have ended.
+pub(super) fn talk(nefor: &Nefor, turns: usize) -> Run {
+    nefor.hook(include_str!("agents_user.lua"));
+    let mut running = nefor.start(&["--json"]);
+    deadline::waiting_for(format!("the end of {turns} turns"));
+    let ended = || fs::read_to_string(nefor.path("outcomes.jsonl")).unwrap_or_default();
+    while ended().lines().count() < turns {
+        thread::sleep(Duration::from_millis(20));
+    }
+    running.tell(json!({"type": "stop"}));
+    let seen = running.ends();
+    assert_eq!(seen.code(), Some(0), "{seen:?}");
+    left_by(nefor, &nefor.only_session())
+}
+
 pub(super) struct Run {
     /// Every request of the agent's model.
     pub(super) requests: Vec<Value>,
@@ -45,17 +68,18 @@ pub(super) fn run(nefor: &Nefor) -> Run {
 fn run_in(mode: &str, nefor: &Nefor) -> Run {
     let seen = nefor.exec(&["--one-shot", "--json", "--permission-mode", mode, "go"]);
     println!("{}", seen.answer());
-    left_by(nefor, &seen)
+    left_by(nefor, &seen.session())
 }
 
-fn left_by(nefor: &Nefor, seen: &Seen) -> Run {
-    let requests = nefor.read("requests.jsonl");
+fn left_by(nefor: &Nefor, session: &str) -> Run {
+    // An agent whose workflow fails early has asked nothing.
+    let requests = fs::read_to_string(nefor.path("requests.jsonl")).unwrap_or_default();
     let requests = requests
         .lines()
         .map(|line| serde_json::from_str(line).unwrap());
     Run {
         requests: requests.collect(),
-        saved: nefor.saved(&seen.session()),
+        saved: nefor.saved(session),
     }
 }
 
@@ -220,12 +244,15 @@ fn a_stopped_workflow_ends_its_request_and_its_conversation() {
     nefor.write("stop.txt", "");
     let run = run(&nefor);
     assert_eq!(run.ended()["status"], "killed");
-    let opened = run.of_kind("conversation.opened");
+    let mut opened = run.of_kind("conversation.opened");
+    opened.retain(|opened| opened["principal"] == "subagent");
     let ended = run.of_kind("workflow.ended");
     assert_eq!((opened.len(), ended.len()), (1, 1));
     assert_eq!(opened[0]["run_id"], ended[0]["run_id"]);
     let asked = run.of_kind("conversation.provider.invoke");
-    let asked = asked.iter().find(|asked| asked["messages"].is_array());
+    let asked = asked
+        .iter()
+        .find(|asked| asked["invocation"]["run_id"] == opened[0]["run_id"]);
     let cancelled = run.of_kind("conversation.provider.cancel");
     assert_eq!(cancelled.len(), 1);
     assert_eq!(cancelled[0]["request_id"], asked.unwrap()["request_id"]);
@@ -253,10 +280,7 @@ compile_graph(script("sleep", ShellScriptParams {
   return mock.tool_calls { sleeps("first"), sleeps("second") }"#,
     );
     nefor.write("stop.txt", "first second");
-    let seen = nefor.exec(&["--one-shot", "--json", "--permission-mode", "yolo", "go"]);
-    // The lead's request fails, because workflows were stopped that belong to it.
-    assert_eq!(seen.turn()["error"]["message"], "interrupted by user");
-    let run = left_by(&nefor, &seen);
+    let run = run_in("yolo", &nefor);
     all_end(["first", "second"].map(|name| nefor.read(name).trim().parse().unwrap()));
     assert_eq!(run.requests.len(), 1);
     assert_eq!(run.of_kind("workflow.ended").len(), 3);
@@ -278,7 +302,7 @@ return function(phase, value)
   local emit_as = require("core.envelope").emit_as
   nefor.bus.on_event("conversation.provider.invoke", function(entry)
     local body = nefor.json.decode(entry.payload).body
-    if not body.messages then return end
+    if body.invocation.run_id == "lead" then return end
     emit_as("test", "mag", { kind = "mag.interrupt_run", run_id = body.invocation.run_id })
   end)
   return value
@@ -322,7 +346,7 @@ return function(phase, value)
   if phase ~= "session-opening" then return value end
   local answered = 0
   nefor.bus.on_event("mag.actor_idle", function(entry)
-    if not nefor.json.decode(entry.payload).body.id:find("%.nudges$") then return end
+    if nefor.json.decode(entry.payload).body.id ~= "reader.nudges" then return end
     answered = answered + 1
     if answered == 3 then assert(io.open("release", "w")):close() end
   end)
@@ -428,12 +452,13 @@ let config = parts.AgentConfig {
 compile_graph(source("task", "Read the notes.") >>> parts.agent<String, TextAnswer>("reader", config))"#,
         r#"(_, mock) return mock.text("Done.")"#,
     );
-    let seen = nefor.exec(&["--one-shot", "--json", "--permission-mode", "auto", "go"]);
-    let error = seen.turn()["error"]["message"].clone();
+    let run = run(&nefor);
+    let error = &run.ended()["error"];
     assert_eq!(error, r#"there is no prompt for the role "nobody""#);
 }
 
-/// The bug is in the config's own Lua code.
+/// The bug is in the config's own Lua code. The lead hears of it and goes on, and the exit status
+/// says that something in nefor has crashed.
 #[test]
 fn a_bug_in_a_node_fails_the_workflow_and_names_the_step() {
     if deadline::supervise() {
@@ -444,33 +469,34 @@ fn a_bug_in_a_node_fails_the_workflow_and_names_the_step() {
         r#"
 return function(phase, value)
   if phase == "composition-start" then
-    local answer = require("nefor.provider_protocol").event.kind
-    package.loaded["nodes.llm"] = require("nodes.ports") {
-      name = "llm", outputs = {}, open = function() end, cancel = function() end, close = function() end,
-      input = { Messages = function(node)
-        return { ask = { { kind = answer, event = "test", conversation_id = node.id, request_id = "none" } } }
-      end },
-      hears = { [answer] = function(node) return node.state.nothing.here end },
+    package.loaded["nodes.task"] = require("nodes.ports") {
+      name = "task", outputs = {}, open = function() end, cancel = function() end, close = function() end,
+      input = {
+        Prompt = function() return { ask = { { kind = "test.question" } } } end,
+        Task = function() return { ask = { { kind = "test.question" } } } end,
+      },
+      hears = { ["test.question"] = function(node) return node.state.nothing.here end },
     }
   end
   return value
 end"#,
     );
     let seen = nefor.exec(&["--one-shot", "--json", "--permission-mode", "auto", "go"]);
-    let error = seen.turn()["error"]["message"].to_string();
-    assert!(error.contains("reader.llm"), "{error}");
+    assert_eq!(seen.code(), Some(1), "{seen:?}");
+    assert_eq!(seen.turn()["status"], "success", "{seen:?}");
+    let run = left_by(&nefor, &seen.session());
+    let error = run.ended()["error"].to_string();
+    assert!(error.contains("reader.task"), "{error}");
     assert!(error.contains("bug in its Lua code"), "{error}");
     assert!(error.contains("nil value (field 'nothing')"), "{error}");
 }
 
-/// The same agent, with prompts that come in while its graph runs.
 #[test]
-fn an_agent_can_be_talked_to_also_after_cancelled_turns() {
+fn the_lead_can_be_talked_to_also_after_cancelled_turns() {
     if deadline::supervise() {
         return;
     }
-    let nefor = with_workflow(
-        "",
+    let nefor = with_lead(
         r#"(messages, mock)
   local last = messages[#messages]
   if last.content == "one" then return mock.tool_call("read_file", { path = "notes.txt" }) end
@@ -484,10 +510,7 @@ compile_graph(script("child", ShellScriptParams {
   return mock.text("I heard " .. last.content)"#,
     );
     nefor.write("notes.txt", "a note");
-    nefor.write("chat.mag", include_str!("agents_chat.mag"));
-    nefor.write("wait-for-turns.txt", "7");
-    nefor.hook(include_str!("agents_host.lua"));
-    let run = run(&nefor);
+    let run = talk(&nefor, 7);
     let ended = nefor.read("outcomes.jsonl");
     let ended = ended.lines().map(|line| {
         let ended: Value = serde_json::from_str(line).unwrap();

@@ -5,7 +5,7 @@ use serde_json::{json, Value};
 use crate::graphs::{mag, of_kind, one_worker};
 use crate::program::{Event, Mag};
 
-const LEAD: &str = "agentic-loop";
+const LEAD: &str = "lead";
 const WORKFLOWS: &str = "lead-workflow";
 
 fn model() -> Value {

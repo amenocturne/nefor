@@ -3,7 +3,7 @@
 --
 --   <provider>  [connected]
 --     model-a
---   ● model-b      the model in use; ◌ is one that its provider hasn't confirmed yet
+--   ● model-b      the model in use; ◌ is one that the lead doesn't have yet
 --
 -- The tag repeats what the color says, for terminals without color.
 local picker_widget = require("libs.tui.widget.picker")
@@ -21,9 +21,9 @@ local TAG = {
 }
 
 local function marker(state, provider, model)
-  local asked = state.pending_model_selection
-  if asked and provider == asked.provider and model == asked.model then return "◌ " end
+  local pending = state.pending
   if provider == state.provider and model == state.model then return "● " end
+  if provider == pending.provider and model == pending.model then return "◌ " end
   return "  "
 end
 

@@ -1,6 +1,7 @@
 -- The lead starts the workflow in workflow.mag, stops it if stop.txt is there, and answers with
--- what it hears of it. Before it stops it, it waits for the files that stop.txt names. `AGENT` is what the agent's model does; each request it gets is kept in
--- requests.jsonl. With wait-for-turns.txt the lead only waits.
+-- what it hears of it. Before it stops it, it waits for the files that stop.txt names. `AGENT` is
+-- what the agent's model does; each request it gets is kept in requests.jsonl. With
+-- lead-is-under-test.txt that is what the lead's model does.
 --
 -- With a `COMPACT` the model has a window of 100 tokens, and this makes the checkpoints of
 -- conversations. What it gets is kept in compactions.jsonl. A checkpoint is one more message
@@ -41,12 +42,6 @@ local function wait_until(is_so)
 end
 
 local function lead(messages)
-  local turns = tonumber(read("wait-for-turns.txt") or "")
-  if turns then
-    -- Another graph runs beside the lead's (agents_host.lua). When the lead ends, nefor does.
-    local talked = wait_until(function() return lines("outcomes.jsonl") >= turns end)
-    return talked and mock.text("They have talked.") or mock.error("they are still talking")
-  end
   local last = messages[#messages]
   if last.name == "mag-apply" then
     local run = nefor.json.decode(last.content)
@@ -63,7 +58,8 @@ local function lead(messages)
 end
 
 return { respond = function(request)
-  if not request.system:find("AGENT UNDER TEST", 1, true) then return lead(request.messages) end
+  local of_agent = request.system:find("AGENT UNDER TEST", 1, true) or read("lead-is-under-test.txt")
+  if not of_agent then return lead(request.messages) end
   return AGENT(keep("requests.jsonl", request), mock)
 end, compact = COMPACT and function(request)
   return COMPACT(keep("compactions.jsonl", request), mock)

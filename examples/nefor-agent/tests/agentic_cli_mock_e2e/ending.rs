@@ -28,7 +28,7 @@ fn at_work(nefor: &Nefor) -> (Running, u32) {
     (running, sleeper)
 }
 
-/// The lead and its workflow have ended, the turn was interrupted, and nothing follows.
+/// The lead and its workflow have ended, and nothing follows.
 fn assert_all_was_ended(saved: &[Value]) {
     let runs = |kind: &str| -> BTreeSet<_> {
         let of_kind = saved.iter().filter(|message| message["kind"] == kind);
@@ -38,9 +38,6 @@ fn assert_all_was_ended(saved: &[Value]) {
     };
     assert_eq!(runs("mag.run_started").len(), 2);
     assert_eq!(runs("mag.run_started"), runs("mag.run_result"));
-    let mut turns = saved.iter();
-    let turn = turns.find(|message| message["kind"] == "agentic_loop.request_completed");
-    assert_eq!(turn.unwrap()["status"], "interrupted");
     assert_eq!(saved.last().unwrap()["kind"], "sessions.session_end");
 }
 
@@ -56,7 +53,11 @@ fn an_interrupt_ends_the_work_and_the_next_nefor_does_not_take_it_up() {
     assert_eq!(seen.code(), Some(130), "{seen:?}");
     assert_eq!(seen.turn()["status"], "interrupted");
     all_end([sleeper]);
-    assert_all_was_ended(&nefor.saved(&seen.session()));
+    let saved = nefor.saved(&seen.session());
+    assert_all_was_ended(&saved);
+    let mut turns = saved.iter();
+    let turn = turns.find(|message| message["kind"] == "conversation.turn_ended");
+    assert_eq!(turn.unwrap()["how"], "Cancelled");
 
     nefor.model(REMEMBERS);
     let next = nefor.resume(&seen.session(), "never mind");
@@ -82,7 +83,8 @@ fn a_killed_nefor_leaves_nothing_running() {
     assert_all_was_ended(&nefor.saved(&nefor.only_session()));
 }
 
-/// Then nothing is left to write down that the turn is over. The next nefor does it.
+/// Then nothing is left to write down what became of the workflow, so nobody knows. The lead
+/// hears that with the next prompt.
 #[test]
 fn after_a_crash_the_session_goes_on() {
     if deadline::supervise() {
@@ -94,19 +96,12 @@ fn after_a_crash_the_session_goes_on() {
     let seen = running.ends();
     assert_eq!(seen.code(), Some(1), "{seen:?}");
     all_end([sleeper]);
-    let session = nefor.only_session();
-    let ends = || -> Vec<_> {
-        let mut saved = nefor.saved(&session);
-        saved.retain(|message| message["event"]["kind"] == "turn_interrupted");
-        let reason = |mut end: Value| end["event"]["detail"]["reason"].take();
-        saved.into_iter().map(reason).collect()
-    };
-    assert!(ends().is_empty());
 
     nefor.model(REMEMBERS);
-    let next = nefor.resume(&session, "never mind");
-    assert_eq!(next.answer(), "sleep / never mind");
-    assert_eq!(ends(), ["Nefor stopped before this turn ended"]);
+    let next = nefor.resume(&nefor.only_session(), "never mind").answer();
+    let heard = "sleep / The workflow sleep: This tool was stopped halfway, so its work may be \
+                 not done/partially done/fully done. Check before you run it again. / never mind";
+    assert_eq!(next, heard);
 }
 
 #[test]
@@ -116,10 +111,7 @@ fn a_lost_program_fails_the_turn_and_says_which_one() {
     }
     thread::scope(|scope| {
         for (program, told) in [
-            (
-                "mag-plugin",
-                "MAG transport capability was lost; accepted outcomes are unknown",
-            ),
+            ("mag-plugin", "mag stopped with exit code 143"),
             ("tool-gate", "tool-gate stopped with exit code 143"),
             ("basic-tools", "basic-tools stopped with exit code 0"),
         ] {

@@ -17,6 +17,11 @@ local function answer(request_id, message, tokens)
   return { kind = provider.event.kind, event = "completed", conversation_id = "c", request_id = request_id,
     message = message, latest_response_usage = { kind = "completed_response", total_tokens = tokens } }
 end
+-- Something else that the provider says of a request.
+local function event_of(request_id, event, fields)
+  fields.kind, fields.event, fields.conversation_id, fields.request_id = provider.event.kind, event, "c", request_id
+  return fields
+end
 local function cancel(request_id)
   return { kind = provider.cancel.kind, conversation_id = "c", request_id = request_id,
     partial = { role = "assistant", content = "The first ha" } }
@@ -102,6 +107,19 @@ assert(checkpoint_after(compact("k"), compacted("k"), stop("k")) == "checkpoint 
 assert(not checkpoint_after(compact("k"), stop("k"), compacted("k")))
 assert(checkpoint_after(compact("k"), stop("k"), compact("l"), compacted("k"), compacted("l")) == "checkpoint of l")
 
+-- One that failed is over too. The next one is about the same part.
+assert(not checkpoint_after(compact("k"), event_of("k", "failed", {}), compacted("k")))
+assert(checkpoint_after(compact("k"), event_of("k", "failed", {}), compact("l"), compacted("l")) == "checkpoint of l")
+
+-- There has to be something that no checkpoint stands for.
+local function why_not(...)
+  local _, reason = history.context(after(...), "c", true)
+  return reason and reason.code
+end
+assert(why_not(compact("k")) == "nothing_to_compact")
+assert(not why_not(ask("1", "Tell me."), answer("1", full), compact("k")))
+assert(why_not(ask("1", "Tell me."), answer("1", full), compact("k"), compacted("k"), compact("l")) == "nothing_to_compact")
+
 -- === Going back ===
 
 local function rewind(length, keep)
@@ -116,6 +134,10 @@ assert(roles(said) == "system user assistant user" and said[4].content == "Other
 assert(#messages_after(ask("1", "One."), rewind(2, 1)) == 2)
 assert(#messages_after(ask("1", "One."), answer("1", full), compact("k"), rewind(3, 1), compacted("k")) == 3)
 assert(#messages_after(ask("1", "One."), answer("1", full), rewind(2, 1)) == 3)
+
+-- After a request or a compaction that failed it does.
+assert(#messages_after(ask("1", "One."), event_of("1", "failed", {}), rewind(2, 1)) == 1)
+assert(#messages_after(ask("1", "One."), answer("1", full), compact("k"), event_of("k", "failed", {}), rewind(3, 1)) == 1)
 
 -- Behind a compaction the one before it counts again, and so does how full it was then.
 histories = after(ask("1", "One."), answer("1", full, 70), compact("k"), compacted("k"),
@@ -139,10 +161,6 @@ local function reopened(...)
   return open
 end
 local function reopened_messages(...) return history.context(reopened(...), "c").messages end
-local function event_of(request_id, event, fields)
-  fields.kind, fields.event, fields.conversation_id, fields.request_id = provider.event.kind, event, "c", request_id
-  return fields
-end
 
 -- What there was of an answer stays, and a question isn't left without one.
 said = reopened_messages(ask("1", "Tell me."), event_of("1", "text_delta", { text = "Wrong" }), event_of("1", "retry", {}),

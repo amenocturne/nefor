@@ -99,11 +99,11 @@ end
 local function local_effect(body) input { input = { kind = 'fixture.effect', effect = body } } end
 local prepare = install(true)
 assert(#views == 1 and views[1].content == 'false')
-prepare({row(chat.error_appended { message = 'old raw event' }, 'agentic-loop'), row(chat.interrupt_all {}, 'nefor-tui')},
+prepare({row(chat.error_appended { message = 'old raw event' }, 'mag-user'), row(chat.interrupt_all {}, 'nefor-tui')},
   'current')
-event(chat.error_appended { message = 'deferred' }, 'agentic-loop')
-event(chat.error_appended { message = 'wrong origin' }, 'agentic-loop', { origin = 'engine' })
-event(chat.error_appended { message = 'wrong target' }, 'agentic-loop', { target = 'another-peer' })
+event(chat.error_appended { message = 'deferred' }, 'mag-user')
+event(chat.error_appended { message = 'wrong origin' }, 'mag-user', { origin = 'engine' })
+event(chat.error_appended { message = 'wrong target' }, 'mag-user', { target = 'another-peer' })
 event(chat.error_appended { message = 'wrong source' }, 'mag')
 event({ kind = 'mag.host.rejected' }, 'mag')
 local_effect(chat.submitted { text = 'not admitted before opening' })
@@ -146,7 +146,7 @@ local function flushed(failure)
   on_flush(row(sessions.flush_done { producer_id = 'recorder', session_id = 'current', error = failure,
     request_id = bus[#bus].envelope.body.request_id }, 'sessions'))
 end
-event(chat.error_appended { message = 'retired' }, 'agentic-loop')
+event(chat.error_appended { message = 'retired' }, 'mag-user')
 local_effect(chat.submitted { text = 'retired' })
 assert(#shutdowns == 0 and #outputs == 7 and #bus == 2)
 flushed()
@@ -198,7 +198,7 @@ do
   event(sessions.transition_failed { operation = 'resume', message = 'no' }, 'sessions')
   event(sessions.session_end { session_id = 'current', producer_id = 'recorder' }, 'sessions')
   assert(#outputs == shown and #shutdowns == 0)
-  event(chat.error_appended { title = 'later', message = 'still shown' }, 'agentic-loop')
+  event(chat.error_appended { title = 'later', message = 'still shown' }, 'mag-user')
   assert(#outputs == shown + 1)
 end
 
@@ -250,7 +250,6 @@ local function scoped_route(body, sources, impostor)
   end
 end
 scoped_route(approval.permission_closed { id = 'closed' }, { 'custom-gate', 'mag' }, 'tool-gate')
-scoped_route(sessions.reasoning_selection_ack { effort = 'low' }, { 'agentic-loop', 'mock-plugin' }, 'unconfigured-provider')
 
 local real_stderr = io.stderr
 local stderr = {}
@@ -276,7 +275,7 @@ for _, operation in ipairs { 'resume', 'new' } do
   assert(#outputs == 1 and outputs[1].body.kind == messages.session_rejected
     and outputs[1].body.message == 'cannot acquire the session')
   local_effect(chat.submitted { text = 'blocked after failure' })
-  local_effect(chat.surface_ready {})
+  local_effect(chat.cancel_requested {})
   assert(#outputs == 1 and #bus == 0 and #shutdowns == 0 and #stderr == 0)
   input { next_session = { resume = 'bad', request_id = 'bad-retry' } }
   assert(outputs[2].body.kind == messages.switch_refused and #preflights == 1 and #shutdowns == 0)
@@ -307,7 +306,7 @@ local provider = require('nefor.provider_protocol')
 local tool = require('nefor.tool_protocol')
 local gate_invoke = tool.addressed('custom-gate', tool.invoke)
 -- The node that asks the model runs in this config, not in the graph host.
-local model_node = require('nodes.model_turn').name
+local model_node = 'mag-llm'
 local state = { runs = {} }
 local reducers = {
   [graph.run_started.kind] = runs.run_started, [graph.actor_spawned.kind] = runs.actor_spawned,

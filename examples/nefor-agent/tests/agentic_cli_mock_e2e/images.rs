@@ -47,67 +47,25 @@ fn example_file_image_is_recorded_once_and_restored_without_effects() {
             })
             .collect()
     };
-    let assert_transit_delta = |log: &str, prompt: &str, invocations: usize| {
-        let events = bodies(log);
-        let phases: Vec<_> = events
-            .iter()
-            .filter(|b| b["kind"] == "mag.host.input")
-            .map(|b| &b["packet"]["value"])
-            .collect();
-        assert_eq!(phases.len(), 1, "one lead input group: {phases:?}");
-        assert_eq!(phases[0]["constructor"], "Begin");
-        let messages = phases[0]["value"]["messages"].as_array().unwrap();
-        assert_eq!(messages.len(), 1, "Begin carries only the new user message");
-        assert_eq!(messages[0]["content"], prompt);
-        let requests: Vec<_> = events
-            .iter()
-            .filter(|b| b["kind"] == "conversation.provider.invoke")
-            .collect();
-        assert_eq!(requests.len(), invocations);
-        for request in requests {
-            let keys: std::collections::BTreeSet<_> = request
-                .as_object()
-                .unwrap()
-                .keys()
-                .map(String::as_str)
-                .collect();
-            assert_eq!(
-                keys,
-                [
-                    "approval_policy",
-                    "conversation_id",
-                    "invocation",
-                    "kind",
-                    "model",
-                    "provider",
-                    "provider_options",
-                    "reasoning_effort",
-                    "request_id",
-                    "tool_specs",
-                    "tools",
-                    "watermark"
-                ]
-                .into_iter()
-                .collect(),
-                "generate conveys identity and configuration, not conversation history"
-            );
-        }
+    // Each request carries only what is new in the conversation, and no bytes of an image.
+    let new_messages = |log: &str| -> Vec<Value> {
+        let requests = bodies(log).into_iter();
+        let requests = requests.filter(|body| body["kind"] == "conversation.provider.invoke");
+        requests
+            .flat_map(|request| request["messages"].as_array().unwrap().clone())
+            .collect()
     };
-    assert_transit_delta(&before, "open image witness", 2);
+    let said = new_messages(&before);
+    assert_eq!(said.len(), 2, "{said:?}");
+    assert_eq!(said[0]["content"], "open image witness");
+    assert_eq!(said[1]["role"], "tool");
     let source = bodies(&before)
         .into_iter()
         .find(|b| b["output"]["data"] == PNG)
         .unwrap();
     assert_eq!(source["kind"], "action.result");
     assert!(source["image_occurrence"].is_string());
-    let accepted = bodies(&before)
-        .into_iter()
-        .find(|b| {
-            b["kind"] == "conversation.fact.recorded"
-                && b["event"]["result"]["occurrence"] == source["image_occurrence"]
-        })
-        .unwrap();
-    assert!(accepted["event"]["sequence"].is_number());
+    assert_eq!(said[1]["content"]["occurrence"], source["image_occurrence"]);
     fs::remove_file(dir.join("witness.png")).unwrap();
     let resume_args = ["--one-shot", "resume", id, "fresh image witness"];
     let resumed = nefor.exec(&resume_args);
@@ -117,60 +75,22 @@ fn example_file_image_is_recorded_once_and_restored_without_effects() {
         .strip_prefix(&before)
         .expect("import preserved the original prefix");
     assert_eq!(after.matches(PNG).count(), 1);
-    assert_transit_delta(tail, "fresh image witness", 1);
-    assert!(!bodies(tail).iter().any(|b| matches!(
-        b["kind"].as_str(),
-        Some("tool.invoke" | "action.request" | "conversation.diagnostic")
-    )));
+    let said = new_messages(tail);
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert_eq!(said[0]["content"], "fresh image witness");
+    assert!(!bodies(tail)
+        .iter()
+        .any(|b| matches!(b["kind"].as_str(), Some("tool.invoke" | "action.request"))));
 
+    // The row with the bytes is gone, so nobody can read this conversation any more.
     let source_row = before.lines().find(|line| line.contains(PNG)).unwrap();
-    // A pre-reference session only needs the original accepted event with inline bytes.
-    let inline = before
-        .lines()
-        .filter(|line| *line != source_row)
-        .map(|line| {
-            let mut row: Value = serde_json::from_str(line).unwrap();
-            if let Some(payload) = row["payload"].as_str() {
-                if let Ok(mut env) = serde_json::from_str::<Value>(payload) {
-                    if env["body"] == accepted {
-                        env["body"]["event"]["result"] = source["output"].clone();
-                        row["payload"] = Value::String(env.to_string());
-                        return row.to_string();
-                    }
-                }
-            }
-            line.to_owned()
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
-        + "\n";
-    fs::write(&path, &inline).unwrap();
-    let resumed = nefor.exec(&resume_args);
-    assert_eq!(printed(&resumed), "resumed image");
-    let after_inline = fs::read_to_string(&path).unwrap();
-    assert!(after_inline.starts_with(&inline));
-    assert_eq!(after_inline.matches(PNG).count(), 1);
-
-    // The row with the bytes is gone, or it comes too late.
-    let accepted_line = before
-        .lines()
-        .find(|line| line.contains("tool_result_recorded") && line.contains("fact.recorded"))
-        .unwrap();
     let lost = before.replace(&format!("{source_row}\n"), "");
-    let late = lost.replace(accepted_line, &format!("{accepted_line}\n{source_row}"));
-    for damaged in [lost, late] {
-        fs::write(&path, &damaged).unwrap();
-        let rejected = nefor.exec(&["--one-shot", "--json", "resume", id, "fresh image witness"]);
-        assert_eq!(rejected.code(), Some(2), "{rejected:?}");
-        assert!(
-            rejected.stderr.contains("missing_image_occurrence"),
-            "{rejected:?}"
-        );
-        for event in rejected.events() {
-            assert!(event["session_id"].is_null(), "{event}");
-        }
-        assert_eq!(fs::read_to_string(&path).unwrap(), damaged);
-    }
+    fs::write(&path, &lost).unwrap();
+    let refused = nefor.exec(&resume_args);
+    assert_eq!(refused.code(), Some(1), "{refused:?}");
+    let told = "missing_image_occurrence";
+    assert!(refused.stderr.contains(told), "{refused:?}");
+    assert!(fs::read_to_string(&path).unwrap().starts_with(&lost));
     let observations: Vec<Value> = fs::read_to_string(dir.join("image-provider.jsonl"))
         .unwrap()
         .lines()
@@ -181,7 +101,7 @@ fn example_file_image_is_recorded_once_and_restored_without_effects() {
             .iter()
             .map(|b| b["phase"].as_str().unwrap())
             .collect::<Vec<_>>(),
-        &["initial", "live", "resume", "resume"][..],
+        &["initial", "live", "resume"][..],
         "one provider request per invocation"
     );
     for observation in &observations[1..] {

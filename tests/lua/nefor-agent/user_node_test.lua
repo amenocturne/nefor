@@ -11,13 +11,13 @@ end
 -- A lead's graph around the node, that has just been opened. `before` are messages of that time:
 -- `saved` ones of the session, and what the user did before the graph ran. What the node
 -- gives goes into `given` one after the other, as "Nudge hello", and `node.said` is what it
--- last said on the bus.
+-- last said on the bus, after `node.said_before`.
 local function open(before)
   before = before or {}
   local node, given, firings = { config = {} }, {}, 0
   local receive, remember = user.new(function(message)
     if message.kind ~= "graph.node.done" then
-      node.said = message
+      node.said_before, node.said = node.said, message
       return
     end
     assert(not message.error, message.error)
@@ -130,7 +130,7 @@ eq(node.gives(), "Fatal provider_history_unavailable")
 
 node = open()
 node.gives()
-eq(node.said.kind .. " " .. node.said.model, "agentic_loop.model_in_use configured")
+eq(node.said.kind .. " " .. node.said.model, "lead.model_in_use configured")
 node.hear(asks_for("p", "large"))
 eq(node.gives(), "")
 node.hear(accepts("p", "small")) -- somebody else's
@@ -169,7 +169,8 @@ eq(node.gives(), "Options q/other/-")
 node.hear(asks_for("q", "broken"))
 node.hear(accepts("q", "broken"))
 eq(node.gives(), "")
-eq(node.said.title, "Model unavailable")
+eq(node.said_before.title, "Model unavailable")
+eq(node.said.kind .. " " .. node.said.model, "lead.model_in_use other")
 
 -- === Before the graph runs ===
 

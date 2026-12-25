@@ -5,7 +5,6 @@ local tool_display = require("nefor.tool_display")
 local utf8_prefix = require("nefor.utf8_prefix")
 local tui = require("libs.tui.primitives")
 local common = require("frontend.chat.common")
-local conversations = require("frontend.chat.conversations")
 local inspector_state = require("frontend.chat.inspector_state")
 local STYLE = common.STYLE
 local text = common.text
@@ -82,34 +81,6 @@ function M.arrival(title, arrival, expanded)
   } }
 end
 
--- === Results of tools ===
-
--- One as the model read it. The workflow only says which call it was; the text is in the
--- conversation.
-local function model_result(state, ref, name)
-  local rows = { text(name .. " · " .. ref.tool_call_id, STYLE.system, "word") }
-  if ref.unused then
-    rows[2] = text(("Not sent to the model (%s): %s"):format(ref.status, ref.reason), STYLE.status, "word")
-  else
-    local content, missing, output_path = conversations.tool_result_text(
-      state.conversations, ref.conversation_id, ref.tool_call_id)
-    rows[2] = text(content or "Model-facing tool result unavailable: " .. missing, STYLE.status, "word")
-    if output_path and not nefor.fs.exists(output_path) then
-      rows[3] = text("Full tool output unavailable", STYLE.status, "word")
-    end
-  end
-  return tui.column { children = rows }
-end
-
-local function model_results(state, title, list, refs)
-  local rows = { text(title, STYLE.status_dim, "word") }
-  for index, result in ipairs(list) do
-    rows[index + 1] = refs[index] and model_result(state, refs[index], result.name)
-      or text(encode(result), STYLE.status, "word")
-  end
-  return tui.column { children = rows }
-end
-
 -- === One thing an actor did ===
 
 local function reasoning(content, live, expanded)
@@ -145,12 +116,9 @@ local function tool_result(result, failed, expanded)
   return text(label, failed and STYLE.status_danger or STYLE.status_ok, "word")
 end
 
--- The output of a call that answers a model. The model may have read less than that, so what
--- it read is shown instead.
-local function answer_to_model(state, run, call, item)
+-- The result of a tool that no model has called.
+local function called_by_workflow(item)
   if item.value.text then return nil end
-  local ref = inspector_state.tool_result_ref(run, call.actor_id, call.tool_slot.firing_id, call.tool_slot.index)
-  if ref then return model_result(state, ref, call.name) end
   return text("Called by the workflow itself, not by a model. "
     .. "The result went to the next node or the workflow's output.", STYLE.status_dim, "word")
 end
@@ -171,7 +139,7 @@ function M.activity(state, run, item, is_last, options)
 
   -- What a tool printed or returned.
   local call = run.capabilities[item.capability_id]
-  if call.tool_slot then return answer_to_model(state, run, call, item) end
+  if call and call.tool_slot then return called_by_workflow(item) end
   if kind == "tool_result" or kind == "error" then
     return tool_result(value.value, kind == "error", expanded or options.whole_calls)
   end
@@ -219,11 +187,7 @@ function M.actor(state, run, actor_id)
   local function add(widget) rows[#rows + 1] = widget end
 
   local function draw_value(name, value) return text(name .. "\n" .. encode(value), STYLE.status, "word") end
-  local function draw_arrival(wire, arrival)
-    local list, refs = inspector_state.model_results(run, arrival)
-    if list then return model_results(state, wire, list, refs) end
-    return draw_value(wire, arrival.value)
-  end
+  local function draw_arrival(wire, arrival) return draw_value(wire, arrival.value) end
 
   if kind == "source" then
     add(M.arrival("Content", inspector_state.source_content(node, actor_id), state.expanded_details))

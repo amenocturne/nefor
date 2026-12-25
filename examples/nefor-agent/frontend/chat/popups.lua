@@ -9,10 +9,9 @@
 local cells = require("libs.tui.cells")
 local popup_widget = require("libs.tui.widget.popup")
 local picker_widget = require("libs.tui.widget.picker")
-local envelope = require("core.envelope")
 local chat_protocol = require("nefor.chat_protocol")
-local conversation_protocol = require("nefor.conversation_protocol")
 local common = require("frontend.chat.common")
+local conversation = require("frontend.chat.conversation")
 local escape = require("frontend.chat.escape")
 local inspector_popup = require("frontend.chat.inspector_popup")
 local model_picker = require("frontend.chat.model_picker")
@@ -148,22 +147,10 @@ end
 
 -- Only Space rewinds. Enter sends prompts, and one too many must not rewind by accident.
 function keys.rewind_picker(kind, state)
-  local popup = state.popup
-  local prompt = kind == "key.space" and picked(state, popup.prompts)
-  if not prompt then return move(kind, state, popup.prompts) end
-
-  local request_id = "chat-rewind-" .. envelope.uuid_lite()
-  return with(escape.forget_presses(closed(state)), {
-    rewind_request_id = request_id,
-    rewind_notice = "Rewinding…",
-  }), {
-    common.publish(conversation_protocol.rewind_request {
-      request_id = request_id,
-      conversation_id = state.conversations.shown,
-      message_id = prompt.message_id,
-      expected_head = popup.expected_head,
-    }),
-  }
+  local prompts = state.popup.prompts
+  local prompt = kind == "key.space" and picked(state, prompts)
+  if not prompt then return move(kind, state, prompts) end
+  return escape.forget_presses(closed(state)), { common.publish(conversation.rewind(state, prompt)) }
 end
 
 function views.session_picker(_state, popup)

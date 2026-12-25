@@ -175,8 +175,10 @@ async fn an_answer_that_always_breaks_off_fails_after_the_last_attempt() {
     let (_, heard) = program.converse(json!({}), &[half(), half(), half()]).await;
     let expected = "attempts_exhausted: round 1/2 attempt 3/3; \
         stream_transport: the answer ended before it was complete; 3 sends";
-    assert_eq!(heard.last().unwrap()["message"], expected);
-    assert_eq!(kind(heard.last().unwrap()), "failed");
+    let failed = heard.last().unwrap();
+    assert_eq!(kind(failed), "failed");
+    assert_eq!(failed["message"], expected);
+    assert_eq!(failed["passing"], true);
 }
 
 #[tokio::test]
@@ -209,6 +211,7 @@ async fn it_does_not_ask_again_when_that_is_no_use() {
             "{failed}"
         );
         assert!(failed.get("retry").is_none(), "{failed}");
+        assert!(failed.get("passing").is_none(), "{failed}");
         assert!(
             !heard
                 .iter()
@@ -258,7 +261,7 @@ async fn a_busy_service_gets_all_rounds() {
             retry([1, 2, 2, 1], "round", 2),
             retry([2, 1, 2, 2], "attempt", 3),
             json!({
-                "kind": "failed", "model": "small",
+                "kind": "failed", "model": "small", "passing": true,
                 "message": "rounds_exhausted: round 2/2 attempt 2/2; rate_limit HTTP 429; 4 sends",
                 "retry": {"reason": "rounds_exhausted", "round": 2, "max_rounds": 2, "attempt": 2, "max_attempts": 2,
                     "total_attempts": 4, "category": "rate_limit", "status": 429},

@@ -26,7 +26,8 @@ fn a_script_gets_the_answer_and_nothing_else() {
     assert!(seen.stderr.contains("the model is on holiday"), "{seen:?}");
 }
 
-/// A mistake in the config ends no turn, and isn't told where the answer is.
+/// A mistake in the config ends no turn, and isn't told where the answer is. The exit status has
+/// it all the same.
 #[test]
 fn what_goes_wrong_beside_a_turn_is_told_on_stderr() {
     if deadline::supervise() {
@@ -49,7 +50,7 @@ fn what_goes_wrong_beside_a_turn_is_told_on_stderr() {
         "Lua error: runtime error: a mistake in an actor",
     ];
     let seen = nefor.exec(&["--one-shot", "hello"]);
-    assert_eq!((seen.code(), &*seen.stdout), (Some(0), "hello\n"));
+    assert_eq!((seen.code(), &*seen.stdout), (Some(1), "hello\n"));
     let mut lines: Vec<_> = seen.stderr.lines().collect();
     lines.retain(|line| line.starts_with("nefor: "));
     assert_eq!(lines.len(), told.len(), "{seen:?}");
@@ -58,7 +59,11 @@ fn what_goes_wrong_beside_a_turn_is_told_on_stderr() {
     }
 
     let seen = nefor.ask("hello");
-    assert_eq!(seen.answer(), "hello");
+    let turn = seen.turn();
+    assert_eq!(
+        (&turn["status"], &turn["answer"]),
+        (&json!("success"), &json!("hello"))
+    );
     let mut events = seen.events();
     events.retain(|event| event["type"] == "error");
     assert_eq!(events.len(), told.len(), "{events:?}");

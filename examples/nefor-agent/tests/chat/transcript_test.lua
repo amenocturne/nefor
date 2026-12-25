@@ -1,49 +1,69 @@
--- What the transcript shows of a conversation: while it happens, after a rewind,
--- and when its session is opened again.
+-- What the transcript shows of a conversation: while it happens, after going back in it, and
+-- when its session is opened again.
 local T = dofile(_repo_root .. "/examples/nefor-agent/tests/chat/harness.lua")
 local eq = T.eq
+local CUT_OFF = require("nefor.tool_protocol").CUT_OFF
+
+local function result(id, content, fields)
+  local message = { role = "tool", tool_call_id = id, tool_name = "read", content = content }
+  for name, value in pairs(fields or {}) do message[name] = value end
+  return message
+end
 
 -- A session with a bit of everything. Its file opens to the same transcript.
 do
   local chat = T.open()
   local lead = chat.lead()
-  lead.message("rules", "system", "system prompt")
-  lead.add("turn_started", { turn_id = "one", run_id = "run" })
-  lead.message("first", "user", "read both", { turn_id = "one" })
-  lead.add("message_started", { message_id = "calls", role = "assistant", turn_id = "one" })
-  lead.add("content_chunk_appended", { message_id = "calls", chunk = { kind = "reasoning", data = "why" } })
+  lead.starts()
+  lead.hears("read both")
+  lead.thinks("why")
   eq(chat.lines(), { "> read both", "[why] ..." })
-  lead.add("content_chunk_appended", { message_id = "calls", chunk = { kind = "text", data = "reading" } })
-  lead.add("tool_exchange_started", { message_id = "calls", exchange_id = "x:unnamed" })
-  eq(#chat.lines(), 2, "a call shows once its tool is known")
-  lead.add("tool_call_completed", { exchange_id = "x:unnamed", call = { id = "unnamed", name = "read", arguments = { path = "a" } } })
-  lead.call("calls", "wrong", "write", { path = "b" })
-  eq(chat.entry("x:unnamed").arguments, { path = "a" })
-  lead.add("message_completed", { message_id = "calls", model = "m" })
-  lead.add("tool_result_recorded", { exchange_id = "x:unnamed", result = { summary = "found" }, completion_delivery = "async" })
-  lead.add("tool_error_recorded", { exchange_id = "x:wrong", error = "denied" })
-  eq(chat.lines(), { "> read both", "[why] reading -- m", 'read: {"summary":"found"}', "write failed: [tool error] denied" })
-  eq(chat.entry("x:unnamed").completion_delivery, "async")
+  lead.says("reading")
+  lead.answers("reading", { { "good", "read", { path = "a" } }, { "bad", "write", { path = "b" } } }, { model = "m" })
+  eq(chat.entry("good").arguments, { path = "a" })
+  lead.asks(result("good", "found"), result("bad", "denied", { failed = true }))
+  eq(chat.lines(), { "> read both", "[why] reading -- m", "read: found", "write failed: denied" })
   chat.workflow_ends("early")
-  lead.message("answer", "assistant", "done", { turn_id = "one" })
+  chat.reads("p", { kind = "conversation.provider.event", conversation_id = "lead", request_id = "lead 2", event = "usage",
+    usage = { output_tokens = 3 } })
+  lead.answers("done", nil, { model = "m2", duration_ms = 42 })
   eq(#chat.lines(), 5, "a workflow's result waits for the end of the turn")
-  lead.add("turn_completed", { turn_id = "one", run_id = "run", detail = { model = "m2", duration_ms = 42, usage = { output_tokens = 3 } } })
-  eq({ chat.entry("answer").duration_ms, chat.entry("answer").output_tokens }, { 42, 3 })
+  lead.ends()
+  eq({ chat.entry("lead 2").duration_ms, chat.entry("lead 2").output_tokens }, { 42, 3 })
 
-  lead.message("told", "user", "[mag_run(run_id=early) result]", { input_cause = "internal_async_completion" })
-  lead.add("context_compaction_completed", lead.compacted(lead.compact("compact", 2)))
-  lead.add("turn_started", { turn_id = "two", run_id = "run" })
-  lead.message("second", "user", "again", { turn_id = "two" })
-  lead.add("turn_interrupted", { turn_id = "two", run_id = "run", detail = { reason = "stopped by the person" } })
-  lead.add("turn_started", { turn_id = "three", run_id = "run" })
-  lead.message("third", "user", "and again", { turn_id = "three" })
-  lead.add("turn_failed", { turn_id = "three", run_id = "run", detail = { error = "no quota" } })
+  -- The lead hears how a workflow ended, and that is no prompt.
+  lead.starts()
+  lead.asks { role = "user", workflow = "early", content = "[mag_run(run_id=early) result]" }
+  lead.answers("noted")
+  lead.ends()
+  lead.compacts("compact")
+  lead.compaction_ends("compact", "compacted")
+  lead.starts()
+  lead.hears("again")
+  lead.is_cut_short()
+  lead.ends("Cancelled")
+  lead.starts()
+  lead.hears("and again")
+  lead.fails("no quota")
+  lead.ends("Failed", "no quota")
   eq(chat.busy(), false)
-  local lines = { "> read both", "[why] reading -- m", 'read: {"summary":"found"}', "write failed: [tool error] denied", "done -- m2",
-    "workflow early", "compaction complete", "> again", "stopped by the person", "> and again",
-    "error: Conversation failed: no quota" }
+  local lines = { "> read both", "[why] reading -- m", "read: found", "write failed: denied", "done -- m2",
+    "workflow early", "noted", "compaction complete", "> again", "interrupted by user", "> and again",
+    "error: The turn has failed: no quota" }
   eq(chat.lines(), lines)
   eq(T.reopen(chat.rows).lines(), lines)
+end
+
+-- Whether to ask again can help, only the provider knows.
+for _, passing in ipairs { true, false } do
+  local chat = T.open()
+  local lead = chat.lead()
+  lead.starts()
+  lead.hears("go")
+  lead.fails("no answer", { passing = passing or nil })
+  lead.ends("Failed", "no answer")
+  chat.shows("no answer")
+  eq(chat.screen():find("You can retry the request.", 1, true) ~= nil, passing)
 end
 
 do -- while the lead works, the transcript ends with what it does, and follows it
@@ -52,21 +72,23 @@ do -- while the lead works, the transcript ends with what it does, and follows i
   chat.sends("go")
   chat.shows("[thinking...]")
   eq(chat.widget("transcript").stick_to_end, true)
-  lead.add("message_started", { message_id = "answer", role = "assistant" })
-  lead.add("content_chunk_appended", { message_id = "answer", chunk = { kind = "reasoning", data = "1. look\n2. tell" } })
+  lead.starts()
+  lead.hears("go")
+  lead.thinks("1. look\n2. tell")
   chat.shows("▼ thinking…\n  1. look\n  2. tell")
 end
 
 do -- each row keeps its own name when one above it goes away
   local chat = T.open()
-  chat.lead()
+  local lead = chat.lead()
   chat.sends("go")
   local id = chat.published[1].submission_id
   for _, title in ipairs { "first", "second" } do
-    chat.hears { kind = "chat.error.append", title = title, message = "m", non_terminal = true }
+    chat.hears { kind = "chat.error.append", title = title, message = "m" }
   end
   chat.screen()
-  chat.hears { kind = "agentic_loop.request_completed", request_id = id, status = "error", error = { code = "lead_run_ended" } }
+  lead.starts()
+  lead.hears("go", id)
   local names = {}
   for i, row in ipairs(chat.widget("transcript").child.child.children) do names[i] = row.key end
   eq(names, { "e1", "e2", "e3", "_append" })
@@ -74,66 +96,19 @@ end
 
 -- A result shows as the model reads it. Of an image the chat says only that there is one.
 do
-  local model_context = require("libs.model-context").new { result_bytes = 2000, round_bytes = 3000 }
   local chat = T.open()
   local lead = chat.lead()
-  local calls = { "image", "long", "longer", "empty", "failed" }
-  lead.add("message_started", { message_id = "calls", role = "assistant" })
-  for _, id in ipairs(calls) do lead.call("calls", id, id) end
-  lead.add("message_completed", { message_id = "calls" })
-  local function ends(id, fields, kind)
-    fields.exchange_id = "x:" .. id
-    lead.add("message_started", { message_id = "r:" .. id, role = "tool", tool_call_id = id })
-    lead.add(kind or "tool_result_recorded", fields)
-    lead.add("message_completed", { message_id = "r:" .. id })
+  local image = { type = "media", media_type = "image/png", occurrence = "somewhere" }
+  lead.starts()
+  lead.hears("look")
+  lead.answers("", { { "image" }, { "empty" }, { "failed" } })
+  eq(chat.entry("empty").output, nil)
+  lead.asks(result("image", image), result("empty", ""), result("failed", "no such file", { failed = true }))
+  for _, shown in ipairs { chat, T.reopen(chat.rows) } do
+    eq({ shown.entry("image").output, shown.entry("empty").output, shown.entry("failed").output },
+      { "[Image result: image/png]", "", "no such file" })
+    eq({ shown.entry("empty").error, shown.entry("failed").error }, { nil, true })
   end
-  local function long(letter)
-    local cut, size = model_context.prepare_text(letter:rep(3000))
-    return { result = cut, original_size = size, output_path = "full/" .. letter, context_budget = 1000 }
-  end
-  ends("longer", long("b"))
-  ends("failed", { error = "no such file" }, "tool_error_recorded")
-  ends("image", { result = { type = "media", media_type = "image/png", data = "YQ==" } })
-  ends("long", long("a"))
-  eq(chat.entry("x:empty").output, nil)
-  ends("empty", { result = "" })
-  local reopened = T.reopen(chat.rows)
-  for _, id in ipairs(calls) do
-    local shown = id == "image" and "[Image result: image/png]" or require("libs.conversation-manager.projection").tool_result_text(lead.state(), id)
-    eq(chat.entry("x:" .. id).output, shown, id)
-    eq(reopened.entry("x:" .. id).output, shown, id .. " in a reopened session")
-  end
-  assert(chat.entry("x:long").output:find("Full output: full/a", 1, true))
-  eq({ chat.entry("x:empty").output, chat.entry("x:failed").error }, { "", true })
-end
-
--- An answer that the model has to correct leaves nothing, and neither does what the model was
--- told about it.
-do
-  local chat = T.open()
-  local lead = chat.lead()
-  lead.add("turn_started", { turn_id = "turn", run_id = "run" })
-  lead.message("question", "user", "question", { turn_id = "turn" })
-  for _, ending in ipairs { "message_completed", "message_interrupted" } do
-    lead.add("message_started", { message_id = ending, role = "assistant", turn_id = "turn" })
-    lead.add("content_chunk_appended", { message_id = ending, chunk = { kind = "text", data = "no JSON" } })
-    eq(chat.lines(), { "> question", "no JSON..." })
-    lead.add(ending, { message_id = ending, visibility = "diagnostic" })
-    eq(chat.lines(), { "> question" })
-  end
-  lead.message("correction", "user", "your answer was no JSON", { visibility = "diagnostic" })
-  lead.message("answer", "assistant", "right", { turn_id = "turn" })
-  lead.add("turn_completed", { turn_id = "turn", run_id = "run" })
-  eq(chat.lines(), { "> question", "right" })
-  eq(T.reopen(chat.rows).lines(), { "> question", "right" })
-
-  -- With nothing in its place, the turn has no answer at all.
-  lead.add("turn_started", { turn_id = "next", run_id = "run" })
-  lead.add("message_started", { message_id = "gone", role = "assistant", turn_id = "next" })
-  lead.add("content_chunk_appended", { message_id = "gone", chunk = { kind = "text", data = "partial" } })
-  lead.add("message_interrupted", { message_id = "gone", visibility = "diagnostic" })
-  lead.add("turn_failed", { turn_id = "next", run_id = "run", detail = { model = "m", error = "unreadable" } })
-  eq(chat.lines(), { "> question", "right", "error: Conversation failed: unreadable" })
 end
 
 -- An answer breaks off and the provider asks again. What the person was reading stays until
@@ -142,16 +117,6 @@ do
   local BROKE_OFF = "— the answer broke off here, asking again —"
   local chat = T.open()
   local lead = chat.lead()
-
-  local function says(message_id, kind, data)
-    lead.add("content_chunk_appended", { message_id = message_id, chunk = { kind = kind, data = data } })
-  end
-  local function starts(turn_id, message_id)
-    lead.add("message_started", { message_id = message_id, role = "assistant", turn_id = turn_id })
-  end
-  local function breaks_off(message_id)
-    lead.add("message_interrupted", { message_id = message_id, visibility = "discarded" })
-  end
   -- What is written of the last answer.
   local function shown()
     local entries = require("frontend.chat.entries")
@@ -159,54 +124,50 @@ do
     return table.concat(T.texts(entries.render(chat.state, chat.state.entries.list[place], place)), "\n")
   end
 
-  lead.add("turn_started", { turn_id = "turn", run_id = "run" })
-  starts("turn", "first")
-  says("first", "text", "A whale is")
-  breaks_off("first")
+  lead.starts()
+  lead.hears("whales?")
+  lead.says("A whale is")
+  lead.retries()
   eq({ shown(), chat.busy() }, { "A whale is\n" .. BROKE_OFF, true })
 
-  starts("turn", "second")
-  says("second", "reasoning", "hm")
+  lead.thinks("hm")
   eq(shown(), "A whale is\n" .. BROKE_OFF .. "\n▼ thinking…\n  hm")
-  says("second", "text", "Whales")
+  lead.says("Whales")
   eq(shown(), "A whale is\n" .. BROKE_OFF .. "\n▸ reasoning\nWhales")
-  breaks_off("second")
+  lead.retries()
   eq(shown(), "▸ reasoning\nA whale is\n" .. BROKE_OFF)
 
   -- The service had finished this much, and says it again.
-  starts("turn", "third")
-  says("third", "text", "A whale is")
+  lead.says("A whale is")
   eq(shown(), "A whale is")
-  says("third", "text", " big.")
-  lead.add("message_completed", { message_id = "third" })
-  lead.add("turn_completed", { turn_id = "turn", run_id = "run" })
-  eq(chat.lines(), { "A whale is big." })
+  lead.says(" big.")
+  lead.answers("A whale is big.")
+  lead.ends()
+  eq(chat.lines(), { "> whales?", "A whale is big." })
 
   -- An answer without a text leaves nothing of the one before it either.
-  lead.add("turn_started", { turn_id = "next", run_id = "run" })
-  starts("next", "calls")
-  says("calls", "text", "I will rea")
-  breaks_off("calls")
-  starts("next", "again")
-  says("again", "reasoning", "look")
-  lead.call("again", "tool")
-  lead.add("message_completed", { message_id = "again" })
-  eq(chat.lines(), { "A whale is big.", "[look] ", "read..." })
+  lead.starts()
+  lead.hears("more")
+  lead.says("I will rea")
+  lead.retries()
+  lead.thinks("look")
+  lead.answers("", { { "tool" } })
+  eq(chat.lines(), { "> whales?", "A whale is big.", "> more", "[look] ", "read..." })
 end
 
 for _, spoken in ipairs { false, true } do
   local chat = T.open()
   local lead = chat.lead()
-  lead.add("turn_started", { turn_id = "turn", run_id = "run" })
-  for _, id in ipairs { "first", spoken and "second" or nil } do
-    lead.add("message_started", { message_id = id, role = "assistant", turn_id = "turn" })
-    lead.add("content_chunk_appended", { message_id = id, chunk = { kind = "text", data = id } })
-    if id == "first" then lead.add("message_interrupted", { message_id = id, visibility = "discarded" })
-    else lead.add("message_interrupted", { message_id = id }) end
-  end
-  lead.add("turn_interrupted", { turn_id = "turn", run_id = "run", detail = { reason = "interrupt" } })
-  eq(chat.lines(), { spoken and "second" or "first", "interrupt" })
-  eq(T.reopen(chat.rows).lines(), spoken and { "second", "interrupt" } or { "interrupt" })
+  lead.starts()
+  lead.hears("go")
+  lead.says("first")
+  lead.retries()
+  if spoken then lead.says("second") end
+  lead.is_cut_short(spoken and "second" or nil)
+  lead.ends("Cancelled")
+  local lines = { "> go", spoken and "second" or "first", "interrupted by user" }
+  eq(chat.lines(), lines)
+  eq(T.reopen(chat.rows).lines(), lines)
 end
 
 -- Results of workflows come in the order the workflows ended, never inside a turn
@@ -222,122 +183,132 @@ do
   chat.shows("node  llm")
   chat.press("ctrl_o")
   chat.sends("go")
-  local sent = chat.published[1]
+  local sent = chat.published[1].submission_id
   chat.workflow_ends("first")
-  lead.add("turn_started", { turn_id = "turn", run_id = "run" })
-  lead.message("go", "user", "go", { turn_id = "turn", submission_ids = { sent.submission_id } })
+  lead.starts()
+  lead.hears("go", sent)
   chat.workflow_ends("second")
-  lead.add("message_started", { message_id = "calls", role = "assistant", turn_id = "turn" })
-  lead.call("calls", "tool")
-  lead.add("message_completed", { message_id = "calls" })
+  lead.answers("", { { "tool" } })
   eq(chat.lines(), { "workflow idle", "> go", "read..." })
   eq(chat.press("escape"), {})
   eq(chat.press("escape"), { "chat.interrupt" })
   eq(chat.lines(), { "workflow idle", "> go", "read failed: interrupted", "workflow first", "workflow second" })
+  -- The tool went to its end all the same.
+  lead.adds(result("tool", "found"), { role = "assistant", content = "[interrupted by user]" })
+  eq(chat.lines()[3], "read: found")
 end
 
--- Nefor was killed in the middle of a turn. When the session opens again, the manager
--- ends what was left open, and the chat goes on.
+-- Nefor was killed in the middle of a turn. The call that was at work has the result that the
+-- model reads, and the chat goes on. The next opening shows the same.
 for _, workflow in ipairs { false, true } do
   local chat = T.open()
   local lead = chat.lead()
   if workflow then chat.workflow_ends("early") end
-  lead.add("turn_started", { turn_id = "turn", run_id = "run" })
-  lead.message("go", "user", "go", { turn_id = "turn" })
-  lead.add("message_started", { message_id = "calls", role = "assistant", turn_id = "turn" })
-  lead.call("calls", "tool")
-  lead.add("message_completed", { message_id = "calls" })
-  local again, count = T.reopen(chat.rows), #chat.rows
-  require("libs.conversation-manager.left-open").close(lead.state(), function(fact) lead.add(fact.kind, fact) end)
-  for i = count + 1, #chat.rows do
-    local message = nefor.json.decode(chat.rows[i].payload)
-    again.hears(message.body)
-  end
-  local lines = { "> go", "read failed: [tool error] Nefor stopped before this tool returned", "Nefor stopped before this turn ended" }
+  lead.starts()
+  lead.hears("go")
+  lead.answers("", { { "tool" } })
+  local again = T.reopen(chat.rows)
+  local lines = { "> go", "read failed: " .. CUT_OFF }
   if workflow then table.insert(lines, 1, "workflow early") end
   eq({ again.lines(), again.busy() }, { lines, false })
-  eq(T.reopen(chat.rows).lines(), lines)
   eq(again.press("escape"), {})
   eq(again.sends("next"), { "chat.input.submit" })
+
+  chat.saves_a_new_opening()
+  chat.uses("p", "m")
+  lead.starts()
+  lead.hears("next")
+  lead.answers("yes")
+  lead.ends()
+  lines[#lines + 1], lines[#lines + 2] = "> next", "yes"
+  eq(T.reopen(chat.rows).lines(), lines)
 end
 
 do -- entries go away and move while others change
   local chat = T.open()
   local lead = chat.lead()
-  local function says(text)
-    lead.add("content_chunk_appended", { message_id = "answer", chunk = { kind = "text", data = text } })
-  end
-  chat.sends("lost")
-  local lost = chat.published[1].submission_id
-  lead.add("turn_started", { turn_id = "turn", run_id = "run" })
-  lead.message("prompt", "user", "typed elsewhere", { turn_id = "turn" })
-  lead.add("message_started", { message_id = "calls", role = "assistant", turn_id = "turn" })
-  lead.call("calls", "slow")
-  lead.add("message_completed", { message_id = "calls" })
-  lead.add("message_started", { message_id = "answer", role = "assistant", turn_id = "turn" })
-  says("half ")
+  chat.sends("sent")
+  local sent = chat.published[1].submission_id
+  lead.starts()
+  lead.hears("typed elsewhere")
   chat.sends("queued")
   local queued = chat.published[1].submission_id
-  chat.hears { kind = "chat.error.append", title = "e", message = "m", non_terminal = true }
-  eq(chat.lines(), { "> (sent) lost", "> typed elsewhere", "read...", "half ...", "> (queued) queued", "error: e: m" })
-
-  -- The first entry goes, and all others move up.
-  chat.hears { kind = "agentic_loop.request_completed", request_id = lost, status = "error", error = { code = "lead_run_ended" } }
-  says("an ")
-  lead.add("tool_result_recorded", { exchange_id = "x:slow", result = "found" })
-  local rest = { "> typed elsewhere", "read: found", "half an ...", "> (queued) queued", "error: e: m",
-    "error: Lead unavailable: Lead host has ended; open a new session" }
-  eq(chat.lines(), rest)
-
-  -- The queued prompt is taken: it goes to the end.
-  lead.message("next", "user", "queued", { submission_ids = { queued } })
-  says("answer")
-  lead.add("message_completed", { message_id = "answer" })
-  table.remove(rest, 4)
-  rest[3], rest[6] = "half an answer", "> queued"
-  eq(chat.lines(), rest)
+  chat.hears { kind = "chat.error.append", title = "e", message = "m" }
+  lead.says("half ")
+  lead.says("an ")
+  eq(chat.lines(), { "> (sent) sent", "> typed elsewhere", "> (queued) queued", "error: e: m", "half an ..." })
+  lead.answers("half an answer", { { "tool" } })
+  lead.asks(result("tool", "found"), { role = "user", content = "sent\nqueued", submission_ids = { sent, queued } })
+  eq(chat.lines(), { "> typed elsewhere", "error: e: m", "half an answer", "read: found", "> sent\nqueued" })
 end
 
 -- Going back to a prompt.
 do
+  local function used(tokens) return { duration_ms = 42, latest_response_usage = { kind = "completed_response", total_tokens = tokens } } end
   local chat = T.open()
   local lead = chat.lead()
-  lead.add("turn_started", { turn_id = "one", run_id = "run" })
-  lead.message("first", "user", "first", { turn_id = "one" })
-  lead.message("answer", "assistant", "answer", { turn_id = "one" })
-  lead.add("turn_completed", { turn_id = "one", run_id = "run", detail = { duration_ms = 42 } })
-  lead.add("response_usage_recorded", { request_id = "r1", provider = "p", model = "m",
-    latest_response_usage = { kind = "completed_response", total_tokens = 30 } })
-  lead.message("typed", "user", "second\nline")
-  lead.add("message_started", { message_id = "open", role = "user" })
-  lead.add("message_interrupted", { message_id = "open" })
-  lead.message("reply", "assistant", "more")
-  lead.add("response_usage_recorded", { request_id = "r2", provider = "p", model = "m",
-    latest_response_usage = { kind = "completed_response", total_tokens = 110 } })
+  lead.starts()
+  lead.hears("first")
+  lead.answers("answer", nil, used(30))
+  lead.ends()
+  lead.starts()
+  lead.hears("second\nline")
+  lead.answers("more", nil, used(110))
+  lead.ends()
   eq(chat.state.current_context_tokens, 110)
 
   chat.press("escape", "escape")
   chat.shows("second line")
-  eq(chat.press("up", "down", "space"), { "conversation.rewind.request" })
-  local asked = chat.published[1]
-  eq({ asked.message_id, asked.expected_head }, { "typed", "reply" })
-  lead.rewind("typed")
+  eq(chat.press("up", "down", "space"), { "conversation.rewound" })
+  eq({ chat.published[1].length, chat.published[1].keep }, { 5, 3 })
+  chat.is_heard()
   eq(chat.lines(), { "> first", "answer" })
-  eq({ chat.state.entries:find("message", "reply") }, {}, "what was left behind isn't found any more")
-  eq({ chat.state.input_value, chat.state.current_context_tokens, chat.entry("answer").duration_ms }, { "second\nline", 30, 42 })
+  eq({ chat.state.entries:find("answer", "lead 2") }, {}, "what was left behind isn't found any more")
+  eq({ chat.state.input_value, chat.state.current_context_tokens, chat.entry("lead 1").duration_ms }, { "second\nline", 30, 42 })
   chat.shows("Rewound")
   local reopened = T.reopen(chat.rows)
   eq({ reopened.lines(), reopened.state.input_value }, { { "> first", "answer" }, "" })
   eq(reopened.commands, {}, "it stays at its newest message")
-  eq(reopened.press("escape", "escape", "space"), { "conversation.rewind.request" })
-  eq(reopened.published[1].expected_head, "answer")
+  eq(reopened.press("escape", "escape", "space"), { "conversation.rewound" })
+  eq({ reopened.published[1].length, reopened.published[1].keep }, { 3, 1 })
 
-  lead.message("instead", "user", "other")
-  eq({ chat.lines()[3], chat.state.input_value }, { "> other", "" })
+  chat.sends("other")
+  eq({ chat.lines()[3], chat.state.input_value }, { "> (sent) other", "" })
+  local id = chat.published[1].submission_id
+  lead.starts()
+  lead.hears("other", id)
+  lead.answers("so")
+  lead.ends()
+
+  -- A workflow ends while the person chooses, and the lead has already answered.
   chat.wait(1000)
   chat.press("escape", "escape", "space")
-  chat.hears({ kind = "conversation.rewind.rejected", request_id = chat.published[1].request_id, code = "stale_rewind_target" })
+  local asked = chat.published[1]
+  lead.starts()
+  lead.asks { role = "user", workflow = "w", content = "It ended." }
+  lead.answers("I see")
+  lead.ends()
+  chat.reads("nefor-tui", asked)
   chat.shows("The conversation changed before this rewind could be applied.")
+  eq(#chat.lines(), 5)
+end
+
+-- Behind a compaction the user can go back too. What it made shorter counts in full again.
+do
+  local chat = T.open()
+  local lead = chat.lead()
+  for _, text in ipairs { "one", "two" } do
+    lead.starts()
+    lead.hears(text)
+    lead.answers("yes")
+    lead.ends()
+  end
+  lead.compacts("compact")
+  lead.compaction_ends("compact", "compacted")
+  chat.press("escape", "escape", "space")
+  chat.is_heard()
+  eq(chat.lines(), { "> one", "yes" })
+  eq(T.reopen(chat.rows).lines(), { "> one", "yes" })
 end
 
 -- Wherever the file ends, the session opens, shows what there is and waits for the
@@ -345,41 +316,36 @@ end
 do
   local chat = T.open()
   local lead = chat.lead()
-  lead.add("turn_started", { turn_id = "one", run_id = "run" })
-  lead.message("first", "user", "question", { turn_id = "one" })
-  lead.add("message_started", { message_id = "answer", role = "assistant", turn_id = "one" })
-  lead.add("content_chunk_appended", { message_id = "answer", chunk = { kind = "reasoning", data = "why" } })
-  lead.add("content_chunk_appended", { message_id = "answer", chunk = { kind = "text", data = "partial" } })
-  lead.call("answer", "tool")
+  lead.starts()
+  lead.hears("question")
+  lead.thinks("why")
+  lead.says("partial")
+  lead.answers("partial", { { "tool" } })
   chat.workflow_ends("early")
-  lead.add("message_interrupted", { message_id = "answer" })
-  for count = 1, #chat.rows do
+  for count = 0, #chat.rows do
     local reopened = T.reopen(table.move(chat.rows, 1, count, 1, {}))
     eq({ reopened.busy(), reopened.state.opening }, { false }, count)
-    for _, shown in ipairs(reopened.lines()) do assert(not shown:find("partial..", 1, true), shown) end
+    for _, shown in ipairs(reopened.lines()) do assert(not shown:find("...", 1, true), shown) end
   end
   local reopened = T.reopen(chat.rows)
-  eq(reopened.lines(), { "> question", "[why] partial", "read...", "workflow early" })
+  eq(reopened.lines(), { "> question", "[why] partial", "read failed: " .. CUT_OFF, "workflow early" })
   reopened.workflow_ends("new")
   eq(reopened.lines()[5], "workflow new")
-  local later = reopened.conversation("later")
-  later.add("active_selected")
-  eq(reopened.lines(), {}, "another conversation starts empty")
 end
 
--- The file can end when the model was just told that its context gets full.
+-- The model is told that its context gets full, and the user sees that in the status line only.
 do
   local chat = T.open()
   local lead = chat.lead()
-  lead.message("first", "user", "question")
-  chat.workflow_ends("early")
-  local now = lead.context { provider = "p", model = "m" }
-  lead.add("context_notice_appended", { notice_id = "notice", message_id = "notice", text = "nearly full", provider = "p", model = "m",
-    epoch_id = now.policy_state.epoch_id, history_id = now.history_id, expected_watermark = now.watermark,
-    milestone_percent = 60, measured_percent = 60, total_tokens = 60, regular_window = 100 })
-  local reopened = T.reopen(chat.rows)
-  eq(reopened.press("escape", "escape", "space"), { "conversation.rewind.request" })
-  eq(reopened.published[1].expected_head, "notice")
+  lead.starts()
+  lead.hears("question")
+  lead.answers("", { { "tool" } })
+  lead.asks(result("tool", "found"), { role = "system", until_compacted = true, content = "nearly full" })
+  lead.answers("yes")
+  lead.ends()
+  eq(chat.lines(), { "> question", "read: found", "yes" })
+  chat.press("escape", "escape", "space")
+  eq(chat.published[1].length, 6)
 end
 
 -- The columns of a block line up in any alphabet, and the terminal draws its background.
@@ -396,14 +362,16 @@ end
 do
   local chat = T.open()
   local lead = chat.lead()
-  lead.add("message_started", { message_id = "calls", role = "assistant" })
-  lead.call("calls", "old")
+  lead.starts()
+  lead.hears("go")
+  lead.answers("", { { "old" } })
   local reopened = T.reopen(chat.rows)
-  eq(reopened.entry("x:old").raw_number, 1)
-  local saved = #chat.rows
-  lead.call("calls", "new")
-  for i = saved + 1, #chat.rows do reopened.hears(nefor.json.decode(chat.rows[i].payload).body) end
-  eq(reopened.entry("x:new").raw_number, 2)
+  eq(reopened.entry("old").raw_number, 1)
+  local again = reopened.lead()
+  again.starts()
+  again.hears("go on")
+  again.answers("", { { "new" } })
+  eq(reopened.entry("new").raw_number, 2)
 end
 
 -- A call shows while it runs. One that starts a workflow waits until it is known
@@ -417,14 +385,14 @@ do
     return { name = name, display = display }
   end
   chat.hears { kind = "tool.register", tools = { offers("read"), offers("mag-apply", "delayed") } }
-  lead.add("message_started", { message_id = "calls", role = "assistant" })
-  lead.call("calls", "one", "read")
-  lead.call("calls", "two", "mag-apply")
+  lead.starts()
+  lead.hears("go")
+  lead.answers("", { { "one", "read" }, { "two", "mag-apply" }, { "three", "mag-apply" } })
   chat.shows("read a thing …")
   assert(not chat.screen():find("mag-apply", 1, true))
-  lead.add("tool_result_recorded", { exchange_id = "x:one", result = "text" })
-  lead.add("tool_result_recorded", { exchange_id = "x:two", result = "running", completion_delivery = "async" })
+  lead.asks(result("one", "text"), result("two", "running", { started_workflow = true }), result("three", "its result"))
   chat.shows("mag-apply a thing [async]")
+  chat.shows("mag-apply a thing [sync]")
 end
 
 -- The tools say how their calls are shown only after a saved session is on screen. Its calls
@@ -432,11 +400,11 @@ end
 do
   local saved = T.open()
   local lead = saved.lead()
-  lead.add("message_started", { message_id = "calls", role = "assistant" })
-  lead.call("calls", "one", "read_file", { path = "notes.md" })
-  lead.add("tool_result_recorded", { exchange_id = "x:one", result = "text" })
-  lead.add("message_started", { message_id = "more calls", role = "assistant" })
-  lead.call("more calls", "two", "mag-apply")
+  lead.starts()
+  lead.hears("go")
+  lead.answers("", { { "one", "read_file", { path = "notes.md" } } })
+  lead.asks(result("one", "text"))
+  lead.answers("", { { "two", "mag-apply" } })
   local chat = T.reopen(saved.rows)
   chat.shows("▸ read_file")
   local display = require("nefor.tool_display").generic("Read")
@@ -445,7 +413,7 @@ do
   delayed.lifecycle = "delayed"
   chat.hears { kind = "tool.register", tools = { { name = "read_file", display = display }, { name = "mag-apply", display = delayed } } }
   assert(not chat.screen():find("read_file", 1, true), chat.screen())
-  chat.shows("▸ Run workflow …")
+  chat.shows("▸ Run workflow\n")
   chat.shows("▸ Read · \nnotes.md")
   chat.types("/raw ")
   eq(chat.state.completion.matches[2].hint, "Read · notes.md")
@@ -458,23 +426,30 @@ do
   local lead = chat.lead()
   local display = require("nefor.tool_display").generic("Run workflow")
   display.compact.primary = { label = "path", select = { source = "args", path = "path" }, kind = "path" }
+  display.lifecycle = "delayed"
   chat.hears { kind = "tool.register", tools = { { name = "mag-apply", display = display } } }
-  lead.add("message_started", { message_id = "calls", role = "assistant" })
-  lead.call("calls", "one", "mag-apply", { path = "flows/review.mag" })
-  lead.add("tool_result_recorded", { exchange_id = "x:one", result = "running", completion_delivery = "async" })
-  local label, path = table.unpack(chat.widget("e1").children[1].children[1].children)
+  lead.starts()
+  lead.hears("go")
+  lead.answers("", { { "one", "mag-apply", { path = "flows/review.mag" } } })
+  lead.asks(result("one", "running", { started_workflow = true }))
+  local label, path = table.unpack(chat.widget("e2").children[1].children[1].children)
   eq({ label.content, path.child.content, path.child.wrap },
     { "▸ Run workflow [async] · ", "flows/review.mag", "tail_ellipsis" })
 end
 
--- Only the conversation on screen is shown.
+-- Only the lead's conversation is shown.
 do
   local chat = T.open()
-  local worker = chat.conversation("worker")
-  worker.message("m", "assistant", "not the lead")
   local lead = chat.lead()
-  lead.message("m", "assistant", "the lead")
-  worker.message("m2", "assistant", "still not the lead")
-  eq(chat.lines(), { "the lead" })
-  eq(T.reopen(chat.rows).lines(), { "the lead" })
+  local worker = chat.agent("worker", "subagent")
+  worker.starts()
+  worker.hears("not the lead")
+  worker.answers("not the lead")
+  lead.starts()
+  lead.hears("the lead")
+  worker.ends()
+  worker.compacts("worker's")
+  lead.answers("yes")
+  eq(chat.lines(), { "> the lead", "yes" })
+  eq(T.reopen(chat.rows).lines(), { "> the lead", "yes" })
 end

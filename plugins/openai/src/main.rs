@@ -94,7 +94,8 @@ async fn complete(
             .status
             .and_then(|status| refused_by_model(status, &failure.message));
         let failed = json!({"message": failure.message, "code": code, "model": model,
-            "duration_ms": duration_ms, "retry": failure.retry});
+            "duration_ms": duration_ms, "retry": failure.retry,
+            "passing": failure.broken.map(|_| true)});
         return events.send("failed", failed).await;
     }
     // Also after a cancel, because it has to be paid for.

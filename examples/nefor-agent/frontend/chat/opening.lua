@@ -15,7 +15,6 @@
 
 local common = require("frontend.chat.common")
 local new_state = require("frontend.chat.state").new
-local conversations = require("frontend.chat.conversations")
 local conversation = require("frontend.chat.conversation")
 local quit = require("frontend.chat.quit")
 local slash = require("frontend.chat.slash")
@@ -42,7 +41,7 @@ end
 -- The session could not be opened, or could not be left for another one.
 local function failed(state, reason)
   return transcript.push(with(state, { opening = NONE }),
-    Entry.error("Session switch failed", reason, true)), {}
+    Entry.error("Session switch failed", reason)), {}
 end
 
 function M.started(msg, state)
@@ -91,23 +90,9 @@ end
 
 -- === A saved session ===
 
--- Workflow results have a place between the messages, so a session that has them is drawn row
--- by row, on a chat of its own. Without them, the conversation it ends with is enough.
-local function show_rows(state, message)
-  if message.has_workflow_results then
-    local replayed = new_state { provider = state.provider, model = state.model }
-    for _, row in ipairs(message.rows) do replayed = conversation.replay_saved_row(replayed, row) end
-    return conversation.show_replayed_rows(state, replayed)
-  end
-  local saved = conversations.new()
-  for _, fact in ipairs(message.rows) do conversations.add_saved_fact(saved, fact) end
-  return conversation.show_saved(state, saved)
-end
-
 local function show_saved(message, state)
-  state = show_rows(M.started(message, state), message)
-  for _, notice in ipairs(message.instruction_files) do state = transcript.instruction_file_read(state, notice) end
-  return state
+  local staged = new_state { provider = state.provider, model = state.model }
+  return conversation.replay(M.started(message, state), staged, message.messages)
 end
 
 local on = {}

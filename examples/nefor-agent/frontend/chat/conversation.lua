@@ -1,351 +1,287 @@
--- What a change of the conversation does to the screen: to the transcript, and to what the
--- state says about the turn.
+-- The lead's conversation on the screen: what the nodes of the lead and its provider say of it
+-- changes the transcript, and what the state says about the turn.
 --
---   conversation-manager ──> conversations.lua ──> `on` here ──> transcript.lua
---     says each fact it        keeps them, and        carries out   changes the
---     recorded                 says what they do      each action   entries
+--   mag/lead.mag                                 here
+--   the lead's turn begins, …                    active_turn_id
+--   … its model is asked something, …            prompts and results of tools show as read
+--   … and answers                                the answer, and the calls in it
+--   … the turn ends                              nothing runs any more; an error, if it failed
 --
--- A saved session goes the same way, from its rows (opening.lua).
-local chat_protocol = require("nefor.chat_protocol")
+-- The chat keeps its own copy of the conversation in `state.histories`, from the same messages
+-- (lua/libs/conversation-history.lua). It has what the model reads, and the transcript what the
+-- user should see of it.
+--
+-- A saved session goes the same way, row by row (`replay`).
+local chat = require("nefor.chat_protocol")
 local context_usage = require("nefor.context_usage")
+local conversation = require("nefor.conversation_protocol")
+local image_media = require("nefor.image_media")
+local lead = require("nefor.lead_protocol")
+local provider = require("nefor.provider_protocol")
+local session = require("nefor.session_protocol")
+local tool = require("nefor.tool_protocol")
+local conversation_history = require("libs.conversation-history")
+local clock = require("frontend.chat.clock")
 local common = require("frontend.chat.common")
-local conversations = require("frontend.chat.conversations")
 local Entry = require("frontend.chat.entry")
-local new_entries = require("frontend.chat.entry_list").new
+local inspector_state = require("frontend.chat.inspector_state")
+local model_selection = require("frontend.chat.model_selection")
 local prompt = require("frontend.chat.prompt")
 local queued_input = require("frontend.chat.queued_input")
 local toasts = require("frontend.chat.toasts")
 local transcript = require("frontend.chat.transcript")
-local retry_notice = require("frontend.retry_notice")
 local with = common.with
 local NONE = common.NONE
 
 local M = {}
 
--- One function for each action of conversations.lua. `restoring` is set while the
--- rows of a saved session are read one by one.
+-- What a message of the bus changes, by its kind. It is in the copy of the conversation already.
 local on = {}
 
--- === Which conversation is shown ===
+local function history_of(state) return state.histories.conversations[state.conversation_id] end
 
--- What was sent but not recorded yet, and compactions still running, stay when the
--- conversation they belong to appears.
-local function belongs_to_next(entry)
-  return entry.unrecorded or entry.kind == "compaction" and entry.status == "pending"
+on[lead.model_in_use.kind] = function(state, message)
+  return model_selection.in_use(with(state, { conversation_id = message.conversation_id }), message)
 end
 
-function on.active_changed(state)
-  local kept = new_entries()
-  for _, entry in state.entries:each() do
-    if belongs_to_next(entry) then kept:push(entry) end
+-- === What the model reads ===
+
+local read = {} -- by the role of the message
+
+-- How a workflow ended has an entry of its own, which says more than the model reads.
+function read.user(state, message, place)
+  if message.workflow then return state end
+  return queued_input.read(state, message, place)
+end
+
+function read.tool(state, message)
+  local output = message.content
+  if image_media.is_image(output) then output = "[Image result: " .. output.media_type .. "]" end
+  return transcript.finish_tool_call(state, message.tool_call_id,
+    { output = output, error = message.failed, started_workflow = message.started_workflow })
+end
+
+on[conversation.added.kind] = function(state, added)
+  local before = #history_of(state).messages - #added.messages
+  for i, message in ipairs(added.messages) do
+    if read[message.role] then state = read[message.role](state, message, before + i) end
   end
-  return with(state, {
-    entries = kept,
-    active_turn_id = NONE,
-    current_context_tokens = NONE,
-    raw_tool_id = NONE,
-    rewind_request_id = NONE,
-    rewind_notice = NONE,
-  })
+  return prompt.refresh_completion(state)
 end
 
--- The actions that follow draw the whole conversation again.
-function on.snapshot_reset(state)
-  return with(transcript.stop_running(state), {
-    entries = new_entries(),
-    held_graph_results = {},
-    current_context_tokens = NONE,
-    raw_tool_id = NONE,
-  })
+on[provider.generate.kind] = function(state, asked)
+  state = on[conversation.added.kind](state, asked)
+  return with(state, { request = { id = asked.request_id }, awaiting_answer = true,
+    turn_started_at = state.turn_started_at or clock.now_ms() })
 end
 
-function on.rewind_restored(state, action)
-  return with(state, {
-    input_value = action.pending_edit.text or "",
-    rewind_request_id = NONE,
-    rewind_notice = "Rewound to before this prompt — edit and send to continue",
-    awaiting_answer = false,
-    active_turn_id = NONE,
-  })
-end
+-- === What it answers ===
 
--- A prompt was recorded. After a rewind, that is the edited one.
-function on.rewind_cleared(state)
-  if not state.rewind_notice then return state end
-  return with(state, { input_value = "", rewind_request_id = NONE, rewind_notice = NONE })
-end
+local answered = {} -- by the `event` of the provider
 
-function M.rewind_rejected(msg, state)
-  if msg.request_id ~= state.rewind_request_id then return state, {} end
-  local reason = msg.code == "stale_rewind_target" and "The conversation changed before this rewind could be applied."
-    or "The selected prompt can no longer be rewound."
-  return with(state, {
-    rewind_request_id = NONE,
-    rewind_notice = NONE,
-    popup = { variant = "warning", title = "Rewind unavailable", body = msg.message or reason },
-  }), {}
-end
-
--- === How much of its context the model uses ===
-
--- How much the last answer used, if it is of the model that is shown.
-local function used_tokens(state, usage)
-  local of_shown = usage and usage.provider == state.provider
-    and (usage.model == nil or usage.model == state.model)
-  return of_shown and context_usage.total(usage.latest_response_usage) or nil
-end
-
-function on.response_usage_updated(state, action)
-  return with(state, { current_context_tokens = used_tokens(state, action.response_usage) })
-end
-
-function on.response_usage_restored(state, action)
-  return with(state, { current_context_tokens = used_tokens(state, action.response_usage) or NONE })
-end
-
--- === Messages and tool calls ===
-
--- A message of the person's. Usually it is already on screen, put there when it was sent.
-function on.message(state, action)
-  if action.text == "" then return state end
-  local recorded = queued_input.recorded(state, action.submission_ids or {}, action.message_id, action.turn_id)
-  if recorded then return recorded end
-  return transcript.push(state,
-    with(Entry.user(action.text), { message_id = action.message_id, turn_id = action.turn_id }))
-end
-
-function on.text_delta(state, action)
-  return transcript.extend_answer(state, action.message_id, action.turn_id, function(answer)
-    return { text = answer.text .. action.text }
+function answered.text_delta(state, event)
+  return transcript.extend_answer(state, event.request_id, function(answer)
+    return { text = answer.text .. event.text }
   end)
 end
 
-function on.reasoning_delta(state, action)
-  return transcript.extend_answer(state, action.message_id, action.turn_id, function(answer)
+function answered.reasoning_delta(state, event)
+  return transcript.extend_answer(state, event.request_id, function(answer)
     local before = answer.reasoning and answer.reasoning.text or ""
-    return { reasoning = { text = before .. action.text, streaming = true } }
+    return { reasoning = { text = before .. event.text, streaming = true } }
   end)
 end
 
-function on.assistant_completed(state, action)
-  local terminal = action.terminal or {}
-  local text = action.text ~= "" and action.text or nil
-  state = transcript.finish_answer(state, action.message_id, action.turn_id, with(Entry.stats(terminal), { text = text }))
-  return with(state, { current_context_tokens = used_tokens(state, terminal) })
+function answered.usage(state, event)
+  return with(state, { request = with(state.request, { usage = event.usage }) })
 end
 
--- What streamed for this message is taken back, if anything did. The turn may end without any
--- answer, which must then not get an empty one.
-function on.message_discarded(state, action)
-  local without = transcript.discard_message(state, action.message_id)
-  if not without then return state end
-  return with(without, { turn_discarded_assistant = true })
-end
+-- The provider asks again. Until the answer is there, the user can go on reading what came of it.
+function answered.retry(state, event) return transcript.break_off(state, event.request_id) end
 
--- The provider asks again. Until the answer is there, the person can go on reading what came
--- of it. A saved session shows only the answer.
-function on.message_broke_off(state, action, restoring)
-  if restoring then return on.message_discarded(state, action) end
-  return transcript.break_off(state, action.message_id)
-end
-
--- While a saved session is read back, a tool call the message made can still find its result
--- in a later row, so it stays open.
-function on.message_interrupted(state, _action, restoring)
-  return transcript.stop_running(state, restoring)
-end
-
-function on.tool_started(state, action)
-  return prompt.refresh_completion(transcript.show_tool_call(state, action.exchange_id, {
-    name = action.name, arguments = action.arguments, turn_id = action.turn_id,
+function answered.completed(state, event)
+  for _, call in ipairs(event.message.tool_calls) do
+    state = transcript.show_tool_call(state, call.id, { name = call.name, arguments = call.arguments })
+  end
+  local usage, text = state.request.usage or {}, event.message.content
+  state = transcript.finish_answer(state, event.request_id, {
+    text = text ~= "" and text or nil,
+    model = event.model, duration_ms = event.duration_ms,
+    output_tokens = usage.output_tokens or usage.completion_tokens,
+  })
+  return prompt.refresh_completion(with(state, {
+    request = NONE, current_context_tokens = context_usage.total(event.latest_response_usage),
   }))
 end
 
-function on.tool_completed(state, action)
-  state = transcript.finish_tool_call(state, action.exchange_id, action)
-  return prompt.refresh_completion(transcript.show_held_results_if_idle(state))
-end
-
--- === The turn ===
-
--- A saved session can end in the middle of a turn.
-function on.turn_reopened(state, action)
-  return with(state, { active_turn_id = action.turn_id })
-end
-
-function on.turn_started(state, action)
-  if state.active_turn_id == action.turn_id then return with(state, { awaiting_answer = true }) end
-  return with(state, { active_turn_id = action.turn_id, awaiting_answer = true, turn_discarded_assistant = NONE })
-end
-
-function on.retry_started(state, action, restoring)
-  if restoring then return state end
-  local provenance = action.provenance or {}
-  return toasts.add(state, {
-    -- The provider's own report of this retry may be on screen already.
-    id = provenance.request_id or action.retry_id,
-    turn_id = action.turn_id,
-    level = "warn",
-    text = retry_notice.text(action.reason, provenance.delay_ms),
-    ttl_ms = retry_notice.ttl_ms(provenance.delay_ms),
-  })
-end
-
-local function as_text(value)
-  return type(value) == "string" and value or nefor.json.encode(value)
-end
-
-local function interruption(terminal)
-  return Entry.system(as_text(terminal.reason or "interrupted"))
-end
-
-local function failure(terminal)
-  local reason = terminal.error or terminal.message or "The conversation failed."
-  return Entry.error("Conversation failed", as_text(reason), true)
-end
-
--- Put the turn's model and time under its last answer.
-local function set_stats(state, turn_id, terminal)
-  local index, answer = state.entries:find("answer", turn_id)
-  return index and transcript.replace(state, index, with(answer, Entry.stats(terminal))) or state
-end
-
--- A turn of a saved session.
-function on.turn_restored(state, action)
-  local terminal = action.terminal or {}
-  state = set_stats(state, action.turn_id, terminal)
-  if action.status == "interrupted" then return transcript.push(state, interruption(terminal)) end
-  if action.status == "failed" then return transcript.push(state, failure(terminal)) end
-  return state
-end
-
-local function end_turn(state, turn_id, terminal)
-  state = toasts.drop(state, "turn_id", turn_id)
-  local stats = Entry.stats(terminal)
-  -- A turn that never answered gets an empty answer to carry them, unless its answer was
-  -- taken back: the reason that follows says enough.
-  local needs_answer = (stats.model or stats.duration_ms) and not state.turn_discarded_assistant
-    and not state.entries:find("answer", turn_id)
-  if transcript.is_streaming(state) or needs_answer then state = transcript.finish_answer(state, nil, turn_id, stats) end
-  state = transcript.stop_running(set_stats(state, turn_id, terminal))
-  return with(state, { active_turn_id = NONE, turn_discarded_assistant = NONE })
-end
-
-function on.turn_completed(state, action)
-  local terminal = action.terminal or {}
-  state = with(end_turn(state, action.turn_id, terminal), { last_turn_model = terminal.model })
-  return transcript.show_held_results_if_idle(state)
-end
-
--- It gave no answer, so say why.
-function on.turn_interrupted(state, action)
-  local terminal = action.terminal or {}
-  return transcript.push(transcript.show_held_results(end_turn(state, action.turn_id, terminal)), interruption(terminal))
-end
-
-function on.turn_failed(state, action)
-  local terminal = action.terminal or {}
-  return transcript.push(transcript.show_held_results(end_turn(state, action.turn_id, terminal)), failure(terminal))
+-- The turn ends with it, and that says why. Only the provider knows whether to ask again helps.
+function answered.failed(state, event)
+  return with(state, { request = NONE, failure_passes = event.passing == true or NONE })
 end
 
 -- === Compactions ===
 
--- The compaction still shown as running that `is_it` accepts, and its place.
-local function pending_compaction(state, is_it)
-  for index, entry in state.entries:each() do
-    if entry.kind == "compaction" and entry.status == "pending" and is_it(entry) then return index, entry end
+on[provider.compact.kind] = function(state, asked)
+  local by_user = state.pending.compaction
+  return transcript.push(with(state, { pending = with(state.pending, { compaction = NONE }) }),
+    Entry.compaction("pending", { request_id = asked.request_id, provider = asked.provider, model = asked.model,
+      trigger = by_user and "manual" or "automatic" }))
+end
+
+local function compaction_ended(state, request_id, status, reason)
+  local place, entry = state.entries:find("compaction", request_id)
+  -- The notice that it is tried again has the same id.
+  return transcript.replace(toasts.drop(state, "id", request_id), place, Entry.compaction(status, entry, reason))
+end
+
+local compacted = {}
+
+function compacted.compacted(state, event)
+  return with(compaction_ended(state, event.request_id, "complete"), { current_context_tokens = NONE })
+end
+
+function compacted.failed(state, event)
+  return compaction_ended(state, event.request_id, "failed", event.error)
+end
+
+-- === What a provider says, and what it is told to stop ===
+
+on[provider.event.kind] = function(state, event)
+  local expected
+  if state.request and state.request.id == event.request_id then expected = answered
+  elseif state.entries:find("compaction", event.request_id) then expected = compacted end
+  local change = expected and expected[event.event]
+  return change and change(state, event) or state
+end
+
+on[provider.cancel.kind] = function(state, cancelled)
+  if state.entries:find("compaction", cancelled.request_id) then
+    return compaction_ended(state, cancelled.request_id, "interrupted")
   end
+  return with(state, { request = NONE })
 end
 
--- An entry from /compact shows no request until the conversation records one.
-local function pending_request(state, request_id)
-  return pending_compaction(state, function(entry)
-    return entry.request_id == nil or entry.request_id == request_id
-  end)
+-- === The turn ===
+
+on[conversation.turn_started.kind] = function(state, started)
+  -- What the inspector has of the lead's last turn would grow with the session.
+  return with(inspector_state.forget_activity(state, lead.RUN), {
+    active_turn_id = started.turn, awaiting_answer = true, failure_passes = NONE,
+    turn_started_at = state.turn_started_at or clock.now_ms(),
+  })
 end
 
-function on.compaction_pending(state, action)
-  local request = { request_id = action.compaction.request_id }
-  local index, entry = pending_request(state, request.request_id)
-  if not index then return transcript.push(state, Entry.compaction("pending", request)) end
-  if entry.request_id == request.request_id then return state end
-  return transcript.replace(state, index, Entry.compaction("pending", request, entry.submission_id))
+on[conversation.turn_ended.kind] = function(state, ended)
+  state = transcript.stop_running(toasts.drop(state, "turn_id", ended.turn))
+  state = with(state, { active_turn_id = NONE })
+  if ended.how == "Final" then return state end
+  state = transcript.show_held_results(state)
+  if ended.how == "Cancelled" then return transcript.push(state, Entry.system("interrupted by user")) end
+  return transcript.push(state, Entry.error("The turn has failed", ended.error.message, state.failure_passes))
 end
 
-local function compaction_ended(state, compaction, status)
-  -- A retry notice carries the compaction's id and ends with it.
-  state = toasts.drop(state, "id", compaction.request_id)
-  local index, entry = pending_request(state, compaction.request_id)
-  if not index then return transcript.push(state, Entry.compaction(status, compaction)) end
-  return transcript.replace(state, index, Entry.compaction(status, compaction, entry.submission_id))
+-- The lead is gone, and nobody will answer what was sent to it.
+on[lead.ended.kind] = function(state, ended)
+  state = queued_input.restore(transcript.stop_running(state), true)
+  return transcript.push(with(state, { active_turn_id = NONE }), Entry.error("The lead has ended",
+    ended.message .. "\nUse /resume or /new to go on."))
 end
 
-function on.compaction_completed(state, action)
-  return with(compaction_ended(state, action.compaction, "complete"), { current_context_tokens = NONE })
+-- === Going back ===
+
+-- The prompts that the user can go back to, the oldest first: { place, text }, with the place in
+-- the conversation.
+function M.prompts(state)
+  local prompts, history = {}, history_of(state)
+  for place, message in ipairs(history and history.messages or {}) do
+    if message.role == "user" and not message.workflow then
+      prompts[#prompts + 1] = { place = place, text = message.content }
+    end
+  end
+  return prompts
 end
 
-function on.compaction_failed(state, action)
-  local reason = action.compaction.error
-  local interrupted = type(reason) == "table" and reason.code == "compaction_interrupted"
-  return compaction_ended(state, action.compaction, interrupted and "interrupted" or "failed")
+-- Asks everybody to go back to where this prompt wasn't said.
+function M.rewind(state, prompt_picked)
+  return conversation.rewound { conversation_id = state.conversation_id,
+    length = #history_of(state).messages, keep = prompt_picked.place - 1 }
 end
 
--- The lead loop refused a /compact before any conversation recorded it, so only the
--- submission id tells which entry it was.
-function M.compaction_rejected(msg, state)
-  local index, entry = pending_compaction(state, function(pending)
-    return msg.submission_id ~= nil and pending.submission_id == msg.submission_id
-  end)
-  if not index then return state, {} end
-  return transcript.replace(state, index, Entry.compaction("failed", {
-    provider = msg.provider,
-    model = msg.model,
-    trigger = msg.trigger or entry.trigger,
-    error = msg.message,
-  }, entry.submission_id)), {}
+-- When something was said meanwhile, nobody goes back.
+on[conversation.rewound.kind] = function(state, rewound)
+  if #history_of(state).messages ~= rewound.keep then
+    return with(state, { popup = { variant = "warning", title = "Rewind unavailable",
+      body = "The conversation changed before this rewind could be applied." } })
+  end
+  local place, said = state.entries:find("prompt", rewound.keep + 1)
+  state.entries:cut(place)
+  return with(state, {
+    held_graph_results = {}, raw_tool_id = NONE,
+    current_context_tokens = conversation_history.used(state.histories, state.conversation_id) or NONE,
+    input_value = said.text,
+    rewind_notice = "Rewound to before this prompt — edit and send to continue",
+  })
 end
 
--- === Every change ===
+-- === Beside the conversation ===
 
-local function carry_out(state, actions, restoring)
-  for _, action in ipairs(actions) do state = on[action.kind](state, action, restoring) end
-  return state
+on[chat.graph_result_appended.kind] = function(state, ended)
+  return transcript.add_graph_result(state, Entry.graph_result(ended))
 end
 
--- conversation-manager recorded a fact.
-function M.recorded(msg, state)
-  return carry_out(state, conversations.recorded(state.conversations, msg)), {}
+on[chat.instruction_notice.kind] = function(state, notice) return transcript.instruction_file_read(state, notice) end
+
+-- === One message ===
+
+-- Another agent's conversation isn't shown.
+local function is_of_another(state, message)
+  return message.kind ~= lead.model_in_use.kind and message.conversation_id ~= nil
+    and message.conversation_id ~= state.conversation_id
 end
+
+-- What comes of a message, which is one of `M.kinds`.
+function M.heard(state, message)
+  if is_of_another(state, message) then return state end
+  conversation_history.observe(state.histories, message)
+  return on[message.kind](state, message)
+end
+
+on[conversation.opened.kind] = function(state) return state end
+
+M.kinds = {}
+for kind in pairs(on) do M.kinds[kind] = true end
 
 -- === Saved sessions ===
---
--- A saved session is shown at once (opening.lua), in one of two ways: the conversation it
--- ended with, or its rows one by one with workflow results between them.
 
-function M.show_saved(state, saved)
-  return transcript.nothing_runs(carry_out(with(state, { conversations = saved }), conversations.saved_conversation(saved)))
+on[chat.compaction_requested.kind] = function(state)
+  return with(state, { pending = with(state.pending, { compaction = true }) })
 end
 
--- One row of a saved session, on a state of its own: nothing shows yet.
-function M.replay_saved_row(state, msg)
-  if msg.kind == chat_protocol.graph_result_appended.kind then
-    return transcript.add_graph_result(state, Entry.graph_result(msg))
+-- Another nefor has opened the session. What the one before was doing has ended without a word.
+on[session.session_start.kind] = function(state)
+  state = transcript.cut_off(state, tool.CUT_OFF)
+  for _, entry in ipairs(state.entries:all("compacting")) do
+    state = compaction_ended(state, entry.request_id, "interrupted")
   end
-  return carry_out(state, conversations.replay_saved_fact(state.conversations, msg), true)
+  return with(state, { active_turn_id = NONE, request = NONE, pending = {} })
 end
 
--- Show what the replayed rows add up to. They can end in the middle of a turn, which is not
--- made active again.
-function M.show_replayed_rows(state, staged)
-  staged = transcript.nothing_runs(transcript.show_held_results(staged))
-  return with(state, {
-    entries = staged.entries,
-    conversations = staged.conversations,
-    current_context_tokens = staged.current_context_tokens or NONE,
-    awaiting_answer = false,
-    active_turn_id = NONE,
-    turn_started_at = NONE,
+M.saved_kinds = {}
+for kind in pairs(on) do M.saved_kinds[kind] = true end
+
+-- What the user sees of a session that is opened again: `messages` are those of `M.saved_kinds`
+-- in the order in which they were said. They go to a chat of their own, whose state is `staged`.
+function M.replay(state, staged, messages)
+  for _, message in ipairs(messages) do
+    staged = transcript.show_held_results_if_idle(M.heard(staged, message))
+  end
+  staged = transcript.show_held_results(M.heard(staged, { kind = session.session_start.kind }))
+  state = with(state, {
+    entries = staged.entries, histories = staged.histories, conversation_id = staged.conversation_id,
+    provider = staged.provider, model = staged.model, model_from_history = staged.conversation_id ~= nil,
+    current_context_tokens = staged.current_context_tokens,
   })
+  return model_selection.in_use(state, staged)
 end
 
 return M

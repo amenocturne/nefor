@@ -28,7 +28,7 @@
 -- into the conversation when a turn fails.
 local conversation = require("nefor.conversation_protocol")
 local graph = require("nefor.graph_protocol")
-local lead = require("nefor.agentic_loop_protocol")
+local lead = require("nefor.lead_protocol")
 local provider = require("nefor.provider_protocol")
 local tool = require("nefor.tool_protocol")
 local uuid = require("core.envelope").uuid_lite
@@ -54,7 +54,9 @@ local function read_results(node)
   local contents = node.services.model_context.project_tool_contents(entries)
   local tools, workflows = {}, {}
   for i, result in ipairs(of_tools) do
-    tools[i] = { role = "tool", tool_call_id = result.call_id, tool_name = result.name, content = contents[i] }
+    tools[i] = { role = "tool", tool_call_id = result.call_id, tool_name = result.name, content = contents[i],
+      -- What the chat shows of it besides.
+      failed = result.failed or nil, started_workflow = result.started_workflow or nil }
   end
   for i, workflow in ipairs(of_workflows) do
     workflows[i] = { role = "user", workflow = workflow.run_id,
@@ -67,8 +69,8 @@ local function take_held(node)
   local messages = nefor.json.mark_array({})
   local tools, workflows = read_results(node)
   append(messages, tools)
-  append(messages, node.state.said)
   append(messages, workflows)
+  append(messages, node.state.said)
   node.state.results, node.state.said, node.state.workflows = {}, {}, {}
   return messages
 end
@@ -217,8 +219,8 @@ return require("nodes.ports") {
       paused = false,   -- the next turn begins with what the user says
       -- What the model hasn't heard, in the order in which it will.
       results = {},     -- of tools
-      said = {},        -- what the user said and notices, as messages
       workflows = not_heard_of(memory, conversation_id), -- how workflows ended
+      said = {},        -- notices and what the user said, which comes last, as messages
       running = 0,      -- how many workflows of the agent still run. One can end before the
                         -- result that says it started
       unreadable = 0,   -- how many answers in a row had calls that can't be read

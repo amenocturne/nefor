@@ -201,11 +201,11 @@ function M.new(options)
     if not shown then close(1, err) end
   end
 
-  -- Everything else: what the agents of a workflow are doing (inspector_feed.lua),
-  -- and the messages routes.lua lists.
+  -- Everything else: the messages routes.lua lists, and what agents are doing
+  -- (inspector_feed.lua).
   local function report(msg)
-    if phase == "active" and in_inspector(msg) then return screen.show(msg.body) end
-    local body = for_chat(msg)
+    local inspected = phase == "active" and in_inspector(msg)
+    local body = for_chat(msg) or inspected and msg.body
     if not body then return end
     if phase == "active" then return screen.show(body) end
     early[#early + 1] = body
@@ -244,18 +244,12 @@ function M.new(options)
   local function send_failed(message)
     stop_awaiting_runs()
     log_error(message)
-    if exec then
-      exec.interrupt()
-      close(1, tostring(message))
-    elseif (flush or can_retry) and not leaving then close(1, tostring(message)) end
+    if exec or (flush or can_retry) and not leaving then close(1, tostring(message)) end
   end
 
   -- The channel stays open until this engine exits. Without it nobody is there,
   -- so stop instead of running on unseen.
-  local function terminal_lost(message)
-    if exec then exec.interrupt() end
-    close(1, message)
-  end
+  local function terminal_lost(message) close(1, message) end
 
   local function start()
     nefor.bus.on_event(session.flush_done.kind, flushed)

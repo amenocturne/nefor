@@ -29,6 +29,8 @@ local function agent_of(actor_id)
 end
 
 local function assignment(run, group)
+  -- The lead has the user instead.
+  if not run.nodes[group .. ".task"] then return nil end
   return inspector_view.arrival("Initial assignment", inspector_state.agent_assignment(run, group))
     or tui.column { gap = 1, children = {
       text("Initial assignment", STYLE.popup),
@@ -131,7 +133,8 @@ local function activity(state, run, popup)
   end
   local children = chronology(state, run, items, agent ~= nil)
   if agent then
-    table.insert(children, 1, assignment(run, agent))
+    local first = assignment(run, agent)
+    if first then table.insert(children, 1, first) end
     children[#children + 1] = result(run, agent, state.expanded_details)
   end
   if #children == 0 then children[1] = text("No observed activity yet.", STYLE.status_dim, "word") end

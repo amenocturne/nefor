@@ -14,7 +14,7 @@ local chat_protocol = require("nefor.chat_protocol")
 local graph_protocol = require("nefor.graph_protocol")
 local common = require("frontend.chat.common")
 local clock = require("frontend.chat.clock")
-local conversations = require("frontend.chat.conversations")
+local conversation = require("frontend.chat.conversation")
 local questions = require("frontend.chat.questions")
 local queued_input = require("frontend.chat.queued_input")
 local transcript = require("frontend.chat.transcript")
@@ -33,12 +33,10 @@ function M.forget_presses(state)
   return with(state, { escapes = NONE })
 end
 
--- `turn_id` is given when the person was asked about that turn.
-local function stop_lead(state, turn_id)
-  state = transcript.stop_running(M.forget_presses(queued_input.restore(state)))
-  return transcript.show_held_results(state), {
-    publish(chat_protocol.cancel_requested { drop_queued = true, turn_id = turn_id }),
-  }
+-- Without a turn, a prompt that was sent is still on its way, and comes back too.
+local function stop_lead(state)
+  state = queued_input.restore(M.forget_presses(state), not state.active_turn_id)
+  return transcript.show_held_results(transcript.stop_running(state)), { publish(chat_protocol.cancel_requested {}) }
 end
 
 local function stop_everything(state)
@@ -50,7 +48,7 @@ end
 -- What /stop does.
 function M.stop_turn(state)
   if not state.active_turn_id then return state, {} end
-  return stop_lead(state, state.active_turn_id)
+  return stop_lead(state)
 end
 
 -- The person confirmed the question in this popup. What it asked about may have
@@ -66,7 +64,7 @@ function M.confirm_termination(state, popup)
     }
   end
   if popup.turn_id ~= state.active_turn_id then return state, {} end
-  return stop_lead(state, popup.turn_id)
+  return stop_lead(state)
 end
 
 -- === Counting the presses ===
@@ -108,8 +106,6 @@ local function closed_something(state, before)
     return with(state, { popup = NONE, toasts = {} }), {}
   end
 
-  -- The rewind was asked for and can't be taken back; wait for the answer.
-  if state.rewind_request_id then return state, {} end
   if state.focus == "sidebar" then return with(state, { focus = "prompt" }), {} end
   if state.completion then return with(state, { completion = NONE }), {} end
   if state.history_cursor then
@@ -118,13 +114,8 @@ local function closed_something(state, before)
 end
 
 local function rewind_picker(state)
-  local prompts, head = conversations.rewind_targets(state.conversations)
-  return {
-    variant = "rewind_picker",
-    prompts = prompts,
-    cursor = math.max(1, #prompts),
-    expected_head = head,
-  }
+  local prompts = conversation.prompts(state)
+  return { variant = "rewind_picker", prompts = prompts, cursor = math.max(1, #prompts) }
 end
 
 function M.pressed(_msg, state)
@@ -138,7 +129,7 @@ function M.pressed(_msg, state)
     local timeout = { kind = M.timeout_kind, pressed_ms = now }
     return remember_press(state, now, 1), { common.later(DELAY_MS, timeout) }
   end
-  local idle = not state.awaiting_answer and not state.active_turn_id
+  local idle = not state.awaiting_answer and not state.active_turn_id and not state.entries:find("compacting")
   if idle then return with(remember_press(state, now, 2), { popup = rewind_picker(state) }), {} end
   local stopped, stop = stop_lead(state)
   return remember_press(stopped, now, 2), stop

@@ -1,14 +1,13 @@
 -- One row of the transcript: how each kind is made. An entry is never changed in place;
 -- another takes its place, so that the drawing of an entry can be kept until then.
 --
---   role "user"       a prompt. `unrecorded` and `submissions` belong to one the
---                     conversation has not recorded yet (queued_input.lua)
---   role "assistant"  an answer, with `reasoning`; `streaming` until it is whole
+--   role "user"       a prompt, with its `place` in the conversation. `unread` and
+--                     `submissions` belong to one the lead has not read yet (queued_input.lua)
+--   role "assistant"  the answer to the request `request_id`, with its `reasoning`;
+--                     `streaming` until it is whole
 --   role "tool"       a tool call and, once it ended, its `output`
 --   role "graph"      how a workflow ended
 --   role "system"     a line of text, an error, an instruction file or a compaction
---
--- `message_id` and `turn_id` say which recorded message an entry shows.
 --
 -- When an answer breaks off, the provider asks again, and the entry goes on with the next
 -- attempt:
@@ -32,18 +31,16 @@ function M.system(text)
   return { role = "system", kind = "text", text = text }
 end
 
-function M.error(title, message, retryable)
-  return { role = "system", kind = "error", title = title, message = message, retryable = retryable == true }
+-- `passes` is set when the same can go well the next time.
+function M.error(title, message, passes)
+  return { role = "system", kind = "error", title = title, message = message, passes = passes }
 end
 
 -- === Answers ===
 
 -- One that begins to stream.
-function M.answer(message_id, turn_id)
-  return {
-    role = "assistant", kind = "stream", text = "", streaming = true,
-    message_id = message_id, turn_id = turn_id,
-  }
+function M.answer(request_id)
+  return { role = "assistant", kind = "stream", text = "", streaming = true, request_id = request_id }
 end
 
 -- It broke off. If the attempt before had come further, its text stays.
@@ -54,27 +51,18 @@ function M.broke_off(answer)
 end
 
 -- The next attempt at an answer that broke off.
-function M.next_attempt(answer, message_id)
-  return with(M.answer(message_id, answer.turn_id), { broken_off = answer.text ~= "" and answer.text or nil })
+function M.next_attempt(answer)
+  return with(M.answer(answer.request_id), { broken_off = answer.text ~= "" and answer.text or nil })
 end
 
--- The answer when nothing more comes. `changes` can bring its text, and what `stats` returns.
--- If the last attempt said nothing, the text of the one before is all there is.
+-- The answer when nothing more comes. `changes` can bring its text, and what is known of it: the
+-- `model`, `duration_ms` and `output_tokens`. If the last attempt said nothing, the text of the
+-- one before is all there is.
 function M.finished(answer, changes)
   local reasoning = answer.reasoning and with(answer.reasoning, { streaming = false })
   local finished = with(with(answer, { streaming = false, reasoning = reasoning }), changes or {})
   local text = finished.text ~= "" and finished.text or finished.broken_off or ""
   return with(finished, { text = text, broken_off = NONE, asking_again = NONE })
-end
-
--- What the end of a message or of a turn tells about its answer, as far as it is known.
-function M.stats(terminal)
-  local usage = terminal.usage or {}
-  return {
-    model = terminal.model,
-    duration_ms = terminal.duration_ms,
-    output_tokens = usage.output_tokens or usage.completion_tokens,
-  }
 end
 
 -- === Everything else ===
@@ -105,17 +93,12 @@ local function failure_text(failure)
   return error_value.display(failure, "context_compaction_failed", "Context compaction failed.")
 end
 
--- `status` is "pending", "complete", "failed" or "interrupted". The id of the /compact that
--- asked for it is known only when the person asked.
-function M.compaction(status, compaction, submission_id)
-  local summary
-  if status == "complete" then summary = "Context compacted."
-  elseif status ~= "pending" then summary = failure_text(compaction.error) end
+-- `status` is "pending", "complete", "failed" with a `reason`, or "interrupted".
+function M.compaction(status, compaction, reason)
   return {
-    role = "system", kind = "compaction", status = status,
-    submission_id = submission_id, request_id = compaction.request_id,
+    role = "system", kind = "compaction", status = status, request_id = compaction.request_id,
     provider = compaction.provider, model = compaction.model, trigger = compaction.trigger,
-    display_summary = summary,
+    summary = status == "complete" and "Context compacted." or status == "failed" and failure_text(reason) or nil,
   }
 end
 

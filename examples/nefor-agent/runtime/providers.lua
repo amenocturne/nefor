@@ -156,7 +156,7 @@ end
 -- The provider whose model is in use, also after a saved session has restored one.
 function M.follow_selection(initial)
   local provider = initial
-  nefor.bus.on_event(require("nefor.agentic_loop_protocol").model_in_use.kind, function(entry)
+  nefor.bus.on_event(require("nefor.lead_protocol").model_in_use.kind, function(entry)
     provider = require("core.event").decode(entry).body.provider
   end)
   return function() return provider end

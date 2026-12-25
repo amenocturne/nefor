@@ -10,11 +10,13 @@
 local chat_widget = require("libs.tui.widget.chat")
 local prompt_widget = require("libs.tui.widget.prompt")
 local toast_widget = require("libs.tui.widget.toast")
+local box = require("libs.tui.box")
 local tui = require("libs.tui.primitives")
 local common = require("frontend.chat.common")
 local clock = require("frontend.chat.clock")
 local chat_format = require("frontend.chat.chat_format")
 local entries = require("frontend.chat.entries")
+local model_selection = require("frontend.chat.model_selection")
 local popups = require("frontend.chat.popups")
 local prompt = require("frontend.chat.prompt")
 local queued_input = require("frontend.chat.queued_input")
@@ -48,7 +50,7 @@ end
 local function visible_entries(state)
   local visible = {}
   for _, entry in state.entries:each() do
-    if not entries.is_hidden(state, entry) and entry.unrecorded ~= "queued" then visible[#visible + 1] = entry end
+    if not entries.is_hidden(state, entry) and entry.unread ~= "queued" then visible[#visible + 1] = entry end
   end
   return visible
 end
@@ -87,6 +89,14 @@ end
 local function queued_message(state)
   local entry = queued_input.queued(state)
   return entry and tui.column { key = "queued-message", children = { entries.render(state, entry) } } or nil
+end
+
+-- What the user chose while the lead works. The turn goes on without it.
+local function waiting_changes(state)
+  local commands = model_selection.pending(state)
+  if state.pending.compaction then commands[#commands + 1] = "/compact" end
+  if #commands == 0 or not (state.active_turn_id or state.awaiting_answer) then return nil end
+  return box.around(text("After this turn: " .. table.concat(commands, ", "), nil, "word"), STYLE.user_queued)
 end
 
 -- === The input ===
@@ -132,6 +142,7 @@ local function chat_column(state, options, failed)
     children = {
       BLANK_ROW,
       tui.expanded { child = transcript(state, options.banner, failed) },
+      waiting_changes(state),
       queued_message(state),
       state.waiting_for and text(waiting_text(state), STYLE.system, "word"),
       input(state, options.pasted_images),

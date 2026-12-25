@@ -48,7 +48,6 @@ function on_event.failed(node, event)
     message = event.message or reason.message or "The provider gave no answer",
   } }
 end
-on_event.error = on_event.failed
 
 -- What the model has said so far becomes its answer, so no question stays without one.
 local function take_back(node)

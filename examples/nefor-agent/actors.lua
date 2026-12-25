@@ -4,7 +4,7 @@
 -- done its part. Nothing starts here; init.lua starts all of them together. In this order:
 --
 --   sessions        writes the bus to a file, and reads it back
---   loop            runs the lead, one prompt after the other
+--   lead            starts the graph of the agent that the user talks to
 --   tools           files, instructions, your own; the gate; and what carries things out
 --   workflows       the tools to write and run workflows
 --   providers       the models
@@ -66,28 +66,13 @@ return function(root, packages, programs, settings, providers, launch, sessions)
   }
   local snapshot = require("runtime.model_snapshot")(settings.compaction_policy)
 
-  -- It starts the lead's graph, gives it the prompts, and knows which model the person has
-  -- chosen.
-  agent.loop, err = require("libs.agentic-loop").new {
-    provider = settings.provider,
-    model = settings.model,
-    reasoning_effort = settings.reasoning_effort,
-    -- What was asked for on the command line also wins over what a saved session had.
-    resume_overrides = {
-      provider = launch.model and settings.provider, model = launch.model, reasoning_effort = launch.effort,
-    },
-    resolve_model_snapshot = snapshot,
-    login_message = "Sign in to the ChatGPT provider before retrying this request.",
-    system = prompts.lead,
-    compose_context = prompts.compose,
-    lead_program = { source_dir = root, entry = "mag/lead.mag", module_roots = prompts.module_roots,
-      inputs = program_inputs, project_build = compiler_cache },
-    sessions_root = settings.sessions_folder,
-    current_session_id = agent.sessions.current_id,
-    saved_session = launch.session_id,
-  }
-  if err then return nil, err end
-  add(agent.loop)
+  add(require("runtime.lead") {
+    root = root,
+    compiler = { module_roots = prompts.module_roots, inputs = program_inputs, project_build = compiler_cache },
+    session_id = agent.sessions.current_id,
+    model = snapshot { provider = settings.provider, model = settings.model,
+      reasoning_effort = settings.reasoning_effort },
+  })
 
   -- === Tools ===
 
@@ -160,7 +145,7 @@ return function(root, packages, programs, settings, providers, launch, sessions)
     -- What an agent hears of a project when it begins to work there.
     project_notice = skills_of_project or function() end,
     model_settings = snapshot,
-    -- It also wins over what a saved session had.
+    -- What was asked for on the command line wins over what a saved session had.
     chosen_at_start = {
       provider = launch.model and settings.provider, model = launch.model, reasoning_effort = launch.effort,
     },

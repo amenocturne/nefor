@@ -20,7 +20,7 @@ return function(opts)
     tools.files.dependency_lost(name)
     tools.actions.process_lost(name)
     if name == "mag" then
-      envelope.emit_as("example-agent", nil, require("nefor.agentic_loop_protocol").mag_lost {
+      envelope.emit_as("example-agent", nil, require("nefor.lead_protocol").mag_lost {
         message = "MAG transport capability was lost; accepted outcomes are unknown",
       })
     end

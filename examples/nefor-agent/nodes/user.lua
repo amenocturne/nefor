@@ -76,9 +76,7 @@ local function what_goes_on(node)
   local state, given = node.state, {}
   local idle = is_idle(state)
   if idle and state.choice then
-    local heard
-    given.Options, heard = model_choice.take(node)
-    given.say = { heard }
+    given.Options, given.say = model_choice.take(node)
   end
   if idle and state.compaction then given.Compact, state.compaction = NOTHING, false end
   if #state.prompts > 0 and (idle or state.hurry) then
@@ -109,10 +107,9 @@ local definition = {
 
   open = function(node, memory)
     node.state = memory
-    memory.conversation_id = node.id_of(node.config.llm)
     memory.turns = 0        -- how many run: their beginnings that were heard, without their ends
     memory.begins = false   -- the prompts of the next one are on their way
-    model_choice.open(node, memory.conversation_id)
+    model_choice.open(node, node.id_of(node.config.llm))
   end,
 
   input = {

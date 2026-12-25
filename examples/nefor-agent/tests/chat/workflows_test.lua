@@ -19,7 +19,8 @@ local function with_run(nodes, actors)
   chat.mag("nodes_declared", { run_id = "run", nodes = nodes or {} })
   for _, id in ipairs(actors) do
     local name = id:match("[^.]+$")
-    chat.mag("actor_spawned", { run_id = "run", id = id, factory = name })
+    chat.mag("actor_spawned", { run_id = "run", id = id, factory = name,
+      spec = { params = { waits_for_workflows = name == "nudges" } } })
     chat.mag("actor_ready", { run_id = "run", id = id })
   end
   return chat, {
@@ -132,7 +133,8 @@ do -- an agent whose answer waits for its own workflow isn't done
     chat.mag("firing", { run_id = "run", id = "agent.nudges", firing_id = firing_id, arrivals = {} })
     actor.idle("agent.nudges")
     if not gives then return end
-    chat.mag("arrival", { run_id = "run", arrival_id = firing_id, from = "agent.nudges", wire = "nefor.nudges." .. gives, value = {} })
+    chat.mag("arrival", { run_id = "run", arrival_id = firing_id, from = "agent.nudges", wire = "nefor.nudges." .. gives,
+      value = { value = gives == "Out" and { turn = "t", messages = {} } or "answer" } })
   end
   hears("task", "Out")
   chat.wait(1)
@@ -155,10 +157,18 @@ do -- the lead's own program is there for the whole session
   local chat = T.open()
   local lead = chat.lead()
   chat.mag("run_started", { run_id = "lead", run_name = "lead", principal = "lead" })
+  chat.mag("nodes_declared", { run_id = "lead",
+    nodes = { { path = { "user" }, members = { "user" } }, { path = { "lead" }, members = { "lead.llm" } } } })
+  for id, factory in pairs { user = "user", ["lead.llm"] = "llm" } do
+    chat.mag("actor_spawned", { run_id = "lead", id = id, factory = "nefor.factory." .. factory })
+    chat.mag("actor_ready", { run_id = "lead", id = id })
+  end
+  -- Its node for the user always waits for them, and that isn't work.
+  chat.mag("actor_busy", { run_id = "lead", id = "user" })
   chat.wait(1000)
-  eq({ chat.sidebar(), chat.ticks() }, { { "○ idle lead (0/0)" }, false })
-  lead.add("turn_started", { turn_id = "turn", run_id = "lead" })
-  eq(chat.sidebar(), { "● 01s lead (0/0)" })
+  eq({ chat.sidebar()[1], chat.ticks() }, { "○ idle lead (0/2)", false })
+  lead.starts()
+  eq(chat.sidebar()[1], "● 01s lead (0/2)")
 end
 
 do -- how a time is written, in three columns and in full
@@ -240,9 +250,9 @@ end
 
 do -- what an agent thinks, its lines under each other, and answers
   local chat = with_run(AGENT, { "agent.task", "agent.llm" })
-  chat.hears { kind = "conversation.provider.invoke", request_id = "one", invocation = { run_id = "run", actor_id = "agent.llm" } }
-  chat.hears { kind = "conversation.provider.event", request_id = "one", event = "reasoning_delta", text = "first\nsecond" }
-  chat.hears { kind = "conversation.provider.event", request_id = "one", event = "text_delta", text = "done" }
+  chat.hears { kind = "conversation.provider.invoke", conversation_id = "agent", request_id = "one", invocation = { run_id = "run", actor_id = "agent.llm" } }
+  chat.hears { kind = "conversation.provider.event", conversation_id = "agent", request_id = "one", event = "reasoning_delta", text = "first\nsecond" }
+  chat.hears { kind = "conversation.provider.event", conversation_id = "agent", request_id = "one", event = "text_delta", text = "done" }
   inspect(chat, 2)
   chat.shows("▸ reasoning\nassistant\ndone")
   chat.press("ctrl_o")
@@ -255,13 +265,13 @@ do -- an agent's conversation is compacted
     { path = { "stage", "compact" }, members = { "agent.compact" } }, { path = { "stage", "llm" }, members = { "agent.llm" } } }
   local chat = with_run(nodes, { "agent.task", "agent.compact", "agent.llm" })
   local function compacts(id, ended)
-    chat.hears { kind = "conversation.provider.compact", request_id = id, invocation = { run_id = "run", actor_id = "agent.compact" } }
-    ended.kind, ended.request_id = "conversation.provider.event", id
+    chat.hears { kind = "conversation.provider.compact", conversation_id = "agent", request_id = id, invocation = { run_id = "run", actor_id = "agent.compact" } }
+    ended.kind, ended.conversation_id, ended.request_id = "conversation.provider.event", "agent", id
     chat.hears(ended)
   end
   -- Why a model gave no answer is shown with what comes of it.
-  chat.hears { kind = "conversation.provider.invoke", request_id = "one", invocation = { run_id = "run", actor_id = "agent.llm" } }
-  chat.hears { kind = "conversation.provider.event", request_id = "one", event = "failed", error = { message = "overloaded" } }
+  chat.hears { kind = "conversation.provider.invoke", conversation_id = "agent", request_id = "one", invocation = { run_id = "run", actor_id = "agent.llm" } }
+  chat.hears { kind = "conversation.provider.event", conversation_id = "agent", request_id = "one", event = "failed", error = { message = "overloaded" } }
   compacts("two", { event = "failed", error = { message = "no such model" } })
   compacts("three", { event = "compacted" })
   inspect(chat, 2)
@@ -270,79 +280,40 @@ do -- an agent's conversation is compacted
   assert(not chat.screen():find("overloaded", 1, true))
 end
 
-do -- the tools of an agent: the calls of its last answer, each with its result
+do -- the tools of an agent: the calls of its last answer, and what the model reads of their results
   local chat, actor = with_run({ { path = { "tools" }, members = { "tools" } } }, {})
-  chat.mag("actor_spawned", { run_id = "run", id = "tools", factory = "nefor.factory.run-tool" })
+  for _, name in ipairs { "nudges", "tools" } do
+    chat.mag("actor_spawned", { run_id = "run", id = name, factory = "nefor.factory." .. name })
+  end
   inspect(chat, 2)
   chat.shows("No tools run")
   actor.busy("tools")
   local function call(id, name)
     chat.hears { kind = "tool-gate.tool.invoke", id = id, name = name, args = { path = id }, invocation = { run_id = "run", actor_id = "tools" } }
   end
-  local function result(id, output, error)
-    chat.hears { kind = "tool.result", id = id, output = output, error = error }
+  -- Those of file tools don't come over the bus.
+  local function read(...)
+    arrives(chat, "nudges", "nefor.nudges.Out", { value = { turn = "t", messages = { ... } } })
+  end
+  local function result(id, name, content, failed)
+    return { role = "tool", tool_call_id = id, tool_name = name, content = content, failed = failed }
   end
   chat.mag("firing", { run_id = "run", id = "tools", firing_id = "first", arrivals = {} })
   call("old", "read_file")
+  read(result("of the first", "read_file", "early"))
   chat.mag("firing", { run_id = "run", id = "tools", firing_id = "second", arrivals = {} })
   call("one", "read_file")
   call("two", "process")
-  result("two", nil, "no such command")
-  result("old", "late")
-  result("one", "text")
-  chat.shows("▼ read_file · one\n{\n  path: one\n}\n✓ read_file · one\ntext\n▼ process · two\n{\n  path: two\n}\n✗ process · two\nno such command")
-  assert(not chat.screen():find("late", 1, true))
-end
-
-do -- a result that a model read: its text is that of the conversation
-  local chat = with_run({ { path = { "tools" }, members = { "tools" } } }, { "tools" })
-  local agent = chat.conversation("agent")
-  agent.add("message_started", { message_id = "calls", role = "assistant" })
-  agent.call("calls", "one")
-  agent.call("calls", "two")
-  agent.add("message_completed", { message_id = "calls" })
-  -- Runs a call of the model, whose results all say this on the bus.
-  local function runs(firing_id, calls)
-    local batch = {}
-    for index, id in ipairs(calls) do
-      batch[index] = { id = id, name = "read_file", caller = { constructor = "Model", value = { conversation_id = "agent" } } }
-    end
-    arrives(chat, "tools", "generic-tool.ToolCalls", { value = { calls = batch } }, { arrival_id = firing_id })
-    chat.mag("firing", { run_id = "run", id = "tools", firing_id = firing_id, arrivals = { { arrival_id = firing_id } } })
-    for index, id in ipairs(calls) do
-      chat.hears { kind = "tool-gate.tool.invoke", id = "cap " .. id, name = "read_file", args = {},
-        invocation = { run_id = "run", actor_id = "tools", tool_slot = { firing_id = firing_id, index = index } } }
-      chat.hears { kind = "tool.result", id = "cap " .. id, output = "uncut output" }
-    end
-  end
-  local function records(id, fields)
-    agent.add("message_started", { message_id = "result " .. id, role = "tool", tool_call_id = id })
-    fields.exchange_id = "x:" .. id
-    agent.add("tool_result_recorded", fields)
-    agent.add("message_completed", { message_id = "result " .. id })
-  end
-  local path = nefor.fs.data_root() .. "/output.txt"
-  assert(io.open(path, "wb")):close()
-  inspect(chat, 2)
-  runs("first", { "one", "two", "three" })
-  chat.shows("read_file · one\nModel-facing tool result unavailable: tool_result_not_settled")
-  chat.shows("read_file · three\nModel-facing tool result unavailable: tool_call_not_found")
-  records("one", { result = "what the model read", full_tool_output_path = path })
-  chat.shows("read_file · one\nwhat the model read")
-  chat.shows("read_file · two\nModel-facing tool result unavailable: tool_result_not_settled")
-  records("two", { result = { type = "media", media_type = "image/png", data = "YQ==" } })
-  chat.shows("read_file · two\nModel-facing tool result unavailable: unsupported_tool_result_text")
-  assert(not chat.screen():find("uncut output", 1, true))
-  assert(not chat.screen():find("Full tool output unavailable", 1, true))
-  assert(os.remove(path))
-  chat.shows("what the model read\nFull tool output unavailable")
-  chat.mag("diagnostic", { run_id = "run", from = "tools", diagnostic = { kind = "unused_tool_results", firing_id = "first",
-    reason = "feedback_rejected", slots = { { id = "one", index = 1, status = "ok" } } } })
-  chat.shows("read_file · one\nNot sent to the model (ok): feedback_rejected")
+  chat.hears { kind = "tool.result", id = "two", error = "whole output" }
+  read({ role = "user", content = "hurry" }, result("1", "read_file", "text"), result("2", "process", "no such command", true))
+  chat.shows("▼ read_file · one\n{\n  path: one\n}\n▼ process · two\n{\n  path: two\n}\n"
+    .. "✓ read_file · 1\ntext\n✗ process · 2\nno such command")
+  assert(not chat.screen():find("early", 1, true) and not chat.screen():find("whole output", 1, true))
 end
 
 do -- a call that a program made and no model
-  local chat = with_run({ { path = { "tools" }, members = { "tools" } } }, { "tools" })
+  local chat = with_run({ { path = { "tools" }, members = { "tools" } } }, {})
+  chat.mag("actor_spawned", { run_id = "run", id = "tools", factory = "nefor.factory.run-tool" })
   arrives(chat, "tools", "generic-tool.ToolCalls",
     { value = { calls = { { id = "one", name = "read_file", caller = { constructor = "Program" } } } } }, { arrival_id = "first" })
   chat.mag("firing", { run_id = "run", id = "tools", firing_id = "first", arrivals = { { arrival_id = "first" } } })

@@ -25,8 +25,7 @@ local function waiting_for(state)
 end
 
 local function model_span(state)
-  local model = state.model or state.last_turn_model
-  if not model then return { text = "Start chatting to see stats", fg = C.status_dim } end
+  local model = state.model
   if (state.reasoning_effort or "") ~= "" then model = model .. " · " .. state.reasoning_effort end
   return { text = model, fg = C.system }
 end

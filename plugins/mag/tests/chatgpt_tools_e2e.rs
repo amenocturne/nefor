@@ -372,7 +372,7 @@ compile_graph(source("task", InvestigationInput {prompt: "read fixture"}) >>> an
     )
     .await;
     let artifact = next_kind(&mut mag_out, "mag.loaded").await["artifact"].clone();
-    send(&mut mag_in, "agentic-loop", object(json!({
+    send(&mut mag_in, "lead", object(json!({
         "kind": "mag.execute", "id": "execute", "run_id": "tool-run", "session_id": "tool-session",
         "principal": "lead", "conversation_id": "chatgpt-tools-conversation",
         "artifact": artifact

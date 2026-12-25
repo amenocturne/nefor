@@ -1,8 +1,25 @@
 -- The whole chat, told what the bus would tell it. A test presses keys, says what
 -- the lead does, and reads the transcript and the screen.
-local CM = dofile(_repo_root .. "/tests/lua/conversation-manager/harness.lua")
+local conversation = require("nefor.conversation_protocol")
+local lead_protocol = require("nefor.lead_protocol")
+local provider = require("nefor.provider_protocol")
 local json = nefor.json
-local T = { eq = CM.eq }
+local T = {}
+
+local function show(value) return type(value) == "table" and json.encode(value) or tostring(value) end
+
+local function same(a, b)
+  if type(a) ~= "table" or type(b) ~= "table" then return a == b end
+  for key, value in pairs(a) do if not same(value, b[key]) then return false end end
+  for key in pairs(b) do if a[key] == nil then return false end end
+  return true
+end
+
+function T.eq(actual, expected, what)
+  if not same(actual, expected) then
+    error((what and what .. ": " or "") .. "expected " .. show(expected) .. ", got " .. show(actual), 2)
+  end
+end
 
 local clock = 0
 nefor.engine.now = function()
@@ -17,8 +34,7 @@ end
 -- An entry of the transcript as one line of text.
 local function line(entry)
   if entry.role == "user" then
-    local where = entry.message_id and "" or entry.unrecorded == "queued" and "(queued) " or "(sent) "
-    return "> " .. where .. entry.text
+    return "> " .. (entry.unread and "(" .. entry.unread .. ") " or "") .. entry.text
   elseif entry.role == "assistant" then
     local why = entry.reasoning and "[" .. entry.reasoning.text .. "] " or ""
     local model = entry.model and " -- " .. entry.model or ""
@@ -97,7 +113,13 @@ function T.open(opening, given)
 
   -- A message from the bus.
   function chat.hears(body)
-    return update(merged(body), false)
+    return update(body, false)
+  end
+
+  -- The same, of one that the session file keeps too. The chat reads it as it comes from JSON.
+  function chat.reads(from, body)
+    chat.saves(body, from)
+    return chat.hears(json.decode(json.encode(body)))
   end
 
   -- Presses these keys one after the other, and says what the last one did.
@@ -129,22 +151,92 @@ function T.open(opening, given)
     return kinds
   end
 
-  -- A conversation whose facts reach the chat as conversation-manager sends them,
-  -- and the session file as it is written.
-  function chat.conversation(id)
-    return CM.chat(id, nil, function(event)
-      local recorded = { kind = "conversation.fact.recorded", session_id = "s",
-        event = require("libs.conversation-manager.images").described(event) }
-      chat.saves(recorded, "conversation-manager")
-      chat.hears(json.decode(json.encode(recorded)))
-    end)
+  -- The chat did something that everybody hears, also the chat itself.
+  function chat.is_heard() return chat.reads("nefor-tui", chat.published[1]) end
+
+  -- An agent, by the name of its conversation: what its nodes and its provider say. Its model
+  -- is asked with `asks`, and what the model does then is about the last request.
+  function chat.agent(id, principal)
+    local agent, requests, turns = {}, 0, 0
+    local function node(name, message, fields)
+      return chat.reads("mag-" .. name, message(merged({ conversation_id = id }, fields)))
+    end
+    local function request_id() return id .. " " .. requests end
+    local function event(name, fields)
+      return chat.reads("p", provider.event(merged({ conversation_id = id, request_id = request_id(), provider = "p",
+        event = name }, fields)))
+    end
+
+    -- A turn begins, and ends as `how`: "Final", "Cancelled" or "Failed" with an `error`.
+    function agent.starts()
+      turns = turns + 1
+      node("nudges", conversation.turn_started, { turn = id .. " turn " .. turns })
+    end
+    function agent.ends(how, reason)
+      node("nudges", conversation.turn_ended, { turn = id .. " turn " .. turns, how = how or "Final",
+        error = reason and { code = "failed", message = reason }, running_workflows = 0 })
+    end
+
+    -- The model gets these messages, or only the conversation does.
+    function agent.asks(...)
+      requests = requests + 1
+      node("llm", provider.generate, { request_id = request_id(), provider = "p", model = "m", messages = { ... },
+        invocation = { run_id = id, actor_id = id .. ".llm" } })
+    end
+    function agent.adds(...) node("nudges", conversation.added, { messages = { ... } }) end
+
+    -- The model gets a prompt, with the ids of what the user has sent.
+    function agent.hears(text, ...)
+      agent.asks { role = "user", content = text, submission_ids = json.mark_array { ... } }
+    end
+
+    function agent.says(text) event("text_delta", { text = text }) end
+    function agent.thinks(text) event("reasoning_delta", { text = text }) end
+    function agent.retries(fields)
+      event("retry", merged({ delay_ms = 1000, message = "it broke off" }, fields))
+    end
+    -- The answer is complete. `calls` are { id, name, arguments } each.
+    function agent.answers(text, calls, fields)
+      local listed = json.mark_array({})
+      for i, call in ipairs(calls or {}) do
+        listed[i] = { id = call[1], name = call[2] or "read", arguments = call[3] or json.decode("{}") }
+      end
+      event("completed", merged({ message = { role = "assistant", content = text, tool_calls = listed } }, fields))
+    end
+    function agent.fails(message, fields) event("failed", merged({ message = message }, fields)) end
+    -- The turn was stopped while the model worked.
+    function agent.is_cut_short(said)
+      node("llm", provider.cancel, { request_id = request_id(), partial = { role = "assistant", content = said or "[interrupted by user]" } })
+    end
+
+    function agent.compacts(compaction)
+      node("compact", provider.compact, { request_id = compaction, provider = "p", model = "m",
+        invocation = { run_id = id, actor_id = id .. ".compact" } })
+    end
+    -- How a compaction ends: "compacted", or "failed" with a reason.
+    function agent.compaction_ends(compaction, how, reason)
+      event(how, { request_id = compaction, checkpoint = how == "compacted" and {} or nil,
+        error = reason and { code = "refused", message = reason } })
+    end
+
+    node("llm", conversation.opened, { run_id = id, principal = principal, system = "system prompt" })
+    return agent
   end
 
-  -- The lead's conversation, on screen from the start.
+  -- The lead with the model `m`.
   function chat.lead()
-    local lead = chat.conversation("lead")
-    lead.add("active_selected")
-    return lead
+    chat.uses("p", "m")
+    return chat.agent("lead", "lead")
+  end
+
+  -- The lead has this model from now on.
+  function chat.uses(name, model, effort)
+    chat.reads("mag-user", lead_protocol.model_in_use { conversation_id = "lead", provider = name, model = model,
+      reasoning_effort = effort })
+  end
+
+  function chat.saves_a_new_opening()
+    chat.saves({ kind = "sessions.session_start", session_id = "s", producer_id = "p" }, "sessions")
   end
 
   function chat.saves(body, from, target)
@@ -197,7 +289,7 @@ function T.open(opening, given)
 
   function chat.entry(id)
     for _, entry in chat.state.entries:each() do
-      if entry.id == id or entry.message_id == id or entry.run_id == id then return entry end
+      if entry.id == id or entry.request_id == id or entry.run_id == id then return entry end
     end
   end
 

@@ -15,7 +15,7 @@ local envelope = require("core.envelope")
 local event = require("core.event")
 local readiness = require("libs.startup-readiness")
 local chat_protocol = require("nefor.chat_protocol")
-local loop_protocol = require("nefor.agentic_loop_protocol")
+local lead = require("nefor.lead_protocol")
 local tool_protocol = require("nefor.tool_protocol")
 local providers = require("runtime.providers")
 local exec_frontend = require("frontend.exec")
@@ -29,17 +29,11 @@ local M = {}
 -- checks a program the first time it runs, and nothing can hurry that.
 local NOTICE_AFTER_MS = 5000
 
--- An initial TUI prompt uses the same input as typed text, unless the lead
--- must queue it behind a replay. Exec sends its first prompt over the channel.
-local function submit_initial_prompt(text, loop, resuming)
-  local submission_id = "request-" .. envelope.uuid_lite()
-  if resuming then
-    loop.submit(text, { submission_id = submission_id })
-  else
-    envelope.emit_as("startup", nil, chat_protocol.submitted {
-      text = text, submission_id = submission_id,
-    })
-  end
+-- The chat takes it like typed text. Exec sends its first prompt over the channel.
+local function submit_initial_prompt(text)
+  envelope.emit_as("startup", nil, chat_protocol.submitted {
+    text = text, submission_id = "request-" .. envelope.uuid_lite(),
+  })
 end
 
 -- `opts`:
@@ -55,7 +49,7 @@ function M.prepare(opts)
   local required_plugins = { agent.mag.name, agent.gate, agent.files }
   local selected_provider = providers.follow_selection(not resuming and settings.provider or nil)
   local exec = launch.frontend == "exec" and exec_frontend.new {
-    loop = agent.loop, shutdown = opts.shutdown,
+    shutdown = opts.shutdown,
     required_plugins = required_plugins, selected_provider = selected_provider,
     tool_readiness = agent.tool_readiness,
     tool_gate = agent.gate, notice_after_ms = NOTICE_AFTER_MS,
@@ -89,12 +83,7 @@ function M.prepare(opts)
   }
 
   -- Say why nefor can't go on, and end it. The chat says it once the screen is gone.
-  local function fail(message)
-    if not exec then return frontend.fail(message) end
-    io.stderr:write("nefor: ", message, "\n")
-    io.stderr:flush()
-    opts.shutdown.stop(1)
-  end
+  local fail = exec and exec.fail or frontend.fail
 
   -- A saved session names its provider, and this config may not start that one. A person can
   -- choose another model in the chat; a script would wait forever.
@@ -108,11 +97,8 @@ function M.prepare(opts)
   local function admit_first_input(session_id)
     -- Why a session that was asked for couldn't be opened is said in the chat.
     if not session_id and not request_id then return fail("Could not open a new session") end
-    if session_id then
-      envelope.emit_as("nefor-tui", nil, chat_protocol.surface_ready {})
-    end
     envelope.emit_as("startup", agent.gate, tool_protocol.set_mode { mode = launch.mode })
-    if session_id and launch.prompt then submit_initial_prompt(launch.prompt, agent.loop, resuming) end
+    if session_id and launch.prompt then submit_initial_prompt(launch.prompt) end
   end
 
   -- The chat can be used before every program is there; what needs one of them waits.
@@ -120,7 +106,7 @@ function M.prepare(opts)
   local function listen()
     frontend.start()
     if exec then
-      nefor.bus.on_event(loop_protocol.model_in_use.kind, check_provider)
+      nefor.bus.on_event(lead.model_in_use.kind, check_provider)
       return exec.listen()
     end
     starting = readiness.wait {
@@ -134,7 +120,7 @@ function M.prepare(opts)
     -- Whether the frontend has decided what follows.
     process_exit = function(name, reason)
       if not exec then return starting.forget(name) end
-      exec.process_exit(name, reason, fail)
+      exec.process_exit(name, reason)
       return true
     end,
     fail = fail,

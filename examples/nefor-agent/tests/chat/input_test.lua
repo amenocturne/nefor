@@ -22,47 +22,39 @@ do -- a prompt shows at once, and what is sent while the lead works waits togeth
   end
   eq(chat.lines(), { "> (sent) go", "> (queued) same\ntext\nsame\ntext\nlast" })
 
-  lead.add("turn_started", { turn_id = "turn", run_id = "run" })
-  lead.message("other", "user", "go", { submission_ids = { "somebody else's" } })
+  lead.starts()
+  lead.hears("go", "somebody else's")
   eq(chat.lines()[1], "> (sent) go", "the text says nothing about who sent it")
-  lead.message("go", "user", "go", { turn_id = "turn", submission_ids = { ids[1] } })
-  lead.message("answer", "assistant", "answer", { turn_id = "turn" })
-  lead.message("two", "user", "same\ntext\nsame\ntext", { turn_id = "turn", submission_ids = { ids[2], ids[3] } })
-  eq(chat.lines(), { "> (queued) last", "> go", "> go", "answer", "> same\ntext\nsame\ntext" })
-  lead.message("last", "user", "last", { turn_id = "turn", submission_ids = { ids[4] } })
-  eq(chat.lines(), { "> go", "> go", "answer", "> same\ntext\nsame\ntext", "> last" })
+  lead.answers("answer")
+  lead.hears("go", ids[1])
+  lead.answers("another")
+  lead.hears("same\ntext\nsame\ntext", ids[2], ids[3])
+  eq(chat.lines(), { "> (queued) last", "> go", "answer", "> go", "another", "> same\ntext\nsame\ntext" })
+  lead.answers("third")
+  lead.hears("last", ids[4])
+  eq(chat.lines()[7], "> last")
 end
 
-do -- the lead works for as long as its answer is written
+do -- what is sent during an answer stays below it
   local chat = T.open()
   local lead = chat.lead()
-  lead.add("message_started", { message_id = "answer", role = "assistant" })
-  for _, piece in ipairs { "one ", "two" } do
-    lead.add("content_chunk_appended", { message_id = "answer", chunk = { kind = "text", data = piece } })
-  end
+  lead.starts()
+  lead.hears("go")
+  for _, piece in ipairs { "one ", "two" } do lead.says(piece) end
   chat.sends("next")
-  eq(chat.lines(), { "one two...", "> (queued) next" })
+  eq(chat.lines(), { "> go", "one two...", "> (queued) next" })
 end
 
-do -- the lead is gone: each prompt it had says that it won't be answered
+do -- the lead is gone: what it had not read comes back, also what is sent after that
   local chat = T.open()
   chat.lead()
-  local ids = {}
-  for i, text in ipairs { "sent", "one", "two" } do
-    chat.sends(text)
-    ids[i] = chat.published[1].submission_id
-  end
-  local function ended(id, code)
-    chat.hears { kind = "agentic_loop.request_completed", request_id = id, status = "error", error = { code = code } }
-  end
-  local GONE = "error: Lead unavailable: Lead host has ended; open a new session"
-  ended(ids[2], "another reason")
-  ended("somebody else's", "lead_run_ended")
-  ended(ids[2], "lead_run_ended")
-  eq(chat.lines(), { "> (sent) sent", "> (queued) two", GONE })
-  ended(ids[3], "lead_run_ended")
-  ended(ids[1], "lead_run_ended")
-  eq({ chat.lines(), chat.busy() }, { { GONE, GONE, GONE }, false })
+  for _, text in ipairs { "sent", "one", "two" } do chat.sends(text) end
+  chat.reads("lead", { kind = "lead.ended", message = "it can't be read" })
+  local gone = "error: The lead has ended: it can't be read\nUse /resume or /new to go on."
+  eq({ chat.lines(), chat.state.input_value, chat.busy() }, { { gone }, "sent one\ntwo ", false })
+  chat.sends("again")
+  chat.hears { kind = "lead.ended", message = "it can't be read" }
+  eq({ chat.lines(), chat.state.input_value }, { { gone, gone }, "again " })
 end
 
 do -- a prompt from the command line shows too
@@ -70,7 +62,8 @@ do -- a prompt from the command line shows too
   local lead = chat.lead()
   chat.hears { kind = "chat.input.submit", text = "from outside", submission_id = "cli" }
   eq({ chat.lines(), chat.busy() }, { { "> (sent) from outside" }, true })
-  lead.message("m", "user", "from outside", { submission_ids = { "cli" } })
+  lead.starts()
+  lead.hears("from outside", "cli")
   eq(chat.lines(), { "> from outside" })
 end
 
@@ -204,10 +197,11 @@ end
 do -- /raw offers the calls there are, also one that starts while the list is open
   local chat = T.open()
   local lead = chat.lead()
-  lead.add("message_started", { message_id = "calls", role = "assistant" })
+  lead.starts()
+  lead.hears("go")
   chat.types("/raw ")
   chat.shows("no matches")
-  lead.call("calls", "one", "read_file")
+  lead.answers("", { { "one", "read_file" } })
   eq(#chat.state.completion.matches, 1)
 end
 
@@ -248,14 +242,13 @@ do -- twice: the lead stops, and what was queued can be changed. Three times: so
   local lead = chat.lead()
   chat.sends("go")
   local id = chat.published[1].submission_id
-  lead.add("turn_started", { turn_id = "turn", run_id = "run" })
-  lead.message("go", "user", "go", { turn_id = "turn", submission_ids = { id } })
+  lead.starts()
+  lead.hears("go", id)
   chat.sends("queued")
   chat.types("draft")
   chat.press("escape")
   chat.wait(550)
   eq(chat.press("escape"), { "chat.interrupt" })
-  eq(chat.published[1].drop_queued, true)
   eq({ chat.lines(), chat.state.input_value, chat.state.awaiting_answer }, { { "> go" }, "queued draft", false })
   eq(chat.wait(550), {}, "the timer of the first press has no say any more")
   eq(chat.press("escape"), { "chat.interrupt", "chat.workflows.terminate_requested" })
@@ -266,6 +259,14 @@ do -- twice: the lead stops, and what was queued can be changed. Three times: so
   chat.wait(601)
   eq(chat.press("escape"), {}, "two slow ones are not a double one")
   eq(chat.state.popup, nil)
+end
+
+do -- a prompt that the lead has not read yet comes back too, and the lead forgets it
+  local chat = T.open()
+  chat.lead()
+  chat.sends("go")
+  eq(chat.press("escape", "escape"), { "chat.interrupt" })
+  eq({ chat.lines(), chat.state.input_value }, { {}, "go " })
 end
 
 do -- a new prompt starts the count again, however fast it comes
@@ -307,9 +308,8 @@ do -- /stop
   local chat = T.open()
   local lead = chat.lead()
   eq(chat.sends("/stop"), {})
-  lead.add("turn_started", { turn_id = "turn", run_id = "run" })
+  lead.starts()
   eq(chat.sends("/stop"), { "chat.interrupt" })
-  eq(chat.published[1].turn_id, "turn")
 end
 
 do -- the sidebar asks before it ends a workflow; for the lead, only the turn that was meant
@@ -320,14 +320,13 @@ do -- the sidebar asks before it ends a workflow; for the lead, only the turn th
   chat.press("tab", "home")
   eq(chat.press("x"), {})
   eq(chat.state.popup, nil, "the lead does nothing that could be stopped")
-  lead.add("turn_started", { turn_id = "one", run_id = "lead-run" })
+  lead.starts()
   chat.press("x")
   chat.shows("lead")
   eq(chat.press("y"), { "chat.interrupt" })
-  eq(chat.published[1].turn_id, "one")
   chat.press("x")
-  lead.add("turn_interrupted", { turn_id = "one", run_id = "lead-run" })
-  lead.add("turn_started", { turn_id = "two", run_id = "lead-run" })
+  lead.ends("Cancelled")
+  lead.starts()
   eq(chat.press("y"), {})
 
   chat.press("end", "x")
@@ -429,18 +428,14 @@ do -- a saved session: until it is read there is one line, and only quitting wor
   eq(chat.press("ctrl_c", "ctrl_c"), { "exit" }, "there is nothing to stop")
 end
 
-for _, workflows in ipairs { true, false } do -- one whose rows don't fit together says why, and takes nothing
-  local saved = T.open()
-  local lead = saved.lead()
-  lead.message("m", "user", "hello")
-  if workflows then saved.workflow_ends("early") end
-  table.remove(saved.rows, 3)
-  local chat = T.reopen(saved.rows)
-  eq(#chat.lines(), 1)
-  assert(chat.lines()[1]:find("Session switch failed: Cannot restore conversation:", 1, true), chat.lines()[1])
-  chat.workflow_ends("new")
-  eq({ chat.sends("hello"), chat.sends("/new"), #chat.lines() }, { {}, {}, 1 })
-  eq(chat.sends("/quit"), { "exit" })
+do -- a mistake of the chat with a saved session costs only the screen: the person reads why and can quit
+  local broken = T.open { operation = "resume", session_id = "s", request_id = "r" }
+  broken.hears { kind = "saved_conversation", session_id = "s", messages = { { kind = "chat.instruction.notice" } } }
+  eq(#broken.lines(), 1)
+  assert(broken.lines()[1]:find("Session switch failed: Cannot restore conversation:", 1, true), broken.lines()[1])
+  broken.workflow_ends("new")
+  eq({ broken.sends("hello"), broken.sends("/new"), #broken.lines() }, { {}, {}, 1 })
+  eq(broken.sends("/quit"), { "exit" })
 end
 
 do -- the sessions to choose from, the last used first, each with its first prompt in one line

@@ -128,7 +128,7 @@ for i, case in ipairs {
 end
 
 ask("third").on_event { kind = "lost", message = "the program died" }
-local lost = event(said()[1], "error", "third")
+local lost = event(said()[1], "failed", "third")
 assert(lost.error.code == "provider_delivery_failed" and lost.error.outcome == "unknown")
 
 -- When the model can't do what was asked, the message says what to choose instead.

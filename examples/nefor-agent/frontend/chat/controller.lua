@@ -15,9 +15,7 @@ local tool_protocol = require("nefor.tool_protocol")
 local provider_protocol = require("nefor.provider_protocol")
 local account_usage = require("nefor.account_usage_protocol")
 local approval_protocol = require("nefor.approval_protocol")
-local conversation_protocol = require("nefor.conversation_protocol")
 local chat_protocol = require("nefor.chat_protocol")
-local agentic_loop_protocol = require("nefor.agentic_loop_protocol")
 local session_protocol = require("nefor.session_protocol")
 local tool_display = require("nefor.tool_display")
 local toast_widget = require("libs.tui.widget.toast")
@@ -42,6 +40,7 @@ local sidebar = require("frontend.chat.sidebar")
 local toasts = require("frontend.chat.toasts")
 local transcript = require("frontend.chat.transcript")
 local usage_view = require("frontend.chat.usage_view")
+local retry_notice = require("frontend.retry_notice")
 local with = common.with
 local NONE = common.NONE
 
@@ -49,37 +48,17 @@ local M = {}
 
 -- === The transcript and the popups ===
 
-local function instruction_file_read(msg, state)
-  return transcript.instruction_file_read(state, msg), {}
-end
-
 -- A prompt given on the command line. What is typed goes through commands.lua.
 local function prompt_submitted(msg, state)
   if msg.text == "" then return state, {} end
-  state = with(state, { rewind_notice = NONE, rewind_request_id = NONE, awaiting_answer = true })
+  state = with(state, { awaiting_answer = true, turn_started_at = clock.now_ms() })
   return queued_input.submit(state, { id = msg.submission_id, text = msg.text }, false), {}
 end
 
--- An error ends the turn it stopped, unless it says otherwise.
+-- Something went wrong beside the conversation. A turn that fails says so itself.
 local function error_came(msg, state)
-  local entry = Entry.error(message_text(msg.title) or "Something went wrong",
-    message_text(msg.message) or "The operation failed.", msg.retryable)
-  if msg.non_terminal then return transcript.push(state, entry), {} end
-  state = with(state, { awaiting_answer = false, turn_started_at = NONE })
-  return transcript.show_held_results(transcript.push(state, entry)), {}
-end
-
--- The lead is gone, so what was sent to it will never be answered.
-local function request_completed(msg, state)
-  if type(msg.error) ~= "table" or msg.error.code ~= "lead_run_ended" then return state, {} end
-  local without = queued_input.reject(state, msg.request_id)
-  if not without then return state, {} end
-  return transcript.push(without,
-    Entry.error("Lead unavailable", "Lead host has ended; open a new session", false)), {}
-end
-
-local function workflow_ended(msg, state)
-  return transcript.add_graph_result(state, Entry.graph_result(msg)), {}
+  return transcript.push(state, Entry.error(message_text(msg.title) or "Something went wrong",
+    message_text(msg.message) or "The operation failed.")), {}
 end
 
 -- A toast's level is called "warn".
@@ -96,7 +75,6 @@ end
 local function toast_asked(msg, state)
   return toasts.add(state, {
     id = msg.id, text = message_text(msg.text) or "", level = msg.level or "info", ttl_ms = msg.ttl_ms or 2000,
-    turn_id = msg.turn_id,
   }), {}
 end
 
@@ -133,10 +111,6 @@ local function models_list_failed(msg, state)
   return picker_answered(state, msg.provider), {}
 end
 
-local function model_named(msg, state)
-  return model_selection.named(state, msg), {}
-end
-
 local function model_refused(msg, state)
   local next_state = model_selection.reject(state, msg)
   if not next_state then return state, {} end
@@ -144,10 +118,6 @@ local function model_refused(msg, state)
     variant = "warning", title = "/model",
     body = ("`%s %s` was not accepted.\n%s"):format(msg.provider, msg.model, msg.error),
   } }), {}
-end
-
-local function reasoning_accepted(msg, state)
-  return with(state, { reasoning_effort = msg.effort }), {}
 end
 
 -- How each tool's calls are shown. The tool says so itself. One that a config offers without
@@ -176,6 +146,27 @@ local function of_actor(change)
   return function(msg, state)
     return inspector_popup.output_came(state, change(state, msg, clock.now_ms())), {}
   end
+end
+
+-- === The lead ===
+
+local function in_conversation(msg, state) return conversation.heard(state, msg), {} end
+
+-- What a model is asked and answers. The lead is an agent like others, so the inspector shows
+-- that too.
+local function of_model(change)
+  local in_inspector = of_actor(change)
+  return function(msg, state) return in_inspector(msg, conversation.heard(state, msg)) end
+end
+
+local answer_goes_on = of_model(inspector_state.provider_event)
+
+local function provider_event(msg, state)
+  if msg.event == "retry" then
+    local of_lead = msg.conversation_id == state.conversation_id
+    state = toasts.add(state, with(retry_notice.toast(msg), { turn_id = of_lead and state.active_turn_id or nil }))
+  end
+  return answer_goes_on(msg, state)
 end
 
 -- === What the terminal did by itself ===
@@ -209,28 +200,19 @@ local on = {
   [opening_messages.saved_runs] = of_run(runs.saved),
 
   [chat_protocol.submitted.kind] = prompt_submitted,
-  [chat_protocol.instruction_notice.kind] = instruction_file_read,
   [chat_protocol.error_appended.kind] = error_came,
   [chat_protocol.popup.kind] = popup_asked,
   [chat_protocol.toast.kind] = toast_asked,
-  [chat_protocol.graph_result_appended.kind] = workflow_ended,
-  [agentic_loop_protocol.request_completed.kind] = request_completed,
 
   [account_usage.values.kind] = usage_answered,
   [chat_protocol.auth_status.kind] = auth_changed,
   [chat_protocol.models_listed.kind] = models_listed,
   [chat_protocol.models_list_failed.kind] = models_list_failed,
-  [session_protocol.model_selection_ack.kind] = model_named,
   [session_protocol.model_selection_failed.kind] = model_refused,
-  [session_protocol.reasoning_selection_ack.kind] = reasoning_accepted,
   [tool_protocol.registered.kind] = tools_registered,
   [tool_protocol.mode_changed.kind] = permission_mode_changed,
   [approval_protocol.permission_requested.kind] = questions.asked,
   [approval_protocol.permission_closed.kind] = questions.closed,
-
-  [conversation_protocol.fact_recorded.kind] = conversation.recorded,
-  [conversation_protocol.rewind_rejected.kind] = conversation.rewind_rejected,
-  [chat_protocol.compaction_failed.kind] = conversation.compaction_rejected,
 
   [graph_protocol.run_started.kind] = of_run(runs.run_started),
   [graph_protocol.nodes_declared.kind] = of_run(runs.nodes_declared),
@@ -244,14 +226,14 @@ local on = {
 
   [graph_protocol.arrival.kind] = of_actor(inspector_state.arrival),
   [graph_protocol.firing.kind] = of_actor(inspector_state.firing),
-  [graph_protocol.diagnostic.kind] = of_actor(inspector_state.unused_results),
-  [provider_protocol.generate.kind] = of_actor(inspector_state.call_started),
-  [provider_protocol.compact.kind] = of_actor(inspector_state.compaction_started),
-  [provider_protocol.event.kind] = of_actor(inspector_state.provider_event),
+  [provider_protocol.generate.kind] = of_model(inspector_state.call_started),
+  [provider_protocol.compact.kind] = of_model(inspector_state.compaction_started),
+  [provider_protocol.event.kind] = provider_event,
   [tool_protocol.invoke.kind] = of_actor(inspector_state.call_started),
   [tool_protocol.stream.kind] = of_actor(inspector_state.tool_event),
   [tool_protocol.result.kind] = of_actor(inspector_state.tool_event),
 }
+for kind in pairs(conversation.kinds) do on[kind] = on[kind] or in_conversation end
 
 -- Forget toasts and finished workflows whose time on screen is over.
 local function forget_expired(state)

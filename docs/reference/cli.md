@@ -57,7 +57,9 @@ successful turn as, for example:
 {"type":"turn_finished","request_id":"exec-4211-1766600000000000000-1","session_id":"…","status":"success","answer":"Hello"}
 ```
 
-A non-successful completion carries an error. Treat request IDs as opaque.
+It comes when no turn runs any more and no workflow of the lead does. If one of
+the turns until then failed, `status` is `error` and `error` says why, also when
+there is an answer. Treat request IDs as opaque.
 Trouble that belongs to no turn, such as a tool that could not be registered
 or an actor with a bug, is an event of its own; without `--json` it is a line on stderr:
 
@@ -104,12 +106,15 @@ starting the engine; if it cannot, for example because a file is left at
 
 ## Exit status
 
-- **0:** explicit server stop, successful one-shot answer, or successful help,
-  version or package preparation.
-- **1:** launch, engine, session or flush failure. With `--one-shot`, also any
-  outcome other than a successful answer to the initial prompt. Other turns
-  cannot complete that request. Without this option, turn outcomes do not end
-  the process.
+- **0:** nothing went wrong that nefor itself has to answer for. A workflow
+  that failed isn't such a thing: the lead reads that and goes on, and nefor
+  doesn't judge its answer.
+- **1:** a turn of the lead couldn't finish, for example because every retry of
+  a request failed, also when a later turn was fine. Or something in nefor
+  crashed: a program, or an actor or hook with a bug, also when the answer came
+  all the same. Or the session couldn't be opened or saved. With `--one-shot`,
+  also a run that was stopped before its answer. Without that option a failed
+  turn doesn't end the process: the status waits until it is stopped.
 - **2:** usage or startup configuration error, including an `init.lua` that does
   not load or raises an error. `--one-shot` requires a nonblank
   positional prompt.

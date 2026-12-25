@@ -1,7 +1,0 @@
-import nefor.{ShellScriptParams, Timeout, compile_graph, script}
-
-compile_graph(script("command", ShellScriptParams {
-  script: "true",
-  cwd: ".",
-  timeout: Timeout.Seconds(30),
-}))

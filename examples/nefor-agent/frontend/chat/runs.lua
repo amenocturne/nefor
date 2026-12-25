@@ -45,9 +45,13 @@ function M.prune(runs, now_ms)
   return dropped and kept or runs
 end
 
+-- Whether this is the node of the lead's graph that has the user in it. It waits for what they
+-- say, and never ends that work.
+function M.has_user(node) return node.factory == "nefor.factory.user" end
+
 local function is_working(run)
   for _, node in pairs(run.nodes) do
-    if node.status == "working" then return true end
+    if node.status == "working" and not M.has_user(node) then return true end
   end
   return false
 end

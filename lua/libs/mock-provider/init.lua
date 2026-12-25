@@ -56,11 +56,12 @@ function M.tool_calls(calls, opts)
   return { text = opts.text or "", tool_calls = calls, delay_ms = opts.delay_ms, tokens = opts.tokens }
 end
 
--- The request fails. With `tokens`, it does so after the model has answered.
+-- The request fails. With `tokens`, it does so after the model has answered. With `passing`, the
+-- same request can go well later.
 function M.error(message, opts)
   assert(type(message) == "string", "mock.error: message must be a string")
   opts = opts or {}
-  return { failure = message, delay_ms = opts.delay_ms, tokens = opts.tokens }
+  return { failure = message, passing = opts.passing, delay_ms = opts.delay_ms, tokens = opts.tokens }
 end
 
 -- The program that a real client has would end with this code, in the middle of everything.
@@ -202,7 +203,7 @@ function M.start(options)
       if not answer then return end
       if answer.failure then
         if answer.tokens then say(used(answer, request)) end
-        return { kind = "failed", message = answer.failure }
+        return { kind = "failed", message = answer.failure, passing = answer.passing }
       end
       if answer.broken_off then break_off(say, answer) end
       if answer.reasoning then stream(say, "reasoning_delta", answer.reasoning) end

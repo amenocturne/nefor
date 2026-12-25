@@ -40,8 +40,9 @@
 -- and then with exactly one of these, which is the last:
 --
 --   completed        { text, reasoning, finish_reason, model, provider_context, … }
---   failed           { message, code }. The code is "tools_unsupported", "thinking_unsupported"
+--   failed           { message, code, passing }. The code is "tools_unsupported", "thinking_unsupported"
 --                    or "effort_unsupported" when the model can't do what the request asks for.
+--                    With `passing` the same request can go well later.
 --   cancelled        after `cancel`, unless the answer came first
 --   lost             { message }: the program died, and nobody knows what the service did
 

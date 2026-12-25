@@ -1,6 +1,7 @@
 -- The conversations of agents, for an actor that needs them: a table that the actor owns and
--- fills from what it reads on the bus, and from the rows of a saved session. Nobody else sees it, and nobody numbers
--- the messages: everybody reads the bus in the same order, so every copy is the same.
+-- fills from what it reads on the bus, and from the rows of a saved session. Nobody else sees
+-- it, and nobody numbers the messages: everybody reads the bus in the same order, so every copy
+-- is the same.
 --
 --   conversation.opened      a new conversation, with its system prompt
 --   provider invoke          what is said to the model: only what is new
@@ -21,7 +22,7 @@ local action = require("nefor.action_protocol")
 local context_usage = require("nefor.context_usage")
 local conversation = require("nefor.conversation_protocol")
 local image_media = require("nefor.image_media")
-local lead = require("nefor.agentic_loop_protocol")
+local lead = require("nefor.lead_protocol")
 local provider = require("nefor.provider_protocol")
 local session = require("nefor.session_protocol")
 local tool = require("nefor.tool_protocol")
@@ -141,6 +142,13 @@ function on_event.compacted(history, body)
   table.insert(history.measured, { length = asked.covered })
 end
 
+-- There is no answer, and what the model said of it doesn't count.
+function on_event.failed(history, body)
+  if history.request_id == body.request_id then history.request_id, history.said = nil, {} end
+  local compacting = history.compacting
+  if compacting and compacting.request_id == body.request_id then history.compacting = nil end
+end
+
 on[provider.event.kind] = function(histories, body)
   local history = histories.conversations[body.conversation_id]
   if history and on_event[body.event] then on_event[body.event](history, body) end
@@ -250,6 +258,17 @@ local function readable(histories, history, count)
   return messages
 end
 
+local NOTHING_TO_COMPACT = { code = "nothing_to_compact",
+  message = "There is nothing to compact: nothing was said yet, or nothing since the last time." }
+
+-- Whether anything was said between two places.
+local function has_news(history, after, last)
+  for i = after + 1, last do
+    if history.messages[i].role ~= "system" then return true end
+  end
+  return false
+end
+
 -- What a model reads next to a checkpoint: what came after it, and from before what it has to
 -- keep to, such as its instructions.
 local function next_to_checkpoint(messages, covered)
@@ -270,9 +289,12 @@ function M.context(histories, conversation_id, to_compact)
   local history = histories.conversations[conversation_id]
   if not history then return nil, { code = "conversation_not_found" } end
   local count = to_compact and history.compacting.covered or #history.messages
+  local compacted = history.compactions[#history.compactions]
+  if to_compact and not has_news(history, compacted and compacted.covered or 0, count) then
+    return nil, NOTHING_TO_COMPACT
+  end
   local messages, problem = readable(histories, history, count)
   if not messages then return nil, problem end
-  local compacted = history.compactions[#history.compactions]
   return { messages = messages, compaction = compacted,
     short_messages = compacted and next_to_checkpoint(messages, compacted.covered) }
 end

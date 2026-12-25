@@ -7,14 +7,14 @@ do -- an actor of the config can write these by hand, with anything in them, and
   local chat = T.open()
   local failure = { code = "no_space", message = "disk full" }
   chat.sends("go")
-  chat.hears { kind = "chat.error.append", title = "Backup", message = failure, non_terminal = true }
+  chat.hears { kind = "chat.error.append", title = "Backup", message = failure }
   eq({ chat.lines()[2], chat.busy() }, { "error: Backup: no_space: disk full", true })
   local for_chat = require("frontend.routes").live_routes({}, "tool-gate")
   chat.hears(for_chat { kind = "tool-gate.advertise_error", decoded = { from = "tool-gate" },
     body = { source = "own-tools", message = "Invalid display for echo" } })
   eq({ chat.lines()[3], chat.busy() }, { "error: Tool advertisement rejected: own-tools: Invalid display for echo", true })
   chat.hears { kind = "chat.error.append" }
-  eq(chat.busy(), false, "an error ends the turn, unless it says otherwise")
+  eq(chat.busy(), true, "only a turn says that it has ended")
   chat.hears { kind = "chat.toast", text = failure }
   chat.wait(500)
   chat.shows("no_space: disk full")
@@ -88,48 +88,48 @@ do -- a retry says so until its turn or its compaction is over
     return shown
   end
   chat.hears { kind = "chat.toast", id = "other", text = "unrelated", ttl_ms = 60000 }
-  for _, ending in ipairs { "turn_completed", "turn_interrupted" } do
-    chat.hears { kind = "chat.toast", id = "request", text = "the provider's own report", ttl_ms = 60000 }
-    local turn = require("libs.conversation-facts").new { conversation_id = "lead", turn_id = ending, provenance = { run_id = "run" },
-      emit = function(fact) lead.add(fact.kind, fact) end }
-    turn:start_turn()
-    turn:retry("HTTP 503 Service Unavailable", { request_id = "request", delay_ms = 30000 })
+  for _, how in ipairs { "Final", "Cancelled" } do
+    lead.starts()
+    lead.hears("go")
+    lead.retries { message = "HTTP 502", delay_ms = 30000 }
+    lead.retries { message = "HTTP 503 Service Unavailable", delay_ms = 30000 }
     eq(toasts(), { "unrelated", "Retrying in 30 s: HTTP 503 Service Unavailable" })
-    lead.add(ending, { turn_id = ending, run_id = "run" })
+    lead.ends(how)
     eq(toasts(), { "unrelated" })
   end
-  lead.message("m", "user", "hello")
-  for _, ending in ipairs { "context_compaction_completed", "context_compaction_failed" } do
-    local request = lead.compact(ending, 1)
-    chat.hears { kind = "chat.toast", id = ending, text = "Compaction retries in 4 s", ttl_ms = 60000 }
-    lead.add(ending, ending:find("completed") and lead.compacted(request) or lead.failed(request))
+  -- The model of another agent waits too.
+  chat.agent("worker", "subagent").retries { message = "HTTP 503", delay_ms = 1000 }
+  eq(toasts()[2], "Retrying in 1 s: HTTP 503")
+  chat.wait(2500)
+  for _, how in ipairs { "compacted", "failed" } do
+    lead.compacts(how)
+    chat.hears { kind = "chat.toast", id = how, text = "Compaction retries in 4 s", ttl_ms = 60000 }
+    lead.compaction_ends(how, how, "no")
     eq(toasts(), { "unrelated" })
   end
 end
 
-do -- /compact shows at once. The lead's loop may refuse it, and then says which one
+do -- a compaction shows from its beginning. An ended nefor leaves it interrupted
   local chat = T.open()
   local lead = chat.lead()
-  local ids = {}
-  for i = 1, 2 do
-    eq(chat.sends("/compact"), { "chat.compaction.request" })
-    ids[i] = chat.published[1].submission_id
-  end
-  eq(chat.lines(), { "compaction pending", "compaction pending" })
-  chat.hears { kind = "chat.compaction.failed", submission_id = "another", message = "no" }
-  chat.hears { kind = "chat.compaction.failed", submission_id = ids[2], message = "already in progress" }
-  eq(chat.lines(), { "compaction pending", "compaction failed" })
-  eq(chat.state.entries.list[2].display_summary, "already in progress")
-  lead.message("m", "user", "hello")
-  local request = lead.compact("request", 1)
-  eq(chat.lines(), { "compaction pending", "compaction failed", "> hello" })
-  -- A session that ends now says later that it was interrupted.
-  local reopened = T.reopen(chat.rows)
-  eq(reopened.lines(), { "> hello", "compaction pending" })
-  lead.add("context_compaction_failed", lead.failed(request))
-  eq(chat.lines()[1], "compaction interrupted")
-  chat.shows("context compaction interrupted · manual · p/m")
-  assert(chat.state.entries.list[1].display_summary:find("cancelled", 1, true))
+  lead.starts()
+  lead.hears("hello")
+  lead.answers("hi")
+  lead.ends()
+  eq(chat.sends("/compact"), { "chat.compaction.request" })
+  lead.compacts("one")
+  eq(chat.lines(), { "> hello", "hi", "compaction pending" })
+  chat.shows("manual · p/m")
+  eq(T.reopen(chat.rows).lines(), { "> hello", "hi", "compaction interrupted" })
+  lead.compaction_ends("one", "failed", "the service is away")
+  eq(chat.lines()[3], "compaction failed")
+  chat.shows("context compaction failed · manual · p/m")
+  assert(chat.state.entries.list[3].summary:find("the service is away", 1, true))
+  lead.starts()
+  lead.compacts("two")
+  chat.shows("automatic · p/m")
+  chat.reads("mag-compact", { kind = "conversation.provider.cancel", conversation_id = "lead", request_id = "two" })
+  eq(chat.lines()[4], "compaction interrupted")
 end
 
 do -- the instruction files the lead read, each once, also in a session that is opened again
@@ -141,11 +141,12 @@ do -- the instruction files the lead read, each once, also in a session that is 
     where.saves(body, "tool-gate")
     where.hears(body)
   end
-  chat.saves({ kind = "sessions.session_start", session_id = "s", producer_id = "p" }, "sessions")
+  chat.saves_a_new_opening()
   for _, principal in ipairs { "lead", "subagent" } do
     chat.saves({ kind = "mag.run_started", session_id = "s", run_id = principal, scope = principal, principal = principal }, "mag")
   end
-  lead.message("m", "user", "hello")
+  lead.starts()
+  lead.hears("hello")
   read(chat, "nested/AGENTS.md", "subagent")
   read(chat, "AGENTS.md", "lead")
   read(chat, "AGENTS.md", "lead")

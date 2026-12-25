@@ -71,7 +71,7 @@ local _, opening_fixture_err = run_fixture("session-opening", {
   actors = agent.all, session_id = launch.session_id, producer_id = agent.sessions.producer_id(),
   request_id = frontend.request_id,
   sessions_root = settings.sessions_folder, current_session_id = agent.sessions.current_id,
-  agentic_loop = agent.loop, basic_tools = agent.files,
+  basic_tools = agent.files,
 })
 if opening_fixture_err then return stop(opening_fixture_err) end
 ]])
@@ -79,7 +79,7 @@ after([[  frontend.admit_first_input(session_id)]], [[
   if session_id then
     local _, err = run_fixture("session-open", {
       actors = agent.all, session_id = session_id, module_roots = agent.module_roots, gate = agent.gate,
-      basic_tools = agent.files, agentic_loop = agent.loop,
+      basic_tools = agent.files,
     })
     if err then
       io.stderr:write("nefor: example fixture failed: " .. tostring(err.message):gsub("%c", " ") .. "\n")

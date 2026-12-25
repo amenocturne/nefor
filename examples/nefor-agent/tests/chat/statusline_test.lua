@@ -76,7 +76,7 @@ do
   chat.hears { kind = "chat.auth.status", provider = "p", state = "login_required" }
   chat.shows("Provider not connected")
   chat.hears { kind = "chat.auth.status", provider = "p", state = "connected" }
-  chat.hears { kind = "chat.reasoning.set_ack", provider = "p", effort = "high" }
+  chat.uses("p", "m", "high")
   chat.shows("SAFE │ m · high\n")
   chat.shows("   ? · ?%")
   chat.hears { kind = "chat.models.listed", provider = "p", models = { "m" }, context_windows = { m = 272000 } }

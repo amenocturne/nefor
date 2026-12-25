@@ -27,8 +27,8 @@ do -- a reader that asks for its own copy can change it; the text is parsed once
   eq({ own("{"), (select(2, own("{")) ~= nil) }, { nil, true })
 end
 
-do -- Most of a session is streaming and progress that nothing is rebuilt from. It isn't
-  -- copied, or opening a session would get slower with everything it ever did.
+do -- Nothing is rebuilt from the progress of tools and workflows, which is most of what the bus
+  -- says. It isn't copied, or opening a session would get slower with everything it ever did.
   local manager = require("libs.conversation-manager.runtime")
   local function open(saved)
     local rows = {}
@@ -50,12 +50,17 @@ do -- Most of a session is streaming and progress that nothing is rebuilt from. 
     { "agentic-loop", "mag.execute", { principal = "lead", artifact = { program = {} } } },
     { "mag", "mag.arrival", { value = {} } },
     { "tool-gate", "tool.register", { tools = {} } },
-    { "mock", "conversation.provider.event", { event = "text_delta" } },
     { "lead", "conversation.fact.append", { fact = { kind = "created", conversation_id = "c" } } },
     { "tool-gate", "tool.result", { id = "call", output = "text" } },
   }, 0)
-  assert(open { { "conversation-manager", "conversation.fact.recorded",
-    { event = { kind = "created", conversation_id = "c", event_id = "created", sequence = 1 } } } } >= 4, "each keeps its own copy of a fact")
+  open {
+    { "mag-llm", "conversation.opened", { conversation_id = "c", run_id = "lead", principal = "lead", system = "s" } },
+    { "mag-llm", "conversation.provider.invoke",
+      { conversation_id = "c", request_id = "r", messages = { { role = "user", content = "hello" } } } },
+    { "mock", "conversation.provider.event", { conversation_id = "c", request_id = "r", event = "completed",
+      message = { role = "assistant", content = "", tool_calls = { { id = "a", name = "read", arguments = "{" } } } } },
+    { "sessions", "sessions.session_start", {} },
+  }
   for _, row in ipairs(parsed) do
     eq(row.value, decode(row.payload), "one reader changed what the next one reads")
   end

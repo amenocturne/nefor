@@ -7,9 +7,8 @@ use serde_json::Value;
 use crate::run::About;
 use crate::tools::{text, Body};
 
-/// The actor whose runs are the turns of a conversation, and the one whose runs
-/// are workflows.
-const LEAD: &str = "agentic-loop";
+/// The actor that runs the agent the user talks to, and the one whose runs are workflows.
+const LEAD: &str = "lead";
 const WORKFLOWS: &str = "lead-workflow";
 
 /// Reads who the run is for from a request of `source`.

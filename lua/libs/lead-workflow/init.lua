@@ -13,7 +13,7 @@
 --   tool gate ── prepare ─► the file is written
 --                           MAG compiles it, review.lua judges its nodes
 --             ◄─ prepared ─ safe, unsure or denied
---   (runs it, asks the person, or refuses)
+--   (runs it, asks the user, or refuses)
 --             ── invoke ──► MAG starts exactly what was judged
 --             ◄─ result ─── how it ended, if it was quick; else a receipt,
 --                           and how it ended is told later
@@ -27,9 +27,9 @@
 --   run-registry.lua      the workflows started since the session was opened
 --   terminal-history.lua  those that ended before that
 
-local protocol = require("nefor.agentic_loop_protocol")
 local chat_protocol = require("nefor.chat_protocol")
 local graph = require("nefor.graph_protocol")
+local lead = require("nefor.lead_protocol")
 local session_protocol = require("nefor.session_protocol")
 local tool_protocol = require("nefor.tool_protocol")
 local invocations = require("libs.invocation")
@@ -38,7 +38,6 @@ local event = require("core.event")
 local settings = require("core.settings")
 local mag_folders = require("libs.mag-workspace")
 local mag_program = require("libs.mag-workspace.program")
-local model_context = require("libs.model-context")
 local model_snapshot = require("nefor.model_snapshot")
 local output_file = require("libs.tool.output-dump")
 local result_text = require("nefor.mag_result_text")
@@ -62,15 +61,9 @@ local STATUS_PAUSE_S = 60
 
 -- Why a workflow was asked to stop.
 local STOPPED_BY_AGENT = "mag-terminate"
-local STOPPED_BY_PERSON = "user-tui-termination"
+local STOPPED_BY_USER = "user-tui-termination"
 local STOPPED_WITH_ALL = "interrupt-all"
 local CALL_CANCELLED = "dispatch-canceled"
-local REQUEST_FAILED = "request-failed"
-
-local function contains(list, value)
-  for _, item in ipairs(list) do if item == value then return true end end
-  return false
-end
 
 -- What a workflow returned, as text for a model.
 local function answer_text(result)
@@ -114,7 +107,7 @@ local function new(opts)
     return nil, { code = "invalid_lead_workflow_config", message = "lead-workflow: " .. problem }
   end
   local folders = mag_folders.new { sessions_root = opts.sessions_root }
-  local turn_requests, selection = {}, nil
+  local selection -- the model that the user has chosen
   local session_id, tool_gate = opts.current_session_id, opts.tool_gate
   local module_roots = { table.unpack(opts.dependency_module_roots or {}) }
 
@@ -138,26 +131,20 @@ local function new(opts)
   local function caller_of(request)
     if request.invocation == nil then
       if not session_id() then return nil, "no active session" end
-      return { principal = "config", request_ids = {} }
+      return { principal = "config" }
     end
     local stamp, reason = invocations.validate(request.invocation)
     if not stamp then return nil, "invalid invocation provenance: " .. reason end
-    local caller = { principal = stamp.principal, run_id = stamp.run_id, actor_id = stamp.actor_id,
-      call_id = stamp.capability_id, conversation_id = stamp.conversation_id }
-    if caller.principal == "lead" then
-      caller.request_ids = turn_requests
-    else
-      local run = registry:get(caller.run_id)
-      caller.request_ids = run and run.request_ids or {}
+    return { principal = stamp.principal, run_id = stamp.run_id, actor_id = stamp.actor_id,
+      call_id = stamp.capability_id, conversation_id = stamp.conversation_id,
       -- Its graph has an input for the result of a workflow that isn't quick.
-      caller.deferred_input = request.invocation.deferred_input
-    end
-    return caller
+      deferred_input = request.invocation.deferred_input }
   end
 
   -- An agent's folder is named by its workflow and the node it is part of, as the
-  -- sidebar shows them.
+  -- sidebar shows them. That of the lead has a name of its own.
   local function agent_folder(run_id, actor_id)
+    if run_id == lead.RUN then return folders.lead_workspace(session_id()) end
     local run = registry:get(run_id)
     if not run then return nil, "the calling node's run is not known: " .. run_id end
     local path = run_projection.enclosing_path(run, actor_id)
@@ -165,11 +152,9 @@ local function new(opts)
     return folders.node_workspace(session_id(), run_id, path)
   end
 
-  -- The lead's program gets a new run id each time the session is opened, and
-  -- its files must still be there, so its folder has a name of its own.
+  -- What the config writes is for the lead.
   local function folder_of(caller)
-    if caller.principal ~= "subagent" then return folders.lead_workspace(session_id()) end
-    return agent_folder(caller.run_id, caller.actor_id)
+    return agent_folder(caller.run_id or lead.RUN, caller.actor_id)
   end
 
   -- For others: a folder that is there. In it an agent can write whatever its policy is.
@@ -336,14 +321,14 @@ local function new(opts)
       run_id = "mag-run-" .. envelope.uuid_lite(),
       run_name = utf8_prefix.take(file:gsub("%.mag$", ""):gsub("/", "-"), 20),
       invocation_label = file,
-      caller = caller, request_ids = caller.request_ids,
+      caller = caller,
       logical_nodes = program.tree,
       call = call,     -- waits for a quick end
       stop_calls = {}, -- asked it to stop, and wait until it has
     }, program.nodes)
     call.run = run
-    publish(nil, protocol.workflow_started { run_id = run.run_id, run_name = run.run_name,
-      conversation_id = caller.conversation_id, request_ids = run.request_ids })
+    publish(nil, lead.workflow_started { run_id = run.run_id, run_name = run.run_name,
+      conversation_id = caller.conversation_id })
 
     publish("mag", graph.execute {
       id = run.run_id, run_id = run.run_id, run_name = run.run_name, session_id = session_id(),
@@ -360,7 +345,7 @@ local function new(opts)
   end
 
   -- Starts what was judged, whatever is in the file by now, or whatever arguments
-  -- the person approved the call with.
+  -- the user approved the call with.
   local function apply(_, call)
     local judged = call.judged
     if not judged then return call.err("mag-apply: this call was not approved by the tool gate") end
@@ -378,25 +363,22 @@ local function new(opts)
   -- === How it ends ===
   --
   -- However a workflow ends, `finish` is the one place where everyone who is owed
-  -- something for it gets it, once: a call that still waits, or else the agent that
-  -- started it; and the person's request it was started for. It is given an ending:
+  -- something for it gets it, once: the calls that still wait, and the agent that
+  -- started it, if its call has a receipt. It is given an ending:
   --
   --   output       for a mag-apply call that waits, when it completed
   --   failure      for the same call, when it didn't
   --   not_stopped  for a mag-terminate call that waits, unless it was `killed`
-  --   error, code  why it didn't complete; `explained`, if the agent is told more
+  --   error        why it didn't complete; `explained`, if the agent is told more
   --   text, tree   what it returned, and what its nodes did
 
-  -- Answers the calls that wait for the end, and says whether there was one.
   local function answer_waiting_calls(run, ending)
-    local answered = not run.call.settled()
     if ending.output then
       run.call.ok(ending.output, { completion_delivery = "sync" })
     else
       run.call.err(ending.failure.error, ending.failure)
     end
     for _, call in ipairs(run.stop_calls) do
-      answered = answered or not call.settled()
       if ending.killed then
         call.ok { canceled = true, run_id = run.run_id, invocation_label = run.invocation_label,
           status = "killed", workflow_tree = ending.tree, notice = "canonical termination confirmed" }
@@ -404,7 +386,6 @@ local function new(opts)
         call.err(ending.not_stopped)
       end
     end
-    return answered
   end
 
   -- A model reads at most so much at once. A longer result is written to a file,
@@ -418,81 +399,61 @@ local function new(opts)
     return path
   end
 
-  -- How it ended, as `mag_result_text` words it for the agent that started it.
-  local function message_of(run, ending)
-    return { run_id = run.run_id, run_name = run.run_name, status = ending.error and "failed" or "success",
-      output = ending.text, error = ending.explained or ending.error }
+  -- How it ended, for the agent that started it: what comes before the text that it
+  -- returned, the text, and what comes after.
+  local function told(run, ending)
+    if run.stopped_for == STOPPED_BY_USER then return ("The user stopped the workflow %s."):format(run.run_name), "", "" end
+    if run.stopped_for == STOPPED_BY_AGENT then return ("The workflow %s was stopped with mag-terminate."):format(run.run_name), "", "" end
+    return result_text.deferred_parts { run_id = run.run_id, run_name = run.run_name,
+      status = ending.error and "failed" or "success", output = ending.text, error = ending.explained or ending.error,
+      workflow_tree = ending.tree }
   end
 
-  local function lead_result(run, message)
-    local path = long_result_file(run, message.output)
-    if path then
-      local before, _, rest = result_text.deferred_parts(message)
-      local room = opts.max_result_bytes - #before - #rest
-      if room > 0 then
-        message.output = model_context.render_tool_text_at_budget({ value = message.output, output_path = path }, room)
-      end
-    end
-  end
-
-  -- The worker that started it can't be told. If the worker was stopped on
-  -- purpose, nobody misses the result.
-  local function undeliverable(run, message)
+  -- The agent that started it can't be told. If that agent was stopped too, nobody
+  -- misses the result.
+  local function undeliverable(run, reason)
     local worker = registry:get(run.caller.run_id)
-    if worker and worker.stopped_for and worker.stopped_for ~= REQUEST_FAILED then return end
-    publish(nil, protocol.undeliverable { request_ids = run.request_ids,
-      error = { code = "completion_undeliverable", message = message, run_id = run.run_id } })
-    show(chat_protocol.error_appended { title = "Detached result undeliverable", message = message, non_terminal = true })
+    if run.stopped_for or worker and worker.stopped_for then return end
+    show(chat_protocol.error_appended { title = "The result of a workflow is lost",
+      message = ("Nobody hears how %s ended: %s"):format(run.run_name, reason) })
   end
 
-  local OWNER_GONE = "detached result owner is no longer resumable"
-
-  -- A worker counts the workflows it has a receipt for and waits for each, so it is
-  -- told how each ended, whoever stopped it. The result enters its graph through
-  -- the input that its call named.
-  local function tell_worker(run, ending, answered)
-    local worker = registry.open[run.caller.run_id]
-    if not run.caller.deferred_input then
-      if not answered then undeliverable(run, OWNER_GONE) end
-    elseif not run.has_receipt then
-      return -- its call was answered, or cancelled
-    elseif worker and not worker.stopped_for then
-      local before, text, rest = result_text.deferred_parts(message_of(run, ending))
-      local path = long_result_file(run, ending.text)
-      run.reply_id = run.caller.call_id
-      publish("mag", graph.deferred_reply { id = run.reply_id, run_id = run.caller.run_id,
-        node_id = run.caller.deferred_input, value = { run_id = run.run_id,
-          stopped_by_user = run.stopped_for == STOPPED_BY_PERSON, before = before, text = text, after = rest,
-          output_path = { present = path ~= nil, value = path or "" } } })
-    elseif not worker and not run.stopped_for then
-      undeliverable(run, OWNER_GONE)
-    end
+  -- The lead is there as long as nefor. An agent of a workflow can have ended.
+  local function goes_on(caller)
+    if caller.principal == "lead" then return true end
+    local worker = registry.open[caller.run_id]
+    return worker ~= nil and not worker.stopped_for
   end
 
+  -- An agent counts the workflows it has a receipt for, so it is told how each ended,
+  -- whoever stopped it (nodes/nudges.lua of the example agent). That enters its graph
+  -- through the input that its call named.
+  local function tell_agent(run, ending)
+    local caller = run.caller
+    if not goes_on(caller) then return undeliverable(run, "the agent that started it has ended") end
+    if not caller.deferred_input then return undeliverable(run, "it was started by a step that isn't an agent") end
+    local first_words, text, last_words = told(run, ending)
+    local path = long_result_file(run, text)
+    run.reply_id = caller.call_id
+    publish("mag", graph.deferred_reply { id = run.reply_id, run_id = caller.run_id, node_id = caller.deferred_input,
+      value = { run_id = run.run_id, stopped_by_user = run.stopped_for == STOPPED_BY_USER,
+        before = first_words, text = text, after = last_words, output_path = { present = path ~= nil, value = path or "" } } })
+  end
+
+  -- The agent hears of the end before its mag-terminate call has a result. So both go to
+  -- its model together.
   local function finish(run, ending)
-    local message = { run_id = run.run_id, run_name = run.run_name, request_ids = run.request_ids,
-      status = ending.error and "failed" or "success" }
-    -- An agent may stop a workflow and carry on with its task.
-    if ending.error and not (ending.killed and run.stopped_for == STOPPED_BY_AGENT) then
-      message.failure = { status = ending.killed and "interrupted" or "error",
-        error = { code = ending.code, message = ending.error, run_id = run.run_id } }
-    end
-    local answered = answer_waiting_calls(run, ending)
-    if run.caller.principal == "subagent" then
-      tell_worker(run, ending, answered)
-    elseif not answered then
-      show(chat_protocol.graph_result_appended { run_id = run.run_id, run_name = run.run_name,
-        status = ending.error and "failed" or "success", error = ending.error, duration_ms = ending.duration_ms,
-        invocation_label = run.invocation_label, invocation_kind = "apply", nodes = Registry.node_summaries(run) })
-      if ending.error and run.stopped_for == STOPPED_BY_PERSON then
-        message.interrupt = true
-      else
-        message.for_lead, message.workflow_tree = true, ending.tree
-        message.output, message.error = ending.text, ending.explained or ending.error
-        lead_result(run, message)
+    if run.has_receipt then
+      tell_agent(run, ending)
+      if run.caller.principal == "lead" and run.stopped_for ~= STOPPED_BY_AGENT then
+        show(chat_protocol.graph_result_appended { run_id = run.run_id, run_name = run.run_name,
+          status = ending.error and "failed" or "success", error = ending.error, duration_ms = ending.duration_ms,
+          invocation_label = run.invocation_label, invocation_kind = "apply", nodes = Registry.node_summaries(run) })
       end
     end
-    publish(nil, protocol.workflow_ended(message))
+    answer_waiting_calls(run, ending)
+    publish(nil, lead.workflow_ended { run_id = run.run_id, run_name = run.run_name,
+      conversation_id = run.caller.conversation_id, stopped_by_user = run.stopped_for == STOPPED_BY_USER })
   end
 
   local function failure_reply(run, code, reason, fields)
@@ -522,7 +483,7 @@ local function new(opts)
     local reason = tostring(body.error or "mag run failed")
     registry:close(run, "failed", reason)
     local tree = registry:final_tree(run, "error")
-    finish(run, { error = reason, code = "mag_run_failed", not_stopped = wrong_end(run, "failed"),
+    finish(run, { error = reason, not_stopped = wrong_end(run, "failed"),
       failure = failure_reply(run, "run_failed", reason .. "\nWorkflow:\n" .. tree,
         { status = "failed", terminal = body }),
       tree = tree, duration_ms = body.duration_ms })
@@ -531,7 +492,7 @@ local function new(opts)
   local function killed(run, body)
     registry:close(run, "failed", "run killed")
     local tree = registry:final_tree(run, "killed")
-    finish(run, { error = "run killed", code = "interrupted", killed = true,
+    finish(run, { error = "run killed", killed = true,
       failure = failure_reply(run, "run_killed", "run was killed\nWorkflow:\n" .. tree,
         { status = "killed", terminal = body }),
       tree = tree, duration_ms = body.duration_ms })
@@ -542,14 +503,14 @@ local function new(opts)
   local function refused(run, reason)
     registry:close(run, "rejected", reason)
     finish(run, { error = reason, explained = "Execute rejected before starting: " .. reason,
-      code = "execute_rejected", not_stopped = reason,
+      not_stopped = reason,
       failure = failure_reply(run, "run_rejected", reason, { status = "rejected" }) })
   end
 
   local endings = { completed = completed, failed = failed, killed = killed }
 
-  -- MAG is gone, and every workflow with it; what they had done by then is
-  -- unknown. The lead was one of its programs too, so only calls are left to answer.
+  -- MAG is gone, and every workflow and agent with it; what they had done by then is
+  -- unknown. Only calls are left to answer.
   local function mag_lost(reason)
     if mag_is_gone then return end
     mag_is_gone = true
@@ -581,16 +542,6 @@ local function new(opts)
 
   local function interrupt_all()
     for _, run in ipairs(registry:open_runs()) do interrupt(run, STOPPED_WITH_ALL) end
-  end
-
-  -- The request has failed, so nothing more is done for it.
-  local function cancel_request(request_id)
-    for load_id, request in pairs(compiling) do
-      if contains(request.caller.request_ids, request_id) then forget_compile(load_id) end
-    end
-    for _, run in ipairs(registry:open_runs()) do
-      if contains(run.request_ids, request_id) then interrupt(run, REQUEST_FAILED) end
-    end
   end
 
   -- Answered when the workflow has really ended.
@@ -699,7 +650,7 @@ local function new(opts)
       for _, run in ipairs(registry.ended) do
         if body.id and run.reply_id == body.id and body.accepted == false then
           run.reply_id = nil
-          return undeliverable(run, "Kernel rejected detached completion delivery")
+          return undeliverable(run, "the agent that started it has ended")
         end
       end
     end,
@@ -718,30 +669,27 @@ local function new(opts)
     end,
   }
 
-  -- The person stopped `one` or `all`. For `one` the terminal asks MAG itself, and
+  -- The user stopped `one` or `all`. For `one` the terminal asks MAG itself, and
   -- this only says who it was.
-  local function stopped_by_person(body)
+  local function user_stopped(body)
     if body.scope == "all" then
-      for _, run in ipairs(registry:open_runs()) do kill(run, STOPPED_BY_PERSON) end
+      for _, run in ipairs(registry:open_runs()) do kill(run, STOPPED_BY_USER) end
     elseif registry.open[body.run_id] then
-      registry:stopping(registry.open[body.run_id], STOPPED_BY_PERSON)
+      registry:stopping(registry.open[body.run_id], STOPPED_BY_USER)
     end
   end
 
   local controls = {
     [session_protocol.session_start.kind] = saved.session_opened,
-    [protocol.turn_requests.kind] = function(body) turn_requests = body.request_ids end,
-    [protocol.model_in_use.kind] = function(body) selection = body end,
-    [protocol.request_failed.kind] = function(body) cancel_request(body.request_id) end,
-    [protocol.interrupt_workflows.kind] = interrupt_all,
-    [protocol.mag_lost.kind] = function(body) mag_lost(body.message) end,
+    [lead.model_in_use.kind] = function(body) selection = body end,
+    [lead.mag_lost.kind] = function(body) mag_lost(body.message) end,
     [chat_protocol.interrupt_all.kind] = interrupt_all,
   }
 
   local from = {
     mag = from_mag,
     [tool_gate] = from_gate,
-    ["nefor-tui"] = { [chat_protocol.workflows_terminate_requested.kind] = stopped_by_person },
+    ["nefor-tui"] = { [chat_protocol.workflows_terminate_requested.kind] = user_stopped },
   }
 
   local function read_old(rows)

@@ -18,9 +18,11 @@
     { "type": "\u001b[5~", "times": 2 },
     { "see": "step-01" },
     { "gone": "step-20" },
-    { "gone": "reports" },
+    { "gone": "waits user" },
     { "key": "Up" },
-    { "see": "reports" },
+    { "idle": 200 },
+    { "key": "Up" },
+    { "see": "waits user" },
     { "key": "CtrlC", "times": 2 },
     { "exit": 0 }
   ]

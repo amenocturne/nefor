@@ -42,18 +42,16 @@ local function starts_with(text, beginning)
   return text:sub(1, #beginning) == beginning
 end
 
--- The entry of this message, and its place if it has one already.
-local function answer_in(state, message_id, turn_id)
-  local index, entry = state.entries:find("message", message_id)
-  if index then return entry, index end
-  index, entry = state.entries:find("answer", turn_id)
-  if index and entry.asking_again then return Entry.next_attempt(entry, message_id), index end
-  return Entry.answer(message_id, turn_id)
+-- The entry of the answer to this request, and its place if it has one already.
+local function answer_to(state, request_id)
+  local index, entry = state.entries:find("answer", request_id)
+  if not index then return Entry.answer(request_id) end
+  return entry.asking_again and Entry.next_attempt(entry) or entry, index
 end
 
--- More of the answer in this message came. `change` returns what is new of its entry.
-function M.extend_answer(state, message_id, turn_id, change)
-  local entry, index = answer_in(state, message_id, turn_id)
+-- More of the answer to this request came. `change` returns what is new of its entry.
+function M.extend_answer(state, request_id, change)
+  local entry, index = answer_to(state, request_id)
   entry = with(entry, change(entry))
   -- Then nobody needs the attempt before it any more.
   if entry.broken_off and starts_with(entry.text, entry.broken_off) then entry = with(entry, { broken_off = NONE }) end
@@ -61,33 +59,21 @@ function M.extend_answer(state, message_id, turn_id, change)
   return with(state, { awaiting_answer = false })
 end
 
--- The answer in this message is whole, or the one that streams when no message is given. One
--- that never streamed gets its entry here, if there is anything to show in it.
-function M.finish_answer(state, message_id, turn_id, changes)
-  local index, entry
-  if message_id then index, entry = state.entries:find("message", message_id)
-  else index, entry = state.entries:find("streaming") end
-  if index then
-    -- A whole message takes the place of the attempt before it, also when it is only calls.
-    if message_id then entry = with(entry, { broken_off = NONE }) end
-    state = M.replace(state, index, Entry.finished(entry, changes))
-  elseif changes.text or changes.model or changes.duration_ms then
-    state = M.push(state, Entry.finished(Entry.answer(message_id, turn_id), changes))
-  end
+-- The answer to this request is whole. One that never streamed gets its entry here, if there is
+-- anything to show in it.
+function M.finish_answer(state, request_id, changes)
+  local entry, index = answer_to(state, request_id)
+  -- It takes the place of the attempt before it, also when it is only calls.
+  entry = Entry.finished(with(entry, { broken_off = NONE }), changes)
+  if index then state = M.replace(state, index, entry)
+  elseif changes.text or changes.model or changes.duration_ms then state = M.push(state, entry) end
   return with(state, { awaiting_answer = false, turn_started_at = NONE })
 end
 
--- The provider asks again for the answer in this message.
-function M.break_off(state, message_id)
-  local index, entry = state.entries:find("message", message_id)
+-- The provider asks again for the answer to this request.
+function M.break_off(state, request_id)
+  local index, entry = state.entries:find("answer", request_id)
   return index and M.replace(state, index, Entry.broke_off(entry)) or state
-end
-
--- Take back what streamed for a message that is no part of the transcript. Returns nothing when
--- nothing did.
-function M.discard_message(state, message_id)
-  local index = state.entries:find("message", message_id)
-  return index and M.remove(state, index) or nil
 end
 
 -- === Tool calls ===
@@ -101,14 +87,13 @@ function M.show_tool_call(state, id, changes)
   return M.push(state, with(Entry.tool_call(id, number), changes))
 end
 
--- `ended` has its `output`, whether that is an `error`, and its `completion_delivery`.
+-- `ended` has its `output`, whether that is an `error`, and whether the call `started_workflow`,
+-- which goes on.
 function M.finish_tool_call(state, id, ended)
   local index, entry = state.entries:find("tool call", id)
   if not index then return state end
-  return M.replace(state, index, with(entry, {
-    output = ended.output or "", error = ended.error,
-    completion_delivery = ended.completion_delivery or NONE, abandoned = NONE,
-  }))
+  return M.replace(state, index,
+    with(entry, { output = ended.output, error = ended.error or NONE, started_workflow = ended.started_workflow }))
 end
 
 -- === The end of what the lead was doing ===
@@ -119,37 +104,24 @@ local function finish_answers(entries)
   end
 end
 
-local function end_tool_calls(entries, changes)
-  for _, call in ipairs(entries:all("running")) do
-    entries:replace(entries:place_of(call), with(call, changes))
-  end
-end
-
--- Stop everything still running in the transcript. Tool calls without a result are shown as
--- interrupted, unless one can still come.
-function M.stop_running(state, keep_tools)
+local function end_all(state, output)
   finish_answers(state.entries)
-  if not keep_tools then end_tool_calls(state.entries, { output = "interrupted", error = true }) end
+  for _, call in ipairs(state.entries:all("running")) do
+    state.entries:replace(state.entries:place_of(call), with(call, { output = output, error = true }))
+  end
   return with(state, { awaiting_answer = false, turn_started_at = NONE })
 end
 
--- The transcript of a saved session ends here. Its answers are as whole as they get, and tools
--- that were running will never say how they ended: their calls are `abandoned`.
-function M.nothing_runs(state)
-  finish_answers(state.entries)
-  end_tool_calls(state.entries, { abandoned = true })
-  return state
-end
+-- The user stopped it, or the turn is over. A call can still get a result after that.
+function M.stop_running(state) return end_all(state, "interrupted") end
+
+-- Nefor was killed. Then the model reads `told` as the result of a call that has none.
+function M.cut_off(state, told) return end_all(state, told) end
 
 -- === Results of workflows ===
 
--- Whether the lead is in the middle of something. A tool call counts until the next message,
--- which would mean its result never comes.
-local function is_busy(state)
-  if state.active_turn_id or state.awaiting_answer or M.is_streaming(state) then return true end
-  local call, message = state.entries:find("running"), state.entries:find("said")
-  return call ~= nil and call > (message or 0)
-end
+-- Whether the lead is in the middle of something, or about to be.
+local function is_busy(state) return state.active_turn_id ~= nil or state.awaiting_answer end
 
 function M.show_held_results(state)
   if #state.held_graph_results == 0 then return state end

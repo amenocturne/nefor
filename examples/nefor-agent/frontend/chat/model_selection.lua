@@ -1,11 +1,12 @@
 -- Choosing a model, and the providers to choose from.
 --
 -- /model, with or without a name, and its picker all ask the same way. Asking is not
--- choosing: the provider has to accept. Until then `state.pending_model_selection` is what
--- was asked for, { provider, model }, and the model in use stays.
+-- choosing: the provider has to accept, and a turn that runs goes on with the model it has. Until
+-- then what was asked for is in `state.pending`: { provider, model, effort }. The screen shows it
+-- above the input while a turn runs, next to a /compact that waits for the same.
 --
---   request ──> chat.model.set ──> provider ──> named: take it
---                                          └──> reject: forget it
+--   request ──> provider ──> the lead, after its turn ──> in_use
+--                       └──> reject: forget it
 local session_protocol = require("nefor.session_protocol")
 local common = require("frontend.chat.common")
 local with = common.with
@@ -107,70 +108,69 @@ function M.unresolved_message(asked)
   }, "\n")
 end
 
+-- An effort is one of a provider, so with another provider it is forgotten.
 function M.request(state, provider, model)
-  return with(state, { pending_model_selection = { provider = provider, model = model } }), {
-    common.publish(session_protocol.model_selected { provider = provider, model = model }),
+  local before = state.pending.provider or state.provider
+  return with(state, { pending = with(state.pending, {
+    provider = provider, model = model, effort = provider ~= before and NONE or nil,
+  }) }), { common.publish(session_protocol.model_selected { provider = provider, model = model }) }
+end
+
+function M.request_effort(state, effort)
+  return with(state, { pending = with(state.pending, { effort = effort }) }), {
+    common.publish(session_protocol.reasoning_selected {
+      effort = effort, provider = state.pending.provider or state.provider,
+    }),
   }
 end
 
--- === The model in use ===
-
--- What belongs to the model changes with it, so that nothing on screen shows it next to the
--- effort or the context of the last one.
-local function use(state, provider, model, effort)
-  local window, maximum = defaults_of(state, provider, model)
-  local same = provider == state.provider and model == state.model
-  return with(state, {
-    provider = provider,
-    model = model,
-    reasoning_effort = effort or NONE,
-    max_tokens = window or not same and NONE or nil,
-    max_context_tokens = maximum or NONE,
-    current_context_tokens = not same and NONE or nil,
-    pending_model_selection = NONE,
-  })
-end
-
-local function use_with_defaults(state, msg)
-  local same = msg.provider == state.provider and msg.model == state.model
-  local _, _, default = defaults_of(state, msg.provider, msg.model)
-  return use(state, msg.provider, msg.model, msg.reasoning_effort or default or same and state.reasoning_effort)
-end
-
-local function is_about(asked, msg)
-  return asked ~= nil and msg.provider == asked.provider and msg.model == asked.model
-end
-
--- Someone named the model in use. What the person chose counts more than the model of the
--- saved session, and that one more than what a provider starts with.
-function M.named(state, msg)
-  local asked = state.pending_model_selection
-  if msg.selection_origin == "session_history" then
-    if asked or state.model_selected_by_user then return state end
-    return with(use(state, msg.provider, msg.model, msg.reasoning_effort), { model_from_history = true })
-  end
-  if msg.selection_origin == "provider_boot" then
-    local other = state.provider and msg.provider ~= state.provider
-    if other or asked or state.model_from_history or state.model_selected_by_user then return state end
-    return use_with_defaults(state, msg)
-  end
-  -- It answers a request, though maybe not the last one.
-  if not is_about(asked, msg) then return state end
-  return with(use_with_defaults(state, msg), { model_selected_by_user = true })
-end
+local NO_MODEL = { provider = NONE, model = NONE }
 
 -- The provider refused a model. Nothing when it wasn't the last one asked for.
 function M.reject(state, msg)
-  if not is_about(state.pending_model_selection, msg) then return nil end
-  return with(state, { pending_model_selection = NONE })
+  if msg.provider ~= state.pending.provider or msg.model ~= state.pending.model then return nil end
+  return with(state, { pending = with(state.pending, NO_MODEL) })
 end
 
 -- A provider that is logged out will never answer, so stop waiting for it.
 function M.login_changed(state, provider, status)
-  local asked = state.pending_model_selection
   local answers = status == "connected" or status == "login_in_progress"
-  if answers or not asked or asked.provider ~= provider then return state end
-  return with(state, { pending_model_selection = NONE })
+  if answers or state.pending.provider ~= provider then return state end
+  return with(state, { pending = with(state.pending, NO_MODEL) })
+end
+
+-- What the next turn will have, as the commands that asked for it. Nothing when it is what the
+-- lead has already.
+function M.pending(state)
+  local pending, commands = state.pending, {}
+  if pending.model and (pending.model ~= state.model or pending.provider ~= state.provider) then
+    commands[1] = "/model " .. pending.provider .. " " .. pending.model
+  end
+  if pending.effort and pending.effort ~= state.reasoning_effort then
+    commands[#commands + 1] = "/effort " .. pending.effort
+  end
+  return commands
+end
+
+-- === The model in use ===
+
+-- The lead says which one it has, once nothing is in its way. What belongs to the model changes
+-- with it, so that nothing on screen shows it next to the effort or the context of the last one.
+function M.in_use(state, msg)
+  local window, maximum, default = defaults_of(state, msg.provider, msg.model)
+  local same = msg.provider == state.provider and msg.model == state.model
+  -- A saved session without an effort had none, so it doesn't get the default.
+  local from_history = same and state.model_from_history
+  return with(state, {
+    provider = msg.provider,
+    model = msg.model,
+    reasoning_effort = msg.reasoning_effort or not from_history and default or NONE,
+    model_from_history = from_history or NONE,
+    max_tokens = window or not same and NONE or nil,
+    max_context_tokens = maximum or NONE,
+    current_context_tokens = not same and NONE or nil,
+    pending = with(state.pending, { provider = NONE, model = NONE, effort = NONE }),
+  })
 end
 
 return M

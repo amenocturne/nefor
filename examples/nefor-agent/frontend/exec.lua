@@ -3,43 +3,140 @@
 --
 --   opening ── the session and its programs are ready ──> running
 --   opening ── told to stop ──> flushing
---   running ── told to stop, once every request is answered ──> settling
+--   running ── told to stop, once every prompt is answered ──> settling
 --   settling ──> flushing ── the session is written ──> receipt ──> closed
 --
--- `pending` holds the requests without an answer. `failed` waits for them too,
--- after a process the lead needs has stopped.
+-- A prompt is answered when the lead has read it, and then has nothing more to do: no turn
+-- runs, and no workflow that it started. The answer is the last thing it said. If one of the
+-- turns since then couldn't finish, the prompt has failed, also when the lead went on after
+-- that. A workflow that fails is for the lead to judge.
+--
+-- The end says whether anything failed since the beginning: a turn, or nefor itself.
 local chat = require("nefor.chat_protocol")
-local loop = require("nefor.agentic_loop_protocol")
 local actor = require("nefor.actor_protocol")
+local conversation = require("nefor.conversation_protocol")
+local lead = require("nefor.lead_protocol")
+local provider = require("nefor.provider_protocol")
 local M = {}
 
-function M.new(opts)
-  local phase, pending = "opening", {}
-  local send, publish, snapshot, flush, session_id
-  local function stop_pending(failure)
-    local ids = {}
-    for id in pairs(pending) do ids[#ids + 1] = id end
-    if #ids > 0 then publish(loop.stop_requests { request_ids = ids, error = failure }) end
-  end
+local INTERRUPTED = { code = "interrupted", message = "The turn was interrupted" }
 
-  -- A graceful interrupt alone can start another provider round.
-  local function interrupt() stop_pending() end
+function M.new(opts)
+  local phase = "opening"
+  local prompts = {} -- those without an answer: "sent", and "read" once the lead has it
+  local send, publish, snapshot, flush, session_id
+
+  -- What is known of the lead.
+  local conversation_id
+  local turn_runs = false
+  local stopping = false  -- the turn that runs was told to stop
+  local workflows = 0     -- how many of its workflows ran when its last turn ended
+  local answer = ""       -- the last one
+  local has_ended = false -- its graph has. Every prompt gets the reason then
+  local failure           -- why a turn couldn't finish: the first since the last answer
+  local has_failed = false -- whether anything of nefor or of the lead has, ever
+
+  -- === Answering prompts ===
 
   local function drain()
-    if phase == "failed" and not next(pending) then
-      phase = "closed"
-      return opts.shutdown.stop(1)
-    end
-    if phase == "settling" and not next(pending) then
+    if phase == "settling" and not next(prompts) then
       phase = "flushing"
       flush()
     end
   end
 
+  -- `error` is why there is no good answer.
+  local function finish(which, status, error)
+    for id, state in pairs(prompts) do
+      if which == "all" or state == which then
+        prompts[id] = nil
+        send { type = "turn_finished", request_id = id, session_id = session_id, status = status,
+          answer = (status == "success" or answer ~= "") and answer or nil, error = error }
+      end
+    end
+    if which ~= "sent" then answer = "" end
+    drain()
+  end
+
+  local function finish_if_done()
+    if turn_runs or workflows > 0 then return end
+    local error = failure
+    failure = nil
+    finish("read", error and "error" or "success", error)
+  end
+
+  -- The end of a workflow begins no turn after that. What the lead hasn't read, it never will.
+  local function interrupt()
+    if turn_runs then
+      stopping = true
+      finish("sent", "interrupted", INTERRUPTED)
+    else
+      finish("all", "interrupted", INTERRUPTED)
+    end
+  end
+
+  -- === What the lead does ===
+
+  local function read(message)
+    if message.conversation_id ~= conversation_id then return end
+    for _, said in ipairs(message.messages) do
+      for _, id in ipairs(said.submission_ids or {}) do
+        if prompts[id] then prompts[id] = "read" end
+      end
+    end
+  end
+
+  -- What went wrong beside the turns. A turn's own error arrives as its outcome.
+  local function report_error(title, message)
+    send { type = "error", title = title, message = message }
+  end
+
+  local on = {
+    [lead.model_in_use.kind] = function(body) conversation_id = body.conversation_id end,
+    [conversation.added.kind] = read,
+    [provider.generate.kind] = read,
+
+    [provider.event.kind] = function(body)
+      if body.conversation_id == conversation_id and body.event == "completed" then answer = body.message.content end
+    end,
+
+    [conversation.turn_started.kind] = function(body)
+      if body.conversation_id == conversation_id then turn_runs, stopping = true, false end
+    end,
+
+    [conversation.turn_ended.kind] = function(body)
+      if body.conversation_id ~= conversation_id then return end
+      turn_runs, workflows = false, body.running_workflows
+      if stopping or body.how == "Cancelled" then return finish("read", "interrupted", INTERRUPTED) end
+      if body.how == "Failed" then failure, has_failed = failure or body.error, true end
+      finish_if_done()
+    end,
+
+    [lead.ended.kind] = function(body)
+      has_ended, has_failed = true, true
+      if phase == "opening" then report_error("The lead has ended", body.message) end
+      finish("all", "error", { code = "lead_ended", message = body.message })
+    end,
+
+    [chat.error_appended.kind] = function(body) report_error(body.title, body.message) end,
+
+    [actor.handler_failed.kind] = function(body)
+      has_failed = true
+      report_error("Lua error", body.message)
+    end,
+  }
+
+  -- Everything that the chat gets, too.
+  local function observe(body)
+    if on[body.kind] then on[body.kind](body) end
+  end
+
+  -- === What the nefor program asks for ===
+
   local function flushed()
     if phase ~= "flushing" then return end
     phase = "receipt"
-    send { type = "flushed" }
+    send { type = "flushed", has_failed = has_failed }
   end
 
   local function receive(frame, dispatch)
@@ -54,20 +151,20 @@ function M.new(opts)
       return
     elseif frame.type == "shutdown" then
       phase = "settling"
-      interrupt()
       publish(chat.interrupt_all {})
-      drain()
+      interrupt()
     elseif frame.type == "attach" then
       send { type = "projection", session_id = session_id, state = snapshot() }
     elseif frame.type == "control" then
       local control, id = frame.control, frame.request_id
       if control.type == "prompt" then
-        pending[id] = true
+        prompts[id] = "sent"
         publish(chat.submitted { submission_id = id, text = control.text })
       elseif control.type == "steer" then
         publish(chat.nudged { text = control.text })
       elseif control.type == "cancel" then
         publish(chat.cancel_requested {})
+        interrupt()
       elseif control.type == "compact" or control.type == "usage" then
         -- The command opens the entry or popup that receives the reply.
         dispatch({ kind = "input.submit", value = "/" .. control.type }, true)
@@ -75,31 +172,13 @@ function M.new(opts)
     end
   end
 
-  -- What the chat shows as an error and no turn will report: a turn's own
-  -- error arrives as its outcome, but nothing else tells a script why the
-  -- session cannot open or what went wrong beside its turns.
-  local function report_error(title, message)
-    send { type = "error", title = title, message = message }
-  end
+  -- === Beginning and ending ===
 
-  local function observe(body)
-    if body.kind == chat.error_appended.kind then
-      if body.non_terminal or phase == "opening" then report_error(body.title, body.message) end
-      return
-    elseif body.kind == actor.handler_failed.kind then
-      return report_error("Lua error", body.message)
-    end
-    if body.kind ~= loop.request_completed.kind or not pending[body.request_id]
-        or body.session_id ~= session_id then return end
-    pending[body.request_id] = nil
-    local outcome = { type = "turn_finished", request_id = body.request_id,
-      session_id = session_id, status = body.status }
-    if body.status == "success" or (type(body.answer) == "string" and body.answer ~= "") then
-      outcome.answer = body.answer
-    end
-    if body.status ~= "success" then outcome.error = body.error or { message = body.status } end
-    send(outcome)
-    drain()
+  -- Say why nefor can't go on, and end it.
+  local function fail(message)
+    io.stderr:write("nefor: ", message, "\n")
+    io.stderr:flush()
+    opts.shutdown.stop(1)
   end
 
   local function bind(write, emit, view, request_flush)
@@ -124,21 +203,25 @@ function M.new(opts)
       required_plugins = opts.required_plugins, required_provider = opts.selected_provider,
       required_tools = opts.tool_readiness.required_tools, tool_sources = opts.tool_readiness.tool_sources,
       tool_gate = opts.tool_gate, notice_after_ms = opts.notice_after_ms, on_waiting = waiting,
-      is_ready = function() return session_id ~= nil and opts.selected_provider() ~= nil and opts.loop.is_ready() end,
+      -- A saved session says which provider it needs once the lead's graph runs.
+      is_ready = function() return session_id ~= nil and (opts.selected_provider() ~= nil or has_ended) end,
       on_ready = ready,
     }
   end
-  local function process_exit(peer, reason, fail)
+
+  local function process_exit(peer, reason)
     local required = peer == opts.selected_provider()
     for _, name in ipairs(opts.required_plugins) do
       if peer == name then required = true end
     end
+    has_failed = true
     if not required or phase == "closed" then return end
-    if not next(pending) then return fail(reason) end
-    phase = "failed"
-    stop_pending { code = "plugin_terminated", message = reason }
+    if not next(prompts) then return fail(reason) end
+    phase = "closed"
+    finish("all", "error", { code = "plugin_terminated", message = reason })
+    opts.shutdown.stop(1)
   end
-  return { interrupt = interrupt, receive = receive, observe = observe, bind = bind, opened = opened,
+  return { fail = fail, receive = receive, observe = observe, bind = bind, opened = opened,
     flushed = flushed, listen = listen, process_exit = process_exit }
 end
 

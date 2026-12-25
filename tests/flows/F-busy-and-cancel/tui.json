@@ -4,7 +4,7 @@
   "steps": [
     { "see": "mock-model", "within": 30 },
     { "enter": "Hold this lead turn" },
-    { "see": "[thinking" },
+    { "match": "\\[thinking\\.\\.\\. [1-9]" },
     { "type": "\u001b[27u", "times": 2 },
     { "gone": "[thinking" },
     { "enter": "Check lead recovery" },

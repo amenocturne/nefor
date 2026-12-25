@@ -2,27 +2,12 @@ package.path=table.concat({ROOT.."/lua/?.lua",ROOT.."/lua/?/init.lua",package.pa
 local example = ROOT .. "/examples/nefor-agent"
 package.path = example .. "/?.lua;" .. example .. "/?/init.lua;" .. package.path
 local actor=require("core.actor")
-local resume_phase = CASE:match("^resume%-") and os.getenv("COMPACTION_TEST_PHASE") == "resume"
-local opening, resume_sessions, saved_session_id
-if resume_phase then
-  local f = assert(io.open(DIR .. "/result.json", "r"))
-  local saved = nefor.json.decode(f:read("*a")); f:close()
-  saved_session_id = saved.session_id
-  resume_sessions = assert(require("libs.sessions").new { root = DIR .. "/sessions" })
-  opening = assert(resume_sessions.open_saved(saved.session_id,
-    require("libs.conversation-manager.runtime").validate_import))
-end
-actor.install(opening and opening.rows)
+actor.install()
 local compile_pressure = CASE == "compile-pressure"
-local authored_cancel = CASE == "authored-cancel"
 local admission_case = CASE:match("^admission%-")
-local seeded_session = CASE == "seeded-session" and dofile(ROOT .. "/engine/tests/compaction_process/seeded_session.lua")
 local store=require("libs.conversation-manager").new()
 local settlements = require("libs.conversation-manager.settlement-ingress").new()
 local manager = {store=store, settlement_ingress=settlements}
-if seeded_session then
-manager.emit = function(payload) seeded_session.observe(payload, nefor.engine.send) end
-end
 actor.spawn(require("libs.conversation-manager.runtime").build(manager))
 -- The provider, and a line in the file of its requests for every compaction it was told to stop.
 actor.spawn(require("libs.compositors.provider").new("gpt", function(hooks)
@@ -54,19 +39,7 @@ local function definition(name, description, decide, execute)
     prepare = tool.nothing, execute = execute,
   }
 end
-local definitions = { definition("echo", "Deterministic sibling", "safe", echo) }
-if authored_cancel then
-  -- The unmodified lead graph declares the full lead scope. No file or
-  -- workflow actions are available in this cancellation fixture.
-  local file = assert(io.open(example .. "/mag/lib/nefor/toolsets.json", "r"))
-  local scope = nefor.json.decode(file:read("*a")).lead
-  file:close()
-  for _, name in ipairs(scope.tools) do
-    definitions[#definitions + 1] = definition(name, "Unavailable in this fixture",
-      { "denied", "No lead actions in this fixture" }, function() error("unexpected lead action") end)
-  end
-end
-local source = tool.source { name = "test-tools", tools = definitions }
+local source = tool.source { name = "test-tools", tools = { definition("echo", "Deterministic sibling", "safe", echo) } }
 actor.spawn(tool.actor { gate = "tool-gate", source = source })
 -- tool-gate reads `{ from, body }` lines and writes message bodies; this
 -- actor carries the bus to it and publishes what it writes.
@@ -126,7 +99,6 @@ local function announce_ready()
   end }
 end
 announce_ready()
-if authored_cancel then return dofile(ROOT .. "/engine/tests/compaction_process/authored-cancel.lua") end
 if compile_pressure then
   pressure_exit = dofile(ROOT .. "/engine/tests/compaction_process/compile-pressure.lua")
   return
@@ -134,15 +106,6 @@ end
 if admission_case then
   local start = dofile(ROOT .. "/engine/tests/compaction_process/admission.lua")
   return start(store)
-end
-if seeded_session then return seeded_session.start(store) end
-if CASE:match("^resume%-") then
-  return dofile(ROOT .. "/engine/tests/compaction_process/seeded_session.lua").start(
-    store,
-    resume_sessions,
-    opening,
-    saved_session_id
-  )
 end
 -- One turn of a lead, which the other stories are about.
 local events, rows = {}, {}

@@ -10,9 +10,11 @@ function M.projection(state, entry)
   local described = state.tool_displays[entry.name]
   local projected = display.project(described or display.generic(entry.name),
     entry.arguments, entry.output, entry.error)
-  -- Starting a workflow answers in one of two ways: with its result ("sync"), or that it
-  -- started, the result coming later ("async"). Without a description only the name is shown.
-  if described and entry.completion_delivery then projected.label = projected.label .. " [" .. entry.completion_delivery .. "]" end
+  -- Starting a workflow answers in one of two ways: with its result, or that it started, and
+  -- then the result comes later.
+  if described and described.lifecycle == "delayed" and entry.output ~= nil and not entry.error then
+    projected.label = projected.label .. (entry.started_workflow and " [async]" or " [sync]")
+  end
   return projected
 end
 

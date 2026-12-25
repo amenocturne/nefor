@@ -93,13 +93,13 @@ local function crash(peer, phase)
   if phase == 'running' and peer == 'mag' then shutdown.stop(1) end
   assert(actions[peer])
   if peer == 'mag' then
-    assert(trace.notices['agentic_loop.mag_lost'])
+    assert(trace.notices['lead.mag_lost'])
     clean('basic-tools')
   else
     assert(gate['tool.file_source_lost'] and graphs['mag.tool_dependency_lost'])
     if phase == 'running' then shutdown.stop(0) end
     if phase ~= 'closed' then clean('mag') end
-    assert(not trace.notices['agentic_loop.mag_lost'])
+    assert(not trace.notices['lead.mag_lost'])
   end
   clean('tool-gate')
   assert(trace.finished == 1 and trace.exited ~= nil)

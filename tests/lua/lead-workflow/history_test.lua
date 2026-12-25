@@ -19,8 +19,8 @@ do -- only those with an end are known, in the order they started, up to the lim
   row("lead-workflow", "execute", "second")
   row("mag", "actor_spawned", "second", { id = "undeclared" })
   row("lead-workflow", "execute", "third")
-  row("agentic-loop", "execute", "the lead's own program")
-  row("mag", "run_result", "the lead's own program", { status = "completed" })
+  row("lead", "execute", "lead")
+  row("mag", "run_result", "lead", { status = "killed" })
   row("lead-workflow", "execute", "crashed")
   row("mag", "run_result", "third", { status = "killed" })
   row("mag", "run_result", "second", { status = "failed", error = "private" })
@@ -65,12 +65,11 @@ do -- an opened session: mag-status shows them, one that crashed is unknown, and
   end
   for _, run_id in ipairs { "mag-run-done", "mag-run-crashed" } do
     saved("lead-workflow", { kind = "mag.execute", id = run_id, run_id = run_id, run_name = run_id }, "mag")
-    saved("lead-workflow", { kind = "workflow.started", run_id = run_id, request_ids = { "request" } })
+    saved("lead-workflow", { kind = "workflow.started", run_id = run_id, run_name = run_id, conversation_id = "c" })
     saved("mag", { kind = "mag.run_started", run_id = run_id })
   end
   saved("mag", { kind = "mag.run_result", run_id = "mag-run-done", status = "failed" })
-  saved("lead-workflow", { kind = "workflow.ended", run_id = "mag-run-done", request_ids = { "request" },
-    status = "failed", for_lead = true, failure = { status = "error", error = { code = "x", message = "old" } } })
+  saved("lead-workflow", { kind = "workflow.ended", run_id = "mag-run-done", run_name = "mag-run-done", conversation_id = "c" })
   T.workflow.read_old(rows)
   T.say("sessions", { kind = "sessions.session_start", session_id = T.session_id })
   eq(#T.kinds(), 0)

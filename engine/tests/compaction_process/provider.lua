@@ -2,8 +2,6 @@
 -- which story it tells, and DIR is where it writes what it was asked.
 local mock = require("libs.mock-provider")
 
-local FRESH_PROMPT = "Human input after cancelling automatic compaction"
-local FRESH_CHECKPOINT = "fresh-authored-compaction-for-human-prompt"
 local FOREVER = 1000000000
 
 local function witness(kind, body)
@@ -27,16 +25,6 @@ local function a_long_turn(count)
   return mock.text("done")
 end
 
-local function after_a_cancel(count, request)
-  if count == 1 then return mock.text("seed answer", { tokens = 95 }) end
-  if count > 2 then return mock.error("cancelled compaction unexpectedly restarted an old generation") end
-  local checkpoint = request.shortened and request.shortened.checkpoint
-  if not checkpoint or checkpoint.artifact.items[1].encrypted_content ~= FRESH_CHECKPOINT then
-    return mock.error("fresh human prompt did not reach the native provider via its new checkpoint")
-  end
-  return mock.text("Fresh answer after hard-compaction cancellation")
-end
-
 local function under_pressure()
   local deadline = os.time() + 15
   repeat
@@ -50,29 +38,20 @@ local function under_pressure()
   return mock.text(table.concat(lines))
 end
 
-local requests, compactions = 0, 0
+local requests = 0
 
 local function respond(request)
   requests = requests + 1
   witness("request", { count = requests, request = request })
   if CASE == "compile-pressure" then return under_pressure() end
-  if CASE == "authored-cancel" then return after_a_cancel(requests, request) end
-  if CASE:match("^admission%-") or CASE == "seeded-session" or CASE:match("^resume%-") then
-    return mock.text(RESUME_ANSWERS and assert(RESUME_ANSWERS[requests]) or "mock answer")
-  end
+  if CASE:match("^admission%-") then return mock.text("mock answer") end
   return a_long_turn(requests)
 end
 
 local function compact(request)
   witness("compact", request)
-  compactions = compactions + 1
-  if CASE == "cancel" or (CASE == "authored-cancel" and compactions == 1) then mock.sleep(FOREVER) end
-  local latest_user
-  for _, message in ipairs(request.messages) do
-    if message.role == "user" then latest_user = message.content end
-  end
-  return mock.checkpoint { items = { { type = "compaction",
-    encrypted_content = latest_user == FRESH_PROMPT and FRESH_CHECKPOINT or "opaque-native-test" } } }
+  if CASE == "cancel" then mock.sleep(FOREVER) end
+  return mock.checkpoint { items = { { type = "compaction", encrypted_content = "opaque-native-test" } } }
 end
 
 return {

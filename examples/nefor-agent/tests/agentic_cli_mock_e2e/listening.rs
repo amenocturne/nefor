@@ -33,7 +33,7 @@ fn bad_input_and_a_failed_turn_do_not_end_it() {
     assert_ne!(answered["request_id"], failed["request_id"]);
     running.tell(json!({"type": "stop"}));
     let seen = running.ends();
-    assert_eq!(seen.code(), Some(0), "{seen:?}");
+    assert_eq!(seen.code(), Some(1), "{seen:?}");
     assert!(seen.stderr.contains("invalid control"), "{seen:?}");
     assert_eq!(nefor.read("answer"), "better now");
 }
@@ -120,7 +120,7 @@ fn it_shows_what_the_commands_of_the_chat_say() {
     let nefor = Nefor::new(REMEMBERS);
     let mut running = nefor.start(&["--json", "--screen"]);
     running.tell(json!({"type": "compact"}));
-    running.hear("nothing to compact");
+    running.hear("compaction is not supported by mock-plugin");
     running.tell(json!({"type": "usage"}));
     running.hear("Unavailable:");
     running.tell(json!({"type": "stop"}));

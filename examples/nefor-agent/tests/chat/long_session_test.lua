@@ -17,17 +17,13 @@ end
 -- A person asks, the lead calls a tool and answers.
 local function talk(lead, first, last)
   for number = first, last do
-    local turn = "turn " .. number
-    lead.add("turn_started", { turn_id = turn, run_id = "run" })
-    lead.message(turn .. " prompt", "user", "question", { turn_id = turn })
-    lead.add("message_started", { message_id = turn .. " calls", role = "assistant", turn_id = turn })
-    lead.call(turn .. " calls", turn)
-    lead.add("message_completed", { message_id = turn .. " calls" })
-    lead.add("message_started", { message_id = turn .. " result", role = "tool", tool_call_id = turn })
-    lead.add("tool_result_recorded", { exchange_id = "x:" .. turn, result = "found" })
-    lead.add("message_completed", { message_id = turn .. " result" })
-    lead.message(turn .. " answer", "assistant", "answer", { turn_id = turn })
-    lead.add("turn_completed", { turn_id = turn, run_id = "run", detail = { model = "m", duration_ms = 1 } })
+    local call = "call " .. number
+    lead.starts()
+    lead.hears("question")
+    lead.answers("", { { call } })
+    lead.asks { role = "tool", tool_call_id = call, tool_name = "read", content = "found" }
+    lead.answers("answer")
+    lead.ends()
   end
 end
 
@@ -47,17 +43,9 @@ local late_work, late_memory = cost(ten_turns(1001))
 most("instructions for ten turns", late_work, early_work, 1.2)
 most("memory for ten turns", late_memory, early_memory, 1.2)
 
--- A saved session is read as a whole, or row by row when a workflow has ended in it. A
--- thousand turns are ten times the work of a hundred.
+-- A thousand turns are ten times the work of a hundred.
 local function reopening(rows) return cost(function() T.reopen(rows) end) end
-local long_rows = { table.unpack(chat.rows) }
-for _, way in ipairs { "as a whole", "row by row" } do
-  local short_work, short_memory = reopening(short_rows)
-  local long_work, long_memory = reopening(long_rows)
-  most("instructions to open it " .. way, long_work, short_work, 12)
-  most("memory to open it " .. way, long_memory, short_memory, 12)
-  chat.rows = short_rows
-  chat.workflow_ends("early")
-  chat.rows = long_rows
-  chat.workflow_ends("late")
-end
+local short_work, short_memory = reopening(short_rows)
+local long_work, long_memory = reopening(chat.rows)
+most("instructions to open it", long_work, short_work, 12)
+most("memory to open it", long_memory, short_memory, 12)

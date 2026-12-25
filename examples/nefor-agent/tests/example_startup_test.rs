@@ -180,33 +180,11 @@ async fn run_example(fixture: &str, args: &[&str]) -> std::process::Output {
         .env("GIT_ALLOW_PROTOCOL", "file")
         .env("NEFOR_STARTUP_FIXTURE", fixture)
         .env("NEFOR_STARTUP_EXAMPLE", &example)
-        .env(
-            "NEFOR_TEST_EXAMPLE_FIXTURE",
-            root.join("examples/nefor-agent/tests/example_startup/fixture.lua"),
-        )
         .env("NEFOR_CONFIG_DIR", &config)
         .env("NEFOR_DATA_DIR", &data);
-    // Exec reads controls only once ready. Queue stop so session-open probes
-    // finish through the real shutdown and flush handshake without a turn.
-    if fixture == "lost mag" {
-        let controls = scratch.path().join("controls");
-        std::fs::write(&controls, "{\"type\":\"stop\"}\n").unwrap();
-        command.stdin(std::fs::File::open(controls).unwrap());
-    }
     nefor_process::output_within(Duration::from_secs(10), &mut command)
         .await
         .expect("startup should terminate promptly")
-}
-
-#[tokio::test]
-async fn a_request_that_waits_for_a_program_that_ends_fails() {
-    let output = run_example("lost mag", &["exec"]).await;
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert_eq!(output.stdout, b"fixture: the request heard of the loss\n");
 }
 
 #[tokio::test]

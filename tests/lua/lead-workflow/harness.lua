@@ -1,5 +1,5 @@
--- The lead-workflow actor among those it talks to. The lead's loop is real and
--- hears the same messages; the test speaks for the tool gate, MAG and the person.
+-- The lead-workflow actor among those it talks to: the test speaks for the tool gate, MAG and
+-- the user.
 --
 --   local call = T.apply("inspect.mag")      the gate prepares the call, MAG compiles it, the gate runs it
 --   T.ended(call.run_id, "completed", ...)   MAG says how it ended
@@ -7,7 +7,7 @@
 local json = nefor.json
 
 local T = { session_id = "session", sessions_root = nefor.fs.data_root() .. "/sessions" }
-local workflow, loop
+local workflow
 local log, read = {}, 0 -- every message sent since T.clear, and how many of them were heard
 local compiled_requests = {} -- what MAG was asked to compile and has answered
 
@@ -46,18 +46,14 @@ local function hear()
     read = read + 1
     local row = log[read]
     if not row.target then
-      local entry = { origin = "step", payload = row.payload }
-      loop.receive_msg(entry)
-      workflow.receive_msg(entry)
+      workflow.receive_msg { origin = "step", payload = row.payload }
     end
   end
 end
 
 function T.say(from, body)
   hear()
-  local entry = { origin = "step", payload = json.encode { type = "event", from = from, body = body } }
-  loop.receive_msg(entry)
-  workflow.receive_msg(entry)
+  workflow.receive_msg { origin = "step", payload = json.encode { type = "event", from = from, body = body } }
   hear()
 end
 
@@ -151,8 +147,8 @@ end
 
 -- === Who calls, and the tool gate ===
 
--- As MAG stamps the call of an agent. The lead's workflow is `chat-run`.
-function T.lead() return { principal = "lead", run_id = "chat-run", actor_id = "lead.run-tool" } end
+-- As MAG stamps the call of an agent.
+function T.lead() return { principal = "lead", run_id = "lead", actor_id = "lead.tools" } end
 function T.worker(run_id, actor_id) return { principal = "subagent", run_id = run_id, actor_id = actor_id or "worker.run-tool" } end
 
 local calls = 0
@@ -165,7 +161,9 @@ function T.call_message(name, args, by, policy)
     caller_id = "scope/" .. id, from = by.actor_id, invocation = {
       session_id = T.session_id, principal = by.principal, run_id = by.run_id, actor_id = by.actor_id,
       run_scope = "scope", capability_id = "scope/" .. id, conversation_id = by.actor_id .. ":conversation",
-      creator_policy = policy or "Default", deferred_input = by.principal == "subagent" and "worker.tools.workflow_results" or nil } }
+      creator_policy = policy or "Default",
+      -- Not every step of a workflow that calls a tool is an agent.
+      deferred_input = not by.is_no_agent and by.actor_id .. ".workflow_results" or nil } }
 end
 
 local function result_of(id)
@@ -188,13 +186,12 @@ function T.ask(name, args, by)
   return result.output or result.error
 end
 
--- The compile MAG was asked for last and has not answered. The lead's own
--- program is not of interest here.
+-- The compile MAG was asked for last and has not answered.
 function T.compiling()
   local found
   for _, kind in ipairs { "mag.load", "mag.build" } do
     for _, request in ipairs(T.all(kind)) do
-      if request.entry ~= "mag/lead.mag" and not compiled_requests[request.id] then found = request end
+      if not compiled_requests[request.id] then found = request end
     end
   end
   return found
@@ -258,41 +255,15 @@ function T.ended(run_id, status, fields)
   T.mag("run_result", body)
 end
 
--- What the lead is told of a workflow.
-function T.told_lead(run_id)
-  for _, body in ipairs(T.all("workflow.ended")) do
-    if body.run_id == run_id and body.for_lead then return require("nefor.mag_result_text").format_deferred(body) end
+-- What the agent that started a workflow is told of its end: `run_id`, `stopped_by_user`, and the
+-- text. By default that is the lead.
+function T.told(run_id, agent_run)
+  for _, body in ipairs(T.all("mag.deferred_reply")) do
+    local value = body.value
+    if value.run_id == run_id and body.run_id == (agent_run or "lead") then
+      return value.before .. value.text .. value.after, value
+    end
   end
-end
-
--- === The lead's turn ===
-
--- Begins the lead's turn for a request. `answer` ends it, as MAG and the
--- conversation report it.
-function T.lead_turn(request_id)
-  loop.submit("lead task", { submission_id = request_id })
-  local conversation_id = T.last("conversation.active.set").conversation_id
-  T.mag("loaded", { in_reply_to = T.last("mag.load").id, hash = "sha256:lead" })
-  local run_id = T.last("mag.execute").run_id
-  T.mag("run_started", { run_id = run_id })
-  local begin = T.last("mag.host.input").packet.value.value
-  T.clear()
-  return { answer = function(text)
-    local function records(fact)
-      fact.turn_id, fact.conversation_id = begin.turn_id, conversation_id
-      T.say("conversation-manager", { kind = "conversation.fact.recorded", event = fact })
-    end
-    local messages = { begin.messages[1] }
-    for _, input in ipairs(T.all("mag.host.input")) do
-      for _, message in ipairs(input.packet.value.value.messages or {}) do messages[#messages + 1] = message end
-    end
-    for _, message in ipairs(messages) do
-      records { kind = "message_started", delivery_id = message.delivery_id.value }
-    end
-    records { kind = "turn_completed" }
-    T.mag("host.outcome", { run_id = run_id, port = "turns", packet = { occurrence = begin.occurrence,
-      value = { constructor = "Settled", value = { constructor = "Ok", value = text } } } })
-  end }
 end
 
 -- === A new session ===
@@ -317,12 +288,6 @@ function T.fresh(settings)
   T.session_id = "session-" .. sessions
   timers = {}
   workflow = assert(require("libs.lead-workflow").new(T.options(settings)))
-  loop = assert(require("libs.agentic-loop").new {
-    current_session_id = function() return T.session_id end, sessions_root = T.sessions_root,
-    provider = "provider", model = "model", login_message = "Log in.",
-    lead_program = { source_dir = "/config", entry = "mag/lead.mag" },
-    resolve_model_snapshot = function() return T.MODEL end,
-  })
   T.workflow = workflow
   log, read = {}, 0
 end

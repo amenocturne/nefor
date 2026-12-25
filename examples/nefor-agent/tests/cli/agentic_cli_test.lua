@@ -1,112 +1,242 @@
--- Exercise exec through the shared display fold and the real readiness barrier.
+-- frontend/exec.lua: what `nefor exec` is told of the lead, and when a prompt is answered. The
+-- screen that it shows and the wait for the programs are the real ones.
 local chat = require("nefor.chat_protocol")
-local loop = require("nefor.agentic_loop_protocol")
+local conversation = require("nefor.conversation_protocol")
+local lead = require("nefor.lead_protocol")
+local provider = require("nefor.provider_protocol")
 local account_usage = require("nefor.account_usage_protocol")
-local frames, sent, exits, flushes = {}, {}, {}, 0
-local receive, observe
-nefor.engine.defer = function(f) f() end
-nefor.process = { after = function() end }
-nefor.bus = { on_event = function(_, f) observe = f end }
-local submit = require("frontend.chat.commands").build { usage_ids = { "quota" } }
-local commands = require("frontend.chat.state").new()
-local exec = require("frontend.exec").new {
-  required_plugins = { "mag" }, selected_provider = function() return "mock" end,
-  tool_readiness = {}, loop = {
-    is_ready = function() return true end,
-  },
-  shutdown = { stop = function(code) exits[#exits + 1] = code end },
-}
-local screen = require("frontend.actor").install {
-  exec = exec, failed = error, chat = {
-    initial_state = { kind = "text", content = "open" }, view = function(state) return state end,
-    update = function(state, body, is_input)
-      if is_input and body.kind == "input.submit" then
-        local effects
-        commands, effects = submit(body, commands)
-        return state, effects
-      end
-      return { kind = "text", content = body.answer or body.status }, {}
+local exec_module = require("frontend.exec")
+
+-- An exec whose programs have started. `frames` is what the nefor program gets, `sent` what goes
+-- to the bus.
+local function start()
+  local frames, sent, exits, flushes = {}, {}, {}, 0
+  local receive, observe
+  nefor.engine.defer = function(f) f() end
+  nefor.process = { after = function() end }
+  nefor.bus = { on_event = function(_, f) observe = f end }
+  local submit = require("frontend.chat.commands").build { usage_ids = { "quota" } }
+  local commands = require("frontend.chat.state").new()
+  local exec = exec_module.new {
+    required_plugins = { "mag" }, selected_provider = function() return "mock" end,
+    tool_readiness = {},
+    shutdown = { stop = function(code) exits[#exits + 1] = code end },
+  }
+  local screen = require("frontend.actor").install {
+    exec = exec, failed = error, chat = {
+      initial_state = { kind = "text", content = "open" }, view = function(state) return state end,
+      update = function(state, body, is_input)
+        if is_input and body.kind == "input.submit" then
+          local effects
+          commands, effects = submit(body, commands)
+          return state, effects
+        end
+        return { kind = "text", content = body.shown or "nothing" }, {}
+      end,
+    },
+    connect = function(f)
+      receive = f
+      return { send = function(frame) frames[#frames + 1] = frame; return true end }
     end,
-  },
-  connect = function(f)
-    receive = f
-    return { send = function(frame) frames[#frames + 1] = frame; return true end }
-  end,
-  publish = function(body) sent[#sent + 1] = body end,
-  quit = function() flushes = flushes + 1 end,
-}
-exec.listen(error)
-local function entry(body)
-  return { origin = "step",
-    payload = nefor.json.encode { type = "event", from = "agentic-loop", body = body } }
-end
-observe(entry { kind = "mag.hello" })
-exec.opened("s")
-observe(entry { kind = "tick" })
-assert(#frames == 1 and frames[1].kind == "view")
-observe(entry { kind = "mock.hello" })
-assert(frames[2].type == "ready" and frames[2].session_id == "s")
-local function control(id, kind, text)
-  receive { type = "control", request_id = id, control = { type = kind, text = text } }
-end
-control("a", "prompt", " /stop ")
-control("b", "steer", " café\n ")
-control("c", "usage")
-control("d", "compact")
-control("e", "cancel")
-assert(sent[1].kind == chat.submitted.kind and sent[1].text == " /stop " and sent[1].submission_id == "a")
-assert(sent[2].kind == chat.nudged.kind and sent[2].text == " café\n " and not sent[2].submission_id)
-assert(sent[3].kind == account_usage.query.kind and sent[3].usage_ids[1] == "quota")
-assert(commands.popup.usage_ids[1] == "quota")
-local pending = assert(commands.entries.list[1])
-assert(pending.status == "pending" and sent[4].trigger == "manual")
-assert(sent[4].submission_id == assert(pending.submission_id))
-assert(sent[5].kind == chat.cancel_requested.kind)
-local function complete(id, session)
-  screen.show(loop.request_completed {
-    request_id = id, session_id = session, status = "success", answer = "final",
-  })
-end
-complete("other", "s")
-complete("a", "old")
-assert(frames[#frames].kind == "view")
-complete("a", "s")
-assert(frames[#frames].type == "turn_finished" and frames[#frames].answer == "final")
-local count = #frames
-complete("a", "s")
-assert(#frames == count and flushes == 0)
-receive { type = "attach" }
-assert(frames[#frames].type == "projection" and frames[#frames].state.content == "final")
-local function reported()
-  local errors = {}
-  for _, frame in ipairs(frames) do
-    if frame.type == "error" then errors[#errors + 1] = frame.title .. ": " .. frame.message end
+    publish = function(body) sent[#sent + 1] = body end,
+    quit = function() flushes = flushes + 1 end,
+  }
+  local function hello(name)
+    observe { origin = "step", payload = nefor.json.encode { type = "event", from = name, body = { kind = name .. ".hello" } } }
   end
-  return errors
+  local run = { frames = frames, sent = sent, exits = exits, exec = exec, tell = function(frame) receive(frame) end }
+  function run.flushes() return flushes end
+  function run.popup() return commands.popup end
+  function run.last() return frames[#frames] end
+  function run.hears(message) screen.show(message) end
+  function run.control(id, kind, text)
+    receive { type = "control", request_id = id, control = { type = kind, text = text } }
+  end
+  -- What the lead says about itself. Its model gets `ids`, the prompts of the user.
+  function run.lead(message, fields)
+    fields.conversation_id = fields.conversation_id or "lead"
+    screen.show(message(fields))
+  end
+  function run.starts() run.lead(conversation.turn_started, { turn = "t" }) end
+  function run.asks(...)
+    run.lead(provider.generate, { request_id = "r", messages = { { role = "user", content = "text", submission_ids = { ... } } } })
+  end
+  function run.answers(text)
+    run.lead(provider.event, { request_id = "r", event = "completed", message = { role = "assistant", content = text, tool_calls = {} } })
+  end
+  function run.ends(how, more)
+    more = more or {}
+    run.lead(conversation.turn_ended, { turn = "t", how = how, running_workflows = more.workflows or 0,
+      error = how == "Failed" and { code = "x", message = "no luck" } or nil })
+  end
+  function run.finished()
+    local all = {}
+    for _, frame in ipairs(frames) do
+      if frame.type == "turn_finished" then
+        all[#all + 1] = ("%s %s %s"):format(frame.request_id, frame.status, frame.answer or frame.error.code)
+      end
+    end
+    return table.concat(all, ", ")
+  end
+  -- Ends it, and says whether anything had failed.
+  function run.has_failed()
+    receive { type = "shutdown" }
+    exec.flushed()
+    assert(run.last().type == "flushed")
+    receive { type = "flush_received" }
+    assert(#exits == 1 and exits[1] == 0)
+    return run.last().has_failed
+  end
+
+  exec.listen()
+  hello("mag")
+  exec.opened("s")
+  run.lead(lead.model_in_use, { provider = "mock", model = "m" })
+  assert(run.last().kind == "view", "the provider isn't there yet")
+  hello("mock")
+  assert(run.last().type == "ready" and run.last().session_id == "s")
+  return run
 end
-screen.show(chat.error_appended { title = "Turn failed", message = "its outcome says so" })
-assert(#reported() == 0, "a turn reports its own error")
-screen.show(chat.error_appended { title = "Tool rejected", message = "no display", non_terminal = true })
-assert(#reported() == 1 and reported()[1] == "Tool rejected: no display")
-do
+
+do -- what the caller asks for goes to the bus as the keys and commands of the chat do
+  local run = start()
+  run.control("a", "prompt", " /stop ")
+  run.control("b", "steer", " café\n ")
+  run.control("c", "usage")
+  run.control("d", "compact")
+  run.control("e", "cancel")
+  local sent = run.sent
+  assert(sent[1].kind == chat.submitted.kind and sent[1].text == " /stop " and sent[1].submission_id == "a")
+  assert(sent[2].kind == chat.nudged.kind and sent[2].text == " café\n ")
+  assert(sent[3].kind == account_usage.query.kind and sent[3].usage_ids[1] == "quota")
+  assert(run.popup().usage_ids[1] == "quota")
+  assert(sent[4].kind == chat.compaction_requested.kind)
+  assert(sent[5].kind == chat.cancel_requested.kind)
+  run.hears { kind = "test", shown = "something" }
+  run.tell { type = "attach" }
+  assert(run.last().type == "projection" and run.last().state.content == "something")
+end
+
+do -- a prompt is answered when the lead has read it, and then has nothing more to do
+  local run = start()
+  run.control("a", "prompt", "hello")
+  run.starts()
+  run.asks()
+  run.answers("to a workflow")
+  run.ends("Final")
+  assert(run.finished() == "")
+  run.starts()
+  run.asks("a")
+  run.control("b", "prompt", "and this")
+  run.lead(provider.event, { conversation_id = "another agent", request_id = "r", event = "completed",
+    message = { content = "not the lead", tool_calls = {} } })
+  run.answers("It runs.")
+  run.ends("Final", { workflows = 1 })
+  assert(run.finished() == "")
+  run.starts()
+  run.asks()
+  run.answers("It is done.")
+  run.ends("Final")
+  assert(run.finished() == "a success It is done.")
+  run.starts()
+  run.asks("b")
+  run.answers("Yes.")
+  run.ends("Final")
+  assert(run.finished() == "a success It is done., b success Yes.")
+  assert(run.has_failed() == false)
+end
+
+do -- a turn that couldn't finish counts, also when the lead went on after that
+  local run = start()
+  run.control("a", "prompt", "hello")
+  run.starts()
+  run.asks("a")
+  run.ends("Failed", { workflows = 1 })
+  assert(run.finished() == "")
+  run.starts()
+  run.asks()
+  run.answers("All is well.")
+  run.ends("Final")
+  assert(run.finished() == "a error All is well." and run.last().error.message == "no luck")
+  run.control("b", "prompt", "again")
+  run.starts()
+  run.asks("b")
+  run.answers("Fine.")
+  run.ends("Final")
+  assert(run.finished():find("b success Fine.", 1, true))
+  assert(run.has_failed() == true)
+end
+
+do -- a cancelled turn is no failure. What the lead had not read is cancelled with it
+  local run = start()
+  run.control("a", "prompt", "hello")
+  run.starts()
+  run.asks("a")
+  run.control("b", "prompt", "and this")
+  run.control("c", "cancel")
+  assert(run.finished() == "b interrupted interrupted")
+  run.ends("Cancelled")
+  assert(run.finished() == "b interrupted interrupted, a interrupted interrupted")
+  -- Only a workflow is left. Its end begins no turn.
+  run.control("d", "prompt", "start one")
+  run.starts()
+  run.asks("d")
+  run.answers("It runs.")
+  run.ends("Final", { workflows = 1 })
+  run.control("e", "cancel")
+  assert(run.finished():find("d interrupted It runs.", 1, true))
+  assert(run.has_failed() == false)
+end
+
+do -- the lead has ended: nobody will answer
+  local run = start()
+  run.control("a", "prompt", "hello")
+  run.lead(lead.ended, { message = "it can't be read" })
+  assert(run.finished() == "a error lead_ended" and run.last().error.message == "it can't be read")
+  assert(run.has_failed() == true)
+end
+
+do -- what goes wrong beside a turn is told at once. Only a crash makes a failure of it
+  local run = start()
+  run.hears(chat.error_appended { title = "Tool rejected", message = "no display" })
+  local told = run.frames[#run.frames]
+  assert(told.type == "error" and told.title == "Tool rejected" and told.message == "no display")
+  assert(run.has_failed() == false)
+
+  run = start()
+  run.exec.observe(require("nefor.actor_protocol").handler_failed { message = "boom" })
+  assert(run.last().title == "Lua error" and run.last().message == "boom")
+  assert(run.has_failed() == true)
+end
+
+do -- a lead whose program is wrong ends before nefor is ready, and that is told
   local shown
-  local opening = require("frontend.exec").new { loop = {}, shutdown = {} }
+  local opening = exec_module.new { shutdown = {} }
   opening.bind(function(frame) shown = frame end)
-  opening.observe(chat.error_appended { title = "Lead program failed to compile", message = "bad.mag" })
-  assert(shown.type == "error" and shown.message == "bad.mag", "no turn can report why the session won't open")
-  opening.observe(require("nefor.actor_protocol").handler_failed { message = "boom" })
-  assert(shown.title == "Lua error" and shown.message == "boom")
+  opening.observe(lead.ended { message = "bad.mag" })
+  assert(shown.type == "error" and shown.message == "bad.mag")
 end
-control("f", "prompt", "again")
-receive { type = "shutdown" }
-assert(sent[#sent - 1].kind == loop.stop_requests.kind and sent[#sent - 1].request_ids[1] == "f")
-assert(sent[#sent].kind == chat.interrupt_all.kind and flushes == 0)
-screen.show(loop.request_completed { request_id = "f", session_id = "s", status = "error",
-  error = { code = "lead_run_ended" } })
-assert(frames[#frames].error.code == "lead_run_ended" and flushes == 1)
-receive { type = "flush_received" }
-assert(#exits == 0)
-exec.flushed()
-assert(frames[#frames].type == "flushed" and #exits == 0)
-receive { type = "flush_received" }
-assert(#exits == 1 and exits[1] == 0)
+
+do -- told to stop, it stops the lead, waits until the turn is over, and then for the file
+  local run = start()
+  run.control("a", "prompt", "again")
+  run.starts()
+  run.asks("a")
+  run.tell { type = "shutdown" }
+  assert(run.sent[#run.sent].kind == chat.interrupt_all.kind and run.flushes() == 0)
+  run.ends("Cancelled")
+  assert(run.finished() == "a interrupted interrupted" and run.flushes() == 1)
+  run.tell { type = "flush_received" }
+  assert(#run.exits == 0)
+  run.exec.flushed()
+  assert(run.last().type == "flushed" and run.last().has_failed == false and #run.exits == 0)
+  run.tell { type = "flush_received" }
+  assert(#run.exits == 1 and run.exits[1] == 0)
+end
+
+do -- a program that it can't go on without
+  local run = start()
+  run.control("a", "prompt", "hello")
+  run.exec.process_exit("mag", "mag stopped")
+  assert(run.finished() == "a error plugin_terminated" and run.exits[1] == 1)
+end

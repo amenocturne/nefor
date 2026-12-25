@@ -36,7 +36,7 @@ end
 -- === Messages ===
 
 local function user_entry(entry)
-  return box.around(text(entry.text, nil, "word"), entry.unrecorded == "queued" and STYLE.user_queued or STYLE.user)
+  return box.around(text(entry.text, nil, "word"), entry.unread == "queued" and STYLE.user_queued or STYLE.user)
 end
 
 -- Reasoning opens by itself while it is all there is of the answer.
@@ -91,7 +91,7 @@ local function error_entry(entry)
   return stack {
     text("✗ " .. entry.title, STYLE.status_danger, "word"),
     text("  " .. entry.message, STYLE.status, "word"),
-    entry.retryable and text("  You can retry the request.", STYLE.footer, "word") or nil,
+    entry.passes and text("  You can retry the request.", STYLE.footer, "word") or nil,
   }
 end
 
@@ -235,7 +235,7 @@ end
 
 local function compaction_entry(entry)
   local rows = { compaction_header(entry) }
-  if entry.display_summary then rows[2] = text("  " .. entry.display_summary, STYLE.footer, "word") end
+  if entry.summary then rows[2] = text("  " .. entry.summary, STYLE.footer, "word") end
   return stack(rows)
 end
 
@@ -244,7 +244,7 @@ end
 -- Whether to leave the entry out for now. A call that starts a workflow shows
 -- once it is known how the workflow goes on.
 function M.is_hidden(state, entry)
-  if entry.kind ~= "tool_call" or entry.output ~= nil or entry.abandoned then return false end
+  if entry.kind ~= "tool_call" or entry.output ~= nil then return false end
   local display = state.tool_displays[entry.name]
   return display ~= nil and display.lifecycle == "delayed"
 end

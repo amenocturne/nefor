@@ -106,6 +106,10 @@ local saw_detached = false
 function M.respond(request, decoded)
   local last = request.messages[#request.messages]
   local system = request.system or ''
+  -- How a workflow ended that the lead stopped comes together with the result of the call.
+  if last.content == 'The workflow lifecycle-parent was stopped with mag-terminate.' then
+    last = request.messages[#request.messages - 1]
+  end
   local receipt = last.role == 'tool' and decoded(last.content)
 
   if system:find('FLOW_PARENT_WORKER', 1, true) then

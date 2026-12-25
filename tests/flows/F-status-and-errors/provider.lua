@@ -13,7 +13,7 @@ return {
       })
     end
     if last.content == "Trigger provider overload" then
-      return mock.error("Mock provider overloaded; retry later.")
+      return mock.error("Mock provider overloaded; retry later.", { passing = true })
     end
     if last.content == "Trigger abnormal exit" then return mock.exit(77) end
     return mock.error("Unexpected status fixture request")

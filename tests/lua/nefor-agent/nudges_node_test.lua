@@ -70,22 +70,22 @@ node.take("Final", "I see.")
 
 -- The user stopped one, and knows of it.
 eq(node.take("WorkflowResult", ended("two", "you stopped two", true)), nil)
-eq(node.says("go on"), "go on | you stopped two")
+eq(node.says("go on"), "you stopped two | go on")
 eq(node.take("WorkflowResult", ended("three", "you stopped three", true)), nil)
 eq(node.take("Final", "I did."), nil)
 eq(node.given.Final, "I did.")
-eq(node.says("and?"), "and? | you stopped three")
+eq(node.says("and?"), "you stopped three | and?")
 
 -- After a stop the user has the next word. What was said and not read yet is the user's again.
 eq(node.says("wait"), nil)
 node.stop()
 node.take("Cancelled", nil)
 eq(node.take("WorkflowResult", ended("four", "four is done")), nil)
-eq(node.says("now"), "now | four is done")
+eq(node.says("now"), "four is done | now")
 node.take("Final", "Yes.")
 node.hear { kind = "conversation.rewound", conversation_id = LEAD, length = 9, keep = 5 }
 eq(node.take("WorkflowResult", ended("five", "five is done")), nil)
-eq(node.says("again"), "again | five is done")
+eq(node.says("again"), "five is done | again")
 
 -- === A turn that fails ===
 
@@ -121,6 +121,6 @@ node = agent {
   started("unread", "unread"), started("of-worker", "of-worker", "session/other/reader.llm"),
   started("cut", "tests"), reply(ended("unread", "unread is done")), over("unread"),
 }
-eq(node.says("hello again"), "hello again | unread is done | The workflow tests: This tool was stopped halfway, so its "
-  .. "work may be not done/partially done/fully done. Check before you run it again.")
-eq(node.given.Out.messages[3].workflow, "cut")
+eq(node.says("hello again"), "unread is done | The workflow tests: This tool was stopped halfway, so its "
+  .. "work may be not done/partially done/fully done. Check before you run it again. | hello again")
+eq(node.given.Out.messages[2].workflow, "cut")

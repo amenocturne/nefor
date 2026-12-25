@@ -119,6 +119,8 @@ async fn load<R: AsyncBufReadExt + Unpin>(
             "source_dir": source_dir.to_string_lossy(),
             "entry": entry.to_string_lossy(),
             "module_roots": module_roots,
+            // As the example's config has it.
+            "inputs": {"answer_corrections": 5, "agents_compact": false},
         })
         .as_object()
         .expect("load body is an object")

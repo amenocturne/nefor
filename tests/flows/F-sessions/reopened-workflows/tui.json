@@ -13,7 +13,7 @@
     { "resize": [151, 42] },
     { "match": "MAG [0-9]+s first [(]1/1[)]", "within": 15 },
     { "see": "The first answered" },
-    { "see": "Nefor stopped before this tool returned" },
+    { "see": "This tool was stopped halfway" },
     { "gone": "s second (" },
     { "enter": "How did the first end?" },
     { "see": "The first completed" },

@@ -1,7 +1,7 @@
 //! Agents of workflows whose conversations get full. The window of the model is 100 tokens here,
 //! so a number of tokens is a percentage.
 
-use super::agents::{last, roles, run, with_agent, with_workflow, Run};
+use super::agents::{last, roles, run, talk, with_agent, with_lead, Run};
 use super::{deadline, nefor::Nefor};
 use serde_json::{json, Value};
 use std::fs;
@@ -140,8 +140,7 @@ fn a_turn_can_be_stopped_while_its_conversation_is_compacted() {
     if deadline::supervise() {
         return;
     }
-    let nefor = compacting(with_workflow(
-        "",
+    let nefor = compacting(with_lead(
         r#"(messages, mock)
   local tokens = messages[1].role == "checkpoint" and 20 or 95
   return mock.text("I heard " .. messages[#messages].content, { tokens = tokens })
@@ -152,14 +151,7 @@ local function COMPACT(messages, mock)
   if count == 1 then mock.sleep(600000) end
   return mock.checkpoint("one")"#,
     ));
-    let chat = include_str!("agents_chat.mag").replace(
-        "compaction: Compaction.WhenAsked",
-        "compaction: Compaction.BeforeFull",
-    );
-    nefor.write("chat.mag", &chat);
-    nefor.write("wait-for-turns.txt", "3");
-    nefor.hook(include_str!("agents_host.lua"));
-    let run = run(&nefor);
+    let run = talk(&nefor, 3);
     let turns = nefor.read("outcomes.jsonl");
     let turns = turns.lines().map(|line| {
         let turn: Value = serde_json::from_str(line).unwrap();

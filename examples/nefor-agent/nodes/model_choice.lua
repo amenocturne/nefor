@@ -7,7 +7,7 @@
 --   open(node, conversation_id)    the graph runs. The first model is a choice too, so that
 --                                  everybody hears which one it is
 --   take(node)                     the choice that waits is used from now on. Returns it as
---                                  Options of the graph, and what to say on the bus
+--                                  Options of the graph, and the messages that say so
 --
 -- `state` is that of the node. These fields are kept here:
 --
@@ -18,7 +18,7 @@
 --   model     what is in use, the same three
 local chat = require("nefor.chat_protocol")
 local chosen_model = require("nodes.chosen_model")
-local lead = require("nefor.agentic_loop_protocol")
+local lead = require("nefor.lead_protocol")
 local provider = require("nefor.provider_protocol")
 local session = require("nefor.session_protocol")
 
@@ -81,8 +81,15 @@ end
 
 function M.open(node, conversation_id)
   local state = node.state
+  state.conversation_id = conversation_id
   state.model = first_model(node, state.last and state.last[conversation_id])
   state.choice = state.choice or {}
+end
+
+local function in_use(state)
+  local model = state.model
+  return lead.model_in_use { conversation_id = state.conversation_id, provider = model.provider,
+    model = model.model, reasoning_effort = model.reasoning_effort }
 end
 
 -- Without the settings of the model there are no Options, and the one before stays in use.
@@ -92,10 +99,11 @@ function M.take(node)
   state.choice = nil
   local settings, problem = node.services.model_settings(model)
   if not settings then
-    return nil, chat.error_appended { title = "Model unavailable", message = problem, retryable = false, non_terminal = true }
+    local why = chat.error_appended { title = "Model unavailable", message = problem }
+    return nil, { why, in_use(state) }
   end
   state.model = model
-  return chosen_model.options(model, settings.provider_options), lead.model_in_use(model)
+  return chosen_model.options(model, settings.provider_options), { in_use(state) }
 end
 
 return M

@@ -49,16 +49,17 @@ local function is_object(value) return type(value) == "table" and not nefor.json
 -- of it at once (nudges.lua).
 local function result_of(node, call, reply)
   local output = reply.output
+  local failed = reply.unanswered or tool.has_error(reply)
   if reply.unanswered then
     output = tool.CUT_OFF
-  elseif tool.has_error(reply) then
+  elseif failed then
     output = "[tool error] " .. reply.error
   end
   if output == nil then output = "" end
   local path = reply.output_path or reply.full_tool_output_path
   local result = { call_id = call.id, name = call.name, content = output, size = 0,
     output_path = { present = path ~= nil, value = path or "" },
-    started_workflow = reply.completion_delivery == "async", unreadable = reply.unreadable == true }
+    failed = failed, started_workflow = reply.completion_delivery == "async", unreadable = reply.unreadable == true }
   if not image.is_image(output) then
     local text, size = node.services.model_context.prepare_text(output)
     result.content, result.size = text, size or #text

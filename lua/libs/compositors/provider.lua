@@ -152,8 +152,9 @@ local function model_requests(provider)
     if request.cancelled then return end
 
     if body.kind == "lost" then
-      body = { kind = "error", error = { code = "provider_delivery_failed", outcome = "unknown",
-          message = "Provider delivery failed; prior effects are unknown" } }
+      local message = "Provider delivery failed; prior effects are unknown"
+      body = { kind = "failed", message = message,
+        error = { code = "provider_delivery_failed", outcome = "unknown", message = message } }
     end
     measure_context(request, body)
     gather_answer(request, body)

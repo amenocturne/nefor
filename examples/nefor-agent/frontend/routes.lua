@@ -8,8 +8,7 @@ local graph = require("nefor.graph_protocol")
 local approval = require("nefor.approval_protocol")
 local tool = require("nefor.tool_protocol")
 local provider = require("nefor.provider_protocol")
-local loop = require("nefor.agentic_loop_protocol")
-local retry_notice = require("frontend.retry_notice")
+local lead = require("nefor.lead_protocol")
 
 local M = {}
 
@@ -17,49 +16,50 @@ local M = {}
 -- nothing when the chat doesn't show it, or not from this sender.
 function M.live_routes(providers, gate)
   local shown_from, instead = {}, {}
+  local lead_conversation -- the id of the lead's, which it says before anything happens there
   local function allow(check, ...)
     for _, message in ipairs { ... } do shown_from[message.kind] = check end
   end
-  local function from(name)
-    return function(sender) return sender == name end
+  local function from(...)
+    local senders = {}
+    for _, name in ipairs { ... } do senders[name] = true end
+    return function(sender) return senders[sender] == true end
   end
   local function from_provider(sender) return providers[sender] == true end
-  local function from_loop_or_provider(sender) return sender == "agentic-loop" or from_provider(sender) end
 
-  allow(from("conversation-manager"), conversation.fact_recorded, conversation.rewind_rejected)
+  allow(from("mag-user"), lead.model_in_use)
+  allow(from("lead"), lead.ended)
+  local from_node = from("mag-llm", "mag-nudges", "mag-compact")
+  allow(function(sender, body) return from_node(sender) and body.conversation_id == lead_conversation end,
+    conversation.opened, conversation.added, conversation.turn_started, conversation.turn_ended,
+    provider.generate, provider.cancel, provider.compact)
+  allow(from("nefor-tui"), conversation.rewound)
+  -- What the models of other agents say goes to the inspector (inspector_feed.lua), except that
+  -- their provider waits before it tries again.
+  allow(function(sender, body)
+    return from_provider(sender) and (body.conversation_id == lead_conversation or body.event == "retry")
+  end, provider.event)
+
   allow(from("mag"), graph.run_started, graph.nodes_declared, graph.arrival, graph.firing,
-    graph.diagnostic, graph.actor_spawned, graph.actor_ready, graph.actor_busy, graph.actor_idle,
+    graph.actor_spawned, graph.actor_ready, graph.actor_busy, graph.actor_idle,
     graph.actor_killed, graph.run_complete, graph.run_failed)
   allow(from(gate), tool.registered, tool.mode_changed, tool.advertise_error, chat.instruction_notice)
-  allow(function(sender) return sender == gate or sender == "mag" end, approval.permission_closed)
+  allow(from(gate, "mag"), approval.permission_closed)
   allow(from("lead-workflow"), chat.graph_result_appended)
   allow(from("tool-validator"), approval.permission_requested)
-  -- The loop can refuse a /compact before anything was recorded of it.
-  allow(from("agentic-loop"), loop.request_completed, chat.compaction_failed)
   allow(from_provider, chat.models_listed, chat.models_list_failed, chat.auth_status, account_usage.values,
-    provider.event)
-  allow(from_loop_or_provider, session.model_selection_ack, session.model_selection_failed,
-    session.reasoning_selection_ack, chat.toast)
+    session.model_selection_failed, chat.toast)
   allow(from("startup"), chat.submitted)
-  allow(function(sender)
-    return sender == "agentic-loop" or sender == "lead-workflow" or sender == "core.envelope"
-      or sender == "startup" or sender == "example-agent"
-  end, chat.popup, chat.error_appended)
+  allow(from("mag-user", "lead-workflow", "core.envelope", "startup", "example-agent"), chat.popup, chat.error_appended)
 
   instead[tool.advertise_error.kind] = function(body)
-    return chat.error_appended {
-      title = "Tool advertisement rejected: " .. body.source,
-      message = body.message, non_terminal = true,
-    }
-  end
-  -- Of what providers report, only that they wait before they try again.
-  instead[provider.event.kind] = function(body)
-    return body.event == "retry" and retry_notice.toast(body) or nil
+    return chat.error_appended { title = "Tool advertisement rejected: " .. body.source, message = body.message }
   end
 
   return function(message)
     local is_shown = shown_from[message.kind]
-    if not is_shown or not is_shown(message.decoded.from) then return nil end
+    if not is_shown or not is_shown(message.decoded.from, message.body) then return nil end
+    if message.kind == lead.model_in_use.kind then lead_conversation = message.body.conversation_id end
     local convert = instead[message.kind]
     if convert then return convert(message.body) end
     return message.body

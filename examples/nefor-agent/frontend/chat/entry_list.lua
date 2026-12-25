@@ -4,7 +4,7 @@
 -- of an answer, the result of a call. So the list knows each entry by names, and finds it
 -- without looking at the others:
 --
---   local place, answer = entries:find("message", message_id)
+--   local place, answer = entries:find("answer", request_id)
 --
 -- An entry is never changed in place, but the list is. Copying it for every piece of an
 -- answer would take longer the longer the session is.
@@ -23,34 +23,38 @@ end
 
 local function key_of(name, id) return id == nil and name or name .. ":" .. id end
 
-local function is_running(entry) return entry.kind == "tool_call" and entry.output == nil and not entry.abandoned end
+local function is_running(entry) return entry.kind == "tool_call" and entry.output == nil end
 
 local function is_streaming(entry)
   return entry.role == "assistant" and (entry.streaming or entry.reasoning ~= nil and entry.reasoning.streaming)
 end
 
---   message, id        shows this message of the conversation
---   answer, turn id    is an answer of this turn, or without an id, of none
---   streaming          is an answer that isn't whole yet
---   said               is an answer or a prompt
---   sent, queued       is a prompt that the conversation hasn't recorded
---   tool call          with an id or without
---   running            is a tool call whose result can still come
---   notice, id         shows this instruction file
+--   answer, request id     is the answer to it
+--   streaming              is an answer that isn't whole yet
+--   prompt, place          is a prompt, by its place in the conversation
+--   sent, queued           is a prompt that the lead hasn't read
+--   tool call              with an id or without
+--   running                is a tool call without a result
+--   notice, id             shows this instruction file
+--   compaction, request id
+--   compacting             is a compaction that hasn't ended
 local function names_of(entry)
   local names = {}
   local function is(name, id) names[key_of(name, id)] = true end
-  if entry.message_id then is("message", entry.message_id) end
-  if entry.role == "assistant" or entry.role == "user" then is("said") end
-  if entry.role == "assistant" then is("answer", entry.turn_id) end
+  if entry.role == "assistant" then is("answer", entry.request_id) end
   if is_streaming(entry) then is("streaming") end
-  if entry.unrecorded then is(entry.unrecorded) end
+  if entry.place then is("prompt", entry.place) end
+  if entry.unread then is(entry.unread) end
   if entry.kind == "tool_call" then
     is("tool call")
     is("tool call", entry.id)
   end
   if is_running(entry) then is("running") end
   if entry.notice_id then is("notice", entry.notice_id) end
+  if entry.kind == "compaction" then
+    is("compaction", entry.request_id)
+    if entry.status == "pending" then is("compacting") end
+  end
   return names
 end
 
@@ -128,6 +132,11 @@ function List:remove(place)
   table.remove(self.list, place)
   self.places[entry] = nil
   for i = place, #self.list do self.places[self.list[i]] = i end
+end
+
+-- Forget the entry at this place and all after it.
+function List:cut(place)
+  for last = #self.list, place, -1 do self:remove(last) end
 end
 
 return List

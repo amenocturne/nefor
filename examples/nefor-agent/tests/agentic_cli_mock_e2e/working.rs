@@ -142,14 +142,13 @@ fn a_call_that_cannot_be_made_does_not_end_the_turn() {
         .answer();
     let told: Vec<_> = answer.lines().collect();
     assert_eq!(told.len(), 3, "{told:?}");
-    assert!(
-        told[0].starts_with("invalid JSON arguments for read_file ("),
-        "{told:?}"
-    );
-    assert!(
-        told[1].starts_with("expected object arguments for read_file. No calls were executed."),
-        "{told:?}"
-    );
+    for told in &told[..2] {
+        assert_eq!(
+            *told,
+            "[tool error] The arguments aren't a JSON object, so the call was not made. \
+             Pass {} for a tool without arguments."
+        );
+    }
     assert!(
         told[2].starts_with("[tool error] unknown tool `bash`; available tools: read_file, "),
         "{told:?}"

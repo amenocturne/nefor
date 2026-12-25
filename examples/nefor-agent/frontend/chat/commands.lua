@@ -3,14 +3,11 @@
 local tool_protocol = require("nefor.tool_protocol")
 local account_usage = require("nefor.account_usage_protocol")
 local chat_protocol = require("nefor.chat_protocol")
-local session_protocol = require("nefor.session_protocol")
 local common = require("frontend.chat.common")
 local clock = require("frontend.chat.clock")
 local at_path = require("frontend.chat.at_path")
 local history = require("frontend.chat.history")
-local transcript = require("frontend.chat.transcript")
 local usage_view = require("frontend.chat.usage_view")
-local Entry = require("frontend.chat.entry")
 local raw_selector = require("frontend.chat.raw_selector")
 local queued_input = require("frontend.chat.queued_input")
 local model_selection = require("frontend.chat.model_selection")
@@ -21,11 +18,6 @@ local quit = require("frontend.chat.quit")
 local with = common.with
 local NONE = common.NONE
 local publish = common.publish
-
--- What a person sends has an id, and what comes of it names it.
-local function next_submission_id()
-  return "chat-local-entry-" .. require("core.envelope").uuid_lite()
-end
 
 -- The line was taken: empty the prompt and change what else the command does.
 local function taken(state, changes)
@@ -121,18 +113,13 @@ end
 
 function commands.effort(state, args)
   if not args then return warn(state, "/effort", "Usage: /effort none|low|medium|high|xhigh") end
-  return taken(state), {
-    publish(session_protocol.reasoning_selected { effort = args, provider = state.provider }),
-  }
+  return model_selection.request_effort(taken(state), args)
 end
 
--- Its entry shows at once. If the lead loop refuses the request, it names it by
--- this submission id.
+-- Its entry shows once the provider is asked, which waits for the end of the turn.
 function commands.compact(state)
-  local submission_id = next_submission_id()
-  return transcript.push(taken(state), Entry.compaction("pending", { trigger = "manual" }, submission_id)), {
-    publish(chat_protocol.compaction_requested { trigger = "manual", submission_id = submission_id }),
-  }
+  return taken(state, { pending = with(state.pending, { compaction = true }) }),
+    { publish(chat_protocol.compaction_requested {}) }
 end
 
 function commands.resume(state, args, options)
@@ -149,15 +136,16 @@ local function remember(prompt_history, text, most)
   return kept
 end
 
--- The prompt shows at once, before the conversation records it. While the lead
+-- The prompt shows at once, before the lead reads it, which names it by its id. While the lead
 -- works, what is sent waits together in one entry above the input.
 local function send(state, text, limits)
-  local submission_id = next_submission_id()
+  local submission_id = "chat-local-entry-" .. require("core.envelope").uuid_lite()
   local prompt = at_path.expand(text, limits.mentioned_file_bytes)
-  local busy = state.awaiting_answer or transcript.is_streaming(state)
+  local busy = state.awaiting_answer or state.active_turn_id ~= nil
   local next_state = taken(queued_input.submit(state, { id = submission_id, text = prompt }, busy), {
     prompt_history = remember(state.prompt_history, text, limits.remembered_prompts),
     history_cursor = NONE,
+    rewind_notice = NONE,
   })
   if not busy then
     -- An Esc from before this prompt was about something else.
@@ -181,7 +169,7 @@ function M.build(options)
     local list = state.completion
     local chosen = list and list.source.trigger == "/" and list.matches[list.cursor]
     if chosen then text = "/" .. chosen.name end
-    if text == "" or state.rewind_request_id then return state, {} end
+    if text == "" then return state, {} end
 
     local name, args = slash.parse(text)
     if not name then return send(state, text, options.limits) end

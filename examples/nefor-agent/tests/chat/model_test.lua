@@ -1,13 +1,7 @@
--- Choosing a model: what /model asks for, whose word counts, and what of the
+-- Choosing a model: what /model asks for, what waits for the end of a turn, and what of the
 -- model the status line shows.
 local T = dofile(_repo_root .. "/examples/nefor-agent/tests/chat/harness.lua")
 local eq = T.eq
-
--- Asking is not choosing: the provider has to accept.
-local function accepted(chat, provider, model)
-  chat.sends("/model " .. provider .. " " .. model)
-  chat.hears { kind = "chat.model.set_ack", provider = provider, model = model }
-end
 
 local function shown(chat)
   local state = chat.state
@@ -15,10 +9,8 @@ local function shown(chat)
     state.max_context_tokens or false, state.current_context_tokens or false }
 end
 
--- The chat of a new session with model `m` of provider `p`; `q` has others.
-local function open()
-  local chat = T.open()
-  local lead = chat.lead()
+-- What the providers can do. `m` of `p` is in use.
+local function listed(chat)
   for _, provider in ipairs { "p", "q" } do
     chat.hears { kind = "chat.auth.status", provider = provider, state = "connected" }
   end
@@ -28,17 +20,20 @@ local function open()
   chat.hears { kind = "chat.models.listed", provider = "q", models = { "shared", "org/large", "org/large" },
     context_windows = { ["org/large"] = 5000, shared = 300 },
     model_capabilities = { ["org/large"] = { reasoning = { default = "medium" } } } }
+end
+
+local function open()
+  local chat = T.open()
+  local lead = chat.lead()
+  listed(chat)
   return chat, lead
 end
 
-local function answered(lead, provider, model, tokens)
-  lead.add("response_usage_recorded", { request_id = "r" .. tokens, provider = provider, model = model,
-    latest_response_usage = { kind = "completed_response", total_tokens = tokens } })
-end
-
--- The lead's loop changes the model a little later.
-local function used(lead, provider, model)
-  lead.add("provenance_updated", { provenance = { provider = provider, model = model } })
+local function answered(lead, tokens)
+  lead.starts()
+  lead.hears("question")
+  lead.answers("answer", nil, { latest_response_usage = { kind = "completed_response", total_tokens = tokens } })
+  lead.ends()
 end
 
 -- === By name ===
@@ -92,112 +87,106 @@ do -- the providers are asked again, and typing looks through the models
   eq(lines[row.start].content, "  org/small")
 end
 
--- === The answer of the provider ===
+-- === The model in use ===
 
-do -- once it accepts, everything that belongs to the model changes at once
+do -- asking is not choosing: the lead says which one it has, and then all that belongs to it changes
   local chat, lead = open()
-  answered(lead, "p", "m", 700)
+  answered(lead, 700)
   eq(shown(chat), { "p", "m", "high", 1000, 2000, 700 })
   chat.sends("/model q org/large")
-  for _, stale in ipairs { { "q", "org/older" }, { "p", "org/large" }, { "p", "m" } } do
-    chat.hears { kind = "chat.model.set_ack", provider = stale[1], model = stale[2] }
-    chat.hears { kind = "chat.model.set_failed", provider = stale[1], model = stale[2] }
-  end
-  eq(shown(chat), { "p", "m", "high", 1000, 2000, 700 }, "an answer to another request")
-  chat.hears { kind = "chat.model.set_ack", provider = "q", model = "org/large" }
+  chat.hears { kind = "chat.model.set_failed", provider = "q", model = "org/older" }
+  eq(chat.state.popup, nil, "an answer to another request")
+  eq(shown(chat), { "p", "m", "high", 1000, 2000, 700 })
+  chat.uses("q", "org/large")
   eq(shown(chat), { "q", "org/large", "medium", 5000, false, false })
-  answered(lead, "p", "m", 800)
-  eq(chat.state.current_context_tokens, nil, "an answer that the last model still gave")
-  used(lead, "q", "org/large")
-  answered(lead, "q", "org/large", 900)
-  chat.hears { kind = "chat.model.set_ack", provider = "q", model = "org/large" }
+  answered(lead, 900)
+  chat.uses("q", "org/large", "medium")
   eq(chat.state.current_context_tokens, 900)
-  accepted(chat, "q", "shared")
-  answered(lead, "q", "org/large", 950)
-  eq(chat.state.current_context_tokens, nil, "also when both are of one provider")
-  accepted(chat, "q", "unlisted")
+  chat.uses("q", "shared")
+  eq(shown(chat), { "q", "shared", false, 300, false, false }, "also when both are of one provider")
+  chat.uses("q", "unlisted")
   eq(shown(chat), { "q", "unlisted", false, false, false, false }, "nothing is taken over from the last one")
 end
 
-do -- it refuses, or is logged out: the one before stays
+do -- during a turn what was chosen waits, and is shown above the input until the lead has it
+  local chat, lead = open()
+  local function waits(for_what)
+    local shows = chat.screen():match("After this turn: ([^\n]*)")
+    eq(shows, for_what)
+  end
+  lead.starts()
+  lead.hears("question")
+  waits(nil)
+  chat.sends("/model q shared")
+  chat.sends("/model q org/large")
+  waits("/model q org/large")
+  chat.sends("/effort low")
+  eq(chat.published[1].provider, "q")
+  eq(chat.sends("/compact"), { "chat.compaction.request" })
+  chat.sends("/compact")
+  chat.sends("a prompt")
+  waits("/model q org/large, /effort low, /compact")
+  eq(shown(chat), { "p", "m", "high", 1000, 2000, false })
+  -- Esc sends the prompt into the turn, and nothing else.
+  chat.press("escape")
+  eq(chat.wait(600), { "chat.steer" })
+  waits("/model q org/large, /effort low, /compact")
+  -- The model that is in use can be chosen again.
+  chat.sends("/model p m")
+  waits("/compact")
+  chat.sends("/model q org/large")
+
+  lead.answers("answer")
+  lead.ends()
+  chat.uses("q", "org/large", "low")
+  lead.compacts("by the user")
+  eq(shown(chat), { "q", "org/large", "low", 5000, false, false })
+  waits(nil)
+  chat.shows("manual · p/m")
+end
+
+do -- the provider refuses it, or is logged out: the one before stays, and nothing waits
   for _, how in ipairs { "refused", "logged out" } do
     local chat, lead = open()
-    answered(lead, "p", "m", 700)
+    answered(lead, 700)
+    lead.starts()
     chat.sends("/model q org/large")
     chat.hears { kind = "chat.auth.status", provider = "p", state = "login_required" }
     chat.hears { kind = "chat.auth.status", provider = "q", state = "login_in_progress" }
+    chat.shows("After this turn: /model q org/large")
     if how == "refused" then
       chat.hears { kind = "chat.model.set_failed", provider = "q", model = "org/large", error = "not in your plan" }
       chat.shows("not in your plan")
     else
       chat.hears { kind = "chat.auth.status", provider = "q", state = "login_required" }
     end
-    chat.hears { kind = "chat.model.set_ack", provider = "q", model = "org/large" }
+    assert(not chat.screen():find("After this turn", 1, true))
     eq(shown(chat), { "p", "m", "high", 1000, 2000, 700 }, how)
   end
 end
 
--- === Others who name a model ===
-
-local SAVED = { kind = "chat.model.set_ack", provider = "q", model = "org/large", selection_origin = "session_history", session_id = "s" }
-local function boots(chat, provider, model, effort)
-  chat.hears { kind = "chat.model.set_ack", provider = provider, model = model, reasoning_effort = effort,
-    selection_origin = "provider_boot" }
-end
-
-do -- a provider that starts, when nobody has chosen one
-  local chat = open()
-  boots(chat, "q", "org/large")
-  eq(chat.state.model, "m", "it is not the provider in use")
-  boots(chat, "p", "its default", "low")
-  eq(shown(chat), { "p", "its default", "low", false, false, false })
-  accepted(chat, "p", "m")
-  boots(chat, "p", "its default")
-  eq(chat.state.model, "m")
-end
-
-do -- the session that was opened had a model, and counts more than a provider that starts
-  local chat, lead = open()
-  chat.hears(SAVED)
-  eq(shown(chat), { "q", "org/large", false, 5000, false, false }, "it had no effort, so none is made up")
-  boots(chat, "q", "its default")
-  chat.hears { kind = "chat.models.listed", provider = "q", models = { "org/large" }, context_windows = { ["org/large"] = 6000 },
-    model_capabilities = { ["org/large"] = { reasoning = { default = "high" } } } }
-  eq(shown(chat), { "q", "org/large", false, 6000, false, false })
-  used(lead, "q", "org/large")
-  answered(lead, "q", "org/large", 900)
-  eq(chat.state.current_context_tokens, 900)
-  accepted(chat, "p", "m")
+do -- a session that is opened again had a model. Without an effort then, none is made up
+  local saved = T.open()
+  local lead = saved.lead()
+  saved.uses("q", "org/large")
+  answered(lead, 900)
+  local chat = T.reopen(saved.rows)
+  listed(chat)
+  eq(shown(chat), { "q", "org/large", false, 5000, false, 900 })
+  chat.uses("q", "org/large")
+  eq(shown(chat), { "q", "org/large", false, 5000, false, 900 })
+  chat.uses("p", "m")
   eq(chat.state.reasoning_effort, "high", "one that is chosen now has its default")
 end
 
-do -- what the person chose counts more than the session's
-  local chat = open()
-  chat.sends("/model p shared")
-  chat.hears(SAVED)
-  boots(chat, "p", "its default")
-  eq(chat.state.model, "m")
-  chat.hears { kind = "chat.model.set_ack", provider = "p", model = "shared" }
-  chat.hears(SAVED)
-  eq(chat.state.model, "shared")
-
-  chat = open()
-  chat.sends("/model p shared")
-  chat.hears { kind = "chat.model.set_failed", provider = "p", model = "shared", error = "not now" }
-  chat.hears(SAVED)
-  eq(chat.state.model, "org/large", "also after one was refused")
-end
-
--- === Reasoning effort ===
-
-do
+do -- the effort
   local chat = open()
   eq(chat.sends("/effort low"), { "chat.reasoning.set" })
   eq({ chat.published[1].effort, chat.published[1].provider }, { "low", "p" })
-  chat.hears { kind = "chat.reasoning.set_ack", provider = "p", effort = "low" }
+  chat.uses("p", "m", "low")
   chat.shows("m · low")
   chat.sends("/effort none")
-  chat.hears { kind = "chat.reasoning.set_ack", provider = "p", effort = "none" }
+  chat.uses("p", "m", "none")
   chat.shows("m · none")
   chat.hears { kind = "chat.models.listed", provider = "p", models = { "m" }, context_windows = { m = 1500 },
     model_capabilities = { m = { reasoning = { default = "high" } } } }

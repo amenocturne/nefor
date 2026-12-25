@@ -1,5 +1,6 @@
 -- The notices over the screen that go away by themselves, in `state.toasts`:
--- { id, text, level = "info" or "warn", started_at_ms, ttl_ms, turn_id }.
+-- { id, text, level = "info" or "warn", started_at_ms, ttl_ms, turn_id }. One with a `turn_id`
+-- ends with that turn of the lead.
 
 local common = require("frontend.chat.common")
 local clock = require("frontend.chat.clock")
@@ -17,8 +18,7 @@ function M.drop(state, field, value)
   return with(state, { toasts = kept })
 end
 
--- A toast replaces the one shown under the same id. One that belongs to a turn
--- ends with it.
+-- A toast replaces the one shown under the same id.
 function M.add(state, toast)
   state = M.drop(state, "id", toast.id)
   local toasts = {}

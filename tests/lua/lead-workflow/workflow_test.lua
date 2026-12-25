@@ -62,8 +62,8 @@ do -- what MAG is asked to run, and for whom
   T.fresh()
   local execute = T.apply("nested/deep/graph-name.mag").execute
   eq(execute.principal, "subagent")
-  eq(execute.parent_run_id, "chat-run")
-  eq(execute.conversation_id, "lead.run-tool:conversation")
+  eq(execute.parent_run_id, "lead")
+  eq(execute.conversation_id, "lead.tools:conversation")
   eq(execute.session_id, T.session_id)
   eq(execute.invocation_label, "nested/deep/graph-name.mag")
   eq(execute.run_name, "nested-deep-graph-na", "a name of at most 20 bytes")
@@ -74,7 +74,7 @@ end
 do -- the model is the one in use now; without a usable one nothing starts
   local asked
   T.fresh { resolve_model_snapshot = function(selection) asked = selection; return nil, "choose a model" end }
-  T.say("agentic-loop", { kind = "agentic_loop.model_in_use", provider = "provider", model = "chosen" })
+  T.say("mag-user", { kind = "lead.model_in_use", provider = "provider", model = "chosen" })
   local call = T.apply("a.mag")
   eq(asked.model, "chosen")
   eq(call.result().error, "mag apply: model snapshot resolver failed: choose a model")
@@ -122,7 +122,7 @@ do -- one that ends quickly is the result of the call, and the lead hears nothin
   T.after(3)
   T.ended(call.run_id, "completed", {})
   eq(#T.all("tool.result"), 1)
-  eq(T.told_lead(call.run_id), nil)
+  eq(T.told(call.run_id), nil)
   eq(T.last("chat.graph_result.append"), nil)
 end
 
@@ -135,7 +135,7 @@ for status, expected in pairs { failed = { "run_failed", "worker failed", "✗" 
   eq(result.error_code, expected[1])
   eq(result.status, status)
   eq(result.terminal.metadata.kept, true)
-  eq(T.told_lead(call.run_id), nil)
+  eq(T.told(call.run_id), nil)
 end
 
 do -- a slower one gives the call a receipt, and the lead its result when it has one
@@ -148,7 +148,7 @@ do -- a slower one gives the call a receipt, and the lead its result when it has
   T.clear()
   T.ended(call.run_id, "completed", { result = { text = "the answer" }, duration_ms = 432000 })
   eq(T.last("tool.result"), nil)
-  has(T.told_lead(call.run_id), "the answer")
+  has(T.told(call.run_id), "the answer")
   local shown = T.last("chat.graph_result.append")
   eq(shown.status, "success")
   eq(shown.invocation_label, "slow.mag")
@@ -212,7 +212,7 @@ do -- a failure, with how far each part got
   node("busy", "test", 2500)
   for _, id in ipairs { "compile", "test", "report" } do node("killed", id, 3000, "run_failed") end
   T.ended(call.run_id, "failed", { error = "test failed" })
-  local told = T.told_lead(call.run_id)
+  local told = T.told(call.run_id)
   has(told, "test failed")
   has(told, "\n⊗ build (2.0s active)\n  ⊗ test (0.5s active)\n⊗ report")
   eq(T.last("chat.graph_result.append").error, "test failed")
@@ -237,30 +237,29 @@ do -- what mag-status says of the nodes while they work, and one of another work
   local nodes = T.last("chat.graph_result.append").nodes
   eq(nodes[1].status, "done")
   eq(nodes[2].status, "done")
-  has(T.told_lead(call.run_id), "second (1.5s active)")
+  has(T.told(call.run_id), "second (1.5s active)")
 end
 
 do -- one that returned nothing says so, so that the lead doesn't make something up
   T.fresh()
   local call = T.start("a.mag")
   T.ended(call.run_id, "completed", {})
-  has(T.told_lead(call.run_id), "do not infer or fabricate findings")
+  has(T.told(call.run_id), "do not infer or fabricate findings")
   eq(T.last("chat.graph_result.append").status, "success")
 
   call = T.start("b.mag")
   T.ended(call.run_id, "failed", {})
-  has(T.told_lead(call.run_id), "mag run failed")
+  has(T.told(call.run_id), "mag run failed")
 end
 
-do -- a result too long to read at once is in a file, whole
+do -- a result too long to read at once is in a file too. How much of it the model reads, its node decides
   T.fresh()
   local call = T.start("long.mag")
   local long = ("S"):rep(40000)
   T.ended(call.run_id, "completed", { result = { text = long } })
-  local told = T.told_lead(call.run_id)
-  eq(#told <= 32 * 1024, true)
-  has(told, ("S"):rep(1000))
-  eq(T.read_file(told:match("Full output: ([^%]]+)%]")), long)
+  local _, told = T.told(call.run_id)
+  eq(told.text, long)
+  eq(T.read_file(told.output_path.value), long)
 end
 
 -- === Stopping ===
@@ -275,7 +274,12 @@ do -- a stop is answered when the workflow has ended, or nobody confirms it in t
   T.ended(run_id, "killed")
   eq(stop.result().output.canceled, true)
   eq(stop.result().output.status, "killed")
-  eq(T.told_lead(run_id), nil, "the lead that stopped it knows")
+  -- The lead counts the workflows that it still hears of, so it is told of this one too, before
+  -- its call has a result.
+  eq(T.told(run_id), "The workflow a was stopped with mag-terminate.")
+  local place = {}
+  for i, kind in ipairs(T.kinds()) do place[kind] = i end
+  eq(place["mag.deferred_reply"] < place["tool.result"], true)
   eq(T.ask("mag-terminate", { run_id = run_id }).status, "not_active")
 
   run_id = T.start("b.mag").run_id
@@ -283,7 +287,7 @@ do -- a stop is answered when the workflow has ended, or nobody confirms it in t
   T.after(30)
   has(stop.result().error, "timed out awaiting canonical terminal confirmation for " .. run_id)
   T.ended(run_id, "killed")
-  has(T.told_lead(run_id), "run killed")
+  eq(T.told(run_id), "The workflow b was stopped with mag-terminate.")
 
   run_id = T.start("c.mag").run_id
   stop = T.call("mag-terminate", { run_id = run_id })
@@ -292,7 +296,7 @@ do -- a stop is answered when the workflow has ended, or nobody confirms it in t
   eq(T.ask("mag-terminate", { run_id = "" }), "mag-terminate: run_id must not be empty")
 end
 
-do -- Esc and /stop reach the workflows that run in the background too, but not the lead's own program
+do -- when nefor ends, every workflow ends. The lead's own graph is not one of them
   T.fresh()
   local first, second = T.start("first.mag").run_id, T.start("second.mag").run_id
   T.say("nefor-tui", { kind = "chat.interrupt_all" })
@@ -302,10 +306,10 @@ do -- Esc and /stop reach the workflows that run in the background too, but not 
   eq(interrupts[2].run_id, second)
   eq(interrupts[1].terminate, true, "else its agent would go on and answer as if nothing had happened")
   T.ended(first, "failed", { error = "interrupted by user" })
-  has(T.told_lead(first), "interrupted by user")
+  has(T.told(first), "interrupted by user")
 end
 
-do -- those a person stops show in the chat, and don't start new work for the lead
+do -- those that the user stops show in the chat, and the lead hears who did that
   T.fresh()
   local runs = { T.start("first.mag").run_id, T.start("second.mag").run_id }
   stop_by_person()
@@ -314,68 +318,24 @@ do -- those a person stops show in the chat, and don't start new work for the le
     T.ended(run_id, "killed")
     eq(T.last("chat.graph_result.append").run_id, run_id)
     eq(T.last("chat.graph_result.append").error, "run killed")
-    eq(T.told_lead(run_id), nil)
-    eq(T.last("workflow.ended").interrupt, true)
+    local text, told = T.told(run_id)
+    eq(text, ("The user stopped the workflow %s."):format(run_id == runs[1] and "first" or "second"))
+    eq(told.stopped_by_user, true)
+    eq(T.last("workflow.ended").stopped_by_user, true)
   end
 end
 
--- === Requests ===
-
--- How a request ends whose workflow was stopped, by who did it and how it ended.
-for _, case in ipairs {
-  { by = "nobody", ended = "completed", status = "success" },
-  { by = "nobody", ended = "failed", status = "error" },
-  { by = "nobody", ended = "killed", status = "interrupted" },
-  { by = "agent", ended = "killed", status = "success" },
-  { by = "agent", ended = "failed", status = "error" },
-  { by = "person", ended = "killed", status = "interrupted" },
-  { by = "person, then agent", ended = "killed", status = "interrupted" },
-} do
+do -- everybody hears that one began before the agent has the receipt, and of its end
   T.fresh()
-  local turn = T.lead_turn("request")
   local run_id = T.start("a.mag").run_id
-  if case.by:find("person") then stop_by_person(run_id) end
-  if case.by:find("agent") then T.call("mag-terminate", { run_id = run_id }) end
-  T.ended(run_id, case.ended, { result = { text = "x" } })
-  turn.answer("answered")
-  local label = case.by .. ", " .. case.ended
-  eq(#T.all("agentic_loop.request_completed"), 1, label)
-  eq(T.last("agentic_loop.request_completed").status, case.status, label)
-end
-
-for _, first in ipairs { "lead", "workflow" } do -- it ends when both have
-  T.fresh()
-  local turn = T.lead_turn("request")
-  local run_id = T.start("a.mag").run_id
-  stop_by_person(run_id)
-  if first == "lead" then turn.answer("a receipt is not a result") else T.ended(run_id, "killed") end
-  eq(T.last("agentic_loop.request_completed"), nil)
-  if first == "lead" then T.ended(run_id, "killed") else turn.answer("x") end
-  eq(T.last("agentic_loop.request_completed").status, "interrupted")
-end
-
-do -- the workflow holds the request before the lead has the receipt, or the lead could end it
-  T.fresh()
-  T.lead_turn("request")
-  T.start("a.mag")
   local place = {}
   for i, kind in ipairs(T.kinds()) do place[kind] = i end
   eq(place["workflow.started"] < place["tool.result"], true)
-  eq(T.last("workflow.started").request_ids[1], "request")
-end
-
-do -- when a request fails, nothing more is done for it
-  T.fresh()
-  T.lead_turn("request")
-  local run_id = T.start("running.mag").run_id
-  local message = T.call_message("mag-apply", { file = "compiling.mag", content = "source" })
-  message.kind = "lead-workflow.tool.prepare"
-  T.say("tool-gate", message)
-  T.clear()
-  T.say("agentic-loop", { kind = "agentic_loop.request_failed", request_id = "request", error = { code = "x", message = "gone" } })
-  eq(T.last("mag.interrupt_run").run_id, run_id)
-  T.mag("loaded", { in_reply_to = message.id, artifact = T.READER, factory_approvals = T.approvals })
-  eq(T.last("tool.prepared"), nil)
+  T.ended(run_id, "completed", {})
+  for _, kind in ipairs { "workflow.started", "workflow.ended" } do
+    local said = T.last(kind)
+    T.same({ said.run_id, said.run_name, said.conversation_id }, { run_id, "a", "lead.tools:conversation" })
+  end
 end
 
 -- === Asking how they are doing ===
@@ -459,13 +419,14 @@ do -- it gets each result where its call was, however the workflow ended, and th
   eq(#replies, 3)
   for i, call in ipairs(calls) do
     eq(replies[i].id, call.capability_id)
-    eq(T.told_lead(call.run_id), nil)
+    eq(replies[i].node_id, "worker.run-tool.workflow_results")
+    eq(T.told(call.run_id), nil)
   end
   has(replies[1].value.before, "The MAG run you submitted earlier has finished")
   eq(#replies[1].value.text, 40005)
   eq(T.read_file(replies[1].value.output_path.value), replies[1].value.text)
   eq(replies[2].value.text, "worker failed")
-  eq(replies[3].value.text, "run killed")
+  has(replies[3].value.before, "was stopped with mag-terminate")
   eq(T.last("chat.graph_result.append"), nil)
 
   local quick = T.apply("quick.mag", { by = worker })
@@ -474,10 +435,9 @@ do -- it gets each result where its call was, however the workflow ended, and th
   eq(#T.all("mag.deferred_reply"), 3, "it doesn't get a quick one twice")
 end
 
-do -- it has ended before the result came: that is an error of the request, said once
+do -- it has ended before the result came: the user hears that once, and not what the result was
   for _, order in ipairs { "it was gone", "MAG refused the result" } do
     outer()
-    local turn = T.lead_turn("request")
     local parent = T.start("parent.mag", { program = T.program { { "worker.run-tool", "stub" } } }).run_id
     local child = T.start("child.mag", { by = T.worker(parent) })
     if order == "it was gone" then T.ended(parent, "completed", {}) end
@@ -485,13 +445,21 @@ do -- it has ended before the result came: that is an error of the request, said
     local refusal = { id = child.capability_id, accepted = false }
     if order ~= "it was gone" then T.mag("deferred_reply_received", refusal) end
     T.mag("deferred_reply_received", refusal)
-    eq(#T.all("mag.deferred_reply"), order == "it was gone" and 0 or 1)
+    eq(T.told(child.run_id, parent) == nil, order == "it was gone")
     eq(#T.all("chat.error.append"), 1, order)
-    eq(T.last("chat.error.append").title, "Detached result undeliverable")
+    eq(T.last("chat.error.append").title, "The result of a workflow is lost")
     eq(json.encode(T.last("chat.error.append")):find("secret", 1, true), nil)
-    eq(T.last("workflow.completion_undeliverable").error.run_id, child.run_id)
-    turn.answer("x")
+    eq(T.last("chat.error.append").message, "Nobody hears how child ended: the agent that started it has ended")
   end
+end
+
+do -- a step that isn't an agent has no place for a result that comes later
+  outer()
+  local by = T.worker(LATER.run_id)
+  by.is_no_agent = true
+  local child = T.start("child.mag", { by = by }).run_id
+  T.ended(child, "completed", { result = { text = "x" } })
+  eq(T.last("chat.error.append").message, "Nobody hears how child ended: it was started by a step that isn't an agent")
 end
 
 for _, by in ipairs { "agent", "person" } do -- nobody misses the result when it was stopped on purpose
@@ -500,7 +468,7 @@ for _, by in ipairs { "agent", "person" } do -- nobody misses the result when it
   if by == "agent" then T.call("mag-terminate", { run_id = LATER.run_id }) else stop_by_person(LATER.run_id) end
   T.ended(LATER.run_id, "killed")
   T.ended(child, "completed", { result = { text = "late" } })
-  eq(T.last("mag.deferred_reply"), nil)
+  eq(T.told(child, LATER.run_id), nil)
   eq(T.last("chat.error.append"), nil)
 end
 
@@ -508,28 +476,23 @@ end
 
 do -- MAG is gone: every call that waits ends, and nothing new starts
   T.fresh()
-  local turn = T.lead_turn("request")
   local background = T.start("background.mag").run_id
   local finished = T.start("finished.mag").run_id
   T.ended(finished, "completed", { result = { text = "the last thing MAG said" } })
   local starting, judged = T.apply("starting.mag"), T.prepare("judged.mag")
   local compiling = T.call("mag-preview", { file = "judged.mag" })
   local stop = T.call("mag-terminate", { run_id = background })
-  turn.answer("x")
   for _, reason in ipairs { "MAG process disappeared", "again" } do
-    T.say("example-agent", { kind = "agentic_loop.mag_lost", message = reason })
+    T.say("example-agent", { kind = "lead.mag_lost", message = reason })
   end
   eq(starting.result().error, "mag: authority lost: MAG process disappeared")
   eq(compiling.result().error, "mag: authority lost: MAG process disappeared")
   eq(stop.result().error, "mag-terminate: MAG authority was lost before terminal confirmation")
-  local ended = T.last("agentic_loop.request_completed")
-  eq(ended.error.code, "mag_authority_lost")
-  eq(ended.error.outcome, "unknown")
   eq(T.run(judged).execute, nil)
   has(judged.result().error, "MAG execution authority was lost after this call was prepared; the workflow was not started")
   T.ended(background, "completed", {})
   eq(T.ask("mag-status", { run_id = finished }).run.status, "completed")
-  has(T.told_lead(finished), "the last thing MAG said")
+  has(T.told(finished), "the last thing MAG said")
   local run = T.ask("mag-status", { run_id = background }).run
   eq(run.status, "unknown")
   eq(run.error, "MAG process disappeared")

@@ -11,28 +11,29 @@ local function id() return choose { "a", "b", "c", "d" } end
 -- Few ids, so that many entries share one.
 local function some_entry()
   return choose {
-    function() return with(Entry.answer(id(), choose { "one", "two" }), { streaming = math.random(2) == 1 }) end,
-    function() return with(Entry.user("text"), { message_id = id() }) end,
-    function() return with(Entry.user("text"), { unrecorded = choose { "sent", "queued" } }) end,
+    function() return with(Entry.answer(id()), { streaming = math.random(2) == 1 }) end,
+    function() return with(Entry.user("text"), { place = math.random(4) }) end,
+    function() return with(Entry.user("text"), { unread = choose { "sent", "queued" } }) end,
     function() return with(Entry.tool_call(id(), 1), { output = math.random(2) == 1 and "done" or nil }) end,
     function() return Entry.agents_md { path = "p", text = "t", notice_id = id() } end,
+    function() return Entry.compaction(choose { "pending", "failed" }, { request_id = id() }) end,
     function() return Entry.system("line") end,
   }()
 end
 
-local function running(entry) return entry.kind == "tool_call" and entry.output == nil and not entry.abandoned end
 local function has(field) return function(entry, value) return entry[field] == value end end
 local SEARCHES = {
-  { "message", has("message_id"), "a", "b" },
-  { "answer", function(entry, turn) return entry.role == "assistant" and entry.turn_id == turn end, "one", "two" },
+  { "prompt", has("place"), 1, 2 },
+  { "answer", function(entry, request) return entry.role == "assistant" and entry.request_id == request end, "a", "b" },
   { "tool call", function(entry, call) return entry.kind == "tool_call" and entry.id == call end, "a", "b" },
   { "notice", has("notice_id"), "a", "b" },
   { "streaming", function(entry) return entry.role == "assistant" and entry.streaming end },
-  { "said", function(entry) return entry.role == "assistant" or entry.role == "user" end },
+  { "compaction", function(entry, request) return entry.kind == "compaction" and entry.request_id == request end, "a", "b" },
+  { "compacting", function(entry) return entry.kind == "compaction" and entry.status == "pending" end },
   { "tool call", function(entry) return entry.kind == "tool_call" end },
-  { "running", running },
-  { "sent", function(entry) return entry.unrecorded == "sent" end },
-  { "queued", function(entry) return entry.unrecorded == "queued" end },
+  { "running", function(entry) return entry.kind == "tool_call" and entry.output == nil end },
+  { "sent", function(entry) return entry.unread == "sent" end },
+  { "queued", function(entry) return entry.unread == "queued" end },
 }
 
 local function check(entries, expected)
@@ -59,20 +60,23 @@ end
 math.randomseed(1)
 local entries, expected = entry_list.new(), {}
 for _ = 1, 3000 do
-  local change, place = math.random(10), #expected > 0 and math.random(#expected)
-  if not place or change <= 4 then
+  local change, place = math.random(100), #expected > 0 and math.random(#expected)
+  if not place or change <= 45 then
     local entry = some_entry()
     entries:push(entry)
     table.insert(expected, entry)
-  elseif change <= 7 then
+  elseif change <= 70 then
     -- The same entry with something new, or another one.
-    local entry = change == 5 and some_entry()
-      or with(expected[place], choose { { streaming = NONE }, { output = "done" }, { abandoned = true }, { message_id = id() } })
+    local entry = change <= 55 and some_entry()
+      or with(expected[place], choose { { streaming = NONE }, { output = "done" }, { place = math.random(4) } })
     entries:replace(place, entry)
     expected[place] = entry
-  else
+  elseif change <= 99 then
     entries:remove(place)
     table.remove(expected, place)
+  else
+    entries:cut(place)
+    for last = #expected, place, -1 do table.remove(expected, last) end
   end
   check(entries, expected)
 end

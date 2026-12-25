@@ -4,7 +4,7 @@
 -- This is the whole list. A field that starts as nil is there only while what it
 -- stands for is, and `NONE` in a change clears it.
 
-local conversations = require("frontend.chat.conversations")
+local new_histories = require("libs.conversation-history").new
 local new_entries = require("frontend.chat.entry_list").new
 
 local M = {}
@@ -29,13 +29,14 @@ function M.new(fields)
     tool_displays = {},          -- how each tool's calls are shown, by tool name
 
     -- === The conversation ===
-    conversations = conversations.new(), -- the chat's own copy of them all
-    active_turn_id = nil,
-    turn_discarded_assistant = nil, -- an answer of the turn was taken back
+    conversation_id = nil,       -- the lead's, once it has one
+    histories = new_histories(), -- the chat's own copy of it, which is changed in place
+    active_turn_id = nil,        -- the turn of the lead that runs
+    request = nil,               -- what its model is asked now: { id, usage }
+    failure_passes = nil,        -- its last request failed, and can go well when asked again
     awaiting_answer = false,     -- something was sent and nothing has come back yet
     turn_started_at = nil,       -- when it was sent, for the time beside [thinking...]
-    rewind_request_id = nil,     -- asked to go back to an earlier prompt, and not answered yet
-    rewind_notice = nil,         -- the line under the input about it
+    rewind_notice = nil,         -- the line under the input after going back to an earlier prompt
 
     -- === The input ===
     input_value = "",
@@ -48,11 +49,10 @@ function M.new(fields)
     provider = nil,
     model = nil,
     reasoning_effort = nil,
-    pending_model_selection = nil, -- chosen, and not confirmed by the provider yet
-    model_selected_by_user = nil,  -- whose choice the model is
-    model_from_history = nil,
+    model_from_history = nil,    -- whether a saved session has said which one it is
+    pending = {},                -- what the next turn will have: { provider, model, effort } that
+                                 -- were chosen, and `compaction` once /compact was asked for
     providers = {},              -- what each provider reported, by name
-    last_turn_model = nil,       -- shown when no model is known
     max_tokens = nil,            -- the size of the model's context
     max_context_tokens = nil,    -- the largest it can be set to
     current_context_tokens = nil, -- how much of it the last answer used

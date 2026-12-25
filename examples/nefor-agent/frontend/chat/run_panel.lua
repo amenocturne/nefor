@@ -40,12 +40,16 @@ local function in_creation_order(all)
   return list
 end
 
--- An agent that waits for its workflows is idle, and would look finished.
+-- An agent that waits for its workflows is idle, and would look finished. The lead's graph waits
+-- for the user, and that would look like work.
 local function mark_waiting(run, nodes)
   for _, node in ipairs(nodes) do
     local ids = {}
     for i, member in ipairs(node.members) do ids[i] = member.id end
-    if node.status == "done" and inspector_state.waits(run, ids) then node.status = "waiting" end
+    local for_user = #ids == 1 and runs.has_user(node.members[1].node)
+    if node.status == "done" and inspector_state.waits(run, ids) or node.status == "running" and for_user then
+      node.status = "waiting"
+    end
     mark_waiting(run, node.children)
   end
 end
@@ -60,7 +64,7 @@ end
 
 -- An agent that has been silent for long may still be working, or not.
 local function stale_text(node, now_ms)
-  if #node.members ~= 1 then return nil end
+  if #node.members ~= 1 or node.status == "waiting" then return nil end
   local actor = node.members[1].node
   local silent = now_ms - actor.last_activity_ms
   if actor.status == "working" and silent >= inspector_state.STALE_MS then
