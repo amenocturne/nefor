@@ -155,8 +155,8 @@ do
   -- What is written of the last answer.
   local function shown()
     local entries = require("frontend.chat.entries")
-    local answer = chat.state.entries[#chat.state.entries]
-    return table.concat(T.texts(entries.render(chat.state, answer, #chat.state.entries)), "\n")
+    local place = chat.state.entries:count()
+    return table.concat(T.texts(entries.render(chat.state, chat.state.entries.list[place], place)), "\n")
   end
 
   lead.add("turn_started", { turn_id = "turn", run_id = "run" })
@@ -261,6 +261,43 @@ for _, workflow in ipairs { false, true } do
   eq(again.sends("next"), { "chat.input.submit" })
 end
 
+do -- entries go away and move while others change
+  local chat = T.open()
+  local lead = chat.lead()
+  local function says(text)
+    lead.add("content_chunk_appended", { message_id = "answer", chunk = { kind = "text", data = text } })
+  end
+  chat.sends("lost")
+  local lost = chat.published[1].submission_id
+  lead.add("turn_started", { turn_id = "turn", run_id = "run" })
+  lead.message("prompt", "user", "typed elsewhere", { turn_id = "turn" })
+  lead.add("message_started", { message_id = "calls", role = "assistant", turn_id = "turn" })
+  lead.call("calls", "slow")
+  lead.add("message_completed", { message_id = "calls" })
+  lead.add("message_started", { message_id = "answer", role = "assistant", turn_id = "turn" })
+  says("half ")
+  chat.sends("queued")
+  local queued = chat.published[1].submission_id
+  chat.hears { kind = "chat.error.append", title = "e", message = "m", non_terminal = true }
+  eq(chat.lines(), { "> (sent) lost", "> typed elsewhere", "read...", "half ...", "> (queued) queued", "error: e: m" })
+
+  -- The first entry goes, and all others move up.
+  chat.hears { kind = "agentic_loop.request_completed", request_id = lost, status = "error", error = { code = "lead_run_ended" } }
+  says("an ")
+  lead.add("tool_result_recorded", { exchange_id = "x:slow", result = "found" })
+  local rest = { "> typed elsewhere", "read: found", "half an ...", "> (queued) queued", "error: e: m",
+    "error: Lead unavailable: Lead host has ended; open a new session" }
+  eq(chat.lines(), rest)
+
+  -- The queued prompt is taken: it goes to the end.
+  lead.message("next", "user", "queued", { submission_ids = { queued } })
+  says("answer")
+  lead.add("message_completed", { message_id = "answer" })
+  table.remove(rest, 4)
+  rest[3], rest[6] = "half an answer", "> queued"
+  eq(chat.lines(), rest)
+end
+
 -- Going back to a prompt.
 do
   local chat = T.open()
@@ -286,6 +323,7 @@ do
   eq({ asked.message_id, asked.expected_head }, { "typed", "reply" })
   lead.rewind("typed")
   eq(chat.lines(), { "> first", "answer" })
+  eq({ chat.state.entries:find("message", "reply") }, {}, "what was left behind isn't found any more")
   eq({ chat.state.input_value, chat.state.current_context_tokens, chat.entry("answer").duration_ms }, { "second\nline", 30, 42 })
   chat.shows("Rewound")
   local reopened = T.reopen(chat.rows)

@@ -58,7 +58,7 @@ assert(sent[1].kind == chat.submitted.kind and sent[1].text == " /stop " and sen
 assert(sent[2].kind == chat.nudged.kind and sent[2].text == " café\n " and not sent[2].submission_id)
 assert(sent[3].kind == account_usage.query.kind and sent[3].usage_ids[1] == "quota")
 assert(commands.popup.usage_ids[1] == "quota")
-local pending = assert(commands.entries[1])
+local pending = assert(commands.entries.list[1])
 assert(pending.status == "pending" and sent[4].trigger == "manual")
 assert(sent[4].submission_id == assert(pending.submission_id))
 assert(sent[5].kind == chat.cancel_requested.kind)

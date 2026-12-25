@@ -6,9 +6,10 @@ local M = {}
 
 -- === Changing the state ===
 --
--- Nothing in the state is changed in place, so the screen before a message and the one
--- after it can be compared. `with(state, { focus = "prompt", popup = NONE })` is a copy
--- with another focus and no popup.
+-- Nothing in the state is changed in place, so the one before a message and the one after it
+-- can be compared. `with(state, { focus = "prompt", popup = NONE })` is a copy with another
+-- focus and no popup. Only what grows with the session is too long to be copied each time: the
+-- conversations and the entries of the transcript.
 
 M.NONE = {}
 

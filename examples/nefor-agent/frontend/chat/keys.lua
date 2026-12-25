@@ -36,13 +36,9 @@ end
 
 local function toggle_raw(_msg, state)
   if not state.expanded_details then return state, {} end
-  for i = #state.entries, 1, -1 do
-    local entry = state.entries[i]
-    if entry.kind == "tool_call" then
-      return with(state, { raw_tool_id = state.raw_tool_id == entry.id and NONE or entry.id }), {}
-    end
-  end
-  return state, {}
+  local _, call = state.entries:find("tool call")
+  if not call then return state, {} end
+  return with(state, { raw_tool_id = state.raw_tool_id == call.id and NONE or call.id }), {}
 end
 
 local function open_help(_msg, state)

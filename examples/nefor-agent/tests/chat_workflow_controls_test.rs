@@ -13,6 +13,16 @@ fn transcript() {
 }
 
 #[test]
+fn entries() {
+    run("entry_list_test.lua");
+}
+
+#[test]
+fn long_sessions() {
+    run("long_session_test.lua");
+}
+
+#[test]
 fn input() {
     run("input_test.lua");
 }

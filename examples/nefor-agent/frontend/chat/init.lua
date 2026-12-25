@@ -9,7 +9,8 @@
 --                    queued_input.lua             what was sent, and not recorded yet
 --   the conversation conversation.lua             what a change of it does
 --                    conversations.lua            the chat's own copy of them all
---   the transcript   entry.lua, transcript.lua    what is in it, and its changes
+--   the transcript   entry.lua, entry_list.lua    what is in it
+--                    transcript.lua               its changes
 --                    entries.lua                  how it is drawn
 --                    tool_presentation.lua, raw_selector.lua    tool calls in it
 --   workflows        runs.lua                     what is known of each

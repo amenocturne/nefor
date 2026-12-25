@@ -5,6 +5,7 @@
 -- stands for is, and `NONE` in a change clears it.
 
 local conversations = require("frontend.chat.conversations")
+local new_entries = require("frontend.chat.entry_list").new
 
 local M = {}
 
@@ -21,8 +22,7 @@ function M.new(fields)
     broken = nil,                -- it was opened, but could not be shown: only quitting is left
 
     -- === The transcript (entry.lua, transcript.lua) ===
-    entries = {},
-    in_flight = nil,             -- the place of the entry an answer streams into
+    entries = new_entries(),     -- a list that is changed in place (entry_list.lua)
     held_graph_results = {},     -- results of workflows that wait for the turn to end
     expanded_details = false,    -- Ctrl+O: tool calls and reasoning in full
     raw_tool_id = nil,           -- the call shown raw

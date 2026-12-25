@@ -11,6 +11,7 @@ local context_usage = require("nefor.context_usage")
 local common = require("frontend.chat.common")
 local conversations = require("frontend.chat.conversations")
 local Entry = require("frontend.chat.entry")
+local new_entries = require("frontend.chat.entry_list").new
 local prompt = require("frontend.chat.prompt")
 local queued_input = require("frontend.chat.queued_input")
 local toasts = require("frontend.chat.toasts")
@@ -34,13 +35,12 @@ local function belongs_to_next(entry)
 end
 
 function on.active_changed(state)
-  local kept = {}
-  for _, entry in ipairs(state.entries) do
-    if belongs_to_next(entry) then kept[#kept + 1] = entry end
+  local kept = new_entries()
+  for _, entry in state.entries:each() do
+    if belongs_to_next(entry) then kept:push(entry) end
   end
   return with(state, {
     entries = kept,
-    in_flight = NONE,
     active_turn_id = NONE,
     current_context_tokens = NONE,
     raw_tool_id = NONE,
@@ -52,7 +52,7 @@ end
 -- The actions that follow draw the whole conversation again.
 function on.snapshot_reset(state)
   return with(transcript.stop_running(state), {
-    entries = {},
+    entries = new_entries(),
     held_graph_results = {},
     current_context_tokens = NONE,
     raw_tool_id = NONE,
@@ -65,7 +65,6 @@ function on.rewind_restored(state, action)
     rewind_request_id = NONE,
     rewind_notice = "Rewound to before this prompt — edit and send to continue",
     awaiting_answer = false,
-    in_flight = NONE,
     active_turn_id = NONE,
   })
 end
@@ -139,7 +138,7 @@ end
 -- answer, which must then not get an empty one.
 function on.message_discarded(state, action)
   local without = transcript.discard_message(state, action.message_id)
-  if without == state then return state end
+  if not without then return state end
   return with(without, { turn_discarded_assistant = true })
 end
 
@@ -207,7 +206,7 @@ end
 
 -- Put the turn's model and time under its last answer.
 local function set_stats(state, turn_id, terminal)
-  local index, answer = transcript.answer_of_turn(state, turn_id)
+  local index, answer = state.entries:find("answer", turn_id)
   return index and transcript.replace(state, index, with(answer, Entry.stats(terminal))) or state
 end
 
@@ -226,8 +225,8 @@ local function end_turn(state, turn_id, terminal)
   -- A turn that never answered gets an empty answer to carry them, unless its answer was
   -- taken back: the reason that follows says enough.
   local needs_answer = (stats.model or stats.duration_ms) and not state.turn_discarded_assistant
-    and not transcript.answer_of_turn(state, turn_id)
-  if state.in_flight or needs_answer then state = transcript.finish_answer(state, nil, turn_id, stats) end
+    and not state.entries:find("answer", turn_id)
+  if transcript.is_streaming(state) or needs_answer then state = transcript.finish_answer(state, nil, turn_id, stats) end
   state = transcript.stop_running(set_stats(state, turn_id, terminal))
   return with(state, { active_turn_id = NONE, turn_discarded_assistant = NONE })
 end
@@ -253,7 +252,7 @@ end
 
 -- The compaction still shown as running that `is_it` accepts, and its place.
 local function pending_compaction(state, is_it)
-  for index, entry in ipairs(state.entries) do
+  for index, entry in state.entries:each() do
     if entry.kind == "compaction" and entry.status == "pending" and is_it(entry) then return index, entry end
   end
 end
@@ -324,8 +323,7 @@ end
 -- ended with, or its rows one by one with workflow results between them.
 
 function M.show_saved(state, saved)
-  state = carry_out(with(state, { conversations = saved }), conversations.saved_conversation(saved))
-  return with(state, { entries = transcript.nothing_running(state.entries) })
+  return transcript.nothing_runs(carry_out(with(state, { conversations = saved }), conversations.saved_conversation(saved)))
 end
 
 -- One row of a saved session, on a state of its own: nothing shows yet.
@@ -339,13 +337,12 @@ end
 -- Show what the replayed rows add up to. They can end in the middle of a turn, which is not
 -- made active again.
 function M.show_replayed_rows(state, staged)
-  staged = transcript.show_held_results(staged)
+  staged = transcript.nothing_runs(transcript.show_held_results(staged))
   return with(state, {
-    entries = transcript.nothing_running(staged.entries),
+    entries = staged.entries,
     conversations = staged.conversations,
     current_context_tokens = staged.current_context_tokens or NONE,
     awaiting_answer = false,
-    in_flight = NONE,
     active_turn_id = NONE,
     turn_started_at = NONE,
   })

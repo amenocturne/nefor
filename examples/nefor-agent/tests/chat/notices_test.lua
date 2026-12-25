@@ -50,7 +50,7 @@ do -- a mistake in how an entry is drawn costs that entry, and is reported once
   for i, title in ipairs { "before", {}, "after" } do
     state = spec.update(state, { kind = "chat.error.append", title = i == 2 and "replaced below" or title, message = "fine" })
   end
-  state.entries[2] = { role = "system", kind = "error", title = {}, message = "broken" }
+  state.entries:replace(2, { role = "system", kind = "error", title = {}, message = "broken" })
   local reported = {}
   for _ = 1, 2 do
     local screen = nefor.json.encode(spec.view(state, function(reason) reported[#reported + 1] = reason end))
@@ -119,7 +119,7 @@ do -- /compact shows at once. The lead's loop may refuse it, and then says which
   chat.hears { kind = "chat.compaction.failed", submission_id = "another", message = "no" }
   chat.hears { kind = "chat.compaction.failed", submission_id = ids[2], message = "already in progress" }
   eq(chat.lines(), { "compaction pending", "compaction failed" })
-  eq(chat.state.entries[2].display_summary, "already in progress")
+  eq(chat.state.entries.list[2].display_summary, "already in progress")
   lead.message("m", "user", "hello")
   local request = lead.compact("request", 1)
   eq(chat.lines(), { "compaction pending", "compaction failed", "> hello" })
@@ -129,7 +129,7 @@ do -- /compact shows at once. The lead's loop may refuse it, and then says which
   lead.add("context_compaction_failed", lead.failed(request))
   eq(chat.lines()[1], "compaction interrupted")
   chat.shows("context compaction interrupted · manual · p/m")
-  assert(chat.state.entries[1].display_summary:find("cancelled", 1, true))
+  assert(chat.state.entries.list[1].display_summary:find("cancelled", 1, true))
 end
 
 do -- the instruction files the lead read, each once, also in a session that is opened again

@@ -20,6 +20,7 @@ local prompt = require("frontend.chat.prompt")
 local queued_input = require("frontend.chat.queued_input")
 local quit = require("frontend.chat.quit")
 local run_panel = require("frontend.chat.run_panel")
+local is_streaming = require("frontend.chat.transcript").is_streaming
 local STYLE = common.STYLE
 local text = common.text
 
@@ -46,7 +47,7 @@ end
 
 local function visible_entries(state)
   local visible = {}
-  for _, entry in ipairs(state.entries) do
+  for _, entry in state.entries:each() do
     if not entries.is_hidden(state, entry) and entry.unrecorded ~= "queued" then visible[#visible + 1] = entry end
   end
   return visible
@@ -63,7 +64,7 @@ end
 
 local function transcript(state, banner, failed)
   local shown = visible_entries(state)
-  local answering = state.in_flight ~= nil
+  local answering = is_streaming(state)
   local list = chat_widget.view {
     key = "transcript",
     entries = shown,

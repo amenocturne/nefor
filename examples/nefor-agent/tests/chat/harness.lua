@@ -186,17 +186,17 @@ function T.open(opening, given)
 
   function chat.lines()
     local out = {}
-    for _, entry in ipairs(chat.state.entries) do out[#out + 1] = line(entry) end
+    for _, entry in chat.state.entries:each() do out[#out + 1] = line(entry) end
     return out
   end
 
   function chat.busy()
     local state = chat.state
-    return state.awaiting_answer or state.in_flight ~= nil or state.active_turn_id ~= nil
+    return state.awaiting_answer or state.entries:find("streaming") ~= nil or state.active_turn_id ~= nil
   end
 
   function chat.entry(id)
-    for _, entry in ipairs(chat.state.entries) do
+    for _, entry in chat.state.entries:each() do
       if entry.id == id or entry.message_id == id or entry.run_id == id then return entry end
     end
   end

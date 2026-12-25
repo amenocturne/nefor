@@ -154,7 +154,7 @@ end
 local function send(state, text, limits)
   local submission_id = next_submission_id()
   local prompt = at_path.expand(text, limits.mentioned_file_bytes)
-  local busy = state.awaiting_answer or state.in_flight ~= nil
+  local busy = state.awaiting_answer or transcript.is_streaming(state)
   local next_state = taken(queued_input.submit(state, { id = submission_id, text = prompt }, busy), {
     prompt_history = remember(state.prompt_history, text, limits.remembered_prompts),
     history_cursor = NONE,

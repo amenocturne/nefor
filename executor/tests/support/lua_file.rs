@@ -1,11 +1,31 @@
 //! Runs a Lua test file in a Lua state of its own.
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 
-use mlua::Lua;
+use mlua::{Function, HookTriggers, Lua, VmState};
 
 #[path = "../../../tests/mag_checkout.rs"]
 pub(crate) mod mag_checkout;
+
+/// Calls `work` and says how many instructions Lua ran for it, in thousands. Unlike the time,
+/// that is the same on a busy machine.
+fn instructions(lua: &Lua, work: Function) -> mlua::Result<u64> {
+    let count = Arc::new(AtomicU64::new(0));
+    let counted = count.clone();
+    lua.set_hook(
+        HookTriggers::new().every_nth_instruction(1000),
+        move |_, _| {
+            counted.fetch_add(1, Ordering::Relaxed);
+            Ok(VmState::Continue)
+        },
+    );
+    let done = work.call::<()>(());
+    lua.remove_hook();
+    done?;
+    Ok(count.load(Ordering::Relaxed))
+}
 
 /// `file` is a path in `tests/lua`. The file finds the libraries and the example
 /// config, `nefor.json`, `nefor.fs` with an empty data folder, and an engine
@@ -33,6 +53,9 @@ pub(crate) fn run(file: &str) {
         .unwrap();
     globals
         .set("_mag_checkout", mag_checkout::root().display().to_string())
+        .unwrap();
+    globals
+        .set("_instructions", lua.create_function(instructions).unwrap())
         .unwrap();
     lua.load(
         r#"

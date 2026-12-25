@@ -17,9 +17,7 @@ local NONE = common.NONE
 
 local M = {}
 
-local function find(state, unrecorded)
-  return transcript.find_last(state, function(entry) return entry.unrecorded == unrecorded end)
-end
+local function find(state, unrecorded) return state.entries:find(unrecorded) end
 
 local function holding(unrecorded, submissions)
   local texts = {}
@@ -98,7 +96,7 @@ function M.reject(state, id)
   if without then return without end
   without = without_submission(state, "sent", id)
   if not without then return nil end
-  if find(without, "sent") or state.active_turn_id or state.in_flight then return without end
+  if find(without, "sent") or state.active_turn_id or transcript.is_streaming(state) then return without end
   return with(without, { awaiting_answer = false, turn_started_at = NONE })
 end
 
