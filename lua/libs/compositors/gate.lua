@@ -139,6 +139,7 @@ function M.new(name, command, opts)
 
   local READ_BY_GATE = {
     [ADVERTISE] = true, [INVOKE] = true, [tool_protocol.addressed(name, tool_protocol.cancel).kind] = true,
+    [tool_protocol.addressed(name, tool_protocol.kill).kind] = true,
     [tool_protocol.set_mode.kind] = true, [permission_decided.kind] = true,
     -- What the tools answer.
     [tool_protocol.prepared.kind] = true, [tool_protocol.stream.kind] = true, [tool_protocol.result.kind] = true,

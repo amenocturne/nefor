@@ -111,6 +111,7 @@ impl Gate {
                 self.calls.invoke(id, body, &self.registry, self.mode)
             }
             ("tool-gate.tool.cancel", Some(id)) => self.calls.cancel(id),
+            ("tool-gate.tool.kill", Some(id)) => self.calls.kill(id),
             ("tool.prepared", Some(id)) => self.calls.prepared(id, body, self.mode),
             ("tool.permission_response", Some(id)) => self.calls.answered(id, body),
             ("tool.stream", Some(id)) => self.calls.stream(id, body),

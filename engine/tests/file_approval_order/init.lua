@@ -154,9 +154,9 @@ end
 local function finish()
   emit { kind = "test.finish" }
 end
-local cancel_heard = false
+local kill_heard = false
 local function approve_after_kill()
-  if not killed or (holds_verdict and not cancel_heard) then return end
+  if not killed or (holds_verdict and not kill_heard) then return end
   canceled = true
   for _, verdict in ipairs(delayed_approvals) do
     for _ = 1, 2 do
@@ -168,8 +168,8 @@ local function approve_after_kill()
   approve()
   emit { kind = "tool-gate.set_mode", mode = "safe" }
 end
-local function finish_cancel()
-  if killed and drained and source_dispatches == (CASE == "cancel-first" and 0 or 1) and native_results == source_dispatches
+local function finish_killed()
+  if killed and drained and source_dispatches == (CASE == "kill-first" and 0 or 1) and native_results == source_dispatches
       and (source_dispatches == 0 or detached) then finish() end
 end
 actor.spawn { name = "test-driver", receive_msg = function(entry)
@@ -200,8 +200,8 @@ actor.spawn { name = "test-driver", receive_msg = function(entry)
       end
     else
       popup = b
-      if CASE ~= "cancel-first" then approve() end
-      if CASE == "cancel-first" then kill() end
+      if CASE ~= "kill-first" then approve() end
+      if CASE == "kill-first" then kill() end
     end
   elseif b.kind == "basic-tools.file.execute" then
     if CASE == "approval-first" and not b.test_duplicate then
@@ -222,16 +222,16 @@ actor.spawn { name = "test-driver", receive_msg = function(entry)
   elseif b.kind == "test.detached" then
     detached = true
     release_results()
-    finish_cancel()
+    finish_killed()
   elseif b.kind == "conversation.fact.recorded" then
     if b.event.kind == "tool_result_recorded" or b.event.kind == "tool_error_recorded" then witness(b) end
   elseif b.kind == "tool.file_allowed" then
     witness(b)
     if holds_verdict then kill() end
-  elseif b.kind == "tool-gate.tool.cancel" then
+  elseif b.kind == "tool-gate.tool.kill" then
     witness(b)
-    -- MAG passes a cancel on once it knows of it itself.
-    cancel_heard = true
+    -- MAG passes a kill on once it knows of it itself.
+    kill_heard = true
     if holds_verdict then approve_after_kill() end
   elseif b.kind == "action.request"
       or b.kind == "tool-gate.tool.invoke" or b.kind == "basic-tools.tool.prepare"
@@ -245,7 +245,7 @@ actor.spawn { name = "test-driver", receive_msg = function(entry)
       sibling_settled = true
       release_invalid_edit()
     end
-    if popup and b.id == popup.id and b.error == "tool invocation canceled" then
+    if popup and b.id == popup.id and b.error == "tool `write_file` was not run: its caller was stopped" then
       canceled = true
       -- Duplicate allow (or stale first allow), then a gate FIFO barrier.
       approve()
@@ -253,7 +253,7 @@ actor.spawn { name = "test-driver", receive_msg = function(entry)
     end
   elseif b.kind == "tool-gate.mode_changed" and canceled then
     drained = true
-    finish_cancel()
+    finish_killed()
   elseif b.kind == "tool-gate.mode_changed" and not mode_ready and b.mode == MODE then
     witness(b)
     mode_ready = true
@@ -261,12 +261,12 @@ actor.spawn { name = "test-driver", receive_msg = function(entry)
     witness(b)
     if b.status == "killed" or (CASE == "interrupt-first" and b.status == "failed") then
       killed = true
-      if CASE ~= "cancel-first" then approve_after_kill() end
-      finish_cancel()
+      if CASE ~= "kill-first" then approve_after_kill() end
+      finish_killed()
     else finish() end
   elseif b.kind == "test.native_seen" then
     native_results = native_results + 1
-    finish_cancel()
+    finish_killed()
   elseif b.kind == "test.finish" then
     nefor.engine.exit(0)
   elseif b.kind == "actor.handler_failed" or b.kind == "mag.error" then

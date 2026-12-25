@@ -102,9 +102,12 @@ impl Stage {
                 self.wait_for(&line["id"], message);
                 self.act("mag", line)
             }
-            "tool.cancel" => {
-                let id = line["id"].as_str().unwrap();
-                self.pending.borrow_mut().remove(id);
+            kind @ ("tool.cancel" | "tool.kill") => {
+                // A cancelled call runs here already, so it still has a result.
+                if kind == "tool.kill" {
+                    let id = line["id"].as_str().unwrap();
+                    self.pending.borrow_mut().remove(id);
+                }
                 self.events.borrow_mut().push(message.clone());
                 Vec::new()
             }

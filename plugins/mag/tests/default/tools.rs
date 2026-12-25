@@ -43,13 +43,15 @@ fn the_gate_gets_a_call_with_all_that_limits_it() {
             call("read_file"),
             json!([gated("read_file")]),
         );
-        let cancel = json!({"kind": "tool.cancel", "id": "call"});
-        says(
-            &mag,
-            "worker",
-            cancel,
-            json!([{"kind": "gate.tool.cancel", "id": "call"}]),
-        );
+        for kind in ["tool.cancel", "tool.kill"] {
+            let expected = json!([{"kind": format!("gate.{kind}"), "id": "call"}]);
+            says(
+                &mag,
+                "worker",
+                json!({"kind": kind, "id": "call"}),
+                expected,
+            );
+        }
         let bare =
             json!({"kind": "tool.invoke", "id": "call", "args": {"name": "lookup", "word": "x"}});
         says(
@@ -151,7 +153,7 @@ fn a_call_for_files_goes_on_to_them_once_the_gate_allows_it() {
     says(
         &mag,
         "worker",
-        json!({"kind": "tool.cancel", "id": "call"}),
+        json!({"kind": "tool.kill", "id": "call"}),
         json!([{"kind": "files.file.detach", "id": "call"}]),
     );
 
@@ -202,17 +204,30 @@ fn a_call_for_files_says_who_makes_it() {
     says(&mag, "worker", plain, json!([request]));
 }
 
+/// The call may have been allowed already, and then it has a result.
+#[test]
+fn a_cancelled_call_for_files_goes_on_unless_the_gate_refuses_it() {
+    let mag = mag(true);
+    let cancel = json!({"kind": "tool.cancel", "id": "call"});
+    let passed_on = json!([{"kind": "gate.tool.cancel", "id": "call"}]);
+    mag.tell("worker", &file_call("read_file"));
+    mag.tell("gate", &prepare("p"));
+    says(&mag, "worker", cancel.clone(), passed_on.clone());
+    says(&mag, "gate", allow(), json!([executed("read_file", 1)]));
+    says(&mag, "worker", cancel, passed_on);
+}
+
 /// The gate still decides, so that whoever sees the question sees it closed.
 #[test]
-fn a_cancelled_call_for_files_is_run_for_nobody() {
+fn a_killed_call_for_files_is_run_for_nobody() {
     let mag = mag(true);
     mag.tell("worker", &file_call("read_file"));
-    let cancel = json!({"kind": "tool.cancel", "id": "call"});
+    let kill = json!({"kind": "tool.kill", "id": "call"});
     says(
         &mag,
         "worker",
-        cancel.clone(),
-        json!([{"kind": "gate.tool.cancel", "id": "call"}]),
+        kill.clone(),
+        json!([{"kind": "gate.tool.kill", "id": "call"}]),
     );
     mag.tell("gate", &prepare("p"));
     let mut execute = executed("read_file", 1);
@@ -221,8 +236,8 @@ fn a_cancelled_call_for_files_is_run_for_nobody() {
     says(
         &mag,
         "worker",
-        cancel,
-        json!([{"kind": "gate.tool.cancel", "id": "call"}]),
+        kill,
+        json!([{"kind": "gate.tool.kill", "id": "call"}]),
     );
 }
 
@@ -251,13 +266,10 @@ fn a_lost_gate_ends_the_calls_it_had() {
         &json!({"kind": "tool.result", "id": "answered", "result": {}}),
     );
     mag.tell("worker", &named(call("lookup"), "refused"));
-    mag.tell("worker", &json!({"kind": "tool.cancel", "id": "refused"}));
+    mag.tell("worker", &json!({"kind": "tool.kill", "id": "refused"}));
     mag.tell("worker", &named(file_call("read_file"), "a file"));
-    mag.tell("worker", &named(file_call("read_file"), "c cancelled"));
-    mag.tell(
-        "worker",
-        &json!({"kind": "tool.cancel", "id": "c cancelled"}),
-    );
+    mag.tell("worker", &named(file_call("read_file"), "c killed"));
+    mag.tell("worker", &json!({"kind": "tool.kill", "id": "c killed"}));
     mag.tell("worker", &file_call("read_file"));
     mag.tell("gate", &prepare("p"));
     mag.tell("gate", &allow());
@@ -271,7 +283,7 @@ fn a_lost_gate_ends_the_calls_it_had() {
             unanswered("a file", LOST),
             closed("b plain"),
             unanswered("b plain", LOST),
-            closed("c cancelled"),
+            closed("c killed"),
         ]),
     );
     says(

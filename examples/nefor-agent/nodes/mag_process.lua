@@ -31,9 +31,10 @@ local READ_BY_MAG = {
   [tool.result.kind] = true, ["tool.file_allowed"] = true,
 }
 
--- What a node asks of it, besides answering: to pass a tool call to the gate or cancel it,
+-- What a node asks of it, besides answering: to pass a tool call to the gate or to end one,
 -- and about the type of an answer.
-local ASKED_OF_MAG = { [tool.invoke.kind] = true, [tool.cancel.kind] = true, ["mag.schema"] = true }
+local ASKED_OF_MAG = { [tool.invoke.kind] = true, [tool.cancel.kind] = true, [tool.kill.kind] = true,
+  ["mag.schema"] = true }
 
 -- `settlements` takes the results of tools on their way into a conversation, and
 -- `file_replies` holds the files that were read until this actor takes them.

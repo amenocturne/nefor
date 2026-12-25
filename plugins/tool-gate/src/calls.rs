@@ -244,24 +244,34 @@ impl Calls {
         vec![body]
     }
 
-    /// The caller gives up. It gets its result now, and whatever the source
-    /// or the person still says about the call finds nothing.
+    /// The caller's turn is over. A call that runs goes on to its end, because
+    /// nobody could say what half of it has done; any other doesn't run any
+    /// more.
     pub(crate) fn cancel(&mut self, caller_id: &str) -> Vec<Value> {
-        let canceled: Vec<_> = self
+        self.end(caller_id, "the turn was cancelled", |call| {
+            call.phase != Phase::Running
+        })
+    }
+
+    /// The caller is gone, and what it started with it.
+    pub(crate) fn kill(&mut self, caller_id: &str) -> Vec<Value> {
+        self.end(caller_id, "its caller was stopped", |_| true)
+    }
+
+    /// The caller gets its result now, and whatever the source or the person
+    /// still says about the call finds nothing.
+    fn end(&mut self, caller_id: &str, reason: &str, ends: fn(&Call) -> bool) -> Vec<Value> {
+        let mut lines = Vec::new();
+        let ended = self
             .open
-            .extract_if(.., |_, call| call.caller_id == caller_id)
-            .collect();
-        if canceled.is_empty() {
-            return Vec::new();
+            .extract_if(.., |_, call| call.caller_id == caller_id && ends(call));
+        for (id, call) in ended {
+            lines.extend(call.drop_at_source(&id));
+            if call.phase == Phase::Asked {
+                lines.push(question_closed(caller_id));
+            }
+            lines.push(tool_error(caller_id, &call.stopped(reason)));
         }
-        let mut lines: Vec<_> = canceled
-            .iter()
-            .filter_map(|(id, call)| call.drop_at_source(id))
-            .collect();
-        if canceled.iter().any(|(_, call)| call.phase == Phase::Asked) {
-            lines.push(question_closed(caller_id));
-        }
-        lines.push(tool_error(caller_id, "tool invocation canceled"));
         lines
     }
 
@@ -295,6 +305,14 @@ impl Call {
         let mut lines = vec![tool_error(&self.caller_id, message)];
         lines.extend(self.drop_at_source(id));
         lines
+    }
+
+    fn stopped(&self, reason: &str) -> String {
+        if self.phase == Phase::Running {
+            format!("tool `{}` was stopped: {reason}", self.name)
+        } else {
+            not_run(&self.name, reason)
+        }
     }
 
     fn drop_at_source(&self, id: &str) -> Option<Value> {

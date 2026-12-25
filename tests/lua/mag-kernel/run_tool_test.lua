@@ -49,10 +49,11 @@ do -- providers number their calls again in every answer, so two batches can hav
   local other = run_tools("others", "three", { call("same", "read_file", "three") })
   assert(reply(second[1], { output = "2" })[1].firing_id == "two")
   assert(#reply(second[1], { output = "again" }) == 0)
-  -- An interruption ends the calls of its node with an answer, and no others.
+  -- An interruption cancels the calls of its node, and no others. One that runs has a result.
   local stopped = tell { kind = "graph.node.cancel", reason = "interrupt", run_id = "run", node_id = "tools" }
-  assert(#stopped == 2 and stopped[1].kind == "tool.cancel" and stopped[1].id == first[1].id)
-  assert(stopped[2].firing_id == "one" and how(stopped[2]) == "same Interrupted")
+  assert(#stopped == 1 and stopped[1].kind == "tool.cancel" and stopped[1].id == first[1].id)
+  local ended = reply(first[1], { output = "1" })
+  assert(ended[1].firing_id == "one" and how(ended[1]) == "same Returned")
   assert(how(reply(other[1], { output = "3" })[1]) == "same Returned")
 end
 
@@ -61,14 +62,15 @@ do -- a turn stops its own calls; the ones that are done keep their results
   reply(asked[1], { output = "done" })
   assert(#tell { kind = "mag.cancel_batch", cancel_group = "group:other" } == 0)
   local stopped = tell { kind = "mag.cancel_batch", cancel_group = "group:one", reason = "stop" }
-  assert(#stopped == 2 and stopped[1].id == asked[2].id and how(stopped[2]) == "a Returned, b Interrupted")
+  assert(#stopped == 1 and stopped[1].kind == "tool.cancel" and stopped[1].id == asked[2].id)
+  assert(how(reply(asked[2], { error = "not run" })[1]) == "a Returned, b Failed")
 end
 
 do -- when the node goes, the inspector hears of the results that nobody will read
   local asked = run_tools("gone", "f", { call("a", "read_file"), call("b", "read_file") })
   reply(asked[2], { output = "done" })
   local said = tell { kind = "graph.node.cancel", reason = "retired", run_id = "run", node_id = "gone" }
-  assert(#said == 2 and said[1].kind == "tool.cancel" and said[1].id == asked[1].id)
+  assert(#said == 2 and said[1].kind == "tool.kill" and said[1].id == asked[1].id)
   local unused = said[2].diagnostic
   assert(unused.reason == "incomplete_batch_killed" and #unused.slots == 1 and unused.slots[1].id == "b")
   assert(#reply(asked[1], { output = "late" }) == 0)

@@ -119,7 +119,7 @@ fn deferred_workflow_ingress_correlates_concurrent_starters() {
 }
 
 #[test]
-fn authored_turn_cancel_settles_without_refiring() {
+fn a_cancelled_turn_ends_when_its_tools_have_and_asks_the_model_no_more() {
     let host = Stage::new();
     let run = "cancel-turn";
     let graph = compile(include_str!("../fixtures/cancel-turn.mag")).unwrap();
@@ -152,7 +152,15 @@ fn authored_turn_cancel_settles_without_refiring() {
     assert!(!drain().iter().any(dispatched));
     let command_result = json!({"stdout":"", "stderr":"", "termination":{"kind":"code","code":0}});
     assert!(host.finish_shell(shell_step(&calls, None), &command_result));
-    let reason = "user cancelled";
+    let cancelled: Vec<_> = drain()
+        .iter()
+        .filter(|e| e["kind"] == "tool.cancel")
+        .map(|e| e["id"].clone())
+        .collect();
+    assert_eq!(cancelled, [invoke(1), invoke(3)]);
+    reply(invoke(3), json!("ended third"));
+    assert!(!drain().iter().any(|e| turn_output(e, "Cancelled")));
+    reply(invoke(1), json!("ended first"));
     let stopped = drain();
     assert!(
         stopped
@@ -170,12 +178,6 @@ fn authored_turn_cancel_settles_without_refiring() {
             .count(),
         1
     );
-    let cancelled: Vec<_> = stopped
-        .iter()
-        .filter(|e| e["kind"] == "tool.cancel")
-        .map(|e| e["id"].as_str().unwrap())
-        .collect();
-    assert_eq!(cancelled, [invoke(1), invoke(3)]);
     let facts: Vec<_> = stopped.iter().filter_map(|e| e.get("fact")).collect();
     let slots: Vec<_> = facts
         .iter()
@@ -201,9 +203,9 @@ fn authored_turn_cancel_settles_without_refiring() {
     assert_eq!(
         settlements,
         [
-            ("tool_error_recorded", reason),
+            ("tool_result_recorded", "ended first"),
             ("tool_result_recorded", "settled before cancel"),
-            ("tool_error_recorded", reason)
+            ("tool_result_recorded", "ended third")
         ]
     );
     assert_eq!(
@@ -213,8 +215,6 @@ fn authored_turn_cancel_settles_without_refiring() {
             .count(),
         1
     );
-    assert!(!host.tool_result(invoke(1), &json!("late"), None));
-    assert!(drain().is_empty());
     assert!(host.finish_shell(shell_step(&stopped, None), &command_result));
     let next = drain();
     assert_ne!(
@@ -725,8 +725,11 @@ fn check_worker_cancel(tools: bool) {
             .to_owned();
     }
     host.reply(barrier, mock_barrier_result(), None);
-    let reason = "user cancelled";
-    let stopped = host.drain();
+    let mut stopped = host.drain();
+    if tools {
+        assert!(host.tool_result(&cancelled, &json!("ended"), None));
+        stopped.extend(host.drain());
+    }
     assert_eq!(
         stopped
             .iter()
@@ -750,7 +753,7 @@ fn check_worker_cancel(tools: bool) {
     let complete = host.result(run);
     assert_eq!(
         complete["value"],
-        json!({"constructor":"Left","value":{"reason":reason}})
+        json!({"constructor":"Left","value":{"reason":"user cancelled"}})
     );
 }
 
@@ -1184,7 +1187,7 @@ fn authored_typed_turn_hard_teardown_in_tool_leg_does_not_refire() {
     assert_eq!(
         reaped
             .iter()
-            .filter(|e| e["kind"] == "tool.cancel")
+            .filter(|e| e["kind"] == "tool.kill")
             .map(|e| e["id"].as_str().unwrap())
             .collect::<Vec<_>>(),
         [pending]

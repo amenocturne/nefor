@@ -1,5 +1,5 @@
-//! Tool calls on their way out. A node says `tool.invoke` and `tool.cancel`, and
-//! they go to the tool gate, which decides whether a call may run.
+//! Tool calls on their way out. A node says `tool.invoke`, `tool.cancel` and
+//! `tool.kill`, and they go to the tool gate, which decides whether a call may run.
 //!
 //! A call to read or write a file goes on from here once the gate allows it,
 //! straight to the actor that has the files. So for those this remembers who asked,
@@ -49,9 +49,9 @@ struct FileCall {
 
 #[derive(Debug)]
 enum Phase {
-    /// The gate is deciding. A cancelled call is still decided, for the gate to close it.
+    /// The gate is deciding. A killed call is still decided, for the gate to close it.
     Deciding {
-        cancelled: bool,
+        killed: bool,
         /// The gate's name for the preparation of the files, once it has asked for that.
         preparation: Option<String>,
     },
@@ -132,11 +132,20 @@ impl ToolCalls {
         Ok(call)
     }
 
+    /// The node's turn is over. The gate refuses the call if it hasn't allowed it yet.
+    /// Otherwise it goes on to its end.
     pub(crate) fn cancel(&mut self, body: &Body, lines: &mut Lines) {
+        if let Some(id) = text(body, "id") {
+            lines.say(&json!({"kind": format!("{}.tool.cancel", self.gate), "id": id}));
+        }
+    }
+
+    /// The node is gone, so nobody waits for the call.
+    pub(crate) fn kill(&mut self, body: &Body, lines: &mut Lines) {
         let Some(id) = text(body, "id") else { return };
         if let Some(files) = &mut self.files {
             match files.calls.get_mut(id).map(|call| &mut call.phase) {
-                Some(Phase::Deciding { cancelled, .. }) => *cancelled = true,
+                Some(Phase::Deciding { killed, .. }) => *killed = true,
                 Some(Phase::Dispatched) => {
                     files.calls.remove(id);
                     let kind = format!("{}.file.detach", files.actor);
@@ -147,7 +156,7 @@ impl ToolCalls {
                 }
             }
         }
-        lines.say(&json!({"kind": format!("{}.tool.cancel", self.gate), "id": id}));
+        lines.say(&json!({"kind": format!("{}.tool.kill", self.gate), "id": id}));
     }
 
     /// The gate has asked the files' actor to prepare a call that waits for a decision.
@@ -163,7 +172,7 @@ impl ToolCalls {
             return;
         }
         let Some(Phase::Deciding {
-            cancelled,
+            killed,
             preparation: preparation @ None,
         }) = files.calls.get_mut(id).map(|call| &mut call.phase)
         else {
@@ -171,7 +180,7 @@ impl ToolCalls {
         };
         *preparation = Some(asked_for.to_owned());
         if files.lost {
-            if !*cancelled {
+            if !*killed {
                 say_unanswered(id, "File service unavailable before approval", lines);
             }
             files.calls.remove(id);
@@ -188,7 +197,7 @@ impl ToolCalls {
             return;
         };
         let Phase::Deciding {
-            cancelled,
+            killed,
             preparation: Some(preparation),
         } = &call.phase
         else {
@@ -203,13 +212,13 @@ impl ToolCalls {
             "invocation": call.invocation,
             "args": args,
             "sequence": files.dispatched,
-            "subscribed": !cancelled,
+            "subscribed": !killed,
         });
         if call.name == "write_file" {
             execute["preparation_id"] = json!(preparation);
         }
         lines.say(&execute);
-        if *cancelled {
+        if *killed {
             files.calls.remove(id);
         } else {
             call.phase = Phase::Dispatched;
@@ -246,7 +255,7 @@ impl ToolCalls {
         // A dispatched call is settled by the actor that took it, which outlives its service.
         files.calls.retain(|id, call| {
             let Phase::Deciding {
-                cancelled,
+                killed,
                 preparation,
             } = &call.phase
             else {
@@ -254,7 +263,7 @@ impl ToolCalls {
             };
             let is_over = gate_lost || files_lost && preparation.is_some();
             if is_over {
-                over.push((id.clone(), !*cancelled));
+                over.push((id.clone(), !*killed));
             }
             !is_over
         });
@@ -290,7 +299,7 @@ impl Files {
             from: from.clone(),
             invocation: invocation.clone(),
             phase: Phase::Deciding {
-                cancelled: false,
+                killed: false,
                 preparation: None,
             },
         };

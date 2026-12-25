@@ -95,7 +95,6 @@ function M.new(publish, outputs)
         batch.ids[index] = ask.id
         pending[ask.id] = function(reply)
           pending[ask.id] = nil
-          if reply.synthetic_interrupt then return settle("Interrupted", reply.error) end
           if reply.unanswered then return settle("Unanswered", reply.error) end
           local started = ask.invocation.deferred_input and reply.completion_delivery == "async"
           local output = reply.output
@@ -109,27 +108,37 @@ function M.new(publish, outputs)
     end
   end
 
-  local function cancel(batches, retired, reason)
+  -- The turn is over. The gate refuses the calls that haven't started, and those that run
+  -- go on to their end. So each still has a reply, and the node answers when it has them all.
+  local function cancel(batches)
+    for batch in pairs(batches) do
+      for _, id in pairs(batch.ids) do
+        if pending[id] then publish(tool.cancel { id = id }) end
+      end
+    end
+  end
+
+  -- The node is gone, and what it runs has to stop.
+  local function kill(batches)
     for batch in pairs(batches) do
       for index = 1, batch.count do
         local id = batch.ids[index]
         if pending[id] then
-          publish(tool.cancel { id = id })
-          if retired then pending[id] = nil
-          else pending[id]({ synthetic_interrupt = true, error = reason or "interrupted" }) end
+          publish(tool.kill { id = id })
+          pending[id] = nil
         end
       end
-      if retired then forget(batch) end
-      if retired then replies.report_unused(publish, batch.run_id, batch.handle, "incomplete_batch_killed", batch.count) end
+      forget(batch)
+      replies.report_unused(publish, batch.run_id, batch.handle, "incomplete_batch_killed", batch.count)
     end
   end
   local receive = node.receiver(M.kinds, { open = function() return {} end, fire = fire,
-    interrupt = function(batches) cancel(batches, false) end, retire = function(batches) cancel(batches, true) end })
+    interrupt = cancel, retire = kill })
 
   return function(body)
     if body.kind == "mag.cancel_batch" then
       local group = groups[body.cancel_group]
-      if group then cancel({ [group] = true }, false, body.reason) end
+      if group then cancel { [group] = true } end
       return
     end
     if body.kind == tool.result.kind and pending[body.id] then return pending[body.id](body) end

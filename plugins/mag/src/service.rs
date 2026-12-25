@@ -98,6 +98,7 @@ impl Service {
             "mag.deferred_reply" => self.deferred_reply(run_id, body),
             "tool.invoke" => self.tools.invoke(body, &mut self.lines),
             "tool.cancel" => self.tools.cancel(body, &mut self.lines),
+            "tool.kill" => self.tools.kill(body, &mut self.lines),
             _ if body.contains_key("file_approval_id") => {
                 self.tools.preparing(from, kind, body, &mut self.lines);
             }

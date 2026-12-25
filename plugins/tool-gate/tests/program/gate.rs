@@ -103,6 +103,11 @@ impl Gate {
         self.tell("mag", &body)
     }
 
+    pub(crate) fn kill(&mut self, id: &str) -> Vec<Value> {
+        let body = json!({"kind": "tool-gate.tool.kill", "id": id});
+        self.tell("mag", &body)
+    }
+
     /// A `write_file` call of a Default caller, brought up to `phase`. Gives the id its source
     /// knows it by.
     pub(crate) fn call_at(&mut self, id: &str, phase: &str) -> Value {

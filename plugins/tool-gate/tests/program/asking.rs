@@ -103,7 +103,7 @@ fn a_second_answer_of_the_source_moves_nothing() {
     for phase in ["asked", "running"] {
         let id = gate.call_at(phase, phase);
         assert!(gate.tell("files", &prepared(&id, "safe")).is_empty());
-        assert_eq!(gate.cancel(phase)[0]["id"], id, "{phase}: still open");
+        assert_eq!(gate.kill(phase)[0]["id"], id, "{phase}: still open");
     }
 }
 
@@ -123,8 +123,5 @@ fn an_answer_belongs_to_the_question_shown_last_when_a_caller_repeats_its_id() {
     // It can still end.
     let result = json!({"kind": "tool.result", "id": replaced, "output": "o"});
     assert_eq!(gate.tell_one("files", &result)["id"], "a");
-    assert_eq!(
-        kinds(&gate.cancel("a")),
-        ["files.tool.cancel", "tool.result"]
-    );
+    assert_eq!(kinds(&gate.kill("a")), ["files.tool.cancel", "tool.result"]);
 }

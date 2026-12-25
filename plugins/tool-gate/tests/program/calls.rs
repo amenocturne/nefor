@@ -27,13 +27,13 @@ fn a_result_reaches_the_caller_once_under_its_own_id() {
         for late in [result, unsure(&id), answer("a", "approve")] {
             assert!(gate.tell("files", &late).is_empty(), "{phase}: {late}");
         }
-        assert!(gate.cancel("a").is_empty(), "{phase}");
-        assert_eq!(gate.cancel("b")[0]["id"], other, "{phase}");
+        assert!(gate.kill("a").is_empty(), "{phase}");
+        assert_eq!(gate.kill("b")[0]["id"], other, "{phase}");
     }
 }
 
 #[test]
-fn a_canceled_call_ends_at_its_source_for_the_person_and_for_its_caller() {
+fn a_killed_call_ends_at_its_source_for_the_person_and_for_its_caller() {
     let mut gate = Gate::with_tools(&[]);
     for phase in PHASES {
         let id = gate.call_at("a", phase);
@@ -41,14 +41,35 @@ fn a_canceled_call_ends_at_its_source_for_the_person_and_for_its_caller() {
         if phase == "asked" {
             expected.push(json!({"kind": "chat.tool.permission_closed", "id": "a"}));
         }
-        expected.push(error("a", "tool invocation canceled"));
-        assert_eq!(gate.cancel("a"), expected);
+        let was = if phase == "running" {
+            "stopped"
+        } else {
+            "not run"
+        };
+        let message = format!("tool `write_file` was {was}: its caller was stopped");
+        expected.push(error("a", &message));
+        assert_eq!(gate.kill("a"), expected);
         let result = json!({"kind": "tool.result", "id": id, "output": "late"});
         for late in [result, unsure(&id), answer("a", "approve")] {
             assert!(gate.tell("files", &late).is_empty(), "{phase}: {late}");
         }
-        assert!(gate.cancel("a").is_empty(), "{phase}");
+        assert!(gate.kill("a").is_empty(), "{phase}");
     }
+}
+
+/// So a call that got its answer "cancelled" has changed nothing.
+#[test]
+fn a_cancelled_call_is_refused_before_it_runs_or_goes_to_its_end() {
+    let mut gate = Gate::with_tools(&[]);
+    for phase in ["preparing", "asked"] {
+        gate.call_at("a", phase);
+        let refusal = "tool `write_file` was not run: the turn was cancelled";
+        assert_eq!(gate.cancel("a").last(), Some(&error("a", refusal)));
+    }
+    let id = gate.call_at("a", "running");
+    assert!(gate.cancel("a").is_empty());
+    let result = json!({"kind": "tool.result", "id": id, "output": "done"});
+    assert_eq!(gate.tell_one("files", &result)["output"], "done");
 }
 
 /// Nobody is left to read what the sources would still say.

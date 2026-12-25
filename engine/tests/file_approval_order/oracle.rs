@@ -127,7 +127,7 @@ async fn check(case: &str, dispatches: usize, completes: bool, mode: &str) {
     assert!(rows("capability.result").is_empty(), "{trace}");
     assert_eq!(
         rows("basic-tools.write.discard").len(),
-        usize::from(case == "cancel-first"),
+        usize::from(case == "kill-first"),
         "{trace}"
     );
     let edited = fs::read_to_string(dir.join("edited.txt")).unwrap();
@@ -161,36 +161,37 @@ async fn check(case: &str, dispatches: usize, completes: bool, mode: &str) {
         .filter(|row| row["id"] == popup[0]["id"])
         .collect();
     assert!(rows("basic-tools.tool.invoke").is_empty(), "{trace}");
-    let cancel = rows("tool-gate.tool.cancel");
+    let kill = rows("tool-gate.tool.kill");
     let allow = rows("tool.permission_response");
     let verdict = rows("tool.file_allowed");
     assert!(rows("action.cancel").is_empty(), "{trace}");
     if completes {
         assert_eq!(outer.len(), 1, "{trace}");
         assert!(outer[0]["error"].is_null(), "{trace}");
-    } else if case == "cancel-first" {
+    } else if case == "kill-first" {
         assert_eq!(
-            (cancel.len(), outer.len(), allow.len(), verdict.len()),
+            (kill.len(), outer.len(), allow.len(), verdict.len()),
             (1, 1, 1, 0),
             "{trace}"
         );
-        assert_eq!(outer[0]["error"], "tool invocation canceled", "{trace}");
-        assert_eq!(cancel[0]["id"], popup[0]["id"]);
-        assert_eq!(allow[0]["id"], popup[0]["id"]);
-        assert!(
-            position(cancel[0]) < position(outer[0]) && position(outer[0]) < position(allow[0])
+        assert_eq!(
+            outer[0]["error"], "tool `write_file` was not run: its caller was stopped",
+            "{trace}"
         );
+        assert_eq!(kill[0]["id"], popup[0]["id"]);
+        assert_eq!(allow[0]["id"], popup[0]["id"]);
+        assert!(position(kill[0]) < position(outer[0]) && position(outer[0]) < position(allow[0]));
     } else {
         assert!(outer.is_empty(), "detached tool reply escaped: {trace}");
         assert_eq!((allow.len(), verdict.len()), (2, 1), "{trace}");
         assert_eq!(verdict[0]["id"], popup[0]["id"]);
         assert!(allow.iter().all(|body| body["id"] == popup[0]["id"]));
         if matches!(case, "approval-first" | "interrupt-first") {
-            assert_eq!(cancel.len(), 1, "{trace}");
+            assert_eq!(kill.len(), 1, "{trace}");
             assert_eq!(source[0]["subscribed"], false);
             assert!(
                 position(allow[0]) < position(verdict[0])
-                    && position(verdict[0]) < position(cancel[0])
+                    && position(verdict[0]) < position(kill[0])
             );
             assert!(position(rows("mag.run_result")[0]) < position(source[0]));
         } else {
@@ -211,11 +212,11 @@ async fn approval_first_survives_terminating_interrupt() {
     check("interrupt-first", 1, false, "safe").await;
 }
 #[tokio::test]
-async fn cancel_first_prevents_dispatch() {
-    check("cancel-first", 0, false, "safe").await;
+async fn kill_first_prevents_dispatch() {
+    check("kill-first", 0, false, "safe").await;
 }
 #[tokio::test]
-async fn cancel_after_dispatch_detaches_without_rollback() {
+async fn kill_after_dispatch_detaches_without_rollback() {
     check("after-dispatch", 1, false, "safe").await;
 }
 #[tokio::test]

@@ -1182,7 +1182,7 @@ async fn hosted_model_stop_turn_preserves_queued_turns_own_usage() {
 }
 
 #[tokio::test]
-async fn shipped_lead_cancel_settles_inflight_read_before_next_turn() {
+async fn shipped_lead_cancel_waits_for_a_running_read_before_the_next_turn() {
     check_hosted_model_stop_turn(None, true).await;
 }
 
@@ -1205,6 +1205,7 @@ async fn expect_one_of(reader: &mut ProcessReader, kinds: &[&str]) -> Map<String
                         | CANCEL
                         | "tool-gate.tool.invoke"
                         | "tool-gate.tool.cancel"
+                        | "tool-gate.tool.kill"
                         | "mag.run_started"
                         | REJECTED
                         | "mag.host.admitted"
@@ -1333,6 +1334,12 @@ async fn check_hosted_model_stop_turn(b_tokens: Option<u64>, tool: bool) {
     let cancel = expect(&mut reader, cancel_kind).await;
     if let Some(id) = &gate {
         assert_eq!(cancel["id"].as_str(), Some(id.as_str()));
+        // The call runs, so the turn ends only when it has.
+        send_event(
+            &mut stdin,
+            obj(json!({"kind":"tool.result", "id":id, "output":"read to the end"})),
+        )
+        .await;
     } else {
         assert_eq!(cancel["request_id"], a["request_id"]);
         send_event(
@@ -1361,13 +1368,6 @@ async fn check_hosted_model_stop_turn(b_tokens: Option<u64>, tool: bool) {
         receipt["body"]["event"]["detail"]["completion"]["latest_response_usage"],
         a_usage
     );
-    if let Some(id) = &gate {
-        send_event(
-            &mut stdin,
-            obj(json!({"kind":"tool.result", "id":id, "output":"too late"})),
-        )
-        .await;
-    }
     // The manager has committed A's interruption, but MAG has not received its
     // receipt. A pong, rather than a sleep, checks for premature dispatch of B.
     send_event(
@@ -1455,15 +1455,13 @@ async fn check_hosted_model_stop_turn(b_tokens: Option<u64>, tool: bool) {
             })
             .collect();
         assert_eq!(settlements.len(), 1, "{settlements:?}");
-        let error = settlements[0];
-        assert_eq!(error["exchange_id"], call["exchange_id"]);
-        assert_eq!(error["turn_id"], "turn-a");
-        assert_eq!(error["error"], "stop-a");
-        let recorded = settled_rx
-            .try_recv()
-            .expect("manager committed the interrupted read");
-        assert_eq!(recorded["event_id"], error["event_id"]);
-        assert_eq!(recorded["exchange_id"], error["exchange_id"]);
+        let result = settlements[0];
+        assert_eq!(result["exchange_id"], call["exchange_id"]);
+        assert_eq!(result["turn_id"], "turn-a");
+        assert_eq!(result["result"], "read to the end");
+        let recorded = settled_rx.try_recv().expect("manager committed the read");
+        assert_eq!(recorded["event_id"], result["event_id"]);
+        assert_eq!(recorded["exchange_id"], result["exchange_id"]);
         assert!(
             settled_rx.try_recv().is_err(),
             "duplicate committed settlement"
@@ -1543,8 +1541,8 @@ async fn check_lead_teardown(terminate: bool) {
     assert_eq!(result["run_id"], RUN);
     assert!(result["duration_ms"].as_u64().is_some());
     if terminate {
-        let cancel = expect(&mut reader, "tool-gate.tool.cancel").await;
-        assert_eq!(cancel["id"], late["id"]);
+        let kill = expect(&mut reader, "tool-gate.tool.kill").await;
+        assert_eq!(kill["id"], late["id"]);
         assert_eq!(result["status"], "failed");
         assert_eq!(result["error"], "interrupted by user");
     } else {

@@ -65,8 +65,12 @@ listed in this answer.
 
 - `tool-gate.set_mode { mode }` sets `safe`, `auto` or `yolo`; `tool-gate.mode_changed` says it
   happened.
-- `tool-gate.tool.cancel { id }` ends a call, a question about it included. The question is
-  taken back with `chat.tool.permission_closed { id }`.
+- `tool-gate.tool.cancel { id }`: the caller's turn is over. A call that hasn't started doesn't
+  run any more, and its caller gets an error that says so. If the person is being asked about it,
+  the question is taken back with `chat.tool.permission_closed { id }`. A call that runs goes on
+  to its end, and its caller gets the result.
+- `tool-gate.tool.kill { id }`: the caller is gone. The call ends also when it runs, with
+  `<source>.tool.cancel` to its source.
 - `tool.stream` is what a running tool prints; it is passed on to the caller.
 
 ## File calls of a workflow
