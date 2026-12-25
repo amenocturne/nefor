@@ -119,7 +119,7 @@ const renderStats = (summary) => {
     [formatBytes(sum(summary.families)), "file size"],
     [formatCount(summary.rows), "persisted events"],
     [formatCount(summary.kinds.length), "event kinds"],
-    [formatCount(summary.unreadable), "unreadable rows"],
+    [formatCount(summary.unreadable), "rows without a message"],
   ];
   elements.stats.replaceChildren(...values.map(([value, label]) => {
     const card = element("div", "stat");
