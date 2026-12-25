@@ -83,6 +83,10 @@ check(private[2], 'attempt'); check(private[4], 'round')
 for k, v in pairs(legacy.body) do assert(private[3].body[k] == v, k) end
 feed(wrong_source); feed(report('round', { event = 'retry_decision' }))
 assert(#private == 4)
+-- One that says only why it failed, not when it tries again.
+feed(env(provider.event_reported { event = 'retry', request_id = 'plain', provider = 'mock-provider',
+  message = 'HTTP 503', delay_ms = 2000 }))
+assert(#private == 5 and private[5].body.text == 'Retrying in 2 s: HTTP 503')
 assert(notices.ttl_ms(30000) > 30000, 'the notice outlives the wait')
 assert(notices.ttl_ms(nil) > 0)
 print('retry_notice: toasts and private live projection passed')

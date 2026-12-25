@@ -54,7 +54,7 @@ function M.live_routes(providers, gate)
   end
   -- Of what providers report, only that they wait before they try again.
   instead[provider.event_reported.kind] = function(body)
-    return retry_notice.is_shown(body) and retry_notice.toast(body) or nil
+    return body.event == "retry" and retry_notice.toast(body) or nil
   end
 
   return function(message)
