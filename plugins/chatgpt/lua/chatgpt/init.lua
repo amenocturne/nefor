@@ -77,7 +77,7 @@
 --
 -- For the web, a request also has a `model`, if not that of `start`, and can have a
 -- `conversation`: what one finds, the others of the same can open. `url` can be a reference
--- from an earlier result. They find { text, results, encrypted_output }.
+-- from an earlier result. They find { text, results }.
 --
 --   web_search, web_image_search   { query, recency_days, domains }
 --   web_open                       { url, line }, the line counted from 0

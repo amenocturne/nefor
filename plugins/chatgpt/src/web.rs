@@ -27,9 +27,7 @@ pub(crate) async fn reply(provider: &Provider, asked: &Value) -> Result<Value, F
         let said = snippet(&found.to_string());
         return Err(format!("the service could not look at the web: {said}").into());
     }
-    let fields = known(json!({
-        "text": found["output"], "results": found["results"], "encrypted_output": found["encrypted_output"],
-    }));
+    let fields = known(json!({"text": found["output"], "results": found["results"]}));
     if asked["commands"]["screenshot"].is_array() && is_not_shown(&found) {
         return Err(Failure {
             message: "web screenshot failed: provider could not resolve the screenshot call".into(),

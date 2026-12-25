@@ -105,8 +105,7 @@ async fn one_look_at_the_web() {
         "settings": {"allowed_callers": ["direct"], "external_web_access": true},
     });
     assert_eq!(asked.json(), expected);
-    let expected = json!({"kind": "completed", "text": "Found.", "encrypted_output": "sealed",
-        "results": [{"ref_id": "turn0"}]});
+    let expected = json!({"kind": "completed", "text": "Found.", "results": [{"ref_id": "turn0"}]});
     assert_eq!(answer, expected);
 
     let envelope = include_str!("../fixtures/web/provider-error-envelope.json");
@@ -158,7 +157,6 @@ async fn a_screenshot_that_failed_is_a_failure() {
         .unwrap()
         .contains("Unable to resolve"));
     assert_eq!(failed["results"].as_array().unwrap().len(), 1);
-    assert_eq!(failed["encrypted_output"], "opaque-screenshot-state");
 
     // What a page says about screenshots is not a failure.
     let open = look(json!({"open": [{"ref_id": "https://a.org"}]}));
