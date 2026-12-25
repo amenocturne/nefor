@@ -159,7 +159,7 @@ routing, or scheduling.
 
 The actors and routes of a run are those of its program from beginning to end.
 Nothing adds one or takes one away; what reaches a run while it goes on are
-replies of workflows (`mag.deferred_reply`), answers and signals to its nodes, and requests to stop.
+replies of workflows (`mag.deferred_reply`), answers of its nodes, and requests to stop.
 
 Each capability actor is treated as a function: the kernel fires its input message,
 and the actor is a black box until it returns its output. The output follows
@@ -273,10 +273,9 @@ it. That row also has the image's name, `image_occurrence`. A result has the ima
 its bytes, as `{ "type": "media", "media_type", "filename", "occurrence" }`, and `occurrence`
 is that name.
 
-## Signals
+## The end of a run
 
-`mag.signal_node` passes a message on to a node, without a firing. The end of a
-run removes all of its actors at once: nothing more comes to them or from them,
+The end of a run removes all of its actors at once: nothing more comes to them or from them,
 and a node of the config is told to cancel. See actor-model.md.
 
 ## Division of responsibility

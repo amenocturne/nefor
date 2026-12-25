@@ -10,7 +10,7 @@ pub(crate) const MID: &str = "work.Mid";
 /// which comes as `test.work`.
 pub(crate) fn workers() -> Vec<Value> {
     vec![json!({
-        "name": "worker", "run": {"send": "test.work"}, "signals": ["update"],
+        "name": "worker", "run": {"send": "test.work"},
         "params": {"label": "string?"},
         "inputs": {"input": IN}, "outputs": [OUT, MID],
         "approval": {"noun": "test node", "permission": {"kind": "noop"},

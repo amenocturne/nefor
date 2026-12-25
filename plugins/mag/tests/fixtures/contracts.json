@@ -6,7 +6,6 @@
       "params": {
         "schema": "table"
       },
-      "signals": [],
       "type_scheme": {
         "input_tags": [
           "nefor.check.In"
@@ -99,7 +98,6 @@
         "llm": "string",
         "model": "table"
       },
-      "signals": [],
       "type_scheme": {
         "input_tags": [
           "nefor.compact.In"
@@ -122,7 +120,6 @@
         "exits": "table",
         "otherwise": "string"
       },
-      "signals": [],
       "type_scheme": {
         "input_tags": [
           "nefor.process.Result"
@@ -178,7 +175,6 @@
         "tool_approval_policy": "table",
         "tools": "table"
       },
-      "signals": [],
       "type_scheme": {
         "input_tags": [
           "nefor.llm.In"
@@ -202,7 +198,6 @@
         "llm": "string",
         "waits_for_workflows": "bool"
       },
-      "signals": [],
       "type_scheme": {
         "input_tags": [
           "nefor.nudges.In"
@@ -227,7 +222,6 @@
         "cwd": "string",
         "timeout": "record"
       },
-      "signals": [],
       "type_scheme": {
         "input_tags": [
           "nefor.process.Input"
@@ -289,7 +283,6 @@
       "params": {
         "retries": "int"
       },
-      "signals": [],
       "type_scheme": {
         "input_tags": [
           "nefor.repeat.Input"
@@ -341,9 +334,6 @@
         "tool_approval_policy": "table",
         "tools": "table"
       },
-      "signals": [
-        "kill"
-      ],
       "type_scheme": {
         "input_tags": [
           "nefor.tools.ToolCalls"
@@ -397,7 +387,6 @@
         "script": "string",
         "timeout": "record"
       },
-      "signals": [],
       "type_scheme": {
         "input_tags": [
           "nefor.process.Input"
@@ -460,7 +449,6 @@
         "value": "data",
         "value_type": "semantic-type-id"
       },
-      "signals": [],
       "type_scheme": {
         "input_tags": [
           "mag.Unit"
@@ -511,7 +499,6 @@
         "answer": "table",
         "schema": "table"
       },
-      "signals": [],
       "type_scheme": {
         "input_tags": [
           "nefor.task.In"
@@ -610,7 +597,6 @@
         "workflow_results": "string",
         "workflow_start_tool": "table"
       },
-      "signals": [],
       "type_scheme": {
         "input_tags": [
           "nefor.tools.In"
@@ -631,7 +617,6 @@
       "params": {
         "llm": "string"
       },
-      "signals": [],
       "type_scheme": {
         "input_tags": [
           "nefor.user.In"
@@ -653,7 +638,6 @@
       "identity": "nefor.factory.workflow-results",
       "implementation": "workflow-results",
       "params": {},
-      "signals": [],
       "type_scheme": {
         "input_tags": [
           "nefor.turn.WorkflowResult"

@@ -13,11 +13,6 @@ use crate::lines::Lines;
 
 const FILE_TOOLS: [&str; 3] = ["read_file", "read_image", "write_file"];
 
-/// The call of a workflow action has its own endpoint, which checks more than the gate does.
-const RETIRED_MARKER: &str = "workflow_node";
-const RETIRED: &str =
-    "tool.invoke no longer accepts `workflow_node`; use the workflow action endpoint";
-
 pub(crate) type Body = Map<String, Value>;
 
 #[derive(Debug)]
@@ -90,9 +85,6 @@ impl ToolCalls {
         let nothing = Body::new();
         let request = body.get("args").and_then(Value::as_object);
         let request = request.unwrap_or(&nothing);
-        if body.contains_key(RETIRED_MARKER) || request.contains_key(RETIRED_MARKER) {
-            return Err(RETIRED);
-        }
         if self.gate_lost {
             return Err("Tool gate unavailable");
         }

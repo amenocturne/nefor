@@ -23,8 +23,7 @@ transforms directly; no synthetic output actor exists.
 ## Interface
 
 An actor is anything that can receive messages. That is the whole interface;
-it never grows. Messages include signals — signals are ordinary messages with
-reserved kinds, nothing special at the bus level.
+it never grows.
 
 Actors are lightweight in-memory constructs with workflow-scoped lifecycles.
 They are not engine constructs and not processes: the engine knows plugins and

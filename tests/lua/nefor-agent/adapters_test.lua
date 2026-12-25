@@ -69,8 +69,8 @@ local function test_mag_live_inputs()
     outputs = { { wire = "example", value = 42 } } }
   spec.receive_msg(row { kind = "mag.deferred_reply" })
   spec.on_stdout('{"ready":true}')
-  for _, entry in ipairs({ row { kind = "graph.node.signal" }, row(done), row { kind = "mag.interrupt_run" },
-      row { kind = "mag.kill_run" }, row { kind = "mag.signal_node" } }) do
+  for _, entry in ipairs({ row { kind = "graph.node.cancel" }, row(done), row { kind = "mag.interrupt_run" },
+      row { kind = "mag.kill_run" } }) do
     spec.receive_msg(entry)
   end
   local kinds = {}
@@ -79,7 +79,7 @@ local function test_mag_live_inputs()
     kinds[#kinds + 1] = line.body.kind
     if line.body.kind == done.kind then assert_eq(line.body.outputs[1].value, 42) end
   end
-  assert_eq(table.concat(kinds, ","), "mag.deferred_reply,graph.node.done,mag.interrupt_run,mag.kill_run,mag.signal_node")
+  assert_eq(table.concat(kinds, ","), "mag.deferred_reply,graph.node.done,mag.interrupt_run,mag.kill_run")
 end
 
 local function test_mag_addressed_inputs()
@@ -103,7 +103,7 @@ local function test_mag_publications()
   local spec = mag_owner()
   local lines = { '{"ready":true}', json.encode { kind = "mag.hello", factory_contracts = { { identity = "custom" } },
     factory_approvals = { custom = "safe" } } }
-  local kinds = { "mag.actor_spawned", "custom.fire", "graph.node.signal", "graph.node.cancel", "mag.actor_killed" }
+  local kinds = { "mag.actor_spawned", "custom.fire", "graph.node.cancel", "mag.actor_killed" }
   for _, kind in ipairs(kinds) do lines[#lines + 1] = json.encode { kind = kind, node_id = "node" } end
   for _, line in ipairs(lines) do spec.on_stdout(line) end
   local log = _test.bus_log()

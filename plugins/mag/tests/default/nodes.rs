@@ -59,7 +59,6 @@ fn a_contract_says_what_the_compiler_needs() {
         *contract,
         json!({
             "identity": "nefor.factory.node", "implementation": "node", "params": declaration["params"],
-            "signals": [],
             "type_scheme": {"variables": [], "inputs": declaration["inputs"],
                 "input_tags": ["w.A", "w.B", IN], "outputs": [OUT], "semantic": declaration["semantic"]},
         })

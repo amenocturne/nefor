@@ -422,7 +422,6 @@ async fn run_authored_tools(
                     }
                 );
                 assert_eq!(body["approval_policy"], "ReadOnly");
-                assert!(!body.contains_key("workflow_node"));
                 let slot = body["args"]["slot"].as_u64().expect("authored args");
                 assert!(ids
                     .insert(slot, body["id"].as_str().expect("gate id").to_owned())

@@ -419,7 +419,6 @@
         }
       ]
     },
-    "signals": [],
     "type_variables": [
       "R"
     ]
@@ -478,7 +477,6 @@
         }
       ]
     },
-    "signals": {},
     "type_variables": [
       "T",
       "R"
@@ -541,9 +539,6 @@
         }
       ]
     },
-    "signals": [
-      "kill"
-    ],
     "run": {
       "send": "graph.node.run_tool"
     }
@@ -623,8 +618,7 @@
           "wire": "nefor.process.CapabilityFailed"
         }
       ]
-    },
-    "signals": []
+    }
   },
   {
     "approval": {
@@ -701,7 +695,6 @@
           "wire": "nefor.process.CapabilityFailed"
         }
       ]
-    },
-    "signals": []
+    }
   }
 ]

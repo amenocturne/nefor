@@ -51,7 +51,6 @@ fn a_ping_is_answered_whatever_came_before_it() {
         json!({"kind": 1}),
         json!({"kind": "nobody.knows"}),
         json!({"kind": "mag.kill_run", "run_id": "nobody"}),
-        json!({"kind": "mag.signal_node"}),
     ];
     for stray in strays {
         mag.send("test", &stray);

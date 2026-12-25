@@ -20,7 +20,7 @@ outputs from the matching `graph.node.done`.
 
 - [MAG inside Nefor](<../../mag/book/02. nefor/README.md>) — MAG as applied inside Nefor
 - [../../docs/architecture.md](../../docs/architecture.md) — the way from a prompt to its answer, and which file does what
-- [docs/actor-model.md](docs/actor-model.md) — actors, factories, lifecycle, contracts, signals
+- [docs/actor-model.md](docs/actor-model.md) — actors, factories, lifecycle, contracts
 - [docs/ir.md](docs/ir.md) — the program envelope, runs, firing
 - [docs/lowering.md](docs/lowering.md) — MAG graph libraries → program: edges into routes, namespacing, shell defaults
 - [docs/patterns.md](docs/patterns.md) — canonical shipped shapes for MAG programs (dependencies, joins, cycles, failure repair, fanout/timeouts)

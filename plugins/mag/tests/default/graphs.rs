@@ -588,26 +588,6 @@ fn a_terminated_run_fails_at_once() {
 }
 
 #[test]
-fn a_node_gets_the_signals_it_takes() {
-    let mag = mag();
-    mag.start("run", &one_worker());
-    let signal = |node: &str, name: &str| {
-        mag.tell(
-            "test",
-            &json!({"kind": "mag.signal_node", "run_id": "run", "node_id": node,
-            "name": name, "message": 42}),
-        )
-    };
-    assert_eq!(
-        json!(signal("agent", "update")),
-        json!([{"kind": "graph.node.signal", "run_id": "run", "node_id": "agent",
-            "name": "update", "message": 42}])
-    );
-    assert!(signal("agent", "unknown").is_empty());
-    assert!(signal("nobody", "update").is_empty());
-}
-
-#[test]
 fn a_deferred_reply_is_input_for_its_node() {
     let mag = mag();
     let agent = worker("agent");

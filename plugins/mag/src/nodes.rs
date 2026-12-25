@@ -51,8 +51,6 @@ struct Declaration {
     outputs: Vec<String>,
     #[serde(default, deserialize_with = "list")]
     type_variables: Vec<String>,
-    #[serde(default, deserialize_with = "list")]
-    signals: Vec<String>,
     semantic: Option<Ports>,
     approval: approval::Approval,
 }
@@ -206,10 +204,6 @@ impl NodeType {
         inputs
             .find(|(_, shape)| shape.wires().iter().any(|taken| taken == wire))
             .map(|(port, _)| port.as_str())
-    }
-
-    pub(crate) fn takes_signal(&self, name: &str) -> bool {
-        self.declaration.signals.iter().any(|signal| signal == name)
     }
 
     /// Whether an actor's ports have the types that this node type gives them
@@ -384,6 +378,5 @@ fn contract(declaration: &Declaration, identity: &str, json: &Value) -> Value {
         "implementation": declaration.name,
         "params": declaration.params,
         "type_scheme": type_scheme,
-        "signals": declaration.signals,
     })
 }

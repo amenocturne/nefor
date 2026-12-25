@@ -27,7 +27,6 @@
     },
     "run": {
       "send": "test.stub"
-    },
-    "signals": []
+    }
   }
 ]

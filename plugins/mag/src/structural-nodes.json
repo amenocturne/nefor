@@ -51,7 +51,6 @@
         }
       ]
     },
-    "signals": {},
     "type_variables": [
       "T"
     ]
@@ -108,7 +107,6 @@
           "wire": "nefor.turn.WorkflowResult"
         }
       ]
-    },
-    "signals": {}
+    }
   }
 ]

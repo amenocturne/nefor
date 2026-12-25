@@ -126,20 +126,16 @@ function M.new(publish)
   --   open(firing)             gives what a node remembers, when it is first asked. The others get it
   --   fire(node, firing)       answers a firing, at once or later
   --   interrupt(node), retire(node)   optional: the two of `graph.node.cancel`
-  --   signal(node, name, message)     optional: what `mag.signal_node` tells a node
   --   hear(node, message)      optional: anything else on the bus. Every node hears it
   --   heard                    optional: the kinds of those messages, by kind. Without it, all
   local function act(kinds, on, message)
     if kinds[message.kind] then return fire(on, message) end
-    if message.kind == "graph.node.cancel" or message.kind == "graph.node.signal" then
+    if message.kind == "graph.node.cancel" then
       local node = known(message)
       if not node then return end
       if message.reason == "retired" then return retire(on, message) end
-      if node.bug then return end
-      if message.kind == "graph.node.signal" then
-        return on.signal and work_for(node, message.node_id, on.signal, message.name, message.message)
-      end
-      return on.interrupt and work_for(node, message.node_id, on.interrupt)
+      if on.interrupt and not node.bug then return work_for(node, message.node_id, on.interrupt) end
+      return
     end
     if on.hear and (not on.heard or on.heard[message.kind]) then return hear(on, message) end
   end

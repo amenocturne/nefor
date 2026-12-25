@@ -69,22 +69,6 @@ fn the_gate_gets_a_call_with_all_that_limits_it() {
     );
 }
 
-/// Such a call has its own endpoint, which checks more than the gate does.
-#[test]
-fn a_call_of_a_workflow_action_does_not_get_to_the_gate() {
-    let mag = mag(false);
-    let error = "tool.invoke no longer accepts `workflow_node`; use the workflow action endpoint";
-    for marker in [json!(true), json!(false), json!(null)] {
-        let mut outer = call("read_file");
-        outer["workflow_node"] = marker.clone();
-        let mut inner = call("read_file");
-        inner["args"]["workflow_node"] = marker;
-        for marked in [outer, inner] {
-            says(&mag, "worker", marked, json!([unanswered("call", error)]));
-        }
-    }
-}
-
 fn file_call(name: &str) -> Value {
     let mut call = call(name);
     call["args"]["file_continuation"] = json!(true);

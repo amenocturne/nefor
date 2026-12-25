@@ -92,7 +92,6 @@ impl Service {
             }
             "mag.interrupt_run" => self.step(run_id, Run::interrupt),
             "graph.node.done" => self.step(run_id, |run| run.answer(body)),
-            "mag.signal_node" => self.step(run_id, |run| run.signal(body)),
             "mag.deferred_reply" => self.deferred_reply(run_id, body),
             "tool.invoke" => self.tools.invoke(body, &mut self.lines),
             "tool.cancel" => self.tools.cancel(body, &mut self.lines),

@@ -242,26 +242,6 @@ impl Run {
         true
     }
 
-    /// Passes a signal on to a node that takes signals of that name.
-    pub(crate) fn signal(&mut self, body: &Body) {
-        let (Some(id), Some(name), Some(message)) = (
-            text(body, "node_id"),
-            text(body, "name"),
-            body.get("message"),
-        ) else {
-            return;
-        };
-        let takes_it = self
-            .actors
-            .get(id)
-            .is_some_and(|actor| actor.is_in_config() && actor.node.takes_signal(name));
-        if takes_it {
-            self.tell(json!({
-                "kind": "graph.node.signal", "node_id": id, "name": name, "message": message,
-            }));
-        }
-    }
-
     /// Asks every node to end what it is doing. Each still answers its firings, so
     /// the run goes on from there.
     pub(crate) fn interrupt(&mut self) {
