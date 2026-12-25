@@ -1,6 +1,6 @@
 use serde_json::{json, Value};
 
-use crate::program::{answer, compile, module_roots, Event, Mag};
+use crate::program::{answer, compile, inputs, module_roots, Event, Mag};
 use crate::stage::{mag, Stage};
 
 fn part<'a>(program: &'a Value, field: &str) -> &'a [Value] {
@@ -566,5 +566,5 @@ pub(crate) fn compile_for(mag: &Mag, source: &str) -> Event {
     let directory = tempfile::tempdir().unwrap();
     std::fs::write(directory.path().join("main.mag"), source).unwrap();
     mag.compile(json!({"kind": "mag.load", "source_dir": directory.path(),
-        "entry": "main.mag", "module_roots": module_roots()}))
+        "entry": "main.mag", "module_roots": module_roots(), "inputs": inputs()}))
 }

@@ -46,13 +46,14 @@ local function prompts(messages)
   return out
 end
 
-M.OPTIONS = { source_dir = "string", entry = "string", module_roots = "strings?", project_build = "table?" }
+M.OPTIONS = { source_dir = "string", entry = "string", module_roots = "strings?", inputs = "table?",
+  project_build = "table?" }
 
--- `opts`: `source_dir` and `entry` of the program, `module_roots` where its
--- imports are looked up, in order, and `project_build`, { cache_dir, no_cache },
--- for MAG's build cache.
+-- `opts`: `source_dir` and `entry` of the program, and how it is compiled, as
+-- mag-workspace/program.lua takes it.
 function M.new(opts, session_id)
-  local module_roots = opts.module_roots or { opts.source_dir .. "/mag/lib" }
+  local compiling = { module_roots = opts.module_roots or { opts.source_dir .. "/mag/lib" },
+    inputs = opts.inputs, project_build = opts.project_build }
   local program = { phase = nil, run_id = nil }
   local load_id, hash, binding
   local sent = {}  -- { id, number, constructor, value }, oldest first
@@ -64,7 +65,7 @@ function M.new(opts, session_id)
     if program.phase then return end
     program.phase = "loading"
     load_id = "lead-turn-load-" .. envelope.uuid_lite()
-    local request = compile_request(load_id, opts.source_dir, opts.entry, module_roots, opts.project_build)
+    local request = compile_request(load_id, opts.source_dir, opts.entry, compiling)
     -- MAG keeps the program and answers with its hash; the log need not carry it.
     request.keep = true
     publish(request)

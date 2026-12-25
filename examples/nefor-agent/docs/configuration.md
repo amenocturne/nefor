@@ -52,8 +52,8 @@ Only ChatGPT can shorten a long conversation, so with another provider
 
 The texts in `prompt-sources/` are what the agents read: `lead.md` and `worker.md` for the two
 roles, `shared.md` for both. [`mag/lib/agents.mag`](../mag/lib/agents.mag) says which role an
-agent of a workflow has, which model it uses, and how often it may correct an answer that
-doesn't have its type. [`runtime/prompts.lua`](../runtime/prompts.lua) puts them together.
+agent of a workflow has and which model it uses.
+[`runtime/prompts.lua`](../runtime/prompts.lua) puts them together.
 
 A skill is a folder with a `SKILL.md`. In `skills_folders`, an absolute path is for skills
 of your own, and a relative one for those a project brings. Agents know the skills of the
@@ -73,6 +73,10 @@ Two files say who may use what:
   imported but isn't mentioned.
 
 A tool that a toolset names and nobody provides stops the start.
+
+A workflow can also depend on your settings: `actors.lua` passes a few of them on
+(`program_inputs`), and a MAG module reads one with `host_input("name", type_tag<Int>())`.
+`agents.mag` does that. When one of these changes, workflows are compiled again.
 
 There is no shell tool. Agents run commands as steps of a workflow, where a whole workflow
 is approved at once.

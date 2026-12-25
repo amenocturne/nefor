@@ -50,6 +50,10 @@ preparation reads exactly `project_root/mag.toml` and constructs roots in order:
 project, manifest roots, request roots (duplicates retained). Missing or invalid
 manifests fail normally. No parent discovery or source staging occurs.
 
+Either request can have `"inputs"`, an object. A program reads one of them with
+`host_input("name", type_tag<Int>())`, and doesn't compile when it isn't there or has another
+type. They count for the cache: with other inputs a program is compiled again.
+
 With `"keep": true`, on either request, MAG holds the compiled program for as long as
 the process runs and `mag.loaded` carries its `hash` without the artifact; `mag.execute`
 then takes `"kept": "<hash>"` in place of `artifact`.

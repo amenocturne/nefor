@@ -23,6 +23,8 @@ pub(crate) struct Job {
     pub(crate) id: Option<String>,
     /// Keep the program here and say only its hash.
     pub(crate) keep: bool,
+    /// What the program can ask for with `host_input`, by name. The sender knows what is in it.
+    inputs: Value,
     source: Source,
 }
 
@@ -112,7 +114,7 @@ impl Job {
             entry: entry.to_owned(),
             module_roots: body.get("module_roots").cloned(),
         };
-        Ok(Self::new(body, Source::Files(files)))
+        Self::new(body, Source::Files(files))
     }
 
     pub(crate) fn build(body: &Body) -> Result<Self, String> {
@@ -131,22 +133,27 @@ impl Job {
         if (project.module_roots.iter()).any(|root| root.as_os_str().is_empty()) {
             return Err("mag.build module_roots entries must be non-empty paths".into());
         }
-        Ok(Self::new(body, Source::Project(project)))
+        Self::new(body, Source::Project(project))
     }
 
-    fn new(body: &Body, source: Source) -> Self {
-        Self {
+    fn new(body: &Body, source: Source) -> Result<Self, String> {
+        let inputs = body.get("inputs").cloned().unwrap_or_else(|| json!({}));
+        if !inputs.is_object() {
+            return Err("inputs must be an object".into());
+        }
+        Ok(Self {
             id: text(body, "id").map(str::to_owned),
             keep: body.get("keep") == Some(&Value::Bool(true)),
+            inputs,
             source,
-        }
+        })
     }
 
     fn compile(&self, types: &NodeTypes) -> Result<Workflow, Refusal> {
         let (artifact, build) = match &self.source {
-            Source::Files(files) => (compile_files(files)?, None),
+            Source::Files(files) => (compile_files(files, &self.inputs)?, None),
             Source::Project(project) => {
-                let (artifact, build) = build_project(project)?;
+                let (artifact, build) = build_project(project, &self.inputs)?;
                 (artifact, Some(build))
             }
         };
@@ -160,12 +167,12 @@ impl Job {
     }
 }
 
-fn compile_files(files: &Files) -> Result<Value, Refusal> {
+fn compile_files(files: &Files, inputs: &Value) -> Result<Value, Refusal> {
     let roots = module_roots(files.module_roots.as_ref(), &files.source_dir)?;
     let request = FileCompileRequest {
         source_dir: &files.source_dir,
         entry: &files.entry,
-        inputs: json!({}),
+        inputs: inputs.clone(),
         module_roots: &roots,
         options: CompilerOptions::default(),
     };
@@ -203,7 +210,7 @@ fn module_roots(requested: Option<&Value>, source_dir: &Path) -> Result<Vec<Path
     requested.iter().map(resolve).collect()
 }
 
-fn build_project(project: &Project) -> Result<(Value, Value), Refusal> {
+fn build_project(project: &Project, inputs: &Value) -> Result<(Value, Value), Refusal> {
     let prepared = mag::project_config::prepare(&project.project_root, &project.module_roots)
         .map_err(|error| {
             let path = error.path.display();
@@ -213,7 +220,7 @@ fn build_project(project: &Project) -> Result<(Value, Value), Refusal> {
         source_dir: &prepared.project_root,
         entry: &project.entry,
         module_roots: &prepared.module_roots,
-        inputs: json!({}),
+        inputs: inputs.clone(),
         options: CompilerOptions::default(),
     };
     let policy = match project.no_cache {

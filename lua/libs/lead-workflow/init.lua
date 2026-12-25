@@ -88,7 +88,7 @@ end
 
 local OPTIONS = {
   tool_gate = "string", current_session_id = "function", sessions_root = "string",
-  dependency_module_roots = "strings?", project_build = "table?",
+  dependency_module_roots = "strings?", inputs = "table?", project_build = "table?",
   resolve_model_snapshot = "function", decide_capability = "function",
   max_result_bytes = "number",
 }
@@ -99,6 +99,7 @@ local OPTIONS = {
 --   current_session_id       () -> the open session's id.
 --   sessions_root            where the agents' MAG folders are.
 --   dependency_module_roots  folders of the MAG libraries every program can import.
+--   inputs                   what a program can ask of the config with `host_input`, by name.
 --   project_build            { cache_dir, no_cache }: where MAG keeps the programs it compiled;
 --                            without it, nowhere.
 --   resolve_model_snapshot   (selection) -> the provider and model a workflow's agents run with.
@@ -215,7 +216,8 @@ local function new(opts)
     compiling[call.load_id] = { call = call, caller = caller, finish = finish }
     local roots = { table.unpack(module_roots) }
     roots[#roots + 1] = folder
-    publish("mag", mag_program.compile_request(call.load_id, folder, call.args.file, roots, opts.project_build))
+    publish("mag", mag_program.compile_request(call.load_id, folder, call.args.file,
+      { module_roots = roots, inputs = opts.inputs, project_build = opts.project_build }))
   end
 
   local function compiled(body)

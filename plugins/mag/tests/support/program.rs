@@ -215,12 +215,17 @@ pub(crate) fn module_roots() -> [PathBuf; 3] {
     ]
 }
 
+/// What the example's config passes on to its programs, with its settings as they are.
+pub(crate) fn inputs() -> Value {
+    json!({"answer_corrections": 5})
+}
+
 /// Compiles a program without asking whether it can run.
 pub(crate) fn compile(source: &str) -> Result<Value, String> {
     let request = mag::CompileRequest {
         source,
         source_dir: &repository().join("plugins/mag/tests/fixtures/sources"),
-        inputs: json!({}),
+        inputs: inputs(),
         module_roots: &module_roots(),
         options: mag::CompilerOptions::default(),
     };

@@ -21,7 +21,7 @@ fn nefor_book_graph_example_compiles() {
         mag::FileCompileRequest {
             source_dir: &root,
             entry,
-            inputs: serde_json::json!({}),
+            inputs: crate::program::inputs(),
             module_roots: &roots,
             options: mag::CompilerOptions::default(),
         },
@@ -92,7 +92,7 @@ fn nefor_book_fences_match_compiler() {
                 mag::CompileRequest {
                     source: &source,
                     source_dir: &source_dir,
-                    inputs: serde_json::json!({}),
+                    inputs: crate::program::inputs(),
                     module_roots: &roots,
                     options: mag::CompilerOptions::default(),
                 },

@@ -89,6 +89,8 @@ return {
     -- A model can write a tool call whose arguments aren't valid JSON. It is told so and
     -- tries again. After this many such answers in a row, the turn ends with an error.
     invalid_answers = 5,
+    -- How often an agent of a workflow may correct an answer that doesn't have its type.
+    answer_corrections = 5,
     classifier_ms = 5000, -- for judging one command; the classifier may load a model first
 
     remembered_prompts = 50, -- for the up arrow, also after a restart

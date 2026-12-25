@@ -97,6 +97,7 @@ local LIMITS = {
   image_file_bytes = whole_number,
   sent_image_bytes = whole_number,
   invalid_answers = whole_number,
+  answer_corrections = whole_number,
   classifier_ms = milliseconds,
   remembered_prompts = whole_number,
 }

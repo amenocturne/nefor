@@ -58,6 +58,11 @@ return function(root, packages, programs, settings, providers, launch, sessions)
   if err then return nil, err end
   agent.module_roots = prompts.module_roots
   local compiler_cache = { cache_dir = nefor.fs.data_root() .. "/mag/cache" }
+  -- What the MAG programs know of the settings: they ask for these with `host_input`. When
+  -- one changes, every program is compiled again, so only what they need is here.
+  local program_inputs = {
+    answer_corrections = settings.limits.answer_corrections,
+  }
   local snapshot = require("runtime.model_snapshot")(settings.compaction_policy)
 
   -- It starts the lead's graph, gives it the prompts, and knows which model the person has
@@ -75,7 +80,7 @@ return function(root, packages, programs, settings, providers, launch, sessions)
     system = prompts.lead,
     compose_context = prompts.compose,
     lead_program = { source_dir = root, entry = "mag/lead.mag", module_roots = prompts.module_roots,
-      project_build = compiler_cache },
+      inputs = program_inputs, project_build = compiler_cache },
     sessions_root = settings.sessions_folder,
     current_session_id = agent.sessions.current_id,
     saved_session = launch.session_id,
@@ -106,6 +111,7 @@ return function(root, packages, programs, settings, providers, launch, sessions)
     decide_capability = tools.judge,
     max_result_bytes = settings.limits.result_bytes,
     dependency_module_roots = prompts.module_roots,
+    inputs = program_inputs,
     project_build = compiler_cache,
     sessions_root = settings.sessions_folder,
     current_session_id = agent.sessions.current_id,

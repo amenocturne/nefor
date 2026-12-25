@@ -229,6 +229,41 @@ fn a_build_names_its_project_and_its_cache_in_full() {
     assert_eq!(mag.compile(good)["build"]["status"], "miss");
 }
 
+#[test]
+fn a_program_reads_what_the_request_gives_it() {
+    let mag = mag();
+    let project = project(r#"artifact(read_json(host_input("file", type_tag<String>())))"#);
+    write_artifact(&project, &one_worker());
+    let given = json!({"inputs": {"file": "artifact.json", "nobody asks for this": 1}});
+    assert_eq!(load(&mag, &project, given)["kind"], "mag.loaded");
+    for (inputs, problem) in [
+        (json!({}), r#"host input "file" is not present"#),
+        (json!({"inputs": {"file": 1}}), r#"host input "file""#),
+        (json!({"inputs": ["file"]}), "inputs must be an object"),
+    ] {
+        let answer = load(&mag, &project, inputs);
+        assert!(error(&answer).contains(problem), "{answer:?}");
+    }
+}
+
+#[test]
+fn a_program_is_compiled_again_when_an_input_changes() {
+    let mag = mag();
+    let project = project(
+        "let limit = host_input(\"limit\", type_tag<Int>())\nartifact(read_json(\"artifact.json\"))",
+    );
+    write_artifact(&project, &one_worker());
+    let cache = tempfile::tempdir().unwrap();
+    let status = |limit: u32| {
+        let built = mag.compile(
+            json!({"kind": "mag.build", "project_root": project.path(), "entry": "main.mag",
+            "cache_dir": cache.path(), "inputs": {"limit": limit}}),
+        );
+        built["build"]["status"].clone()
+    };
+    assert_eq!([1, 1, 2].map(status), ["miss", "hit", "miss"]);
+}
+
 /// The JSON of a type can be deeper than most readers of JSON go.
 #[test]
 fn a_deep_type_comes_through_the_cache() {

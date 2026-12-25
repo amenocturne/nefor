@@ -10,13 +10,19 @@ local dense = require("nefor.json_copy").dense
 
 local M = {}
 
--- `project_build`, `{ cache_dir, no_cache }`, has MAG keep the programs it compiled.
-function M.compile_request(id, folder, entry, module_roots, project_build)
-  if not project_build then
-    return graph_protocol.load { id = id, entry = entry, module_roots = module_roots, source_dir = folder }
+-- `opts`, the same for every program of a config:
+--
+--   module_roots   where imports are looked up, in order
+--   inputs         what a program can ask of the config with `host_input`, by name
+--   project_build  { cache_dir, no_cache }: MAG keeps the programs it compiled
+function M.compile_request(id, folder, entry, opts)
+  local build, inputs = opts.project_build, opts.inputs or {}
+  if not build then
+    return graph_protocol.load { id = id, entry = entry, module_roots = opts.module_roots, inputs = inputs,
+      source_dir = folder }
   end
-  return graph_protocol.build { id = id, entry = entry, module_roots = module_roots, project_root = folder,
-    cache_dir = project_build.cache_dir, no_cache = project_build.no_cache or false }
+  return graph_protocol.build { id = id, entry = entry, module_roots = opts.module_roots, inputs = inputs,
+    project_root = folder, cache_dir = build.cache_dir, no_cache = build.no_cache or false }
 end
 
 -- === Reading one ===

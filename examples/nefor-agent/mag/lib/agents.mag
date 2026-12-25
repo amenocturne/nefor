@@ -31,5 +31,6 @@ let agent<I, O>: fn(
     role: Option.Some("worker"),
     system: config.system,
     toolset: config.toolset,
-    corrections: 5,
+    // A setting of config/settings.lua. A program can read what actors.lua passes on.
+    corrections: host_input("answer_corrections", type_tag<Int>()),
   })

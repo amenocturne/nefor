@@ -98,6 +98,7 @@ A config made from the `starter` of 0.4.0 does not start with this version: prog
 - An agent without a tool for workflows is not told about MAG, which makes its prompt a lot shorter.
 - When a model calls a tool it can't use, it is told which ones it has: ``unknown tool `bash`; available tools: read_file, mag-apply``.
 - A turn ends with an error when the model has sent tool calls with invalid JSON five times in a row. `invalid_answers` in the `limits` of the settings is the number.
+- **MAG programs can depend on the settings.** `mag.load` and `mag.build` take `inputs`, and a program reads one with `host_input("name", type_tag<Int>())`. The example passes on how often an agent may correct a typed answer (`answer_corrections` in `limits`).
 - After five seconds of starting, the chat shows which programs nefor waits for, and `nefor exec` says it once on stderr. There is no deadline. Ctrl+C ends a start too.
 - When a program that the agent needs stops, the terminal says which one, its exit code and its last lines, once the screen is gone. What programs write to stderr is in `logs/programs.log`.
 - An error in a config's own Lua is logged and put on the bus as `actor.handler_failed`; the chat shows it and everything else goes on.
