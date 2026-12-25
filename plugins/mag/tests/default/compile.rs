@@ -245,7 +245,7 @@ type Leaf {{port: Port, steps: List<String>}}
 type Flow {{steps: List<String>}}
 type StoredBoundary {{`type`: TypeDescriptor, type_id: SemanticTypeId, leaves: List<Leaf>, through: List<Flow>}}
 type Boundary {{from: StoredBoundary}}
-type Initial {{types: Map<String, TypeDescriptor>, actors: List<String>, routes: List<String>, messages: List<String>, nodes: List<String>, kills: List<String>, result: Boundary}}
+type Initial {{actors: List<String>, routes: List<String>, messages: List<String>, nodes: List<String>, kills: List<String>, result: Boundary}}
 type Program {{initial: Initial, operations: List<String>}}
 type Envelope {{format: String, version: Int, kind: String, program: Program}}
 artifact(Envelope {{
@@ -254,7 +254,6 @@ artifact(Envelope {{
   kind: "program",
   program: Program {{
     initial: Initial {{
-      types: (__map_empty(type_tag<String>()): Map<String, TypeDescriptor>),
       actors: ([]: List<String>),
       routes: ([]: List<String>),
       messages: ([]: List<String>),

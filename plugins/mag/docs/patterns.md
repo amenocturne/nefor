@@ -6,7 +6,7 @@ the distinctions that matter.
 
 ## Fixed and dynamic multiplicity
 
-`nefor.node.sequence` accepts a compile-time `List<Node<I, O>>` and returns
+`nefor.workflow.sequence` accepts a compile-time `List<Node<I, O>>` and returns
 `Node<I, List<O>>`. The supplied node order defines result order even when
 actors finish out of order, and overlapping activations complete in FIFO order
 per slot. An empty list compiles to an `EmptyList` transform that emits `[]`
@@ -46,7 +46,7 @@ meaning.
 
 A `Unit` step on a route turns any value into `Unit`. An edge with one expresses
 sequencing without pretending that the downstream node consumes the upstream
-result. `nefor.node.*>` is the standard keep-right composition: it discards the
+result. `nefor.workflow.*>` is the standard keep-right composition: it discards the
 left value, waits for successful completion, and runs a `Node<Unit, O>`.
 
 ## Errors as values

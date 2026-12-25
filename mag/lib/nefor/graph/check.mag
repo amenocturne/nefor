@@ -1,0 +1,240 @@
+// What makes a graph one that can run. Each check gives the messages of what it
+// finds. Whether every actor, port, type and step fits is not asked here: the mag
+// plugin asks that of every program before it runs (plugins/mag/src/check.rs).
+import core.map.{}
+import nefor.basics.{
+  ==, contains, distinct, flatten, is_empty, joined, same, type_name, type_of
+}
+import nefor.graph.{Actor, Graph, Route, StoredNode, address}
+import nefor.graph.feedback.{feedback_problems}
+import nefor.graph.flat.{nodes_of, output_of, roots_of}
+import nefor.graph.steps.{assemblies, with_paths}
+import nefor.mag.{
+  BoundaryLeaf, LogicalNode, ProgramOperation, StoredBoundary, StoredPort, Transform
+}
+
+// What the first check that finds something finds. The ones after it may rely on
+// what the ones before it make sure of.
+let first_found: fn(List<fn(Unit) -> List<String>>) -> List<String> = |checks| =>
+  fold(|found, check| => if is_empty(found) then check(nil) else found, [], checks)
+
+// ---- The nodes and edges of a graph ----
+
+let graph_problems: fn(Graph) -> List<String> = |graph| => {
+  let nodes = nodes_of(graph)
+  first_found([
+    |_| => if is_empty(graph.edges) then ["graph needs at least one edge"] else [],
+    |_| => conflicts(
+      flat_map(|node| => node.actors, nodes),
+      flat_map(|node| => node.operations, nodes),
+      flat_map(|node| => node.nodes, nodes),
+    ),
+    |_| => different("node", |node| => node.id, |_first, _other| => "", nodes),
+    |_| => output_problems(graph),
+    |_| => flat_map(root_problem, roots_of(graph)),
+    |_| => unreachable_problems(graph),
+  ])
+}
+
+let output_problems: fn(Graph) -> List<String> = |graph| => {
+  let outputs = map(|node| => node.id, filter(|node| => node.is_output, nodes_of(graph)))
+  if not(count(outputs) == 1) then {
+    [str("graph needs exactly one output node, but has ", count(outputs), ": ", canonical(outputs))]
+  } else {
+    let output = first(outputs)
+    let leaving = filter(|edge| => edge.from.id == output, graph.edges)
+    if is_empty(leaving) then [] else {
+      [str("output node ", canonical(output), " ends the graph, so no edge can leave it")]
+    }
+  }
+}
+
+let root_problem: fn(StoredNode) -> List<String> = |root| => {
+  let id = canonical(root.id)
+  if root.is_output then [str("output node ", id, " needs an incoming edge")] else {
+    if same(root.input.type, type_of<Unit>()) then [] else [str(
+      "node ",
+      id,
+      " has no incoming edge, and it cannot start without one: it takes ",
+      type_name(root.input.type),
+      ", not Unit",
+    )]
+  }
+}
+
+let unreachable_problems: fn(Graph) -> List<String> = |graph| => {
+  let nodes = map(|node| => node.id, nodes_of(graph))
+  let started = reached(
+    map(|edge| => Link {from: edge.from.id, to: edge.to.id}, graph.edges),
+    map(|root| => root.id, roots_of(graph)),
+  )
+  let ending = reached(
+    map(|edge| => Link {from: edge.to.id, to: edge.from.id}, graph.edges),
+    [output_of(graph).id],
+  )
+  concat(
+    left_out("node", "cannot be reached from a node that starts by itself", nodes, started),
+    left_out("node", "does not lead to the output node", nodes, ending),
+  )
+}
+
+let left_out: fn(String, String, List<String>, List<String>) -> List<String> =
+  |kind, problem, all, reached| => map(
+    |id| => str(kind, " ", canonical(id), " ", problem),
+    filter(|id| => not(contains(reached, id)), all),
+  )
+
+type Link {from: String, to: String}
+type Walk {found: List<String>, last: List<String>}
+
+// Everything the links lead to from 'starts', and the starts themselves.
+let reached: fn(List<Link>, List<String>) -> List<String> = |links, starts| => {
+  let by_start = group_by(|link| => link.from, links)
+  let further: fn(Walk, Link) -> Walk = |walk, _| => {
+    let next = flat_map(|id| => core.map.get_or(by_start, id, []), walk.last)
+    let new = filter(|id| => not(contains(walk.found, id)), distinct(map(|link| => link.to, next)))
+    Walk {found: concat(walk.found, new), last: new}
+  }
+  // The longest way has fewer rounds than there are links.
+  fold(further, Walk {found: starts, last: starts}, links).found
+}
+
+// ---- One name for two things ----
+
+let conflicts: fn(List<Actor>, List<ProgramOperation>, List<LogicalNode>) -> List<String> =
+  |actors, operations, nodes| => {
+    let places: fn(Actor) -> String = |actor| => {
+      let homes = distinct(filter(|node| => contains(node.members, actor.id), nodes))
+      joined(" and ", map(|node| => canonical(joined("/", node.path)), homes))
+    }
+    let difference: fn(Actor, Actor) -> String = |left, right| =>
+      str(" at ", places(left), ": ", joined(", ", differing_fields(left, right)))
+    concat(
+      different("actor", |actor| => actor.id, difference, actors),
+      different("operation", |operation| => operation.id, |_first, _other| => "", operations),
+    )
+  }
+
+let differing_fields: fn(Actor, Actor) -> List<String> = |left, right| => flatten([
+  if left.factory == right.factory then [] else ["factory"],
+  if same(left.type_arguments, right.type_arguments) then [] else ["type_arguments"],
+  if same(left.params, right.params) then [] else ["params"],
+  if same(left.input, right.input) then [] else ["input"],
+  if same(left.outputs, right.outputs) then [] else ["outputs"],
+])
+
+let different<T>: fn(String, fn(T) -> String, fn(T, T) -> String, List<T>) -> List<String> =
+  |kind, id_of, difference, values| => {
+    let known = distinct(values)
+    let by_id = group_by(id_of, known)
+    flat_map(
+      |value| => {
+        let first_one = first(core.map.get(by_id, id_of(value)))
+        if same(value, first_one) then [] else {
+          [str(
+            "identity conflict: ",
+            kind,
+            " ",
+            canonical(id_of(value)),
+            " has different definitions",
+            difference(first_one, value),
+            ". Use distinct IDs for different definitions.",
+          )]
+        }
+      },
+      known,
+    )
+  }
+
+// ---- What the actors get and give ----
+// 'starts' are the inputs that the run itself, or what a worker is given, feeds.
+
+let wiring_problems: fn(
+  List<Actor>, List<Route>, List<BoundaryLeaf>, List<ProgramOperation>, StoredBoundary,
+) -> List<String> = |actors, routes, starts, operations, result| => {
+  let given = concat(map(|route| => route.to, routes), map(|start| => start.port, starts))
+  let taken = flatten([
+    map(|route| => route.from, routes),
+    map(|operation| => operation.on, operations),
+    map(|leaf| => leaf.port, result.leaves),
+  ])
+  let arrivals = flatten([
+    map(|route| => Arrival {to: address(route.to), steps: route.transforms}, routes),
+    map(|start| => Arrival {to: address(start.port), steps: start.steps}, starts),
+    map(|leaf| => Arrival {to: "the output", steps: leaf.steps}, result.leaves),
+    map(|way| => Arrival {to: "the output", steps: way.steps}, result.through),
+  ])
+  first_found([
+    |_| => feedback_problems(actors, routes),
+    |_| => port_problems(actors, given, taken),
+    |_| => product_problems(arrivals),
+  ])
+}
+
+let port_problems: fn(List<Actor>, List<StoredPort>, List<StoredPort>) -> List<String> =
+  |actors, given, taken| => {
+    let given_to = map(address, given)
+    let taken_from = map(address, taken)
+    let idle = filter(
+      |actor| => not(or(actor.fed_by_host, contains(given_to, address(actor.input)))),
+      actors,
+    )
+    let lost = filter(
+      |port| => not(contains(taken_from, address(port))),
+      flat_map(|actor| => actor.outputs, actors),
+    )
+    concat(
+      map(
+        |actor| => str(
+          "nothing comes to the input ",
+          address(actor.input),
+          " of type ",
+          type_name(actor.input.type),
+        ),
+        idle,
+      ),
+      map(
+        |port| => str("nothing takes the output ", address(port), " of type ", type_name(port.type)),
+        lost,
+      ),
+    )
+  }
+
+type Arrival {to: String, steps: List<Transform>}
+type Slot {of: String, to: String, product: TypeDescriptor, slot: Int, count: Int}
+
+// A pair or a list waits for all its slots, so each of them needs a value.
+let product_problems: fn(List<Arrival>) -> List<String> = |arrivals| => {
+  let slots = flat_map(
+    |arrival| => map(
+      |assembly| => Slot {
+        of: canonical((arrival.to, assembly.path)),
+        to: arrival.to,
+        product: assembly.output,
+        slot: assembly.slot,
+        count: count(assembly.inputs),
+      },
+      assemblies(with_paths(arrival.steps)),
+    ),
+    arrivals,
+  )
+  let by_product = group_by(|slot| => slot.of, slots)
+  distinct(flat_map(
+    |slot| => {
+      let filled = distinct(map(|other| => other.slot, core.map.get(by_product, slot.of)))
+      if count(filled) == slot.count then [] else {
+        [str(
+          "the ",
+          type_name(slot.product),
+          " for ",
+          slot.to,
+          " gets a value only in slot ",
+          joined(", ", map(|index| => str(index), filled)),
+          " of ",
+          slot.count,
+        )]
+      }
+    },
+    slots,
+  ))
+}

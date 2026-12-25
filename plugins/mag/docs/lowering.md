@@ -10,9 +10,8 @@ typed library code. The shipped Nefor libraries represent capability actors,
 actor-addressed ports, transformed routes and messages, operations, and result
 selection as nominal data whose semantic fields contain opaque compiler
 descriptors. Fixed combinators are anonymous `Transform` values; they are
-never runtime definitions. Graph validation delegates compatibility and product
-coverage to the compiler rather than interpreting descriptor maps in MAG, then
-marks the lowered value as the compilation result:
+never runtime definitions. The library marks the finished program as the
+compilation result:
 
 ```mag
 artifact(modification_data)
@@ -24,7 +23,7 @@ The complete path is:
 namespaced modules
   -> ordinary typed node, boundary, and route values
   -> nefor.graph.Graph
-  -> nefor.graph.validate
+  -> nefor.graph.check: does the graph start and end, and is every port served
   -> Nefor-owned nefor.mag v4 program or delta envelope
   -> Artifact(opaque application value)
   -> runtime binding and defensive validation
@@ -67,13 +66,12 @@ compiler neither knows what an LLM is nor invents a coercion.
 Actor-specific constructors are ordinary typed functions. They select a
 factory identity, make generic arguments explicit as type descriptors, and
 call `nefor.graph.actor` with parameters whose type their own signature owns.
-Runtime registry contracts arrive through the domain-neutral typed
-`host_input` boundary and are checked again by `nefor.graph.validate` before
-lowering.
+Whether the factory exists and has those ports is asked of the compiled program,
+by the runtime that has the factories.
 
 ## Runtime artifact
 
-`nefor.graph.lower` produces the concrete initial modification placed inside
+`nefor.artifact.compile` puts the concrete initial modification into
 the program envelope: capability actors, top-level typed routes with ordered
 transforms, typed initial messages with ordered transforms, kills, and
 `StoredBoundary` result metadata. Every port is an actor endpoint. Each
@@ -121,9 +119,9 @@ actors, so an unfed `Unit` input starts once whether it was introduced in the
 initial graph or by expansion.
 
 Multi-node pipelines are full `.mag` programs: compose typed nodes through
-`nefor.node`, connect the resulting boundary to an output, then pass a
+`nefor.workflow`, connect the resulting boundary to an output, then pass a
 `Graph -> Graph` function to `nefor.artifact.compile`. Each compilation
-applies that function to `empty_graph` and validates the result for a fresh
+applies that function to an empty graph and validates the result for a fresh
 run; it does not retrieve or mutate a stored graph.
 
 ## Module resolution

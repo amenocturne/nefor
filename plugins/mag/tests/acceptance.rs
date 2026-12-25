@@ -360,7 +360,7 @@ async fn actor_free_result_has_an_output_arrival() {
         json!({
             "kind":"mag.execute", "id":"exec-empty", "run_id":RUN_NAME, "session_id":SESSION_ID,
             "artifact":{"format":"nefor.mag", "version":4, "kind":"program", "program":{
-                "initial":{"types":{}, "actors":[], "messages":[], "routes":[], "nodes":[], "kills":[],
+                "initial":{"actors":[], "messages":[], "routes":[], "nodes":[], "kills":[],
                     "result":{"from":{"type":list, "type_id":type_id.as_str(), "leaves":[],
                         "through":[{"steps":[{"constructor":"EmptyList", "value":item}]}]}}},
                 "operations":[]}}
@@ -592,7 +592,6 @@ async fn assert_survivor(shape: ResultShape) {
                                     "version": 4,
                                     "kind": "delta",
                                     "delta": {
-                                        "types": {},
                                         "actors": [], "routes": [],
                                         "messages": [],
                                         "kills": ["a2.llm"],
@@ -1029,7 +1028,7 @@ async fn project_build_process_restart_hit_and_cold_load_equivalence() {
     std::fs::write(project.path().join("mag.toml"), "version = 1\n").unwrap();
     std::fs::write(
         project.path().join("main.json"),
-        r#"{"format":"nefor.mag","version":4,"kind":"delta","delta":{"types":{},"actors":[],"routes":[],"messages":[],"nodes":[],"kills":[]}}"#,
+        r#"{"format":"nefor.mag","version":4,"kind":"delta","delta":{"actors":[],"routes":[],"messages":[],"nodes":[],"kills":[]}}"#,
     )
     .unwrap();
     std::fs::write(
@@ -1806,7 +1805,7 @@ async fn check_split_ports(stdin: &mut ChildStdin, reader: &mut ProcessReader, c
             if cancel && !cancel_applied {
                 if !cancel_requested {
                     cancel_requested = true;
-                    send_event(stdin, object(json!({"kind":"mag.apply","id":"stop-model","run_id":"standalone-model","artifact":{"format":"nefor.mag","version":4,"kind":"delta","delta":{"types":{},"actors":[],"routes":[],"messages":[],"nodes":[],"kills":["model"]}}}))).await;
+                    send_event(stdin, object(json!({"kind":"mag.apply","id":"stop-model","run_id":"standalone-model","artifact":{"format":"nefor.mag","version":4,"kind":"delta","delta":{"actors":[],"routes":[],"messages":[],"nodes":[],"kills":["model"]}}}))).await;
                 }
             } else {
                 sent_replies = true;

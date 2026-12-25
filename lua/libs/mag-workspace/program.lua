@@ -23,7 +23,7 @@ end
 
 local ENVELOPE = { "format", "version", "kind", "program" }
 local PROGRAM = { "initial", "operations" }
-local INITIAL = { "types", "actors", "routes", "messages", "nodes", "kills", "result" }
+local INITIAL = { "actors", "routes", "messages", "nodes", "kills", "result" }
 local OPERATION = { "id", "on", "captures", "expressions", "template" }
 local PACKED = { "$mag", "value" }
 

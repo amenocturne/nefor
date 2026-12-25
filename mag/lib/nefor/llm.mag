@@ -1,72 +1,93 @@
-import nefor.turn.{}
+// Nodes that ask a model. One turn of a model is an actor that takes prompts, the
+// results of its tools and controls through one input, and says through one output
+// what came of it; the named ports of the nodes here are the alternatives of both.
+import core.types.{Option, Result}
+import nefor.basics.{==, and, flatten, is_empty, same, type_of}
+import nefor.contracts.{
+  AgentError, CompactionPolicy, OptionalIdentifier, ProviderError, ProviderInput, TextAnswer,
+  ToolApprovalPolicy, Toolset, identifier, no_identifier
+}
+import nefor.dynamic.{Draft, DynamicParams, is_stream}
+import nefor.graph.{
+  Actor, Edge, Node, Port, actor, edge_routes, input_with_steps, node, output_with_steps, port,
+  port_of, single, store_port
+}
 import nefor.graph.named as named
-
-import core.types.{}
-
-import nefor.graph.{}
+import nefor.graph.steps.{pack_as, round_without_nudges, unpack_as}
+import nefor.mag.{Transform}
 import nefor.node.{compose}
+import nefor.tools.{ToolCalls, tools}
+import nefor.turn as turn
 
-import nefor.mag.{}
+type Answer<O> = Result<AgentError, O>
+type ModelAnswer = Answer<TextAnswer>
+type ModelInput = turn.ModelInput
+type TurnOutput<R> =
+  | ToolCalls(ToolCalls)
+  | Finished(R)
+  | Cancelled(turn.Cancelled)
+  | Report((Int, turn.TurnReport<R>))
+  | OptionsApplied(turn.GenerationSelection)
+  | ControlAck(Unit)
 
-import nefor.contracts.{}
+// ---- What a model node is told ----
 
-import nefor.wire.{}
-import nefor.dynamic.{}
-import nefor.tools.{}
+type OptionalReasoningEffort = OptionalIdentifier
+type OptionalModelProfile = OptionalIdentifier
+let no_model_profile = no_identifier()
+let model_profile: fn(String) -> OptionalModelProfile = |name| => identifier(name)
 
-let adapter_factory = "nefor.factory.adapter"
-
-// What a task turns into for a model: a prompt as it is, or the value with its type.
-type AdapterInput<I> = Prompt(nefor.contracts.ProviderInput) | Task(I)
-
-type AdapterParams {seed: String, schema: TypeSchema}
-
-type OptionalReasoningEffort {present: Bool, value: String}
-
-type OptionalModelProfile {present: Bool, value: String}
-
-let no_model_profile = OptionalModelProfile {present: false, value: ""}
-
-let model_profile: fn(String) -> OptionalModelProfile = |name| =>
-  OptionalModelProfile {present: true, value: name}
-
-// One agent after its configuration has been resolved: an empty provider and
-// model with a present model_profile leave the choice to the run's profile.
+// With a model_profile the run chooses provider and model, and those here are empty.
 type AgentSpec {
-  compaction_policy: nefor.contracts.CompactionPolicy,
+  compaction_policy: CompactionPolicy,
   provider: String,
   model: String,
   reasoning_effort: OptionalReasoningEffort,
   model_profile: OptionalModelProfile,
   system: String,
-  toolset: nefor.contracts.Toolset,
+  toolset: Toolset,
 }
 
 type LlmParams {
   root_conversation: Bool,
   live_report: Bool,
-  compaction_policy: nefor.contracts.CompactionPolicy,
+  compaction_policy: CompactionPolicy,
   model: String,
   provider: String,
   reasoning_effort: OptionalReasoningEffort,
   model_profile: OptionalModelProfile,
   system: String,
   tools: List<String>,
-  tool_approval_policy: nefor.contracts.ToolApprovalPolicy,
+  tool_approval_policy: ToolApprovalPolicy,
   output_type: SemanticTypeId,
   error_type: SemanticTypeId,
   provider_error_type: SemanticTypeId,
 }
+let llm_params: fn(AgentSpec) -> LlmParams = |spec| => LlmParams {
+  root_conversation: false,
+  live_report: false,
+  compaction_policy: spec.compaction_policy,
+  model: spec.model,
+  provider: spec.provider,
+  reasoning_effort: spec.reasoning_effort,
+  model_profile: spec.model_profile,
+  system: spec.system,
+  tools: spec.toolset.tools,
+  tool_approval_policy: spec.toolset.policy,
+  output_type: type_id(type_of<TextAnswer>()),
+  error_type: type_id(type_of<AgentError>()),
+  provider_error_type: type_id(type_of<ProviderError>()),
+}
 
 type StructuredOutputParams {
-  compaction_policy: nefor.contracts.CompactionPolicy,
+  compaction_policy: CompactionPolicy,
   model: String,
   provider: String,
   reasoning_effort: OptionalReasoningEffort,
   model_profile: OptionalModelProfile,
   system: String,
   tools: List<String>,
-  tool_approval_policy: nefor.contracts.ToolApprovalPolicy,
+  tool_approval_policy: ToolApprovalPolicy,
   schema: TypeSchema,
   output_type: SemanticTypeId,
   error_type: SemanticTypeId,
@@ -76,463 +97,259 @@ type StructuredOutputParams {
   dynamic_item_type: SemanticTypeId,
   dynamic_item_descriptor: TypeDescriptor,
 }
-
-// Every agent has one public nominal Result<AgentError, O> port. Workflows
-// continue successful values with the ordinary result combinators and preserve
-// AgentError as an explicit alternative.
-// The output descriptor selects the protocol; callers cannot mix schemas,
-// item evidence and runtime output contracts independently.
-type OrdinaryOutput {schema: TypeSchema, descriptor: TypeDescriptor}
-type DynamicOutput {schema: TypeSchema, item: TypeDescriptor}
-type OutputContract = Ordinary(OrdinaryOutput) | Dynamic(DynamicOutput)
-
-let dynamic_output_contract: fn(TypeDescriptor) -> OutputContract = |descriptor| => {
-  let arguments = type_arguments(descriptor)
-  let item = first(arguments)
-  if (=)(count(arguments), 1) then {
-    OutputContract.Dynamic(DynamicOutput {schema: descriptor_schema(list_type(item)), item: item})
-  } else {
-    fail(["DynamicList output requires exactly one concrete argument"])
+// A model that gives a collection writes the list of its items.
+let structured_params: fn(AgentSpec, TypeDescriptor) -> StructuredOutputParams =
+  |spec, output| => {
+    let is_draft = type_constructor(output) == type_constructor(type_of<Draft<Unit>>())
+    let item = if is_draft then first(type_arguments(first(type_arguments(output)))) else output
+    StructuredOutputParams {
+      compaction_policy: spec.compaction_policy,
+      model: spec.model,
+      provider: spec.provider,
+      reasoning_effort: spec.reasoning_effort,
+      model_profile: spec.model_profile,
+      system: spec.system,
+      tools: spec.toolset.tools,
+      tool_approval_policy: spec.toolset.policy,
+      schema: descriptor_schema(if is_draft then list_type(item) else output),
+      output_type: type_id(output),
+      error_type: type_id(type_of<AgentError>()),
+      provider_error_type: type_id(type_of<ProviderError>()),
+      dynamic: is_draft,
+      draft_collection: is_draft,
+      dynamic_item_type: type_id(item),
+      dynamic_item_descriptor: item,
+    }
   }
-}
 
-let output_contract: fn(TypeDescriptor) -> OutputContract = |descriptor| => {
-  let dynamic_constructor = type_constructor(type_evidence(
-    type_tag<nefor.dynamic.DynamicList<Unit>>(),
-  ))
-  if (=)(type_constructor(descriptor), dynamic_constructor) then {
-    dynamic_output_contract(descriptor)
-  } else {
-    OutputContract.Ordinary(OrdinaryOutput {
-      schema: descriptor_schema(descriptor),
-      descriptor: descriptor,
-    })
-  }
-}
+// ---- Prompts ----
 
-let llm_params: fn(AgentSpec, TypeDescriptor) -> LlmParams = |config, output| => LlmParams {
-  root_conversation: false,
-  live_report: false,
-  compaction_policy: config.compaction_policy,
-  model: config.model,
-  provider: config.provider,
-  reasoning_effort: config.reasoning_effort,
-  model_profile: config.model_profile,
-  system: config.system,
-  tools: config.toolset.tools,
-  tool_approval_policy: config.toolset.policy,
-  output_type: type_id(output),
-  error_type: type_id(type_evidence(type_tag<nefor.contracts.AgentError>())),
-  provider_error_type: type_id(type_evidence(type_tag<nefor.contracts.ProviderError>())),
-}
+// What a task turns into for a model: a prompt as it is, or the value with its type.
+type AdapterInput<I> = Prompt(ProviderInput) | Task(I)
+type AdapterParams {seed: String, schema: TypeSchema}
 
-let structured_params: fn(
-  AgentSpec, TypeDescriptor, OutputContract,
-) -> StructuredOutputParams = |config, output, contract| => {
-  let base = llm_params(config, output)
-  let schema = match contract {
-    case Ordinary(value) => value.schema,
-    case Dynamic(value) => value.schema,
-  }
-  let dynamic = match contract {case Ordinary(_) => false, case Dynamic(_) => true}
-  let item = match contract {
-    case Ordinary(value) => value.descriptor,
-    case Dynamic(value) => value.item,
-  }
-  StructuredOutputParams {
-    compaction_policy: base.compaction_policy,
-    model: base.model,
-    provider: base.provider,
-    reasoning_effort: base.reasoning_effort,
-    model_profile: base.model_profile,
-    system: base.system,
-    tools: base.tools,
-    tool_approval_policy: base.tool_approval_policy,
-    schema: schema,
-    output_type: base.output_type,
-    error_type: base.error_type,
-    provider_error_type: base.provider_error_type,
-    dynamic: dynamic,
-    draft_collection: (=)(
-      type_constructor(output),
-      type_constructor(type_evidence(type_tag<nefor.dynamic.Draft<Unit>>())),
-    ),
-    dynamic_item_type: type_id(item),
-    dynamic_item_descriptor: item,
-  }
-}
-
-type ModelInput = nefor.turn.ModelInput
-type ModelAnswer = core.types.Result<nefor.contracts.AgentError, nefor.contracts.TextAnswer>
-
-type TurnOutput<R> =
-  | ToolCalls(nefor.tools.ToolCalls)
-  | Finished(R)
-  | Cancelled(nefor.turn.Cancelled)
-  | Report((Int, nefor.turn.TurnReport<R>))
-  | OptionsApplied(nefor.turn.GenerationSelection)
-  | ControlAck(Unit)
-
-// Keep selection on the boundary: a graph result and an internal edge must
-// observe the same branch even when they share the physical actor output.
-let unpack_step<A, B>: fn(String) -> nefor.graph.Transform = |constructor| => {
-  let owner = type_evidence(type_tag<A>())
-  let payload = adt_constructor_payload(owner, constructor)
-  if descriptor_accepts(type_evidence(type_tag<B>()), payload) then {
-    nefor.graph.Transform.Unpack(nefor.graph.AdtTransform {
-      owner: owner,
-      constructor: constructor,
-      payload: payload,
-    })
-  } else {
-    fail([str("wrong model output payload for ", constructor)])
-  }
-}
-
-let branch<R, T>: fn(nefor.graph.Port<TurnOutput<R>>, String) -> nefor.graph.Port<T> =
-  |output, constructor| => nefor.graph.boundary(
-    type_tag<T>(),
-    [nefor.graph.BoundaryLeaf {
-      port: nefor.graph.store_port(output),
-      steps: [unpack_step<TurnOutput<R>, T>(constructor)],
-    }],
-    [],
-  )
-
-let successful_completion<O>: fn(
-  nefor.graph.Port<TurnOutput<core.types.Result<nefor.contracts.AgentError, O>>>,
-) -> nefor.graph.Port<Unit> = |output| => {
-  let steps = [
-    unpack_step<TurnOutput<core.types.Result<nefor.contracts.AgentError, O>>, core.types.Result<nefor.contracts.AgentError, O>>(
-      "Finished",
-    ),
-    unpack_step<core.types.Result<nefor.contracts.AgentError, O>, O>("Ok"),
-    nefor.graph.Transform.Unit(type_evidence(type_tag<O>())),
-  ]
-  nefor.graph.boundary(
-    type_tag<Unit>(),
-    [nefor.graph.BoundaryLeaf {port: nefor.graph.store_port(output), steps: steps}],
-    [],
-  )
-}
-
-// Explicit transformation for a tool loop without a turn inbox.
-let round_edge: fn(named.NamedNode, String, named.NamedNode, String) -> nefor.graph.Edge =
-  |from, out, to, in| => named.wire_edge(
-    from,
-    named.lookup_output(from, out),
-    to,
-    named.lookup_input(to, in),
-    [nefor.mag.Transform.EmptyNudgeRound(nefor.mag.RoundTransform {
-      feedback: type_evidence(type_tag<nefor.wire.ToolHandle>()),
-      round: type_evidence(type_tag<nefor.turn.Round>()),
-    })],
-  )
-
-let projected_as: fn(TypeDescriptor) -> String = |descriptor| => {
-  let prompt = type_evidence(type_tag<nefor.contracts.ProviderInput>())
-  if (=)(canonical(type_id(descriptor)), canonical(type_id(prompt))) then "Prompt" else "Task"
-}
-
-// The adapter is independent of the model that reads its messages.
-let prompt_projection<I>: fn(
-  String,
-) -> nefor.graph.Node<I, nefor.turn.Projection> = |id| => {
-  let input_type = type_tag<I>()
-  let input = nefor.graph.port(id, type_tag<AdapterInput<I>>(), "nefor.agent.Input")
-  let step = nefor.graph.into_pack(
-    type_evidence(type_tag<AdapterInput<I>>()),
-    projected_as(type_evidence(input_type)),
-  )
-  let turn = nefor.graph.port(id, type_tag<nefor.turn.Projection>(), "nefor.turn.Projection")
-  let actor = nefor.graph.closed_actor(
+let prompt_projection<I>: fn(String) -> Node<I, turn.Projection> = |id| => {
+  let adapter: Node<AdapterInput<I>, turn.Projection> = single(
     id,
-    adapter_factory,
-    [type_evidence(input_type)],
-    AdapterParams {seed: "provider-in", schema: type_schema(input_type)},
-    nefor.graph.store_port(input),
-    [nefor.graph.store_port(turn)],
-    [],
+    "nefor.factory.adapter",
+    [type_of<I>()],
+    AdapterParams {seed: "provider-in", schema: type_schema(type_tag<I>())},
+    "nefor.agent.Input",
+    "nefor.turn.Projection",
   )
-  nefor.graph.node(
-    id,
-    "ordinary",
-    [actor],
-    [],
-    [],
-    nefor.graph.input_with_steps(input_type, [step], input),
-    turn,
-  )
+  let taken_as = if same(type_of<I>(), type_of<ProviderInput>()) then "Prompt" else "Task"
+  taking([pack_as(type_of<AdapterInput<I>>(), taken_as)], adapter)
 }
 
-// One model turn, with the prompt projection composed only for non-text input.
+// The node with these steps before its input.
+let taking<I, T, O>: fn(List<Transform>, Node<T, O>) -> Node<I, O> = |steps, value| =>
+  node(value.id, value.actors, value.routes, input_with_steps(steps, value.input), value.output)
+
+// ---- Models ----
+
+// Which of the ports that are not always needed the node has.
 type ModelPorts {options: Bool, completed: Bool, cancelled: Bool}
 
-// A revision replaces a whole collection, even when it contains no items.
-// Publication starts a stream only after the inbox releases the answer.
-let publish_collection<O>: fn(String) -> named.NamedNode = |id| => {
-  let input = nefor.graph.port(
-    id,
-    type_tag<core.types.Result<nefor.contracts.AgentError, nefor.dynamic.Draft<O>>>(),
-    "nefor.dynamic.Draft",
-  )
-  let output = nefor.graph.port(
-    id,
-    type_tag<core.types.Result<nefor.contracts.AgentError, O>>(),
-    "nefor.agent.Result",
-  )
-  let actor = nefor.graph.actor(
-    id,
-    "nefor.factory.dynamic-publish",
-    [type_evidence(input.type), type_evidence(output.type)],
-    nefor.dynamic.DynamicParams {},
-    nefor.graph.store_port(input),
-    [nefor.graph.store_port(output)],
-  )
-  let node = nefor.graph.node(id, "ordinary", [actor], [], [], input, output)
-  named.subgraph(node, [named.whole_input("draft", node)], [named.whole_output("answer", node)])
-}
-
-// A standalone model has no inbox that could ask for a revision, so its
-// collection is published at once.
-let published_model<I, O>: fn(
-  String, AgentSpec, ModelPorts, OutputContract,
-) -> named.NamedNode = |id, config, ports, contract| => {
-  let producer = model_with_contract<I, nefor.dynamic.Draft<O>>(id, config, ports, contract)
-  let publication = publish_collection<O>(str(id, ".publish"))
-  let body = producer.backing
-  let sink = publication.backing
-  let input = nefor.graph.Port<I> {`type`: type_tag<I>(), boundary: body.input}
-  let answer = nefor.graph.Port<core.types.Result<nefor.contracts.AgentError, O>> {
-    `type`: type_tag<core.types.Result<nefor.contracts.AgentError, O>>(),
-    boundary: sink.output,
-  }
-  let combined = nefor.graph.node(
-    id,
-    "ordinary",
-    concat(body.actors, sink.actors),
-    concat(body.routes, named.routes(named.edge(producer, "answer", publication, "draft"))),
-    [],
-    input,
-    answer,
-  )
-  let others = filter(|port| => not((=)(port.name, "answer")), producer.out_ports)
-  named.subgraph(
-    combined,
-    producer.in_ports,
-    concat([named.whole_output("answer", combined)], others),
-  )
-}
-
-let model<I, O>: fn(String, AgentSpec, ModelPorts) -> named.NamedNode = |id, config, ports| => {
-  let contract = output_contract(type_evidence(type_tag<O>()))
-  match contract {
-    case Ordinary(_) => model_with_contract<I, O>(id, config, ports, contract),
-    case Dynamic(_) => published_model<I, O>(id, config, ports, contract),
-  }
-}
-
-let model_with_contract<I, O>: fn(
-  String, AgentSpec, ModelPorts, OutputContract,
-) -> named.NamedNode = |id, config, ports, contract| => {
-  let output = type_evidence(type_tag<O>())
-  let outcome = type_tag<core.types.Result<nefor.contracts.AgentError, O>>()
-  let text = (=)(
-    canonical(type_id(output)),
-    canonical(type_id(type_evidence(type_tag<nefor.contracts.TextAnswer>()))),
-  )
-  let toolset = config.toolset
-  let has_tools = not((=)(count(toolset.tools), 0))
-  let has_named_ports = if ports.options then true else {
-    if ports.completed then true else ports.cancelled
-  }
-  let compacts = match config.compaction_policy {
+let model<I, O>: fn(String, AgentSpec, ModelPorts) -> named.NamedNode = |id, spec, ports| => {
+  let extra_ports = or(ports.options, or(ports.completed, ports.cancelled))
+  let compacts = match spec.compaction_policy {
     case Disabled(_) => false,
     case Thresholds(_) => true,
   }
-  let has_model = if (=)(config.provider, "") then false else not((=)(config.model, ""))
-  // Profiles carry a placeholder Disabled policy until the run resolves them.
-  let direct = if not(literal) then false else if config.model_profile.present then false else {
-    if not(has_model) then false else if has_named_ports then false else not(compacts)
+  let one_answer = is_empty(spec.toolset.tools) and not(or(extra_ports, compacts))
+  let plain = same(type_of<I>(), type_of<String>()) and same(type_of<O>(), type_of<TextAnswer>())
+  if is_stream(type_of<O>()) then published_model<I, O>(id, spec, ports) else {
+    if (one_answer and plain) and not(spec.model_profile.present) then prompt_model(id, spec) else {
+      turn_model<I, O>(id, spec, ports)
+    }
   }
-  let feedback = if has_tools then true else if text then not(direct) else true
-  let input = nefor.graph.port(
-    id,
-    type_tag<ModelInput>(),
-    if feedback then "nefor.model.Input" else "nefor.model.Prompt",
-  )
-  let event = nefor.graph.port(
-    id,
-    type_tag<TurnOutput<core.types.Result<nefor.contracts.AgentError, O>>>(),
-    "nefor.llm.TurnOutput",
-  )
-  let calls = if feedback then {
-    branch(event, "ToolCalls")
-  } else {
-    nefor.graph.port(id, type_tag<nefor.tools.ToolCalls>(), "nefor.tools.ToolCalls")
-  }
-  let answer = if feedback then {
-    branch(event, "Finished")
-  } else {
-    nefor.graph.port(id, outcome, "nefor.agent.Result")
-  }
-  let applied = branch<_, nefor.turn.GenerationSelection>(event, "OptionsApplied")
-  let completed = if feedback then successful_completion(event) else {
-    nefor.graph.port(id, type_tag<Unit>(), "nefor.turn.Completed")
-  }
-  let cancelled = if feedback then {
-    branch(event, "Cancelled")
-  } else {
-    nefor.graph.port(id, type_tag<nefor.turn.Cancelled>(), "nefor.turn.Cancelled")
-  }
-  let selected = ports.options
-  // Only a stock turn answers an options input with a value.
-  let acknowledged = if selected then feedback else false
-  let completion = ports.completed
-  let cancellation = ports.cancelled
-  let outputs = if feedback then [nefor.graph.store_port(event)] else {
-    nefor.graph.concat_all([
-      [nefor.graph.store_port(answer)],
-      if cancellation then [nefor.graph.store_port(cancelled)] else [],
-      if completion then [nefor.graph.store_port(completed)] else [],
-      if feedback then [nefor.graph.store_port(calls)] else [],
-    ])
-  }
-  let factory = if text then {
-    (if feedback then "nefor.factory.model-turn" else "nefor.factory.model-prompt")
-  } else "nefor.factory.structured-turn"
-  let raw = if text then {
-    nefor.graph.actor(
-      id,
-      factory,
-      [type_evidence(outcome)],
-      llm_params(config, output),
-      nefor.graph.store_port(input),
-      outputs,
-    )
-  } else {
-    nefor.graph.actor(
-      id,
-      factory,
-      [type_evidence(outcome)],
-      structured_params(config, output, contract),
-      nefor.graph.store_port(input),
-      outputs,
-    )
-  }
-  let finite = match contract {case Ordinary(_) => true, case Dynamic(_) => false}
-  // Cancellation is a control port; the ordinary output is still one result.
-  let result_only = not(if selected then true else if completion then true else false)
-  let turn_actor = if (if finite then result_only else false) then {
-    nefor.graph.with_templateability(raw, nefor.graph.Templateability.Closed([]))
-  } else if not(finite) then {
-    nefor.graph.with_templateability(
-      raw,
-      nefor.graph.Templateability.Unsupported("dynamic producers are streaming workers"),
-    )
-  } else raw
-  let actor = if feedback then nefor.graph.with_stock_toolset(turn_actor, toolset) else turn_actor
-  let turn = nefor.graph.node(id, "ordinary", [actor], [], [], input, answer)
-  // Full turns require a closed feedback route even when no calls are permitted.
-  let body = if (if has_tools then false else feedback) then {
-    let model_ports = named.subgraph(
-      turn,
-      [named.input_alternative("results", turn, "Right")],
-      [named.wire_output("calls", calls)],
-    )
-    let tools = nefor.tools.tools(str(id, ".tools"), toolset)
-    let executor = named.subgraph(
-      tools,
-      [named.whole_input("calls", tools)],
-      [named.whole_output("handle", tools)],
-    )
-    let edges = [
-      named.edge(model_ports, "calls", executor, "calls"),
-      round_edge(executor, "handle", model_ports, "results"),
-    ]
-    nefor.graph.node(
-      id,
-      "ordinary",
-      concat([actor], tools.actors),
-      flat_map(named.routes, edges),
-      [],
-      input,
-      answer,
-    )
-  } else turn
-  let literal = (=)(
-    canonical(type_id(type_evidence(type_tag<I>()))),
-    canonical(type_id(type_evidence(type_tag<String>()))),
-  )
-  let step = nefor.graph.into_pack(
-    type_evidence(type_tag<ModelInput>()),
-    if literal then "Left" else "Messages",
-  )
-  let scope: nefor.graph.Node<I, core.types.Result<nefor.contracts.AgentError, O>> = if literal then {
-    nefor.graph.node(
-      id,
-      "ordinary",
-      body.actors,
-      body.routes,
-      [],
-      nefor.graph.input_with_steps(type_tag<I>(), [step], input),
-      answer,
-    )
-  } else {
-    let projection = prompt_projection<I>(str(id, ".prompt"))
-    let entry = nefor.graph.node(
-      id,
-      "ordinary",
-      body.actors,
-      body.routes,
-      [],
-      nefor.graph.input_with_steps(type_tag<nefor.turn.Projection>(), [step], input),
-      answer,
-    )
-    compose(id, projection, entry)
-  }
-  let inputs = nefor.graph.concat_all([
-    [
-      named.whole_input("prompt", scope),
-      named.input_alternative("begin", turn, "Begin"),
-      named.input_alternative("projected", turn, "Messages"),
-      named.input_alternative("followup", turn, "Followup"),
-    ],
-    if cancellation then [named.input_alternative("cancel", turn, "Cancel")] else [],
-    if selected then [named.input_alternative("options", turn, "Options")] else [],
-    if has_tools then [named.input_alternative("tool_results", turn, "Right")] else [],
-  ])
-  let out_ports = nefor.graph.concat_all([
-    [named.whole_output("answer", scope)],
-    if cancellation then [named.wire_output("cancelled", cancelled)] else [],
-    if acknowledged then [named.wire_output("options_applied", applied)] else [],
-    if completion then [named.wire_output("completed", completed)] else [],
-    if has_tools then [named.wire_output("tool_calls", calls)] else [],
-  ])
-  named.subgraph(scope, inputs, out_ports)
 }
 
-// A text model driven by explicitly identified turns; results carry the
-// occurrence of Begin, not that of the last steering or cancel input.
-let live_text_model_with_conversation: fn(
-  String, AgentSpec, Bool,
-) -> named.NamedNode = |id, config, root_conversation| => {
-  let input = nefor.graph.port(id, type_tag<ModelInput>(), "nefor.model.Input")
-  let event = nefor.graph.port(id, type_tag<TurnOutput<ModelAnswer>>(), "nefor.llm.TurnOutput")
-  let calls = branch<ModelAnswer, nefor.tools.ToolCalls>(event, "ToolCalls")
-  let report = branch<ModelAnswer, (Int, nefor.turn.TurnReport<ModelAnswer>)>(event, "Report")
-  let base = llm_params(config, type_evidence(type_tag<nefor.contracts.TextAnswer>()))
-  let params = assoc(assoc(base, "root_conversation", root_conversation), "live_report", true)
-  let raw = nefor.graph.actor(
+// One request with a fixed model and no tools, which needs no loop.
+let prompt_model: fn(String, AgentSpec) -> named.NamedNode = |id, spec| => {
+  let asked: Node<ModelInput, ModelAnswer> = single(
+    id,
+    "nefor.factory.model-prompt",
+    [type_of<ModelAnswer>()],
+    llm_params(spec),
+    "nefor.model.Prompt",
+    "nefor.agent.Result",
+  )
+  let node = taking<String, ModelInput, ModelAnswer>([pack_as(type_of<ModelInput>(), "Left")], asked)
+  named.subgraph(node, prompt_ports(node, asked), [named.whole_output("answer", node)])
+}
+
+let prompt_ports<I, O>: fn(Node<I, O>, Node<ModelInput, O>) -> List<named.InputPort> =
+  |node, asked| => [
+    named.whole_input("prompt", node),
+    named.input_alternative("begin", asked, "Begin"),
+    named.input_alternative("projected", asked, "Messages"),
+    named.input_alternative("followup", asked, "Followup"),
+  ]
+
+// The model with everything around a turn: tools, controls and compaction.
+let turn_model<I, O>: fn(String, AgentSpec, ModelPorts) -> named.NamedNode = |id, spec, ports| => {
+  let input = port(id, type_tag<ModelInput>(), "nefor.model.Input")
+  let event = port(id, type_tag<TurnOutput<Answer<O>>>(), "nefor.llm.TurnOutput")
+  let answer = outcome<_, Answer<O>>(event, "Finished")
+  let calls = outcome<_, ToolCalls>(event, "ToolCalls")
+  let has_tools = not(is_empty(spec.toolset.tools))
+  let alone = node(id, [turn_actor(id, spec, input, event)], [], input, answer)
+  let asked = if has_tools then alone else with_empty_tools(alone, calls, spec.toolset)
+  let is_text = same(type_of<I>(), type_of<String>())
+  let node: Node<I, Answer<O>> = if is_text then {
+    taking([pack_as(type_of<ModelInput>(), "Left")], asked)
+  } else {
+    compose(id, prompt_projection<I>(str(id, ".prompt")), taking<turn.Projection, _, _>(
+      [pack_as(type_of<ModelInput>(), "Messages")],
+      asked,
+    ))
+  }
+  let completed: Port<Unit> = output_with_steps(event, [
+    unpack_as(type_of<TurnOutput<Answer<O>>>(), "Finished"),
+    unpack_as(type_of<Answer<O>>(), "Ok"),
+    Transform.Unit(type_of<O>()),
+  ])
+  named.subgraph(
+    node,
+    flatten([
+      prompt_ports(node, asked),
+      if ports.cancelled then [named.input_alternative("cancel", asked, "Cancel")] else [],
+      if ports.options then [named.input_alternative("options", asked, "Options")] else [],
+      if has_tools then [named.input_alternative("tool_results", asked, "Right")] else [],
+    ]),
+    flatten([
+      [named.whole_output("answer", node)],
+      if ports.cancelled then [
+        named.wire_output("cancelled", outcome<_, turn.Cancelled>(event, "Cancelled")),
+      ] else [],
+      if ports.options then [
+        named.wire_output(
+          "options_applied",
+          outcome<_, turn.GenerationSelection>(event, "OptionsApplied"),
+        ),
+      ] else [],
+      if ports.completed then [named.wire_output("completed", completed)] else [],
+      if has_tools then [named.wire_output("tool_calls", calls)] else [],
+    ]),
+  )
+}
+
+let turn_actor<O>: fn(
+  String, AgentSpec, Port<ModelInput>, Port<TurnOutput<Answer<O>>>,
+) -> Actor = |id, spec, input, event| => {
+  let gives = [type_of<Answer<O>>()]
+  let entry = store_port(input)
+  let made = if same(type_of<O>(), type_of<TextAnswer>()) then {
+    actor(id, "nefor.factory.model-turn", gives, llm_params(spec), entry, [store_port(event)])
+  } else {
+    let params = structured_params(spec, type_of<O>())
+    actor(id, "nefor.factory.structured-turn", gives, params, entry, [store_port(event)])
+  }
+  assoc(made, "toolset", Option.Some(spec.toolset))
+}
+
+// One alternative of what a turn came to.
+let outcome<R, T>: fn(Port<TurnOutput<R>>, String) -> Port<T> = |event, constructor| =>
+  output_with_steps(event, [unpack_as(type_of<TurnOutput<R>>(), constructor)])
+
+// A model can call a tool it was never offered. Someone has to answer that, so a
+// model without tools has the ones that refuse every call.
+let with_empty_tools<O>: fn(
+  Node<ModelInput, O>, Port<ToolCalls>, Toolset,
+) -> Node<ModelInput, O> = |asked, calls, toolset| => {
+  let refusing = tools(str(asked.id, ".tools"), toolset)
+  let model_ports = named.subgraph(
+    asked,
+    [named.input_alternative("results", asked, "Right")],
+    [named.wire_output("calls", calls)],
+  )
+  let tools_ports = named.subgraph(
+    refusing,
+    [named.whole_input("calls", refusing)],
+    [named.whole_output("handle", refusing)],
+  )
+  let loop = [
+    named.edge(model_ports, "calls", tools_ports, "calls"),
+    round_edge(tools_ports, "handle", model_ports, "results"),
+  ]
+  node(
+    asked.id,
+    concat(asked.actors, refusing.actors),
+    flat_map(edge_routes, loop),
+    asked.input,
+    asked.output,
+  )
+}
+
+// Gives the results of tools to a model when no inbox of nudges is between them.
+let round_edge: fn(named.NamedNode, String, named.NamedNode, String) -> Edge =
+  |from, out, to, in| => named.edge_through([round_without_nudges], from, out, to, in)
+
+// ---- Models that give a collection ----
+
+// The items go out only when the whole draft is there: until then a revision may
+// replace all of them.
+let publish_collection<O>: fn(String) -> named.NamedNode = |id| => {
+  let node: Node<Answer<Draft<O>>, Answer<O>> = single(
+    id,
+    "nefor.factory.dynamic-publish",
+    [type_of<Answer<Draft<O>>>(), type_of<Answer<O>>()],
+    DynamicParams {},
+    "nefor.dynamic.Draft",
+    "nefor.agent.Result",
+  )
+  named.subgraph(node, [named.whole_input("draft", node)], [named.whole_output("answer", node)])
+}
+
+// Nothing here asks for a revision, so the first draft is published.
+let published_model<I, O>: fn(String, AgentSpec, ModelPorts) -> named.NamedNode =
+  |id, spec, ports| => {
+    let drafting = turn_model<I, Draft<O>>(id, spec, ports)
+    let publishing = publish_collection<O>(str(id, ".publish"))
+    let both = node(
+      id,
+      concat(drafting.backing.actors, publishing.backing.actors),
+      concat(
+        drafting.backing.routes,
+        edge_routes(named.edge(drafting, "answer", publishing, "draft")),
+      ),
+      port_of<I>(drafting.backing.input),
+      port_of<Answer<O>>(publishing.backing.output),
+    )
+    let others = filter(|one| => not(one.name == "answer"), drafting.out_ports)
+    named.subgraph(
+      both,
+      drafting.in_ports,
+      concat([named.whole_output("answer", both)], others),
+    )
+  }
+
+// ---- Models that a program outside the workflow talks to ----
+
+// Whoever drives it numbers the turns. A report has the number of the turn that
+// Begin gave it, whatever steered or stopped the turn since.
+let live_text_model: fn(String, AgentSpec) -> named.NamedNode = |id, spec| =>
+  live_model(id, spec, false)
+
+// The same in the conversation of the run itself, and not in one of its own.
+let live_text_model_in_root: fn(String, AgentSpec) -> named.NamedNode = |id, spec| =>
+  live_model(id, spec, true)
+
+let live_model: fn(String, AgentSpec, Bool) -> named.NamedNode = |id, spec, in_root| => {
+  let input = port(id, type_tag<ModelInput>(), "nefor.model.Input")
+  let event = port(id, type_tag<TurnOutput<ModelAnswer>>(), "nefor.llm.TurnOutput")
+  let params = assoc(assoc(llm_params(spec), "root_conversation", in_root), "live_report", true)
+  let made = actor(
     id,
     "nefor.factory.model-turn",
-    [type_evidence(type_tag<ModelAnswer>())],
+    [type_of<ModelAnswer>()],
     params,
-    nefor.graph.store_port(input),
-    [nefor.graph.store_port(event)],
+    store_port(input),
+    [store_port(event)],
   )
-  let actor = nefor.graph.with_stock_toolset(raw, config.toolset)
-  let node = nefor.graph.node(id, "ordinary", [actor], [], [], input, report)
+  let report = outcome<_, (Int, turn.TurnReport<ModelAnswer>)>(event, "Report")
+  let node = node(id, [assoc(made, "toolset", Option.Some(spec.toolset))], [], input, report)
   named.subgraph(
     node,
     [
@@ -541,13 +358,9 @@ let live_text_model_with_conversation: fn(
       named.input_alternative("cancel", node, "StopTurn"),
       named.input_alternative("tool_results", node, "Right"),
     ],
-    [named.whole_output("report", node), named.wire_output("tool_calls", calls)],
+    [
+      named.whole_output("report", node),
+      named.wire_output("tool_calls", outcome<_, ToolCalls>(event, "ToolCalls")),
+    ],
   )
 }
-
-let live_text_model: fn(String, AgentSpec) -> named.NamedNode = |id, config| =>
-  live_text_model_with_conversation(id, config, false)
-
-// An authored host model may use the execution’s canonical root conversation.
-let live_text_model_in_root: fn(String, AgentSpec) -> named.NamedNode = |id, config| =>
-  live_text_model_with_conversation(id, config, true)

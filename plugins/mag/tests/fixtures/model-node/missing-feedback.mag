@@ -1,40 +1,39 @@
-import nefor.{***, Toolset, ToolApprovalPolicy, compile_graph, source, >>>}
-import nefor.graph as g
-import nefor.graph.named as named
-import nefor.llm as model
-import nefor.tools as executor_nodes
-import nefor.contracts.{TextAnswer, disabled_compaction}
-
-let scope = Toolset {policy: ToolApprovalPolicy.ReadOnly, tools: ["echo"]}
-let config = model.AgentSpec {
-  compaction_policy: disabled_compaction, model: "opus", provider: "chatgpt-provider",
-  reasoning_effort: model.OptionalReasoningEffort {present: false, value: ""},
-  model_profile: model.no_model_profile, system: "Answer briefly.", toolset: scope,
+import nefor.{
+  AgentConfig, AgentError, AuthoredModel, Into, ModelPorts, ResolvedModel, TextAnswer,
+  ToolApprovalPolicy, ToolHandle, Toolset, add_edges, compile_topology, disabled_compaction, edge,
+  edge_into, llm, no_reasoning_effort, output, source, subgraph, tools, whole_input, whole_output
 }
-let input = g.port("model", type_tag<model.ModelInput>(), "nefor.model.Input")
-let calls = g.port("model", type_tag<executor_nodes.ToolCalls>(), "nefor.tools.ToolCalls")
-let answer = g.port("model", type_tag<model.ModelAnswer>(), "nefor.agent.Result")
-let actor = g.closed_actor(
+import core.types.{Result}
+
+let pick: fn(Unit) -> AuthoredModel = |_| => AuthoredModel.ResolvedModel(ResolvedModel {
+  model: "opus",
+  provider: "chatgpt-provider",
+  reasoning_effort: no_reasoning_effort,
+  compaction_policy: disabled_compaction,
+})
+let scope = Toolset {policy: ToolApprovalPolicy.ReadOnly, tools: ["echo"]}
+let model = llm<_, String, TextAnswer>(
   "model",
-  "nefor.factory.model-turn",
-  [type_evidence(type_tag<model.ModelAnswer>())],
-  model.llm_params(config, type_evidence(type_tag<TextAnswer>())),
-  g.store_port(input),
-  [g.store_port(calls), g.store_port(answer)],
-  [],
+  pick,
+  AgentConfig<Unit> {model: nil, system: "Answer briefly.", toolset: scope},
+  ModelPorts {options: false, completed: false, cancelled: false},
 )
-let raw = g.node("model", "ordinary", [actor], [], [], input, answer)
-let executor = executor_nodes.tools("execute", scope)
-let turn = named.subgraph(raw, [], [named.wire_output("calls", calls)])
-let execute = named.subgraph(executor, [named.whole_input("calls", executor)], [])
-let call_route = named.edge(turn, "calls", execute, "calls")
-let prompt = named.input_alternative("prompt", raw, "Left")
-let entry = g.input_with_steps(type_tag<String>(), prompt.steps, input)
-// Route calls into the real executor; join its ToolHandle with the answer
-// at the terminal instead of returning the handle to the model.
-let pair = raw *** executor
-let joined = g.node_with_operations_and_nodes(
-  "joined", "ordinary", pair.actors, named.routes(call_route), [], [], pair.nodes, entry,
-  pair.output,
+let executor = tools("execute", scope)
+let execute = subgraph(
+  executor,
+  [whole_input("calls", executor)],
+  [whole_output("results", executor)],
 )
-compile_graph(source("prompt", "A") >>> joined)
+let prompt = source("prompt", "A")
+let start = subgraph(prompt, [], [whole_output("out", prompt)])
+let result = output<(ToolHandle, Result<AgentError, TextAnswer>)>("result")
+let terminal = subgraph(result, [whole_input("in", result)], [])
+
+// The calls reach the executor, but its results end in the output of the
+// workflow next to the answer instead of going back to the model.
+compile_topology(|topology| => add_edges(topology, [
+  edge(start, "out", model, "prompt"),
+  edge(model, "tool_calls", execute, "calls"),
+  edge_into(execute, "results", terminal, "in", Into.RightSlot(0)),
+  edge_into(model, "answer", terminal, "in", Into.RightSlot(1)),
+]))

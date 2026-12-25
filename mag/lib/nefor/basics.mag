@@ -1,0 +1,67 @@
+// Small functions on lists, values and types that the modules of nefor share.
+import core.map.{}
+import core.set.{}
+
+let (==)<T>: fn(T, T) -> Bool = |left, right| => (=)(left, right)
+
+// Both sides are evaluated; use if where the second needs the first to hold.
+let and: fn(Bool, Bool) -> Bool = |left, right| => if left then right else false
+
+// (=) for what it does not take: types, and records with a type in them.
+let same<T>: fn(T, T) -> Bool = |left, right| => canonical(left) == canonical(right)
+
+let is_empty<T>: fn(List<T>) -> Bool = |values| => count(values) == 0
+
+let any<T>: fn(fn(T) -> Bool, List<T>) -> Bool = |test, values| =>
+  not(is_empty(filter(test, values)))
+
+let all<T>: fn(fn(T) -> Bool, List<T>) -> Bool = |test, values| =>
+  count(filter(test, values)) == count(values)
+
+let contains<T>: fn(List<T>, T) -> Bool = |values, wanted| => any(|value| => value == wanted, values)
+
+let flatten<T>: fn(List<List<T>>) -> List<T> = |lists| => flat_map(|list| => list, lists)
+
+type Distinct<T> {seen: Set<String>, values: List<T>}
+
+// The values without repetitions, in the order they first come in.
+let distinct<T>: fn(List<T>) -> List<T> = |values| => {
+  let add: fn(Distinct<T>, T) -> Distinct<T> = |found, value| => {
+    let key = canonical(value)
+    if core.set.contains(found.seen, key) then found else Distinct<T> {
+      seen: core.set.insert(found.seen, key),
+      values: concat(found.values, [value]),
+    }
+  }
+  fold(add, Distinct<T> {seen: core.set.empty(), values: []}, values).values
+}
+
+let joined: fn(String, List<String>) -> String = |separator, parts| => if is_empty(parts) then "" else {
+  fold(|text, part| => str(text, separator, part), first(parts), remove_at(parts, 0))
+}
+
+let type_of<T>: fn() -> TypeDescriptor = | | => type_evidence(type_tag<T>())
+
+let is_pair: fn(TypeDescriptor) -> Bool = |type_| => {
+  let parts = type_components(type_)
+  // A map has two components as well, but only a pair accepts one of its own.
+  if (type_constructor(type_) == "") and (count(parts) == 2) then {
+    descriptor_accepts(type_, first(parts))
+  } else false
+}
+
+// How an error message writes a type.
+let type_name: fn(TypeDescriptor) -> String = |type_| => {
+  let name = type_constructor(type_)
+  let arguments = joined(", ", map(type_name, type_arguments(type_)))
+  let parts = type_components(type_)
+  let inside = joined(", ", map(type_name, parts))
+  if not(name == "") then (if arguments == "" then name else str(name, "<", arguments, ">")) else {
+    if is_empty(parts) then {
+      let text = canonical(type_)
+      replace(replace(text, "{\"kind\":\"primitive\",\"name\":\"", ""), "\"}", "")
+    } else if count(parts) == 1 then str("List<", inside, ">") else if is_pair(type_) then {
+      str("(", inside, ")")
+    } else str("Map<", inside, ">")
+  }
+}

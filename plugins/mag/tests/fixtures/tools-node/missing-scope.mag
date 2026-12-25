@@ -18,5 +18,5 @@ let actor = nefor.graph.actor(
   nefor.graph.store_port(input),
   [nefor.graph.store_port(output)],
 )
-let raw = nefor.graph.node("execute", "ordinary", [actor], [], [], input, output)
+let raw = nefor.graph.node("execute", [actor], [], input, output)
 compile_graph(source("batch", batch) >>> raw)

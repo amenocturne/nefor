@@ -15,7 +15,7 @@ let relay = nefor.graph.actor(
   [nefor.graph.store_port(output)],
 )
 let waiting = nefor.graph.actor("waiting", "test.wait", [], nil, nefor.graph.store_port(pair), [])
-let worker = nefor.graph.node("worker", "ordinary", [relay, waiting], [], [], input, output)
+let worker = nefor.graph.node("worker", [relay, waiting], [], input, output)
 let result = nefor.graph.output<Bool>("result")
 nefor.artifact.compile(|base| => nefor.graph.add_edges(base, [
   nefor.graph.edge(start, worker),

@@ -15,7 +15,7 @@ fn params_of<'a>(program: &'a Value, id: &str) -> &'a Value {
 
 /// The program `source` with the modules most of these tests use.
 fn program(host: &Mag, source: &str) -> Value {
-    let imports = "import core.map.{}\nimport core.types.{}\nimport nefor.artifact.{}\nimport nefor.contracts.{}\nimport nefor.graph.{}\nimport nefor.node.{}\nimport nefor.result.{}\n";
+    let imports = "import core.map.{}\nimport core.types.{}\nimport nefor.artifact.{}\nimport nefor.contracts.{}\nimport nefor.graph.{}\nimport nefor.workflow.{}\n";
     compile(host, &format!("{imports}{source}")).unwrap_or_else(|error| panic!("{error}: {source}"))
 }
 
@@ -96,7 +96,7 @@ fn zero_actor_workers_execute_as_isolated_traversal_templates() {
         ),
         (
             "fanout",
-            r#"nefor.node.fanout("worker", nefor.graph.identity<String>("left"), nefor.graph.identity<String>("right"))"#,
+            r#"nefor.workflow.fanout("worker", nefor.graph.identity<String>("left"), nefor.graph.identity<String>("right"))"#,
             "String",
             "(String, String)",
             json!(["alpha", "beta"]),
@@ -104,7 +104,7 @@ fn zero_actor_workers_execute_as_isolated_traversal_templates() {
         ),
         (
             "choose",
-            r#"nefor.node.choose("worker", nefor.graph.identity<String>("left"), nefor.graph.identity<Int>("right"))"#,
+            r#"nefor.workflow.choose("worker", nefor.graph.identity<String>("left"), nefor.graph.identity<Int>("right"))"#,
             "core.types.Either<String, Int>",
             "core.types.Either<String, Int>",
             either.clone(),
@@ -112,7 +112,7 @@ fn zero_actor_workers_execute_as_isolated_traversal_templates() {
         ),
         (
             "result-bind",
-            r#"nefor.result.and_then("worker", nefor.graph.identity<core.types.Result<String, Int>>("input"), nefor.result.lift<Int, String, Int>("lift", nefor.graph.identity<Int>("value")))"#,
+            r#"nefor.workflow.and_then("worker", nefor.graph.identity<core.types.Result<String, Int>>("input"), nefor.workflow.lift<Int, String, Int>("lift", nefor.graph.identity<Int>("value")))"#,
             "core.types.Result<String, Int>",
             "core.types.Result<String, Int>",
             result.clone(),
@@ -120,7 +120,7 @@ fn zero_actor_workers_execute_as_isolated_traversal_templates() {
         ),
         (
             "sequence",
-            r#"nefor.node.sequence([nefor.graph.identity<String>("first"), nefor.graph.identity<String>("second")])"#,
+            r#"nefor.workflow.sequence([nefor.graph.identity<String>("first"), nefor.graph.identity<String>("second")])"#,
             "String",
             "List<String>",
             json!(["alpha", "beta"]),
@@ -137,11 +137,11 @@ let exact_model: fn(nefor.actors.ResolvedModel) -> nefor.actors.AuthoredModel = 
 let configured_model = nefor.actors.ResolvedModel {{compaction_policy: nefor.actors.disabled_compaction, provider: "test-provider", model: "test-model", reasoning_effort: nefor.actors.no_reasoning_effort}}
 let start = nefor.graph.source("task", InvestigationInput {{prompt: "produce values"}})
 let planner = nefor.actors.agent<nefor.actors.ResolvedModel, InvestigationInput, nefor.dynamic.DynamicList<{input}>>("planner", exact_model, nefor.actors.AgentConfig<nefor.actors.ResolvedModel> {{model: configured_model, system: "Return values.", toolset: nefor.contracts.Toolset {{policy: nefor.contracts.ToolApprovalPolicy.Default, tools: []}}}})
-let planned = nefor.node.`>>>`(start, planner)
+let planned = nefor.workflow.`>>>`(start, planner)
 let traversal = nefor.dynamic.traverse("traversal", {worker})
-let lifted = nefor.result.lift<nefor.dynamic.DynamicList<{input}>, nefor.contracts.AgentError, nefor.dynamic.DynamicList<{output}>>("lifted", traversal)
-let completed = nefor.result.`>=>`(planned, lifted)
-let contextual = nefor.result.map(completed, nefor.dynamic.context<{output}>("completed-context"))
+let lifted = nefor.workflow.lift<nefor.dynamic.DynamicList<{input}>, nefor.contracts.AgentError, nefor.dynamic.DynamicList<{output}>>("lifted", traversal)
+let completed = nefor.workflow.`>=>`(planned, lifted)
+let contextual = nefor.workflow.result_map(completed, nefor.dynamic.context<{output}>("completed-context"))
 nefor.artifact.compile_graph(contextual)
 "#
         );
@@ -245,42 +245,42 @@ fn fixed_operators_run_without_actors_of_their_own() {
     let cases = [
         (
             "compose",
-            r#"nefor.node.`>>>`(nefor.graph.source("source", 7), nefor.graph.identity<Int>("right"))"#,
+            r#"nefor.workflow.`>>>`(nefor.graph.source("source", 7), nefor.graph.identity<Int>("right"))"#,
             json!(7),
         ),
         (
             "parallel",
-            r#"nefor.node.`>>>`(nefor.graph.source("source", (7, "x")), nefor.node.`***`(nefor.graph.identity<Int>("left"), nefor.graph.identity<String>("right")))"#,
+            r#"nefor.workflow.`>>>`(nefor.graph.source("source", (7, "x")), nefor.workflow.`***`(nefor.graph.identity<Int>("left"), nefor.graph.identity<String>("right")))"#,
             json!([7, "x"]),
         ),
         (
             "then",
-            r#"nefor.node.`*>`(nefor.graph.source("source", 7), nefor.graph.identity<Unit>("right"))"#,
+            r#"nefor.workflow.`*>`(nefor.graph.source("source", 7), nefor.graph.identity<Unit>("right"))"#,
             json!(null),
         ),
         (
             "before",
-            r#"nefor.node.`<*`(nefor.graph.source("source", 7), nefor.graph.identity<Unit>("right"))"#,
+            r#"nefor.workflow.`<*`(nefor.graph.source("source", 7), nefor.graph.identity<Unit>("right"))"#,
             json!(7),
         ),
         (
             "choice",
-            r#"nefor.node.`>>>`(nefor.graph.source("source", core.types.Either<Int, String>.Left(7)), nefor.node.`+++`(nefor.graph.identity<Int>("left"), nefor.graph.identity<String>("right")))"#,
+            r#"nefor.workflow.`>>>`(nefor.graph.source("source", core.types.Either<Int, String>.Left(7)), nefor.workflow.`+++`(nefor.graph.identity<Int>("left"), nefor.graph.identity<String>("right")))"#,
             left,
         ),
         (
             "fanout",
-            r#"nefor.node.`>>>`(nefor.graph.source("source", 7), nefor.node.`&&&`(nefor.graph.identity<Int>("left"), nefor.graph.identity<Int>("right")))"#,
+            r#"nefor.workflow.`>>>`(nefor.graph.source("source", 7), nefor.workflow.`&&&`(nefor.graph.identity<Int>("left"), nefor.graph.identity<Int>("right")))"#,
             json!([7, 7]),
         ),
         (
             "empty-sequence",
-            r#"nefor.node.sequence<Unit, Int>([])"#,
+            r#"nefor.workflow.sequence<Unit, Int>([])"#,
             json!([]),
         ),
         (
             "sequence",
-            r#"nefor.node.`>>>`(nefor.graph.source("source", 7), nefor.node.sequence([nefor.graph.identity<Int>("first"), nefor.graph.identity<Int>("second")]))"#,
+            r#"nefor.workflow.`>>>`(nefor.graph.source("source", 7), nefor.workflow.sequence([nefor.graph.identity<Int>("first"), nefor.graph.identity<Int>("second")]))"#,
             json!([7, 7]),
         ),
     ];
@@ -311,9 +311,9 @@ fn a_program_gives_the_value_of_its_last_node() {
             "a source used twice runs once",
             r#"
 let shared = nefor.graph.source("shared", 7)
-let left = nefor.node.compose("left", shared, nefor.graph.identity<Int>("left-value"))
-let right = nefor.node.compose("right", shared, nefor.graph.identity<Int>("right-value"))
-nefor.artifact.compile_graph(nefor.node.fanout("branched", left, right))"#,
+let left = nefor.workflow.compose("left", shared, nefor.graph.identity<Int>("left-value"))
+let right = nefor.workflow.compose("right", shared, nefor.graph.identity<Int>("right-value"))
+nefor.artifact.compile_graph(nefor.workflow.fanout("branched", left, right))"#,
             json!([7, 7]),
         ),
         (
@@ -321,21 +321,21 @@ nefor.artifact.compile_graph(nefor.node.fanout("branched", left, right))"#,
             r#"
 let left = nefor.graph.source("left", "retained")
 let right = nefor.graph.source("right", "discarded")
-nefor.artifact.compile_graph(nefor.node.`<*`(left, right))"#,
+nefor.artifact.compile_graph(nefor.workflow.`<*`(left, right))"#,
             json!("retained"),
         ),
         (
             "map leaves an error as it is",
             r#"
 let start = nefor.graph.source("start", core.types.Result<String, Int>.Error("failed"))
-nefor.artifact.compile_graph(nefor.result.map(start, nefor.graph.identity<Int>("mapper")))"#,
+nefor.artifact.compile_graph(nefor.workflow.result_map(start, nefor.graph.identity<Int>("mapper")))"#,
             json!({"constructor": "Error", "value": "failed"}),
         ),
         (
             "map_error leaves a value as it is",
             r#"
 let start = nefor.graph.source("start", core.types.Result<String, Int>.Ok(7))
-nefor.artifact.compile_graph(nefor.result.map_error(start, nefor.graph.identity<String>("mapper")))"#,
+nefor.artifact.compile_graph(nefor.workflow.map_error(start, nefor.graph.identity<String>("mapper")))"#,
             json!({"constructor": "Ok", "value": 7}),
         ),
         (
@@ -343,8 +343,8 @@ nefor.artifact.compile_graph(nefor.result.map_error(start, nefor.graph.identity<
             r#"
 type Failure {message: String}
 let start = nefor.graph.source("start", core.types.Result<Failure, String>.Ok("accepted"))
-let continuation = nefor.result.lift<String, Failure, String>("continued", nefor.graph.identity<String>("right"))
-nefor.artifact.compile_graph(nefor.result.`>=>`(start, continuation))"#,
+let continuation = nefor.workflow.lift<String, Failure, String>("continued", nefor.graph.identity<String>("right"))
+nefor.artifact.compile_graph(nefor.workflow.`>=>`(start, continuation))"#,
             json!({"constructor": "Ok", "value": "accepted"}),
         ),
         (
@@ -352,8 +352,8 @@ nefor.artifact.compile_graph(nefor.result.`>=>`(start, continuation))"#,
             r#"
 type Failure {message: String}
 let start = nefor.graph.source("start", core.types.Result<Failure, String>.Error(Failure {message: "rejected"}))
-let continuation = nefor.result.lift<String, Failure, String>("continued", nefor.graph.identity<String>("right"))
-nefor.artifact.compile_graph(nefor.result.`>=>`(start, continuation))"#,
+let continuation = nefor.workflow.lift<String, Failure, String>("continued", nefor.graph.identity<String>("right"))
+nefor.artifact.compile_graph(nefor.workflow.`>=>`(start, continuation))"#,
             json!({"constructor": "Error", "value": {"message": "rejected"}}),
         ),
     ] {
@@ -401,7 +401,7 @@ fn stub(id: &str, input: &str, output: &str, value: &str) -> String {
   let input = nefor.graph.port("{id}", type_tag<{input}>(), "stub.In")
   let output = nefor.graph.port("{id}", type_tag<{output}>(), "stub.Out")
   let actor = nefor.graph.actor("{id}", "nefor.factory.stub", [], {params}, nefor.graph.store_port(input), [nefor.graph.store_port(output)])
-  nefor.graph.node("{id}", "ordinary", [actor], [], [], input, output)
+  nefor.graph.node("{id}", [actor], [], input, output)
 }}"#
     )
 }
@@ -420,7 +420,7 @@ fn a_node_of_the_config_gives_the_result() {
         r#"
 type MessageContent {{content: String}}
 let start = nefor.graph.source("start", MessageContent {{content: "ordinary"}})
-nefor.artifact.compile_graph(nefor.node.`>>>`(start, {echo}))"#
+nefor.artifact.compile_graph(nefor.workflow.`>>>`(start, {echo}))"#
     );
     run(&host, &source);
     assert_eq!(host.result("run")["value"], json!({"content": "ordinary"}));
@@ -434,7 +434,7 @@ fn a_value_of_another_type_than_its_output_fails_the_run() {
         r#"
 type MessageContent {{content: String}}
 let start = nefor.graph.source("start", MessageContent {{content: "valid"}})
-nefor.artifact.compile_graph(nefor.node.`>>>`(start, {broken}))"#
+nefor.artifact.compile_graph(nefor.workflow.`>>>`(start, {broken}))"#
     );
     run(&host, &source);
     let failure = host.failure("run");
@@ -457,7 +457,7 @@ fn an_alternative_goes_only_to_its_branch_and_keeps_its_constructor() {
 type Left {{value: String}}
 type Right {{value: Int}}
 let start = nefor.graph.source("start", core.types.Either<Left, Right>.Left(Left {{value: "chosen"}}))
-nefor.artifact.compile_graph(nefor.node.`>>>`(start, nefor.node.choose("selected", {left}, {right})))"#
+nefor.artifact.compile_graph(nefor.workflow.`>>>`(start, nefor.workflow.choose("selected", {left}, {right})))"#
     );
     let events = run(&host, &source);
     assert!(was_ready(&events, "left"));
@@ -494,7 +494,7 @@ fn map_error_changes_an_error_and_lets_a_value_through() {
             r#"
 type Failure {{message: String}}
 let start = nefor.graph.source("start", core.types.Result<Failure, String>.{start})
-nefor.artifact.compile_graph(nefor.result.map_error(start, {mapper}))"#
+nefor.artifact.compile_graph(nefor.workflow.map_error(start, {mapper}))"#
         );
         host.start(run, &program(&host, &source));
         let events = host.drain();
@@ -598,14 +598,14 @@ let stub<T>: fn(String, TypeTag<T>) -> nefor.graph.Node<T, T> = |id, `type`| => 
   let input = nefor.graph.port(id, `type`, "stub.In")
   let output = nefor.graph.port(id, `type`, "stub.Out")
   let actor = nefor.graph.actor(id, "nefor.factory.stub", [], core.map.empty<String, String>(), nefor.graph.store_port(input), [nefor.graph.store_port(output)])
-  nefor.graph.node(id, "ordinary", [actor], [], [], input, output)
+  nefor.graph.node(id, [actor], [], input, output)
 }}
 let begin = nefor.graph.source("begin", "begin")
 let fed<T>: fn(String, TypeTag<T>) -> nefor.graph.Node<String, T> = |id, `type`| => {{
   let input = nefor.graph.port(id, type_tag<String>(), "stub.In")
   let output = nefor.graph.port(id, `type`, "stub.Out")
   let actor = nefor.graph.actor(id, "nefor.factory.stub", [], core.map.empty<String, String>(), nefor.graph.store_port(input), [nefor.graph.store_port(output)])
-  nefor.graph.node(id, "ordinary", [actor], [], [], input, output)
+  nefor.graph.node(id, [actor], [], input, output)
 }}
 let a = fed("a", type_tag<String>())
 let b = fed("b", type_tag<Int>())
@@ -687,14 +687,14 @@ fn edge_into_refuses_an_input_that_is_never_whole() {
     let missing =
         "edge_into(a, receiver, Into.RightSlot(0)), edge_into(c, receiver, Into.Left),".to_owned();
     for (edges, message) in [
-        (missing, "invalid or incomplete destination assembly"),
+        (missing, "gets a value only in slot 0 of 2"),
         (
             RIGHT.replace("RightSlot(1)", "RightSlot(2)"),
             "RightSlot index must be 0 or 1",
         ),
         (
             RIGHT.replace("RightSlot(1)", "RightSlot(0)"),
-            "assembly slot input type mismatch",
+            "incompatible type; expected String, got Int",
         ),
     ] {
         let error = compile(&host, &receiving_graph(input, &edges)).unwrap_err();

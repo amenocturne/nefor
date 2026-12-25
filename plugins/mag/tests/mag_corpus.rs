@@ -531,10 +531,10 @@ nefor.artifact.compile(|graph| => nefor.graph.add_edges(graph, [nefor.graph.edge
         temp_root.join("node-sequence.mag"),
         r#"import nefor.artifact.{}
 import nefor.graph.{}
-import nefor.node.{}
+import nefor.workflow.{}
 let first = nefor.graph.source("first", "first")
 let second = nefor.graph.source("second", "second")
-let workers = nefor.node.sequence([first, second])
+let workers = nefor.workflow.sequence([first, second])
 let result = nefor.graph.output_for("result", workers)
 nefor.artifact.compile(|graph| => nefor.graph.add_edges(graph, [nefor.graph.edge(workers, result)]))"#,
     )
@@ -567,10 +567,10 @@ nefor.artifact.compile(|graph| => nefor.graph.add_edges(graph, [nefor.graph.edge
         temp_root.join("node-sequence-sources.mag"),
         r#"import nefor.artifact.{}
 import nefor.graph.{}
-import nefor.node.{}
+import nefor.workflow.{}
 let first = nefor.graph.source("first", "first")
 let second = nefor.graph.source("second", "second")
-let workers = nefor.node.sequence([first, second])
+let workers = nefor.workflow.sequence([first, second])
 let result = nefor.graph.output_for("result", workers)
 nefor.artifact.compile(|graph| => nefor.graph.add_edges(graph, [nefor.graph.edge(workers, result)]))"#,
     )
@@ -648,15 +648,15 @@ nefor.artifact.delta(nefor.graph.node_delta(start))"#,
         temp_root.join("node-products.mag"),
         r#"import nefor.artifact.{}
 import nefor.graph.{}
-import nefor.node.{}
+import nefor.workflow.{}
 let start = nefor.graph.source("start", "shared")
 let fork_left = nefor.graph.identity<String>("fork-left")
 let fork_right = nefor.graph.identity<String>("fork-right")
 let map_left = nefor.graph.identity<String>("map-left")
 let map_right = nefor.graph.identity<String>("map-right")
-let forked = nefor.node.fanout("forked", fork_left, fork_right)
-let mapped = nefor.node.parallel("mapped", map_left, map_right)
-let workflow = nefor.node.`>>>`(forked, mapped)
+let forked = nefor.workflow.fanout("forked", fork_left, fork_right)
+let mapped = nefor.workflow.parallel("mapped", map_left, map_right)
+let workflow = nefor.workflow.`>>>`(forked, mapped)
 let result = nefor.graph.output_for("result", workflow)
 nefor.artifact.compile(|graph| => nefor.graph.add_edges(graph, [nefor.graph.edge(start, workflow), nefor.graph.edge(workflow, result)]))"#,
     )
@@ -693,10 +693,10 @@ nefor.artifact.compile(|graph| => nefor.graph.add_edges(graph, [nefor.graph.edge
         temp_root.join("duplicate-logical-path.mag"),
         r#"import nefor.artifact.{}
 import nefor.graph.{}
-import nefor.node.{}
-let first = nefor.node.rename("duplicate", nefor.graph.source("first", "one"))
-let second = nefor.node.rename("duplicate", nefor.graph.source("second", "two"))
-let workflow = nefor.node.fanout("pair", first, second)
+import nefor.workflow.{}
+let first = nefor.workflow.rename("duplicate", nefor.graph.source("first", "one"))
+let second = nefor.workflow.rename("duplicate", nefor.graph.source("second", "two"))
+let workflow = nefor.workflow.fanout("pair", first, second)
 let result = nefor.graph.output_for("result", workflow)
 nefor.artifact.compile(|graph| => nefor.graph.add_edges(graph, [nefor.graph.edge(workflow, result)]))"#,
     )
@@ -719,10 +719,8 @@ nefor.artifact.compile(|graph| => nefor.graph.add_edges(graph, [nefor.graph.edge
         .get("message")
         .and_then(Value::as_str)
         .is_some_and(|message| {
-            message.contains(r#"identity conflict: logical node \"pair/duplicate\""#)
-                && message.contains(": members.")
-                && message.contains(r#"node \"first\""#)
-                && message.contains(r#"node \"second\""#)
+            message.contains("duplicate logical node path pair/duplicate")
+                && message.contains("nodes in one node need different ids")
         }));
 
     let private_payload = "private-payload-marker".repeat(4096);
@@ -783,13 +781,13 @@ compile_graph(fanout("pair", first, second))"#
         r#"import core.types.{}
 import nefor.artifact.{}
 import nefor.graph.{}
-import nefor.node.{}
+import nefor.workflow.{}
 type LeftValue {value: String}
 type RightValue {value: Int}
 let start = nefor.graph.source("start", core.types.Either<LeftValue, RightValue>.Left(LeftValue {value: "left"}))
 let left = nefor.graph.identity<LeftValue>("left")
 let right = nefor.graph.identity<RightValue>("right")
-let selected = nefor.node.choose("selected", left, right)
+let selected = nefor.workflow.choose("selected", left, right)
 let result = nefor.graph.output_for("result", selected)
 nefor.artifact.compile(|graph| => nefor.graph.add_edges(graph, [nefor.graph.edge(start, selected), nefor.graph.edge(selected, result)]))"#,
     )
@@ -1115,7 +1113,7 @@ import nefor.mag.{}
 let input = nefor.graph.port("x", type_tag<Unit>(), "nefor.process.Input")
 let output = nefor.graph.port("x", type_tag<nefor.contracts.ProcessResult>(), "mag.Unknown")
 let actor = nefor.graph.actor("x", "nefor.factory.shell-script", [], nefor.shell.ShellScriptParams {script: "true", cwd: ".", timeout: nefor.contracts.Timeout.Unlimited}, nefor.graph.store_port(input), [nefor.graph.store_port(output)])
-let operation = nefor.graph.node("x", "ordinary", [actor], [], [], input, output)
+let operation = nefor.graph.node("x", [actor], [], input, output)
 let start = nefor.graph.source("start", nil)
 let result = nefor.graph.output_for("result", operation)
 nefor.artifact.compile(|graph| => nefor.graph.add_edges(graph, [nefor.graph.edge(start, operation), nefor.graph.edge(operation, result)]))"#,
@@ -1140,10 +1138,8 @@ nefor.artifact.compile(|graph| => nefor.graph.add_edges(graph, [nefor.graph.edge
             .get("message")
             .and_then(Value::as_str)
             .is_some_and(|message| {
-                message.contains("actor \\\"x\\\"")
-                    && message.contains("factory \\\"nefor.factory.shell-script\\\"")
-                    && message.contains("exposes output wires [\\\"mag.Unknown\\\"]")
-                    && message.contains("accepted output wires:")
+                message.contains(r#"actor "x": undeclared semantic output wire "mag.Unknown""#)
+                    && message.contains(r#"output for wire "nefor.process.Result" is missing"#)
             }),
         "unknown output failure should identify the actor and accepted inventory outputs: {unknown:#?}"
     );
@@ -1158,7 +1154,7 @@ import nefor.mag.{}
 let input = nefor.graph.port("x", type_tag<Unit>(), "mag.Unknown")
 let output = nefor.graph.port("x", type_tag<nefor.contracts.ProcessResult>(), "nefor.process.Result")
 let actor = nefor.graph.actor("x", "nefor.factory.shell-script", [], nefor.shell.ShellScriptParams {script: "true", cwd: ".", timeout: nefor.contracts.Timeout.Unlimited}, nefor.graph.store_port(input), [nefor.graph.store_port(output)])
-let operation = nefor.graph.node("x", "ordinary", [actor], [], [], input, output)
+let operation = nefor.graph.node("x", [actor], [], input, output)
 let start = nefor.graph.source("start", nil)
 let result = nefor.graph.output_for("result", operation)
 nefor.artifact.compile(|graph| => nefor.graph.add_edges(graph, [nefor.graph.edge(start, operation), nefor.graph.edge(operation, result)]))"#,
@@ -1183,10 +1179,9 @@ nefor.artifact.compile(|graph| => nefor.graph.add_edges(graph, [nefor.graph.edge
             .get("message")
             .and_then(Value::as_str)
             .is_some_and(|message| {
-                message.contains("actor \\\"x\\\"")
-                    && message.contains("factory \\\"nefor.factory.shell-script\\\"")
-                    && message.contains("rejects input wire \\\"mag.Unknown\\\"")
-                    && message.contains("accepted input wires:")
+                message.contains(
+                    r#"actor "x": no input of factory "nefor.factory.shell-script" takes wire "mag.Unknown"; its wires are ["nefor.process.Input"]"#,
+                )
             }),
         "unknown input failure should identify the actor and accepted inventory inputs: {unknown_input:#?}"
     );
@@ -1201,7 +1196,7 @@ import nefor.mag.{}
 let input = nefor.graph.port("x", type_tag<Unit>(), "nefor.process.Input")
 let output = nefor.graph.port("x", type_tag<nefor.contracts.ProcessResult>(), "nefor.process.Result")
 let actor = nefor.graph.actor("x", "missing.factory", [], nefor.shell.ShellScriptParams {script: "true", cwd: ".", timeout: nefor.contracts.Timeout.Unlimited}, nefor.graph.store_port(input), [nefor.graph.store_port(output)])
-let operation = nefor.graph.node("x", "ordinary", [actor], [], [], input, output)
+let operation = nefor.graph.node("x", [actor], [], input, output)
 let start = nefor.graph.source("start", nil)
 let result = nefor.graph.output_for("result", operation)
 nefor.artifact.compile(|graph| => nefor.graph.add_edges(graph, [nefor.graph.edge(start, operation), nefor.graph.edge(operation, result)]))"#,
@@ -1226,9 +1221,7 @@ nefor.artifact.compile(|graph| => nefor.graph.add_edges(graph, [nefor.graph.edge
             .get("message")
             .and_then(Value::as_str)
             .is_some_and(|message| {
-                message.contains("actor \\\"x\\\"")
-                    && message.contains("factory identity \\\"missing.factory\\\"")
-                    && message.contains("is not present in the runtime inventory")
+                message.contains(r#"actor "x": unknown factory "missing.factory""#)
             }),
         "unknown identity failure should distinguish missing inventory entries: {unknown_identity:#?}"
     );

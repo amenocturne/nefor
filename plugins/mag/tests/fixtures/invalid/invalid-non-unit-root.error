@@ -1,1 +1,1 @@
-zero incoming edges; only inputs that accept Unit can be activated automatically
+node \"unfed\" has no incoming edge, and it cannot start without one: it takes String, not Unit

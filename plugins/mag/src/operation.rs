@@ -122,7 +122,8 @@ fn instantiate(
     }
     let mut change = Modification::default();
     for actor in &template.actors {
-        let params = actor_params(operation, actor, values, &ids, types)?;
+        let params = actor_params(operation, actor, values, &ids, types)
+            .map_err(|error| format!("actor {:?} ({}): {error}", actor.slot, actor.factory))?;
         change.actors.push(Arc::new(ActorSpec {
             id: ids.of(&actor.slot)?,
             factory: actor.factory.clone(),
@@ -225,15 +226,9 @@ fn actor_params(
     ids: &SlotIds<'_>,
     types: &NodeTypes,
 ) -> Result<Value, String> {
-    let node: &NodeType = types
-        .get(&actor.factory)
-        .ok_or_else(|| format!("unknown factory {}", actor.factory))?;
-    let Some(rules) = node.template_rules() else {
-        return Err(format!(
-            "actor factory {} does not support templates",
-            actor.factory
-        ));
-    };
+    let node: &NodeType = types.get(&actor.factory).ok_or("unknown factory")?;
+    let rules = (node.template_rules())
+        .ok_or("its factory does not support templates, so a run cannot add copies of it")?;
     let mut params = actor.params.clone();
     for binding in &actor.parameter_bindings {
         let bound = value_of(values, &binding.value)?;

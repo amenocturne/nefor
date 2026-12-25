@@ -1,0 +1,130 @@
+// The steps a value takes between an output and an input: making them, what type
+// each one takes, and which slots belong to one product.
+import nefor.basics.{==, contains, flatten, is_empty, is_pair, type_name, type_of}
+import nefor.mag.{AdtTransform, Assembly, Projection, RoundTransform, Transform}
+import nefor.turn.{Round}
+import nefor.wire.{ToolHandle}
+
+let pack_as: fn(TypeDescriptor, String) -> Transform = |owner, constructor| =>
+  Transform.Pack(alternative(owner, constructor))
+
+// Lets through only the values of this constructor, as what it wraps.
+let unpack_as: fn(TypeDescriptor, String) -> Transform = |owner, constructor| =>
+  Transform.Unpack(alternative(owner, constructor))
+
+let alternative: fn(TypeDescriptor, String) -> AdtTransform = |owner, constructor| => AdtTransform {
+  owner: owner,
+  payload: adt_constructor_payload(owner, constructor),
+  constructor: constructor,
+}
+
+let project: fn(TypeDescriptor, Int) -> Transform = |pair, index| => Transform.Project(Projection {
+  input: pair,
+  output: item_at(type_components(pair), index),
+  index: index,
+})
+
+let slot_of_pair: fn(TypeDescriptor, Int) -> Transform = |pair, slot| => Transform.Assemble(Assembly {
+  inputs: type_components(pair),
+  output: pair,
+  slot: slot,
+  path: [],
+  kind: "product",
+})
+
+let slot_of_list: fn(List<TypeDescriptor>, Int) -> Transform = |items, slot| =>
+  Transform.Assemble(Assembly {
+    inputs: items,
+    output: list_type(first(items)),
+    slot: slot,
+    path: [],
+    kind: "list",
+  })
+
+// The results of tools as the round of a turn that no nudge follows.
+let round_without_nudges = Transform.EmptyNudgeRound(RoundTransform {
+  feedback: type_of<ToolHandle>(),
+  round: type_of<Round>(),
+})
+
+type Indexed<T> {index: Int, value: T}
+let item_at<T>: fn(List<T>, Int) -> T = |values, index| => first(filter(
+  |entry| => entry.index == index,
+  indexed_map(|position, value| => Indexed {index: position, value: value}, values),
+)).value
+
+// The type that has to arrive for 'steps' to end in a 'whole'.
+let taken_type: fn(TypeDescriptor, List<Transform>) -> TypeDescriptor = |whole, steps| =>
+  if is_empty(steps) then whole else match first(steps) {
+    case Unit(value) => value,
+    case Project(step) => step.input,
+    case Pack(step) => step.payload,
+    case Unpack(step) => step.owner,
+    case Assemble(step) => item_at(step.inputs, step.slot),
+    case EmptyList(_) => whole,
+    case EmptyNudgeRound(step) => step.feedback,
+  }
+
+// ---- Aiming an edge at part of an input ----
+
+// A constructor of an Either, or one slot of a pair. The pair may be what the
+// Either's Right wraps.
+type Into = Left | Right | RightSlot(Int)
+
+// 'edge' names the edge in errors.
+let into: fn(TypeDescriptor, Into, String) -> List<Transform> = |input, target, edge| => {
+  let is_either = type_constructor(input) == "core.types.Either"
+  let alternative_of_either: fn(String) -> List<Transform> = |constructor| =>
+    if is_either then [pack_as(input, constructor)] else {
+      fail([str(edge, ": ", constructor, " requires an Either input, not ", type_name(input))])
+    }
+  match target {
+    case Left => alternative_of_either("Left"),
+    case Right => alternative_of_either("Right"),
+    case RightSlot(slot) => if is_either then {
+      [slot_by_edge(adt_constructor_payload(input, "Right"), slot, edge), pack_as(input, "Right")]
+    } else [slot_by_edge(input, slot, edge)],
+  }
+}
+
+let slot_by_edge: fn(TypeDescriptor, Int, String) -> Transform = |pair, slot, edge| =>
+  if not(is_pair(pair)) then {
+    fail([str(edge, ": RightSlot requires a pair, not ", type_name(pair))])
+  } else if not(contains([0, 1], slot)) then {
+    fail([str(edge, ": RightSlot index must be 0 or 1")])
+  } else {
+    // Its path keeps it apart from the pairs that nodes make whole.
+    Transform.Assemble(assoc(first(assemblies([slot_of_pair(pair, slot)])), "path", [-1]))
+  }
+
+// ---- Telling products apart ----
+
+let assemblies: fn(List<Transform>) -> List<Assembly> = |steps| => flat_map(
+  |step| => match step {
+    case Assemble(assembly) => [assembly],
+    case Unit(_) => [], case Project(_) => [], case Pack(_) => [], case Unpack(_) => [],
+    case EmptyList(_) => [], case EmptyNudgeRound(_) => [],
+  },
+  steps,
+)
+
+// Several products can be on their way to one input. What follows an Assemble
+// says which of them its slot is a part of, so the path is made of that.
+let with_paths: fn(List<Transform>) -> List<Transform> = |steps| => if is_empty(steps) then [] else {
+  let rest = remove_at(steps, 0)
+  let assembly = assemblies([first(steps)])
+  let step = if is_empty(assembly) then first(steps) else {
+    let path = flatten([first(assembly).path, [count(rest)], flat_map(place, rest)])
+    Transform.Assemble(assoc(first(assembly), "path", path))
+  }
+  concat([step], with_paths(rest))
+}
+
+let place: fn(Transform) -> List<Int> = |step| => match step {
+  case Assemble(assembly) => [assembly.slot],
+  case Project(projection) => [projection.index],
+  case Pack(alternative) => if alternative.constructor == "Left" then [-2] else {
+    if alternative.constructor == "Right" then [-3] else []
+  },
+  case Unit(_) => [], case Unpack(_) => [], case EmptyList(_) => [], case EmptyNudgeRound(_) => [],
+}

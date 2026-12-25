@@ -1,0 +1,78 @@
+// A graph without its nodes: the actors, and the routes between their ports. Nodes
+// that have no actors are gone, and their steps are a part of the routes.
+import core.map.{}
+import nefor.basics.{contains, distinct, flatten, is_empty, same}
+import nefor.graph.{
+  Actor, Edge, Graph, Route, StoredNode, address, connect, message, onward, passing
+}
+import nefor.mag.{
+  BoundaryLeaf, Flow, LogicalNode, Message, ProgramOperation, StoredBoundary, StoredPort
+}
+
+type FlatGraph {
+  actors: List<Actor>,
+  routes: List<Route>,
+  messages: List<Message>,
+  operations: List<ProgramOperation>,
+  nodes: List<LogicalNode>,
+  result: StoredBoundary,
+}
+
+let nodes_of: fn(Graph) -> List<StoredNode> = |graph| =>
+  distinct(flat_map(|edge| => [edge.from, edge.to], graph.edges))
+
+// The nodes no edge comes to, which start by themselves.
+let roots_of: fn(Graph) -> List<StoredNode> = |graph| => {
+  let fed = map(|edge| => edge.to.id, graph.edges)
+  filter(|node| => not(contains(fed, node.id)), nodes_of(graph))
+}
+
+let output_of: fn(Graph) -> StoredNode = |graph| =>
+  first(filter(|node| => node.is_output, nodes_of(graph)))
+
+// 'graph' has one output, and its roots take Unit.
+let flat: fn(Graph) -> FlatGraph = |graph| => {
+  let nodes = nodes_of(graph)
+  let incoming = group_by(|edge| => edge.to.id, graph.edges)
+  let joints = flat_map(
+    |edge| => connect(comes_from(incoming, edge), edge.steps, edge.input),
+    graph.edges,
+  )
+  let routes = distinct(concat(flat_map(|node| => node.routes, nodes), joints))
+  let starts = flat_map(|root| => root.input.leaves, roots_of(graph))
+  FlatGraph {
+    actors: distinct(flat_map(|node| => node.actors, nodes)),
+    routes: routes,
+    messages: start_messages(starts, map(|route| => route.to, routes)),
+    operations: distinct(flat_map(|node| => node.operations, nodes)),
+    nodes: distinct(flat_map(|node| => node.nodes, nodes)),
+    result: gives(incoming, output_of(graph)),
+  }
+}
+
+// The Unit that starts each of these inputs, unless something is on its way there.
+let start_messages: fn(List<BoundaryLeaf>, List<StoredPort>) -> List<Message> = |starts, given| => {
+  let given_to = map(address, given)
+  let left = filter(|leaf| => not(contains(given_to, address(leaf.port))), starts)
+  distinct(map(|leaf| => message(leaf.port, leaf.steps, nil), left))
+}
+
+let comes_from: fn(Map<String, List<Edge>>, Edge) -> StoredBoundary = |incoming, edge| =>
+  if same(edge.output, edge.from.output) then gives(incoming, edge.from) else edge.output
+
+// What a node gives, with the values of the nodes before it that only pass through.
+let gives: fn(Map<String, List<Edge>>, StoredNode) -> StoredBoundary = |incoming, node| => {
+  let edges = core.map.get_or(incoming, node.id, [])
+  if or(is_empty(node.output.through), is_empty(edges)) then node.output else {
+    let sources = map(
+      |edge| => onward(comes_from(incoming, edge), [Flow {steps: edge.steps}]),
+      edges,
+    )
+    let before = assoc(
+      assoc(node.input, "leaves", flat_map(|source| => source.leaves, sources)),
+      "through",
+      flat_map(|source| => source.through, sources),
+    )
+    passing(before, node.output)
+  }
+}

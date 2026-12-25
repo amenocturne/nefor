@@ -8,7 +8,7 @@ let value = nefor.graph.source("value", 1)
 let port = nefor.graph.port("receiver", type_tag<Map<String, Int>>(), "test.Value")
 let stored = nefor.graph.store_port(port)
 let actor = nefor.graph.actor("receiver", "test.receive", [], nil, stored, [stored])
-let receiver = nefor.graph.node("receiver", "ordinary", [actor], [], [], port, port)
+let receiver = nefor.graph.node("receiver", [actor], [], port, port)
 let result = nefor.graph.output<Map<String, Int>>("result")
 nefor.artifact.compile(|base| => nefor.graph.add_edges(base, [
   nefor.graph.edge_into(key, receiver, nefor.graph.Into.RightSlot(0)),

@@ -1,7 +1,6 @@
 // Bounding a retry loop.
-import nefor.capability.{}
-
 import nefor.graph.{}
+import nefor.node.{}
 
 type RetryGateConfig {max_retries: Int}
 
@@ -12,4 +11,11 @@ type RetryDecision<T> = Continue(T) | Exhausted(T)
 // A node that counts the values passing through it: the first max_retries
 // come out as Continue, all later ones as Exhausted.
 let retry_gate<T>: fn(String, RetryGateConfig) -> nefor.graph.Node<T, RetryDecision<T>> =
-  |id, config| => nefor.capability.retry_gate(id, config.max_retries)
+  |id, config| => nefor.node.rename(id, nefor.graph.single(
+    str(id, ".retry-gate"),
+    "nefor.factory.retry-gate",
+    [type_evidence(type_tag<T>()), type_evidence(type_tag<RetryDecision<T>>())],
+    config,
+    "nefor.retry.Input",
+    "nefor.retry.Result",
+  ))

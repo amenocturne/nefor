@@ -14,7 +14,7 @@ let payload = project<host.Packet<Command>, Command>("payload", 1)
 let fatal = unpack_adt<Command, String>("fatal", "Fatal")
 let terminal = graph.output<String>("result")
 
-artifacts.compile_graph_value(graph.graph([
+artifacts.compile(|_| => graph.graph([
   graph.edge(boot, input),
   graph.edge(input, observation),
   graph.edge(boot, secondary),

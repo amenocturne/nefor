@@ -1,0 +1,146 @@
+// The loop of a model with the tools that answer its calls. A model that waits for
+// results nobody sends, or gets those of calls it never made, is stuck; so the
+// loop is checked before the workflow runs.
+import nefor.basics.{==, and, any, contains, distinct, flatten, is_empty}
+import nefor.graph.{Actor, Route, actor_of}
+
+let feedback_problems: fn(List<Actor>, List<Route>) -> List<String> = |actors, routes| => {
+  let models = filter(|actor| => actor.input.wire == "nefor.model.Input", actors)
+  let tools = filter(|actor| => actor.factory == "nefor.factory.run-tool", actors)
+  distinct(concat(
+    flat_map(|model| => loop_problems(model, tools, actors, routes), models),
+    flat_map(|actor| => sharing_problems(actor, models, routes), actors),
+  ))
+}
+
+let loop_problems: fn(Actor, List<Actor>, List<Actor>, List<Route>) -> List<String> =
+  |model, tools, actors, routes| => {
+    let name = str("model '", model.id, "'")
+    let is_tools: fn(String) -> Bool = |id| => any(|actor| => actor.id == id, tools)
+    // Both have a tools actor once for each route, so two routes to one show too.
+    let called = filter(is_tools, map(
+      |route| => actor_of(route.to),
+      filter(|route| => actor_of(route.from) == model.id, routes),
+    ))
+    let results = senders_of_results(model, routes)
+    let returning = filter(is_tools, results)
+    flatten([
+      if is_empty(results) then {
+        [str(name, " is missing a tool feedback route; connect its tools' ToolHandle to its Right input, with round_edge or through nudges")]
+      } else [],
+      if int_gt(count(called), 1) then {
+        [str(name, " sends tool_calls to multiple stock executors ", canonical(called), "; keep only one")]
+      } else [],
+      if int_gt(count(returning), 1) then {
+        [str(name, " has multiple tool feedback routes from ", canonical(returning), "; keep only one")]
+      } else [],
+      flat_map(|actor| => pair_problem(model, actor, called, returning), tools),
+      if is_empty(returning) then [] else {
+        flat_map(|actor| => inbox_problem(model, actor, routes), actors)
+      },
+    ])
+  }
+
+let pair_problem: fn(Actor, Actor, List<String>, List<String>) -> List<String> =
+  |model, tools, called, returning| => {
+    let is_called = contains(called, tools.id)
+    let returns = contains(returning, tools.id)
+    if not(or(is_called, returns)) then [] else if not(is_called) then {
+      [str(
+        "tools '",
+        tools.id,
+        "' returns results to model '",
+        model.id,
+        "' but does not receive its calls; connect that model's tool_calls to these tools",
+      )]
+    } else if not(returns) then {
+      [str(
+        "tools '",
+        tools.id,
+        "' receives calls from model '",
+        model.id,
+        "' but does not return results to it; connect results to that model's Right input",
+      )]
+    } else if same_toolset(toolset_of(model), toolset_of(tools)) then [] else {
+      [str(
+        "model '",
+        model.id,
+        "' and tools '",
+        tools.id,
+        "' have different toolsets; use the same tool names and approval policy on both",
+      )]
+    }
+  }
+
+// An actor that a workflow makes itself has no toolset the compiler knows.
+let same_toolset: fn(List<String>, List<String>) -> Bool = |left, right| =>
+  or(left == right, or(is_empty(left), is_empty(right)))
+
+let toolset_of: fn(Actor) -> List<String> = |actor| => match actor.toolset {
+  case None => [],
+  case Some(toolset) =>
+    concat([canonical(toolset.policy)], distinct(sort_by(|tool| => tool, toolset.tools))),
+}
+
+// The inbox of an agent lets results on only after the answer they belong to.
+let inbox_problem: fn(Actor, Actor, List<Route>) -> List<String> = |model, inbox, routes| => {
+  let resumes = contains(senders(model.id, "Right", routes), inbox.id)
+  let hears = contains(senders(inbox.id, "Answer", routes), model.id)
+  if (inbox.factory == "nefor.factory.nudges") and (resumes and not(hears)) then {
+    [str(
+      "staged tool feedback for model '",
+      model.id,
+      "' is missing its Answer edge to inbox '",
+      inbox.id,
+      "'; connect ",
+      model.id,
+      ".answer to ",
+      inbox.id,
+      ".answer",
+    )]
+  } else []
+}
+
+let sharing_problems: fn(Actor, List<Actor>, List<Route>) -> List<String> =
+  |actor, models, routes| => {
+    let served = map(
+      |model| => model.id,
+      filter(|model| => contains(senders_of_results(model, routes), actor.id), models),
+    )
+    if int_gt(count(served), 1) then {
+      [str(
+        "model feedback executor endpoint '",
+        actor.id,
+        "' is shared by models ",
+        canonical(served),
+        "; use a separate executor for each model",
+      )]
+    } else []
+  }
+
+// The actors whose results the model gets, directly or through an inbox of nudges.
+let senders_of_results: fn(Actor, List<Route>) -> List<String> = |model, routes| => flat_map(
+  |route| => {
+    let sender = actor_of(route.from)
+    if contains(["nefor.nudges.Decision", "nefor.nudges.Dispatch"], route.from.wire) then {
+      senders(sender, "Results", routes)
+    } else [sender]
+  },
+  entering(model.id, "Right", routes),
+)
+
+let senders: fn(String, String, List<Route>) -> List<String> = |id, alternative, routes| =>
+  map(|route| => actor_of(route.from), entering(id, alternative, routes))
+
+// The routes that end in this alternative of an actor's input.
+let entering: fn(String, String, List<Route>) -> List<Route> = |id, alternative, routes| =>
+  filter(|route| => (actor_of(route.to) == id) and packs(route, alternative), routes)
+
+let packs: fn(Route, String) -> Bool = |route, constructor| => any(
+  |step| => match step {
+    case Pack(alternative) => alternative.constructor == constructor,
+    case Unit(_) => false, case Project(_) => false, case Unpack(_) => false,
+    case Assemble(_) => false, case EmptyList(_) => false, case EmptyNudgeRound(_) => false,
+  },
+  route.transforms,
+)

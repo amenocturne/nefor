@@ -7,8 +7,7 @@ import nefor.artifact.{}
 import nefor.contracts.{}
 import nefor.dynamic.{}
 import nefor.graph.{}
-import nefor.node.{}
-import nefor.result.{}
+import nefor.workflow.{}
 
 type Task {task: String, description: String, dependent_tasks: List<String>}
 type WorkerResult {task: String, description: String}
@@ -53,17 +52,17 @@ let summarizer = agents.agent<nefor.contracts.ProviderInput, Summary>(
     },
   },
 )
-let summarize = nefor.node.`>>>`(summary_context, summarizer)
+let summarize = nefor.workflow.`>>>`(summary_context, summarizer)
 
-let planned = nefor.node.`>>>`(start, planner)
-let ran = nefor.result.`>=>`(
+let planned = nefor.workflow.`>>>`(start, planner)
+let ran = nefor.workflow.`>=>`(
   planned,
-  nefor.result.lift<nefor.dynamic.DynamicList<Task>, nefor.contracts.AgentError, nefor.dynamic.DynamicList<core.types.Result<nefor.contracts.AgentError, WorkerResult>>>(
+  nefor.workflow.lift<nefor.dynamic.DynamicList<Task>, nefor.contracts.AgentError, nefor.dynamic.DynamicList<core.types.Result<nefor.contracts.AgentError, WorkerResult>>>(
     "workers-result",
     workers,
   ),
 )
-let workflow = nefor.result.`>=>`(ran, summarize)
+let workflow = nefor.workflow.`>=>`(ran, summarize)
 let result = nefor.graph.output_for("result", workflow)
 nefor.artifact.compile(|graph| =>
   nefor.graph.add_edges(graph, [nefor.graph.edge(workflow, result)]))

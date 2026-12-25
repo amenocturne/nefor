@@ -95,7 +95,9 @@ impl Graph {
                 return Err("a logical node needs a path of non-empty names".into());
             }
             if !paths.insert(node.path.clone()) {
-                return Err(format!("duplicate logical node path {path}"));
+                return Err(format!(
+                    "duplicate logical node path {path}: nodes in one node need different ids"
+                ));
             }
             for actor in &node.members {
                 if !homeless.remove(actor.as_str()) {

@@ -1,6 +1,6 @@
 //! Programs put together by hand, for graphs no workflow of the library has.
 
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 
 pub(crate) const IN: &str = "work.In";
 pub(crate) const OUT: &str = "work.Out";
@@ -145,10 +145,8 @@ pub(crate) fn program(actors: &[Value], routes: &[Value], messages: &[Value]) ->
         &actors[0]["outputs"][0]["type"],
         &[(&actors[0]["outputs"][0], json!([]))],
     );
-    let mut program = json!({"format": "nefor.mag", "version": 4, "kind": "program",
-        "program": {"initial": initial, "operations": []}});
-    collect_types(&mut program["program"]["initial"]);
-    program
+    json!({"format": "nefor.mag", "version": 4, "kind": "program",
+        "program": {"initial": initial, "operations": []}})
 }
 
 pub(crate) fn delta(
@@ -159,7 +157,6 @@ pub(crate) fn delta(
 ) -> Value {
     let mut delta = change(actors, routes, messages);
     delta["kills"] = json!(kills);
-    collect_types(&mut delta);
     json!({"format": "nefor.mag", "version": 4, "kind": "delta", "delta": delta})
 }
 
@@ -180,7 +177,6 @@ pub(crate) fn result(ty: &Value, leaves: &[(&Value, Value)]) -> Value {
 
 pub(crate) fn with_result(mut program: Value, result: Value) -> Value {
     program["program"]["initial"]["result"] = result;
-    collect_types(&mut program["program"]["initial"]);
     program
 }
 
@@ -196,7 +192,7 @@ pub(crate) fn growing(on: &Value, factory: &str) -> Value {
     let string = string();
     let input = slot_port("slot", IN, &string);
     let expression = |name: &str, fields: Value| step(name, fields);
-    let mut template = json!({
+    let template = json!({
         "actors": [{"slot": "slot", "id": "it", "factory": format!("nefor.factory.{factory}"),
             "type_arguments": [], "params": packed(json!({"label": "authored"})),
             "input": input, "outputs": [slot_port("slot", OUT, &string)],
@@ -208,27 +204,6 @@ pub(crate) fn growing(on: &Value, factory: &str) -> Value {
             "members": [{"slot": "slot"}]}],
         "actor_reference_relocations": [],
     });
-    collect_types(&mut template);
     json!({"id": "grow", "on": on, "captures": {}, "template": template, "expressions": [
         expression("Trigger", json!({"id": "it", "result_type": type_id(&string)}))]})
-}
-
-/// Lists the types that ports, messages and steps have, by their ids.
-fn collect_types(graph: &mut Value) {
-    fn collect(value: &Value, types: &mut Map<String, Value>) {
-        if let (Some(id), ty @ Value::Object(_)) = (value["type_id"].as_str(), &value["type"]) {
-            types.insert(id.to_owned(), ty.clone());
-        }
-        if let ty @ Value::Object(_) = &value["semantic_type"] {
-            types.insert(type_id(ty), ty.clone());
-        }
-        match value {
-            Value::Object(fields) => fields.values().for_each(|inner| collect(inner, types)),
-            Value::Array(items) => items.iter().for_each(|inner| collect(inner, types)),
-            _ => {}
-        }
-    }
-    let mut types = Map::new();
-    collect(graph, &mut types);
-    graph["types"] = Value::Object(types);
 }

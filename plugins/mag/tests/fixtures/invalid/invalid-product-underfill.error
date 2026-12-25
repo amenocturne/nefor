@@ -1,1 +1,1 @@
-sources must be compatible and exactly cover every product occurrence
+expected (nefor.graph.Node <program>.MessageContent O), got (nefor.graph.Node (<program>.MessageContent + <program>.MessageContent)

@@ -1,7 +1,5 @@
 // Git worktrees as workflow steps. A worktree made by a workflow is never
 // removed by it.
-import nefor.capability.{}
-
 import nefor.graph.{}
 
 // A new worktree: at path, on the new branch, starting from base, in the
@@ -19,8 +17,12 @@ type WorktreeError {operation: String, kind: String, message: String}
 // A node that creates the worktree. It fails when the path or the branch
 // already exists.
 let create: fn(String, CreateSpec) -> nefor.graph.Node<Unit, Worktree> = |id, spec| =>
-  nefor.capability.worktree_create(id, spec)
+  nefor.graph.single(
+    id, "nefor.factory.worktree-create", [], spec, "mag.Unit", "nefor.worktree.Ready",
+  )
 
 // A node that checks that the worktree exists as described and reuses it.
 let open: fn(String, OpenSpec) -> nefor.graph.Node<Unit, Worktree> = |id, spec| =>
-  nefor.capability.worktree_open(id, spec)
+  nefor.graph.single(
+    id, "nefor.factory.worktree-open", [], spec, "mag.Unit", "nefor.worktree.Ready",
+  )

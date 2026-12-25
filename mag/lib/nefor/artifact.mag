@@ -1,46 +1,116 @@
-import core.validated.{}
-
-import nefor.graph.{}
-
-import nefor.mag.{}
-
-let emit_program: fn(nefor.graph.Graph) -> Artifact = |graph| => {
-  let initial = nefor.graph.lower_program(graph)
-  artifact(nefor.mag.program_envelope(initial, nefor.graph.analyze_graph(graph).graph_operations))
+// The end of a workflow program: its graph, checked and written as the artifact
+// that a run is started with.
+import nefor.basics.{is_empty, same, type_of}
+import nefor.graph.{Actor, Delta, Graph, Node, Route, edge, graph as graph_of, output}
+import nefor.graph.check.{graph_problems, wiring_problems}
+import nefor.graph.flat.{flat, start_messages}
+import nefor.graph.steps.{with_paths}
+import nefor.mag.{
+  BoundaryLeaf, Flow, LogicalNode, Message, Modification, ProgramActor, ProgramOperation, ProgramRoute, ResultBoundary,
+  StoredBoundary
 }
 
-let compile_graph_value: fn(nefor.graph.Graph) -> Artifact = |graph| => {
-  let checked = nefor.graph.validate(
-    graph,
-    host_input("factory_contracts", type_tag<List<nefor.graph.FactoryContract>>()),
+type Program {initial: Modification, operations: List<ProgramOperation>}
+type ProgramEnvelope {format: String, version: Int, kind: String, program: Program}
+
+// The workflow from Unit to the node's output.
+let compile_graph<O>: fn(Node<Unit, O>) -> Artifact = |workflow| => {
+  let result = output<O>(str(workflow.id, " result"))
+  compile(|_| => graph_of([edge(workflow, result)]))
+}
+
+let compile: fn(fn(Graph) -> Graph) -> Artifact = |build| => {
+  let built = build(graph_of([]))
+  let graph = flat(sound(graph_problems(built), built))
+  let starts = map(
+    |message| => BoundaryLeaf {port: message.to, steps: message.transforms},
+    graph.messages,
   )
-  match checked {
-    case Valid(valid) => emit_program(valid),
-    case Invalid(invalid) => fail(invalid.errors),
+  let checked = sound(
+    wiring_problems(graph.actors, graph.routes, starts, graph.operations, graph.result),
+    graph,
+  )
+  artifact(ProgramEnvelope {
+    format: "nefor.mag",
+    version: 4,
+    kind: "program",
+    program: Program {
+      initial: Modification {
+        actors: map(program_actor, checked.actors),
+        routes: map(program_route, checked.routes),
+        messages: map(program_message, checked.messages),
+        kills: [],
+        nodes: checked.nodes,
+        result: ResultBoundary {from: result_of(checked.result)},
+      },
+      operations: checked.operations,
+    },
+  })
+}
+
+let sound<T>: fn(List<String>, T) -> T = |problems, value| =>
+  if is_empty(problems) then value else fail(problems)
+
+let program_actor: fn(Actor) -> ProgramActor = |actor| => ProgramActor {
+  id: actor.id,
+  factory: actor.factory,
+  type_arguments: actor.type_arguments,
+  input: actor.input,
+  outputs: actor.outputs,
+  params: actor.params,
+}
+
+let program_route: fn(Route) -> ProgramRoute = |route| => {
+  let placed = assoc(route, "transforms", with_paths(route.transforms))
+  ProgramRoute {
+    id: canonical(placed),
+    from: route.from,
+    to: route.to,
+    transforms: placed.transforms,
   }
 }
 
-let compile: fn(fn(nefor.graph.Graph) -> nefor.graph.Graph) -> Artifact = |transform| =>
-  compile_graph_value(transform(nefor.graph.empty_graph))
+let program_message: fn(Message) -> Message = |message| =>
+  assoc(message, "transforms", with_paths(message.transforms))
 
-let output_id_taken<O>: fn(nefor.graph.Node<Unit, O>, String) -> Bool = |terminal, candidate| =>
-  not(
-    (=)(
-      count(filter(|node| => nefor.graph.serialized_equal(node.path, [candidate]), terminal.nodes)),
-      0,
-    ),
-  )
+let result_of: fn(StoredBoundary) -> StoredBoundary = |result| => assoc(
+  assoc(
+    result,
+    "leaves",
+    map(|leaf| => assoc(leaf, "steps", with_paths(leaf.steps)), result.leaves),
+  ),
+  "through",
+  map(|way| => Flow {steps: with_paths(way.steps)}, result.through),
+)
 
-let fresh_output_id<O>: fn(nefor.graph.Node<Unit, O>, String) -> String = |terminal, candidate| =>
-  if output_id_taken(terminal, candidate) then {
-    fresh_output_id(terminal, str(candidate, "-"))
-  } else candidate
+// ---- A change of a run ----
 
-// Close one root-capable terminal with an actor-free result boundary.
-let compile_graph<O>: fn(nefor.graph.Node<Unit, O>) -> Artifact = |terminal| => {
-  let result = nefor.graph.output_for(fresh_output_id(terminal, "result"), terminal)
-  compile_graph_value(nefor.graph.graph([nefor.graph.edge(terminal, result)]))
+type ProgramDelta {
+  actors: List<ProgramActor>,
+  routes: List<ProgramRoute>,
+  messages: List<Message>,
+  kills: List<String>,
+  nodes: List<LogicalNode>,
 }
+type DeltaEnvelope {format: String, version: Int, kind: String, delta: ProgramDelta}
 
-let delta: fn(nefor.graph.Delta) -> Artifact = |change| =>
-  artifact(nefor.mag.delta_envelope(nefor.graph.lower_delta(change)))
+let delta: fn(Delta) -> Artifact = |change| => {
+  let entries = map(|actor| => BoundaryLeaf {port: actor.input, steps: []}, change.actors)
+  let starts = filter(|leaf| => same(leaf.port.type, type_of<Unit>()), entries)
+  let given = concat(
+    map(|route| => route.to, change.routes),
+    map(|message| => message.to, change.messages),
+  )
+  artifact(DeltaEnvelope {
+    format: "nefor.mag",
+    version: 4,
+    kind: "delta",
+    delta: ProgramDelta {
+      actors: map(program_actor, change.actors),
+      routes: map(program_route, change.routes),
+      messages: map(program_message, concat(change.messages, start_messages(starts, given))),
+      kills: change.kills,
+      nodes: change.nodes,
+    },
+  })
+}

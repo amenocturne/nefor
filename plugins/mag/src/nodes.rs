@@ -256,8 +256,12 @@ impl NodeType {
         }
         if self.input_port(&actor.input.wire).is_none() {
             errors.push(format!(
-                "actor {id:?}: no input takes wire {:?}",
-                actor.input.wire
+                "actor {id:?}: no input of factory {:?} takes wire {:?}; its wires are {:?}",
+                actor.factory,
+                actor.input.wire,
+                (self.declaration.inputs.values())
+                    .flat_map(InputShape::wires)
+                    .collect::<Vec<_>>()
             ));
         }
         let Some(ports) = &self.declaration.semantic else {

@@ -17,8 +17,10 @@ pub(crate) fn checked_program(artifact: &Value, types: &NodeTypes) -> Result<Pro
     graph.check_result(&program.result)?;
     HostPorts::of(&program.initial)?;
     for (index, operation) in program.operations.iter().enumerate() {
-        operation::check(operation, &program, &graph, types)
-            .map_err(|error| format!("program.operations[{}]: {error}", index + 1))?;
+        operation::check(operation, &program, &graph, types).map_err(|error| {
+            let id = &operation.id;
+            format!("program.operations[{}] {id:?}: {error}", index + 1)
+        })?;
     }
     Ok(program)
 }

@@ -1,1 +1,1 @@
-output nodes require an incoming edge and are terminal
+output node \"result\" ends the graph, so no edge can leave it

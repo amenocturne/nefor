@@ -1,775 +1,240 @@
-import nefor.artifact.{}
-
-import nefor.contracts.{}
-
+// Collections that come item by item while the workflow runs: a node that works on
+// each item, and one that waits for them all.
 import core.map.{}
+import nefor.basics.{==, any, distinct, flatten, is_empty, type_name, type_of}
+import nefor.contracts.{ProviderInput}
+import nefor.graph.{Actor, Node, actor, actor_of, connect, node, port, single, store_node, store_port}
+import nefor.graph.check.{conflicts, wiring_problems}
+import nefor.graph.steps.{pack_as, with_paths}
+import nefor.mag.{
+  ActorReferenceRelocation, DeltaTemplate, Expression, LocalActorRef, PathSegment, ProgramOperation,
+  ScalarParameterBinding, StoredPort, TemplateActor, TemplateEndpoint, TemplateLogicalNode,
+  TemplateMessage, TemplatePayload, TemplatePort, TemplateRoute, TypedCapture
+}
+import nefor.node.{compose}
 
-import core.set.{}
-
-import nefor.graph.{}
-
-import nefor.mag.{}
-
-import nefor.node.{}
-
-// A draft contains all items. Only the published port carries a stream.
+// Between nodes a collection is a stream of its items. A draft has it whole, while
+// the answer of an agent can still change.
 type DynamicList<T> {items: List<T>}
 type Draft<O> {collection: O}
 
+// What the nodes of one traverse tell each other.
 type Indexed<T> {collection: String, index: Int, value: T}
-
 type DynamicCount {collection: String, count: Int}
-
 type DynamicEvent<T> = Item(Indexed<T>) | Complete(DynamicCount)
 
 type DynamicParams {}
 
-type DynamicIndexParams {collection: String, index: Int}
+// ---- Waiting for all items ----
 
 type DynamicContextParams {item_schema: TypeSchema}
-
-type CaptureValueIdentity {`type`: SemanticTypeId, value: PackedValue}
-
-type CaptureIdentity {capture: String, `type`: SemanticTypeId}
-
-type FieldIdentity {field: String, record: String, `type`: SemanticTypeId}
-
-type DecimalIdentity {int_to_decimal_string: String}
-
-type ConcatIdentity {concat_strings: List<String>}
-
-let dynamic_each_factory = "nefor.factory.dynamic-each"
-
-let dynamic_output_factory = "nefor.factory.dynamic-output"
-
-let dynamic_index_factory = "nefor.factory.dynamic-index"
-
-let dynamic_all_factory = "nefor.factory.dynamic-all"
-
-type ValueRef<T> {
-  id: String,
-  `type`: TypeTag<T>,
-  captures: Map<String, nefor.mag.TypedCapture>,
-  expressions: List<nefor.mag.Expression>,
-}
-
-
-let expression_id<T>: fn(T) -> String = |value| => canonical(value)
-
-type OrderedExpressions {seen: Set<String>, values: List<nefor.mag.Expression>}
-
-let stored_expression_id: fn(nefor.mag.Expression) -> String = |value| => match value {
-  case Trigger(expression) => expression.id,
-  case Capture(expression) => expression.id,
-  case Field(expression) => expression.id,
-  case IntToDecimalString(expression) => expression.id,
-  case ConcatStrings(expression) => expression.id,
-}
-
-let insert_expression: fn(
-  OrderedExpressions, nefor.mag.Expression,
-) -> OrderedExpressions = |state, value| => {
-  let id = stored_expression_id(value)
-  if core.set.contains(state.seen, id) then state else {
-    OrderedExpressions {
-      seen: core.set.insert(state.seen, id),
-      values: concat(state.values, [value]),
-    }
-  }
-}
-
-let unique_expressions: fn(List<nefor.mag.Expression>) -> List<nefor.mag.Expression> = |values| =>
-  fold(
-    insert_expression,
-    OrderedExpressions {seen: core.set.empty<String>(), values: []},
-    values,
-  ).values
-
-let merge_expressions: fn(List<List<nefor.mag.Expression>>) -> List<nefor.mag.Expression> =
-  |values| => unique_expressions(fold(|out, next| => concat(out, next), [], values))
-
-let merge_captures: fn(
-  List<Map<String, nefor.mag.TypedCapture>>,
-) -> Map<String, nefor.mag.TypedCapture> = |values| => fold(
-  |out, next| => __map_union_left(out, next),
-  core.map.empty(),
-  values,
+let context<T>: fn(String) -> Node<DynamicList<T>, ProviderInput> = |id| => single(
+  id,
+  "nefor.factory.dynamic-all",
+  [type_of<T>()],
+  DynamicContextParams {item_schema: type_schema(type_tag<T>())},
+  "nefor.dynamic.Input",
+  "generic-provider.ProviderOut",
 )
 
-let trigger_ref<T>: fn(TypeTag<T>) -> ValueRef<T> = |`type`| => {
-  let descriptor = type_evidence(`type`)
-  ValueRef<T> {
-    id: "trigger",
-    `type`: `type`,
-    captures: core.map.empty(),
-    expressions: [nefor.mag.Expression.Trigger(nefor.mag.Trigger {
-      id: "trigger",
-      result_type: type_id(descriptor),
-    })],
-  }
-}
+// ---- Working on each item ----
 
-let capture_ref<T>: fn(T) -> ValueRef<T> = |value| => {
-  let `type` = type_tag<T>()
-  let descriptor = value_type_evidence(value, type_evidence(`type`))
-  let capture_id = expression_id(CaptureValueIdentity {
-    `type`: type_id(descriptor),
-    value: pack(value),
-  })
-  let id = expression_id(CaptureIdentity {capture: capture_id, `type`: type_id(descriptor)})
-  let captured = nefor.mag.TypedCapture {
-    semantic_type: descriptor,
-    semantic_type_id: type_id(descriptor),
-    value: pack(value),
-  }
-  ValueRef<T> {
-    id: id,
-    `type`: `type`,
-    captures: core.map.insert(
-      core.map.empty(),
-      capture_id,
-      captured,
-    ),
-    expressions: [nefor.mag.Expression.Capture(nefor.mag.Capture {
-      id: id,
-      result_type: type_id(descriptor),
-      capture: capture_id,
-    })],
-  }
-}
-
-let field_ref<R, T>: fn(
-  ValueRef<R>, String, TypeTag<T>,
-) -> ValueRef<T> = |record, field, `type`| => {
-  let id = expression_id(FieldIdentity {
-    field: field,
-    record: record.id,
-    `type`: type_id(type_evidence(`type`)),
-  })
-  ValueRef<T> {
-    id: id,
-    `type`: `type`,
-    captures: record.captures,
-    expressions: concat(
-      record.expressions,
-      [nefor.mag.Expression.Field(nefor.mag.Field {
-        id: id,
-        result_type: type_id(type_evidence(`type`)),
-        record: record.id,
-        field: field,
-      })],
-    ),
-  }
-}
-
-let int_to_decimal_string_ref: fn(ValueRef<Int>) -> ValueRef<String> = |value| => {
-  let id = expression_id(DecimalIdentity {int_to_decimal_string: value.id})
-  ValueRef<String> {
-    id: id,
-    `type`: type_tag<String>(),
-    captures: value.captures,
-    expressions: concat(
-      value.expressions,
-      [nefor.mag.Expression.IntToDecimalString(nefor.mag.IntToDecimalString {
-        id: id,
-        result_type: type_id(type_evidence(type_tag<String>())),
-        value: value.id,
-      })],
-    ),
-  }
-}
-
-let concat_strings_ref: fn(List<ValueRef<String>>) -> ValueRef<String> = |values| => {
-  let ids = map(|value| => value.id, values)
-  let id = expression_id(ConcatIdentity {concat_strings: ids})
-  ValueRef<String> {
-    id: id,
-    `type`: type_tag<String>(),
-    captures: merge_captures(map(|value| => value.captures, values)),
-    expressions: concat(
-      merge_expressions(map(|value| => value.expressions, values)),
-      [nefor.mag.Expression.ConcatStrings(nefor.mag.ConcatStrings {
-        id: id,
-        result_type: type_id(type_evidence(type_tag<String>())),
-        values: ids,
-      })],
-    ),
-  }
-}
-
-let local_actor_ref: fn(String) -> nefor.mag.TemplateEndpoint = |slot| =>
-  nefor.mag.TemplateEndpoint.LocalActorRef(nefor.mag.LocalActorRef {slot: slot})
-
-let existing_actor_ref: fn(String) -> nefor.mag.TemplateEndpoint = |id| =>
-  nefor.mag.TemplateEndpoint.ExistingActorRef(nefor.mag.ExistingActorRef {id: id})
-
-let template_port<T>: fn(
-  nefor.mag.TemplateEndpoint, TypeTag<T>, String,
-) -> nefor.mag.TemplatePort = |endpoint, `type`, wire| => {
-  let descriptor = type_evidence(`type`)
-  nefor.mag.TemplatePort {
-    endpoint: endpoint,
-    `type`: descriptor,
-    type_id: type_id(descriptor),
-    wire: wire,
-  }
-}
-
-let fixed_segment: fn(String) -> nefor.mag.PathSegment = |value| =>
-  nefor.mag.PathSegment.FixedPathSegment(nefor.mag.FixedPathSegment {value: value})
-
-let bound_segment: fn(ValueRef<String>) -> nefor.mag.PathSegment = |value| =>
-  nefor.mag.PathSegment.BoundPathSegment(nefor.mag.BoundPathSegment {value: value.id})
-
-let actor_id_relocation: fn(String, List<String>) -> nefor.mag.ActorReferenceRelocation =
-  |slot, path| => nefor.mag.ActorReferenceRelocation {
-    actor: nefor.mag.LocalActorRef {slot: slot},
-    path: path,
-    shape: "actor_id",
-  }
-
-let actor_id_list_relocation: fn(String, List<String>) -> nefor.mag.ActorReferenceRelocation =
-  |slot, path| => nefor.mag.ActorReferenceRelocation {
-    actor: nefor.mag.LocalActorRef {slot: slot},
-    path: path,
-    shape: "actor_id_list",
-  }
-
-let indexed_result<T, O>: fn(
-  String, Indexed<T>,
-) -> nefor.graph.Node<O, DynamicEvent<O>> = |id, entry| => {
-  let output_type = type_tag<O>()
-  let input = nefor.graph.port(id, output_type, "nefor.dynamic.IndexInput")
-  let output = nefor.graph.port(id, type_tag<DynamicEvent<O>>(), "nefor.dynamic.Event")
-  nefor.graph.node(
-    id,
-    "ordinary",
-    [nefor.graph.actor(
-      id,
-      dynamic_index_factory,
-      [type_evidence(output_type), type_evidence(type_tag<DynamicEvent<O>>())],
-      DynamicIndexParams {collection: entry.collection, index: entry.index},
-      nefor.graph.store_port(input),
-      [nefor.graph.store_port(output)],
-    )],
-    [],
-    [],
-    input,
-    output,
-  )
-}
-
-let context<T>: fn(
-  String,
-) -> nefor.graph.Node<DynamicList<T>, nefor.contracts.ProviderInput> = |id| => {
-  let item_type = type_tag<T>()
-  let input = nefor.graph.port(id, type_tag<DynamicList<T>>(), "nefor.dynamic.Input")
-  let output = nefor.graph.port(
-    id,
-    type_tag<nefor.contracts.ProviderInput>(),
-    "generic-provider.ProviderOut",
-  )
-  nefor.graph.node(
-    id,
-    "ordinary",
-    [nefor.graph.actor(
-      id,
-      dynamic_all_factory,
-      [type_evidence(item_type)],
-      DynamicContextParams {item_schema: type_schema(item_type)},
-      nefor.graph.store_port(input),
-      [nefor.graph.store_port(output)],
-    )],
-    [],
-    [],
-    input,
-    output,
-  )
-}
-
-// A closed actor contract is an affirmative, audited single-result assertion.
-// The runtime checks the same relocations against its factory declarations.
-let audited_relocations: fn(String, String, String, PackedValue) -> List<nefor.graph.Relocation> =
-  |factory, actor, input_wire, params| => if (=)(factory, "nefor.factory.run-tool") then {
-    (
-      if packed_record_has_only_keys(params, ["tools", "tool_approval_policy"]) then {
-        []
-      } else {
-        [nefor.graph.Relocation {path: ["workflow_results"], shape: "actor_id"}]
-      }
+// '<id>.input' takes the stream apart. Each item adds a copy of the worker to the
+// run, with an actor that puts the item's place on the result. '<id>.output' puts
+// the results in that order.
+let traverse<I, O>: fn(String, Node<I, O>) -> Node<DynamicList<I>, DynamicList<O>> =
+  |id, worker| => {
+    let input_id = str(id, ".input")
+    let input = port(input_id, type_tag<DynamicList<I>>(), "nefor.dynamic.Input")
+    let item = port(input_id, type_tag<Indexed<I>>(), "nefor.dynamic.Indexed")
+    let completed = port(input_id, type_tag<DynamicCount>(), "nefor.dynamic.Complete")
+    let each = actor(
+      input_id,
+      "nefor.factory.dynamic-each",
+      [type_of<I>()],
+      DynamicParams {},
+      store_port(input),
+      [store_port(item), store_port(completed)],
     )
-  } else {
-    if nefor.graph.contains_string(
-      [
-        "nefor.factory.source",
-        "nefor.factory.nudges",
-        "nefor.factory.workflow-results",
-        "nefor.factory.adapter",
-        "nefor.factory.model-turn",
-        "nefor.factory.model-prompt",
-        "nefor.factory.structured-turn",
-        "nefor.factory.shell-script",
-        "nefor.factory.process-exec",
-        "nefor.factory.worktree-create",
-        "nefor.factory.worktree-open",
-      ],
-      factory,
-    ) then [] else {
-      fail([str("traverse: actor ", actor, " has unsupported factory ", factory)])
-    }
+    let collect: Node<DynamicEvent<O>, DynamicList<O>> = single(
+      str(id, ".output"),
+      "nefor.factory.dynamic-output",
+      [type_of<O>(), type_of<DynamicEvent<O>>()],
+      DynamicParams {},
+      "nefor.dynamic.Collect",
+      "nefor.dynamic.Output",
+    )
+    let completion = connect(
+      completed.boundary,
+      [pack_as(type_of<DynamicEvent<O>>(), "Complete")],
+      collect.input.boundary,
+    )
+    let operation = copy_for_each(id, worker, store_port(item), store_port(collect.input))
+    let made = node(id, concat([each], collect.actors), completion, input, collect.output)
+    assoc(made, "operations", [operation])
   }
 
-let checked_relocations: fn(List<String>, nefor.graph.Actor) -> List<nefor.graph.Relocation> =
-  |ids, actor| => match actor.templateability {
-    case Unsupported(reason) =>
-      fail([str("traverse: actor ", actor.id, " (", actor.factory, "): ", reason)]),
-    case Closed(relocations) => {
-      let expected = audited_relocations(actor.factory, actor.id, actor.input.wire, actor.params)
-      let refs = flat_map(
-        |relocation| => packed_path_strings(
-          actor.params,
-          relocation.path,
-          (=)(relocation.shape, "actor_id_list"),
-        ),
-        relocations,
-      )
-      if not(nefor.graph.serialized_equal(relocations, expected)) then {
-        fail([str(
-          "traverse: actor ",
-          actor.id,
-          " has missing, duplicate, overlapping or undeclared relocation paths",
-        )])
-      } else if not(nefor.graph.all_strings_in(refs, ids)) then {
-        fail([str("traverse: actor ", actor.id, " references an actor outside the closed worker")])
-      } else relocations
-    },
-  }
+type DynamicIndexParams {collection: String, index: Int}
 
-let worker_check_id: fn(List<String>, String) -> String = |ids, candidate| =>
-  if nefor.graph.contains_string(ids, candidate) then {
-    worker_check_id(ids, str(candidate, "-"))
-  } else candidate
-
-// Inspect record fields, sum payloads, and collection/product components too:
-// nominal generic arguments alone do not describe every nested protocol.
-let descriptor_streaming: fn(TypeDescriptor) -> Bool = |descriptor| =>
-  if (=)(
-    type_constructor(descriptor),
-    type_constructor(type_evidence(type_tag<DynamicList<Unit>>())),
-  ) then true else {
-    not((=)(count(filter(descriptor_streaming, type_components(descriptor))), 0))
-  }
-
-// Actor reachability is checked inside the node boundary as well as across
-// nodes; an internally disconnected cycle is not a closed worker computation.
-let worker_reachable: fn(
-  List<String>, List<nefor.graph.StoredRoute>, Bool,
-) -> List<String> = |visited, routes, reverse| => {
-  let next = nefor.graph.ordered_strings(concat(visited, flat_map(|route| => {
-    let from = canonical((if reverse then route.to else route.from).endpoint)
-    let to = canonical((if reverse then route.from else route.to).endpoint)
-    if nefor.graph.contains_string(visited, from) then [to] else []
-  }, routes)))
-  if (=)(count(next), count(visited)) then next else worker_reachable(next, routes, reverse)
-}
-
-let boundary_leaf_endpoints: fn(List<nefor.graph.BoundaryLeaf>) -> List<String> = |leaves| =>
-  nefor.graph.ordered_strings(map(|leaf| => canonical(leaf.port.endpoint), leaves))
-
-let identity_flow: fn(nefor.graph.Flow) -> Bool = |flow| => (=)(count(flow.steps), 0)
-
-// Validate a worker before converting it. Exactly one occurrence value is the
-// exposed input's activation; anonymous boundary flow is retained as metadata.
-let checked_worker<I, O>: fn(nefor.graph.Node<I, O>) -> nefor.graph.Node<I, O> = |value| => {
-  let worker = nefor.graph.normalize_node(value)
-  let identity_conflicts = nefor.graph.node_identity_conflicts(worker)
-  let actors = worker.actors
-  let ids = nefor.graph.actor_ids(actors)
-  let endpoint_ids = map(|id| => canonical(nefor.graph.actor_endpoint(id)), ids)
-  let checked_actor_refs = map(|actor| => checked_relocations(ids, actor), actors)
-  let terminal = nefor.graph.output<O>(worker_check_id(ids, "traverse.validation.output"))
-  let topology = nefor.graph.graph([nefor.graph.edge(worker, terminal)])
-  let analysis = nefor.graph.analyze_graph(topology)
-  let input = nefor.graph.store_boundary(worker.input)
-  let output = nefor.graph.store_boundary(worker.output)
-  let input_leaves = input.leaves
-  let output_leaves = output.leaves
-  let input_starts = boundary_leaf_endpoints(input_leaves)
-  // Outside-fed input nodes start reachability too: the host feeds them.
-  let outside_starts = map(
-    |actor| => canonical(nefor.graph.actor_endpoint(actor.id)),
-    filter(nefor.graph.outside_fed, actors),
-  )
-  let output_ends = boundary_leaf_endpoints(output_leaves)
-  let actor_free_boundary = if (=)(count(actors), 0) then {
-    if (=)(count(input_leaves), 0) then {
-      if (=)(count(output_leaves), 0) then {
-        if not((=)(count(input.through), 0)) then not((=)(count(output.through), 0)) else false
-      } else false
-    } else false
-  } else false
-  let input_transformations = filter(
-    |leaf| =>
-      not(descriptor_accepts(leaf.port.type, nefor.graph.transformed_type(input.type, leaf.steps))),
-    input_leaves,
-  )
-  let output_transformations = filter(
-    |leaf| => not(descriptor_accepts(
-      output.type,
-      nefor.graph.transformed_type(leaf.port.type, leaf.steps),
-    )),
-    output_leaves,
-  )
-  let anonymous_output_transformations = filter(
-    |flow| =>
-      not(descriptor_accepts(output.type, nefor.graph.transformed_type(input.type, flow.steps))),
-    output.through,
-  )
-  let bad_inputs = filter(
-    |actor| => {
-      let port = actor.input
-      let incoming_routes = map(
-        |route| => nefor.graph.transformed_type(route.from.type, route.transforms),
-        filter(|route| => nefor.graph.same_port_address(route.to, port), worker.routes),
-      )
-      let boundary_sources = map(
-        |leaf| => nefor.graph.transformed_type(input.type, leaf.steps),
-        filter(|leaf| => nefor.graph.same_port_address(leaf.port, port), input_leaves),
-      )
-      not(nefor.graph.input_coverage_valid(actor, concat(boundary_sources, incoming_routes)))
-    },
-    actors,
-  )
-  let bad_outputs = filter(
-    |actor| => not(nefor.graph.actor_outputs_coverage_valid(
-      analysis,
-      analysis.graph_operations_by_output,
-      actor,
-    )),
-    actors,
-  )
-  let malformed_ports = filter(
-    |actor| => {
-      let ports = concat([actor.input], actor.outputs)
-      not(
-        (=)(
-          count(filter(
-            |port| => if not(nefor.graph.endpoint_is_actor(port.endpoint)) then true else {
-              if not((=)(nefor.graph.endpoint_id(port.endpoint), actor.id)) then true else {
-                not(nefor.graph.serialized_equal(port.type_id, type_id(port.type)))
-              }
-            },
-            ports,
-          )),
-          0,
-        ),
-      )
-    },
-    actors,
-  )
-  let bad_routes = filter(
-    |route| =>
-      if not(nefor.graph.contains_string(endpoint_ids, canonical(route.from.endpoint))) then {
-        true
-      } else if not(nefor.graph.contains_string(endpoint_ids, canonical(route.to.endpoint))) then {
-        true
-      } else {
-        not(descriptor_accepts(
-          route.to.type,
-          nefor.graph.transformed_type(route.from.type, route.transforms),
-        ))
-      },
-    worker.routes,
-  )
-  if not((=)(count(identity_conflicts), 0)) then {
-    fail(map(|error| => str("traverse: ", error), identity_conflicts))
-  } else if not((=)(count(worker.operations), 0)) then {
-    fail(["traverse: nested worker operations are unsupported"])
-  } else if not((=)(count(worker.messages), 0)) then {
-    fail(["traverse: authored worker messages/extra activations are unsupported"])
-  } else if descriptor_streaming(input.type) then {
-    fail(["traverse: streaming worker input is unsupported"])
-  } else if descriptor_streaming(output.type) then {
-    fail(["traverse: streaming worker output is unsupported"])
-  } else if not((=)(count(checked_actor_refs), count(actors))) then {
-    fail(["traverse: actor contracts are incomplete"])
-  } else if not(nefor.graph.actor_ids_valid(analysis)) then {
-    fail(["traverse: duplicate actor IDs"])
-  } else if not(nefor.graph.logical_paths_valid(topology)) then {
-    fail(["traverse: malformed logical hierarchy"])
-  } else if not(nefor.graph.logical_members_valid(topology)) then {
-    fail(["traverse: malformed logical member references"])
-  } else if not((=)(count(malformed_ports), 0)) then {
-    fail(["traverse: malformed actor port evidence or ownership"])
-  } else if not((=)(count(input_transformations), 0)) then {
-    fail(["traverse: invalid worker input boundary transformation"])
-  } else if not((=)(count(output_transformations), 0)) then {
-    fail(["traverse: invalid worker output boundary transformation"])
-  } else if not((=)(count(anonymous_output_transformations), 0)) then {
-    fail(["traverse: invalid anonymous worker output transformation"])
-  } else if not((=)(count(bad_inputs), 0)) then {
-    fail([str(
-      "traverse: invalid worker input coverage: ",
-      canonical(nefor.graph.actor_ids(bad_inputs)),
-    )])
-  } else if not((=)(count(bad_outputs), 0)) then {
-    fail(["traverse: invalid worker output coverage"])
-  } else if not((=)(count(bad_routes), 0)) then {
-    fail(["traverse: invalid internal routes"])
-  } else if (=)(count(actors), 0) then {
-    if actor_free_boundary then worker else {
-      fail(["traverse: actor-free workers need anonymous input and output flow"])
-    }
-  } else {
-    if not(nefor.graph.all_strings_in(
-      endpoint_ids,
-      worker_reachable(
-        nefor.graph.ordered_strings(concat(input_starts, outside_starts)),
-        worker.routes,
-        false,
+let copy_for_each<I, O>: fn(String, Node<I, O>, StoredPort, StoredPort) -> ProgramOperation =
+  |traversal, authored, item, collect| => {
+    let worker = checked_worker(traversal, authored)
+    let place: Node<O, DynamicEvent<O>> = single(
+      "traverse.result",
+      "nefor.factory.dynamic-index",
+      [type_of<O>(), type_of<DynamicEvent<O>>()],
+      DynamicIndexParams {collection: "", index: 0},
+      "nefor.dynamic.IndexInput",
+      "nefor.dynamic.Event",
+    )
+    let copied = store_node(compose(worker.id, worker, place))
+    let bindings: fn(Actor) -> List<ScalarParameterBinding> = |one| =>
+      if one.id == place.id then [
+        ScalarParameterBinding {path: ["collection"], value: "collection"},
+        ScalarParameterBinding {path: ["index"], value: "index"},
+      ] else []
+    let ids = map(|one| => one.id, copied.actors)
+    ProgramOperation {
+      id: str(traversal, ".expand"),
+      on: item,
+      captures: fold(
+        |known, slot| => core.map.insert(known, slot, text_capture(copy_prefix(traversal, slot))),
+        core.map.insert(core.map.empty(), ":", text_capture(":")),
+        ids,
       ),
-    )) then {
-      fail(["traverse: every actor must be reachable from the worker input"])
-    } else {
-      if not(nefor.graph.all_strings_in(
-        endpoint_ids,
-        worker_reachable(output_ends, worker.routes, true),
-      )) then {
-        fail(["traverse: every actor must reach the worker output"])
-      } else worker
+      expressions: concat(copy_expressions<I>(), flat_map(id_expressions, ids)),
+      template: DeltaTemplate {
+        actors: map(|one| => template_actor(one, bindings(one)), copied.actors),
+        routes: concat(
+          map(
+            |route| => TemplateRoute {
+              from: copied_port(route.from),
+              to: copied_port(route.to),
+              transforms: with_paths(route.transforms),
+            },
+            copied.routes,
+          ),
+          [TemplateRoute {
+            from: copied_port(store_port(place.output)),
+            to: template_port(TemplateEndpoint.ExistingActorRef(id: actor_of(collect)), collect),
+            transforms: [],
+          }],
+        ),
+        messages: map(
+          |leaf| => TemplateMessage {
+            to: copied_port(leaf.port),
+            transforms: with_paths(leaf.steps),
+            semantic_type: type_of<I>(),
+            semantic_type_id: type_id(type_of<I>()),
+            content: TemplatePayload.Expression("item"),
+          },
+          copied.input.leaves,
+        ),
+        nodes: concat(
+          [template_node([], [place.id])],
+          map(|step| => template_node(step.path, step.members), worker.nodes),
+        ),
+        actor_reference_relocations: flat_map(
+          |one| => map(
+            |param| => ActorReferenceRelocation {
+              actor: LocalActorRef {slot: one.id},
+              path: [param],
+              shape: "actor_id",
+            },
+            one.actor_params,
+          ),
+          copied.actors,
+        ),
+      },
     }
   }
-}
 
-let template_stored_port: fn(nefor.graph.StoredPort) -> nefor.mag.TemplatePort = |port| =>
-  nefor.mag.TemplatePort {
-    endpoint: local_actor_ref(nefor.graph.endpoint_id(port.endpoint)),
-    `type`: port.type,
-    type_id: port.type_id,
-    wire: port.wire,
-  }
-
-// Length delimiters protect arbitrary authored ids; collection:index is an
-// injective pair because index is a nonnegative decimal integer at the end.
-let occurrence_actor_id: fn(
-  String, String, ValueRef<String>, ValueRef<String>,
-) -> ValueRef<String> = |traversal, actor, collection, index| => concat_strings_ref([
-  capture_ref(str("traverse:", count(traversal), ":", traversal, count(actor), ":", actor)),
-  collection,
-  capture_ref(":"),
-  index,
-])
-
-let worker_template_actor: fn(nefor.graph.Actor, ValueRef<String>) -> nefor.mag.TemplateActor =
-  |actor, id| => nefor.mag.TemplateActor {
-    slot: actor.id,
-    id: id.id,
-    factory: actor.factory,
-    type_arguments: actor.type_arguments,
-    params: actor.params,
-    input: template_stored_port(actor.input),
-    outputs: map(template_stored_port, actor.outputs),
-    parameter_bindings: [],
-  }
-
-let worker_template_route: fn(nefor.graph.StoredRoute) -> nefor.mag.TemplateRoute = |route| =>
-  nefor.mag.TemplateRoute {
-    from: template_stored_port(route.from),
-    to: template_stored_port(route.to),
-    transforms: route.transforms,
-  }
-
-let output_template_route: fn(
-  nefor.graph.BoundaryLeaf, nefor.mag.TemplatePort,
-) -> nefor.mag.TemplateRoute = |leaf, target| => nefor.mag.TemplateRoute {
-  from: template_stored_port(leaf.port),
-  to: target,
-  transforms: leaf.steps,
-}
-
-let input_template_message<I>: fn(
-  nefor.graph.BoundaryLeaf, ValueRef<I>,
-) -> nefor.mag.TemplateMessage = |leaf, item| => {
-  let port = leaf.port
-  nefor.mag.TemplateMessage {
-    to: template_stored_port(port),
-    transforms: leaf.steps,
-    semantic_type: type_evidence(item.type),
-    semantic_type_id: type_id(type_evidence(item.type)),
-    content: nefor.mag.TemplatePayload.Expression(item.id),
+let checked_worker<I, O>: fn(String, Node<I, O>) -> Node<I, O> = |traversal, authored| => {
+  let actors = distinct(authored.actors)
+  let routes = distinct(authored.routes)
+  let worker = assoc(
+    assoc(assoc(authored, "actors", actors), "routes", routes),
+    "nodes",
+    distinct(authored.nodes),
+  )
+  let streams = distinct(filter(has_stream, [type_of<I>(), type_of<O>()]))
+  let problems = flatten([
+    map(|one| => str("a worker cannot take or give a stream: ", type_name(one)), streams),
+    if is_empty(worker.operations) then [] else ["a worker cannot have a traverse in it"],
+    conflicts(actors, [], worker.nodes),
+    wiring_problems(actors, routes, worker.input.boundary.leaves, [], worker.output.boundary),
+  ])
+  if is_empty(problems) then worker else {
+    fail(map(|problem| => str("traverse ", canonical(traversal), ": ", problem), problems))
   }
 }
 
-let traverse<I, O>: fn(
-  String, nefor.graph.Node<I, O>,
-) -> nefor.graph.Node<DynamicList<I>, DynamicList<O>> = |id, value| => {
-  let worker = checked_worker(value)
-  let input_id = str(id, ".input")
-  let output_id = str(id, ".output")
-  let input = nefor.graph.port(input_id, type_tag<DynamicList<I>>(), "nefor.dynamic.Input")
-  let indexed = nefor.graph.port(input_id, type_tag<Indexed<I>>(), "nefor.dynamic.Indexed")
-  let completed = nefor.graph.port(input_id, type_tag<DynamicCount>(), "nefor.dynamic.Complete")
-  let collect = nefor.graph.port(output_id, type_tag<DynamicEvent<O>>(), "nefor.dynamic.Collect")
-  let output = nefor.graph.port(output_id, type_tag<DynamicList<O>>(), "nefor.dynamic.Output")
-  let input_actor = nefor.graph.actor(
-    input_id,
-    dynamic_each_factory,
-    [type_evidence(type_tag<I>())],
-    DynamicParams {},
-    nefor.graph.store_port(input),
-    [nefor.graph.store_port(indexed), nefor.graph.store_port(completed)],
-  )
-  let output_actor = nefor.graph.actor(
-    output_id,
-    dynamic_output_factory,
-    [type_evidence(type_tag<O>()), type_evidence(type_tag<DynamicEvent<O>>())],
-    DynamicParams {},
-    nefor.graph.store_port(collect),
-    [nefor.graph.store_port(output)],
-  )
-  let trigger = trigger_ref(type_tag<Indexed<I>>())
-  let collection = field_ref(trigger, "collection", type_tag<String>())
-  let index = field_ref(trigger, "index", type_tag<Int>())
-  let item = field_ref(trigger, "value", type_tag<I>())
-  let index_text = int_to_decimal_string_ref(index)
-  let worker_actors = worker.actors
-  let worker_input = nefor.graph.store_boundary(worker.input)
-  let worker_output = nefor.graph.store_boundary(worker.output)
-  let result_slot = worker_check_id(nefor.graph.actor_ids(worker_actors), "traverse.result")
-  let result_id = occurrence_actor_id(id, result_slot, collection, index_text)
-  let actor_ids = map(
-    |actor| => occurrence_actor_id(id, actor.id, collection, index_text),
-    worker_actors,
-  )
-  let template_actors = map(
-    |actor| =>
-      worker_template_actor(actor, occurrence_actor_id(id, actor.id, collection, index_text)),
-    worker_actors,
-  )
-  let result_input = template_port(
-    local_actor_ref(result_slot),
-    type_tag<O>(),
-    "nefor.dynamic.IndexInput",
-  )
-  let result_output = template_port(
-    local_actor_ref(result_slot),
-    type_tag<DynamicEvent<O>>(),
-    "nefor.dynamic.Event",
-  )
-  let result_actor = nefor.mag.TemplateActor {
-    slot: result_slot,
-    id: result_id.id,
-    factory: dynamic_index_factory,
-    type_arguments: [type_evidence(type_tag<O>()), type_evidence(type_tag<DynamicEvent<O>>())],
-    params: pack(DynamicIndexParams {collection: "", index: 0}),
-    input: result_input,
-    outputs: [result_output],
-    parameter_bindings: [
-      nefor.mag.ScalarParameterBinding {path: ["collection"], value: collection.id},
-      nefor.mag.ScalarParameterBinding {path: ["index"], value: index.id},
-    ],
-  }
-  let worker_routes = map(worker_template_route, worker.routes)
-  let result_routes = map(
-    |leaf| => output_template_route(leaf, result_input),
-    worker_output.leaves,
-  )
-  let collect_route = nefor.mag.TemplateRoute {
-    from: result_output,
-    to: nefor.mag.TemplatePort {
-      endpoint: existing_actor_ref(output_id),
-      `type`: type_evidence(type_tag<DynamicEvent<O>>()),
-      type_id: type_id(type_evidence(type_tag<DynamicEvent<O>>())),
-      wire: "nefor.dynamic.Collect",
-    },
-    transforms: [],
-  }
-  let occurrence_segment = concat_strings_ref([collection, capture_ref(":"), index_text])
-  let occurrence_path = [
-    nefor.mag.PathSegment.TriggerPathSegment(nefor.mag.TriggerPathSegment {}),
-    bound_segment(occurrence_segment),
+let is_stream: fn(TypeDescriptor) -> Bool = |one| =>
+  type_constructor(one) == type_constructor(type_of<DynamicList<Unit>>())
+
+let has_stream: fn(TypeDescriptor) -> Bool = |one| =>
+  if is_stream(one) then true else any(has_stream, type_components(one))
+
+// ---- The template of one copy ----
+// Its actors have as slots the ids they have in the worker.
+
+// Lengths keep apart ids that would read the same one after another.
+let copy_prefix: fn(String, String) -> String = |traversal, slot| =>
+  str("traverse:", count(traversal), ":", traversal, count(slot), ":", slot)
+
+let text_capture: fn(String) -> TypedCapture = |text| => TypedCapture {
+  semantic_type: type_of<String>(),
+  semantic_type_id: type_id(type_of<String>()),
+  value: pack(text),
+}
+
+// The values that a copy needs of its item. 'copy' is the item's place.
+let copy_expressions<I>: fn() -> List<Expression> = | | => {
+  let text = type_id(type_of<String>())
+  [
+    Expression.Trigger(id: "trigger", result_type: type_id(type_of<Indexed<I>>())),
+    Expression.Field(id: "item", result_type: type_id(type_of<I>()), record: "trigger", field: "value"),
+    Expression.Field(id: "collection", result_type: text, record: "trigger", field: "collection"),
+    Expression.Field(id: "index", result_type: type_id(type_of<Int>()), record: "trigger", field: "index"),
+    Expression.IntToDecimalString(id: "index text", result_type: text, value: "index"),
+    Expression.Capture(id: ":", result_type: text, capture: ":"),
+    Expression.ConcatStrings(id: "copy", result_type: text, values: ["collection", ":", "index text"]),
   ]
-  let nodes = concat(
-    [nefor.mag.TemplateLogicalNode {
-      path: occurrence_path,
-      members: [nefor.mag.LocalActorRef {slot: result_slot}],
-    }],
-    map(
-      |node| => nefor.mag.TemplateLogicalNode {
-        path: concat(occurrence_path, map(fixed_segment, node.path)),
-        members: map(|member| => nefor.mag.LocalActorRef {slot: member}, node.members),
-      },
-      worker.nodes,
-    ),
-  )
-  let relocations = flat_map(
-    |actor| => map(
-      |relocation| => nefor.mag.ActorReferenceRelocation {
-        actor: nefor.mag.LocalActorRef {slot: actor.id},
-        path: relocation.path,
-        shape: relocation.shape,
-      },
-      checked_relocations(nefor.graph.actor_ids(worker_actors), actor),
-    ),
-    worker_actors,
-  )
-  let input_messages = map(|leaf| => input_template_message<I>(leaf, item), worker_input.leaves)
-  let anonymous_messages = map(
-    |flow| => nefor.mag.TemplateMessage {
-      to: result_input,
-      transforms: flow.steps,
-      semantic_type: type_evidence(type_tag<I>()),
-      semantic_type_id: type_id(type_evidence(type_tag<I>())),
-      content: nefor.mag.TemplatePayload.Expression(item.id),
-    },
-    worker_output.through,
-  )
-  let template = nefor.mag.DeltaTemplate {
-    types: descriptor_table(concat(
-      nefor.graph.actor_descriptors(worker_actors),
-      [
-        type_evidence(type_tag<I>()),
-        type_evidence(type_tag<O>()),
-        type_evidence(type_tag<DynamicEvent<O>>()),
-      ],
-    )),
-    actors: concat(template_actors, [result_actor]),
-    routes: nefor.graph.concat_all([worker_routes, result_routes, [collect_route]]),
-    messages: concat(input_messages, anonymous_messages),
-    nodes: nodes,
-    actor_reference_relocations: relocations,
-  }
-  let refs = concat(actor_ids, [result_id, collection, index_text, occurrence_segment])
-  let captures = merge_captures(concat(map(|ref| => ref.captures, refs), [item.captures]))
-  let expressions = merge_expressions(concat(
-    map(|ref| => ref.expressions, refs),
-    [item.expressions],
-  ))
-  let operation = nefor.graph.instantiate_delta_template(
-    str(id, ".expand"),
-    indexed,
-    captures,
-    expressions,
-    template,
-  )
-  let completion = nefor.graph.transformed_route(
-    nefor.graph.store_port(completed),
-    nefor.graph.store_port(collect),
-    [nefor.graph.Transform.Pack(nefor.graph.AdtTransform {
-      owner: type_evidence(type_tag<DynamicEvent<O>>()),
-      payload: type_evidence(type_tag<DynamicCount>()),
-      constructor: "Complete",
-    })],
-  )
-  nefor.graph.node_with_operations_and_nodes(
-    id,
-    "ordinary",
-    [input_actor, output_actor],
-    [completion],
-    [],
-    [operation],
-    [nefor.graph.logical_node([id], [input_id, output_id])],
-    input,
-    output,
-  )
 }
+
+let id_expressions: fn(String) -> List<Expression> = |slot| => {
+  let text = type_id(type_of<String>())
+  let prefix = str("prefix of ", slot)
+  [
+    Expression.Capture(id: prefix, result_type: text, capture: slot),
+    Expression.ConcatStrings(id: str("id of ", slot), result_type: text, values: [prefix, "copy"]),
+  ]
+}
+
+let template_actor: fn(Actor, List<ScalarParameterBinding>) -> TemplateActor = |one, bindings| =>
+  TemplateActor {
+    slot: one.id,
+    id: str("id of ", one.id),
+    factory: one.factory,
+    type_arguments: one.type_arguments,
+    params: one.params,
+    input: copied_port(one.input),
+    outputs: map(copied_port, one.outputs),
+    parameter_bindings: bindings,
+  }
+
+let copied_port: fn(StoredPort) -> TemplatePort = |one| =>
+  template_port(TemplateEndpoint.LocalActorRef(LocalActorRef {slot: actor_of(one)}), one)
+
+let template_port: fn(TemplateEndpoint, StoredPort) -> TemplatePort = |endpoint, one| =>
+  TemplatePort {endpoint: endpoint, `type`: one.type, type_id: one.type_id, wire: one.wire}
+
+// A step under the node of the traverse and the place of the item.
+let template_node: fn(List<String>, List<String>) -> TemplateLogicalNode = |path, slots| =>
+  TemplateLogicalNode {
+    path: concat(
+      [PathSegment.TriggerPathSegment {}, PathSegment.BoundPathSegment(value: "copy")],
+      map(|name| => PathSegment.FixedPathSegment(value: name), path),
+    ),
+    members: map(|slot| => LocalActorRef {slot: slot}, slots),
+  }

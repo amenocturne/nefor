@@ -1,15 +1,18 @@
-// Nefor-owned, versioned immutable execution artifacts. Core MAG treats every
-// value in this module as opaque application data.
-type ActorEndpoint {id: String}
-type Endpoint = ActorEndpoint(ActorEndpoint)
+// What a compiled workflow is: the data that the mag plugin reads and runs
+// (plugins/mag/src/program.rs says what each part does). The names of fields and
+// constructors here are the format; 'version' changes when they do.
+type Endpoint = ActorEndpoint {id: String}
 
+// One input or output of an actor. 'wire' names it among the others of its actor.
 type StoredPort {endpoint: Endpoint, `type`: TypeDescriptor, type_id: SemanticTypeId, wire: String}
 
-// Fixed composition is lowered into anonymous transformations carried by
-// routes and result boundaries. Assembly.path identifies one structural
-// cohort while slot distinguishes equal-typed positions inside that cohort.
+// ---- Steps ----
+// What a value goes through between an output and an input.
+
 type Projection {input: TypeDescriptor, output: TypeDescriptor, index: Int}
 type AdtTransform {owner: TypeDescriptor, payload: TypeDescriptor, constructor: String}
+// One slot of a pair or a list that waits for the others. The values with one
+// destination and one 'path' make one product.
 type Assembly {
   inputs: List<TypeDescriptor>,
   output: TypeDescriptor,
@@ -27,28 +30,70 @@ type Transform =
   | EmptyList(TypeDescriptor)
   | EmptyNudgeRound(RoundTransform)
 
+// ---- The graph a run starts with ----
+
+type ProgramActor {
+  id: String,
+  factory: String,
+  type_arguments: List<TypeDescriptor>,
+  input: StoredPort,
+  outputs: List<StoredPort>,
+  params: PackedValue,
+}
+type ProgramRoute {id: String, from: StoredPort, to: StoredPort, transforms: List<Transform>}
+type MessageContent<T> {kind: String, value: T}
+type Message {
+  to: StoredPort,
+  transforms: List<Transform>,
+  semantic_type: TypeDescriptor,
+  semantic_type_id: SemanticTypeId,
+  content: PackedValue,
+}
+// A step of the workflow as a person sees it: its place in the tree of steps, and
+// the actors that do its work.
+type LogicalNode {path: List<String>, members: List<String>}
+
+// Where a node's value comes from (or goes to): ports of actors, each with the
+// steps between them and the node. 'through' are the ways the node's own input
+// takes to its output without any actor.
+type Flow {steps: List<Transform>}
+type BoundaryLeaf {port: StoredPort, steps: List<Transform>}
+type StoredBoundary {
+  `type`: TypeDescriptor,
+  type_id: SemanticTypeId,
+  leaves: List<BoundaryLeaf>,
+  through: List<Flow>,
+}
+
+type ResultBoundary {from: StoredBoundary}
+type Modification {
+  actors: List<ProgramActor>,
+  routes: List<ProgramRoute>,
+  messages: List<Message>,
+  kills: List<String>,
+  nodes: List<LogicalNode>,
+  result: ResultBoundary,
+}
+
+// ---- Operations: what a run adds to its graph while it runs ----
+
 type TypedCapture {
   semantic_type: TypeDescriptor,
   semantic_type_id: SemanticTypeId,
   value: PackedValue,
 }
-
-type Trigger {id: String, result_type: SemanticTypeId}
-type Capture {id: String, result_type: SemanticTypeId, capture: String}
-type Field {id: String, result_type: SemanticTypeId, record: String, field: String}
-type IntToDecimalString {id: String, result_type: SemanticTypeId, value: String}
-type ConcatStrings {id: String, result_type: SemanticTypeId, values: List<String>}
+// A value computed each time an operation is triggered. It names others by their
+// ids, and those come before it.
 type Expression =
-  | Trigger(Trigger)
-  | Capture(Capture)
-  | Field(Field)
-  | IntToDecimalString(IntToDecimalString)
-  | ConcatStrings(ConcatStrings)
+  | Trigger {id: String, result_type: SemanticTypeId}
+  | Capture {id: String, result_type: SemanticTypeId, capture: String}
+  | Field {id: String, result_type: SemanticTypeId, record: String, field: String}
+  | IntToDecimalString {id: String, result_type: SemanticTypeId, value: String}
+  | ConcatStrings {id: String, result_type: SemanticTypeId, values: List<String>}
 
+// An actor of the template by its slot, or one that the run started with.
 type LocalActorRef {slot: String}
-type ExistingActorRef {id: String}
-type TemplateEndpoint = LocalActorRef(LocalActorRef) | ExistingActorRef(ExistingActorRef)
-
+type TemplateEndpoint = LocalActorRef(LocalActorRef) | ExistingActorRef {id: String}
 type TemplatePort {
   endpoint: TemplateEndpoint,
   `type`: TypeDescriptor,
@@ -56,7 +101,6 @@ type TemplatePort {
   wire: String,
 }
 type ScalarParameterBinding {path: List<String>, value: String}
-type ActorReferenceRelocation {actor: LocalActorRef, path: List<String>, shape: String}
 type TemplateActor {
   slot: String,
   id: String,
@@ -68,8 +112,8 @@ type TemplateActor {
   parameter_bindings: List<ScalarParameterBinding>,
 }
 type TemplateRoute {from: TemplatePort, to: TemplatePort, transforms: List<Transform>}
-
-type TemplatePayload = Static(PackedValue) | Expression(String)
+// The id of the expression that gives the value.
+type TemplatePayload = | Expression(String)
 type TemplateMessage {
   to: TemplatePort,
   transforms: List<Transform>,
@@ -77,32 +121,21 @@ type TemplateMessage {
   semantic_type_id: SemanticTypeId,
   content: TemplatePayload,
 }
-
-type FixedPathSegment {value: String}
-type BoundPathSegment {value: String}
-type TriggerPathSegment {}
 type PathSegment =
-  | TriggerPathSegment(TriggerPathSegment)
-  | FixedPathSegment(FixedPathSegment)
-  | BoundPathSegment(BoundPathSegment)
+  | TriggerPathSegment {}
+  | FixedPathSegment {value: String}
+  | BoundPathSegment {value: String}
 type TemplateLogicalNode {path: List<PathSegment>, members: List<LocalActorRef>}
-
+// A parameter that names another actor of the template by its slot.
+type ActorReferenceRelocation {actor: LocalActorRef, path: List<String>, shape: String}
 type DeltaTemplate {
-  types: Map<String, TypeDescriptor>,
   actors: List<TemplateActor>,
   routes: List<TemplateRoute>,
   messages: List<TemplateMessage>,
   nodes: List<TemplateLogicalNode>,
   actor_reference_relocations: List<ActorReferenceRelocation>,
 }
-
-type InstantiateDeltaTemplate {
-  id: String,
-  on: StoredPort,
-  captures: Map<String, TypedCapture>,
-  expressions: List<Expression>,
-  template: DeltaTemplate,
-}
+// Adds the actors of 'template' each time the output 'on' has a value.
 type ProgramOperation {
   id: String,
   on: StoredPort,
@@ -110,22 +143,3 @@ type ProgramOperation {
   expressions: List<Expression>,
   template: DeltaTemplate,
 }
-
-type Program<Initial> {initial: Initial, operations: List<ProgramOperation>}
-type ProgramEnvelope<Initial> {
-  format: String,
-  version: Int,
-  kind: String,
-  program: Program<Initial>,
-}
-type DeltaEnvelope<D> {format: String, version: Int, kind: String, delta: D}
-
-let program_envelope<Initial>: fn(Initial, List<ProgramOperation>) -> ProgramEnvelope<Initial> =
-  |initial, operations| => ProgramEnvelope<Initial> {
-    format: "nefor.mag",
-    version: 4,
-    kind: "program",
-    program: Program<Initial> {initial: initial, operations: operations},
-  }
-let delta_envelope<D>: fn(D) -> DeltaEnvelope<D> = |delta| =>
-  DeltaEnvelope<D> {format: "nefor.mag", version: 4, kind: "delta", delta: delta}

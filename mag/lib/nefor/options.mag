@@ -1,16 +1,15 @@
-import nefor.graph as g
+// A choice of provider, model and effort, for the models that are wired after it.
+// They take it for their next request.
+import nefor.graph.{Node, single}
 import nefor.graph.named as named
 import nefor.turn.{GenerationSelection}
 
 type Params {}
 
 let options: fn(String) -> named.NamedNode = |id| => {
-  let input = g.port(id, type_tag<GenerationSelection>(), "nefor.options.Input")
-  let changed = g.port(id, type_tag<GenerationSelection>(), "nefor.options.Changed")
-  let actor = g.closed_actor(
-    id, "nefor.factory.options", [], Params {}, g.store_port(input), [g.store_port(changed)], [],
+  let node: Node<GenerationSelection, GenerationSelection> = single(
+    id, "nefor.factory.options", [], Params {}, "nefor.options.Input", "nefor.options.Changed",
   )
-  let node = g.node(id, "ordinary", [actor], [], [], input, changed)
   named.subgraph(
     node,
     [named.whole_input("selection", node)],

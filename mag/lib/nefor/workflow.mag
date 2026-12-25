@@ -4,15 +4,13 @@
 //
 // Every function that takes a String first uses it as the id of the node it
 // returns; ids must be unique within one program. The operators take no id.
-import core.types.{}
-
+import core.types.{Either, Result}
 import nefor.artifact.{}
-
-import nefor.graph.{}
-
-import nefor.node.{}
-
-import nefor.result.{}
+import nefor.basics.{is_empty, type_of}
+import nefor.graph.{StoredNode, pure, store_node}
+import nefor.graph.steps.{slot_of_list, slot_of_pair}
+import nefor.mag.{Transform}
+import nefor.node.{pack_adt, project, side_by_side, unpack_adt}
 
 // A step that consumes an I and produces an O. Opaque: build nodes with the
 // functions of the nefor modules and combine them here; never read or
@@ -32,64 +30,80 @@ let source<T>: fn(String, T) -> Node<Unit, T> = |id, value| => nefor.graph.sourc
 let identity<T>: fn(String) -> Node<T, T> = |id| => nefor.graph.identity(id)
 
 // A node that drops its input and emits Unit.
-let discard<T>: fn(String) -> Node<T, Unit> = |id| => nefor.node.discard(id)
+let discard<T>: fn(String) -> Node<T, Unit> = |id| =>
+  pure(id, [Transform.Unit(type_of<T>())])
 
 // ---- Combining nodes ----
 
 // left >>> right: feed the left output to the right input.
 let `>>>`<A, B, C>: fn(Node<A, B>, Node<B, C>) -> Node<A, C> = |left, right| =>
-  nefor.node.`>>>`(left, right)
+  nefor.node.compose(left.id, left, right)
 
 let compose<A, B, C>: fn(String, Node<A, B>, Node<B, C>) -> Node<A, C> = |id, left, right| =>
   nefor.node.compose(id, left, right)
 
 // left *> right: run the Unit-input right node after the left; keep the right result.
 let `*>`<I, A, B>: fn(Node<I, A>, Node<Unit, B>) -> Node<I, B> = |left, right| =>
-  nefor.node.`*>`(left, right)
+  left >>> discard<A>(left.id) >>> right
 
 let then<I, A, B>: fn(String, Node<I, A>, Node<Unit, B>) -> Node<I, B> = |id, left, right| =>
-  nefor.node.then(id, left, right)
+  node_named(id, left *> right)
 
 // left <* right: run the Unit-input right node after the left; keep the left result.
 let `<*`<I, A, B>: fn(Node<I, A>, Node<Unit, B>) -> Node<I, A> = |left, right| =>
-  nefor.node.`<*`(left, right)
+  left >>> (identity<A>(left.id) &&& (discard<A>(left.id) >>> right)) >>> keep_left(left.id)
 
 let before<I, A, B>: fn(String, Node<I, A>, Node<Unit, B>) -> Node<I, A> = |id, left, right| =>
-  nefor.node.before(id, left, right)
+  node_named(id, left <* right)
 
 // left &&& right: send one input to both nodes and pair their outputs. The
 // pair is emitted once both are done.
 let `&&&`<I, A, B>: fn(Node<I, A>, Node<I, B>) -> Node<I, (A, B)> = |left, right| =>
-  nefor.node.`&&&`(left, right)
+  side_by_side(left.id, [
+    store_node(left >>> pure<A, (A, B)>(left.id, [slot_of_pair(type_of<(A, B)>(), 0)])),
+    store_node(right >>> pure<B, (A, B)>(left.id, [slot_of_pair(type_of<(A, B)>(), 1)])),
+  ])
 
 let fanout<I, A, B>: fn(String, Node<I, A>, Node<I, B>) -> Node<I, (A, B)> = |id, left, right| =>
-  nefor.node.fanout(id, left, right)
+  node_named(id, left &&& right)
 
 // left *** right: map the two halves of a pair through two nodes.
 let `***`<A, B, C, D>: fn(Node<A, B>, Node<C, D>) -> Node<(A, C), (B, D)> = |left, right| =>
-  nefor.node.`***`(left, right)
+  (project<(A, C), A>(left.id, 0) >>> left) &&& (project<(A, C), C>(left.id, 1) >>> right)
 
 let parallel<A, B, C, D>: fn(String, Node<A, B>, Node<C, D>) -> Node<(A, C), (B, D)> =
-  |id, left, right| => nefor.node.parallel(id, left, right)
+  |id, left, right| => node_named(id, left *** right)
 
 // The first half of a pair.
-let keep_left<A, B>: fn(String) -> Node<(A, B), A> = |id| => nefor.node.keep_left(id)
+let keep_left<A, B>: fn(String) -> Node<(A, B), A> = |id| => project(id, 0)
 
 // left +++ right: route Either.Left to the left node and Either.Right to the
 // right node; only the selected one runs.
 let `+++`<A, B, C, D>: fn(
   Node<A, C>, Node<B, D>,
-) -> Node<core.types.Either<A, B>, core.types.Either<C, D>> = |left, right| =>
-  nefor.node.`+++`(left, right)
+) -> Node<Either<A, B>, Either<C, D>> = |left, right| =>
+  side_by_side(left.id, [
+    store_node(unpack_adt<Either<A, B>, A>(left.id, "Left") >>> left >>>
+      pack_adt<C, Either<C, D>>(left.id, "Left")),
+    store_node(unpack_adt<Either<A, B>, B>(left.id, "Right") >>> right >>>
+      pack_adt<D, Either<C, D>>(left.id, "Right")),
+  ])
 
 let choose<A, B, C, D>: fn(
   String, Node<A, C>, Node<B, D>,
-) -> Node<core.types.Either<A, B>, core.types.Either<C, D>> = |id, left, right| =>
-  nefor.node.choose(id, left, right)
+) -> Node<Either<A, B>, Either<C, D>> = |id, left, right| =>
+  node_named(id, left +++ right)
 
 // Give one input to every node of a list that is fixed when the program is
 // written; the outputs come back as a list in the same order.
-let sequence<I, O>: fn(List<Node<I, O>>) -> Node<I, List<O>> = |nodes| => nefor.node.sequence(nodes)
+let sequence<I, O>: fn(List<Node<I, O>>) -> Node<I, List<O>> = |nodes| =>
+  if is_empty(nodes) then pure("", [Transform.EmptyList(type_of<O>())]) else {
+    let id = first(nodes).id
+    let items = map(|_| => type_of<O>(), nodes)
+    let filling: fn(Int, Node<I, O>) -> StoredNode = |slot, node| =>
+      store_node(node >>> pure<O, List<O>>(id, [slot_of_list(items, slot)]))
+    side_by_side(id, indexed_map(filling, nodes))
+  }
 
 // Wrap a node as one named, expandable step of the run display.
 let node_named<I, O>: fn(String, Node<I, O>) -> Node<I, O> = |id, node| =>
@@ -99,39 +113,53 @@ let node_named<I, O>: fn(String, Node<I, O>) -> Node<I, O> = |id, node| =>
 let rename<I, O>: fn(String, Node<I, O>) -> Node<I, O> = |id, node| => nefor.node.rename(id, node)
 
 // ---- Nodes that carry a Result ----
-// An agent produces core.types.Result<AgentError, O>. These continue the Ok
+// An agent produces Result<AgentError, O>. These continue the Ok
 // value and pass an Error through untouched.
 
 // Put a node that cannot fail into the Result channel as Ok.
-let lift<I, E, O>: fn(String, Node<I, O>) -> Node<I, core.types.Result<E, O>> = |id, node| =>
-  nefor.result.lift(id, node)
+let lift<I, E, O>: fn(String, Node<I, O>) -> Node<I, Result<E, O>> = |id, node| =>
+  node_named(id, node >>> ok(id))
+
+let ok<E, A>: fn(String) -> Node<A, Result<E, A>> = |id| => pack_adt(id, "Ok")
+let error<E, A>: fn(String) -> Node<E, Result<E, A>> = |id| => pack_adt(id, "Error")
 
 // Continue an Ok value with a node that itself produces a Result.
 let and_then<I, E, A, B>: fn(
-  String, Node<I, core.types.Result<E, A>>, Node<A, core.types.Result<E, B>>,
-) -> Node<I, core.types.Result<E, B>> = |id, left, right| => nefor.result.and_then(id, left, right)
+  String, Node<I, Result<E, A>>, Node<A, Result<E, B>>,
+) -> Node<I, Result<E, B>> = |id, left, right| =>
+  node_named(id, left `>=>` right)
 
 // left >=> right: and_then without an id of its own.
 let `>=>`<I, E, A, B>: fn(
-  Node<I, core.types.Result<E, A>>, Node<A, core.types.Result<E, B>>,
-) -> Node<I, core.types.Result<E, B>> = |left, right| => nefor.result.`>=>`(left, right)
+  Node<I, Result<E, A>>, Node<A, Result<E, B>>,
+) -> Node<I, Result<E, B>> = |left, right| =>
+  left >>> either_way(left.id, error<E, B>(left.id), right)
 
 // Continue an Ok value with a node that cannot fail.
 let result_map<I, E, A, B>: fn(
-  Node<I, core.types.Result<E, A>>, Node<A, B>,
-) -> Node<I, core.types.Result<E, B>> = |result, node| => nefor.result.map(result, node)
+  Node<I, Result<E, A>>, Node<A, B>,
+) -> Node<I, Result<E, B>> = |result, node| =>
+  result `>=>` (node >>> ok<E, B>(node.id))
 
 let result_map_named<I, E, A, B>: fn(
-  String, Node<I, core.types.Result<E, A>>, Node<A, B>,
-) -> Node<I, core.types.Result<E, B>> = |id, result, node| =>
-  nefor.result.map_named(id, result, node)
+  String, Node<I, Result<E, A>>, Node<A, B>,
+) -> Node<I, Result<E, B>> = |id, result, node| =>
+  node_named(id, result_map(result, node))
 
 // Transform only the Error value.
 let map_error<I, E, F, A>: fn(
-  Node<I, core.types.Result<E, A>>, Node<E, F>,
-) -> Node<I, core.types.Result<F, A>> = |result, node| => nefor.result.map_error(result, node)
+  Node<I, Result<E, A>>, Node<E, F>,
+) -> Node<I, Result<F, A>> = |result, node| =>
+  result >>> either_way(result.id, node >>> error<F, A>(node.id), ok<F, A>(result.id))
 
 let map_error_named<I, E, F, A>: fn(
-  String, Node<I, core.types.Result<E, A>>, Node<E, F>,
-) -> Node<I, core.types.Result<F, A>> = |id, result, node| =>
-  nefor.result.map_error_named(id, result, node)
+  String, Node<I, Result<E, A>>, Node<E, F>,
+) -> Node<I, Result<F, A>> = |id, result, node| =>
+  node_named(id, map_error(result, node))
+
+// Takes the Error and the Ok of a Result each its own way.
+let either_way<E, A, O>: fn(String, Node<E, O>, Node<A, O>) -> Node<Result<E, A>, O> =
+  |id, for_error, for_ok| => side_by_side(id, [
+    store_node(unpack_adt<Result<E, A>, E>(id, "Error") >>> for_error),
+    store_node(unpack_adt<Result<E, A>, A>(id, "Ok") >>> for_ok),
+  ])

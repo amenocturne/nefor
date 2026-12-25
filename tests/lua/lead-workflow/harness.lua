@@ -146,7 +146,7 @@ function T.program(nodes, templates, tree)
       template = { actors = made, messages = {} } }
   end
   return { format = "nefor.mag", version = 4, kind = "program", program = {
-    initial = { types = {}, actors = actors, routes = {}, messages = {}, nodes = tree or {}, kills = {},
+    initial = { actors = actors, routes = {}, messages = {}, nodes = tree or {}, kills = {},
       result = { from = { type = {}, type_id = "text", leaves = { { port = {}, steps = {} } }, through = {} } } },
     operations = operations,
   } }

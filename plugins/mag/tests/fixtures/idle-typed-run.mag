@@ -15,12 +15,12 @@ let echo = graph.actor(
   graph.store_port(input),
   [graph.store_port(output)],
 )
-let wait = graph.node("wait", "ordinary", [echo], [], [], input, output)
+let wait = graph.node("wait", [echo], [], input, output)
 let boot = graph.source("boot", Input.Ready(()))
 let stop = unpack_adt<Input, String>("stop", "Stop")
 let terminal = graph.output<String>("result")
 
-let program = artifacts.compile_graph_value(graph.graph([
+let program = artifacts.compile(|_| => graph.graph([
   graph.edge(boot, wait),
   graph.edge(wait, stop),
   graph.edge(stop, terminal),

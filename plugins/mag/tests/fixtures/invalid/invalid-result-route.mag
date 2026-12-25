@@ -3,7 +3,7 @@ import nefor.contracts.{}
 import nefor.graph.{}
 import nefor.shell.{}
 
-// Regression: the concrete output node is terminal and cannot source an edge.
+// The output node ends the graph.
 let start = nefor.graph.source("start", nil)
 let first = nefor.shell.script(
   "first",
@@ -14,20 +14,13 @@ let first = nefor.shell.script(
   },
 )
 let result = nefor.graph.output_for("result", first)
-let second = nefor.shell.script(
-  "second",
-  nefor.shell.ShellScriptParams {
-    script: "cat",
-    cwd: ".",
-    timeout: nefor.contracts.Timeout.Unlimited,
-  },
-)
+let again = nefor.graph.identity<nefor.contracts.ProcessResult>("again")
 nefor.artifact.compile(|graph| => nefor.graph.add_edges(
   graph,
   [
     nefor.graph.edge(start, first),
     nefor.graph.edge(first, result),
-    nefor.graph.edge(result, second),
-    nefor.graph.edge(second, result),
+    nefor.graph.edge(result, again),
+    nefor.graph.edge(again, result),
   ],
 ))

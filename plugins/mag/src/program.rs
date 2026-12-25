@@ -1,4 +1,4 @@
-//! A compiled workflow, as `mag/lib/nefor/mag.mag` and `graph.mag` write it into
+//! A compiled workflow, as `mag/lib/nefor/mag.mag` writes it into
 //! an artifact: the graph a run starts with, where its result comes from, and
 //! what it adds each time one of its operations is triggered.
 

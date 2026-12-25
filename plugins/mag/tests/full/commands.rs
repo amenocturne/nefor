@@ -93,7 +93,7 @@ fn unit_accepting_roots_execute_once_and_dependencies_do_not_start_early() {
         format!(
             r#"import nefor.artifact.{{}}
 import nefor.graph.{{}}
-import nefor.node.{{}}
+import nefor.workflow.{{}}
 import nefor.shell.{{}}
 import nefor.contracts.{{}}
 let params = nefor.shell.ShellScriptParams {{script: "printf root-ok", cwd: ".", timeout: nefor.contracts.Timeout.Unlimited}}
@@ -101,7 +101,7 @@ nefor.artifact.compile_graph({operation})"#
         )
     };
     let alone = r#"nefor.shell.script("command", params)"#;
-    let dependent = r#"nefor.node.then("ordered", nefor.shell.script("dependency", params), nefor.shell.script("command", params))"#;
+    let dependent = r#"nefor.workflow.then("ordered", nefor.shell.script("dependency", params), nefor.shell.script("command", params))"#;
     for (operation, steps) in [
         (alone, vec!["command"]),
         (dependent, vec!["dependency", "command"]),
@@ -142,17 +142,19 @@ fn retry_gate_duplicate_cannot_answer_the_next_live_firing() {
         r#"
 import nefor.artifact.{}
 import nefor.graph.{}
+import nefor.node.{}
 import nefor.retry.{}
 let start = nefor.graph.source("start", "task")
 let gate = nefor.retry.retry_gate<String>("retry", nefor.retry.RetryGateConfig {max_retries: 1})
 let result = nefor.graph.output<String>("result")
-let branch: fn(String) -> List<nefor.graph.Transform> = |name| => [nefor.graph.Transform.Unpack(nefor.graph.AdtTransform {
-  owner: type_evidence(type_tag<nefor.retry.RetryDecision<String>>()), payload: type_evidence(type_tag<String>()), constructor: name
-})]
+let again = nefor.node.unpack_adt<nefor.retry.RetryDecision<String>, String>("again", "Continue")
+let exhausted = nefor.node.unpack_adt<nefor.retry.RetryDecision<String>, String>("exhausted", "Exhausted")
 nefor.artifact.compile(|graph| => nefor.graph.add_edges(graph, [
   nefor.graph.edge(start, gate),
-  nefor.graph.edge_with_steps(gate, gate, branch("Continue")),
-  nefor.graph.edge_with_steps(gate, result, branch("Exhausted")),
+  nefor.graph.edge(gate, again),
+  nefor.graph.edge(again, gate),
+  nefor.graph.edge(gate, exhausted),
+  nefor.graph.edge(exhausted, result),
 ]))
 "#,
     )

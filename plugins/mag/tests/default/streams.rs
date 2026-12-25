@@ -15,26 +15,25 @@ import nefor.contracts.{AgentError, ProcessResult, ProviderInput}
 import nefor.dynamic.{Draft, DynamicList}
 import nefor.graph.{}
 import nefor.llm
-import nefor.node.{}
-import nefor.result.{}
+import nefor.workflow.{}
 import nefor.shell
 
 let stub<I, O>: fn(String) -> nefor.graph.Node<I, O> = |id| => {
   let input = nefor.graph.port(id, type_tag<I>(), "stub.In")
   let output = nefor.graph.port(id, type_tag<O>(), "stub.Out")
   let actor = nefor.graph.actor(id, "nefor.factory.stub", [], core.map.empty<String, String>(), nefor.graph.store_port(input), [nefor.graph.store_port(output)])
-  nefor.graph.node(id, "ordinary", [actor], [], [], input, output)
+  nefor.graph.node(id, [actor], [], input, output)
 }
 type Items = DynamicList<Unit>
 let planner = stub<Unit, Result<AgentError, Draft<Items>>>("planner")
 let publication = nefor.llm.publish_collection<Items>("publish").backing
-let published = nefor.graph.node("published", "composite", publication.actors, publication.routes, [],
+let published = nefor.graph.node("published", publication.actors, publication.routes,
   nefor.graph.Port<Result<AgentError, Draft<Items>>> {`type`: type_tag<Result<AgentError, Draft<Items>>>(), boundary: publication.input},
   nefor.graph.Port<Result<AgentError, Items>> {`type`: type_tag<Result<AgentError, Items>>(), boundary: publication.output})
 let worked = nefor.dynamic.traverse("worked", nefor.shell.script("worker", nefor.shell.ShellScriptParams {script: "true", cwd: ".", timeout: nefor.contracts.Timeout.Seconds(30)}))
-let read = nefor.node.`>>>`(worked, nefor.dynamic.context<ProcessResult>("context"))
-let read = nefor.result.map(nefor.node.`>>>`(planner, published), read)
-nefor.artifact.compile_graph(nefor.node.`>>>`(read, stub<Result<AgentError, ProviderInput>, Unit>("reader")))
+let read = nefor.workflow.`>>>`(worked, nefor.dynamic.context<ProcessResult>("context"))
+let read = nefor.workflow.result_map(nefor.workflow.`>>>`(planner, published), read)
+nefor.artifact.compile_graph(nefor.workflow.`>>>`(read, stub<Result<AgentError, ProviderInput>, Unit>("reader")))
 "#;
 
 fn asked(mag: &Mag, kind: &str) -> Vec<Event> {

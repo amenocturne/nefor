@@ -951,7 +951,7 @@ fn witness_held_compile_queue(after: AfterHold) {
     // while the target's other process tests compile in parallel.
     let source = r#"import nefor.artifact as artifacts
 import nefor.graph as graph
-artifacts.compile_graph_value(graph.graph([graph.edge(graph.source("task", "begin"), graph.output<String>("result"))]))
+artifacts.compile(|_| => graph.graph([graph.edge(graph.source("task", "begin"), graph.output<String>("result"))]))
 "#;
     fs::write(dir.path().join("main.mag"), source).unwrap();
     let roots = [

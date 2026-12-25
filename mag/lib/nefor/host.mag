@@ -1,26 +1,22 @@
 // Named messages crossing the process boundary of a live program.
-import nefor.graph as graph
+import nefor.graph.{Node, single}
+import nefor.basics.{type_of}
 
 type Packet<T> = (Int, T)
 type PortParams {name: String, direction: String}
 
-let relay<T>: fn(
-  String, String, String,
-) -> graph.Node<Packet<T>, Packet<T>> = |id, name, direction| => {
-  let input = graph.port(id, type_tag<Packet<T>>(), "nefor.graph.Value")
-  let output = graph.port(id, type_tag<Packet<T>>(), "nefor.graph.Value")
-  let actor = graph.actor(
+let input<T>: fn(String, String) -> Node<Packet<T>, Packet<T>> = |id, name| =>
+  relay(id, name, "input")
+
+let outcome<T>: fn(String, String) -> Node<Packet<T>, Packet<T>> = |id, name| =>
+  relay(id, name, "outcome")
+
+let relay<T>: fn(String, String, String) -> Node<Packet<T>, Packet<T>> = |id, name, direction| =>
+  single(
     id,
     "nefor.factory.host-port",
-    [type_evidence(type_tag<Packet<T>>())],
+    [type_of<Packet<T>>()],
     PortParams {name: name, direction: direction},
-    graph.store_port(input),
-    [graph.store_port(output)],
+    "nefor.graph.Value",
+    "nefor.graph.Value",
   )
-  graph.node(id, "ordinary", [actor], [], [], input, output)
-}
-
-let input<T>: fn(String, String) -> graph.Node<Packet<T>, Packet<T>> = |id, name| =>
-  relay(id, name, "input")
-let outcome<T>: fn(String, String) -> graph.Node<Packet<T>, Packet<T>> = |id, name| =>
-  relay(id, name, "outcome")

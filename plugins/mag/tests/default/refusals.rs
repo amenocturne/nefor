@@ -64,7 +64,6 @@ fn a_graph_that_does_not_fit_together_is_refused() {
     );
     let to_int = |it: &mut Value| {
         it["actors"][1] = actor("next", "worker", &int(), &[(OUT, string())]);
-        it["types"][type_id(&int())] = int();
     };
     case(
         &|it| {
@@ -94,7 +93,6 @@ fn a_graph_that_does_not_fit_together_is_refused() {
     let typed = message_through(input, &int(), json!([]), json!(7));
     case(
         &|it| {
-            it["types"][type_id(&int())] = int();
             it["messages"] = json!([typed]);
         },
         "incompatible",
@@ -106,7 +104,6 @@ fn a_graph_that_does_not_fit_together_is_refused() {
     );
     case(
         &|it| {
-            it["types"][type_id(&int())] = int();
             it["result"] = result(&int(), &[(out, json!([]))]);
         },
         "incompatible",
