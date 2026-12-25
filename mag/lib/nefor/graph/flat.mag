@@ -1,7 +1,7 @@
 // A graph without its nodes: the actors, and the routes between their ports. Nodes
 // that have no actors are gone, and their steps are a part of the routes.
 import core.map.{}
-import nefor.basics.{contains, distinct, flatten, is_empty, same}
+import nefor.basics.{==, contains, distinct, flatten, is_empty}
 import nefor.graph.{
   Actor, Edge, Graph, StoredNode, address, connect, message, onward, passing
 }
@@ -61,7 +61,7 @@ let start_messages: fn(List<BoundaryLeaf>, List<StoredPort>) -> List<Message> = 
 type Feeds {edges: Map<String, List<Edge>>, after: List<String>}
 
 let comes_from: fn(Feeds, Edge) -> StoredBoundary = |feeds, edge| =>
-  if same(edge.output, edge.from.output) then gives(feeds, edge.from) else edge.output
+  if edge.output == edge.from.output then gives(feeds, edge.from) else edge.output
 
 // What a node gives, with the values of the nodes before it that only pass through.
 let gives: fn(Feeds, StoredNode) -> StoredBoundary = |feeds, node| => {

@@ -583,6 +583,40 @@ fn the_books_examples_of_ports_compile_and_say_what_is_wrong() {
     }
 }
 
+#[test]
+fn an_edge_between_types_that_look_alike_is_refused_with_both_names() {
+    for (given, taken) in [
+        ("<program>.Cat", "<program>.Dog"),
+        ("<program>.Name", "String"),
+        ("Set<Int>", "List<Int>"),
+        ("Map<Int, Int>", "(Int, Int)"),
+        ("(Int, Int, Int)", "(Int, Int)"),
+        ("core.types.Option<Int>", "List<Int>"),
+    ] {
+        let [from, to] = [given, taken].map(|ty| ty.replace("<program>.", ""));
+        let source = format!(
+            r#"
+import core.types.{{Option}}
+import nefor.{{identity, subgraph, whole_input, whole_output}}
+import nefor.graph.named.{{edge}}
+type Cat {{name: String}}
+type Dog {{name: String}}
+newtype Name = String
+let given = identity<{from}>("given")
+let taken = identity<{to}>("taken")
+artifact(edge(
+  subgraph(given, [], [whole_output("out", given)]), "out",
+  subgraph(taken, [whole_input("in", taken)], []), "in",
+).steps)
+"#
+        );
+        let error = compile(&source).unwrap_err();
+        let expected =
+            format!("edge given.out -> taken.in: incompatible type; expected {taken}, got {given}");
+        assert!(error.contains(&expected), "{error}");
+    }
+}
+
 /// A node `receiver` whose input gets values from `a`, `b` and `c` by `edges`.
 fn receiving_graph(input: &str, edges: &str) -> String {
     let is_used = |id: &&str| {

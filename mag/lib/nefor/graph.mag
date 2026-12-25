@@ -5,7 +5,7 @@
 // has to be a port of an actor: a boundary lists the ports behind it, each with
 // the steps a value takes there. So nodes combine without any actor of their own.
 import core.types.{Option}
-import nefor.basics.{any, distinct, flatten, same, type_name, type_of}
+import nefor.basics.{accepts, any, distinct, flatten, same, type_name, type_of}
 import nefor.contracts.{Toolset}
 import nefor.graph.steps.{taken_type}
 import nefor.graph.steps as steps
@@ -236,7 +236,7 @@ let edge_into<I, T, U, O>: fn(Node<I, T>, Node<U, O>, Into) -> Edge = |from, to,
   let name = str("edge_into ", from.id, " -> ", to.id)
   let between = steps.into(type_of<U>(), target, name)
   let expected = taken_type(type_of<U>(), between)
-  if descriptor_accepts(expected, type_of<T>()) then {
+  if accepts(expected, type_of<T>()) then {
     whole_edge(store_node(from), between, store_node(to))
   } else fail([incompatible(name, expected, type_of<T>())])
 }

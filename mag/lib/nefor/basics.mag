@@ -1,13 +1,14 @@
 // Small functions on lists, values and types that the modules of nefor share.
 import core.map.{}
 import core.set.{}
+import core.type_shape.{type_shape}
 
 let (==)<T>: fn(T, T) -> Bool = |left, right| => (=)(left, right)
 
 // Both sides are evaluated; use if where the second needs the first to hold.
 let and: fn(Bool, Bool) -> Bool = |left, right| => if left then right else false
 
-// (=) for what it does not take: types, and records with a type in them.
+// (=) for what it does not take: records with the packed params of an actor in them.
 let same<T>: fn(T, T) -> Bool = |left, right| => canonical(left) == canonical(right)
 
 let is_empty<T>: fn(List<T>) -> Bool = |values| => count(values) == 0
@@ -44,26 +45,53 @@ let joined: fn(String, List<String>) -> String = |separator, parts| =>
 
 let type_of<T>: fn() -> TypeDescriptor = | | => type_evidence(type_tag<T>())
 
-let is_pair: fn(TypeDescriptor) -> Bool = |type_| => {
-  let parts = type_components(type_)
-  // A map has two components as well, but only a pair accepts one of its own.
-  if (type_constructor(type_) == "") and (count(parts) == 2) then {
-    descriptor_accepts(type_, first(parts))
-  } else false
+// The types of the parts of a tuple.
+let parts_of: fn(TypeDescriptor) -> List<TypeDescriptor> = |type_| => match type_shape(type_) {
+  case Product(parts) => parts,
+  case _ => [],
+}
+
+let is_pair: fn(TypeDescriptor) -> Bool = |type_| => count(parts_of(type_)) == 2
+
+// An input takes its own type, or one part of a pair: the other has an edge of its own.
+let accepts: fn(TypeDescriptor, TypeDescriptor) -> Bool = |input, given| =>
+  if input == given then true else any(|part| => accepts(part, given), parts_of(input))
+
+// The type of a field of a record, or what a constructor wraps.
+let member_type: fn(TypeDescriptor, String) -> TypeDescriptor = |type_, name| => {
+  let members = match type_shape(type_) {
+    case Record(record) => record.fields,
+    case Sum(sum) => sum.constructors,
+    case _ => [],
+  }
+  let found = filter(|member| => member.name == name, members)
+  if not(is_empty(found)) then first(found).type else {
+    fail([str(type_name(type_), " has no field or constructor ", name)])
+  }
+}
+
+// The name of a type without what it is applied to, and "" for one that has no
+// declaration, such as a list.
+let declared_name: fn(TypeDescriptor) -> String = |type_| => match type_shape(type_) {
+  case Record(record) => record.name,
+  case Newtype(newtype) => newtype.name,
+  case Sum(sum) => sum.name,
+  case _ => "",
 }
 
 // How an error message writes a type.
-let type_name: fn(TypeDescriptor) -> String = |type_| => {
-  let name = type_constructor(type_)
-  let arguments = joined(", ", map(type_name, type_arguments(type_)))
-  let parts = type_components(type_)
-  let inside = joined(", ", map(type_name, parts))
-  if not(name == "") then (if arguments == "" then name else str(name, "<", arguments, ">")) else {
-    if is_empty(parts) then {
-      let text = canonical(type_)
-      replace(replace(text, "{\"kind\":\"primitive\",\"name\":\"", ""), "\"}", "")
-    } else if count(parts) == 1 then str("List<", inside, ">") else if is_pair(type_) then {
-      str("(", inside, ")")
-    } else str("Map<", inside, ">")
-  }
+let type_name: fn(TypeDescriptor) -> String = |type_| => match type_shape(type_) {
+  case Primitive(name) => name,
+  case Record(record) => applied(record.name, record.arguments),
+  case Newtype(newtype) => applied(newtype.name, newtype.arguments),
+  case Sum(sum) => applied(sum.name, sum.arguments),
+  case List(item) => applied("List", [item]),
+  case Set(item) => applied("Set", [item]),
+  case Map(entry) => applied("Map", [entry.key, entry.value]),
+  case Product(parts) => str("(", type_names(parts), ")"),
 }
+
+let type_names: fn(List<TypeDescriptor>) -> String = |types| => joined(", ", map(type_name, types))
+
+let applied: fn(String, List<TypeDescriptor>) -> String = |name, arguments| =>
+  if is_empty(arguments) then name else str(name, "<", type_names(arguments), ">")

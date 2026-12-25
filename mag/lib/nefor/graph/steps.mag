@@ -1,6 +1,8 @@
 // The steps a value takes between an output and an input: making them, what type
 // each one takes, and which slots belong to one product.
-import nefor.basics.{==, contains, flatten, is_empty, is_pair, type_name, type_of}
+import nefor.basics.{
+  ==, contains, declared_name, flatten, is_empty, is_pair, member_type, parts_of, type_name, type_of
+}
 import nefor.mag.{AdtTransform, Assembly, Projection, RoundTransform, Transform}
 import nefor.turn.{Round}
 import nefor.wire.{ToolHandle}
@@ -14,19 +16,19 @@ let unpack_as: fn(TypeDescriptor, String) -> Transform = |owner, constructor| =>
 
 let alternative: fn(TypeDescriptor, String) -> AdtTransform = |owner, constructor| => AdtTransform {
   owner: owner,
-  payload: adt_constructor_payload(owner, constructor),
+  payload: member_type(owner, constructor),
   constructor: constructor,
 }
 
 let project: fn(TypeDescriptor, Int) -> Transform = |pair, index| => Transform.Project(Projection {
   input: pair,
-  output: item_at(type_components(pair), index),
+  output: item_at(parts_of(pair), index),
   index: index,
 })
 
 let slot_of_pair: fn(TypeDescriptor, Int) -> Transform = |pair, slot| =>
   Transform.Assemble(Assembly {
-    inputs: type_components(pair),
+    inputs: parts_of(pair),
     output: pair,
     slot: slot,
     path: [],
@@ -72,7 +74,7 @@ type Into = Left | Right | RightSlot(Int)
 
 // 'edge' names the edge in errors.
 let into: fn(TypeDescriptor, Into, String) -> List<Transform> = |input, target, edge| => {
-  let is_either = type_constructor(input) == "core.types.Either"
+  let is_either = declared_name(input) == "core.types.Either"
   let alternative_of_either: fn(String) -> List<Transform> = |constructor| =>
     if is_either then [pack_as(input, constructor)] else {
       fail([str(edge, ": ", constructor, " requires an Either input, not ", type_name(input))])
@@ -81,7 +83,7 @@ let into: fn(TypeDescriptor, Into, String) -> List<Transform> = |input, target, 
     case Left => alternative_of_either("Left"),
     case Right => alternative_of_either("Right"),
     case RightSlot(slot) => if is_either then {
-      [slot_by_edge(adt_constructor_payload(input, "Right"), slot, edge), pack_as(input, "Right")]
+      [slot_by_edge(member_type(input, "Right"), slot, edge), pack_as(input, "Right")]
     } else [slot_by_edge(input, slot, edge)],
   }
 }
@@ -101,8 +103,7 @@ let slot_by_edge: fn(TypeDescriptor, Int, String) -> Transform = |pair, slot, ed
 let assemblies: fn(List<Transform>) -> List<Assembly> = |steps| => flat_map(
   |step| => match step {
     case Assemble(assembly) => [assembly],
-    case Unit(_) => [], case Project(_) => [], case Pack(_) => [], case Unpack(_) => [],
-    case EmptyList(_) => [], case EmptyNudgeRound(_) => [],
+    case _ => [],
   },
   steps,
 )

@@ -1,7 +1,8 @@
 // Collections that come item by item while the workflow runs: a node that works on
 // each item, and one that waits for them all.
 import core.map.{}
-import nefor.basics.{==, any, distinct, is_empty, type_name, type_of}
+import core.type_shape.{type_shape}
+import nefor.basics.{==, any, declared_name, distinct, is_empty, type_name, type_of}
 import nefor.contracts.{ProviderInput}
 import nefor.graph.{
   Actor, Node, actor, actor_of, connect, node, port, single, store_node, store_port
@@ -165,10 +166,22 @@ let checked_worker<I, O>: fn(String, Node<I, O>) -> Node<I, O> = |traversal, aut
 }
 
 let is_stream: fn(TypeDescriptor) -> Bool = |one| =>
-  type_constructor(one) == type_constructor(type_of<DynamicList<Unit>>())
+  declared_name(one) == declared_name(type_of<DynamicList<Unit>>())
 
 let has_stream: fn(TypeDescriptor) -> Bool = |one| =>
-  if is_stream(one) then true else any(has_stream, type_components(one))
+  if is_stream(one) then true else any(has_stream, types_inside(one))
+
+// What the values of a type are made of.
+let types_inside: fn(TypeDescriptor) -> List<TypeDescriptor> = |one| => match type_shape(one) {
+  case Primitive(_) => [],
+  case Record(record) => map(|field| => field.type, record.fields),
+  case Newtype(newtype) => [newtype.target],
+  case Sum(sum) => map(|constructor| => constructor.type, sum.constructors),
+  case List(item) => [item],
+  case Set(item) => [item],
+  case Map(entry) => [entry.key, entry.value],
+  case Product(parts) => parts,
+}
 
 // ---- The template of one copy ----
 // Its actors have as slots the ids they have in the worker.

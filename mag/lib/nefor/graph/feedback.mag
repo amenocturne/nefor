@@ -155,8 +155,7 @@ let entering: fn(String, String, List<Route>) -> List<Route> = |id, alternative,
 let packs: fn(Route, String) -> Bool = |route, constructor| => any(
   |step| => match step {
     case Pack(alternative) => alternative.constructor == constructor,
-    case Unit(_) => false, case Project(_) => false, case Unpack(_) => false,
-    case Assemble(_) => false, case EmptyList(_) => false, case EmptyNudgeRound(_) => false,
+    case _ => false,
   },
   route.transforms,
 )

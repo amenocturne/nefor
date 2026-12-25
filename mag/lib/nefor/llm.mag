@@ -2,7 +2,7 @@
 // results of its tools and controls through one input, and says through one output
 // what came of it; the named ports of the nodes here are the alternatives of both.
 import core.types.{Option, Result}
-import nefor.basics.{==, and, flatten, is_empty, same, type_of}
+import nefor.basics.{==, and, declared_name, flatten, is_empty, member_type, type_of}
 import nefor.contracts.{
   AgentError, CompactionPolicy, OptionalIdentifier, ProviderInput, TextAnswer,
   ToolApprovalPolicy, Toolset, identifier, no_identifier
@@ -88,9 +88,9 @@ type StructuredOutputParams {
 // A model that gives a collection writes the list of its items.
 let structured_params: fn(AgentSpec, TypeDescriptor) -> StructuredOutputParams =
   |spec, output| => {
-    let is_draft = type_constructor(output) == type_constructor(type_of<Draft<Unit>>())
+    let is_draft = declared_name(output) == declared_name(type_of<Draft<Unit>>())
     let written = if is_draft then {
-      list_type(first(type_arguments(first(type_arguments(output)))))
+      member_type(member_type(output, "collection"), "items")
     } else output
     StructuredOutputParams {
       compaction_policy: spec.compaction_policy,
@@ -121,7 +121,7 @@ let prompt_projection<I>: fn(String) -> Node<I, turn.Projection> = |id| => {
     "nefor.agent.Input",
     "nefor.turn.Projection",
   )
-  let taken_as = if same(type_of<I>(), type_of<ProviderInput>()) then "Prompt" else "Task"
+  let taken_as = if type_of<I>() == type_of<ProviderInput>() then "Prompt" else "Task"
   taking([pack_as(type_of<AdapterInput<I>>(), taken_as)], adapter)
 }
 
@@ -141,7 +141,7 @@ let model<I, O>: fn(String, AgentSpec, ModelPorts) -> named.NamedNode = |id, spe
     case Thresholds(_) => true,
   }
   let one_answer = is_empty(spec.toolset.tools) and not(or(extra_ports, compacts))
-  let plain = same(type_of<I>(), type_of<String>()) and same(type_of<O>(), type_of<TextAnswer>())
+  let plain = (type_of<I>() == type_of<String>()) and (type_of<O>() == type_of<TextAnswer>())
   if is_stream(type_of<O>()) then published_model<I, O>(id, spec, ports) else {
     if (one_answer and plain) and not(spec.model_profile.present) then prompt_model(id, spec) else {
       turn_model<I, O>(id, spec, ports)
@@ -180,7 +180,7 @@ let turn_model<I, O>: fn(String, AgentSpec, ModelPorts) -> named.NamedNode = |id
   let has_tools = not(is_empty(spec.toolset.tools))
   let alone = node(id, [turn_actor(id, spec, input, event)], [], input, answer)
   let asked = if has_tools then alone else with_empty_tools(alone, calls, spec.toolset)
-  let is_text = same(type_of<I>(), type_of<String>())
+  let is_text = type_of<I>() == type_of<String>()
   let node: Node<I, Answer<O>> = if is_text then {
     taking([pack_as(type_of<ModelInput>(), "Left")], asked)
   } else {
@@ -224,7 +224,7 @@ let turn_actor<O>: fn(
 ) -> Actor = |id, spec, input, event| => {
   let gives = [type_of<Answer<O>>()]
   let entry = store_port(input)
-  let made = if same(type_of<O>(), type_of<TextAnswer>()) then {
+  let made = if type_of<O>() == type_of<TextAnswer>() then {
     actor(id, "nefor.factory.model-turn", gives, llm_params(spec), entry, [store_port(event)])
   } else {
     let params = structured_params(spec, type_of<O>())

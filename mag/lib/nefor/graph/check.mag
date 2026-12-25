@@ -50,7 +50,7 @@ let output_problems: fn(Graph) -> List<String> = |graph| => {
 let root_problem: fn(StoredNode) -> List<String> = |root| => {
   let id = canonical(root.id)
   if root.is_output then [str("output node ", id, " needs an incoming edge")] else {
-    if same(root.input.type, type_of<Unit>()) then [] else [str(
+    if root.input.type == type_of<Unit>() then [] else [str(
       "node ",
       id,
       " has no incoming edge, and it cannot start without one: it takes ",
@@ -115,10 +115,10 @@ let conflicts: fn(List<Actor>, List<ProgramOperation>, List<LogicalNode>) -> Lis
 
 let differing_fields: fn(Actor, Actor) -> List<String> = |left, right| => flatten([
   if left.factory == right.factory then [] else ["factory"],
-  if same(left.type_arguments, right.type_arguments) then [] else ["type_arguments"],
+  if left.type_arguments == right.type_arguments then [] else ["type_arguments"],
   if same(left.params, right.params) then [] else ["params"],
-  if same(left.input, right.input) then [] else ["input"],
-  if same(left.outputs, right.outputs) then [] else ["outputs"],
+  if left.input == right.input then [] else ["input"],
+  if left.outputs == right.outputs then [] else ["outputs"],
 ])
 
 let different<T>: fn(String, fn(T) -> String, fn(T, T) -> String, List<T>) -> List<String> =
