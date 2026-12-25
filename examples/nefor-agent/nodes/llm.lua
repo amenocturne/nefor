@@ -15,7 +15,10 @@ local uuid = require("core.envelope").uuid_lite
 
 -- For a model that was stopped before it said anything. Some services refuse an answer
 -- without any text.
-local STOPPED = "[interrupted by user]"
+local function stopped_answer(said)
+  return { role = "assistant", content = said ~= "" and said or "[interrupted by user]" }
+end
+
 local NOTHING = nefor.json.decode("null")
 
 -- What the provider says about the request, by its `event`. The others, such as how many
@@ -31,7 +34,8 @@ function on_event.completed(node, event)
   node.state.request_id = nil
   local calls, asked = event.message.tool_calls, node.state.asked
   if #calls > 0 then
-    return { ToolCalls = { conversation_id = node.id, provider = asked.provider, model = asked.model, calls = calls } }
+    return { ToolCalls = { turn = node.state.turn, conversation_id = node.id,
+      provider = asked.provider, model = asked.model, calls = calls } }
   end
   return { Final = event.message.content }
 end
@@ -48,9 +52,16 @@ on_event.error = on_event.failed
 
 -- What the model has said so far becomes its answer, so no question stays without one.
 local function take_back(node)
-  local said = node.state.said ~= "" and node.state.said or STOPPED
   return provider.cancel { request_id = node.state.request_id, conversation_id = node.id,
-    partial = { role = "assistant", content = said } }
+    partial = stopped_answer(node.state.said) }
+end
+
+-- The turn was stopped while these messages were on their way here. They belong to the
+-- conversation all the same.
+local function only_write_down(node, messages)
+  local added = nefor.json.mark_array({ table.unpack(messages) })
+  table.insert(added, stopped_answer(""))
+  return { say = { conversation.added { conversation_id = node.id, messages = added } }, Cancelled = NOTHING }
 end
 
 return require("nodes.ports") {
@@ -58,20 +69,32 @@ return require("nodes.ports") {
   outputs = { "ToolCalls", "Final", "Failed", "Cancelled" },
 
   open = function(node)
+    node.state = {
+      model = nil,      -- the one that is asked next, …
+      asked = nil,      -- … and the one that was asked last
+      turn = nil,       -- for which turn that was
+      request_id = nil, -- while the provider works on it, …
+      said = "",        -- … what it has said of the answer
+      problem = nil,    -- why the node can't ask any model
+    }
     local system, no_model, no_system
     node.state.model, no_model = chosen_model.first(node)
     system, no_system = node.services.system_prompt(node.config, node.run_id, node.node_id)
     node.state.problem = no_model or no_system
-    if system then return { conversation.opened { conversation_id = node.id, system = system } } end
+    if system then
+      return { conversation.opened { conversation_id = node.id, run_id = node.run_id, system = system } }
+    end
   end,
 
   input = {
-    Messages = function(node, messages)
+    Messages = function(node, round)
       if node.state.problem then return { fail = node.state.problem } end
+      if node.is_stopped(round.turn) then return only_write_down(node, round.messages) end
       local model = node.state.model
-      node.state.asked, node.state.request_id, node.state.said = model, uuid(), ""
+      node.state.asked, node.state.turn = model, round.turn
+      node.state.request_id, node.state.said = uuid(), ""
       return { ask = { provider.generate {
-        request_id = node.state.request_id, conversation_id = node.id, messages = messages,
+        request_id = node.state.request_id, conversation_id = node.id, messages = round.messages,
         provider = model.provider, model = model.model,
         reasoning_effort = model.reasoning_effort, provider_options = model.provider_options,
         tools = node.config.tools, approval_policy = node.config.tool_approval_policy.constructor,
@@ -84,6 +107,10 @@ return require("nodes.ports") {
   },
 
   hears = {
+    [conversation.turn_stopped.kind] = function(node, stop)
+      if node.state.request_id and node.state.turn == stop.turn then return { ask = { take_back(node) } } end
+    end,
+
     [provider.event.kind] = function(node, event)
       local on = event.request_id == node.state.request_id and on_event[event.event]
       if on then return on(node, event) end
@@ -97,14 +124,7 @@ return require("nodes.ports") {
     end,
   },
 
-  cancel = function(node)
-    if node.state.request_id then return { take_back(node) } end
-  end,
-
   close = function(node)
-    local messages = {}
-    if node.state.request_id then messages[1] = take_back(node) end
-    messages[#messages + 1] = conversation.closed { conversation_id = node.id }
-    return messages
+    if node.state.request_id then return { take_back(node) } end
   end,
 }

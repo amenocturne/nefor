@@ -6,20 +6,24 @@
 --   open(node)       a graph has the node now
 --   input.X(node, value)        a value has arrived at the port X
 --   hears[kind](node, message)  a message of the bus. Every node of this type hears it
---   cancel(node)     a person stops the turn. What the node was asked it still answers
+--   cancel(node)     optional: a person stops what the run does now. What the node was asked it
+--                    still answers
 --   close(node)      the graph is gone, and nobody waits for an answer any more
 --
 -- `node` has the `config` that the author of the graph wrote, the `context` of the run, an
 -- `id`, `run_id` and `node_id`, the `services` of this config (nodes/init.lua), and a `state`
--- that nobody else reads. `node.id_of(node_id)` is the `id` of another node of the graph.
+-- that nobody else reads. `node.id_of(node_id)` is the `id` of another node of the graph, and
+-- `node.is_stopped(turn)` says whether a person has stopped this turn of an agent (nudges.lua).
 --
 -- `open`, `cancel` and `close` return messages for the bus, or nothing. An input returns one
 -- of these, and so does what is heard, once the node waits for an answer:
 --
 --   nothing              the graph has nothing to do because of this
---   { Out = value, … }   what the node gives, by the names of its outputs
+--   { Out = value, … }   what the node gives, by the names of its outputs. With `say`, a list of
+--                        messages, it says these on the bus first
 --   { ask = messages }   it asks on the bus, and gives something once it hears the answer
 --   { fail = reason }    the graph or the config is wrong. The run fails and says why
+local conversation = require("nefor.conversation_protocol")
 local firings = require("nodes.node")
 
 local function outputs_of(definition, given)
@@ -37,6 +41,8 @@ return function(definition)
 
   function module.new(publish, services)
     local nodes = firings.new(publish)
+    -- By their ids. A node begins with its first firing, and the turn can be stopped before that.
+    local stopped_turns = {}
 
     local function say(messages)
       for _, message in ipairs(messages or {}) do publish(message) end
@@ -48,14 +54,16 @@ return function(definition)
 
     local function answer(firing, given)
       if given.fail then return nodes.fail(firing, given.fail) end
+      say(given.say)
       nodes.answer(firing, outputs_of(definition, given))
     end
 
-    return nodes.receiver(module.kinds, {
+    local receive = nodes.receiver(module.kinds, {
       open = function(firing)
         local node = {
           id = id_of(firing, firing.node_id),
           id_of = function(node_id) return id_of(firing, node_id) end,
+          is_stopped = function(turn) return stopped_turns[turn] == true end,
           run_id = firing.run_id, node_id = firing.node_id,
           config = firing.params, context = firing.context, services = services, state = {},
           waiting = {}, -- the firings that get their answer once it hears something
@@ -79,9 +87,14 @@ return function(definition)
       end,
       heard = definition.hears,
 
-      interrupt = function(node) say(definition.cancel(node)) end,
+      interrupt = definition.cancel and function(node) say(definition.cancel(node)) end,
       retire = function(node) say(definition.close(node)) end,
     })
+
+    return function(message)
+      if message.kind == conversation.turn_stopped.kind then stopped_turns[message.turn] = true end
+      return receive(message)
+    end
   end
 
   return module

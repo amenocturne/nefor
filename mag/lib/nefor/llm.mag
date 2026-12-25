@@ -12,15 +12,24 @@ import nefor.turn.{GenerationSelection}
 type FixedModel {provider: String, model: String, reasoning_effort: Option<String>}
 type Model = Profile(String) | Fixed(FixedModel)
 
-// A message is something new in the conversation: a role and a content, and for the result
-// of a tool the id of its call. The graph only carries it from one node to another.
-type LlmInput = Messages(List<JsonValue>) | Options(GenerationSelection)
+// What is new in the conversation. A message is a role and a content, and for the result of a
+// tool the id of its call. The graph only carries it from one node to another. 'turn' is any id,
+// the same for everything up to the agent's answer. A model isn't asked any more for a turn that
+// was stopped.
+type Round {turn: String, messages: List<JsonValue>}
+type LlmInput = Messages(Round) | Options(GenerationSelection)
 
 type ToolCall {id: String, name: String, arguments: JsonValue}
 
 // The calls of one reply, and who makes them. Some tools have to know that: a page that one
 // call finds on the web, only others from the same conversation can open.
-type ToolCalls {conversation_id: String, provider: String, model: String, calls: List<ToolCall>}
+type ToolCalls {
+  turn: String,
+  conversation_id: String,
+  provider: String,
+  model: String,
+  calls: List<ToolCall>,
+}
 
 // 'role' names a prompt of the configuration that 'system' is added to, such as "worker".
 type LlmConfig {

@@ -7,11 +7,14 @@
 --
 -- The gate decides about each call, asks the person if it has to, and has it done. A call
 -- that isn't allowed has a result too: the reason, for the model to read.
+local conversation = require("nefor.conversation_protocol")
 local image = require("nefor.image_media")
 local tool = require("nefor.tool_protocol")
 local uuid = require("core.envelope").uuid_lite
 
 local UNREADABLE = "The arguments aren't a JSON object, so the call was not made. Pass {} for a tool without arguments."
+
+local STOPPED = "The turn was stopped before this call was made."
 
 -- MAG starts these itself, once the gate has allowed them.
 local FILE_TOOLS = { read_file = true, read_image = true, write_file = true }
@@ -84,7 +87,8 @@ return require("nodes.ports") {
 
   open = function(node)
     node.state = {
-      calls = nil,   -- those of the answer that is worked on, …
+      turn = nil,    -- the turn of the answer that is worked on, …
+      calls = nil,   -- … its calls, …
       replies = nil, -- … what came of them, …
       places = {},   -- … and the places of those that still run, by the id of the request
       notices = {},  -- about projects, for the model
@@ -94,10 +98,12 @@ return require("nodes.ports") {
 
   input = {
     Calls = function(node, asked)
-      node.state.calls, node.state.replies = asked.calls, {}
+      node.state.turn, node.state.calls, node.state.replies = asked.turn, asked.calls, {}
       local requests = {}
       for i, call in ipairs(asked.calls) do
-        if is_object(call.arguments) then
+        if node.is_stopped(asked.turn) then
+          node.state.replies[i] = { error = STOPPED }
+        elseif is_object(call.arguments) then
           local wanted = request(node, call, asked)
           node.state.places[wanted.id] = i
           requests[#requests + 1] = wanted
@@ -111,6 +117,12 @@ return require("nodes.ports") {
   },
 
   hears = {
+    -- The gate refuses the calls that haven't started, and the others go on to their end.
+    -- Either way each has a result.
+    [conversation.turn_stopped.kind] = function(node, stop)
+      if node.state.turn == stop.turn then return { ask = about_each_running(node, tool.cancel) } end
+    end,
+
     [tool.result.kind] = function(node, reply)
       local place = node.state.places[reply.id]
       if not place then return end
@@ -127,8 +139,5 @@ return require("nodes.ports") {
     end,
   },
 
-  -- The gate refuses the calls that haven't started, and the others go on to their end.
-  -- Either way each has a result.
-  cancel = function(node) return about_each_running(node, tool.cancel) end,
   close = function(node) return about_each_running(node, tool.kill) end,
 }

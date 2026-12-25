@@ -38,6 +38,11 @@ fn compact_node_unit_tests() {
     run("compact_node_test.lua");
 }
 
+#[test]
+fn stopped_turn_unit_tests() {
+    run("stopped_turn_test.lua");
+}
+
 fn run(name: &str) {
     let lua = Lua::new();
     install_mock_engine_and_test_helpers(&lua).expect("install mocks");

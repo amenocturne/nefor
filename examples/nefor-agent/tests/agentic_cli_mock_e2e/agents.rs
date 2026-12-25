@@ -1,6 +1,9 @@
 //! The agents of workflows, from the call that starts the workflow to its result.
 
-use super::{deadline, nefor::Nefor};
+use super::{
+    deadline,
+    nefor::{all_end, Nefor, Seen},
+};
 use serde_json::{json, Value};
 
 /// A nefor whose lead starts a workflow with one agent of `config`. The agent's answer is an
@@ -42,6 +45,10 @@ pub(super) fn run(nefor: &Nefor) -> Run {
 fn run_in(mode: &str, nefor: &Nefor) -> Run {
     let seen = nefor.exec(&["--one-shot", "--json", "--permission-mode", mode, "go"]);
     println!("{}", seen.answer());
+    left_by(nefor, &seen)
+}
+
+fn left_by(nefor: &Nefor, seen: &Seen) -> Run {
     let requests = nefor.read("requests.jsonl");
     let requests = requests
         .lines()
@@ -215,14 +222,47 @@ fn a_stopped_workflow_ends_its_request_and_its_conversation() {
     let run = run(&nefor);
     assert_eq!(run.ended()["status"], "killed");
     let opened = run.of_kind("conversation.opened");
-    let closed = run.of_kind("conversation.closed");
-    assert_eq!((opened.len(), closed.len()), (1, 1));
-    assert_eq!(opened[0]["conversation_id"], closed[0]["conversation_id"]);
+    let ended = run.of_kind("workflow.ended");
+    assert_eq!((opened.len(), ended.len()), (1, 1));
+    assert_eq!(opened[0]["run_id"], ended[0]["run_id"]);
     let asked = run.of_kind("conversation.provider.invoke");
     let asked = asked.iter().find(|asked| asked["messages"].is_array());
     let cancelled = run.of_kind("conversation.provider.cancel");
     assert_eq!(cancelled.len(), 1);
     assert_eq!(cancelled[0]["request_id"], asked.unwrap()["request_id"]);
+}
+
+/// Both of its calls run at that moment. They end with it, and nobody hears of them.
+#[test]
+fn an_agent_can_be_killed_while_two_of_its_calls_run() {
+    if deadline::supervise() {
+        return;
+    }
+    let nefor = with_workflow(
+        r#"
+let free = assoc(config, "toolset", general_tools)
+compile_graph(source("task", "Read the notes.") >>> agent<String, TextAnswer>("reader", free))"#,
+        r#"(_, mock)
+  local function sleeps(name)
+    return { id = name, name = "mag-apply", arguments = { file = name .. ".mag", content = ([=[
+import nefor.{ShellScriptParams, Timeout, compile_graph, script}
+compile_graph(script("sleep", ShellScriptParams {
+  script: "echo $$ > NAME; exec sleep 600", cwd: ".", timeout: Timeout.Seconds(600),
+}))
+]=]):gsub("NAME", name) } }
+  end
+  return mock.tool_calls { sleeps("first"), sleeps("second") }"#,
+    );
+    nefor.write("stop.txt", "first second");
+    let seen = nefor.exec(&["--one-shot", "--json", "--permission-mode", "yolo", "go"]);
+    // The lead's request fails, because workflows were stopped that belong to it.
+    assert_eq!(seen.turn()["error"]["message"], "interrupted by user");
+    let run = left_by(&nefor, &seen);
+    all_end(["first", "second"].map(|name| nefor.read(name).trim().parse().unwrap()));
+    assert_eq!(run.requests.len(), 1);
+    assert_eq!(run.of_kind("workflow.ended").len(), 3);
+    let started = run.of_kind("mag.run_started").len();
+    assert_eq!(run.of_kind("mag.run_result").len(), started);
 }
 
 /// As Escape does with the lead's turn. A workflow is always stopped as a whole.
@@ -446,7 +486,7 @@ compile_graph(script("child", ShellScriptParams {
     );
     nefor.write("notes.txt", "a note");
     nefor.write("chat.mag", include_str!("agents_chat.mag"));
-    nefor.write("wait-for-turns.txt", "5");
+    nefor.write("wait-for-turns.txt", "7");
     nefor.hook(include_str!("agents_host.lua"));
     let run = run(&nefor);
     let ended = nefor.read("outcomes.jsonl");
@@ -463,6 +503,8 @@ compile_graph(script("child", ShellScriptParams {
         ("Answered", "I heard three"),
         ("Cancelled", ""),
         ("Answered", "I heard five"),
+        ("Cancelled", ""),
+        ("Answered", "I heard seven"),
     ];
     assert_eq!(ended, expected);
     let last_request = run.requests.last().unwrap();
@@ -480,11 +522,22 @@ compile_graph(script("child", ShellScriptParams {
             "assistant", // three
             "user",
             "assistant",
-            "tool", // four
-            "user", // five
+            "tool",
+            "assistant", // four
+            "user",
+            "assistant", // five
+            "user",
+            "assistant", // six
+            "user",      // seven
         ]
     );
     // The call that was running when the turn was cancelled has a result too.
     let result = last_request[11]["content"].as_str().unwrap();
     assert!(result.contains(r#""status":"completed""#), "{result}");
+    for (place, said) in [(13, "five"), (15, "six")] {
+        assert_eq!(last_request[place]["content"], said);
+    }
+    for stopped in [6, 12, 16] {
+        assert_eq!(last_request[stopped]["content"], "[interrupted by user]");
+    }
 }

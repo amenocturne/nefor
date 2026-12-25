@@ -177,7 +177,6 @@ let by_way_of_compact: fn(String, Model, NamedNode, NamedNode) -> ToModel =
         edge(compact, "Out", llm, "Messages"),
         edge(compact, "Options", llm, "Options"),
         edge(compact, "Failed", nudges, "Failed"),
-        edge(compact, "Cancelled", nudges, "Cancelled"),
       ],
       steps: [step_of(id, "compact", compact)],
     }

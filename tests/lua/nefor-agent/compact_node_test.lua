@@ -1,6 +1,5 @@
 -- nodes/compact.lua of the example: what goes on to the model and what is asked for before.
 -- The window has 100 tokens here, so that a number of tokens is a percentage.
-local json = nefor.json
 local compact = require("nodes.compact")
 
 local THRESHOLDS = { soft_percent = 60, step_percent = 10, hard_percent = 90 }
@@ -34,7 +33,11 @@ local function agent(policy)
       input = { constructor = constructor, value = value } }
   end
 
-  function node.messages(...) fire("Messages", { ... }) end
+  -- Every one of these rounds is a turn of its own.
+  function node.messages(...)
+    node.turn = "turn " .. firings
+    fire("Messages", { turn = node.turn, messages = { ... } })
+  end
   function node.options(options) fire("Options", options) end
   function node.prepared(outcome)
     receive { kind = "conversation.compaction.prepared", request_id = node.asked.request_id, outcome = outcome }
@@ -50,8 +53,9 @@ local function agent(policy)
     receive(body)
   end
   function node.hear(message) receive(message) end
-  function node.cancel(reason)
-    receive { kind = "graph.node.cancel", reason = reason, run_id = "run", node_id = "reader.compact" }
+  function node.stop() receive { kind = "conversation.turn_stopped", turn = node.turn } end
+  function node.close()
+    receive { kind = "graph.node.cancel", reason = "retired", run_id = "run", node_id = "reader.compact" }
   end
   function node.compacts()
     eq(node.asked.kind, "conversation.provider.compact")
@@ -78,15 +82,16 @@ eq(node.asked.kind, "conversation.compaction.prepare.request")
 eq(node.asked.conversation_id, "session/run/reader.llm")
 eq(node.asked.model, "small")
 node.prepared { kind = "Ready", regular_window = 100 }
-eq(texts(node.given.Out), "hello")
+eq(texts(node.given.Out.messages), "hello")
 node.next(59, said("again"))
-eq(texts(node.given.Out), "again")
+eq(texts(node.given.Out.messages), "again")
 
 -- From there on the model is told, and once more after each step.
 local function is_told(used)
   node.next(used, said("more"))
-  local last = node.given.Out[#node.given.Out]
-  eq(last.role == "system", #node.given.Out == 2)
+  local messages = node.given.Out.messages
+  local last = messages[#messages]
+  eq(last.role == "system", #messages == 2)
   if last.role ~= "system" then return false end
   assert(last.content:find("^Context usage is " .. used .. "%% of the regular 100%-token window") and last.until_compacted)
   return true
@@ -106,7 +111,7 @@ local function gets_full()
 end
 gets_full()
 node.event("compacted", { checkpoint = {} })
-eq(texts(node.given.Out), "one more")
+eq(texts(node.given.Out.messages), "one more")
 eq(is_told(63), true)
 gets_full()
 node.event("compacted", { checkpoint = {} })
@@ -116,7 +121,7 @@ eq(node.given.Failed.code, "compaction_no_progress")
 node.next(95, said("try again"))
 node.compacts()
 node.event("compacted", { checkpoint = {} })
-eq(texts(node.given.Out), "too much | try again")
+eq(texts(node.given.Out.messages), "too much | try again")
 
 -- A compaction that fails at the hard limit ends the turn, and is tried again in the next one.
 node.next(10, said("better"))
@@ -126,58 +131,61 @@ eq(node.given.Failed.message, "the service is away")
 eq(node.given.Failed.outcome, nil)
 gets_full()
 node.event("compacted", { checkpoint = {} })
-eq(texts(node.given.Out), "one more | one more")
+eq(texts(node.given.Out.messages), "one more | one more")
 
 -- The model asks for one itself. Its results come in the order of its calls.
 node = agent()
 node.next(20, result("a", "self_compact"), result("b", "echo"))
 eq(node.asked.kind, "conversation.compaction.prepare.request")
-assert(texts(node.given.Out):find("^The conversation was not compacted, because it isn't needed yet.* | echo did it$"))
+assert(texts(node.given.Out.messages):find("^The conversation was not compacted, because it isn't needed yet.* | echo did it$"))
 local shared = result("a", "self_compact")
 node.next(65, shared, result("b", "echo"))
 node.compacts()
 node.event("compacted", { checkpoint = {} })
-assert(texts(node.given.Out):find("^The conversation was compacted.* | echo did it$"))
-eq(node.given.Out[1].tool_call_id, "a")
+assert(texts(node.given.Out.messages):find("^The conversation was compacted.* | echo did it$"))
+eq(node.given.Out.messages[1].tool_call_id, "a")
 eq(shared.content, "self_compact did it")
 node.next(65, result("c", "self_compact"))
 node.compacts()
 node.event("failed", FAILED)
-eq(texts(node.given.Out), "[tool error] The conversation was not compacted: the service is away")
+eq(texts(node.given.Out.messages), "[tool error] The conversation was not compacted: the service is away")
 
--- A person stops the turn meanwhile. The provider hears so, and the messages wait.
+-- A person stops the turn meanwhile. The provider hears so, and the messages go on: the llm node
+-- writes them down.
 local STOPPED = "[tool error] The conversation was not compacted: the turn was stopped"
 node.next(95, result("d", "self_compact"))
 node.compacts()
-node.cancel("interrupt")
+node.stop()
 eq(node.asked.kind, "conversation.provider.cancel")
 eq(node.asked.request_id, node.compaction)
+eq(node.given, nil)
 local cancelled = node.asked
 node.hear(cancelled)
-eq(json.encode(node.given), json.encode { Cancelled = json.decode("null") })
+eq(texts(node.given.Out.messages), STOPPED)
+eq(node.given.Out.turn, node.turn)
 node.given = nil
 node.event("compacted", { checkpoint = {} })
 eq(node.given, nil)
 node.next(20, said("go on"))
-eq(texts(node.given.Out), STOPPED .. " | go on")
+eq(texts(node.given.Out.messages), "go on")
 -- The same with a checkpoint that is on the bus before the cancel. It counts.
 node.next(95, result("e", "self_compact"))
 node.compacts()
-node.cancel("interrupt")
+node.stop()
 cancelled = node.asked
 node.event("compacted", { checkpoint = {} })
-eq(node.given.Out, nil)
+assert(texts(node.given.Out.messages):find("^The conversation was compacted.[^|]*$"))
+node.given = nil
 node.hear(cancelled)
-node.next(nil, said("go on"))
-assert(texts(node.given.Out):find("^The conversation was compacted.* | go on$"))
+eq(node.given, nil)
 -- Nothing is done when nothing is waited for, and a graph that is gone gets no answer.
 node.next(10, said("more"))
 local asks = node.asks
-node.cancel("interrupt")
+node.stop()
 eq(node.asks, asks)
 node.next(95, said("last"))
 node.compacts()
-node.cancel("retired")
+node.close()
 eq(node.asked.kind, "conversation.provider.cancel")
 node.hear(node.asked)
 eq(node.given, nil)
@@ -200,5 +208,5 @@ eq(node.asked.model, "large")
 -- A graph can have the node when the settings turn compaction off.
 node = agent({ kind = "Disabled" })
 node.messages(said("hello"))
-eq(texts(node.given.Out), "hello")
+eq(texts(node.given.Out.messages), "hello")
 eq(node.asks, 0)

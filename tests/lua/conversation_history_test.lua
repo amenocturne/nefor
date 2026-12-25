@@ -24,7 +24,7 @@ end
 
 local function after(...)
   local histories = history.new()
-  history.observe(histories, { kind = conversation.opened.kind, conversation_id = "c", system = "Be brief." })
+  history.observe(histories, conversation.opened { conversation_id = "c", run_id = "run", system = "Be brief." })
   for _, body in ipairs { ... } do history.observe(histories, body) end
   return histories
 end
@@ -42,9 +42,15 @@ local call = { id = "a", name = "read_file", arguments = "{ path = " }
 said = messages_after(ask("1", "Read."), answer("1", { role = "assistant", content = "", tool_calls = { call } }))
 assert(said[3].tool_calls[1].arguments.not_a_json_object == "{ path = ")
 
--- Nobody goes on with a closed conversation, and one that nobody opened isn't known.
-local gone, problem = history.context(after({ kind = conversation.closed.kind, conversation_id = "c" }), "c")
+-- Messages can be added without asking the model.
+said = messages_after(conversation.added { conversation_id = "c", messages = { { role = "user", content = "Listen." } } },
+  ask("1", "Tell me."))
+assert(roles(said) == "system user user" and said[2].content == "Listen.")
+
+-- A conversation ends with the workflow of its agent, and one that nobody opened isn't known.
+local gone, problem = history.context(after { kind = "workflow.ended", run_id = "run" }, "c")
 assert(not gone and problem.code == "conversation_not_found")
+assert(history.has(after { kind = "workflow.ended", run_id = "another" }, "c"))
 assert(not history.context(after(), "another") and not history.used(after(), "another"))
 
 -- === Compactions ===

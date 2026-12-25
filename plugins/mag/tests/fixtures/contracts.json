@@ -110,8 +110,7 @@
         "outputs": [
           "nefor.compact.Out",
           "nefor.compact.Options",
-          "nefor.compact.Failed",
-          "nefor.compact.Cancelled"
+          "nefor.compact.Failed"
         ],
         "variables": []
       }

@@ -4,11 +4,12 @@
 --
 --   conversation.opened      a new conversation, with its system prompt
 --   provider invoke          what is said to the model: only what is new
+--   conversation.added       the same, but the model isn't asked
 --   provider event           the model's answer, once it is complete
 --   provider cancel          what the model had said when it was stopped
 --   provider compact         the older part is to become shorter. The provider answers with the
 --                            event `compacted`, and then has a checkpoint for that part
---   conversation.closed      nobody goes on with it
+--   workflow.ended           nobody goes on with the conversations of its agents
 --
 -- A message has a `role`, a `content`, the `tool_calls` of an answer, and the `tool_call_id`
 -- of a tool's result. That is what a provider's client takes. One with `until_compacted` is
@@ -17,6 +18,7 @@ local action = require("nefor.action_protocol")
 local context_usage = require("nefor.context_usage")
 local conversation = require("nefor.conversation_protocol")
 local image_media = require("nefor.image_media")
+local lead = require("nefor.agentic_loop_protocol")
 local provider = require("nefor.provider_protocol")
 
 local M = {}
@@ -24,6 +26,7 @@ local M = {}
 function M.new()
   return {
     -- By id. `covered` is how many messages from the beginning a checkpoint stands for:
+    --   run_id      the workflow of its agent
     --   messages    all of them, also those that a checkpoint stands for
     --   request_id  what the model is asked now
     --   compacting  { request_id, covered } while the provider makes a checkpoint
@@ -59,18 +62,29 @@ local on = {}
 on[conversation.opened.kind] = function(histories, body)
   local messages = {}
   if body.system ~= "" then messages[1] = { role = "system", content = body.system } end
-  histories.conversations[body.conversation_id] = { messages = messages }
+  histories.conversations[body.conversation_id] = { run_id = body.run_id, messages = messages }
 end
 
-on[conversation.closed.kind] = function(histories, body)
-  histories.conversations[body.conversation_id] = nil
+on[lead.workflow_ended.kind] = function(histories, body)
+  for id, history in pairs(histories.conversations) do
+    if history.run_id == body.run_id then histories.conversations[id] = nil end
+  end
+end
+
+local function append(history, messages)
+  table.move(messages, 1, #messages, #history.messages + 1, history.messages)
+end
+
+on[conversation.added.kind] = function(histories, body)
+  local history = histories.conversations[body.conversation_id]
+  if history then append(history, body.messages) end
 end
 
 on[provider.generate.kind] = function(histories, body)
   local history = histories.conversations[body.conversation_id]
   if not history then return end
   history.request_id = body.request_id
-  table.move(body.messages, 1, #body.messages, #history.messages + 1, history.messages)
+  append(history, body.messages)
 end
 
 -- When the last answer has calls, their results are still to come, and they have to follow

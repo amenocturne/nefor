@@ -167,13 +167,13 @@ local function COMPACT(messages, mock)
     assert_eq!(said(&run), ["compacted"]);
     assert_eq!(compactions(&nefor).len(), 2);
     assert_eq!(roles(&run.requests[0]), ["system", "user"]);
-    // The prompt of the stopped turn isn't lost.
-    let after = &run.requests[1];
-    assert_eq!(roles(after), ["checkpoint", "system", "user", "user"]);
-    assert_eq!(
-        (&after[2]["content"], last(after)),
-        (&json!("two"), "three")
-    );
+    // The prompt of the stopped turn isn't lost: it is in what the second one covers.
+    let covered = &compactions(&nefor)[1];
+    let roles_of_covered = ["system", "user", "assistant", "user", "assistant"];
+    assert_eq!(roles(covered), roles_of_covered);
+    assert_eq!(covered[3]["content"], "two");
+    assert_eq!(roles(&run.requests[1]), ["checkpoint", "system", "user"]);
+    assert_eq!(last(&run.requests[1]), "three");
 }
 
 /// Nothing is asked and there is no such node or tool.

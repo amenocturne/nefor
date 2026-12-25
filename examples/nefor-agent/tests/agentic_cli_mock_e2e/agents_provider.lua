@@ -1,5 +1,5 @@
 -- The lead starts the workflow in workflow.mag, stops it if stop.txt is there, and answers with
--- what it hears of it. `AGENT` is what the agent's model does; each request it gets is kept in
+-- what it hears of it. Before it stops it, it waits for the files that stop.txt names. `AGENT` is what the agent's model does; each request it gets is kept in
 -- requests.jsonl. With wait-for-turns.txt the lead only waits.
 --
 -- With a `COMPACT` the model has a window of 100 tokens, and this makes the checkpoints of
@@ -33,21 +33,27 @@ local function lines(path)
   return count
 end
 
+local function wait_until(is_so)
+  for _ = 1, 500 do
+    if is_so() then return true end
+    mock.sleep(20)
+  end
+end
+
 local function lead(messages)
   local turns = tonumber(read("wait-for-turns.txt") or "")
   if turns then
     -- Another graph runs beside the lead's (agents_host.lua). When the lead ends, nefor does.
-    for _ = 1, 500 do
-      if lines("outcomes.jsonl") >= turns then return mock.text("They have talked.") end
-      mock.sleep(20)
-    end
-    return mock.error("they are still talking")
+    local talked = wait_until(function() return lines("outcomes.jsonl") >= turns end)
+    return talked and mock.text("They have talked.") or mock.error("they are still talking")
   end
   local last = messages[#messages]
   if last.name == "mag-apply" then
     local run = nefor.json.decode(last.content)
     if type(run) ~= "table" or run.status ~= "executing" then return mock.text(last.content) end
-    if not read("stop.txt") then return mock.text("It runs.") end
+    local stop = read("stop.txt")
+    if not stop then return mock.text("It runs.") end
+    for name in stop:gmatch("%S+") do wait_until(function() return lines(name) > 0 end) end
     return mock.tool_call("mag-terminate", { run_id = run.run_id })
   end
   if last.content == "go" then

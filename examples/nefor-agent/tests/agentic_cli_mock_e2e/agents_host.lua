@@ -1,11 +1,12 @@
 -- Starts the graph of chat.mag beside the lead's, as the lead's host does with its own, and
 -- says a few things to it, each when the turn before it has ended. A turn is cancelled while the
--- model works, while a tool does, and while the conversation is compacted for the first time.
+-- model works, while a tool does, while the conversation is compacted for the first time, and
+-- while the prompt is on its way to the model.
 -- What the graph gives back is kept in outcomes.jsonl.
 local bus, json = nefor.bus, nefor.json
 
 local BINDING, LOAD, RUN = "test-binding", "test-load", "test-chat"
-local SAID = { "one", "two", "three", "four", "five" }
+local SAID = { "one", "two", "three", "four", "five", "six", "seven" }
 
 local function on(kind, act)
   bus.on_event(kind, function(entry) act(json.decode(entry.payload).body) end)
@@ -23,6 +24,7 @@ local function start()
   local function tell_mag(body) emit_as("agentic-loop", "mag", body) end
   local build, opening -- what the lead's host asked of MAG
   local count = 0
+  local on_its_way = false -- whether the sixth prompt was
 
   local function say_next()
     count = count + 1
@@ -56,6 +58,13 @@ local function start()
   on("conversation.provider.invoke", function(body)
     local last = body.messages and body.messages[#body.messages]
     if last and last.content == "two" then cancel_turn() end
+  end)
+  -- The nudges node is about to pass the sixth prompt on.
+  on("mag.actor_busy", function(body)
+    if body.run_id == RUN and body.id == "reader.nudges" and SAID[count] == "six" and not on_its_way then
+      on_its_way = true
+      cancel_turn()
+    end
   end)
   local compacting = false
   on("conversation.provider.compact", function()

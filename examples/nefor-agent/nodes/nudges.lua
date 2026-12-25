@@ -13,6 +13,16 @@
 --
 -- An agent with one task `waits_for_workflows`: its answer counts only when every workflow it
 -- started has ended and it has read their results.
+--
+-- A turn is what happens from a prompt to its end, however many rounds that takes. It has an
+-- id, which goes along with everything that the other nodes get to do for it. When a person
+-- stops the agent, only this node knows which turn that is, and says so on the bus. A node that
+-- hears it ends what it does for the turn, and doesn't begin what still comes. What is on its
+-- way between two nodes at that moment goes on to the llm node, which writes it down without
+-- asking the model. So nothing of a stopped turn is lost, and it always ends in the same place.
+local conversation = require("nefor.conversation_protocol")
+local uuid = require("core.envelope").uuid_lite
+
 local NOTHING = nefor.json.decode("null")
 
 local function user(text) return { role = "user", content = text } end
@@ -44,7 +54,7 @@ local function read_results(node)
   return tools, workflows
 end
 
--- The next round: everything that is held goes to the model.
+-- The next round: everything that is held goes to the model. Between two turns, that begins one.
 local function ask_model(node)
   local messages = nefor.json.mark_array({})
   local tools, workflows = read_results(node)
@@ -52,21 +62,21 @@ local function ask_model(node)
   append(messages, node.state.said)
   append(messages, workflows)
   node.state.results, node.state.said, node.state.workflows = {}, {}, {}
-  node.state.in_turn = true
-  return { Out = messages }
+  node.state.turn = node.state.turn or uuid()
+  return { Out = { turn = node.state.turn, messages = messages } }
 end
 
 local function has_news(node) return #node.state.said + #node.state.workflows > 0 end
 
 -- What is still held waits for the next turn.
 local function end_turn(node, how, value)
-  node.state.in_turn, node.state.stopping, node.state.unreadable = false, false, 0
+  node.state.turn, node.state.stopping, node.state.unreadable = nil, false, 0
   return { [how] = value }
 end
 
 local function hear(node, text)
   table.insert(node.state.said, user(text))
-  if not node.state.in_turn then return ask_model(node) end
+  if not node.state.turn then return ask_model(node) end
 end
 
 -- A model can write calls whose arguments aren't JSON. It hears so and tries again, but not
@@ -84,8 +94,8 @@ return require("nodes.ports") {
 
   open = function(node)
     node.state = {
-      in_turn = false,
-      stopping = false, -- a person stopped the turn, and its tools haven't ended yet
+      turn = nil,       -- the id of the turn that runs
+      stopping = false, -- a person stopped it, and the other nodes haven't ended yet
       -- What the model hasn't heard, in the order in which it will.
       results = {},     -- of tools
       said = {},        -- what persons said and notices, as messages
@@ -109,7 +119,7 @@ return require("nodes.ports") {
     WorkflowResult = function(node, ended)
       node.state.running = node.state.running - 1
       table.insert(node.state.workflows, ended)
-      if not node.state.in_turn then return ask_model(node) end
+      if not node.state.turn then return ask_model(node) end
     end,
 
     Results = function(node, results)
@@ -117,8 +127,8 @@ return require("nodes.ports") {
       for _, result in ipairs(results) do
         if result.started_workflow then node.state.running = node.state.running + 1 end
       end
+      if node.state.stopping then return ask_model(node) end
       -- When the turn ends here, the results stay for the next one: every call must have one.
-      if node.state.stopping then return end_turn(node, "Cancelled", NOTHING) end
       if gives_up(node, results) then
         return end_turn(node, "Failed", { code = "invalid_tool_calls",
           message = ("The model's tool calls had invalid arguments %d times in a row, so the turn has ended.")
@@ -131,7 +141,7 @@ return require("nodes.ports") {
       if node.state.stopping then return end_turn(node, "Final", answer) end
       if has_news(node) then return ask_model(node) end
       if node.config.waits_for_workflows and node.state.running > 0 then
-        node.state.in_turn = false
+        node.state.turn = nil
         return
       end
       return end_turn(node, "Final", answer)
@@ -142,6 +152,10 @@ return require("nodes.ports") {
   },
 
   hears = {},
-  cancel = function(node) node.state.stopping = node.state.in_turn end,
+  cancel = function(node)
+    if not node.state.turn then return end
+    node.state.stopping = true
+    return { conversation.turn_stopped { turn = node.state.turn } }
+  end,
   close = function() end,
 }

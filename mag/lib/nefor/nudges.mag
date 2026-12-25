@@ -4,6 +4,7 @@
 import nefor.contracts.{Failure, TextAnswer}
 import nefor.graph.named.{NamedNode}
 import nefor.graph.ports.{gives, node_with_ports}
+import nefor.llm.{Round}
 import nefor.tools.{ToolResult}
 import nefor.turn.{WorkflowResult}
 
@@ -23,7 +24,7 @@ type NudgesConfig {waits_for_workflows: Bool}
 // Out is for the model. The other outputs say how the turn ended.
 let nudges: fn(String, NudgesConfig) -> NamedNode = |id, config| =>
   node_with_ports<NudgesInput, _>(id, "nudges", [], config, [
-    gives<List<JsonValue>>("Out"),
+    gives<Round>("Out"),
     gives<TextAnswer>("Final"),
     gives<Failure>("Failed"),
     gives<Unit>("Cancelled"),

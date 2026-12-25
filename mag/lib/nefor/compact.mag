@@ -5,19 +5,18 @@
 import nefor.contracts.{Failure}
 import nefor.graph.named.{NamedNode}
 import nefor.graph.ports.{gives, node_with_ports}
-import nefor.llm.{Model}
+import nefor.llm.{Model, Round}
 import nefor.turn.{GenerationSelection}
 
 // Options say which model comes next, as for the llm node, and go on to it.
-type CompactInput = Messages(List<JsonValue>) | Options(GenerationSelection)
+type CompactInput = Messages(Round) | Options(GenerationSelection)
 
 // 'llm' is the id of the llm node.
 type CompactConfig {llm: String, model: Model}
 
 let compact: fn(String, String, Model) -> NamedNode = |id, llm, model| =>
   node_with_ports<CompactInput, _>(id, "compact", [], CompactConfig {llm: llm, model: model}, [
-    gives<List<JsonValue>>("Out"),
+    gives<Round>("Out"),
     gives<GenerationSelection>("Options"),
     gives<Failure>("Failed"),
-    gives<Unit>("Cancelled"),
   ])

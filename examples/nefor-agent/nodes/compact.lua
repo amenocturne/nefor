@@ -21,8 +21,6 @@ local provider = require("nefor.provider_protocol")
 local chosen_model = require("nodes.chosen_model")
 local uuid = require("core.envelope").uuid_lite
 
-local NOTHING = nefor.json.decode("null")
-
 local NOTICE = "Context usage is %g%% of the regular %g-token window (%g tokens). You may now request self_compact({}) to compact this context. Automatic compaction runs before another model request at %g%%."
 
 -- What the model reads as the result of its own `self_compact`.
@@ -48,25 +46,25 @@ local function hold(node, messages)
 end
 
 -- === How it goes on ===
---
--- When the turn ends here, the messages stay and go with the next ones: every tool call needs
--- its result.
 
-local function stopped(node)
-  answer_calls(node, NOT_COMPACTED:format("the turn was stopped"))
-  node.state.stopping = false
-  return { Cancelled = NOTHING }
-end
+local function is_stopped(node) return node.is_stopped(node.state.turn) end
 
 local function pass_on(node)
-  if node.state.stopping then return stopped(node) end
   local messages = nefor.json.mark_array(node.state.held)
   node.state.held = {}
-  return { Out = messages }
+  return { Out = { turn = node.state.turn, messages = messages } }
 end
 
+-- The llm node writes them down and ends the turn.
+local function pass_on_stopped(node)
+  answer_calls(node, NOT_COMPACTED:format("the turn was stopped"))
+  return pass_on(node)
+end
+
+-- The turn ends here. The messages stay and go with the next ones, because every tool call
+-- needs its result.
 local function fail(node, reason)
-  if node.state.stopping then return stopped(node) end
+  if is_stopped(node) then return pass_on_stopped(node) end
   answer_calls(node, NOT_COMPACTED:format(reason.message))
   return { Failed = { code = reason.code, message = reason.message } }
 end
@@ -91,7 +89,7 @@ local function compact(node)
 end
 
 local function give_up(node)
-  return { provider.cancel { request_id = node.state.request_id, conversation_id = node.state.conversation_id } }
+  return provider.cancel { request_id = node.state.request_id, conversation_id = node.state.conversation_id }
 end
 
 -- === What it decides ===
@@ -141,15 +139,15 @@ end
 
 return require("nodes.ports") {
   name = "compact",
-  outputs = { "Out", "Options", "Failed", "Cancelled" },
+  outputs = { "Out", "Options", "Failed" },
 
   open = function(node)
     node.state = {
       conversation_id = node.id_of(node.config.llm),
+      turn = nil,             -- the turn that the last messages belong to
       held = {},              -- the messages that wait
       own_calls = {},         -- the results of `self_compact` among them
       request_id = nil,       -- what it waits for
-      stopping = false,       -- a person stopped the turn meanwhile
       is_full = false,        -- the next request has to wait for a compaction
       told_at = 0,            -- the percentage at which the model was last told
       just_compacted = false, -- there was no answer since the last compaction
@@ -158,10 +156,12 @@ return require("nodes.ports") {
   end,
 
   input = {
-    Messages = function(node, messages)
+    Messages = function(node, round)
       if node.state.problem then return { fail = node.state.problem } end
-      hold(node, messages)
-      if node.services.compaction_policy.kind == "Disabled" then return pass_on(node) end
+      if node.services.compaction_policy.kind == "Disabled" then return { Out = round } end
+      node.state.turn = round.turn
+      hold(node, round.messages)
+      if is_stopped(node) then return pass_on_stopped(node) end
       return how_full(node)
     end,
 
@@ -172,11 +172,16 @@ return require("nodes.ports") {
   },
 
   hears = {
+    -- An answer that is on the bus before the cancel counts, and the turn ends all the same.
+    [conversation.turn_stopped.kind] = function(node, stop)
+      if node.state.request_id and node.state.turn == stop.turn then return { ask = { give_up(node) } } end
+    end,
+
     [conversation.compaction_prepared.kind] = function(node, prepared)
       if prepared.request_id ~= node.state.request_id then return end
       node.state.request_id = nil
       if prepared.outcome.kind == "Error" then return fail(node, prepared.outcome.error) end
-      if node.state.stopping then return stopped(node) end
+      if is_stopped(node) then return pass_on_stopped(node) end
       return decide(node, prepared.outcome)
     end,
 
@@ -191,18 +196,11 @@ return require("nodes.ports") {
     [provider.cancel.kind] = function(node, cancelled)
       if cancelled.request_id ~= node.state.request_id then return end
       node.state.request_id = nil
-      return stopped(node)
+      return pass_on_stopped(node)
     end,
   },
 
-  -- An answer that is on the bus before the cancel counts, and the turn ends all the same.
-  cancel = function(node)
-    if not node.state.request_id then return end
-    node.state.stopping = true
-    return give_up(node)
-  end,
-
   close = function(node)
-    if node.state.request_id then return give_up(node) end
+    if node.state.request_id then return { give_up(node) } end
   end,
 }

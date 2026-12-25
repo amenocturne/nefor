@@ -109,6 +109,7 @@ let agent_with_ports = nefor.agent.agent_with_ports
 let llm = nefor.llm.llm
 type LlmToolCall = nefor.llm.ToolCall
 type LlmToolCalls = nefor.llm.ToolCalls
+type LlmRound = nefor.llm.Round
 let compact = nefor.compact.compact
 let nudges = nefor.nudges.nudges
 type NudgesConfig = nefor.nudges.NudgesConfig
