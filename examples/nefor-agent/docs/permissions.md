@@ -24,7 +24,9 @@ further questions; what the agents in it do with their tools is judged call by c
 - **Reading** files and pictures.
 - **Writing** a file in the folder nefor was started in and in `write_folders` of
   `config/settings.lua`. Anywhere else it shouldn't run. Symbolic links are followed first,
-  so a link doesn't get around this.
+  so a link doesn't get around this. An agent in a workflow can also write in its own folder,
+  where it leaves an answer that has a type. That is the only place where one with the policy
+  `ReadOnly` can write.
 - **Commands** that `da`, a separate program, knows to be harmless: those that read, everyday
   Git including `push`, and Cargo builds. It asks a small local model about those it doesn't
   know. `config/classifier.lua` has its options; `--allow` adds a command.

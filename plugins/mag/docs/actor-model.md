@@ -81,16 +81,18 @@ equals `invocation.capability_id`), not the gate-private request or result
 ID. A `generic-tool.ToolHandle` arrival instead names the `executor` and its
 `firing_id`; its results keep input slot order. In either case, use the run
 and firing IDs to find the executor's `mag.firing`, then follow its input
-arrival ID to the calls, a `nefor.tools.ToolCalls` (a model gives them on the wire
-`nefor.llm.ToolCalls`), and take the call with the same one-based `index`. Its
+arrival ID to the calls, a `nefor.tools.ToolCalls` (the lead's model gives them on the wire
+`nefor.model.ToolCalls`), and take the call with the same one-based `index`. Its
 `caller` says whether a model asked, and in which conversation.
 
 That entry carries `conversation_id` and `tool_call_id`. It identifies a call,
 not a durable result: the inspector reads the text from that conversation, if
 there is one. Standalone calls have no conversation reference; request-local
-settlements do not become executor slots. An inbox passes the handle on in
-`nefor.nudges.Resume`, so an inspector finds the same slots there. No arrival
-contains the final allocated text used for display.
+settlements do not become executor slots. No arrival contains the final
+allocated text used for display.
+
+The calls of an agent in a workflow have no `tool_slot`. Its `tools` node gives their
+results on `nefor.tools.Results`, in the order of the calls.
 - `mag.diagnostic { run_id, from, diagnostic }` carries serializable domain
   diagnostics such as validation failures or process exit facts. Diagnostics
   describe what happened; they do not prescribe a view.
@@ -126,21 +128,10 @@ busy/idle = waiting (an agent loop's actors visibly take turns).
 The cost is two events per activation — accepted; the session log already
 carries per-round provider traffic, which dwarfs this.
 
-## Model turns
+## The type of a value
 
-The example config implements both prose and typed answers in
-`examples/nefor-agent/nodes/`. Typed turns keep a draft across requests.
-The config asks the runtime for the JSON schema or for validation of draft
-source with `mag.schema`. The reply is `mag.schema_result`.
-
-Each assignment owns a private draft and intrinsic result tools even with
-`tools: []`. `write_output({new_string, old_string?, validate?})` replaces the
-whole file without `old_string`, or exactly one literal match with it.
-`validate` defaults false. true saves first and validates the whole resulting
-file. Invalid edited JSON remains saved; failed edits leave it unchanged and do
-not validate. Receipts distinguish saved/failed writes and not_requested,
-valid, invalid or operational_error validation. Structured syntax diagnostics
-include parser line/column and excerpts; schema diagnostics preserve all
-violations. Complete receipts are persisted as retrievable output artifacts.
-
-A successful `submit_output` finishes the turn with the validated value.
+A node of the config can ask MAG about a type with `mag.schema { id, schema }`. The reply
+`mag.schema_result` has the type as JSON Schema (`json_schema`). With a `source`, a text, it
+says instead whether that is a value of the type: `validation` has either `ok` and the `value`,
+or the `error` that makes it no JSON, or the `violations` of the type with their paths. In the
+example config the `task` node asks for the first and `check` for the second.

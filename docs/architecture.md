@@ -57,13 +57,17 @@ it says otherwise.
 6. **The conversation manager** ([`conversation-manager`](../lua/libs/conversation-manager/init.lua))
    records every message, call and result as a fact with a number. Whoever shows or sends a
    conversation makes it from these facts: the chat, the provider, `nefor exec`. Nobody else
-   keeps a transcript.
+   keeps a transcript. This is for the lead. The conversation of an agent in a workflow is what the bus says
+   to and from its model, and whoever needs it puts it together from there
+   ([`conversation-history`](../lua/libs/conversation-history.lua)).
 7. **Sessions** ([`sessions`](../lua/libs/sessions/init.lua)) writes the bus to the session's file.
 
 A **workflow** is a graph like the lead's. It is complete when it is compiled: nothing adds
 to it while it runs. An agent writes it in MAG and starts it with `mag-apply`;
 [`lead-workflow`](../lua/libs/lead-workflow/README.md) compiles it, has it approved as a whole
-and brings back its result. Its programs and Git worktrees run through the
+and brings back its result. An agent in it is a few nodes of the config that the graph connects
+([`nefor/agent.mag`](../mag/lib/nefor/agent.mag)): one asks the model, one runs the tools, one decides
+when the model hears something, and one checks an answer that has a type. Its programs and Git worktrees run through the
 [actions actor](../lua/libs/actions/actor.lua), which also serves the file tools.
 
 Some things are too long for the bus, where every actor would read them and the session would

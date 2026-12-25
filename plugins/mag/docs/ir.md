@@ -74,8 +74,7 @@ Fields typed as MAG `PackedValue` cross this immutable boundary as
 compiler-owned envelope of actor params and message contents. It never recursively interprets the payload, so a
 packed nominal value with fields such as `{"type":"sha256:...","value":...}` remains data.
 
-An overlay of params changes a copy, so the immutable program stays as it is. User
-data that looks like a constructor or another packed envelope remains data.
+User data that looks like a constructor or another packed envelope remains data.
 
 `factory` is the qualified registry identity and `type_arguments` supplies its
 concrete generic specialization.
@@ -321,12 +320,12 @@ for an occurrence. `mag.run_result` remains the terminal reply for an execute
 that began a run. After termination, deliveries to the old
 binding are rejected. Host input is not a replay log.
 
-For a live text model, `nefor.llm.live_text_model` accepts an explicit
+For the model of a session's lead, `nefor.live_model.live_model` accepts an explicit
 `nefor.turn.TurnStart` at `begin`. It uses that turn's canonical identity,
 prompt provenance, and generation selection for the entire model/tool round.
 Typed steering and cancellation refer to that turn, not just the run. The
 `report` output carries the occurrence from `Begin`; an error reported there
 fails the conversation turn without terminating the graph. The host still
 needs to wait for canonical settlement and delivery reconciliation before
-starting a new turn. See `tests/fixtures/lead-turn/live-model-host.mag` in the
-MAG plugin for a graph using this with the generic host ports.
+starting a new turn. See `mag/lead.mag` of the example agent for a graph using this with
+the generic host ports.

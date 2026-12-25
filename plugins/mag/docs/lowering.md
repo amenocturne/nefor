@@ -34,7 +34,7 @@ bytecode or condition is in it, and compilation retains no environment.
 
 ## Authoring layer
 
-`nefor.graph` defines graph data and composition functions. `nefor.actors` and
+`nefor.graph` defines graph data and composition functions. `nefor.agent` and
 `nefor.shell` are ordinary libraries that return `nefor.graph.Node` values;
 there are no compiler builtins named `agent`, `bash`, `graph`, `subgraph`, or
 `sink`.
@@ -47,8 +47,8 @@ A typed port records three identities:
   composition and lowered to a complete canonical structural descriptor;
 - `wire`: the runtime tag emitted or accepted by the implementation.
 
-This lets an agent node expose `core.types.Result<AgentError, CodeAudit>` on the stable
-`nefor.agent.Result` wire. The success type is declared with
+This lets a `check` node expose `core.types.Either<String, CodeAudit>` on the stable
+`nefor.check.Out` wire. The type is declared with
 `type_tag<CodeAudit>()`; an undeclared or misspelled semantic type fails
 compilation. Compatible edges route each selected constructor directly. The
 compiler neither knows what an LLM is nor invents a coercion.

@@ -51,7 +51,9 @@ Only ChatGPT can shorten a long conversation, so with another provider
 ## Prompts and skills
 
 The texts in `prompt-sources/` are what the agents read: `lead.md` and `worker.md` for the two
-roles, `shared.md` for both. [`runtime/prompts.lua`](../runtime/prompts.lua) puts them together.
+roles, `shared.md` for both. [`mag/lib/agents.mag`](../mag/lib/agents.mag) says which role an
+agent of a workflow has, which model it uses, and how often it may correct an answer that
+doesn't have its type. [`runtime/prompts.lua`](../runtime/prompts.lua) puts them together.
 
 A skill is a folder with a `SKILL.md`. In `skills_folders`, an absolute path is for skills
 of your own, and a relative one for those a project brings. Agents know the skills of the
