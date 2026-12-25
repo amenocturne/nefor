@@ -3,8 +3,7 @@
 --   local tool = require("libs.tool")
 --   local write = tool.define {
 --     name = "write_note",
---     description = "...",              -- or function(request) -> text, for one that isn't
---                                       -- offered to all agents
+--     description = "...",
 --     parameters = { type = "object", properties = { ... }, required = { ... } },
 --     display = { compact = ..., expanded = ..., result = ... },  -- how the chat shows a call,
 --                                       -- see lua/nefor/tool_display.lua
@@ -91,5 +90,4 @@ return {
   actor = source.actor,
   request_tool_specs = toolsets.request_tool_specs,
   validate_toolsets = toolsets.validate_toolsets,
-  decision = toolsets.decision,
 }

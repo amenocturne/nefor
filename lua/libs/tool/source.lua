@@ -28,10 +28,8 @@ function M.new(opts)
   local name = opts.name
   local names, by_name = {}, {}
   for i, definition in ipairs(opts.tools) do
-    local place = ("tool.source `%s`: tool `%s` "):format(name, definition.name)
-    if by_name[definition.name] then error(place .. "is defined twice", 2) end
-    if type(definition.description) ~= "string" then
-      error(place .. "is offered to all agents and needs a description that doesn't depend on a request", 2)
+    if by_name[definition.name] then
+      error(("tool.source `%s`: tool `%s` is defined twice"):format(name, definition.name), 2)
     end
     names[i], by_name[definition.name] = definition.name, definition
   end

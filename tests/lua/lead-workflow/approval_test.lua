@@ -125,10 +125,11 @@ do -- what can't be judged doesn't run, and the agent is told why
   has(judge("Default", { { "x", "teleport" } }).error,
     "node `x`: the runtime did not advertise this factory's approval contract")
   has(judge("Default", { { "odd.run-tool", "run-tool" } }).error, "node `odd.run-tool`: invalid `tool_approval_policy`:")
-  eq(judge("Default", { list[1], script("other", "ls") }, nil, { decide_capability = require("libs.tool").decision {} }).error,
+  local function nobody_knows(name) return nil, "nobody can judge `" .. name .. "`" end
+  eq(judge("Default", { list[1], script("other", "ls") }, nil, { decide_capability = nobody_knows }).error,
     "mag-apply: the workflow could not be assessed:\n"
-    .. "- node `list`: no tool `shell.script` defines what this capability means\n"
-    .. "- node `other`: no tool `shell.script` defines what this capability means")
+    .. "- node `list`: nobody can judge `shell.script`\n"
+    .. "- node `other`: nobody can judge `shell.script`")
   has(judge("Default", list, nil, { decide_capability = function() error("the classifier crashed", 0) end }).error,
     "the workflow could not be assessed: the classifier crashed")
 

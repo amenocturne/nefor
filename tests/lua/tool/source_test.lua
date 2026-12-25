@@ -131,12 +131,6 @@ do -- what a tool says for one policy is added to its description once, for the 
   has(err, "the request names no approval policy")
 end
 
-do -- a description can depend on the request, except in what is offered to all
-  local own = tool.define(spec { description = function(request) return "schema: " .. request.schema end })
-  eq(own.spec({ schema = "S" }).description, "schema: S")
-  eq(pcall(tool.source, { name = "x", tools = { own } }), false)
-end
-
 -- === Calls ===
 
 do -- wrong arguments never reach the tool, and the model reads what is wrong
@@ -277,8 +271,4 @@ do -- a fixed decision, one that takes longer, and one that can't be made: that 
   end
   ask("fixed", nil)
   has(result("fixed").error, "no approval policy `nil`; the caller must state one of ReadOnly, Default")
-
-  local decide = tool.decision { files }
-  eq({ decide("fixed", "Default", {}) }, { "denied", "it writes" })
-  eq({ select(2, decide("nowhere", "Default", {})) }, { "no tool `nowhere` defines what this capability means" })
 end

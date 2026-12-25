@@ -89,16 +89,4 @@ function M.validate_toolsets(sets, sources, workflow_tool)
   return { required_tools = names, tool_sources = by_source }
 end
 
--- Asks the tools of `sources` what a call means: `decide(name, policy, args)` returns what
--- the tool's own decision does, or nil and why nobody can say.
-function M.decision(sources)
-  return function(name, policy, args)
-    for _, source in ipairs(sources) do
-      local definition = source.get(name)
-      if definition then return definition.decide(policy, args) end
-    end
-    return nil, "no tool `" .. tostring(name) .. "` defines what this capability means"
-  end
-end
-
 return M

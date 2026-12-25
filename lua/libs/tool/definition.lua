@@ -15,10 +15,10 @@ M.nothing = named("tool.nothing")
 M.deferred = named("tool.deferred")
 
 local TYPES = {
-  name = "string", execute = "function", validate = "function?", cancel = "function?",
+  name = "string", description = "string", execute = "function", validate = "function?", cancel = "function?",
   context = "table?", execution = "table?", workflow_only = "boolean?",
 }
-local CHECKED_APART = { description = true, parameters = true, display = true, permission = true, approval = true,
+local CHECKED_APART = { parameters = true, display = true, permission = true, approval = true,
   prepare = true }
 
 -- What `decide` of one policy says, as a function, or nil and what is wrong.
@@ -73,9 +73,6 @@ local function field_problem(spec)
   if problem then return problem end
   for field in pairs(spec) do
     if not TYPES[field] and not CHECKED_APART[field] then return "unknown field `" .. tostring(field) .. "`" end
-  end
-  if type(spec.description) ~= "string" and type(spec.description) ~= "function" then
-    return "description must be a string or a function(request) returning one"
   end
   if not approval.is_policy(spec.permission) then
     return "permission must declare one of " .. table.concat(approval.POLICIES, ", ")
@@ -134,12 +131,10 @@ function M.define(spec)
     return result, reason
   end
 
-  -- What a model is told of the tool. `request` is for a description that depends on it.
-  function definition.spec(request)
-    local description = spec.description
-    if type(description) == "function" then description = description(request) end
+  -- What a model is told of the tool.
+  function definition.spec()
     return json_data.copy {
-      name = name, description = description, parameters = parameters, display = spec.display,
+      name = name, description = spec.description, parameters = parameters, display = spec.display,
       context = spec.context, execution = spec.execution, workflow_only = definition.workflow_only,
       policy_descriptions = approvals.texts,
     }
