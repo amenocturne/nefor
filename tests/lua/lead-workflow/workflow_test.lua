@@ -538,6 +538,8 @@ do -- MAG is gone: every call that waits ends, and nothing new starts
   T.fresh()
   local turn = T.lead_turn("request")
   local background = T.start("background.mag").run_id
+  local finished = T.start("finished.mag").run_id
+  T.ended(finished, "completed", { result = { text = "the last thing MAG said" } })
   local starting, judged = T.apply("starting.mag"), T.prepare("judged.mag")
   local compiling = T.call("mag-preview", { file = "judged.mag" })
   local stop = T.call("mag-terminate", { run_id = background })
@@ -554,6 +556,8 @@ do -- MAG is gone: every call that waits ends, and nothing new starts
   eq(T.run(judged).execute, nil)
   has(judged.result().error, "MAG execution authority was lost after this call was prepared; the workflow was not started")
   T.ended(background, "completed", {})
+  eq(T.ask("mag-status", { run_id = finished }).run.status, "completed")
+  has(T.told_lead(finished), "the last thing MAG said")
   local run = T.ask("mag-status", { run_id = background }).run
   eq(run.status, "unknown")
   eq(run.error, "MAG process disappeared")
