@@ -4,7 +4,7 @@
 //! line break between them. Each title becomes a numbered line and its text is
 //! indented below it, while the summary still streams.
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Steps {
     /// What has arrived and could still be the start of something.
     pending: String,

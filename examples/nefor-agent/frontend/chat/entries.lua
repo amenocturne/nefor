@@ -61,7 +61,17 @@ local function answer_footer(entry)
   return #parts > 0 and text("▣ " .. table.concat(parts, " · "), STYLE.footer) or nil
 end
 
--- Always three columns with keys of their own, empty or not. The terminal then
+local function broke_off_row()
+  return text("— the answer broke off here, asking again —", STYLE.system, "word")
+end
+
+-- What came of the answer before it broke off, above the next attempt.
+local function attempt_before(entry)
+  if not entry.broken_off then return nil end
+  return stack { common.markdown(entry.broken_off), broke_off_row() }
+end
+
+-- Always the same columns with keys of their own, empty or not. The terminal then
 -- keeps each part in place while the others come and go as the answer streams.
 local function assistant_entry(entry, expanded, place)
   local key = "transcript-assistant:" .. place
@@ -69,8 +79,10 @@ local function assistant_entry(entry, expanded, place)
   if body then body.key = key .. ":body" end
   local function slot(name, row) return tui.column { key = name, children = { row } } end
   return stack {
+    slot("before", attempt_before(entry)),
     slot("reason", reasoning_row(entry, expanded, key .. ":reason")),
     slot("body", body),
+    slot("broke_off", entry.asking_again and broke_off_row() or nil),
     slot("foot", not entry.streaming and answer_footer(entry) or nil),
   }
 end

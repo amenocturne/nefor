@@ -143,6 +143,13 @@ function on.message_discarded(state, action)
   return with(without, { turn_discarded_assistant = true })
 end
 
+-- The provider asks again. Until the answer is there, the person can go on reading what came
+-- of it. A saved session shows only the answer.
+function on.message_broke_off(state, action, restoring)
+  if restoring then return on.message_discarded(state, action) end
+  return transcript.break_off(state, action.message_id)
+end
+
 -- While a saved session is read back, a tool call the message made can still find its result
 -- in a later row, so it stays open.
 function on.message_interrupted(state, _action, restoring)

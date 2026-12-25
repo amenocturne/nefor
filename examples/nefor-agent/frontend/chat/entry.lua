@@ -9,8 +9,18 @@
 --   role "system"     a line of text, an error, an instruction file or a compaction
 --
 -- `message_id` and `turn_id` say which recorded message an entry shows.
+--
+-- When an answer breaks off, the provider asks again, and the entry goes on with the next
+-- attempt:
+--
+--   text = "Half a"                             the answer streams
+--   text = "Half a", asking_again = true        it broke off
+--   text = "Hal", broken_off = "Half a"         the next attempt streams
+--   text = "Half an answer."                    it is whole
 local error_value = require("nefor.error")
-local with = require("frontend.chat.common").with
+local common = require("frontend.chat.common")
+local with = common.with
+local NONE = common.NONE
 
 local M = {}
 
@@ -36,10 +46,25 @@ function M.answer(message_id, turn_id)
   }
 end
 
--- The answer when it is whole. `changes` can bring its text, and what `stats` returns.
+-- It broke off. If the attempt before had come further, its text stays.
+function M.broke_off(answer)
+  local before = answer.broken_off or ""
+  local text = #before > #answer.text and before or answer.text
+  return with(answer, { text = text, broken_off = NONE, asking_again = true })
+end
+
+-- The next attempt at an answer that broke off.
+function M.next_attempt(answer, message_id)
+  return with(M.answer(message_id, answer.turn_id), { broken_off = answer.text ~= "" and answer.text or nil })
+end
+
+-- The answer when nothing more comes. `changes` can bring its text, and what `stats` returns.
+-- If the last attempt said nothing, the text of the one before is all there is.
 function M.finished(answer, changes)
   local reasoning = answer.reasoning and with(answer.reasoning, { streaming = false })
-  return with(with(answer, { streaming = false, reasoning = reasoning }), changes or {})
+  local finished = with(with(answer, { streaming = false, reasoning = reasoning }), changes or {})
+  local text = finished.text ~= "" and finished.text or finished.broken_off or ""
+  return with(finished, { text = text, broken_off = NONE, asking_again = NONE })
 end
 
 -- What the end of a message or of a turn tells about its answer, as far as it is known.

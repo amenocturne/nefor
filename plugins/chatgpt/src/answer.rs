@@ -1,9 +1,15 @@
 //! One answer of a model.
 //!
-//! An attempt counts only once the service says that the answer is complete. When it breaks
-//! off before, `retry` takes back what has come, and the same request is sent again, until
-//! there is an answer or someone cancels. A tool call is passed on only from a complete
-//! answer, so no tool has run for an attempt that was taken back.
+//! An answer is made of items: reasoning, messages and tool calls. When it breaks off before
+//! the service says that it is complete, the finished items count and the half one doesn't,
+//! as in Codex:
+//!
+//! - With a finished tool call, that was the answer. The tools run, and the model goes on from
+//!   their results.
+//! - Otherwise the service is asked again, until there is an answer or someone cancels. The
+//!   finished items go with the request, so the model doesn't think the same twice.
+//!
+//! A tool call is passed on only at the end, so no tool has run for an attempt that broke off.
 
 use std::time::Instant;
 
@@ -49,7 +55,7 @@ pub(crate) async fn reply(
     let context =
         (!answer.items.is_empty()).then(|| request::context(provider, &model, &answer.items));
     let completed = json!({
-        "text": answer.text, "reasoning": answer.reasoning, "finish_reason": answer.finish_reason,
+        "text": answer.said.text, "reasoning": answer.said.reasoning, "finish_reason": answer.finish_reason,
         "provider_context": context,
     });
     Ok(with(about, completed))
@@ -76,8 +82,8 @@ async fn answer(
     let structured = request.body.contains_key("text");
     let mut turn = Turn::new(&request.conversation);
     let mut attempt = 0;
+    let mut answer = Answer::default();
     loop {
-        let mut answer = Answer::default();
         let result = match open(provider, &mut request.body, &mut turn).await {
             Ok(mut response) => {
                 if let Some(limits) = limits::of_headers(response.response.headers()) {
@@ -111,25 +117,47 @@ async fn answer(
                 ..failure
             });
         }
+        let finished = answer.keep_finished();
+        if finished.iter().any(is_call) {
+            tracing::warn!(
+                reason = failure.summary,
+                "going on with the finished tool calls"
+            );
+            answer.finish(&request)?;
+            return Ok(answer);
+        }
+        if structured {
+            answer = Answer::default();
+        } else if let Some(Value::Array(input)) = request.body.get_mut("input") {
+            input.extend(finished);
+        }
         let delay = delay_of_answer(attempt, &failure);
         events.send("retry", told(attempt, delay, &failure)).await;
+        answer.say_again(events).await;
         tokio::time::sleep(delay).await;
     }
 }
 
-/// What one attempt has said.
+/// What the model has said, in the attempts so far.
 #[derive(Default)]
 struct Answer {
-    text: String,
-    reasoning: String,
-    steps: Steps,
-    /// What the model made, with its place.
+    said: Said,
+    /// What of it belongs to finished items.
+    finished: Said,
+    /// What the model finished in this attempt, with its place.
     places: Vec<(Option<u64>, Value)>,
-    /// The same in order, once all is there.
+    /// The same in order, after what it finished in the attempts before.
     items: Vec<Value>,
     finish_reason: Option<String>,
     usage: Option<Value>,
     measured: Option<Value>,
+}
+
+#[derive(Clone, Default)]
+struct Said {
+    text: String,
+    reasoning: String,
+    steps: Steps,
 }
 
 impl Answer {
@@ -142,20 +170,24 @@ impl Answer {
         loop {
             match response.next().await? {
                 Event::Text { delta } => {
-                    self.text.push_str(&delta);
+                    self.said.text.push_str(&delta);
                     if !structured {
                         events.send("text_delta", json!({"text": delta})).await;
                     }
                 }
                 Event::ReasoningSummary { delta } => {
-                    let steps = self.steps.push(&delta);
+                    let steps = self.said.steps.push(&delta);
                     self.reason(steps, events).await;
                 }
                 Event::Reasoning { delta } => {
                     self.end_reasoning(events).await;
                     self.reason(vec![delta], events).await;
                 }
-                Event::Item { item, output_index } => self.places.push((output_index, kept(item))),
+                Event::Item { item, output_index } => {
+                    self.end_reasoning(events).await;
+                    self.finished = self.said.clone();
+                    self.places.push((output_index, kept(item)));
+                }
                 Event::Completed { response } => {
                     self.usage = billing::component(&response);
                     self.measured = billing::measured(&response);
@@ -178,22 +210,50 @@ impl Answer {
 
     async fn reason(&mut self, parts: Vec<String>, events: &Events) {
         for text in parts {
-            self.reasoning.push_str(&text);
+            self.said.reasoning.push_str(&text);
             events.send("reasoning_delta", json!({"text": text})).await;
         }
     }
 
     /// What the model was still in the middle of saying.
     async fn end_reasoning(&mut self, events: &Events) {
-        let rest = self.steps.finish();
+        let rest = self.said.steps.finish();
         self.reason(rest, events).await;
     }
 
-    fn finish(&mut self, request: &Request) -> Result<(), String> {
-        // They come in the order they were finished. One without a place goes last.
+    /// The attempt broke off. Returns the items it had finished.
+    fn keep_finished(&mut self) -> Vec<Value> {
+        self.said = self.finished.clone();
+        let before = self.items.len();
+        self.put_in_order();
+        self.items[before..].to_vec()
+    }
+
+    /// After a `retry`, which takes back everything.
+    async fn say_again(&self, events: &Events) {
+        let Said {
+            text, reasoning, ..
+        } = &self.said;
+        if !reasoning.is_empty() {
+            events
+                .send("reasoning_delta", json!({"text": reasoning}))
+                .await;
+        }
+        if !text.is_empty() {
+            events.send("text_delta", json!({"text": text})).await;
+        }
+    }
+
+    /// They come in the order they were finished. One without a place goes last.
+    fn put_in_order(&mut self) {
         self.places
             .sort_by_key(|(place, _)| place.unwrap_or(u64::MAX));
-        self.items = self.places.drain(..).map(|(_, item)| item).collect();
+        self.items
+            .extend(self.places.drain(..).map(|(_, item)| item));
+    }
+
+    fn finish(&mut self, request: &Request) -> Result<(), String> {
+        self.put_in_order();
         for item in &mut self.items {
             for part in item["content"].as_array().into_iter().flatten() {
                 if let Some(refusal) = part["refusal"].as_str() {

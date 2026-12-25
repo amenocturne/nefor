@@ -107,8 +107,8 @@ do
   eq({ chat.entry("x:empty").output, chat.entry("x:failed").error }, { "", true })
 end
 
--- An answer that was taken back leaves nothing, and neither does what the model
--- was told about it.
+-- An answer that the model has to correct leaves nothing, and neither does what the model was
+-- told about it.
 do
   local chat = T.open()
   local lead = chat.lead()
@@ -118,7 +118,7 @@ do
     lead.add("message_started", { message_id = ending, role = "assistant", turn_id = "turn" })
     lead.add("content_chunk_appended", { message_id = ending, chunk = { kind = "text", data = "no JSON" } })
     eq(chat.lines(), { "> question", "no JSON..." })
-    lead.add(ending, { message_id = ending, visibility = ending == "message_completed" and "diagnostic" or "discarded" })
+    lead.add(ending, { message_id = ending, visibility = "diagnostic" })
     eq(chat.lines(), { "> question" })
   end
   lead.message("correction", "user", "your answer was no JSON", { visibility = "diagnostic" })
@@ -131,9 +131,82 @@ do
   lead.add("turn_started", { turn_id = "next", run_id = "run" })
   lead.add("message_started", { message_id = "gone", role = "assistant", turn_id = "next" })
   lead.add("content_chunk_appended", { message_id = "gone", chunk = { kind = "text", data = "partial" } })
-  lead.add("message_interrupted", { message_id = "gone", visibility = "discarded" })
+  lead.add("message_interrupted", { message_id = "gone", visibility = "diagnostic" })
   lead.add("turn_failed", { turn_id = "next", run_id = "run", detail = { model = "m", error = "unreadable" } })
   eq(chat.lines(), { "> question", "right", "error: Conversation failed: unreadable" })
+end
+
+-- An answer breaks off and the provider asks again. What the person was reading stays until
+-- the answer is there, or for good when none comes.
+do
+  local BROKE_OFF = "— the answer broke off here, asking again —"
+  local chat = T.open()
+  local lead = chat.lead()
+
+  local function says(message_id, kind, data)
+    lead.add("content_chunk_appended", { message_id = message_id, chunk = { kind = kind, data = data } })
+  end
+  local function starts(turn_id, message_id)
+    lead.add("message_started", { message_id = message_id, role = "assistant", turn_id = turn_id })
+  end
+  local function breaks_off(message_id)
+    lead.add("message_interrupted", { message_id = message_id, visibility = "discarded" })
+  end
+  -- What is written of the last answer.
+  local function shown()
+    local entries = require("frontend.chat.entries")
+    local answer = chat.state.entries[#chat.state.entries]
+    return table.concat(T.texts(entries.render(chat.state, answer, #chat.state.entries)), "\n")
+  end
+
+  lead.add("turn_started", { turn_id = "turn", run_id = "run" })
+  starts("turn", "first")
+  says("first", "text", "A whale is")
+  breaks_off("first")
+  eq({ shown(), chat.busy() }, { "A whale is\n" .. BROKE_OFF, true })
+
+  starts("turn", "second")
+  says("second", "reasoning", "hm")
+  eq(shown(), "A whale is\n" .. BROKE_OFF .. "\n▼ thinking…\n  hm")
+  says("second", "text", "Whales")
+  eq(shown(), "A whale is\n" .. BROKE_OFF .. "\n▸ reasoning\nWhales")
+  breaks_off("second")
+  eq(shown(), "▸ reasoning\nA whale is\n" .. BROKE_OFF)
+
+  -- The service had finished this much, and says it again.
+  starts("turn", "third")
+  says("third", "text", "A whale is")
+  eq(shown(), "A whale is")
+  says("third", "text", " big.")
+  lead.add("message_completed", { message_id = "third" })
+  lead.add("turn_completed", { turn_id = "turn", run_id = "run" })
+  eq(chat.lines(), { "A whale is big." })
+
+  -- An answer without a text leaves nothing of the one before it either.
+  lead.add("turn_started", { turn_id = "next", run_id = "run" })
+  starts("next", "calls")
+  says("calls", "text", "I will rea")
+  breaks_off("calls")
+  starts("next", "again")
+  says("again", "reasoning", "look")
+  lead.call("again", "tool")
+  lead.add("message_completed", { message_id = "again" })
+  eq(chat.lines(), { "A whale is big.", "[look] ", "read..." })
+end
+
+for _, spoken in ipairs { false, true } do
+  local chat = T.open()
+  local lead = chat.lead()
+  lead.add("turn_started", { turn_id = "turn", run_id = "run" })
+  for _, id in ipairs { "first", spoken and "second" or nil } do
+    lead.add("message_started", { message_id = id, role = "assistant", turn_id = "turn" })
+    lead.add("content_chunk_appended", { message_id = id, chunk = { kind = "text", data = id } })
+    if id == "first" then lead.add("message_interrupted", { message_id = id, visibility = "discarded" })
+    else lead.add("message_interrupted", { message_id = id }) end
+  end
+  lead.add("turn_interrupted", { turn_id = "turn", run_id = "run", detail = { reason = "interrupt" } })
+  eq(chat.lines(), { spoken and "second" or "first", "interrupt" })
+  eq(T.reopen(chat.rows).lines(), spoken and { "second", "interrupt" } or { "interrupt" })
 end
 
 -- Results of workflows come in the order the workflows ended, never inside a turn

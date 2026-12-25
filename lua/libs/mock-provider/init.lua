@@ -29,12 +29,15 @@ local M = {}
 
 -- A text, which comes in pieces. `opts.reasoning`, a text or a list of pieces, comes before
 -- it. `opts.hold()` is called after the first piece, and the rest waits until it returns.
+-- `opts.broken_off` is what an attempt before had said when it broke off; the next one comes
+-- `opts.retry_ms` later.
 function M.text(text, opts)
   assert(type(text) == "string", "mock.text: text must be a string")
   opts = opts or {}
   local reasoning = opts.reasoning
   return { text = text, reasoning = type(reasoning) == "string" and { reasoning } or reasoning,
-    hold = opts.hold, delay_ms = opts.delay_ms, tokens = opts.tokens }
+    hold = opts.hold, broken_off = opts.broken_off, retry_ms = opts.retry_ms,
+    delay_ms = opts.delay_ms, tokens = opts.tokens }
 end
 
 -- One tool call: `mock.tool_call("read_file", { path = "README.md" })`.
@@ -174,6 +177,13 @@ function M.start(options)
     end
   end
 
+  local function break_off(say, answer)
+    local delay_ms = answer.retry_ms or 0
+    say { kind = "text_delta", text = answer.broken_off }
+    say { kind = "retry", attempt = 1, delay_ms = delay_ms, message = "the mock broke off", failure_message = "the mock broke off" }
+    M.sleep(delay_ms)
+  end
+
   local function measured(answer, request, event)
     event.model, event.duration_ms = request.model, duration_ms
     event.latest_response_usage = answer.tokens
@@ -194,6 +204,7 @@ function M.start(options)
         if answer.tokens then say(used(answer, request)) end
         return { kind = "failed", message = answer.failure }
       end
+      if answer.broken_off then break_off(say, answer) end
       if answer.reasoning then stream(say, "reasoning_delta", answer.reasoning) end
       if not answer.tool_calls then
         stream(say, "text_delta", pieces(answer.text, options.chunk_codepoints or 16), answer.hold)

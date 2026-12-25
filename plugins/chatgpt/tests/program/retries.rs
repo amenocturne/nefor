@@ -28,7 +28,7 @@ fn busy_until(seconds: u32) -> Answer {
 }
 
 #[tokio::test]
-async fn an_answer_that_breaks_off_is_taken_back_and_asked_for_again() {
+async fn half_an_answer_is_taken_back_and_asked_for_again() {
     let part = || stream(&[said("half")]);
     for (answer, category, status, summary) in [
         (
@@ -104,6 +104,90 @@ async fn an_answer_that_breaks_off_is_taken_back_and_asked_for_again() {
         assert_eq!(heard.last().unwrap()["text"], "whole");
         assert_eq!(kind(events.next().unwrap()), "usage");
     }
+}
+
+fn thought(text: &str) -> Value {
+    json!({"type": "response.reasoning_text.delta", "delta": text})
+}
+
+fn message(text: &str) -> Value {
+    json!({"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": text}]})
+}
+
+/// Thinking can take minutes, and nobody should have to wait for it twice.
+#[tokio::test]
+async fn what_was_finished_before_an_answer_broke_off_stays() {
+    let reasoning = |text: &str| json!({"type": "reasoning", "encrypted_content": text});
+    let first = whole(&[
+        thought("Why. "),
+        made(0, reasoning("one")),
+        said("Look. "),
+        made(1, message("Look. ")),
+        thought("Half a th"),
+        said("Half an an"),
+    ]);
+    let second = whole(&[thought("How."), made(0, reasoning("two")), said("Hal")]);
+    let third = whole(&[said("Done."), made(0, message("Done.")), completed()]);
+    let mut program = Program::start().await;
+    let answers = [first, busy(), second, third];
+    let (asked, heard) = program.converse(json!({}), &answers).await;
+
+    let new_input = |asked: &crate::program::Asked| {
+        let input = asked.json()["input"].as_array().unwrap().clone();
+        input[1..].to_vec()
+    };
+    let kept = [reasoning("one"), message("Look. ")];
+    assert!(new_input(&asked[0]).is_empty());
+    assert_eq!(new_input(&asked[1]), kept);
+    assert_eq!(new_input(&asked[2]), kept);
+    let kept = [&kept[..], &[reasoning("two")]].concat();
+    assert_eq!(new_input(&asked[3]), kept);
+
+    // A `retry` takes back everything, so what stays is said again after it.
+    let after_retry = |number: usize| {
+        let mut retries = heard.iter().enumerate();
+        let mut retries = retries.by_ref().filter(|(_, event)| kind(event) == "retry");
+        let (place, _) = retries.nth(number).unwrap();
+        let texts = heard[place + 1..][..2].iter();
+        texts.map(|event| event["text"].clone()).collect::<Vec<_>>()
+    };
+    assert_eq!(after_retry(0), ["Why. ", "Look. "]);
+    assert_eq!(after_retry(1), ["Why. ", "Look. "]);
+    assert_eq!(after_retry(2), ["Why. How.", "Look. "]);
+    let answer = heard.last().unwrap();
+    assert_eq!(answer["text"], "Look. Done.");
+    assert_eq!(answer["reasoning"], "Why. How.");
+    let items = [&kept[..], &[message("Done.")]].concat();
+    assert_eq!(
+        answer["provider_context"]["artifact"]["items"],
+        json!(items)
+    );
+}
+
+#[tokio::test]
+async fn an_answer_that_breaks_off_after_a_whole_tool_call_ends_there() {
+    let call = |id: &str| json!({"type": "function_call", "id": id, "call_id": id, "name": "look", "arguments": "{}"});
+    let tools = json!({"tools": [{"name": "look"}]});
+    let answer = whole(&[said("Look."), made(0, message("Look.")), made(1, call("c"))]);
+    let mut program = Program::start().await;
+    let (_, heard) = program.converse(tools, &[answer]).await;
+    let expected = ["text_delta", "usage", "tool_call", "completed"];
+    assert_eq!(kinds(&heard), expected);
+    assert_eq!(heard[2]["id"], "c");
+    assert_eq!(heard[3]["finish_reason"], "tool_calls");
+    let items = json!([message("Look."), call("c")]);
+    assert_eq!(heard[3]["provider_context"]["artifact"]["items"], items);
+}
+
+#[tokio::test]
+async fn an_answer_with_a_schema_starts_from_nothing() {
+    let first = whole(&[said("{}"), made(0, message("{}"))]);
+    let mut program = Program::start().await;
+    let request = json!({"output_schema": {"type": "object"}});
+    let (asked, heard) = program.converse(request, &[first, says("[]")]).await;
+    assert_eq!(asked[0].body, asked[1].body);
+    assert_eq!(kinds(&heard), ["retry", "usage", "completed"]);
+    assert_eq!(heard[2]["text"], "[]");
 }
 
 /// The ways that the service says it with `response.failed`, in any field of the error.

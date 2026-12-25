@@ -40,8 +40,8 @@ end
 
 -- === Messages ===
 
--- Diagnostic messages are for the model only, and discarded ones were tried and
--- thrown away. That can turn out after the text started to show.
+-- Diagnostic messages are for the model only, and a discarded one is an answer that broke
+-- off before the provider asked again. That can turn out after the text started to show.
 local function hidden(message)
   return message.visibility ~= "transcript"
 end
@@ -154,6 +154,7 @@ end
 
 function on.message_interrupted(act, conversation, fact)
   local message = conversation.message_by_id[fact.message_id]
+  if message.visibility == "discarded" then return act("message_broke_off", { message_id = message.id }) end
   if hidden(message) then return act("message_discarded", { message_id = message.id }) end
   act("message_interrupted")
 end

@@ -45,6 +45,9 @@ local function texts(widget, out)
   return out
 end
 
+-- All that is written in a widget, one after the other.
+function T.texts(widget) return texts(widget, {}) end
+
 local function find(widget, key)
   if widget.key == key then return widget end
   if widget.child then return find(widget.child, key) end

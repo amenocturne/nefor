@@ -76,7 +76,8 @@ only moves that place; what comes next is a new branch, and the old one stays in
 Facts about a branch, such as a compaction, count only on that branch.
 
 A message can be marked `diagnostic`: the model reads it and the chat doesn't show it. An answer
-that broke off is `discarded`: it stays in the file and nobody reads it.
+that broke off and was asked for again is `discarded`: the model doesn't read it, and the chat
+shows it only until the next attempt is whole.
 
 A provider can return something with an answer that only it understands, such as encrypted
 thinking. It is kept with that message and sent back only to the same provider and model.

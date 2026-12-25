@@ -61,15 +61,26 @@ function M.answer_of_turn(state, turn_id)
   return M.find_last(state, function(entry) return entry.role == "assistant" and entry.turn_id == turn_id end)
 end
 
+local function starts_with(text, beginning)
+  return text:sub(1, #beginning) == beginning
+end
+
+-- The entry of this message, and its place if it has one already.
+local function answer_in(state, message_id, turn_id)
+  local index, entry = find_message(state, message_id)
+  if index then return entry, index end
+  index, entry = M.answer_of_turn(state, turn_id)
+  if index and entry.asking_again then return Entry.next_attempt(entry, message_id), index end
+  return Entry.answer(message_id, turn_id)
+end
+
 -- More of the answer in this message came. `change` returns what is new of its entry.
 function M.extend_answer(state, message_id, turn_id, change)
-  local index, entry = find_message(state, message_id)
-  if index then
-    state = M.replace(state, index, with(entry, change(entry)))
-  else
-    entry = Entry.answer(message_id, turn_id)
-    state = M.push(state, with(entry, change(entry)))
-  end
+  local entry, index = answer_in(state, message_id, turn_id)
+  entry = with(entry, change(entry))
+  -- Then nobody needs the attempt before it any more.
+  if entry.broken_off and starts_with(entry.text, entry.broken_off) then entry = with(entry, { broken_off = NONE }) end
+  state = index and M.replace(state, index, entry) or M.push(state, entry)
   return with(state, { in_flight = M.find_last(state, is_streaming) or NONE, awaiting_answer = false })
 end
 
@@ -79,12 +90,20 @@ function M.finish_answer(state, message_id, turn_id, changes)
   local index, entry = state.in_flight, state.entries[state.in_flight]
   if message_id then index, entry = find_message(state, message_id) end
   if index then
+    -- A whole message takes the place of the attempt before it, also when it is only calls.
+    if message_id then entry = with(entry, { broken_off = NONE }) end
     state = M.replace(state, index, Entry.finished(entry, changes))
     state = with(state, { in_flight = M.find_last(state, is_streaming) or NONE })
   elseif changes.text or changes.model or changes.duration_ms then
     state = M.push(state, Entry.finished(Entry.answer(message_id, turn_id), changes))
   end
   return with(state, { awaiting_answer = false, turn_started_at = NONE })
+end
+
+-- The provider asks again for the answer in this message.
+function M.break_off(state, message_id)
+  local index, entry = find_message(state, message_id)
+  return index and M.replace(state, index, Entry.broke_off(entry)) or state
 end
 
 -- Take back what streamed for a message that is no part of the transcript.

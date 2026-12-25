@@ -48,8 +48,9 @@
 -- and calls `on_event` with these events, by their `kind`:
 --
 --   text_delta, reasoning_delta    { text }
---   retry            { message, delay_ms, attempt, … }: it broke off, and starts again. What
---                    has come so far counts for nothing.
+--   retry            { message, delay_ms, attempt, … }: it broke off, and is asked for again.
+--                    What has come so far counts for nothing. What the service had finished of
+--                    it follows as new deltas.
 --   usage            { usage, latest_response_usage, model }
 --   tool_call        { id, name, arguments }: what the model wants done
 --

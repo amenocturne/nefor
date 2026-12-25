@@ -48,11 +48,19 @@ fails when the link is broken.
 
 ## When something breaks off
 
-An answer counts only once the service has finished it. After a lost connection, a
-timeout, an HTTP 429 or 5xx, or a failure the service calls transient, the whole request is
-sent again, also when text has already come. So `retry` says that what has come counts for
-nothing. Tool calls come only after the answer is finished: a broken answer has called no
-tool.
+A lost connection, a timeout, an HTTP 429 or 5xx, or a failure the service calls transient
+can break off an answer, also when a part of it has already come. As in Codex, what the
+service had finished by then counts, and what was only half there doesn't:
+
+- **A tool call was finished.** Then that was the answer: its finished calls are passed on,
+  and the model goes on from their results.
+- **Only thinking or text was finished.** The request is sent again and brings it along, so the
+  model doesn't have to think for minutes a second time. `retry` takes back everything that has
+  come; what was finished follows it at once, as `reasoning_delta` and `text_delta`.
+- **Nothing was finished,** or the answer has to follow a schema. The same request is sent
+  again.
+
+Tool calls are passed on only at the end of an answer, so no tool runs twice.
 
 It tries until it succeeds or is cancelled. The wait between two attempts grows, by chance
 between nothing and a limit, up to 30 seconds. A `Retry-After` makes it longer, up to the
