@@ -173,14 +173,21 @@ local function arrives(chat, from, wire, value, fields)
   chat.mag("arrival", body)
 end
 
+-- The first actor of an agent says what the agent is asked.
+local function asks(chat, content)
+  arrives(chat, "agent.entry", "nefor.turn.Projection", { messages = { { role = "user", content = content } } })
+end
+
 do -- an agent: what it was asked, what it does, and its answer, or why there is none
   for _, answered in ipairs { true, false } do
     local chat = with_run(AGENT, { "agent.entry" })
     chat.mag("actor_spawned", { run_id = "run", id = "agent.llm", factory = "llm",
-      spec = { params = { system = "rules\n\n---\n\nmore rules\n\n---\n\nReview the change." } } })
+      spec = { params = { system = "rules\n\n---\n\nmore rules" } } })
     chat.press("tab", "down", "enter")
     inspect(chat, 3)
     chat.shows("node · stage / agent")
+    chat.shows("Initial assignment\nNot observed.")
+    asks(chat, "Review the change.")
     chat.shows("Initial assignment\nReview the change.")
     if answered then
       arrives(chat, "agent.llm", "nefor.llm.TurnOutput",
@@ -193,13 +200,11 @@ do -- an agent: what it was asked, what it does, and its answer, or why there is
   end
 end
 
-do -- one that reads what it is asked from another node
-  local chat = with_run(AGENT, { "agent.entry" })
-  chat.mag("actor_spawned", { run_id = "run", id = "agent.llm", factory = "llm",
-    spec = { params = { system = "rules\n\n---\n\n# Runtime Context\n\nworkspace" } } })
-  arrives(chat, "agent.entry", "out", { messages = { { role = "user", content = { value = { prompt = "Analyze the session." } } } } })
+do -- one that is given a value: its type goes to the model too, and isn't shown
+  local chat = with_run(AGENT, { "agent.entry", "agent.llm" })
+  asks(chat, { value = { file = "main.rs", line = 3 }, mag_type = { kind = "record" } })
   inspect(chat, 2)
-  chat.shows("Initial assignment\nAnalyze the session.")
+  chat.shows("Initial assignment\n{\n  file: main.rs,\n  line: 3\n}")
 end
 
 do -- a command: what it was started with and what it prints, in order; and a node that only holds a value

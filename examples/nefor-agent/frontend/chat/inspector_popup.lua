@@ -29,11 +29,11 @@ local function agent_of(actor_id)
 end
 
 local function assignment(run, group)
-  local asked = inspector_state.agent_assignment(run, group)
-  return tui.column { children = {
-    text("Initial assignment", STYLE.popup),
-    text(asked or "Not observed.", asked and STYLE.status or STYLE.status_dim, "word"),
-  } }
+  return inspector_view.arrival("Initial assignment", inspector_state.agent_assignment(run, group))
+    or tui.column { gap = 1, children = {
+      text("Initial assignment", STYLE.popup),
+      text("Not observed.", STYLE.status_dim),
+    } }
 end
 
 local function result(run, group, expanded)

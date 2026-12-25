@@ -288,24 +288,14 @@ function M.agent_result(run, group)
   if failure and (failure.from == group or failure.from:sub(1, #group + 1) == group .. ".") then return failure end
 end
 
-local function assignment_in_prompt(system)
-  local last_section = type(system) == "string" and system:match(".*\n\n%-%-%-\n\n%s*(.-)%s*$")
-  if not last_section or last_section == "" or last_section:match("^# Runtime Context") then return nil end
-  return last_section
-end
-
-local function assignment_in_task(messages)
-  for _, message in ipairs(messages or {}) do
-    local value = type(message.content) == "table" and message.content.value
-    if type(value) == "table" and type(value.prompt) == "string" then return value.prompt end
-  end
-end
-
--- What the agent was asked, if that is known.
+-- The first message the agent was sent. Its content is a text, or a value together with its
+-- type.
 function M.agent_assignment(run, group)
   local entry = run.nodes[group .. ".entry"]
-  local task = entry and entry.last_output
-  return assignment_in_prompt(run.nodes[group .. ".llm"].params.system) or task and assignment_in_task(task.value.messages)
+  local task = entry and entry.outputs["nefor.turn.Projection"]
+  if not task then return nil end
+  local content = task.value.messages[1].content
+  return with(task, { value = type(content) == "table" and content.value or content })
 end
 
 return M
