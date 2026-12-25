@@ -24,13 +24,10 @@
 -- asking the model. So nothing of a stopped turn is lost, and it always ends in the same place.
 --
 -- Between two turns only the ends of workflows are held here. They are in the saved session, and
--- a lead that is opened again finds there those that its model hasn't read. The rest is written
--- into the conversation when a turn fails.
+-- a lead that is opened again finds there those that its model hasn't read (unread_workflows.lua).
+-- The rest is written into the conversation when a turn fails.
 local conversation = require("nefor.conversation_protocol")
-local graph = require("nefor.graph_protocol")
-local lead = require("nefor.lead_protocol")
-local provider = require("nefor.provider_protocol")
-local tool = require("nefor.tool_protocol")
+local unread_workflows = require("nodes.unread_workflows")
 local uuid = require("core.envelope").uuid_lite
 
 local NOTHING = nefor.json.decode("null")
@@ -145,70 +142,11 @@ local function gives_up(node, results)
   return node.state.unreadable >= node.services.limits.invalid_answers
 end
 
--- === Before the node opens ===
---
--- `memory` is a list of the workflows that a model hasn't heard of, in the order in which they
--- began: { run_id, conversation_id, name, ended }. `ended` is the WorkflowResult.
-
-local function place_of(memory, run_id)
-  for i, workflow in ipairs(memory) do
-    if workflow.run_id == run_id then return i end
-  end
-end
-
-local function forget(memory, run_id)
-  local place = place_of(memory, run_id)
-  if place then table.remove(memory, place) end
-end
-
-local function forget_those_in(memory, message)
-  for _, said in ipairs(message.messages) do
-    if said.workflow then forget(memory, said.workflow) end
-  end
-end
-
-local function copy(value)
-  local fields = {}
-  for name, field in pairs(value) do fields[name] = field end
-  return fields
-end
-
--- No workflow goes on in another nefor.
-local function was_cut_off(workflow)
-  return { run_id = workflow.run_id, text = "", after = "", output_path = { present = false, value = "" },
-    before = ("The workflow %s: %s"):format(workflow.name, tool.CUT_OFF) }
-end
-
-local function not_heard_of(memory, conversation_id)
-  local workflows = {}
-  for _, workflow in ipairs(memory) do
-    if workflow.conversation_id == conversation_id then
-      workflows[#workflows + 1] = workflow.ended or was_cut_off(workflow)
-    end
-  end
-  return workflows
-end
-
 return require("nodes.ports") {
   name = "nudges",
   outputs = { "Out", "Final", "Failed", "Cancelled" },
 
-  remembers = {
-    [lead.workflow_started.kind] = function(memory, started)
-      table.insert(memory, { run_id = started.run_id, conversation_id = started.conversation_id, name = started.run_name })
-    end,
-    [graph.deferred_reply.kind] = function(memory, reply)
-      local place = place_of(memory, reply.value.run_id)
-      if place then memory[place].ended = copy(reply.value) end
-    end,
-    -- One that was quick was the result of its call.
-    [lead.workflow_ended.kind] = function(memory, ended)
-      local place = place_of(memory, ended.run_id)
-      if place and not memory[place].ended then table.remove(memory, place) end
-    end,
-    [provider.generate.kind] = forget_those_in,
-    [conversation.added.kind] = forget_those_in,
-  },
+  remembers = unread_workflows.learns,
 
   open = function(node, memory)
     local conversation_id = node.id_of(node.config.llm)
@@ -219,7 +157,7 @@ return require("nodes.ports") {
       paused = false,   -- the next turn begins with what the user says
       -- What the model hasn't heard, in the order in which it will.
       results = {},     -- of tools
-      workflows = not_heard_of(memory, conversation_id), -- how workflows ended
+      workflows = unread_workflows.results(memory, conversation_id), -- how workflows ended
       said = {},        -- notices and what the user said, which comes last, as messages
       running = 0,      -- how many workflows of the agent still run. One can end before the
                         -- result that says it started
