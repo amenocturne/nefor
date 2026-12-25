@@ -268,6 +268,15 @@ on[chat.compaction_requested.kind] = function(state)
   return with(state, { pending = with(state.pending, { compaction = true }) })
 end
 
+-- What was sent and never read comes back into the input. What the user took back was theirs
+-- again before nefor ended.
+on[chat.submitted.kind] = function(state, prompt)
+  if prompt.text == "" then return state end
+  return queued_input.submit(state, { id = prompt.submission_id, text = prompt.text }, true)
+end
+
+on[chat.cancel_requested.kind] = queued_input.forget
+
 on[lead.workflow_started.kind] = function(state, started)
   return with(state, { open_workflows = common.appended(state.open_workflows, started) })
 end
@@ -293,6 +302,7 @@ on[session.session_start.kind] = function(state)
   for _, entry in ipairs(state.entries:all("compacting")) do
     state = compaction_ended(state, entry.request_id, "interrupted")
   end
+  state = queued_input.restore(with(state, { input_value = "" }))
   return with(state, { active_turn_id = NONE, turn_started_at = NONE, request = NONE, pending = {}, open_workflows = {} })
 end
 
@@ -316,6 +326,8 @@ function M.replay(state, staged, messages)
     entries = staged.entries, histories = staged.histories, conversation_id = staged.conversation_id,
     provider = staged.provider, model = staged.model, model_from_history = staged.conversation_id ~= nil,
     current_context_tokens = staged.current_context_tokens,
+    -- The user can type while the session is loading.
+    input_value = staged.input_value .. state.input_value,
   })
   return model_selection.in_use(state, staged)
 end

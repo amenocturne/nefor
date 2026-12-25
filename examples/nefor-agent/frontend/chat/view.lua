@@ -102,19 +102,16 @@ end
 -- === The input ===
 
 local function input(state, pasted_images)
-  local switching = state.opening ~= nil
   local focused = prompt.has_focus(state)
   local highlighted = focused or state.rewind_notice ~= nil
   return prompt_widget.view {
-    -- The nefor program keeps this terminal alive between engines. Unmount the old draft
-    -- before the new config can mount an input with the same key.
-    key = switching and "inactive-input" or "input",
+    key = "input",
     focused = focused,
     pasted_images = pasted_images,
     -- An empty grey input looks broken, so it says how to get back to it.
     placeholder = state.focus == "sidebar" and "— Tab to return" or nil,
     style = highlighted and STYLE.input_border or STYLE.input_border_unfocused,
-    completion = not switching and state.completion or nil,
+    completion = not state.opening and state.completion or nil,
     cursor_style = STYLE.cursor_row,
     empty_style = STYLE.status_dim,
   }
@@ -122,20 +119,26 @@ end
 
 -- === The screen ===
 
+-- An empty line above and below the chat. The sidebar has none, so its edge runs the full
+-- height of the window.
+local BLANK_ROW = tui.constrained { max_height = 1, child = tui.fill { char = " " } }
+
 local function waiting_text(state)
   return "[waiting for " .. state.waiting_for .. " to start…]"
 end
 
--- Instead of everything else, until the session is open.
-local function loading(state)
+-- Instead of everything else but the input, until the session is open. The input has the same
+-- place in the view as later, so that for the terminal it is the same one.
+local function loading(state, options)
   local progress = state.waiting_for and waiting_text(state) or "[loading session…]"
   local warning = quit.warning_text(state, clock.now_ms())
-  return text(warning and progress .. "  " .. warning or progress, STYLE.system)
+  local line = text(warning and progress .. "  " .. warning or progress, STYLE.system)
+  return tui.stack { children = { tui.row { children = { tui.expanded { child = tui.column { children = {
+    tui.expanded { child = line },
+    input(state, options.pasted_images),
+    BLANK_ROW,
+  } } } } } } }
 end
-
--- An empty line above and below the chat. The sidebar has none, so its edge runs the full
--- height of the window.
-local BLANK_ROW = tui.constrained { max_height = 1, child = tui.fill { char = " " } }
 
 local function chat_column(state, options, failed)
   return tui.column {
@@ -158,7 +161,7 @@ end
 -- images that are pasted. `opening` is set while the session isn't open yet.
 function M.build(options)
   return function(state, failed, opening)
-    if opening or state.opening and state.opening.operation == "resume" then return loading(state) end
+    if opening or state.opening and state.opening.operation == "resume" then return loading(state, options) end
 
     local columns = { tui.expanded { child = chat_column(state, options, failed) } }
     if state.show_sidebar then

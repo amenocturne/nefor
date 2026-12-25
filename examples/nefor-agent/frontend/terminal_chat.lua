@@ -22,7 +22,6 @@ end
 -- The terminal edits the input by itself. When the chat changes it, say what the chat has
 -- seen of it. The terminal keeps what was typed since behind the new text.
 local function input_correction(before, after, message)
-  if after.opening then return nil end
   local expected = before.input_value
   if message.kind == "input.changed" then expected = message.value
   elseif message.kind == "input.submit" then expected = "" end

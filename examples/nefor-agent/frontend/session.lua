@@ -139,8 +139,9 @@ function M.new(options)
     end
     leaving = true
     stop_awaiting_runs()
-    screen.stop()
+    -- What the person types until then is still for this chat, which puts it into the input.
     connection.handoff(request, function()
+      screen.stop()
       if can_retry then return close(0) end
       request_flush()
     end)

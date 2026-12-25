@@ -41,7 +41,8 @@ folder: `lead/` has those of the lead, `runs/` those of other agents.
 
 Everything is saved while you talk. `/new` starts a session and `/resume` opens an earlier
 one, as does `nefor resume`. Opening a session repeats nothing: no tool or model is called again,
-and a workflow that ran when nefor closed is not continued.
+and a workflow that ran when nefor closed is not continued. A prompt that the model hadn't read
+yet is back in the input.
 
 A session is one file, `<session id>.jsonl`, in `sessions/` of the data folder or in
 `sessions_folder` of the settings. To back up a session with the sources of its workflows,

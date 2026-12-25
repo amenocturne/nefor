@@ -27,7 +27,7 @@ end
 -- sidebar need those keys, so they take the focus away.
 function M.has_focus(state)
   local popup_needs_keys = state.popup and state.popup.variant ~= "help"
-  return state.opening == nil and not popup_needs_keys and state.focus == "prompt"
+  return not popup_needs_keys and state.focus == "prompt"
 end
 
 -- A letter that was typed right after the input got the focus: the terminal didn't know that

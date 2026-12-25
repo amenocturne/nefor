@@ -424,18 +424,48 @@ for _, startup in ipairs { true, false } do -- a session that can't be opened: a
   eq(chat.sends("/new"), { "switch_session" })
 end
 
-do -- a saved session: until it is read there is one line, and only quitting works
-  local chat = T.open { operation = "resume", session_id = "saved", request_id = "r" }
-  eq(chat.screen(), "[loading session…]")
-  chat.types("draft")
-  for _, line in ipairs { "hello", "/quit" } do eq(chat.sends(line), {}) end
-  eq(chat.press("ctrl_d"), {})
-  eq({ chat.state.input_value, #chat.lines() }, { "", 0 })
+do -- a saved session: until it is read there is one line, and the input that keeps what is typed
+  local function loading() return T.open { operation = "resume", session_id = "s", request_id = "r" } end
+  local chat = loading()
+  local function shows_only(line)
+    local input = T.open({ operation = "resume", session_id = "s", request_id = "r" }).screen():gsub("%[loading session…%]", "")
+    eq(chat.screen(), line .. input)
+  end
+  shows_only("[loading session…]")
   eq(chat.press("ctrl_c"), {})
-  eq(chat.screen(), "[loading session…]  Press Ctrl+C twice to exit")
+  shows_only("[loading session…]  Press Ctrl+C twice to exit")
   chat.wait(3000)
-  eq(chat.screen(), "[loading session…]")
+  shows_only("[loading session…]")
   eq(chat.press("ctrl_c", "ctrl_c"), { "exit" }, "there is nothing to stop")
+  eq({ loading().press("ctrl_d"), loading().sends("/quit") }, { { "exit" }, { "exit" } })
+
+  chat = loading()
+  eq(chat.widget("input").focused, true)
+  chat.types("draft")
+  -- Enter empties the input of the terminal, and nobody can read the prompt yet.
+  eq({ chat.sends("draft"), #chat.lines() }, { {}, 0 })
+  eq(chat.commands, { { kind = "set_value", key = "input", expected = "", value = "draft" } })
+  chat.hears { kind = "saved_conversation", session_id = "s", messages = {} }
+  eq({ chat.state.input_value, chat.commands, chat.widget("input").focused }, { "draft", {}, true })
+  eq(chat.sends("draft"), { "chat.input.submit" })
+end
+
+do -- the same input goes on in the next nefor. What was typed there before belongs to this session
+  local chat = T.open()
+  chat.types("/new")
+  chat.sends("/new")
+  eq({ chat.widget("input").focused, chat.commands }, { true, {} })
+  chat = T.open()
+  chat.types("draft")
+  local open = require("frontend.chat.opening").open
+  eq(open(chat.state, "resume", "saved").input_value, "")
+  chat = T.open { operation = "resume", session_id = "s", request_id = "r" }
+  chat.press("h")
+  eq(chat.commands, { { kind = "set_value", key = "input", expected = "", value = "h" } }, "typed before the input had the focus")
+  chat = T.open { operation = "new", request_id = "r" }
+  chat.types("he")
+  chat.hears { kind = "sessions.session_start", session_id = "s", producer_id = "p" }
+  eq({ chat.state.input_value, chat.widget("input").focused, chat.commands }, { "he", true, {} })
 end
 
 do -- a mistake of the chat with a saved session costs only the screen: the person reads why and can quit

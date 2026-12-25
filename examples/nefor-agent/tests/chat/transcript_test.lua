@@ -308,6 +308,35 @@ do
     "write failed: This tool was not run: nefor ended before the user had said whether it may." })
 end
 
+-- What was sent and never read comes back into the input, before what is typed while the session
+-- loads. What the user took back themselves, or an earlier nefor gave back, doesn't.
+do
+  local chat = T.open()
+  local lead = chat.lead()
+  local function sends(id, text) chat.saves({ kind = "chat.input.submit", text = text, submission_id = id }, "nefor-tui") end
+  sends("0", "given back before")
+  chat.saves_a_new_opening()
+  sends("1", "go")
+  lead.starts()
+  lead.hears("go", "1")
+  sends("2", "taken back")
+  chat.saves({ kind = "chat.interrupt" }, "nefor-tui")
+  sends("3", "read later")
+  sends("4", "first")
+  sends("5", "second")
+  lead.answers("done")
+  lead.asks({ role = "user", content = "read later", submission_ids = { "3" } })
+  lead.answers("done")
+  lead.ends()
+  -- Quitting stops everything too, but takes nothing back.
+  chat.saves({ kind = "chat.interrupt_all" }, "nefor-tui")
+  local again = T.open { operation = "resume", session_id = "s", request_id = "r" }
+  again.types("typed")
+  again.hears(require("frontend.saved_session").prepare(chat.rows, "s"))
+  eq(again.lines(), { "> go", "done", "> read later", "done" })
+  eq(again.commands, { { kind = "set_value", key = "input", expected = "typed", value = "first\nsecond typed" } })
+end
+
 do -- entries go away and move while others change
   local chat = T.open()
   local lead = chat.lead()

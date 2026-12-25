@@ -58,6 +58,15 @@ function M.read(state, message, place)
   return transcript.push(state, with(Entry.user(message.content), { place = place }))
 end
 
+-- Nobody will read any of it, and it doesn't come back.
+function M.forget(state)
+  for _, unread in ipairs { "queued", "sent" } do
+    local index = state.entries:find(unread)
+    if index then state = transcript.remove(state, index) end
+  end
+  return state
+end
+
 -- Put what was queued back into the prompt, before what is typed there. With `also_sent`, what
 -- was sent and nobody will read any more goes before that.
 function M.restore(state, also_sent)

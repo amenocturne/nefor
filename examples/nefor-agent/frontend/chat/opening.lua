@@ -8,7 +8,8 @@
 --   saved rows -> frontend.saved_session -> saved_conversation -> transcript
 --
 -- A session that can't open says so in a popup, and /new and /resume still
--- work. Before that and without a session, the person can only type and quit.
+-- work. Before that and without a session, the person can only type and quit. What they type
+-- waits for the session: the terminal stays open meanwhile, and both engines draw the same input.
 --
 -- `wrap` puts this around the reducer in controller.lua, which handles
 -- everything else.
@@ -16,6 +17,7 @@
 local common = require("frontend.chat.common")
 local new_state = require("frontend.chat.state").new
 local conversation = require("frontend.chat.conversation")
+local prompt = require("frontend.chat.prompt")
 local quit = require("frontend.chat.quit")
 local slash = require("frontend.chat.slash")
 local transcript = require("frontend.chat.transcript")
@@ -72,11 +74,6 @@ end
 -- What a key or a line does without a session. Nothing means the same as always.
 local function input_without_session(message, state)
   local kind, opening = message.kind, state.opening
-  if opening and opening.operation == "resume" then
-    -- The screen shows only that it is loading.
-    if kind == "key.ctrl_c" then return ctrl_c(message, state) end
-    return quit.reset(state), {}
-  end
   if kind == "input.changed" then return nil end
   if not opening and state.session_id and not state.broken then return nil end
 
@@ -85,7 +82,9 @@ local function input_without_session(message, state)
   if kind == "key.ctrl_d" or QUIT[command] then return state, { { kind = "exit" } } end
   local answers_popup = state.popup and kind:match("^key%.")
   if not opening and state.refused and (RETRY[command] or answers_popup) then return nil end
-  return state, {}
+  -- The input has just got the focus, when the other session was picked in a popup.
+  local typed = opening and kind:match("^key%.") and prompt.type_late(kind, state)
+  return typed or quit.reset(state), {}
 end
 
 -- === A saved session ===
@@ -107,7 +106,7 @@ end
 
 on[messages.session_rejected] = function(message, state)
   return with(state, {
-    refused = true, opening = NONE, input_value = "",
+    refused = true, opening = NONE,
     popup = {
       variant = "error", body = message.message,
       title = state.opening.startup and "Startup resume failed" or "Session switch failed",
