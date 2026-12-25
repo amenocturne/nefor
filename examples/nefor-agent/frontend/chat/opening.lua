@@ -79,14 +79,13 @@ local function input_without_session(message, state)
     return quit.reset(state), {}
   end
   if kind == "input.changed" then return nil end
-  if opening then return state, {} end
-  if state.session_id and not state.broken then return nil end
+  if not opening and state.session_id and not state.broken then return nil end
 
   local command = kind == "input.submit" and slash.parse(message.value)
   if kind == "key.ctrl_c" then return ctrl_c(message, state) end
   if kind == "key.ctrl_d" or QUIT[command] then return state, { { kind = "exit" } } end
   local answers_popup = state.popup and kind:match("^key%.")
-  if state.refused and (RETRY[command] or answers_popup) then return nil end
+  if not opening and state.refused and (RETRY[command] or answers_popup) then return nil end
   return state, {}
 end
 

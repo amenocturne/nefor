@@ -362,7 +362,17 @@ do -- before the session opens the person can only type and quit, and sees what 
   chat.hears { kind = "frontend.waiting_for", names = {} }
   assert(not chat.screen():find("[waiting for", 1, true))
   eq({ chat.state.input_value, chat.sends("draft") }, { "draft", { "chat.input.submit" } })
-  eq(T.open({ operation = "new" }).press("ctrl_d"), {}, "the next nefor is already coming")
+end
+
+do -- also before a session opens after /new, and there is nothing to stop yet
+  local function opening() return T.open { operation = "new", request_id = "r" } end
+  eq(opening().press("ctrl_d"), { "exit" })
+  eq(opening().sends("/quit"), { "exit" })
+  local chat = opening()
+  eq(chat.press("ctrl_c"), {})
+  chat.wait(500)
+  chat.shows("Press Ctrl+C twice to exit")
+  eq(chat.press("ctrl_c"), { "exit" })
 end
 
 do -- /new and /resume leave for another nefor. When it can't have the session, this one goes on
