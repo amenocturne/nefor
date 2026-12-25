@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 set -eu
 
+# A push from a linked worktree sets GIT_DIR, and then the repositories that tests make for
+# themselves would be this one.
+unset $(git rev-parse --local-env-vars)
+
 echo "pre-push: running clippy..."
 cargo clippy --workspace --all-targets -- -D warnings
 
