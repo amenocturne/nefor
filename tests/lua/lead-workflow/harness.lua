@@ -263,13 +263,13 @@ end
 
 -- === A new session ===
 
-T.MODEL = { provider = "provider", model = "model" }
+T.MODELS = { profiles = { current = { provider = "provider", model = "model" } } }
 
 function T.options(extra)
   local options = {
     tool_gate = "tool-gate", sessions_root = T.sessions_root,
     current_session_id = function() return T.session_id end,
-    resolve_model_snapshot = function() return T.MODEL end,
+    resolve_model_snapshot = function() return T.MODELS end,
     decide_capability = function() return "safe" end,
     max_result_bytes = 32 * 1024,
   }

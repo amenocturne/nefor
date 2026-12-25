@@ -259,7 +259,6 @@ local function new(options)
     finish_after_flush = finish_after_flush,
     producer_id = function() return producer_id end,
     current_id = function() return session_id end,
-    current_path = function() return path end,
   }
 end
 

@@ -76,8 +76,7 @@ end
 
 local loaded = {} -- by what it answers
 function loaded.initialize(answer)
-  local model = { provider = "gpt", model = "gpt-test" }
-  local snapshot = { provider = model.provider, model = model.model, profiles = { worker = model } }
+  local snapshot = { profiles = { worker = { provider = "gpt", model = "gpt-test" } } }
   emit { kind = "mag.execute", id = "execute", run_id = "pressure", run_name = "pressure", session_id = "test-session",
     principal = "lead", artifact = answer.artifact, model_snapshot = snapshot }
 end

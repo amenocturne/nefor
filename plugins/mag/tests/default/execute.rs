@@ -8,8 +8,8 @@ use crate::program::{Event, Mag};
 const LEAD: &str = "lead";
 const WORKFLOWS: &str = "lead-workflow";
 
-fn model() -> Value {
-    json!({"provider": "mock", "model": "mock"})
+fn models() -> Value {
+    json!({"profiles": {"current": {"provider": "mock", "model": "mock"}}})
 }
 
 /// The first line of a run that `from` has asked for, and the work it begins with.
@@ -25,9 +25,9 @@ fn begun(mag: &Mag, from: &str, run: &str, fields: Value) -> Result<(Event, Even
 #[test]
 fn a_run_acts_as_whom_its_source_may_act() {
     let mag = mag();
-    let model = model();
-    let lead = json!({"principal": "lead", "conversation_id": "talk", "model_snapshot": model});
-    let subagent = json!({"principal": "subagent", "model_snapshot": model, "parent_run_id": "turn",
+    let models = models();
+    let lead = json!({"principal": "lead", "conversation_id": "talk", "model_snapshot": models});
+    let subagent = json!({"principal": "subagent", "model_snapshot": models, "parent_run_id": "turn",
         "run_name": "the workflow"});
 
     let (run, work) = begun(&mag, LEAD, "turn", lead.clone()).unwrap();
@@ -39,7 +39,7 @@ fn a_run_acts_as_whom_its_source_may_act() {
     assert_eq!(
         work["context"],
         json!({"scope": "r1", "session_id": "mock-session",
-        "conversation_id": "talk", "principal": "lead", "model_snapshot": model})
+        "conversation_id": "talk", "principal": "lead", "model_snapshot": models})
     );
 
     let (run, work) = begun(&mag, WORKFLOWS, "child", subagent.clone()).unwrap();

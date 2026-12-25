@@ -139,7 +139,10 @@ return function(root, packages, programs, settings, providers, launch, sessions)
     agent_folder = agent.workflows.agent_folder,
     -- What an agent hears of a project when it begins to work there.
     project_notice = skills_of_project or function() end,
-    model_settings = snapshot,
+    model_settings = function(model)
+      local found, problem = snapshot(model)
+      return found and found.profiles.current, problem
+    end,
     -- What was asked for on the command line wins over what a saved session had.
     chosen_at_start = {
       provider = launch.model and settings.provider, model = launch.model, reasoning_effort = launch.effort,

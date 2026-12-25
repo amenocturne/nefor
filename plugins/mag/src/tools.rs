@@ -89,14 +89,8 @@ impl ToolCalls {
             return Err("Tool gate unavailable");
         }
         let id = text(body, "id");
-        let name = body.get("name").or_else(|| request.get("name"));
-        let args = match request.get("args") {
-            Some(args @ Value::Object(_)) => args.clone(),
-            _ => Value::Object(request.clone()),
-        };
         let mut call = Body::new();
         call.insert("kind".into(), json!(format!("{}.tool.invoke", self.gate)));
-        call.insert("args".into(), args);
         let fields = [
             ("id", body.get("id").filter(|id| id.is_string())),
             ("from", body.get("from").filter(|from| from.is_string())),
@@ -104,7 +98,8 @@ impl ToolCalls {
                 "invocation",
                 body.get("invocation").filter(|call| call.is_object()),
             ),
-            ("name", name.filter(|name| name.is_string())),
+            ("name", body.get("name").filter(|name| name.is_string())),
+            ("args", request.get("args")),
             ("allowlist", request.get("allowlist")),
             ("approval_policy", request.get("approval_policy")),
         ];

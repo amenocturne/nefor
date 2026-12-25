@@ -58,11 +58,4 @@ function M.install(rows)
   M.installed = true
 end
 
--- For tests that start actors one after another.
-function M._reset()
-  M.saved = nil
-  M.actors = {}
-  M.installed = false
-end
-
 return M

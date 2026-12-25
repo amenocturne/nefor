@@ -6,6 +6,7 @@ local protocol = require("nefor.session_protocol")
 local data = nefor.fs.data_root()
 local sessions = assert(require("libs.sessions").new { root = data .. "/sessions" })
 local opened_id
+local function session_file() return data .. "/sessions/" .. opened_id .. ".jsonl" end
 
 -- The peer's stdin/stdout is not itself the canonical bus. Publish just
 -- the second line, unchanged, through the same admission used by wrappers.
@@ -17,7 +18,7 @@ local function receive(line)
       assert(line == "private ingress")
     else
       assert(received == 2)
-      assert(not nefor.fs.exists(sessions.current_path()), "startup traffic created a file")
+      assert(not nefor.fs.exists(session_file()), "startup traffic created a file")
       nefor.engine.send(line)
       emit("fixture", nil, { kind = "action.request", id = "durable-action" })
       emit("fixture", nil, { kind = "sessions.new_request" })
@@ -55,7 +56,7 @@ runtime.spawn {
       assert(event.decoded.type == "event" and event.decoded.from == "sessions")
       assert(event.body.producer_id == sessions.producer_id() and event.body.session_id == opened_id and sessions.current_id() == opened_id)
       assert(event.body.request_id == "first-input" and not event.body.error)
-      local file = assert(io.open(sessions.current_path(), "r"))
+      local file = assert(io.open(session_file(), "r"))
       local text = assert(file:read("*a"))
       assert(file:close())
       assert(text:find("first%-input") and text:find("fixture%.earliest"))

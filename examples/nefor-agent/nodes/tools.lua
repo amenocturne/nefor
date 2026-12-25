@@ -30,7 +30,7 @@ local function request(node, call, asked)
   local id, policy = run.scope .. "/tool:" .. uuid(), config.tool_approval_policy.constructor
   return tool.invoke {
     id = id, from = node.node_id, name = call.name,
-    args = { name = call.name, args = call.arguments, allowlist = config.tools, approval_policy = policy,
+    args = { args = call.arguments, allowlist = config.tools, approval_policy = policy,
       file_continuation = FILE_TOOLS[call.name] },
     invocation = {
       session_id = run.session_id, run_id = node.run_id, run_scope = run.scope, actor_id = node.node_id,

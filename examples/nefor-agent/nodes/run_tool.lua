@@ -20,7 +20,7 @@ local function request(firing, policy, call, index)
   local id = run.scope .. "/tool:" .. uuid()
   return tool.invoke {
     id = id, from = firing.node_id, name = call.name,
-    args = { name = call.name, args = call.args, allowlist = params.tools, approval_policy = policy,
+    args = { args = call.args, allowlist = params.tools, approval_policy = policy,
       file_continuation = files[call.name] },
     invocation = {
       session_id = run.session_id, run_id = firing.run_id, run_scope = run.scope,

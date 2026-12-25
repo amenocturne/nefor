@@ -67,7 +67,7 @@ do -- what MAG is asked to run, and for whom
   eq(execute.session_id, T.session_id)
   eq(execute.invocation_label, "nested/deep/graph-name.mag")
   eq(execute.run_name, "nested-deep-graph-na", "a name of at most 20 bytes")
-  T.same(execute.model_snapshot, T.MODEL)
+  T.same(execute.model_snapshot, T.MODELS)
   eq(T.apply("плагины/граф.mag").execute.run_name, "плагины-гр", "it isn't cut inside a character")
 end
 
@@ -79,31 +79,28 @@ do -- the model is the one in use now; without a usable one nothing starts
   eq(asked.model, "chosen")
   eq(call.result().error, "mag apply: model snapshot resolver failed: choose a model")
 
-  T.fresh { resolve_model_snapshot = function() return { provider = "p", model = "" } end }
+  T.fresh { resolve_model_snapshot = function() return { profiles = { current = { provider = "p", model = "" } } } end }
   call = T.apply("a.mag")
-  eq(call.result().error, "mag apply: invalid model snapshot: model snapshot model must be a non-empty string")
+  eq(call.result().error, 'mag apply: invalid model snapshot: model snapshot profile "current" model must be a non-empty string')
   eq(call.execute, nil)
 
   local copy = require("nefor.model_snapshot").copy
-  local good = { provider = "p", model = "m", reasoning_effort = "low", provider_options = { tier = "fast" },
-    profiles = { small = { provider = "p", model = "s", provider_options = { tier = "fast" } } } }
+  local function small(model) return { profiles = { small = model } } end
+  local good = small { provider = "p", model = "s", reasoning_effort = "low", provider_options = { tier = "fast" } }
   local kept = copy(good)
-  good.provider_options.tier, good.profiles.small.provider_options.tier = "slow", "slow"
-  eq(kept.profiles.small.model, "s")
-  T.same({ kept.provider_options.tier, kept.profiles.small.provider_options.tier }, { "fast", "fast" })
-  for problem, change in pairs {
-    ["provider must be a non-empty string"] = { provider = "" },
-    ["reasoning_effort must be a non-empty string when present"] = { reasoning_effort = "" },
-    ["provider_options must be a JSON object when present"] = { provider_options = { "fast" } },
-    ["model snapshot has unknown field extra"] = { extra = true },
-    ["profiles must be a table when present"] = { profiles = "bad" },
+  T.same(kept, good)
+  good.profiles.small.provider_options.tier = "slow"
+  eq(kept.profiles.small.provider_options.tier, "fast")
+  for problem, wrong in pairs {
+    ["provider must be a non-empty string"] = small { provider = "" },
+    ["reasoning_effort must be a non-empty string when present"] = small { provider = "p", model = "s", reasoning_effort = "" },
+    ["provider_options must be a JSON object when present"] = small { provider = "p", model = "s", provider_options = { "fast" } },
+    ["model snapshot has unknown field provider"] = { provider = "p", profiles = {} },
+    ["profiles must be a table"] = { profiles = "bad" },
     ["profile names must be non-empty strings"] = { profiles = { [""] = {} } },
-    ["model snapshot profile \"small\" has unknown field extra"] = { profiles = { small = { extra = true } } },
+    ["model snapshot profile \"small\" has unknown field extra"] = small { extra = true },
   } do
-    local snapshot = {}
-    for name, value in pairs(good) do snapshot[name] = value end
-    for name, value in pairs(change) do snapshot[name] = value end
-    local _, err = copy(snapshot)
+    local _, err = copy(wrong)
     has(err, problem)
   end
 end

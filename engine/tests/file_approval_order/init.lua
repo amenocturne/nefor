@@ -189,8 +189,7 @@ actor.spawn { name = "test-driver", receive_msg = function(entry)
   elseif b.kind == "mag.loaded" then
     emit { kind = "mag.execute", id = "execute", run_id = "approval-order", run_name = "approval-order",
       session_id = "fixture", principal = "lead", artifact = b.artifact,
-      model_snapshot = { provider = "gpt", model = "gpt-test",
-        profiles = { worker = { provider = "gpt", model = "gpt-test" } } } }
+      model_snapshot = { profiles = { worker = { provider = "gpt", model = "gpt-test" } } } }
   elseif b.kind == "chat.tool.permission_request" then
     witness(b)
     if CASE == "mixed" then

@@ -54,7 +54,8 @@ fn assert_asks(events: &[Event], name: &str, effort: &str, options: &Value) {
 fn a_model_that_is_written_down_is_asked_whatever_the_run_was_started_with() {
     let host = Stage::new();
     let written = r#"Fixed(FixedModel {provider: "written-provider", model: "written-model", reasoning_effort: Option.Some("some-effort")})"#;
-    let snapshot = model("first", "low", json!({"service_tier": "fast"}));
+    let snapshot =
+        json!({"profiles": {"current": model("first", "low", json!({"service_tier": "fast"}))}});
     let events = launch(&host, "run", &agents(written, &["worker"]), &snapshot);
     assert_asks(&events, "written", "some-effort", &json!(null));
 }
@@ -64,9 +65,8 @@ fn a_profile_is_that_of_the_run_for_as_long_as_it_lives() {
     let host = Stage::new();
     let fast = json!({"service_tier": "fast"});
     let snapshot = |name: &str, effort: &str| {
-        let mut snapshot = model("current", "high", json!({"service_tier": "slow"}));
-        snapshot["profiles"] = json!({"fast": model(name, effort, fast.clone())});
-        snapshot
+        json!({"profiles": {"fast": model(name, effort, fast.clone()),
+            "current": model("current", "high", json!({"service_tier": "slow"}))}})
     };
     let profile = r#"Profile("fast")"#;
     let chain = agents(profile, &["worker", "second"]);
@@ -82,8 +82,7 @@ fn a_profile_is_that_of_the_run_for_as_long_as_it_lives() {
 #[test]
 fn a_profile_that_the_run_does_not_have_fails_it() {
     let host = Stage::new();
-    let mut snapshot = model("current", "high", json!({"service_tier": "fast"}));
-    snapshot["profiles"] = json!({"standard": model("standard", "medium", json!(null))});
+    let snapshot = json!({"profiles": {"standard": model("standard", "medium", json!(null))}});
     let missing = agents(r#"Profile("fast")"#, &["worker"]);
     launch(&host, "missing", &missing, &snapshot);
     let failure = host.failure("missing");
@@ -126,8 +125,7 @@ compile(|graph| => add_edges(graph, concat([
 ], map(|way| => edge(worker, way, end, way), ways))))"#,
     )
     .unwrap();
-    let mut snapshot = model("current", "high", json!(null));
-    snapshot["profiles"] = json!({"current": snapshot});
+    let snapshot = json!({"profiles": {"current": model("current", "high", json!(null))}});
     let events = launch(&host, "run", &program, &snapshot);
     assert_asks(&events, "chosen", "low", &json!({}));
 }

@@ -1,6 +1,11 @@
 local json = nefor.json
-local actor = require("core.actor")
 local event = require("core.event")
+
+-- What is installed stays so for as long as the module is loaded.
+local function fresh_actors()
+  package.loaded["core.actor"] = nil
+  return require("core.actor")
+end
 
 local function assert_eq(actual, expected, msg)
   if actual ~= expected then
@@ -41,7 +46,7 @@ do
 end
 
 do
-  local previous_bus = nefor.bus
+  local actor, previous_bus = fresh_actors(), nefor.bus
   local deliver
   nefor.bus = { on_entry = function(handler, start)
     assert_eq(start, 1)
@@ -57,12 +62,12 @@ do
   deliver({ payload = "prefix" }, 1)
   deliver({ payload = "new" }, 2)
   assert_eq(table.concat(seen, ","), "savedprefix,new")
-  actor._reset()
   nefor.bus = previous_bus
 end
 
 -- Each actor gets the handle and callbacks of its own process.
 do
+  local actor = fresh_actors()
   local previous_spawn, previous_bus = nefor.spawn, nefor.bus
   local children, subscriptions = {}, 0
   nefor.spawn = function(options)
@@ -98,7 +103,6 @@ do
   assert_true(not ok and tostring(err):find("missing program", 1, true))
   assert_eq(#actor.actors, 2)
   assert_eq(subscriptions, 2, "failed starts do not subscribe")
-  actor._reset()
   nefor.spawn, nefor.bus = previous_spawn, previous_bus
 end
 

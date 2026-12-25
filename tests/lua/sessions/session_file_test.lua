@@ -44,10 +44,11 @@ local function write(id, text)
   local file <close> = assert(io.open(ROOT .. "/" .. id .. ".jsonl", "w"))
   file:write(text)
 end
+local function current_path() return ROOT .. "/" .. bus.current_id() .. ".jsonl" end
 -- The rows of the file after its first line.
 local function rows()
   local out = {}
-  for line in read(bus.current_path()):gmatch("([^\n]+)\n") do out[#out + 1] = json.decode(line) end
+  for line in read(current_path()):gmatch("([^\n]+)\n") do out[#out + 1] = json.decode(line) end
   eq({ out[1]._session, out[1].session_id }, { true, bus.current_id() })
   table.remove(out, 1)
   return out
@@ -67,7 +68,7 @@ do -- without a prompt there is no file, also not when nefor ends
   assert(nefor.fs.mkdir_p(folder .. "/mag"))
   says("tool-gate", { kind = "tool-gate.hello" })
   eq({ ends() }, { true })
-  eq({ nefor.fs.exists(bus.current_path()), nefor.fs.exists(folder) }, { false, false })
+  eq({ nefor.fs.exists(current_path()), nefor.fs.exists(folder) }, { false, false })
 end
 
 do -- the first prompt saves it with all that came before, byte for byte and in order
@@ -76,7 +77,7 @@ do -- the first prompt saves it with all that came before, byte for byte and in 
   local id = assert(bus.init("asked"))
   eq({ last().kind, last().session_id, last().request_id }, { "sessions.session_start", id, "asked" })
   says("mag", { kind = "for one" }, "nefor-tui")
-  eq(nefor.fs.exists(bus.current_path()), false)
+  eq(nefor.fs.exists(current_path()), false)
   prompt()
   says("lead", { kind = "conversation.fact.append" })
   nefor.engine.send("no JSON")
@@ -94,7 +95,6 @@ do -- each session has a file of its own
   local one = assert(bus.init())
   start()
   assert(bus.init() ~= one)
-  eq(bus.current_path(), ROOT .. "/" .. bus.current_id() .. ".jsonl")
   local none, err = Sessions.new { root = "" }
   eq({ none, err.message }, { nil, "sessions.new: root must not be empty" })
 end
@@ -108,7 +108,7 @@ do -- its rows come back, and what follows is added after them
   says("mag", { kind = "for one" }, "nefor-tui")
   local saved = rows()
   ends()
-  local before = read(bus.current_path())
+  local before = read(current_path())
 
   start()
   says("mag", { kind = "before it opened" })
@@ -118,7 +118,7 @@ do -- its rows come back, and what follows is added after them
   opened.activate("asked")
   eq({ last().kind, last().session_id, last().request_id }, { "sessions.session_start", id, "asked" })
   prompt("second")
-  local after = read(bus.current_path())
+  local after = read(current_path())
   eq(after:sub(1, #before), before)
   local added = kinds()
   eq({ table.unpack(added, #saved + 2) }, { "before it opened", "sessions.session_start", "chat.input.submit" })
@@ -200,6 +200,6 @@ do -- with no prompt there is nothing to save. Only a config that hands its sess
     start { allow_empty_handoff = case.config }
     assert(bus.init())
     eq(flush({ allow_empty_handoff = case.request }, "sessions"), case.problem)
-    eq(nefor.fs.exists(bus.current_path()), false)
+    eq(nefor.fs.exists(current_path()), false)
   end
 end

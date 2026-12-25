@@ -201,9 +201,9 @@ fn a_loop_inside_a_loop_has_all_its_retries_each_time() {
 fn shell_step_carries_authoritative_run_context() {
     let host = Stage::new();
     let expression = r#"nefor.shell.script("command", nefor.shell.ShellScriptParams {script: "printf provenance", cwd: nefor.process.cwd, timeout: nefor.contracts.Timeout.Unlimited})"#;
-    let model = json!({"provider": "mock", "model": "mock"});
+    let models = json!({"profiles": {"current": {"provider": "mock", "model": "mock"}}});
     let about = json!({"run_name": "scout", "session_id": "session-1", "principal": "subagent",
-        "conversation_id": "conversation-1", "model_snapshot": model});
+        "conversation_id": "conversation-1", "model_snapshot": models});
     host.execute("lead-workflow", "run", &program(expression), about)
         .unwrap();
     let events = host.drain();
@@ -212,7 +212,7 @@ fn shell_step_carries_authoritative_run_context() {
     assert_eq!(
         step["context"],
         json!({"scope": "r1", "session_id": "session-1", "principal": "subagent",
-            "conversation_id": "conversation-1", "model_snapshot": model})
+            "conversation_id": "conversation-1", "model_snapshot": models})
     );
 }
 

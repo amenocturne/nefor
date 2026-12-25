@@ -95,7 +95,8 @@ local OPTIONS = {
 --   inputs                   what a program can ask of the config with `host_input`, by name.
 --   project_build            { cache_dir, no_cache }: where MAG keeps the programs it compiled;
 --                            without it, nowhere.
---   resolve_model_snapshot   (selection) -> the provider and model a workflow's agents run with.
+--   resolve_model_snapshot   (selection) -> the models a workflow's agents can use
+--                            (nefor.model_snapshot).
 --   decide_capability        (capability, policy, args) -> `safe`, or `unsure` or
 --                            `denied` and why: what running a command means to this
 --                            config.
@@ -126,13 +127,8 @@ local function new(opts)
   -- === Who calls, and its folder ===
 
   -- MAG stamps the call of an agent with its workflow and its node. The lead's
-  -- own program is `lead`; an agent of a workflow is a `subagent`. A call without
-  -- a stamp is the config's own.
+  -- own program is `lead`; an agent of a workflow is a `subagent`.
   local function caller_of(request)
-    if request.invocation == nil then
-      if not session_id() then return nil, "no active session" end
-      return { principal = "config" }
-    end
     local stamp, reason = invocations.validate(request.invocation)
     if not stamp then return nil, "invalid invocation provenance: " .. reason end
     return { principal = stamp.principal, run_id = stamp.run_id, actor_id = stamp.actor_id,
@@ -152,11 +148,6 @@ local function new(opts)
     return folders.node_workspace(session_id(), run_id, path)
   end
 
-  -- What the config writes is for the lead.
-  local function folder_of(caller)
-    return agent_folder(caller.run_id or lead.RUN, caller.actor_id)
-  end
-
   -- For others: a folder that is there. In it an agent can write whatever its policy is.
   local function made(folder, reason)
     if not folder then return nil, reason end
@@ -168,7 +159,7 @@ local function new(opts)
     local caller, reason = caller_of(call.request)
     if not caller then return call.err(call.name .. ": " .. reason) end
     local folder
-    folder, reason = folder_of(caller)
+    folder, reason = agent_folder(caller.run_id, caller.actor_id)
     if not folder then return call.err(call.name .. ": workspace unavailable: " .. reason) end
     return caller, folder
   end
@@ -567,7 +558,7 @@ local function new(opts)
   -- === Saying how they are doing ===
 
   local function asked_too_soon(caller, about)
-    about = table.concat({ caller.run_id or "", caller.actor_id or "", about }, "/")
+    about = table.concat({ caller.run_id, caller.actor_id, about }, "/")
     local now = os.time()
     for other, at in pairs(asked_at) do
       if now - at >= STATUS_PAUSE_S then asked_at[other] = nil end
@@ -720,7 +711,7 @@ local function new(opts)
     caller_folder = function(request)
       local caller, reason = caller_of(request)
       if not caller then return nil, reason end
-      return made(folder_of(caller))
+      return made(agent_folder(caller.run_id, caller.actor_id))
     end,
     receive_msg = receive_msg,
     read_old = read_old,

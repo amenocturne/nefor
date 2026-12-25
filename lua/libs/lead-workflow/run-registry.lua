@@ -150,7 +150,7 @@ local function denial(code, text)
 end
 
 -- An agent of a workflow is a worker. It reaches the workflows it started. The
--- lead and the config reach all of them. Two workflows made from one program have
+-- lead reaches all of them. Two workflows made from one program have
 -- workers of the same name, so the name alone doesn't say who it is.
 local function is_worker(caller) return caller.principal == "subagent" end
 local function started_by(run, caller)

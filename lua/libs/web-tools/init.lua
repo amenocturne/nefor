@@ -160,7 +160,6 @@ function M.source(provider, client)
       -- Also for a cancelled call: whoever cancelled it waits for its result.
       source.result(call.id, {
         output = found and { text = found.text, results = found.results },
-        provider_state = found and found.encrypted_output and { encrypted_output = found.encrypted_output },
         error = err and (err.code == "cancelled" and "web request cancelled" or err.message),
       })
     end)

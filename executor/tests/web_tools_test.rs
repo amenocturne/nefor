@@ -214,22 +214,20 @@ fn a_call_gets_what_the_client_found_and_what_went_wrong() {
           source.receive { kind = "chatgpt-web.tool.invoke", id = id, name = "web_search", args = { query = "lua" } }
           return asked[#asked]
         end
-        call("found").reply { kind = "completed", text = "", encrypted_output = "opaque",
+        call("found").reply { kind = "completed", text = "",
           results = nefor.json.decode('[{"type":"future_result","future":{"x":1}}]') }
         local found, from = last_result("found")
         assert(from == "chatgpt-web" and found.error == nil)
         assert(found.output.text == "" and found.output.results[1].future.x == 1)
-        assert(found.provider_state.encrypted_output == "opaque")
 
-        call("both").reply({ kind = "failed", text = "Internal Error", encrypted_output = "state" },
+        call("both").reply({ kind = "failed", text = "Internal Error" },
           { code = "failed", message = "web screenshot failed" })
         local both = last_result("both")
         assert(both.error == "web screenshot failed" and both.output.text == "Internal Error")
-        assert(both.provider_state.encrypted_output == "state")
 
         call("failed").reply(nil, { code = "failed", message = "HTTP 403" })
         local failed = last_result("failed")
-        assert(failed.error == "HTTP 403" and failed.output == nil and failed.provider_state == nil)
+        assert(failed.error == "HTTP 403" and failed.output == nil)
 
         local cancelled = call("cancelled")
         source.receive { kind = "chatgpt-web.tool.cancel", id = "cancelled" }

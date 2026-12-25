@@ -78,7 +78,7 @@ A config made from the `starter` of 0.4.0 does not start with this version: prog
 - **MAG no longer says `mag.Unit` when a node has answered.** An edge that only orders two nodes makes `Unit` of the first one's answer.
 - `mag.hello` and `mag.loaded` have no `factories`. `mag.hello` has the contracts of the node types, and both say what the nodes mean for whoever approves a workflow (`factory_approvals`).
 - `params_overlay` of `mag.execute` is gone: a program runs as it was compiled.
-- **Only an agent starts a workflow.** `mag-apply` from an actor of the config is refused.
+- **Only an agent uses the workflow tools.** `mag-apply` and the others refuse a call from an actor of the config.
 - MAG writes no file for each result any more; the session has them. `mag.run_result` and `mag.run_complete` lose `output_path` and `persisted`. A result too long for a model is written once, beside the long outputs of tools, and the text names the file.
 
 ### New

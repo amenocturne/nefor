@@ -1,5 +1,6 @@
--- Which model to use with which settings, as a config says it: { provider, model,
--- reasoning_effort, provider_options }, and `profiles` by name, each with the same fields. A copy stays as it is when the config changes its settings.
+-- Which models the agents of a run can use, as a config says it: `profiles` by name, each
+-- { provider, model, reasoning_effort, provider_options }. A copy stays as it is when the
+-- config changes its settings.
 
 local json_data = require("nefor.json_copy")
 
@@ -41,22 +42,20 @@ end
 -- Returns nil and what is wrong with a snapshot that isn't right.
 function M.copy(snapshot)
   if type(snapshot) ~= "table" then return nil, "model snapshot callback must return a table" end
-  local current = {}
-  for name, value in pairs(snapshot) do
-    if name ~= "profiles" then current[name] = value end
+  for name in pairs(snapshot) do
+    if name ~= "profiles" then return nil, "model snapshot has unknown field " .. tostring(name) end
   end
-  local copy, problem = copy_model(current, "model snapshot")
-  if not copy or snapshot.profiles == nil then return copy, problem end
-  if type(snapshot.profiles) ~= "table" then return nil, "model snapshot profiles must be a table when present" end
-  copy.profiles = {}
+  if type(snapshot.profiles) ~= "table" then return nil, "model snapshot profiles must be a table" end
+  local profiles = {}
   for name, model in pairs(snapshot.profiles) do
     if type(name) ~= "string" or name == "" then
       return nil, "model snapshot profile names must be non-empty strings"
     end
-    copy.profiles[name], problem = copy_model(model, ("model snapshot profile %q"):format(name))
+    local problem
+    profiles[name], problem = copy_model(model, ("model snapshot profile %q"):format(name))
     if problem then return nil, problem end
   end
-  return copy
+  return { profiles = profiles }
 end
 
 return M

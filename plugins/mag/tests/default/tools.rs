@@ -13,7 +13,7 @@ fn mag(files: bool) -> Mag {
 fn call(name: &str) -> Value {
     json!({"kind": "tool.invoke", "id": "call", "from": "worker", "name": name,
         "invocation": {"run_id": "run", "actor_id": "worker", "capability_id": "call"},
-        "args": {"name": name, "args": {"path": "a.txt"}, "allowlist": [name],
+        "args": {"args": {"path": "a.txt"}, "allowlist": [name],
             "approval_policy": "ReadOnly"}})
 }
 
@@ -52,14 +52,13 @@ fn the_gate_gets_a_call_with_all_that_limits_it() {
                 expected,
             );
         }
-        let bare =
-            json!({"kind": "tool.invoke", "id": "call", "args": {"name": "lookup", "word": "x"}});
+        let bare = json!({"kind": "tool.invoke", "id": "call", "name": "lookup", "args": {"args": {"word": "x"}}});
         says(
             &mag,
             "worker",
             bare,
             json!([{"kind": "gate.tool.invoke", "id": "call", "name": "lookup",
-            "args": {"name": "lookup", "word": "x"}}]),
+            "args": {"word": "x"}}]),
         );
     }
     let default = Mag::with(&workers(), &[]);

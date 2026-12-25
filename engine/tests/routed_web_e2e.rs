@@ -387,10 +387,6 @@ fn advertisement_gate_lua_dispatcher_client_and_outer_result_run_cross_process()
         artifact["result"]["output"]["results"][0]["ref_id"],
         "turn11view0"
     );
-    assert_eq!(
-        artifact["result"]["provider_state"]["encrypted_output"],
-        "opaque-screenshot-state"
-    );
     assert!(artifact["result"]["output"].get("type").is_none());
 }
 
