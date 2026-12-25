@@ -8,19 +8,13 @@ const elements = {
   detail: document.querySelector("#session-detail"),
   analyze: document.querySelector("#analyze"),
   status: document.querySelector("#analysis-status"),
-  statusLabel: document.querySelector("#status-label"),
-  statusValue: document.querySelector("#status-value"),
-  progress: document.querySelector("#status-progress"),
   error: document.querySelector("#error"),
   results: document.querySelector("#results"),
-  scanTime: document.querySelector("#scan-time"),
   stats: document.querySelector("#stats"),
   categoryStack: document.querySelector("#category-stack"),
   categoryLegend: document.querySelector("#category-legend"),
   kindList: document.querySelector("#kind-list"),
   fieldPanel: document.querySelector("#field-panel"),
-  pairingSection: document.querySelector("#pairing-section"),
-  pairing: document.querySelector("#pairing"),
   largest: document.querySelector("#largest"),
 };
 
@@ -67,7 +61,7 @@ const update = (current, message) => {
     case "analysis-started":
       return { ...current, loading: true, summary: undefined, selectedKind: undefined };
     case "analysis-complete":
-      return { ...current, loading: false, summary: message.summary, selectedKind: message.summary.kinds[0]?.kind };
+      return { ...current, loading: false, summary: message.summary, selectedKind: message.summary.kinds[0]?.name };
     case "analysis-failed":
       return { ...current, loading: false };
     case "kind-selected":
@@ -118,13 +112,14 @@ const renderSessionPicker = () => {
     : `${sessions.length} matching sessions`;
 };
 
+const sum = (weights) => weights.reduce((total, item) => total + item.bytes, 0);
+
 const renderStats = (summary) => {
-  const invalid = summary.invalidOuterRows + summary.invalidPayloadRows;
   const values = [
-    [formatBytes(summary.source.bytes), "file size"],
+    [formatBytes(sum(summary.families)), "file size"],
     [formatCount(summary.rows), "persisted events"],
     [formatCount(summary.kinds.length), "event kinds"],
-    [formatCount(invalid), "invalid records"],
+    [formatCount(summary.unreadable), "unreadable rows"],
   ];
   elements.stats.replaceChildren(...values.map(([value, label]) => {
     const card = element("div", "stat");
@@ -134,19 +129,19 @@ const renderStats = (summary) => {
 };
 
 const renderCategories = (summary) => {
-  const total = summary.categories.reduce((sum, item) => sum + item.rawBytes, 0) || 1;
-  elements.categoryStack.replaceChildren(...summary.categories.map((item, index) => {
+  const total = sum(summary.families) || 1;
+  elements.categoryStack.replaceChildren(...summary.families.map((item, index) => {
     const segment = element("div", "category-segment");
-    segment.style.flexBasis = `${item.rawBytes / total * 100}%`;
+    segment.style.flexBasis = `${item.bytes / total * 100}%`;
     segment.style.background = series[index % series.length];
-    segment.title = `${item.category}: ${formatBytes(item.rawBytes)}`;
+    segment.title = `${item.name}: ${formatBytes(item.bytes)}`;
     return segment;
   }));
-  elements.categoryLegend.replaceChildren(...summary.categories.map((item, index) => {
+  elements.categoryLegend.replaceChildren(...summary.families.map((item, index) => {
     const legend = element("span", "legend-item");
     const swatch = element("span", "swatch");
     swatch.style.background = series[index % series.length];
-    legend.append(swatch, document.createTextNode(`${item.category} · ${formatBytes(item.rawBytes)} · ${(item.rawBytes / total * 100).toFixed(1)}%`));
+    legend.append(swatch, document.createTextNode(`${item.name} · ${formatBytes(item.bytes)} · ${(item.bytes / total * 100).toFixed(1)}%`));
     return legend;
   }));
 };
@@ -158,13 +153,13 @@ const renderFields = (kind) => {
     return;
   }
   const heading = element("div", "field-heading");
-  heading.append(element("code", "", kind.kind), element("span", "muted", `${formatCount(kind.rows)} rows`));
+  heading.append(element("code", "", kind.name), element("span", "muted", `${formatCount(kind.rows)} rows`));
   const list = element("div", "field-list");
   const maximum = kind.fields[0]?.bytes || 1;
   for (const field of kind.fields.slice(0, 14)) {
     const row = element("div");
     const meta = element("div", "field-meta");
-    meta.append(element("code", "", field.field), element("span", "", formatBytes(field.bytes)));
+    meta.append(element("code", "", field.name), element("span", "", formatBytes(field.bytes)));
     const track = element("span", "bar-track");
     const fill = element("span", "bar-fill");
     fill.style.width = `${Math.max(.4, field.bytes / maximum * 100)}%`;
@@ -177,40 +172,21 @@ const renderFields = (kind) => {
 
 const renderKinds = (summary) => {
   const top = summary.kinds.slice(0, 24);
-  const maximum = top[0]?.rawBytes || 1;
+  const maximum = top[0]?.bytes || 1;
   elements.kindList.replaceChildren(...top.map((kind) => {
     const button = element("button", "kind-button");
     button.type = "button";
-    button.dataset.kind = kind.kind;
-    button.setAttribute("aria-pressed", kind.kind === model.selectedKind ? "true" : "false");
+    button.dataset.kind = kind.name;
+    button.setAttribute("aria-pressed", kind.name === model.selectedKind ? "true" : "false");
     const track = element("span", "bar-track");
     const fill = element("span", "bar-fill");
-    fill.style.width = `${Math.max(.4, kind.rawBytes / maximum * 100)}%`;
+    fill.style.width = `${Math.max(.4, kind.bytes / maximum * 100)}%`;
     track.append(fill);
-    button.append(element("code", "", kind.kind), track, element("span", "kind-size", formatBytes(kind.rawBytes)));
-    button.addEventListener("click", () => dispatch({ type: "kind-selected", kind: kind.kind }));
+    button.append(element("code", "", kind.name), track, element("span", "kind-size", formatBytes(kind.bytes)));
+    button.addEventListener("click", () => dispatch({ type: "kind-selected", kind: kind.name }));
     return button;
   }));
-  renderFields(summary.kinds.find((kind) => kind.kind === model.selectedKind));
-};
-
-const renderPairing = (summary) => {
-  const visible = summary.pairing.filter((pair) => pair.leftCount || pair.rightCount);
-  elements.pairingSection.hidden = visible.length === 0;
-  elements.pairing.replaceChildren(...visible.map((pair) => {
-    const card = element("article", "pair-card");
-    const flow = element("div", "pair-flow");
-    const side = (name, count, unique) => {
-      const node = element("div", "pair-side");
-      node.append(element("strong", "", name), element("small", "", `${formatCount(count)} copies · ${formatCount(unique)} distinct values`));
-      return node;
-    };
-    flow.append(side(pair.left, pair.leftCount, pair.leftUnique), element("span", "pair-arrow", "⇄"), side(pair.right, pair.rightCount, pair.rightUnique));
-    const result = element("p", "pair-result");
-    result.append(element("strong", "", `${formatCount(pair.matched)} exact matched occurrences`), document.createTextNode(` carrying ${formatBytes(pair.matchedBytesEachSide)} on each side · ${formatBytes(pair.matchedBytesEachSide * 2)} across the pair.`));
-    card.append(flow, result);
-    return card;
-  }));
+  renderFields(summary.kinds.find((kind) => kind.name === model.selectedKind));
 };
 
 const renderLargest = (summary) => {
@@ -232,11 +208,9 @@ const render = () => {
   const summary = model.summary;
   elements.results.hidden = !summary;
   if (!summary) return;
-  elements.scanTime.textContent = `Analyzed in ${(summary.elapsedMs / 1000).toFixed(1)} s`;
   renderStats(summary);
   renderCategories(summary);
   renderKinds(summary);
-  renderPairing(summary);
   renderLargest(summary);
 };
 
@@ -245,35 +219,15 @@ const setError = (message) => {
   elements.error.textContent = message || "";
 };
 
-const pollJob = async (jobId) => {
-  while (true) {
-    const response = await fetch(`/api/jobs/${encodeURIComponent(jobId)}`);
-    if (!response.ok) throw new Error((await response.json()).error || "Could not read analysis job");
-    const { job } = await response.json();
-    const fraction = job.totalBytes ? Math.min(1, job.bytesRead / job.totalBytes) : 0;
-    elements.status.hidden = false;
-    elements.statusLabel.textContent = job.status === "queued" ? "Waiting for current scan" : `Reading ${formatCount(job.rows)} events`;
-    elements.statusValue.textContent = `${(fraction * 100).toFixed(1)}% · ${formatBytes(job.bytesRead)} / ${formatBytes(job.totalBytes)}`;
-    elements.progress.value = fraction;
-    if (job.status === "complete") return job.summary;
-    if (job.status === "error") throw new Error(job.error || "Analysis failed");
-    await new Promise((resolve) => setTimeout(resolve, 400));
-  }
-};
-
 const analyzeSelected = async () => {
   if (!model.selectedSessionId) return;
   setError();
   dispatch({ type: "analysis-started" });
   elements.status.hidden = false;
-  elements.statusLabel.textContent = "Starting analysis";
-  elements.statusValue.textContent = "0%";
-  elements.progress.value = 0;
   try {
-    const response = await fetch(`/api/sessions/${encodeURIComponent(model.selectedSessionId)}/analyze`, { method: "POST" });
-    const payload = await response.json();
-    if (!response.ok) throw new Error(payload.error || "Could not start analysis");
-    const summary = await pollJob(payload.job.id);
+    const response = await fetch(`/api/sessions/${encodeURIComponent(model.selectedSessionId)}`);
+    if (!response.ok) throw new Error("Could not read the session");
+    const summary = await response.json();
     elements.status.hidden = true;
     dispatch({ type: "analysis-complete", summary });
   } catch (error) {
@@ -296,7 +250,7 @@ const load = async () => {
     const total = payload.sessions.reduce((sum, session) => sum + session.bytes, 0);
     elements.storeTotal.textContent = formatBytes(total);
     elements.storeCount.textContent = `${formatCount(payload.sessions.length)} files`;
-    elements.dataDir.textContent = payload.dataDir;
+    elements.dataDir.textContent = payload.folder;
     dispatch({ type: "sessions-loaded", sessions: payload.sessions });
   } catch (error) {
     setError(error instanceof Error ? error.message : String(error));

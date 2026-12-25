@@ -14,7 +14,7 @@
     <div>
       <p class="eyebrow">Nefor developer tools</p>
       <h1>Session inspector</h1>
-      <p class="lede">See which event families, message fields, previews, and workflow values occupy each session—without retaining raw contents.</p>
+      <p class="lede">See which event families, message fields and workflow values occupy each session—without retaining raw contents.</p>
     </div>
     <div class="store-total" aria-live="polite">
       <span>Session store</span>
@@ -52,13 +52,7 @@
         <p id="session-detail" class="selection-detail">Select a session to inspect.</p>
         <button id="analyze" type="button" disabled>Analyze selected session</button>
       </div>
-      <div id="analysis-status" class="analysis-status" hidden>
-        <div class="status-line">
-          <span id="status-label">Queued</span>
-          <span id="status-value">0%</span>
-        </div>
-        <progress id="status-progress" max="1" value="0"></progress>
-      </div>
+      <p id="analysis-status" class="analysis-status" hidden>Reading the session…</p>
       <p id="error" class="error" role="alert" hidden></p>
     </section>
 
@@ -68,7 +62,6 @@
           <p class="section-number">02</p>
           <h2 id="results-title">Byte anatomy</h2>
         </div>
-        <span id="scan-time" class="muted"></span>
       </div>
 
       <div id="stats" class="stats"></div>
@@ -88,11 +81,6 @@
         </div>
       </div>
 
-      <div id="pairing-section" class="subsection">
-        <h3>Exact mirrored content</h3>
-        <div id="pairing" class="pairing"></div>
-      </div>
-
       <div class="subsection">
         <h3>Largest individual records</h3>
         <div class="table-wrap">
@@ -105,6 +93,6 @@
     </section>
   </main>
 
-  <footer>Localhost only · aggregate sizes and hashes are cached · raw message values are discarded during analysis</footer>
+  <footer>Sizes and names only; what was said stays in the file</footer>
 </body>
 </html>
