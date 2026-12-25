@@ -48,7 +48,6 @@ test = false
 [[test]]
 name = "chatgpt_tools_e2e"
 path = "tests/chatgpt_tools_e2e.rs"
-test = false
 
 [[test]]
 name = "lead_turn"
@@ -63,7 +62,6 @@ test = false
 [[test]]
 name = "structured_provider_e2e"
 path = "tests/structured_provider_e2e.rs"
-test = false
 
 [[test]]
 name = "compaction_bridge"

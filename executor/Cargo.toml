@@ -37,7 +37,6 @@ mag = { workspace = true }
 [[test]]
 name = "example_lead_workflow_test"
 path = "tests/example_lead_workflow_test.rs"
-test = false
 
 [lints]
 workspace = true
@@ -49,7 +48,6 @@ path = "../examples/nefor-agent/tests/example_startup_test.rs"
 [[test]]
 name = "example_sessions_test"
 path = "../engine/tests/example_sessions_test.rs"
-test = false
 
 [[test]]
 name = "agentic_cli_mock_e2e"
