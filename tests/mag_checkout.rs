@@ -8,6 +8,12 @@ use std::{
 pub(crate) fn root() -> &'static Path {
     static ROOT: OnceLock<PathBuf> = OnceLock::new();
     ROOT.get_or_init(|| {
+        // The recipes find it before any test runs. On macOS a program that another test starts
+        // just when this one asks Cargo can inherit the pipe for the answer and keep it open, and
+        // then the answer never ends.
+        if let Some(found) = std::env::var_os("NEFOR_TEST_MAG_DIR") {
+            return found.into();
+        }
         // A host build need not cache crates for other platforms.
         let host = Command::new("rustc")
             .current_dir(env!("CARGO_MANIFEST_DIR"))

@@ -113,14 +113,12 @@ fn prepare() -> Result<PathBuf, String> {
     Ok(folder)
 }
 
-/// Asking Cargo where MAG is takes a while, so it is asked once.
-fn mag() -> PathBuf {
-    env::var_os(MAG).map_or_else(|| mag_checkout::root().to_owned(), PathBuf::from)
-}
-
 /// What the process that starts a test (deadline.rs) hands to it.
 pub(super) fn prepared_environment() -> [(&'static str, PathBuf); 2] {
-    [(PREPARED, prepared().to_owned()), (MAG, mag())]
+    [
+        (PREPARED, prepared().to_owned()),
+        (MAG, mag_checkout::root().to_owned()),
+    ]
 }
 
 /// A folder with nothing in it but what nefor and the test put there. nefor is started in it as
@@ -269,7 +267,7 @@ impl Nefor {
             // The checkout around all this is not the project of the test.
             .env("GIT_CEILING_DIRECTORIES", self.folder.parent().unwrap())
             .env("OPENAI_PROVIDER_API_KEY", "offline-sentinel")
-            .env(MAG, mag())
+            .env(MAG, mag_checkout::root())
             .env("NEFOR_MOCK_PROVIDER_SCRIPT", self.path("model.lua"))
             .env(
                 "NEFOR_TEST_EXAMPLE_FIXTURE",

@@ -13,6 +13,7 @@
 // run several of these commands at a time, run `build` first and the others with NEFOR_TESTS_BUILT=1:
 // they run what it built, without Cargo.
 import { basename, dirname } from "node:path";
+import { magCheckout } from "./example-package-fixtures.ts";
 import { print, runIsolated, stopped } from "./run-isolated.ts";
 
 type Test = { name: string; command: string[]; cwd: string; slow: boolean };
@@ -106,6 +107,7 @@ if (what === "build") {
   process.exit();
 }
 
+process.env.NEFOR_TEST_MAG_DIR ??= magCheckout(process.cwd()); // For tests/mag_checkout.rs.
 const tests = select(built).sort((a, b) => a.name < b.name ? -1 : 1);
 const failed: string[] = [];
 let stop = false;

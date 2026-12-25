@@ -83,6 +83,7 @@ export async function runIsolated({ command, limitSeconds, onOutput, cwd }: Task
     stdin: "ignore",
     stdout: "pipe",
     stderr: "pipe",
+    env: process.env, // Without it Bun leaves out what the script itself has set.
     cwd,
   });
 
