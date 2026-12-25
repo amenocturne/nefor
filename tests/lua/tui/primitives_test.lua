@@ -17,6 +17,13 @@ assert(nefor.json.is_array(column.children[1].children), "no children are an emp
 local spans = tui.spans { spans = { { text = "one" }, nil, { text = "three", bold = true } } }
 assert(#spans.spans == 2 and spans.spans[2].bold)
 
+local popup = require("libs.tui.widget.popup").view {
+  title = "Title", scroll_key = "body", width = 50, height = 50, children = { tui.text { content = "text" } },
+}
+local frame = popup.child.children[2]
+assert(frame.children[2].children[2].child.content == "Title")
+assert(frame.key and frame.selectable, "a drag on the title selects it, and not what is behind the popup")
+
 local chat = require("libs.tui.widget.chat")
 local total, calls = 240, 0
 local entries = {}
