@@ -202,6 +202,7 @@ do -- commands: Enter runs the one under the cursor
   for _, row in ipairs { "Ctrl+B       toggle sidebar", "Esc Esc Esc", "x/X terminate one/all", "Home / End   jump to top / bottom", "/compact" } do
     chat.shows(row)
   end
+  chat.shows("(Esc to close)")
   chat.press("escape")
   chat.sends("/nothing")
   chat.shows("Unknown command /nothing")

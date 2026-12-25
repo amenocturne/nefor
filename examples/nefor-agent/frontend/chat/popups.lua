@@ -42,7 +42,7 @@ end
 function views.help(_state, _popup, help)
   return {
     title = "── help ──", style = STYLE.popup, width = "60%", height = "60%",
-    children = { text(help(), nil, "word"), text("(Esc / Q / Enter to close)", STYLE.status_dim, "word") },
+    children = { text(help(), nil, "word"), text("(Esc to close)", STYLE.status_dim, "word") },
   }
 end
 
