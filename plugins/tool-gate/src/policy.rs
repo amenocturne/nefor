@@ -20,7 +20,7 @@ pub(crate) enum Mode {
 impl Mode {
     pub(crate) fn parse(name: &str) -> Option<Self> {
         match name {
-            "safe" | "normal" => Some(Self::Safe),
+            "safe" => Some(Self::Safe),
             "auto" => Some(Self::Auto),
             "yolo" => Some(Self::Yolo),
             _ => None,

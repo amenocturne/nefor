@@ -161,7 +161,7 @@ local function tools_registered(msg, state)
 end
 
 local function permission_mode_changed(msg, state)
-  return with(state, { gate_mode = msg.mode == "normal" and "safe" or msg.mode }), {}
+  return with(state, { gate_mode = msg.mode }), {}
 end
 
 -- === Workflows ===

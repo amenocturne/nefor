@@ -16,6 +16,7 @@ A config made from the `starter` of 0.4.0 does not start with this version: prog
 - **The tools have changed.** `mag` is `mag-apply`, `graph-status` is `mag-status` and `terminate-graph` is `mag-terminate`. `edit_file` is `write_file` with an `old_string`. `bash` is a step of a workflow, `nefor.shell` or `nefor.process`. `mag-eval`, `write-review`, `submit-plan`, `python-read`, `list_dir`, `search_text` and `instructions` are gone. `discover_instruction_files` has no `unread_only`.
 - **Tools of your own** go into `tools.lua`, and the actor that has them is called `own-tools`.
 - **Chat commands:** `/mode`, `/approve`, `/reject` and `/debug` are gone. A workflow is approved as a whole before it starts.
+- **The permission mode `normal` is gone:** it was an old name for `safe`.
 - `NEFOR_STARTER_CHAT_DIR`, `NEFOR_STARTER_CONFIG_DIR`, `NEFOR_PLUGIN_DIR`, `NEFOR_USE_REPO_PLUGIN_BINS` and `NEFOR_READ_IMAGE_DEBUG_DIR` do nothing any more. `NEFOR_DEV_DIR` names a checkout of nefor to use.
 
 ### What breaks: the command line

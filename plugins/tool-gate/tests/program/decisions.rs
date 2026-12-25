@@ -126,15 +126,8 @@ fn a_tool_denied_on_the_command_line_runs_only_where_a_denied_call_does() {
 #[test]
 fn a_mode_is_announced_each_time_it_is_set_and_an_unknown_one_is_ignored() {
     let mut gate = Gate::with_tools(&[]);
-    for (mode, announced) in [
-        ("yolo", "yolo"),
-        ("auto", "auto"),
-        ("auto", "auto"),
-        ("safe", "safe"),
-        ("yolo", "yolo"),
-        ("normal", "safe"),
-    ] {
-        assert_eq!(gate.set_mode(mode), [mode_changed(announced)]);
+    for mode in ["yolo", "auto", "auto", "safe", "yolo"] {
+        assert_eq!(gate.set_mode(mode), [mode_changed(mode)]);
     }
     assert!(gate.set_mode("wat").is_empty());
 }
