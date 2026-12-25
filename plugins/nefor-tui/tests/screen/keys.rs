@@ -12,7 +12,10 @@ fn a_key_has_the_same_name_in_every_terminal() {
         // A terminal sends a capital with or without having applied shift.
         ("shift+a", "key.A"),
         ("shift+A", "key.A"),
+        // Some have a code of its own for shift+tab.
         ("shift+tab", "key.shift_tab"),
+        ("shift+backtab", "key.shift_tab"),
+        ("backtab", "key.shift_tab"),
         ("alt+right", "key.alt_right"),
         // In a chord the case says only that shift or caps lock was on.
         ("ctrl+b", "key.ctrl_b"),

@@ -125,6 +125,10 @@ do -- while the sidebar has the keys, the input says how to come back
   eq({ chat.widget("input").focused, chat.widget("input").placeholder }, { false, "— Tab to return" })
   chat.press("tab")
   eq(chat.widget("input").focused, true)
+  chat.press("shift_tab")
+  eq(chat.widget("input").focused, false)
+  chat.press("shift_tab")
+  eq(chat.widget("input").focused, true)
 end
 
 -- === Completion ===

@@ -119,6 +119,7 @@ fn key_event(key: &str) -> KeyEvent {
         "space" => KeyCode::Char(' '),
         "enter" => KeyCode::Enter,
         "tab" => KeyCode::Tab,
+        "backtab" => KeyCode::BackTab,
         "escape" => KeyCode::Esc,
         "backspace" => KeyCode::Backspace,
         "delete" => KeyCode::Delete,

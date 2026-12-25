@@ -25,6 +25,11 @@ pub(crate) fn with_shift_applied(key: KeyEvent) -> KeyEvent {
 pub(crate) fn name(key: KeyEvent) -> Option<String> {
     let mut held = key.modifiers;
     let name = match key.code {
+        // Most terminals have a code of its own for shift+tab.
+        KeyCode::BackTab => {
+            held |= KeyModifiers::SHIFT;
+            "tab".to_owned()
+        }
         KeyCode::Char(' ') => "space".to_owned(),
         KeyCode::Char(ch) if !held.intersects(CHORD) => {
             // The letter itself says that shift is held.
@@ -53,7 +58,6 @@ fn name_of(code: KeyCode) -> Option<&'static str> {
     Some(match code {
         KeyCode::Enter => "enter",
         KeyCode::Tab => "tab",
-        KeyCode::BackTab => "backtab",
         KeyCode::Backspace => "backspace",
         KeyCode::Esc => "escape",
         KeyCode::Left => "left",

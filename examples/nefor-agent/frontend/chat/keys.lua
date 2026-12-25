@@ -58,7 +58,7 @@ local always = {
   } },
   { on = { "key.ctrl_b" }, run = sidebar.toggle, help = { { "Ctrl+B", "toggle sidebar" } } },
   { on = { "key.tab", "key.shift_tab" }, run = sidebar.toggle_focus,
-    help = { { "Tab", "focus sidebar ↔ prompt" } } },
+    help = { { "Tab", "focus sidebar ↔ prompt; Shift+Tab does the same" } } },
   { on = { "key.ctrl_o" }, run = toggle_details,
     help = { { "Ctrl+O", "expand/collapse tool calls + reasoning" } } },
   { on = { "key.ctrl_r" }, run = toggle_raw, help = { { "Ctrl+R", "reveal raw for latest expanded tool" } } },
