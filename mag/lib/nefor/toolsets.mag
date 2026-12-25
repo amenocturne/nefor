@@ -40,7 +40,10 @@ let read_only = toolset("read_only")
 let general = toolset("general")
 
 let starts_workflows: Option<String> = if not(contains(keys(manifest), "starts_workflows")) then {
-  fail(["nefor/toolsets.json does not state 'starts_workflows': the name of the tool that starts a workflow, or null when there is none"])
+  fail([str(
+    "nefor/toolsets.json does not state 'starts_workflows': the name of the tool that starts",
+    " a workflow, or null when there is none",
+  )])
 } else {
   let name = get(manifest, "starts_workflows")
   if canonical(name) == canonical(nil) then Option.None else Option.Some((name: String))

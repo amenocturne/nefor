@@ -55,7 +55,8 @@ let onward: fn(StoredBoundary, List<Flow>) -> StoredBoundary = |from, ways| => {
     |leaf| => map(|way| => assoc(leaf, "steps", way.steps), extend(leaf.steps)),
     from.leaves,
   )
-  assoc(assoc(from, "leaves", leaves), "through", flat_map(|way| => extend(way.steps), from.through))
+  let through = flat_map(|way| => extend(way.steps), from.through)
+  assoc(assoc(from, "leaves", leaves), "through", through)
 }
 
 // The ports behind 'to', for values that come on each of these ways.

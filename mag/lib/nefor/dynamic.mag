@@ -1,10 +1,13 @@
 // Collections that come item by item while the workflow runs: a node that works on
 // each item, and one that waits for them all.
 import core.map.{}
-import nefor.basics.{==, any, distinct, flatten, is_empty, type_name, type_of}
+import nefor.basics.{==, any, distinct, is_empty, type_name, type_of}
 import nefor.contracts.{ProviderInput}
-import nefor.graph.{Actor, Node, actor, actor_of, connect, node, port, single, store_node, store_port}
-import nefor.graph.check.{conflicts, wiring_problems}
+import nefor.graph.{
+  Actor, Node, Route, actor, actor_of, connect, node, port, single, store_node, store_port
+}
+import nefor.graph.check.{conflicts, first_found, wiring_problems}
+import nefor.graph.feedback.{feedback_problems}
 import nefor.graph.steps.{pack_as, with_paths}
 import nefor.mag.{
   ActorReferenceRelocation, DeltaTemplate, Expression, LocalActorRef, PathSegment, ProgramOperation,
@@ -105,21 +108,11 @@ let copy_for_each<I, O>: fn(String, Node<I, O>, StoredPort, StoredPort) -> Progr
       expressions: concat(copy_expressions<I>(), flat_map(id_expressions, ids)),
       template: DeltaTemplate {
         actors: map(|one| => template_actor(one, bindings(one)), copied.actors),
-        routes: concat(
-          map(
-            |route| => TemplateRoute {
-              from: copied_port(route.from),
-              to: copied_port(route.to),
-              transforms: with_paths(route.transforms),
-            },
-            copied.routes,
-          ),
-          [TemplateRoute {
-            from: copied_port(store_port(place.output)),
-            to: template_port(TemplateEndpoint.ExistingActorRef(id: actor_of(collect)), collect),
-            transforms: [],
-          }],
-        ),
+        routes: concat(map(template_route, copied.routes), [TemplateRoute {
+          from: copied_port(store_port(place.output)),
+          to: template_port(TemplateEndpoint.ExistingActorRef(id: actor_of(collect)), collect),
+          transforms: [],
+        }]),
         messages: map(
           |leaf| => TemplateMessage {
             to: copied_port(leaf.port),
@@ -158,11 +151,14 @@ let checked_worker<I, O>: fn(String, Node<I, O>) -> Node<I, O> = |traversal, aut
     distinct(authored.nodes),
   )
   let streams = distinct(filter(has_stream, [type_of<I>(), type_of<O>()]))
-  let problems = flatten([
-    map(|one| => str("a worker cannot take or give a stream: ", type_name(one)), streams),
-    if is_empty(worker.operations) then [] else ["a worker cannot have a traverse in it"],
-    conflicts(actors, [], worker.nodes),
-    wiring_problems(actors, routes, worker.input.boundary.leaves, [], worker.output.boundary),
+  let problems = first_found([
+    |_| => map(|one| => str("a worker cannot take or give a stream: ", type_name(one)), streams),
+    |_| => if is_empty(worker.operations) then [] else ["a worker cannot have a traverse in it"],
+    |_| => conflicts(actors, [], worker.nodes),
+    |_| => feedback_problems(actors, routes),
+    |_| => wiring_problems(
+      actors, routes, worker.input.boundary.leaves, [], worker.output.boundary,
+    ),
   ])
   if is_empty(problems) then worker else {
     fail(map(|problem| => str("traverse ", canonical(traversal), ": ", problem), problems))
@@ -191,14 +187,17 @@ let text_capture: fn(String) -> TypedCapture = |text| => TypedCapture {
 // The values that a copy needs of its item. 'copy' is the item's place.
 let copy_expressions<I>: fn() -> List<Expression> = | | => {
   let text = type_id(type_of<String>())
+  let field: fn(String, TypeDescriptor, String) -> Expression = |id, type_, name| =>
+    Expression.Field(id: id, result_type: type_id(type_), record: "trigger", field: name)
+  let copy = ["collection", ":", "index text"]
   [
     Expression.Trigger(id: "trigger", result_type: type_id(type_of<Indexed<I>>())),
-    Expression.Field(id: "item", result_type: type_id(type_of<I>()), record: "trigger", field: "value"),
-    Expression.Field(id: "collection", result_type: text, record: "trigger", field: "collection"),
-    Expression.Field(id: "index", result_type: type_id(type_of<Int>()), record: "trigger", field: "index"),
+    field("item", type_of<I>(), "value"),
+    field("collection", type_of<String>(), "collection"),
+    field("index", type_of<Int>(), "index"),
     Expression.IntToDecimalString(id: "index text", result_type: text, value: "index"),
     Expression.Capture(id: ":", result_type: text, capture: ":"),
-    Expression.ConcatStrings(id: "copy", result_type: text, values: ["collection", ":", "index text"]),
+    Expression.ConcatStrings(id: "copy", result_type: text, values: copy),
   ]
 }
 
@@ -222,6 +221,12 @@ let template_actor: fn(Actor, List<ScalarParameterBinding>) -> TemplateActor = |
     outputs: map(copied_port, one.outputs),
     parameter_bindings: bindings,
   }
+
+let template_route: fn(Route) -> TemplateRoute = |route| => TemplateRoute {
+  from: copied_port(route.from),
+  to: copied_port(route.to),
+  transforms: with_paths(route.transforms),
+}
 
 let copied_port: fn(StoredPort) -> TemplatePort = |one| =>
   template_port(TemplateEndpoint.LocalActorRef(LocalActorRef {slot: actor_of(one)}), one)

@@ -2,12 +2,13 @@
 // that a run is started with.
 import nefor.basics.{is_empty, same, type_of}
 import nefor.graph.{Actor, Delta, Graph, Node, Route, edge, graph as graph_of, output}
-import nefor.graph.check.{graph_problems, wiring_problems}
+import nefor.graph.check.{first_found, graph_problems, unreachable_problems, wiring_problems}
+import nefor.graph.feedback.{feedback_problems}
 import nefor.graph.flat.{flat, start_messages}
 import nefor.graph.steps.{with_paths}
 import nefor.mag.{
-  BoundaryLeaf, Flow, LogicalNode, Message, Modification, ProgramActor, ProgramOperation, ProgramRoute, ResultBoundary,
-  StoredBoundary
+  BoundaryLeaf, Flow, LogicalNode, Message, Modification, ProgramActor, ProgramOperation,
+  ProgramRoute, ResultBoundary, StoredBoundary
 }
 
 type Program {initial: Modification, operations: List<ProgramOperation>}
@@ -26,10 +27,13 @@ let compile: fn(fn(Graph) -> Graph) -> Artifact = |build| => {
     |message| => BoundaryLeaf {port: message.to, steps: message.transforms},
     graph.messages,
   )
-  let checked = sound(
-    wiring_problems(graph.actors, graph.routes, starts, graph.operations, graph.result),
-    graph,
-  )
+  let problems = first_found([
+    // Tools without a way back to their model lead nowhere as well, and this says more.
+    |_| => feedback_problems(graph.actors, graph.routes),
+    |_| => unreachable_problems(built),
+    |_| => wiring_problems(graph.actors, graph.routes, starts, graph.operations, graph.result),
+  ])
+  let checked = sound(problems, graph)
   artifact(ProgramEnvelope {
     format: "nefor.mag",
     version: 4,

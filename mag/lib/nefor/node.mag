@@ -2,8 +2,8 @@
 // its own: what joins the parts are steps on the routes between them.
 import nefor.basics.{type_of}
 import nefor.graph.{
-  Node, Port, Route, StoredNode, boundary, connect, logical_node, passing, port_of, pure, store_node,
-  toward
+  Node, Port, Route, StoredNode, boundary, connect, logical_node, passing, port_of, pure,
+  store_node, toward
 }
 import nefor.graph.steps as steps
 

@@ -102,7 +102,7 @@ impl Graph {
             for actor in &node.members {
                 if !homeless.remove(actor.as_str()) {
                     return Err(format!(
-                        "logical node {path} has actor {actor:?}, which is not new or belongs to another"
+                        "logical node {path} has actor {actor:?}, which belongs to another node already"
                     ));
                 }
             }

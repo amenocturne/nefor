@@ -14,10 +14,14 @@ type NamedNode {backing: StoredNode, in_ports: List<InputPort>, out_ports: List<
 // The names say what of a node each port is: its whole input or output, one
 // constructor of its input, a wire of one of its actors, or a port of a node in it.
 let subgraph<I, O>: fn(Node<I, O>, List<InputPort>, List<OutputPort>) -> NamedNode =
-  |node, in_ports, out_ports| => NamedNode {
-    backing: store_node(node),
-    in_ports: distinct_names(node.id, input_name, map(|port| => own_input(node, port), in_ports)),
-    out_ports: distinct_names(node.id, output_name, map(|port| => own_output(node, port), out_ports)),
+  |node, in_ports, out_ports| => {
+    let entries = map(|port| => own_input(node, port), in_ports)
+    let exits = map(|port| => own_output(node, port), out_ports)
+    NamedNode {
+      backing: store_node(node),
+      in_ports: distinct_names(node.id, input_name, entries),
+      out_ports: distinct_names(node.id, output_name, exits),
+    }
   }
 
 let whole_input<I, O>: fn(String, Node<I, O>) -> InputPort = |name, node| =>
@@ -53,10 +57,13 @@ let distinct_names<P>: fn(String, fn(P) -> String, List<P>) -> List<P> = |node, 
   }
 }
 
+// A port is the whole input or output of its node, or made of ports of its actors.
+// A value that passes a node by has no part that lies in one of them.
 let own_input<I, O>: fn(Node<I, O>, InputPort) -> InputPort = |node, port| => {
   let ports = map(|actor| => actor.input, node.actors)
   let whole = same(port.boundary, node.input.boundary)
-  if or(whole, is_empty(node.output.boundary.through) and lie_in(ports, port.boundary)) then port else {
+  let inner = is_empty(node.output.boundary.through) and lie_in(ports, port.boundary)
+  if or(whole, inner) then port else {
     fail([str("input port ", address(node.id, port.name), " binds outside its node")])
   }
 }
@@ -64,7 +71,8 @@ let own_input<I, O>: fn(Node<I, O>, InputPort) -> InputPort = |node, port| => {
 let own_output<I, O>: fn(Node<I, O>, OutputPort) -> OutputPort = |node, port| => {
   let ports = flat_map(|actor| => actor.outputs, node.actors)
   let whole = same(port.boundary, node.output.boundary)
-  if or(whole, is_empty(port.boundary.through) and lie_in(ports, port.boundary)) then port else {
+  let inner = is_empty(port.boundary.through) and lie_in(ports, port.boundary)
+  if or(whole, inner) then port else {
     fail([str("output port ", address(node.id, port.name), " binds outside its node")])
   }
 }

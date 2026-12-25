@@ -24,13 +24,14 @@ let project: fn(TypeDescriptor, Int) -> Transform = |pair, index| => Transform.P
   index: index,
 })
 
-let slot_of_pair: fn(TypeDescriptor, Int) -> Transform = |pair, slot| => Transform.Assemble(Assembly {
-  inputs: type_components(pair),
-  output: pair,
-  slot: slot,
-  path: [],
-  kind: "product",
-})
+let slot_of_pair: fn(TypeDescriptor, Int) -> Transform = |pair, slot| =>
+  Transform.Assemble(Assembly {
+    inputs: type_components(pair),
+    output: pair,
+    slot: slot,
+    path: [],
+    kind: "product",
+  })
 
 let slot_of_list: fn(List<TypeDescriptor>, Int) -> Transform = |items, slot| =>
   Transform.Assemble(Assembly {
@@ -110,15 +111,16 @@ let assemblies: fn(List<Transform>) -> List<Assembly> = |steps| => flat_map(
 
 // Several products can be on their way to one input. What follows an Assemble
 // says which of them its slot is a part of, so the path is made of that.
-let with_paths: fn(List<Transform>) -> List<Transform> = |steps| => if is_empty(steps) then [] else {
-  let rest = remove_at(steps, 0)
-  let assembly = assemblies([first(steps)])
-  let step = if is_empty(assembly) then first(steps) else {
-    let path = flatten([first(assembly).path, [count(rest)], flat_map(place, rest)])
-    Transform.Assemble(assoc(first(assembly), "path", path))
+let with_paths: fn(List<Transform>) -> List<Transform> = |steps| =>
+  if is_empty(steps) then [] else {
+    let rest = remove_at(steps, 0)
+    let assembly = assemblies([first(steps)])
+    let step = if is_empty(assembly) then first(steps) else {
+      let path = flatten([first(assembly).path, [count(rest)], flat_map(place, rest)])
+      Transform.Assemble(assoc(first(assembly), "path", path))
+    }
+    concat([step], with_paths(rest))
   }
-  concat([step], with_paths(rest))
-}
 
 let place: fn(Transform) -> List<Int> = |step| => match step {
   case Assemble(assembly) => [assembly.slot],

@@ -1,9 +1,12 @@
+// What a model is told and what it reports, for one turn: the prompt or the round
+// of tool results that starts it, the nudges that follow, and how it ended.
 import nefor.wire as wire
 import nefor.contracts as contracts
 
 type PersonNudge {text: String}
-// Keep the raw body separate from its presentation so truncation byte ranges name the result text, not the frame.
-// A result too long for the model's context names the file holding it whole.
+// text is apart from what is written before and after it, because the byte ranges
+// of a truncated result count from its own start. A result too long for the model's
+// context names the file holding it whole.
 type WorkflowResult {
   before: String,
   text: String,

@@ -103,6 +103,17 @@ fn zero_actor_workers_execute_as_isolated_traversal_templates() {
             json!([["alpha", "alpha"], ["beta", "beta"]]),
         ),
         (
+            "pairs-in-a-pair",
+            r#"nefor.workflow.fanout("worker", nefor.workflow.fanout("one", nefor.graph.identity<String>("a"), nefor.graph.identity<String>("b")), nefor.workflow.fanout("two", nefor.graph.identity<String>("c"), nefor.graph.identity<String>("d")))"#,
+            "String",
+            "((String, String), (String, String))",
+            json!(["alpha", "beta"]),
+            json!([
+                [["alpha", "alpha"], ["alpha", "alpha"]],
+                [["beta", "beta"], ["beta", "beta"]]
+            ]),
+        ),
+        (
             "choose",
             r#"nefor.workflow.choose("worker", nefor.graph.identity<String>("left"), nefor.graph.identity<Int>("right"))"#,
             "core.types.Either<String, Int>",

@@ -33,9 +33,9 @@ let output_of: fn(Graph) -> StoredNode = |graph| =>
 // 'graph' has one output, and its roots take Unit.
 let flat: fn(Graph) -> FlatGraph = |graph| => {
   let nodes = nodes_of(graph)
-  let incoming = group_by(|edge| => edge.to.id, graph.edges)
+  let feeds = Feeds {edges: group_by(|edge| => edge.to.id, graph.edges), after: []}
   let joints = flat_map(
-    |edge| => connect(comes_from(incoming, edge), edge.steps, edge.input),
+    |edge| => connect(comes_from(feeds, edge), edge.steps, edge.input),
     graph.edges,
   )
   let routes = distinct(concat(flat_map(|node| => node.routes, nodes), joints))
@@ -46,7 +46,7 @@ let flat: fn(Graph) -> FlatGraph = |graph| => {
     messages: start_messages(starts, map(|route| => route.to, routes)),
     operations: distinct(flat_map(|node| => node.operations, nodes)),
     nodes: distinct(flat_map(|node| => node.nodes, nodes)),
-    result: gives(incoming, output_of(graph)),
+    result: gives(feeds, output_of(graph)),
   }
 }
 
@@ -57,22 +57,30 @@ let start_messages: fn(List<BoundaryLeaf>, List<StoredPort>) -> List<Message> = 
   distinct(map(|leaf| => message(leaf.port, leaf.steps, nil), left))
 }
 
-let comes_from: fn(Map<String, List<Edge>>, Edge) -> StoredBoundary = |incoming, edge| =>
-  if same(edge.output, edge.from.output) then gives(incoming, edge.from) else edge.output
+// The edges to each node, and the nodes already looked at on the way back from the first.
+type Feeds {edges: Map<String, List<Edge>>, after: List<String>}
+
+let comes_from: fn(Feeds, Edge) -> StoredBoundary = |feeds, edge| =>
+  if same(edge.output, edge.from.output) then gives(feeds, edge.from) else edge.output
 
 // What a node gives, with the values of the nodes before it that only pass through.
-let gives: fn(Map<String, List<Edge>>, StoredNode) -> StoredBoundary = |incoming, node| => {
-  let edges = core.map.get_or(incoming, node.id, [])
+let gives: fn(Feeds, StoredNode) -> StoredBoundary = |feeds, node| => {
+  let edges = core.map.get_or(feeds.edges, node.id, [])
   if or(is_empty(node.output.through), is_empty(edges)) then node.output else {
-    let sources = map(
-      |edge| => onward(comes_from(incoming, edge), [Flow {steps: edge.steps}]),
-      edges,
-    )
-    let before = assoc(
-      assoc(node.input, "leaves", flat_map(|source| => source.leaves, sources)),
-      "through",
-      flat_map(|source| => source.through, sources),
-    )
-    passing(before, node.output)
+    if contains(feeds.after, node.id) then {
+      fail([str("nodes ", canonical(feeds.after), " only pass a value around in a circle")])
+    } else {
+      let before = Feeds {edges: feeds.edges, after: concat(feeds.after, [node.id])}
+      let sources = map(
+        |edge| => onward(comes_from(before, edge), [Flow {steps: edge.steps}]),
+        edges,
+      )
+      let given = assoc(
+        assoc(node.input, "leaves", flat_map(|source| => source.leaves, sources)),
+        "through",
+        flat_map(|source| => source.through, sources),
+      )
+      passing(given, node.output)
+    }
   }
 }

@@ -6,7 +6,6 @@ import nefor.basics.{
   ==, contains, distinct, flatten, is_empty, joined, same, type_name, type_of
 }
 import nefor.graph.{Actor, Graph, Route, StoredNode, address}
-import nefor.graph.feedback.{feedback_problems}
 import nefor.graph.flat.{nodes_of, output_of, roots_of}
 import nefor.graph.steps.{assemblies, with_paths}
 import nefor.mag.{
@@ -32,7 +31,6 @@ let graph_problems: fn(Graph) -> List<String> = |graph| => {
     |_| => different("node", |node| => node.id, |_first, _other| => "", nodes),
     |_| => output_problems(graph),
     |_| => flat_map(root_problem, roots_of(graph)),
-    |_| => unreachable_problems(graph),
   ])
 }
 
@@ -165,7 +163,6 @@ let wiring_problems: fn(
     map(|way| => Arrival {to: "the output", steps: way.steps}, result.through),
   ])
   first_found([
-    |_| => feedback_problems(actors, routes),
     |_| => port_problems(actors, given, taken),
     |_| => product_problems(arrivals),
   ])
@@ -194,7 +191,12 @@ let port_problems: fn(List<Actor>, List<StoredPort>, List<StoredPort>) -> List<S
         idle,
       ),
       map(
-        |port| => str("nothing takes the output ", address(port), " of type ", type_name(port.type)),
+        |port| => str(
+          "nothing takes the output ",
+          address(port),
+          " of type ",
+          type_name(port.type),
+        ),
         lost,
       ),
     )

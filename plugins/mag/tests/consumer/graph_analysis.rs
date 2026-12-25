@@ -296,6 +296,12 @@ compile(|_| => graph([
             r#"node "branch" does not lead to the output node"#,
         ),
         (
+            "circle",
+            r#"edge(start, identity<String>("one")), edge(identity<String>("one"), identity<String>("two")),
+               edge(identity<String>("two"), identity<String>("one")), edge(identity<String>("two"), result)"#,
+            r#"nodes ["one","two"] only pass a value around in a circle"#,
+        ),
+        (
             "no-output",
             r#"edge(start, stub("last", text, text))"#,
             "graph needs exactly one output node, but has 0: []",
@@ -304,14 +310,6 @@ compile(|_| => graph([
             "two-outputs",
             r#"edge(start, result), edge(start, output("other"))"#,
             r#"graph needs exactly one output node, but has 2: ["result","other"]"#,
-        ),
-        (
-            "unread-output",
-            r#"edge(start, result), edge(start, {
-                 let first = stub("two-outputs", text, text)
-                 first
-               })"#,
-            r#"node "two-outputs" does not lead to the output node"#,
         ),
     ] {
         let error = error_of(name, edges);

@@ -26,13 +26,27 @@ let loop_problems: fn(Actor, List<Actor>, List<Actor>, List<Route>) -> List<Stri
     let returning = filter(is_tools, results)
     flatten([
       if is_empty(results) then {
-        [str(name, " is missing a tool feedback route; connect its tools' ToolHandle to its Right input, with round_edge or through nudges")]
+        [str(
+          name,
+          " is missing a tool feedback route; connect its tools' ToolHandle to its Right input,",
+          " with round_edge or through nudges",
+        )]
       } else [],
       if int_gt(count(called), 1) then {
-        [str(name, " sends tool_calls to multiple stock executors ", canonical(called), "; keep only one")]
+        [str(
+          name,
+          " sends tool_calls to multiple stock executors ",
+          canonical(called),
+          "; keep only one",
+        )]
       } else [],
       if int_gt(count(returning), 1) then {
-        [str(name, " has multiple tool feedback routes from ", canonical(returning), "; keep only one")]
+        [str(
+          name,
+          " has multiple tool feedback routes from ",
+          canonical(returning),
+          "; keep only one",
+        )]
       } else [],
       flat_map(|actor| => pair_problem(model, actor, called, returning), tools),
       if is_empty(returning) then [] else {

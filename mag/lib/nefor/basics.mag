@@ -18,7 +18,8 @@ let any<T>: fn(fn(T) -> Bool, List<T>) -> Bool = |test, values| =>
 let all<T>: fn(fn(T) -> Bool, List<T>) -> Bool = |test, values| =>
   count(filter(test, values)) == count(values)
 
-let contains<T>: fn(List<T>, T) -> Bool = |values, wanted| => any(|value| => value == wanted, values)
+let contains<T>: fn(List<T>, T) -> Bool = |values, wanted| =>
+  any(|value| => value == wanted, values)
 
 let flatten<T>: fn(List<List<T>>) -> List<T> = |lists| => flat_map(|list| => list, lists)
 
@@ -36,9 +37,10 @@ let distinct<T>: fn(List<T>) -> List<T> = |values| => {
   fold(add, Distinct<T> {seen: core.set.empty(), values: []}, values).values
 }
 
-let joined: fn(String, List<String>) -> String = |separator, parts| => if is_empty(parts) then "" else {
-  fold(|text, part| => str(text, separator, part), first(parts), remove_at(parts, 0))
-}
+let joined: fn(String, List<String>) -> String = |separator, parts| =>
+  if is_empty(parts) then "" else {
+    fold(|text, part| => str(text, separator, part), first(parts), remove_at(parts, 0))
+  }
 
 let type_of<T>: fn() -> TypeDescriptor = | | => type_evidence(type_tag<T>())
 

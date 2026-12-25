@@ -175,7 +175,7 @@ let prompt_model: fn(String, AgentSpec) -> named.NamedNode = |id, spec| => {
     "nefor.model.Prompt",
     "nefor.agent.Result",
   )
-  let node = taking<String, ModelInput, ModelAnswer>([pack_as(type_of<ModelInput>(), "Left")], asked)
+  let node: Node<String, ModelAnswer> = taking([pack_as(type_of<ModelInput>(), "Left")], asked)
   named.subgraph(node, prompt_ports(node, asked), [named.whole_output("answer", node)])
 }
 
