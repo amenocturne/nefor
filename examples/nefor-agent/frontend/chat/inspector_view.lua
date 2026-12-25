@@ -49,6 +49,7 @@ local function size_text(value)
   return ("%.1f KiB"):format(bytes / 1024)
 end
 
+-- Only about as much as fits on a line. Opened, the call shows all of it.
 local function in_one_line(value)
   local line, clipped = utf8_prefix.take((encode(value):gsub("%s+", " ")), 160)
   return clipped and line .. "…" or line

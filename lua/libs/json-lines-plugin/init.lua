@@ -35,7 +35,7 @@ function M.new(opts)
     local value = nefor.json.decode(line)
     if type(value) ~= "table" then
       nefor.log.warn("json-lines-plugin: dropping a line that is not a JSON object",
-        { plugin = name, line = line:sub(1, 200) })
+        { plugin = name, line = line })
       return
     end
     local handled, err = pcall(handle, value)
