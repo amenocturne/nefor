@@ -46,19 +46,19 @@ local ALWAYS_SAFE = {
   Default = { decide = "safe", describe = tool.nothing },
 }
 
--- `run` holds what each tool does, `(args, call)`. A quick workflow is
--- answered within `seconds.quick`; stopping one is given up after `seconds.stop`.
-return function(run, seconds)
+-- `run` holds what each tool does, `(args, call)`. A workflow that ends within
+-- `quick_ms` is the result of its call.
+return function(run, quick_ms)
   return {
     tool.define {
       name = "mag-status",
       description =
-        "Returns the current state of MAG workflow runs: all active runs and recently completed ones, " ..
+        "Returns the current state of MAG workflow runs: all active runs and all that have ended, " ..
         "or a single run when run_id is given. It returns immediately; it doesn't wait for runs and " ..
         "isn't intended for polling.",
       parameters = parameters {
         run_id = { type = "string",
-          description = "Optional graph run id. Omit to list active runs and recent completed summaries." },
+          description = "Optional graph run id. Omit to list all of them." },
       },
       display = display("graph status", RUN_FIELD,
         { kind = "content", fields = { field("state", "result", "$", "structured") } }),
@@ -69,8 +69,7 @@ return function(run, seconds)
       name = "mag-terminate",
       description =
         "Stops one active run, identified by run_id, and returns once the run confirms it has stopped. " ..
-        "The lead isn't told of its end again; a worker that started it still gets its result. If the run doesn't confirm within " ..
-        ("%g"):format(seconds.stop) .. " seconds, an error is returned.",
+        "The lead isn't told of its end again; a worker that started it still gets its result.",
       parameters = parameters({
         run_id = { type = "string",
           description = "Required active graph run id to cancel. No implicit active-run fallback is supported." },
@@ -108,7 +107,7 @@ return function(run, seconds)
       parameters = parameters({ file = file_parameter("Existing ") }, { "file" }),
       validate = file_problem,
       display = display("mag preview", FILE_FIELD, { kind = "content", fields = {
-        field("workflow", "result", "workflow_tree", "text", { max_lines = 120, max_bytes = 12000 }),
+        field("workflow", "result", "workflow_tree", "text"),
       } }, "delayed"),
       permission = "ReadOnly", approval = ALWAYS_SAFE,
       prepare = tool.nothing, execute = run.preview,
@@ -124,7 +123,7 @@ return function(run, seconds)
         "- file only: runs the workflow already in that file.\n\n" ..
         "After a failed validation or compilation the file keeps what was written, so it can be fixed " ..
         "with a selective edit and run again. A run that finishes within " ..
-        ("%g"):format(seconds.quick) .. " seconds returns its output, or its " ..
+        ("%g"):format(quick_ms / 1000) .. " seconds returns its output, or its " ..
         "failure together with the workflow tree. A longer run returns a run_id, the workflow tree, " ..
         "and how its result will reach you.",
       parameters = parameters({
@@ -136,8 +135,7 @@ return function(run, seconds)
       display = display("mag apply", FILE_FIELD, { kind = "receipt", text = "MAG graph applied", fields = {
         field("status", "result", "status", "status", { omit = "missing" }),
         field("run", "result", "run_id", "scalar", { omit = "missing" }),
-        field("workflow", "result", "workflow_tree", "text",
-          { omit = "missing", max_lines = 120, max_bytes = 12000 }),
+        field("workflow", "result", "workflow_tree", "text", { omit = "missing" }),
       } }, "delayed"),
       -- Calling it needs nothing. What the workflow may do is decided by its nodes.
       permission = "ReadOnly",

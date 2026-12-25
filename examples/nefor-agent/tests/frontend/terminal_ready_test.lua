@@ -45,7 +45,7 @@ end
 
 local function setup(empty)
   outputs, shutdowns, reject_write = {}, 0, nil
-  local owner = history.new(64)
+  local owner = history.new()
   local function adopt(entry)
     local row = decode(entry.payload)
     if owner.reads(row.body.kind) then owner.read(row.from, row.body) end

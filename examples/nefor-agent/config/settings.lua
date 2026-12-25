@@ -96,6 +96,13 @@ return {
     answer_corrections = 5,
     classifier_ms = 5000, -- for judging one command; the classifier may load a model first
 
+    -- An agent waits this long for a workflow that it starts. Of a longer one it hears later,
+    -- and can end its turn or do something else until then.
+    quick_workflow_ms = 3000,
+    -- An agent that asks how a workflow is doing, and asks the same again within this time,
+    -- is refused. It hears of the end by itself, and asking all the time costs tokens.
+    status_pause_ms = 60 * 1000,
+
     remembered_prompts = 50, -- for the up arrow, also after a restart
   },
 }

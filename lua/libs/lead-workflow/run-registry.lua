@@ -7,22 +7,17 @@
 --     └──► rejected                                 MAG refused to start it
 --   any of the open ones ──► unknown                MAG is gone
 --
--- A workflow that was stopped ends as `failed` too. Ended workflows are kept
--- up to `limit`. Of older ones only the id stays, so that a question about
--- one says that it is too old and not that there never was one.
+-- A workflow that was stopped ends as `failed` too. All of them are kept.
 local projection = require("nefor.mag_run_projection")
-local valid_handle = require("nefor.terminal_mag").valid_handle
 
 local M = {}
 M.__index = M
 
-function M.new(limit)
+function M.new()
   return setmetatable({
-    limit = limit,
-    runs = {},    -- every one that is kept, by id
-    open = {},    -- those that haven't ended, by id
-    ended = {},   -- those that have, in that order
-    expired = {}, -- the ids of those no longer kept
+    runs = {},  -- every one, by id
+    open = {},  -- those that haven't ended, by id
+    ended = {}, -- those that have, in that order
     started = 0,
   }, M)
 end
@@ -122,10 +117,6 @@ function M:close(run, status, problem)
   run.updated_at = nefor.engine.now()
   self.open[run.run_id] = nil
   self.ended[#self.ended + 1] = run
-  if #self.ended > self.limit then
-    local oldest = table.remove(self.ended, 1)
-    self.runs[oldest.run_id], self.expired[oldest.run_id] = nil, true
-  end
 end
 
 -- What the nodes did, once the workflow has closed: each one's work with how
@@ -162,13 +153,11 @@ function M:find(run_id, caller)
   if is_worker(caller) and caller.run_id == run_id then
     return nil, denial("run_control_self", "an agent cannot control its owning run")
   end
-  if not valid_handle(run_id) then
+  if not run_id:find("^mag%-run%-%w[%w_-]*$") then
     return nil, refusal("run_malformed", "run_id must be a non-empty opaque MAG run handle")
   end
   local run = self.runs[run_id]
-  if not run and self.expired[run_id] then
-    return nil, refusal("run_expired", "the retained terminal outcome has expired; dispatch a new run")
-  elseif not run then
+  if not run then
     return nil, refusal("run_unknown", "no lead-dispatched run is known for this handle")
   elseif is_worker(caller) and not started_by(run, caller) then
     return nil, denial("run_control_unauthorized",

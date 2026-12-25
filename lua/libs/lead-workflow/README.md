@@ -15,7 +15,7 @@ What a model is told about them is in [`tools.lua`](tools.lua).
 
 ## Results
 
-A workflow that ends within a few seconds (`QUICK_S` in `init.lua`) is the result of the
+A workflow that ends within a few seconds (the option `quick_workflow_ms`) is the result of the
 `mag-apply` call. A longer one gives back a `run_id` at once, and its result comes later:
 
 - to the lead as a message, which begins a turn or goes into the one that runs. When the user has

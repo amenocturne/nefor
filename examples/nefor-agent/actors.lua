@@ -93,6 +93,8 @@ return function(root, packages, programs, settings, providers, launch, sessions)
     resolve_model_snapshot = snapshot,
     decide_capability = tools.judge,
     max_result_bytes = settings.limits.result_bytes,
+    quick_workflow_ms = settings.limits.quick_workflow_ms,
+    status_pause_ms = settings.limits.status_pause_ms,
     dependency_module_roots = prompts.module_roots,
     inputs = program_inputs,
     project_build = compiler_cache,

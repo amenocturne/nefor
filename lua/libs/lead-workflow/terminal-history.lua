@@ -4,14 +4,24 @@
 -- and one without a saved end is left out: nobody knows how it ended.
 local graph = require("nefor.graph_protocol")
 local projection = require("nefor.mag_run_projection")
-local terminal_mag = require("nefor.terminal_mag")
 
 local M = {}
 
 local RUN_STATUS = { completed = "completed", failed = "failed", killed = "failed" }
+local SIDEBAR_STATUS = { completed = "success", failed = "failed", killed = "killed" }
 local NODE_STATUS = { completed = "done", failed = "failed", killed = "killed" }
 
-function M.new(limit)
+-- What the sidebar needs of them. It has no use for the actors of the nodes.
+local function sidebar_rows(summaries)
+  local rows = {}
+  for i, summary in ipairs(summaries) do
+    rows[i] = { run_id = summary.run_id, run_name = summary.run_name, nodes = summary.logical_nodes,
+      status = SIDEBAR_STATUS[summary.terminal_status] }
+  end
+  return rows
+end
+
+function M.new()
   local open, ended, started = {}, {}, 0
   local rows_read, waiting = false, nil
 
@@ -24,9 +34,8 @@ function M.new(limit)
       summary = { run_id = body.run_id, run_name = body.run_name } }
   end
 
-  -- A tree that is too large to show is left out whole.
   fold[graph.nodes_declared.kind] = function(body, run)
-    if terminal_mag.can_show(body.nodes) then run.declared = body.nodes end
+    run.declared = body.nodes
   end
 
   fold[graph.actor_spawned.kind] = function(body, run)
@@ -46,7 +55,6 @@ function M.new(limit)
     summary.status, summary.terminal_status = RUN_STATUS[body.status], body.status
     summary.logical_nodes = projection.terminal_outcomes(run.declared, run.actors, body.status)
     ended[#ended + 1] = run
-    if #ended > limit then table.remove(ended, 1) end
   end
 
   local history = {}
@@ -62,20 +70,19 @@ function M.new(limit)
     end
   end
 
-  -- In the order they started. Workflows that ended since then, `newer` of
-  -- them, take the places of the oldest.
-  function history.recent(newer)
-    local list = table.move(ended, math.max(1, #ended - limit + newer + 1), #ended, 1, {})
-    table.sort(list, function(a, b) return a.number < b.number end)
-    for i, run in ipairs(list) do list[i] = run.summary end
-    return list
+  -- In the order they started.
+  function history.ended()
+    table.sort(ended, function(a, b) return a.number < b.number end)
+    local summaries = {}
+    for i, run in ipairs(ended) do summaries[i] = run.summary end
+    return summaries
   end
 
   local function answer()
     if not (rows_read and waiting) then return end
     local receive = waiting
     waiting = nil
-    receive(terminal_mag.project(history.recent(0)))
+    receive(sidebar_rows(history.ended()))
   end
 
   -- Whoever draws the sidebar asks when it has read the saved rows, which can be

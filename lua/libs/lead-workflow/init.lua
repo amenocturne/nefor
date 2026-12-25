@@ -47,17 +47,8 @@ local run_projection = require("nefor.mag_run_projection")
 local SavedRuns = require("libs.lead-workflow.terminal-history")
 local tool = require("libs.tool")
 local tools = require("libs.lead-workflow.tools")
-local utf8_prefix = require("nefor.utf8_prefix")
-local KEPT_RUNS = require("nefor.terminal_mag").limit
 
 local SOURCE = "lead-workflow"
-
--- A workflow that ends within this time is the result of the mag-apply call
--- itself. An extra model turn would take longer than waiting for it.
-local QUICK_S = 3
-local STOP_S = 30
--- Results arrive by themselves, so asking again and again only costs turns.
-local STATUS_PAUSE_S = 60
 
 -- Why a workflow was asked to stop.
 local STOPPED_BY_AGENT = "mag-terminate"
@@ -83,7 +74,7 @@ local OPTIONS = {
   tool_gate = "string", current_session_id = "function", sessions_root = "string",
   dependency_module_roots = "strings?", inputs = "table?", project_build = "table?",
   resolve_model_snapshot = "function", decide_capability = "function",
-  max_result_bytes = "number",
+  max_result_bytes = "number", quick_workflow_ms = "number", status_pause_ms = "number",
 }
 
 -- `opts`:
@@ -102,6 +93,10 @@ local OPTIONS = {
 --                            config.
 --   max_result_bytes         how much of what a workflow returned its agent reads; a longer
 --                            result goes to a file.
+--   quick_workflow_ms        a workflow that ends within this time is the result of its
+--                            mag-apply call: an extra model turn would take longer.
+--   status_pause_ms          how long mag-status refuses the same question again: results
+--                            come by themselves, so asking only costs turns.
 local function new(opts)
   local problem = settings.problem(opts, OPTIONS)
   if problem then
@@ -112,8 +107,8 @@ local function new(opts)
   local session_id, tool_gate = opts.current_session_id, opts.tool_gate
   local module_roots = { table.unpack(opts.dependency_module_roots or {}) }
 
-  local registry = Registry.new(KEPT_RUNS)
-  local saved = SavedRuns.new(KEPT_RUNS)
+  local registry = Registry.new()
+  local saved = SavedRuns.new()
   local compiling = {} -- `{ call, caller, finish, stop_judging }` by the id of the request to MAG
   local asked_at = {}  -- when mag-status last answered, by who asked about what
   local mag_is_gone = false
@@ -122,7 +117,6 @@ local function new(opts)
 
   local function publish(target, body) envelope.emit_as(SOURCE, target, body) end
   local function show(body) publish("nefor-tui", body) end
-  local function after(seconds, callback) nefor.process.after(seconds * 1000, callback) end
 
   -- === Who calls, and its folder ===
 
@@ -310,7 +304,7 @@ local function new(opts)
     local caller, file, program = call.caller, judged.file, judged.program
     local run = registry:add({
       run_id = "mag-run-" .. envelope.uuid_lite(),
-      run_name = utf8_prefix.take(file:gsub("%.mag$", ""):gsub("/", "-"), 20),
+      run_name = (file:gsub("%.mag$", ""):gsub("/", "-")),
       invocation_label = file,
       caller = caller,
       logical_nodes = program.tree,
@@ -328,7 +322,7 @@ local function new(opts)
       artifact = judged.artifact, model_snapshot = model,
     })
     local started = receipt(run, judged.hash)
-    after(QUICK_S, function()
+    nefor.process.after(opts.quick_workflow_ms, function()
       if call.settled() then return end
       run.has_receipt = true
       call.ok(started, { completion_delivery = "async" })
@@ -348,6 +342,8 @@ local function new(opts)
     if not creator or not same_creator(creator, call.creator) then
       return call.err("mag-apply: " .. (reason or "creator changed since assessment"))
     end
+    -- A compiled program takes megabytes, and the call is kept as long as the workflow's record.
+    call.judged = nil
     start(call, judged)
   end
 
@@ -552,9 +548,6 @@ local function new(opts)
     end
     run.stop_calls[#run.stop_calls + 1] = call
     if not run.stopped_for then kill(run, STOPPED_BY_AGENT) end
-    after(STOP_S, function()
-      call.err("mag-terminate: timed out awaiting canonical terminal confirmation for " .. run_id)
-    end)
   end
 
   -- === Saying how they are doing ===
@@ -563,7 +556,7 @@ local function new(opts)
     about = table.concat({ caller.run_id, caller.actor_id, about }, "/")
     local now = os.time()
     for other, at in pairs(asked_at) do
-      if now - at >= STATUS_PAUSE_S then asked_at[other] = nil end
+      if (now - at) * 1000 >= opts.status_pause_ms then asked_at[other] = nil end
     end
     if asked_at[about] then return true end
     asked_at[about] = now
@@ -581,15 +574,16 @@ local function new(opts)
     end
     local about = run_id and "run_id " .. run_id or "all runs"
     if asked_too_soon(caller, about) then
-      return call.err("mag-status blocked for " .. about .. ": you called it less than " .. STATUS_PAUSE_S .. "s ago. "
+      return call.err("mag-status blocked for " .. about .. ": you called it less than "
+        .. ("%g"):format(opts.status_pause_ms / 1000) .. "s ago. "
         .. "Graph results arrive automatically — do not poll. "
         .. "Stop calling mag-status and wait for the result to arrive, or address the user.")
     end
 
-    local earlier = caller.principal == "lead" and saved.recent(#registry.ended) or {}
+    local earlier = caller.principal == "lead" and saved.ended() or {}
     if not run_id then
       local open, ended = registry:reachable(caller)
-      return call.ok { active = open, recent = table.move(ended, 1, #ended, #earlier + 1, earlier) }
+      return call.ok { active = open, ended = table.move(ended, 1, #ended, #earlier + 1, earlier) }
     end
     if run then
       return call.ok { active = registry.open[run_id] ~= nil, run_id = run_id,
@@ -604,7 +598,7 @@ local function new(opts)
   source = tool.source { name = SOURCE, tools = tools({
     status = status, terminate = terminate, write = write, preview = preview,
     prepare = prepare_apply, judge = judge_apply, apply = apply,
-  }, { quick = QUICK_S, stop = STOP_S }) }
+  }, opts.quick_workflow_ms) }
 
   -- === Messages, by who sends them ===
 

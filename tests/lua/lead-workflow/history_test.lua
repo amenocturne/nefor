@@ -3,8 +3,8 @@ local T = dofile(_repo_root .. "/tests/lua/lead-workflow/harness.lua")
 local json = nefor.json
 local eq = T.eq
 
-do -- only those with an end are known, in the order they started, up to the limit
-  local history = require("libs.lead-workflow.terminal-history").new(2)
+do -- only those with an end are known, in the order they started
+  local history = require("libs.lead-workflow.terminal-history").new()
   local function row(from, kind, run_id, body)
     body = body or {}
     body.kind, body.run_id, body.run_name = "mag." .. kind, run_id, run_id
@@ -27,11 +27,12 @@ do -- only those with an end are known, in the order they started, up to the lim
   row("mag", "run_result", "first", { status = "completed", result = "private" })
   row("mag", "run_result", "first", { status = "killed" })
 
-  local first, second = table.unpack(history.recent(0))
-  eq(#history.recent(0), 2)
+  local first, second, third = table.unpack(history.ended())
+  eq(#history.ended(), 3)
   eq(first.run_id, "first")
   eq(first.terminal_status, "completed")
-  eq(second.run_id, "second", "the one that ended first is the first to go")
+  eq(second.run_id, "second")
+  eq(third.run_id, "third")
   eq(#second.logical_nodes, 0, "no tree is made up")
   eq(#first.logical_nodes, 2)
   eq(first.logical_nodes[1].display_count, 1)
@@ -40,11 +41,6 @@ do -- only those with an end are known, in the order they started, up to the lim
   eq(first.logical_nodes[2].display_count, 2)
   eq(first.result, nil)
 
-  -- Newer ones take the places of the oldest.
-  eq(history.recent(1)[1].run_id, "first")
-  eq(#history.recent(1), 1)
-  eq(#history.recent(2), 0)
-
   -- The sidebar gets them once all rows are read, whichever is done first.
   local shown = {}
   local give_up = assert(history.when_ready(function() error("it gave up") end))
@@ -52,9 +48,9 @@ do -- only those with an end are known, in the order they started, up to the lim
   assert(history.when_ready(function(runs) shown[#shown + 1] = runs end))
   eq(#shown, 0)
   history.session_opened()
-  eq(#shown[1], 2)
+  eq(#shown[1], 3)
   eq(history.when_ready(function(runs) shown[#shown + 1] = runs end), nil)
-  eq(#shown[2], 2)
+  eq(#shown[2], 3)
 end
 
 do -- an opened session: mag-status shows them, one that crashed is unknown, and nothing starts again
@@ -80,7 +76,7 @@ do -- an opened session: mag-status shows them, one that crashed is unknown, and
   T.wait(60)
   local call = T.apply("new.mag")
   T.ended(call.run_id, "completed", {})
-  local recent = T.ask("mag-status", {}).recent
-  eq(recent[1].run_id, "mag-run-done")
-  eq(recent[2].run_id, call.run_id)
+  local ended = T.ask("mag-status", {}).ended
+  eq(ended[1].run_id, "mag-run-done")
+  eq(ended[2].run_id, call.run_id)
 end

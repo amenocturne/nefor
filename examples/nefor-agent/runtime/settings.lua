@@ -89,6 +89,8 @@ local LIMITS = {
   invalid_answers = whole_number,
   answer_corrections = whole_number,
   classifier_ms = milliseconds,
+  quick_workflow_ms = milliseconds,
+  status_pause_ms = milliseconds,
   remembered_prompts = whole_number,
 }
 

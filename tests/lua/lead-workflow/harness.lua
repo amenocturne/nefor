@@ -93,7 +93,7 @@ function T.wait(seconds) clock = clock + seconds end
 local timers
 nefor.process = { after = function(delay_ms, run) timers[#timers + 1] = { delay_ms = delay_ms, run = run } end }
 
--- Runs what was put off by this long: 3 s for a receipt, 30 s for a stop.
+-- Runs what was put off by this long.
 function T.after(seconds)
   local due = timers
   timers = {}
@@ -271,7 +271,7 @@ function T.options(extra)
     current_session_id = function() return T.session_id end,
     resolve_model_snapshot = function() return T.MODELS end,
     decide_capability = function() return "safe" end,
-    max_result_bytes = 32 * 1024,
+    max_result_bytes = 32 * 1024, quick_workflow_ms = 3000, status_pause_ms = 60000,
   }
   for name, value in pairs(extra or {}) do options[name] = value end
   return options

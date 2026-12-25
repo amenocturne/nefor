@@ -66,9 +66,8 @@ do -- what MAG is asked to run, and for whom
   eq(execute.conversation_id, "lead.tools:conversation")
   eq(execute.session_id, T.session_id)
   eq(execute.invocation_label, "nested/deep/graph-name.mag")
-  eq(execute.run_name, "nested-deep-graph-na", "a name of at most 20 bytes")
+  eq(execute.run_name, "nested-deep-graph-name")
   T.same(execute.model_snapshot, T.MODELS)
-  eq(T.apply("плагины/граф.mag").execute.run_name, "плагины-гр", "it isn't cut inside a character")
 end
 
 do -- the model is the one in use now; without a usable one nothing starts
@@ -263,7 +262,7 @@ end
 
 -- === Stopping ===
 
-do -- a stop is answered when the workflow has ended, or nobody confirms it in time
+do -- a stop is answered when the workflow has ended
   T.fresh()
   local run_id = T.start("a.mag").run_id
   local stop = T.call("mag-terminate", { run_id = run_id })
@@ -280,13 +279,6 @@ do -- a stop is answered when the workflow has ended, or nobody confirms it in t
   for i, kind in ipairs(T.kinds()) do place[kind] = i end
   eq(place["mag.deferred_reply"] < place["tool.result"], true)
   eq(T.ask("mag-terminate", { run_id = run_id }).status, "not_active")
-
-  run_id = T.start("b.mag").run_id
-  stop = T.call("mag-terminate", { run_id = run_id })
-  T.after(30)
-  has(stop.result().error, "timed out awaiting canonical terminal confirmation for " .. run_id)
-  T.ended(run_id, "killed")
-  eq(T.told(run_id), "The workflow b was stopped with mag-terminate.")
 
   run_id = T.start("c.mag").run_id
   stop = T.call("mag-terminate", { run_id = run_id })
@@ -354,8 +346,8 @@ do -- the same question is answered once a minute; another one at once
   T.ended(first, "completed", { result = { text = "x" } })
   local all = T.ask("mag-status", {})
   eq(all.active[1].run_id, second)
-  eq(all.recent[1].run_id, first)
-  eq(all.recent[1].status, "completed")
+  eq(all.ended[1].run_id, first)
+  eq(all.ended[1].status, "completed")
 end
 
 do -- a workflow that isn't there: why
@@ -363,14 +355,6 @@ do -- a workflow that isn't there: why
   eq(T.ask("mag-status", { run_id = "bad handle" }).status, "run_malformed")
   eq(T.ask("mag-status", { run_id = "mag-run-1" }).status, "run_unknown")
   eq(T.ask("mag-terminate", { run_id = "mag-run-1" }).status, "run_unknown")
-  local runs = {}
-  for i = 1, 65 do
-    runs[i] = T.apply("a.mag").run_id
-    T.ended(runs[i], "completed", {})
-  end
-  eq(T.ask("mag-status", { run_id = runs[1] }).status, "run_expired")
-  eq(T.ask("mag-status", { run_id = runs[2] }).run.status, "completed")
-  eq(#T.ask("mag-status", {}).recent, 64)
 end
 
 -- === Agents of a workflow ===
