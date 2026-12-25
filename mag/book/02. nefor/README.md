@@ -2,7 +2,7 @@
 
 Nefor is a live application of MAG. Its libraries define typed graph data,
 construct higher-level nodes from lower-level actors, validate the result, and
-return an immutable program or delta artifact.
+return an immutable program artifact.
 
 This section describes that application in terms of the
 [core language](https://github.com/amenocturne/mag/blob/main/book/01.%20core/README.md). Graphs, nodes, agents, reasoners,
@@ -23,5 +23,4 @@ Read the chapters in order:
 7. [Capability Nodes](<06. Capability Nodes.md>)
 
 The first chapter is sufficient for authoring most workflows. Later chapters
-explain the representation, live graph changes, and lowering boundary when that
-additional control is needed; the last is a reference for the deterministic capability nodes.
+explain the representation and the lowering boundary when that additional control is needed; the last is a reference for the deterministic capability nodes.

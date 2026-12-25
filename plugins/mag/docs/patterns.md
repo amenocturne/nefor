@@ -4,7 +4,7 @@ These are the runtime meanings behind Nefor's node combinators. They are not
 workflow recipes: task-specific code chooses whichever composition preserves
 the distinctions that matter.
 
-## Fixed and dynamic multiplicity
+## Parallel work
 
 `nefor.workflow.sequence` accepts a compile-time `List<Node<I, O>>` and returns
 `Node<I, List<O>>`. The supplied node order defines result order even when
@@ -12,16 +12,10 @@ actors finish out of order, and overlapping activations complete in FIFO order
 per slot. An empty list compiles to an `EmptyList` transform that emits `[]`
 once per input activation.
 
-`nefor.dynamic.DynamicList<O>` is a distinct runtime effect. It emits indexed
-occurrences plus explicit completion. Consumers retain that same nominal type;
-the operation owns its interpretation. `nefor.dynamic.traverse(id, worker)`
-accepts an ordinary typed node and internally instantiates its closed worker
-template per occurrence, while
-`nefor.dynamic.context` buffers by index and presents one ordered provider turn,
-including for zero occurrences. No runtime-sized MAG `List` value or compiler
-name-based compatibility privilege exists. The shipped
-[the dynamic task test program](../tests/fixtures/lead-turn/dynamic-tasks.mag) exercises zero, invalid,
-and reverse-completion cases.
+The nodes of a graph are known when it is compiled. A list that a node returns is
+an ordinary value for the next node. When it says how much parallel work there
+is, the workflow ends with it, and the next workflow is written with one worker
+for each item.
 
 ## Products and ADTs
 
@@ -58,8 +52,7 @@ business result.
 
 `repeat` runs a node again with each `Left` it gives, until it gives a `Right` or
 its retries are used up. Unhandled factory failures instead escalate to
-`mag.run_failed`: execution escaped the typed business model. `kill` retires an
-actor and voids late outputs; it is not a routeable semantic error.
+`mag.run_failed`: execution escaped the typed business model.
 
 ## Cycles and absence
 

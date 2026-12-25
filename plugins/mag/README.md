@@ -2,17 +2,15 @@
 
 Hosts the MAG runtime: compiles `.mag` programs (via the [MAG compiler](https://github.com/amenocturne/mag) pinned in [Cargo.toml](../../Cargo.toml)) into
 immutable versioned inline envelopes and runs them as constellations of
-lightweight in-memory actors, folding graph modifications over an initially
-empty graph. The lead
-writes tiny MAG programs ad-hoc during sessions; this plugin turns them into
+lightweight in-memory actors. The graph of a run is that of its program from
+beginning to end. The lead writes tiny MAG programs ad-hoc during sessions; this plugin turns them into
 running workflows.
 
 ## Kernel
 
 `src/service.rs` is the list of messages the program takes and what it does with
 each. A program is read by `src/program.rs` and checked by `src/check.rs`; `src/run.rs`
-and `src/run/routing.rs` are one run of it, over the graph of `src/graph.rs`. The
-program runs the structural nodes itself (`src/structural.rs`, declared in
+and `src/run/routing.rs` are one run of it. The program runs the structural nodes itself (`src/structural.rs`, declared in
 `src/structural-nodes.json`); a node whose declaration names `run.send` runs in a
 config actor. Supply these declarations with `--nodes <path>`.
 The plugin sends each firing to the declared message kind and routes the
@@ -23,8 +21,8 @@ outputs from the matching `graph.node.done`.
 - [MAG inside Nefor](<../../mag/book/02. nefor/README.md>) — MAG as applied inside Nefor
 - [../../docs/architecture.md](../../docs/architecture.md) — the way from a prompt to its answer, and which file does what
 - [docs/actor-model.md](docs/actor-model.md) — actors, factories, lifecycle, contracts, signals
-- [docs/ir.md](docs/ir.md) — program/delta envelopes, the fold, firing, operations, application semantics
-- [docs/lowering.md](docs/lowering.md) — MAG graph libraries → modification: edges into routes, namespacing, shell defaults
+- [docs/ir.md](docs/ir.md) — the program envelope, runs, firing, host ports
+- [docs/lowering.md](docs/lowering.md) — MAG graph libraries → program: edges into routes, namespacing, shell defaults
 - [docs/patterns.md](docs/patterns.md) — canonical shipped shapes for MAG programs (dependencies, joins, cycles, failure repair, fanout/timeouts)
 
 ## Explicit project builds
@@ -54,7 +52,7 @@ manifests fail normally. No parent discovery or source staging occurs.
 
 With `"keep": true`, on either request, MAG holds the compiled program for as long as
 the process runs and `mag.loaded` carries its `hash` without the artifact; `mag.execute`
-then takes `"kept": "<hash>"` in place of `artifact`. Only a program can be kept.
+then takes `"kept": "<hash>"` in place of `artifact`.
 
 Otherwise `mag.loaded` carries `artifact`, `hash` and `factory_approvals`: what the
 nodes of each type mean for whoever approves the workflow. Build replies additionally
@@ -87,8 +85,7 @@ Hits decode the exact successful compiler bytes with a depth-safe JSON Value par
 then go through the same check as cold loads and misses. A compiler success can be
 cached even when Nefor rejects its envelope. A hit is never proof of current kernel
 acceptance. Corrupt records fall back to compilation. No execution state, model
-snapshot, source environment, or failure is retained in this cache. Execute/apply and
-retained artifact lifetime remain unchanged; deleting cache/source after loading does
+snapshot, source environment, or failure is retained in this cache. Deleting cache/source after loading does
 not dispose an artifact.
 
 ## Lines

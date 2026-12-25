@@ -60,9 +60,10 @@ it says otherwise.
    keeps a transcript.
 7. **Sessions** ([`sessions`](../lua/libs/sessions/init.lua)) writes the bus to the session's file.
 
-A **workflow** is a graph like the lead's. An agent writes it in MAG and starts it with
-`mag-apply`; [`lead-workflow`](../lua/libs/lead-workflow/README.md) compiles it, has it approved
-as a whole and brings back its result. Its programs and Git worktrees run through the
+A **workflow** is a graph like the lead's. It is complete when it is compiled: nothing adds
+to it while it runs. An agent writes it in MAG and starts it with `mag-apply`;
+[`lead-workflow`](../lua/libs/lead-workflow/README.md) compiles it, has it approved as a whole
+and brings back its result. Its programs and Git worktrees run through the
 [actions actor](../lua/libs/actions/actor.lua), which also serves the file tools.
 
 Some things are too long for the bus, where every actor would read them and the session would
@@ -103,7 +104,7 @@ finished answer; it is never estimated.
 MAG itself knows no agents. Its compiler turns a program into data, and nefor's library in
 [`mag/lib/nefor/`](../mag/lib/nefor.mag) says what the data means. The modules that authors
 write with are public: `contracts`, `workflow`, `shell`, `process`, `path`, `worktree`,
-`collections`, `loop` and `actors`. `import nefor.{...}` gives their names. The others
+`loop` and `actors`. `import nefor.{...}` gives their names. The others
 build graphs from them and are not for authors. A private module may import a public one that only
 has types, never one with functions.
 

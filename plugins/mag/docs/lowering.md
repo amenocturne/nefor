@@ -7,14 +7,13 @@ choose the wire protocol and generic functions preserve their typed relations.
 
 MAG has no graph syntax or graph-specific lowering pass. It evaluates pure,
 typed library code. The shipped Nefor libraries represent capability actors,
-actor-addressed ports, transformed routes and messages, operations, and result
-selection as nominal data whose semantic fields contain opaque compiler
+actor-addressed ports, transformed routes and messages, and result selection as nominal data whose semantic fields contain opaque compiler
 descriptors. Fixed combinators are anonymous `Transform` values; they are
 never runtime definitions. The library marks the finished program as the
 compilation result:
 
 ```mag
-artifact(modification_data)
+artifact(program)
 ```
 
 The complete path is:
@@ -24,22 +23,14 @@ namespaced modules
   -> ordinary typed node, boundary, and route values
   -> nefor.graph.Graph
   -> nefor.graph.check: does the graph start and end, and is every port served
-  -> Nefor-owned nefor.mag v4 program or delta envelope
+  -> Nefor-owned nefor.mag v5 program envelope
   -> Artifact(opaque application value)
   -> runtime binding and defensive validation
 ```
 
 The envelope schema lives in `mag/lib/nefor/mag.mag`; core MAG remains
-schema-opaque. A program envelope contains an initial concrete modification and
-an ordered list of operations. A delta envelope contains one concrete delta.
-Version 4 defines exactly one operation, `InstantiateDeltaTemplate`, whose
-closed expression vocabulary is Trigger, Capture, Field, IntToDecimalString,
-and ConcatStrings. Its structural template names capability-actor slots,
-local/existing actor references, typed actor ports, routes with ordered fixed
-transforms, transformed messages, logical paths, scalar parameter bindings,
-and explicit actor_id relocation metadata. It contains no executable MAG,
-generic AST, source, bytecode, condition, nested operation, or generic
-object-construction facility.
+schema-opaque. The envelope contains the whole graph: no executable MAG, source,
+bytecode or condition is in it, and compilation retains no environment.
 
 ## Authoring layer
 
@@ -59,8 +50,7 @@ A typed port records three identities:
 This lets an agent node expose `core.types.Result<AgentError, CodeAudit>` on the stable
 `nefor.agent.Result` wire. The success type is declared with
 `type_tag<CodeAudit>()`; an undeclared or misspelled semantic type fails
-compilation. Compatible edges route each selected constructor directly. Closed declarative
-operations may subscribe to any typed actor output port. The
+compilation. Compatible edges route each selected constructor directly. The
 compiler neither knows what an LLM is nor invents a coercion.
 
 Actor-specific constructors are ordinary typed functions. They select a
@@ -71,15 +61,14 @@ by the runtime that has the factories.
 
 ## Runtime artifact
 
-`nefor.artifact.compile` puts the concrete initial modification into
-the program envelope: capability actors, top-level typed routes with ordered
-transforms, typed initial messages with ordered transforms, kills, and
-`StoredBoundary` result metadata. Every port is an actor endpoint. Each
-explicit initial message has the type of its value as `semantic_type`, and the
+`nefor.artifact.compile` puts the program into its envelope: capability actors,
+top-level typed routes with ordered transforms, typed start messages with ordered
+transforms, logical nodes, and the `StoredBoundary` of the result. Every port is
+an actor endpoint. Each start message has the type of its value as `semantic_type`, and the
 value itself in `content`. Lowering also gives
 every exposed, unfed exact-`Unit` node input one typed bootstrap message.
 Consequently any unfed `Node<Unit, T>` is a source boundary; the same node
-behind an incoming edge remains dependency-driven. `result.from` is the
+behind an incoming edge remains dependency-driven. `result` is the
 terminal `StoredBoundary`: its leaves and through flows carry transforms that
 observe actor output directly. Closing a graph does not synthesize an output
 actor or route.
@@ -90,32 +79,6 @@ wire pairs. Each value has to arrive with exactly the type of the
 input it comes to, after the transforms of its route. The runtime
 remains authoritative for typed firing, product slots, routing, lifecycle,
 failure handling, and result completion.
-
-Runtime expansion is authored as immutable operation data:
-
-```text
-typed trigger/captures -> closed expression references -> structural DeltaTemplate
-  -> InstantiateDeltaTemplate -> ordered program operation
-```
-
-The graph runtime preflights the complete operation set before initial apply,
-registers it immutably in artifact order, and matches every canonical output
-against those subscriptions. A run-local FIFO evaluates the five expression
-forms against that exact emission's `value`, clones and relocates the template,
-validates the complete delta against the live-plus-new inventory, and applies it atomically. Synchronous emissions enqueue
-nested work rather than re-entering the fold. Success becomes visible only when
-the operation queue is quiescent; an operation failure defeats a success that
-raced ahead of it.
-
-The operation is fully represented by immutable data. Compilation retains no
-environment, and execution performs no later MAG function application.
-
-A concrete delta has no result boundary or nested operations. Its transformed
-routes may target actors already live in the run; the runtime registry validates
-those references against the combined live-plus-new inventory before applying
-anything. Delta lowering applies the same bootstrap rule to newly introduced
-actors, so an unfed `Unit` input starts once whether it was introduced in the
-initial graph or by expansion.
 
 Multi-node pipelines are full `.mag` programs: compose typed nodes through
 `nefor.workflow`, connect the resulting boundary to an output, then pass a

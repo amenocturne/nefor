@@ -53,16 +53,18 @@ A config made from the `starter` of 0.4.0 does not start with this version: prog
 ### What breaks: MAG
 
 - **MAG has a new syntax and [a repository of its own](https://github.com/amenocturne/mag)**, with its compiler, its `mag` program and a guide. Programs in the old Lisp syntax have to be written anew; [the book](mag/book/README.md) shows how workflows look now.
-- **What a workflow imports from nefor is split into modules** with a comment at each declaration: `nefor.contracts`, `workflow`, `shell`, `process`, `path`, `worktree`, `collections`, `retry` and `actors`. `import nefor.{...}` gives all their names. Agents are told only of the modules the config lists in `public_modules` of `libs.mag-context`.
+- **What a workflow imports from nefor is split into modules** with a comment at each declaration: `nefor.contracts`, `workflow`, `shell`, `process`, `path`, `worktree`, `loop` and `actors`. `import nefor.{...}` gives all their names. Agents are told only of the modules the config lists in `public_modules` of `libs.mag-context`.
 - **An agent is given a `Toolset {policy, tools}`** instead of a list of tools, so its tools and what it may do with them can't be mixed up.
 - **The node that asked a person is gone**, and its `gate` template. What needs a question is asked before the workflow starts.
 - **Commands are `nefor.shell.script` and `nefor.process.exec`**, with a timeout you name and a result that has the output, the error output and how it ended. They replace the Bash helpers. A command is over when its program ends, also when something it started with `&` goes on; give that a file to print to.
 - **The config does the work of the nodes: models, inboxes, tool calls and programs.** MAG runs no Lua any more and only moves values between them. Without actors like those in `examples/nefor-agent/nodes/`, no agent begins.
-- `mag.modification_applied`, `mag.run_interrupted` and `mag.goodbye` are gone. `mag.actor_spawned` and `mag.actor_killed` say what a change did, and each node that is interrupted gets `graph.node.cancel` with the reason `interrupt`.
+- `mag.modification_applied`, `mag.run_interrupted` and `mag.goodbye` are gone. Each node that is interrupted gets `graph.node.cancel` with the reason `interrupt`.
+- **A workflow is complete when it is compiled.** Nothing adds a node or an edge to one that runs, or takes one away. `traverse`, `DynamicList`, `context`, `delta` and the message `mag.apply` are gone, with its answers `mag.applied`, `mag.modification_rejected` and `mag.modification_noop`. When only a planner knows how many workers there have to be, it returns a `List<T>`, its workflow ends, and whoever started it writes the next one with a worker for each item ([example](mag/examples/05-parallel-workers.mag)).
+- **A compiled program is `nefor.mag` version 5**: `{format, version, program: {actors, routes, messages, nodes, result}}`. MAG refuses version 4, so a session saved earlier with a workflow in it may not open.
 - **`repeat` replaces `retry_gate`.** It is the whole loop: `repeat(id, retries, body)` runs a `Node<S, Either<S, O>>` again with every `Left`, until a `Right` or for as many retries as `Option<Int>` says.
 - **MAG no longer says `mag.Unit` when a node has answered.** An edge that only orders two nodes makes `Unit` of the first one's answer.
 - `mag.hello` and `mag.loaded` have no `factories`. `mag.hello` has the contracts of the node types, and both say what the nodes mean for whoever approves a workflow (`factory_approvals`).
-- `params_overlay` of `mag.execute` is only for the lead and for its workflows; from anyone else it is an error.
+- `params_overlay` of `mag.execute` goes by the ids of the actors and is only for the lead and for its workflows; from anyone else it is an error.
 - **Only an agent starts a workflow.** `mag-apply` from an actor of the config is refused.
 - MAG writes no file for each result any more; the session has them. `mag.run_result` and `mag.run_complete` lose `output_path` and `persisted`. A result too long for a model is written once, beside the long outputs of tools, and the text names the file.
 

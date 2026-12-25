@@ -1,4 +1,4 @@
-# IR — graph modifications
+# IR — the program
 
 ## Factory specialization as ordinary data
 
@@ -7,10 +7,9 @@ ordinary actor-specific MAG functions. `type_arguments` is empty for a
 non-generic factory and contains concrete structural type descriptors for a
 generic factory. The runtime checks identity, arity, registry scheme
 instantiation, semantic endpoints, and fixed wire tags before spawning
-anything. Routes from a new actor to one that exists are checked together with
-the new actors.
+anything.
 
-The artifact carries version-4 semantic type nodes directly: primitives,
+The artifact carries semantic type nodes directly: primitives,
 qualified nominal applications with their concrete substituted bodies, lists,
 maps, ADTs, and ordered products. A named type body may encode its owned fields
 as a `record` object, but no standalone record descriptor is valid.
@@ -37,72 +36,55 @@ Nefor's MAG library owns an explicit versioned application envelope:
 ```json
 {
   "format": "nefor.mag",
-  "version": 4,
-  "kind": "program",
+  "version": 5,
   "program": {
-    "initial": {
-      "actors": [
-        { "id": "answer", "factory": "nefor.factory.llm", "params": {} }
-      ],
-      "routes": [],
-      "messages": [],
-      "kills": [],
-      "nodes": [{ "path": ["answer"], "members": ["answer"] }],
-      "result": {
-        "from": {
-          "type": {},
-          "type_id": "sha256:...",
-          "leaves": [
-            {
-              "port": {
-                "endpoint": {
-                  "constructor": "ActorEndpoint",
-                  "value": { "id": "answer" }
-                },
-                "wire": "nefor.agent.Result",
-                "type": {},
-                "type_id": "sha256:..."
-              },
-              "steps": []
-            }
-          ],
-          "through": []
+    "actors": [
+      { "id": "answer", "factory": "nefor.factory.llm", "params": {} }
+    ],
+    "routes": [],
+    "messages": [],
+    "nodes": [{ "path": ["answer"], "members": ["answer"] }],
+    "result": {
+      "type": {},
+      "type_id": "sha256:...",
+      "leaves": [
+        {
+          "port": {
+            "endpoint": {
+              "constructor": "ActorEndpoint",
+              "value": { "id": "answer" }
+            },
+            "wire": "nefor.agent.Result",
+            "type": {},
+            "type_id": "sha256:..."
+          },
+          "steps": []
         }
-      }
-    },
-    "operations": []
+      ],
+      "through": []
+    }
   }
 }
 ```
 
-A delta uses the same format/version with `kind: "delta"` and a `delta`
-payload. It has no result boundary or operations. The core compiler remains
-schema-opaque.
+The core compiler remains schema-opaque.
 
 Fields typed as MAG `PackedValue` cross this immutable boundary as
 `{"$mag":"packed-value","value":...}`. The plugin removes exactly that outer
-compiler-owned envelope at the declared actor-param, message-content, capture,
-and template positions. It never recursively interprets the payload, so a
+compiler-owned envelope of actor params and message contents. It never recursively interprets the payload, so a
 packed nominal value with fields such as `{"type":"sha256:...","value":...}` remains data.
 
-Template message content has the separate nominal `TemplatePayload` boundary:
-`{"constructor":"Static","value":{"$mag":"packed-value","value":...}}`
-retains `Static` and unpacks only its payload;
-`{"constructor":"Expression","value":"expression-id"}` retains the reference
-without unpacking or evaluating it. Unknown constructors and malformed payloads
-are rejected. An overlay of params changes a copy, so the immutable program
-stays as it is. User data that looks like a constructor or
-another packed envelope remains data.
+An overlay of params changes a copy, so the immutable program stays as it is. User
+data that looks like a constructor or another packed envelope remains data.
 
 `factory` is the qualified registry identity and `type_arguments` supplies its
-concrete generic specialization. The plugin passes both fields through
-unchanged; the kernel validates them before applying the modification.
+concrete generic specialization.
 
 The registry snapshot is plain immutable data. Each entry carries `identity`,
 the parameter schema, and a `type_scheme` containing explicit variables plus
 input and output contracts. Runtime constructors never cross this boundary.
 
-`result.from` is a typed `StoredBoundary`, not an endpoint. The kernel validates
+`result` is a typed `StoredBoundary`, not an endpoint. The kernel validates
 each actor-output leaf and its ordered steps, plus each through flow. When a
 selected output is emitted, the kernel applies those steps and completes the run
 with the value; no sink or output actor is synthesized.
@@ -119,19 +101,10 @@ session, checks that the resulting program can run, and returns the exact
 immutable envelope with its content hash. No source environment, cache entry, or callable function
 handle survives compilation.
 
-Execution and apply are distinct closed boundaries. `mag.execute` accepts only
-a version-4 program envelope; `mag.apply` accepts only a version-4 delta
-envelope. Raw unversioned modifications and crossed envelope kinds are rejected
-before application. A program can carry only the version-4
-`InstantiateDeltaTemplate` operation and its closed expression vocabulary; it
-cannot carry source, bytecode, arbitrary MAG functions, or a general runtime
-expression language.
+`mag.execute` accepts only this envelope, and only of this version. It has nothing
+in it that is evaluated later: no source, no bytecode, no expression.
 
-The concrete modification remains the data the kernel folds. It is minimal and
-contains only kernel operations and topology definitions; the declarative operation schema stays in the
-Nefor MAG envelope.
-
-## The modification
+## The program
 
 ```json
 {
@@ -151,7 +124,6 @@ Nefor MAG envelope.
       "content": {}
     }
   ],
-  "kills": ["..."],
   "nodes": [
     { "path": ["stage"], "members": [] },
     { "path": ["stage", "agent"], "members": ["agent.llm"] }
@@ -166,63 +138,51 @@ Nefor MAG envelope.
   carries an ordered `Transform` list; `Assemble` steps key destination-owned
   FIFO cohorts by structural path and explicit slot.
 - `messages` — typed sends to actor ports with the same ordered transform
-  representation. Template messages use this shape as well.
-- `kills` — actor ids to remove; fixed transforms have no ids to kill.
+  representation.
 - `nodes` — presentation-only logical hierarchy. Parent paths must exist,
-  complete paths are unique, and every actor in a declaring modification has
-  exactly one logical owner. Dots in actor ids have no hierarchy semantics.
-
-A program's `initial` modification additionally has one `result` containing a
-`StoredBoundary` of actor-output leaves and through flows. A delta has neither a
-result boundary nor operations. Declarative operations are siblings of
-`initial` in the program envelope, not fields in a concrete modification.
+  complete paths are unique, and every actor has exactly one logical owner. Dots
+  in actor ids have no hierarchy semantics.
+- `result` — a `StoredBoundary` of actor-output leaves and through flows: what
+  the run gives back.
 
 The ordered transform constructors are deliberately small: `Unit` turns any
 successful input into `Unit`; `Project` selects a product index; `Pack` and
 `Unpack` cross one nominal ADT constructor; `Assemble` contributes one explicit
 slot to a destination-owned FIFO cohort; and `EmptyList` supplies the empty
-fixed-list result. The same representation is used on actor routes, initial
-messages, template routes/messages, and result-boundary leaves/flows.
+fixed-list result. The same representation is used on actor routes, start
+messages, and result-boundary leaves/flows.
 
 Consumers reconstruct the recursive presentation tree from flat paths.
 Deterministic best-effort route order affects display only, never firing,
 routing, or scheduling.
 
-## The fold
+## Running a program
 
-Runtime state is a graph; the initial state is NullGraph — empty. Executing a
-program registers its immutable operations and applies its initial modification.
-Later modifications come from explicit control-plane delta application or
-`InstantiateDeltaTemplate` operation firing:
-
-```
-Graph(0)   = NullGraph
-Graph(n+1) = apply(Graph(n), validate(modification(n)))
-```
+The actors and routes of a run are those of its program from beginning to end.
+Nothing adds one or takes one away; what reaches a run while it goes on are
+values (through its host ports), signals to its nodes, and requests to stop.
 
 Each capability actor is treated as a function: the kernel fires its input message,
 and the actor is a black box until it returns its output. The output follows
 actor routes after applying their ordered transforms; fixed transforms reshape
-values without constructing capability actors. The runtime operates over
-nothing but modifications — running a workflow _is_ this fold.
+values without constructing capability actors.
 
-## Running a program — registration, then lazy firing
+A program is checked as a whole before anything of it happens: the ports of each
+actor against its node type, that every route and message goes from and to a port
+that exists, that its steps make the type of the input, and that every actor has
+one logical node. A program that does not pass gives `mag.error` and no run. Then:
 
-Program start is one fold application, no barrier. An operation materializes a
-concrete delta: it may spawn, send, kill, and route against actors already live
-in the run, but has no result boundary or nested operations. Applying a
-modification:
-
-1. **Install** every route and register every actor. All inputs are known before
-   any message moves. `mag.actor_spawned` is said per actor.
-2. **Kill** the actors in `kills`.
-3. **Deliver** the messages. Each message that comes to an actor fires it. A
+1. Every actor is registered; `mag.actor_spawned` is said per actor.
+2. The messages are delivered. Each message that comes to an actor fires it. A
    structural node answers at once, so its outputs go on before the next message
    is delivered; any other node's firing goes to the config, which answers
    later.
 
 There is no ready barrier and no readiness deadline: an actor that never fires
 does nothing (actor-model.md, Lifecycle).
+
+A program that has passed its check can still fail while its first messages are
+delivered. That is the failed `mag.run_result` of a run that has started.
 
 ## Run contexts — concurrent runs
 
@@ -231,8 +191,7 @@ its own, which are dropped when the run ends. Ids are freely reusable across
 runs, and routes and sends resolve within one run only.
 
 - **Every kernel→control-plane event carries `run_id`** — `mag.run_started`,
-  `mag.nodes_declared`, `mag.actor_spawned/ready/killed`,
-  `mag.modification_rejected/noop`, `mag.run_complete`,
+  `mag.nodes_declared`, `mag.actor_spawned/ready/killed`, `mag.run_complete`,
   `mag.run_failed` — so consumers key overlapping runs apart.
 - **Scope.** Two runs of the same program have the same actor ids, so each run has
   a token `r<K>`, never used twice by one process. `mag.run_started` and the
@@ -287,35 +246,22 @@ rule is required.
 - There is deliberately no "fire when X did _not_ happen" — absence is
   expressed as a timeout or a value that says so, never a negative predicate.
 
-## Application semantics
+## Order
 
-- **Serialized and atomic.** Modifications apply one at a time within a run;
-  the graph never sees half of one. Concurrent runs interleave at whole-
-  modification granularity — each run's fold is its own (Run contexts above).
-- **Arrival order is a race, by design.** Nodes complete at their own pace;
-  which modification applies first is timing. The race is a feature: spawn
-  several agents on the same job with different approaches, and whichever
-  control-plane modification applies first wins.
-- **First-applied wins.** An answer counts only while its actor lives and the
-  firing is open. A node killed between its answer and the time that MAG reads it
-  has that output voided.
-- **An id is used once.** Every id moves never-existed → alive → dead. An actor
-  with the id of another, alive or dead, rejects the modification. A kill of an id
-  that is dead or never existed changes nothing, and `mag.modification_noop` says
-  so. A message or a route to an actor that is dead leads nowhere.
-- **Every modification is checked before anything of it is applied**: the ports
-  of each actor against its node type, that every route and message goes from
-  and to a port that exists, that its steps make the type of the input, and that
-  every new actor has one logical node. A modification that does not pass changes
-  nothing. In a `mag.execute` that means `mag.error` and no run; in a `mag.apply`
-  an answer with the error, and the run goes on.
+- **One value at a time.** A run handles each answer with all that follows from it
+  before it takes the next. Runs interleave between answers.
+- **Which node answers first is a race, by design.** Start several agents on the
+  same job with different approaches, and the first value that comes to the
+  result ends the run.
+- **An answer counts only while its firing is open.** After the end of the run it
+  changes nothing.
 
 ## Terminal run results
 
 Every canonical `mag.run_result` carries `duration_ms`, a nonnegative integer
 measured by the MAG runtime's per-execution monotonic clock. Measurement starts
-immediately before the accepted run enters `begin_run`, spans its initial
-program and every later apply or capability wait, and freezes once when the run
+immediately before the accepted run begins, spans every wait for a capability,
+and freezes once when the run
 settles completed, failed, or killed. An execute rejected before a context is
 created receives `mag.error` without `duration_ms`, including rejection of an
 already-live run ID. Preflight does not fire the graph or change incumbent runs.
@@ -325,67 +271,25 @@ it. That row also has the image's name, `image_occurrence`. A result has the ima
 its bytes, as `{ "type": "media", "media_type", "filename", "occurrence" }`, and `occurrence`
 is that name.
 
-## Bootstrap failure and modification rejection
+## Signals
 
-A program that has passed its check can still fail while its first messages are
-delivered. That is the failed `mag.run_result` of a run that has started.
-
-A modification rejected by the mid-run fold emits `mag.modification_rejected` and replies
-with `mag.applied { ok = false, error = ... }`. The active run normally remains
-live unless an independent completion, failure, or kill settles it.
-
-## Declarative operations are closed data
-
-Version 4 defines one operation: `InstantiateDeltaTemplate`. It subscribes to a
-concrete typed source output, captures immutable values, and materializes an
-actor-only delta template from exactly five expression forms: `Trigger`,
-`Capture`, `Field`, `IntToDecimalString`, and `ConcatStrings`. Template routes
-and messages retain ordered fixed transforms; no transform is a template entity
-or reference target.
-
-Each run registers its ordered operation list before initial application. A
-matching canonical output contributes one trigger occurrence to a run-local
-FIFO. The kernel evaluates that occurrence against the exact emitted value,
-fills in the template, checks the resulting delta, and applies it atomically. Synchronous nested
-emissions append work to the same FIFO rather than re-entering the fold.
-Terminal success waits for the FIFO to become quiescent, and an operation
-failure defeats a success that raced ahead of it.
-
-The representation is intentionally not extensible at runtime. There is no
-general AST, arbitrary object construction, condition, loop, source/bytecode,
-post-compilation function application, or artifact cache. Adding another
-operation or expression form is a versioned contract change, not dynamic code
-loading.
-
-## Kernel operations
-
-Three operations, all environment-side. Modifications reach them through
-`actors`, `kills`, and `messages`; the control plane reaches them directly.
-Actors reach none of them — an actor receives messages and emits messages,
-nothing else.
-
-| Op                           | Meaning                                                                                                                                                                    |
-| ---------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `spawn(id, factory, params)` | Register the actor. Its node type says who does its work                                                                                                                    |
-| `kill(id)`                   | Unilateral removal: nothing more comes to the actor or from it, and a node of the config is told to cancel. See actor-model.md                                              |
-| `send(id, message)`          | Deliver one message to one instance                                                                                                                                        |
-
-A signal is not a fourth operation: `mag.signal_node` passes a message on to a
-node, without a firing.
+`mag.signal_node` passes a message on to a node, without a firing. The end of a
+run removes all of its actors at once: nothing more comes to them or from them,
+and a node of the config is told to cancel. See actor-model.md.
 
 ## Division of responsibility
 
-| Concern                                                                                                                                  | Owner                           |
-| ---------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------- |
-| Parsing, compilation, semantic descriptor/protocol helpers, immutable-envelope validation                                                | Rust host / MAG evaluator       |
-| Operation preflight, expression evaluation, template materialization/relocation, the atomic fold, firing, routing, lifecycle, settlement | Kernel (this plugin)            |
-| What an actor actually does with a message                                                                                               | The factory, entirely           |
-| Capability quirks (provider protocols, aborts)                                                                                           | The capability plugin's own API |
+| Concern                                                                                   | Owner                           |
+| ----------------------------------------------------------------------------------------- | ------------------------------- |
+| Parsing, compilation, semantic descriptor/protocol helpers, immutable-envelope validation | Rust host / MAG evaluator       |
+| Checking the program, firing, routing, lifecycle, settlement                              | Kernel (this plugin)            |
+| What an actor actually does with a message                                                | The factory, entirely           |
+| Capability quirks (provider protocols, aborts)                                            | The capability plugin's own API |
 
 ### Named host ports
 
 A composition can start a program once and deliver typed values to that live
-run without producing new artifacts. The initial graph declares the names
+run without producing new artifacts. The program declares the names
 with `nefor.host.input<T>(node_id, name)` and
 `nefor.host.outcome<T>(node_id, name)`. Both relay `Packet<T>` (the product
 `(Int, T)`). The outcome additionally publishes the packet to the host. The
@@ -414,7 +318,7 @@ and its MAG product `semantic_type` and `semantic_type_id`. The graph explicitly
 carries the occurrence in its outputs; it may report more than one observation
 for an occurrence. `mag.run_result` remains the terminal reply for an execute
 that began a run. After termination, deliveries to the old
-binding are rejected. Host input is not a delta or replay log.
+binding are rejected. Host input is not a replay log.
 
 For a live text model, `nefor.llm.live_text_model` accepts an explicit
 `nefor.turn.TurnStart` at `begin`. It uses that turn's canonical identity,

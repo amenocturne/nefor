@@ -60,8 +60,8 @@ rules while constructing a topology. A function may receive a graph, remove
 edges containing one reasoner, add a replacement with the same boundary, and
 return the rewritten graph before execution. This is a consequence of
 representing graph construction as typed data, rather than the reason the
-abstraction exists. It is distinct from applying an operational `Delta` to a
-live run, where existing actor identities and their routes remain immutable.
+abstraction exists. It ends with compilation: a workflow that runs keeps the
+actors and routes that it was compiled with.
 
 Before mechanical calculators, a bank could employ people whose role was to
 turn account figures into calculated results. Those human calculator nodes were

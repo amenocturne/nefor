@@ -2,7 +2,7 @@
 
 ## Fixed transforms and actor lifecycle
 
-Artifact v4 has one runtime inventory: capability actors. Fixed composition uses
+A running program has one kind of row: capability actors. Fixed composition uses
 anonymous compile-time transforms — `Unit`, `Project`, `Pack`, `Unpack`,
 `Assemble`, and `EmptyList` — carried by boundaries, routes, and messages. They
 have no runtime IDs, registry entries, logical membership, construction,
@@ -16,12 +16,9 @@ fabricate completion. `Unit` is an ordered status transform, while `Project`,
 `Pack`, `Unpack`, and `EmptyList` reshape values without creating rows.
 
 Top-level routes connect only `ActorEndpoint` ports and carry ordered transforms.
-Initial and template messages do the same. The result boundary is a
-`StoredBoundary` of actor-output leaves and through flows, so result observation
-also applies transforms directly; no synthetic output actor exists. DynamicList
-items settle only after explicit completion. The intentional `traverse.result`
-row is a real capability actor used by dynamic traversal, not a fixed-transform
-placeholder.
+Start messages do the same. The result boundary is a `StoredBoundary` of
+actor-output leaves and through flows, so result observation also applies
+transforms directly; no synthetic output actor exists.
 
 ## Interface
 
@@ -46,8 +43,9 @@ settle a different firing. `Run::fire` in `src/run/routing.rs` writes a firing, 
 ## Lifecycle
 
 1. **On spawn the kernel registers the actor**: id, factory, params, input and
-   output ports. `mag.actor_spawned` is said here. All actors and routes of a
-   modification are registered before its first message moves.
+   output ports. `mag.actor_spawned` is said here. All actors and routes of the
+   program are registered before its first message moves. They stay until the run
+   ends, and no other comes.
 2. **Each value that comes to the actor's input fires it.** What an input of a
    product type waits for is collected on the way to it, by the `Assemble` steps
    of its routes.
@@ -55,8 +53,7 @@ settle a different firing. `Run::fire` in `src/run/routing.rs` writes a firing, 
 
 An actor that never fires never does anything: no side effects, no timers, no
 provider handles. A tool node of an agent that never calls a tool costs nothing.
-It still counts as alive, so a kill, an interrupt or the end of the run reaches
-it too.
+It still counts as alive, so an interrupt or the end of the run reaches it too.
 
 ### Canonical observation interface
 
@@ -65,8 +62,8 @@ MAG publishes execution facts. The config decides which facts its actors use.
 - `mag.actor_spawned { run_id, id, factory, spec }` owns the immutable actor
   structure once: factory, type arguments, params, and input/output endpoints.
   Routes belong to the run topology, not this actor lifecycle fact.
-- `mag.nodes_declared { run_id, nodes }` precedes spawn events for the same
-  validated modification and preserves authored logical node paths for
+- `mag.nodes_declared { run_id, nodes }` is said once, before the spawn events,
+  and preserves authored logical node paths for
   recursive inspectors. It is presentation ownership only: actors never
   observe it, and dotted actor ids imply no hierarchy.
 - `mag.arrival { run_id, arrival_id, from, edge_id, wire,
@@ -100,11 +97,6 @@ contains the final allocated text used for display.
   preserves invocation provenance on requests so a consumer can correlate the
   subsequent request-id stream locally; MAG does not wrap or replay those
   events as actor display data.
-
-No event sums up a modification that was applied: the `mag.nodes_declared`,
-`mag.actor_spawned` and `mag.actor_killed` it led to own the data. Rejected
-modifications may retain the attempted modification as
-diagnostic evidence because no accepted fact owns it.
 
 Aliases, chronological activity lists, hidden/expanded formatting, and
 factory-specific affordances belong to the consumer. For example, the TUI may
