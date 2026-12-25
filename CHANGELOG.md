@@ -65,7 +65,7 @@ A config made from the `starter` of 0.4.0 does not start with this version: prog
 
 - **`nefor exec`** runs the agent without a screen. `--one-shot` ends with the answer and never reads stdin; without it, `exec` takes JSON lines from stdin. `--control-socket PATH` takes them from a socket.
 - `nefor exec --json` prints events such as `ready`, `turn_finished` and `error`, and with `--screen` also what a terminal would show. `-o FILE` saves the last answer, and is checked before the start.
-- **`nefor resume`** and `/resume` open a saved session with its conversation; no tool and no workflow runs again. `sessions_folder` says where sessions are.
+- **`nefor resume`** and `/resume` open a saved session with its conversation; no tool and no workflow runs again. `sessions_folder` says where sessions are. `nefor exec resume` ends with an error when the config does not start the provider that the session used; `--model` chooses another.
 - **Agents in workflows** can start workflows of their own. What such an agent answers while one still runs isn't its result: the results come back to it, and its last answer counts.
 - **A workflow is approved as a whole**, before it starts, from what every node in it may do. If it is refused, the error lists the nodes. The same goes for agents that may only read: they can run commands that are known to only read.
 - **The policy of an agent is enforced.** An agent with `ReadOnly` never gets more than what is safe, in no mode. In `safe`, a command that the classifier calls dangerous is refused now and not shown to you.

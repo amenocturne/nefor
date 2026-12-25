@@ -13,8 +13,10 @@
 --   open_link.lua      a clicked link, in the browser
 --   exec.lua           `nefor exec`, which has no terminal
 local envelope = require("core.envelope")
+local event = require("core.event")
 local readiness = require("libs.startup-readiness")
 local chat_protocol = require("nefor.chat_protocol")
+local loop_protocol = require("nefor.agentic_loop_protocol")
 local tool_protocol = require("nefor.tool_protocol")
 local providers = require("runtime.providers")
 local exec_frontend = require("frontend.exec")
@@ -95,6 +97,15 @@ function M.prepare(opts)
     opts.shutdown.stop(1)
   end
 
+  -- A saved session names its provider, and this config may not start that one. A person can
+  -- choose another model in the chat; a script would wait forever.
+  local function check_provider(entry)
+    local provider = event.decode(entry).body.provider
+    if provider_names[provider] then return end
+    fail(("The session uses the provider %q, which this config doesn't start. Choose another model with --model")
+      :format(provider))
+  end
+
   local function admit_first_input(session_id)
     -- Why a session that was asked for couldn't be opened is said in the chat.
     if not session_id and not request_id then return fail("Could not open a new session") end
@@ -109,7 +120,10 @@ function M.prepare(opts)
   local starting
   local function listen()
     frontend.start()
-    if exec then return exec.listen() end
+    if exec then
+      nefor.bus.on_event(loop_protocol.model_in_use.kind, check_provider)
+      return exec.listen()
+    end
     starting = readiness.wait {
       required_plugins = required_plugins, required_provider = selected_provider,
       notice_after_ms = NOTICE_AFTER_MS, on_waiting = frontend.waiting_for,

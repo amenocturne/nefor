@@ -1291,6 +1291,32 @@ return { respond = function() return mock.text("not the saved provider") end }"#
         );
         startup_rejection(&missing, "nefor: session 'does-not-exist' does not exist");
         assert!(missing.stdout.is_empty());
+        // A copy of the session, by a provider that this config doesn't have.
+        let other_id = "00000000-0000-4000-8000-000000000001";
+        let other_file = session_file.with_file_name(format!("{other_id}.jsonl"));
+        let other = persisted
+            .replace(&session_id, other_id)
+            .replace("mock-plugin", "gone-plugin");
+        std::fs::write(&other_file, &other).unwrap();
+        let unknown = run(&dir, &["exec", "--one-shot", "resume", other_id, "hello"]);
+        let stderr = String::from_utf8_lossy(&unknown.stderr);
+        assert_eq!(unknown.status.code(), Some(1), "{stderr}");
+        assert!(stderr.contains("the provider \"gone-plugin\", which this config doesn't start"));
+        assert!(unknown.stdout.is_empty());
+        assert_eq!(submissions(&other_file), 2);
+        let another_model = [
+            "--model",
+            "other-default/other-model",
+            "exec",
+            "--one-shot",
+            "resume",
+            other_id,
+            "hello",
+        ];
+        assert_eq!(
+            success(&run(&dir, &another_model)).trim(),
+            "not the saved provider"
+        );
         let usage = run(&dir, &["exec", "--one-shot"]);
         assert_eq!(usage.status.code(), Some(2));
         assert!(usage.stdout.is_empty());
