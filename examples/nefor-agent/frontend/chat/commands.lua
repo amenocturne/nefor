@@ -111,8 +111,14 @@ function commands.model(state, args)
   return taken(state, { popup = { variant = "model_picker", query = "", cursor = 1, awaiting = awaiting } }), effects
 end
 
+local EFFORTS = { "none", "low", "medium", "high", "xhigh" }
+
 function commands.effort(state, args)
-  if not args then return warn(state, "/effort", "Usage: /effort none|low|medium|high|xhigh") end
+  local usage = "Usage: /effort " .. table.concat(EFFORTS, "|")
+  if not args then return warn(state, "/effort", usage) end
+  local known = false
+  for _, effort in ipairs(EFFORTS) do known = known or effort == args end
+  if not known then return warn(state, "/effort", ("There is no effort `%s`.\n%s"):format(args, usage)) end
   return model_selection.request_effort(taken(state), args)
 end
 
