@@ -9,16 +9,18 @@
 //                         │
 //                         └─> Final, Failed, Cancelled
 //
-// The results come back to the same llm node, so it goes on with the same conversation. A
+// The results come back to the same llm node, so it goes on with the same conversation. An
+// agent that 'compacts' has one more node, between nudges and llm (nefor.compact). A
 // workflow doesn't use this module directly: a configuration wraps 'agent' in a module that
 // names its own models (examples/nefor-agent/mag/lib/agents.mag).
 import core.types.{Either, Option, Result}
 import nefor.answer.{answers_in_text, check, task}
 import nefor.basics.{==, distinct, is_empty, type_of}
 import nefor.branch.{branch_unnamed, on, wrap}
+import nefor.compact as compact_node
 import nefor.contracts.{AgentError, TextAnswer, Toolset}
-import nefor.graph.{Node, actor_ids, boundary, input_with_steps, logical_node, port_of}
-import nefor.graph.named.{NamedNode, edge, input_of, input_port, output_of, output_port}
+import nefor.graph.{Edge, Node, actor_ids, boundary, input_with_steps, logical_node, port_of}
+import nefor.graph.named.{InputPort, NamedNode, edge, input_of, input_port, output_of, output_port}
 import nefor.graph.ports.{network}
 import nefor.graph.steps.{pack_as}
 import nefor.llm.{Model}
@@ -34,13 +36,15 @@ import nefor.workflow.{>>>, identity}
 // What one agent is. 'role' names a prompt of the configuration, and 'system' are the agent's
 // own instructions, which follow it. The toolset is the tools that it may call, together with
 // the approval policy its calls are decided under. An agent whose answer doesn't have the type
-// O hears what is wrong with it, at most 'corrections' times.
+// O hears what is wrong with it, at most 'corrections' times. One that 'compacts' has its
+// conversation shortened before it is full, and can ask for that with the tool self_compact.
 type AgentConfig {
   model: Model,
   role: Option<String>,
   system: String,
   toolset: Toolset,
   corrections: Int,
+  compacts: Bool,
 }
 
 type Answer<O> = Result<AgentError, O>
@@ -64,7 +68,7 @@ let agent<I, O>: fn(String, AgentConfig) -> Node<I, Answer<O>> = |id, config| =>
 type Corrected<O> = Either<String, Answer<O>>
 
 let correcting<O>: fn(String, AgentConfig) -> Node<String, Answer<O>> = |id, config| => {
-  let toolset = with_write_file(config.toolset)
+  let toolset = with_tool("write_file", config.toolset)
   let writing = one_task<TextAnswer>(id, assoc(config, "toolset", toolset))
   let ended = wrap<Answer<O>, Corrected<O>>("Right")
   let checking: Node<TextAnswer, Corrected<O>> =
@@ -82,8 +86,8 @@ let correcting<O>: fn(String, AgentConfig) -> Node<String, Answer<O>> = |id, con
   ])
 }
 
-let with_write_file: fn(Toolset) -> Toolset = |toolset| =>
-  assoc(toolset, "tools", distinct(concat(toolset.tools, ["write_file"])))
+let with_tool: fn(String, Toolset) -> Toolset = |name, toolset| =>
+  assoc(toolset, "tools", distinct(concat(toolset.tools, [name])))
 
 // An agent that ends when it has answered. O is TextAnswer.
 let one_task<O>: fn(String, AgentConfig) -> Node<String, Answer<O>> = |id, config| => {
@@ -116,25 +120,30 @@ let one_task<O>: fn(String, AgentConfig) -> Node<String, Answer<O>> = |id, confi
 // after an answer, when something else is said to it.
 let agent_with_ports: fn(String, AgentConfig, NudgesConfig) -> NamedNode =
   |id, config, nudging| => {
+    let toolset = if config.compacts then with_tool("self_compact", config.toolset) else {
+      config.toolset
+    }
     let nudges = nudges_node.nudges(str(id, ".nudges"), nudging)
     let llm = llm_node.llm(
       str(id, ".llm"),
       config.model,
       config.role,
       config.system,
-      config.toolset,
+      toolset,
     )
-    let tools = agent_tools(str(id, ".tools"), config.toolset)
+    let tools = agent_tools(str(id, ".tools"), toolset)
+    let to_model = if config.compacts then by_way_of_compact(id, config.model, nudges, llm) else {
+      straight(nudges, llm)
+    }
     let whole = network(id, [
       input_port("Prompt", nudges, "Prompt"),
       input_port("Nudge", nudges, "Nudge"),
-      input_port("Options", llm, "Options"),
+      to_model.options,
     ], [
       output_port("Final", nudges, "Final"),
       output_port("Failed", nudges, "Failed"),
       output_port("Cancelled", nudges, "Cancelled"),
-    ], [
-      edge(nudges, "Out", llm, "Messages"),
+    ], concat(to_model.edges, [
       edge(llm, "ToolCalls", tools, "Calls"),
       edge(tools, "Notice", nudges, "Notice"),
       edge(tools, "Results", nudges, "Results"),
@@ -142,10 +151,36 @@ let agent_with_ports: fn(String, AgentConfig, NudgesConfig) -> NamedNode =
       edge(llm, "Final", nudges, "Final"),
       edge(llm, "Failed", nudges, "Failed"),
       edge(llm, "Cancelled", nudges, "Cancelled"),
-    ])
-    let steps = [step_of(id, "llm", llm), step_of(id, "tools", tools)]
+    ]))
+    let steps = concat(to_model.steps, [step_of(id, "llm", llm), step_of(id, "tools", tools)])
     let nodes = concat([logical_node([id], actor_ids(nudges.backing.actors))], steps)
     assoc(whole, "backing", assoc(whole.backing, "nodes", nodes))
+  }
+
+// How messages come from nudges to llm: the edges, the nodes between the two as steps for a
+// person, and who has to know which model comes next.
+type ToModel {options: InputPort, edges: List<Edge>, steps: List<LogicalNode>}
+
+let straight: fn(NamedNode, NamedNode) -> ToModel = |nudges, llm| => ToModel {
+  options: input_port("Options", llm, "Options"),
+  edges: [edge(nudges, "Out", llm, "Messages")],
+  steps: [],
+}
+
+let by_way_of_compact: fn(String, Model, NamedNode, NamedNode) -> ToModel =
+  |id, model, nudges, llm| => {
+    let compact = compact_node.compact(str(id, ".compact"), llm.backing.id, model)
+    ToModel {
+      options: input_port("Options", compact, "Options"),
+      edges: [
+        edge(nudges, "Out", compact, "Messages"),
+        edge(compact, "Out", llm, "Messages"),
+        edge(compact, "Options", llm, "Options"),
+        edge(compact, "Failed", nudges, "Failed"),
+        edge(compact, "Cancelled", nudges, "Cancelled"),
+      ],
+      steps: [step_of(id, "compact", compact)],
+    }
   }
 
 // ---- The agent as a person sees it ----

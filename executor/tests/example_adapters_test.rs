@@ -2,8 +2,8 @@
 //!
 //! This harness installs a mock `nefor.engine` that records calls, plus a
 //! `_test` helper global for the Lua tests to drive it. It then loads and
-//! runs `tests/lua/nefor-agent/adapters_test.lua`, which performs its own
-//! `assert`s and errors out on failure.
+//! runs the files of `tests/lua/nefor-agent/`, which perform their own
+//! `assert`s and error out on failure.
 
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -30,6 +30,15 @@ fn repo_root() -> PathBuf {
 
 #[test]
 fn example_adapter_unit_tests() {
+    run("adapters_test.lua");
+}
+
+#[test]
+fn compact_node_unit_tests() {
+    run("compact_node_test.lua");
+}
+
+fn run(name: &str) {
     let lua = Lua::new();
     install_mock_engine_and_test_helpers(&lua).expect("install mocks");
     set_package_path(&lua).expect("set package.path");
@@ -38,7 +47,7 @@ fn example_adapter_unit_tests() {
         .join("tests")
         .join("lua")
         .join("nefor-agent")
-        .join("adapters_test.lua");
+        .join(name);
     let src = std::fs::read_to_string(&test_file)
         .unwrap_or_else(|e| panic!("read {}: {e}", test_file.display()));
 
@@ -47,7 +56,7 @@ fn example_adapter_unit_tests() {
         .set_name(test_file.display().to_string())
         .exec()
     {
-        panic!("adapters_test.lua failed:\n{e}");
+        panic!("{name} failed:\n{e}");
     }
 }
 

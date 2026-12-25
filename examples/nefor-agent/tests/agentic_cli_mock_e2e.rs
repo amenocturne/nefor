@@ -8,6 +8,8 @@ mod agents;
 mod answers;
 #[path = "agentic_cli_mock_e2e/checks.rs"]
 mod checks;
+#[path = "agentic_cli_mock_e2e/compaction.rs"]
+mod compaction;
 #[path = "agentic_cli_mock_e2e/deadline.rs"]
 mod deadline;
 #[path = "agentic_cli_mock_e2e/ending.rs"]

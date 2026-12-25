@@ -5,7 +5,7 @@ use serde_json::{json, Value};
 
 /// A nefor whose lead starts a workflow with one agent of `config`. The agent's answer is an
 /// `answer`, and its model is `model`: a Lua function of the messages it gets.
-fn with_agent(answer: &str, model: &str) -> Nefor {
+pub(super) fn with_agent(answer: &str, model: &str) -> Nefor {
     with_workflow(
         &format!(
             r#"compile_graph(source("task", "Read the notes.") >>> agent<String, {answer}>("reader", config))"#
@@ -14,7 +14,7 @@ fn with_agent(answer: &str, model: &str) -> Nefor {
     )
 }
 
-fn with_workflow(workflow: &str, model: &str) -> Nefor {
+pub(super) fn with_workflow(workflow: &str, model: &str) -> Nefor {
     let provider = include_str!("agents_provider.lua");
     let nefor = Nefor::new(&format!("local function AGENT{model}\nend\n{provider}"));
     let header = r#"
@@ -28,14 +28,14 @@ let config = AgentConfig {system: "AGENT UNDER TEST", toolset: read_only_tools}
     nefor
 }
 
-struct Run {
+pub(super) struct Run {
     /// Every request of the agent's model.
-    requests: Vec<Value>,
+    pub(super) requests: Vec<Value>,
     /// What was on the bus.
     saved: Vec<Value>,
 }
 
-fn run(nefor: &Nefor) -> Run {
+pub(super) fn run(nefor: &Nefor) -> Run {
     run_in("auto", nefor)
 }
 
@@ -53,7 +53,7 @@ fn run_in(mode: &str, nefor: &Nefor) -> Run {
 }
 
 impl Run {
-    fn of_kind(&self, kind: &str) -> Vec<&Value> {
+    pub(super) fn of_kind(&self, kind: &str) -> Vec<&Value> {
         let saved = self.saved.iter();
         saved.filter(|body| body["kind"] == kind).collect()
     }
@@ -65,19 +65,19 @@ impl Run {
         ended.rfind(is_workflow).unwrap()
     }
 
-    fn result(&self) -> &Value {
+    pub(super) fn result(&self) -> &Value {
         &self.ended()["result"]["value"]
     }
 }
 
-fn roles(messages: &Value) -> Vec<&str> {
+pub(super) fn roles(messages: &Value) -> Vec<&str> {
     let messages = messages.as_array().unwrap().iter();
     messages
         .map(|message| message["role"].as_str().unwrap())
         .collect()
 }
 
-fn last(messages: &Value) -> &str {
+pub(super) fn last(messages: &Value) -> &str {
     let messages = messages.as_array().unwrap();
     messages.last().unwrap()["content"].as_str().unwrap()
 }
@@ -174,7 +174,7 @@ let from: fn(String, String) -> NamedNode = |id, text| => {
 }
 let reader = agent_with_ports("reader", parts.AgentConfig {
   model: Model.Fixed(FixedModel {provider: "mock-plugin", model: "written-down", reasoning_effort: Option.None}),
-  role: Option.None, system: "AGENT UNDER TEST", toolset: read_only_tools, corrections: 0,
+  role: Option.None, system: "AGENT UNDER TEST", toolset: read_only_tools, corrections: 0, compacts: false,
 }, NudgesConfig {waits_for_workflows: true})
 type Ended = Final(TextAnswer) | Failed(Failure) | Cancelled(Unit)
 let ended = output<Ended>("ended")
@@ -384,7 +384,7 @@ import nefor.{Model}
 import nefor.agent as parts
 let config = parts.AgentConfig {
   model: Model.Profile("current"), role: Option.Some("nobody"), system: "AGENT UNDER TEST",
-  toolset: read_only_tools, corrections: 0,
+  toolset: read_only_tools, corrections: 0, compacts: false,
 }
 compile_graph(source("task", "Read the notes.") >>> parts.agent<String, TextAnswer>("reader", config))"#,
         r#"(_, mock) return mock.text("Done.")"#,

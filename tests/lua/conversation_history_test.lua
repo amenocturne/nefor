@@ -13,9 +13,9 @@ local function ask(request_id, text)
   return { kind = provider.generate.kind, conversation_id = "c", request_id = request_id,
     messages = { { role = "user", content = text } } }
 end
-local function answer(request_id, message)
+local function answer(request_id, message, tokens)
   return { kind = provider.event.kind, event = "completed", conversation_id = "c", request_id = request_id,
-    message = message }
+    message = message, latest_response_usage = { kind = "completed_response", total_tokens = tokens } }
 end
 local function cancel(request_id)
   return { kind = provider.cancel.kind, conversation_id = "c", request_id = request_id,
@@ -31,18 +31,67 @@ end
 
 -- The answer and the cancel can be on their way at the same time. One of them counts.
 local full = { role = "assistant", content = "The first half and the second." }
-local said = history.messages(after(ask("1", "Tell me."), answer("1", full), cancel("1")), "c")
+local function messages_after(...) return history.context(after(...), "c").messages end
+local said = messages_after(ask("1", "Tell me."), answer("1", full), cancel("1"))
 assert(roles(said) == "system user assistant" and said[3].content == full.content)
-said = history.messages(after(ask("1", "Tell me."), cancel("1"), answer("1", full), ask("2", "Go on.")), "c")
+said = messages_after(ask("1", "Tell me."), cancel("1"), answer("1", full), ask("2", "Go on."))
 assert(roles(said) == "system user assistant user" and said[3].content == "The first ha")
 
 -- A service refuses arguments that aren't an object, so they are put into one.
 local call = { id = "a", name = "read_file", arguments = "{ path = " }
-said = history.messages(after(ask("1", "Read."), answer("1", { role = "assistant", content = "",
-  tool_calls = { call } })), "c")
+said = messages_after(ask("1", "Read."), answer("1", { role = "assistant", content = "", tool_calls = { call } }))
 assert(said[3].tool_calls[1].arguments.not_a_json_object == "{ path = ")
 
 -- Nobody goes on with a closed conversation, and one that nobody opened isn't known.
-local gone, problem = history.messages(after({ kind = conversation.closed.kind, conversation_id = "c" }), "c")
+local gone, problem = history.context(after({ kind = conversation.closed.kind, conversation_id = "c" }), "c")
 assert(not gone and problem.code == "conversation_not_found")
-assert(not history.messages(after(), "another"))
+assert(not history.context(after(), "another") and not history.used(after(), "another"))
+
+-- === Compactions ===
+
+local function compact(request_id) return { kind = provider.compact.kind, conversation_id = "c", request_id = request_id } end
+local function compacted(request_id)
+  return { kind = provider.event.kind, event = "compacted", conversation_id = "c", request_id = request_id,
+    checkpoint = "checkpoint of " .. request_id }
+end
+local function stop(request_id) return { kind = provider.cancel.kind, conversation_id = "c", request_id = request_id } end
+local function tell(request_id, ...)
+  return { kind = provider.generate.kind, conversation_id = "c", request_id = request_id, messages = { ... } }
+end
+
+-- The checkpoint stands for all that was said before the compaction. What only the system said
+-- goes with it, but not that the conversation was nearly full.
+local skills = { role = "system", content = "This project has skills." }
+local nearly_full = { role = "system", content = "You use 65%.", until_compacted = true }
+local histories = after(ask("1", "Tell me."), answer("1", full, 65), tell("2", skills, nearly_full), answer("2", full))
+assert(history.used(histories, "c") == 65)
+history.observe(histories, compact("k"))
+assert(#history.context(histories, "c", true).messages == 6 and not history.context(histories, "c").compaction)
+history.observe(histories, compacted("k"))
+assert(not history.used(histories, "c"))
+history.observe(histories, ask("3", "Go on."))
+local context = history.context(histories, "c")
+assert(context.compaction.checkpoint == "checkpoint of k")
+assert(roles(context.short_messages) == "system system user" and context.short_messages[2] == skills)
+assert(roles(context.messages) == "system user assistant system system assistant user")
+
+-- An answer with calls stays in full, since the results follow it.
+local calling = { role = "assistant", content = "", tool_calls = { { id = "a", name = "read_file", arguments = {} } } }
+history.observe(histories, answer("3", calling, 80))
+history.observe(histories, compact("l"))
+local part = history.context(histories, "c", true)
+assert(#part.messages == 7 and roles(part.short_messages) == "system system user")
+history.observe(histories, compacted("l"))
+history.observe(histories, tell("4", { role = "tool", tool_call_id = "a", content = "found" }))
+context = history.context(histories, "c")
+assert(context.compaction.checkpoint == "checkpoint of l")
+assert(roles(context.short_messages) == "system system assistant tool")
+
+-- The checkpoint and a cancel can cross too.
+local function checkpoint_after(...)
+  local compaction = history.context(after(ask("1", "Tell me."), answer("1", full), ...), "c").compaction
+  return compaction and compaction.checkpoint
+end
+assert(checkpoint_after(compact("k"), compacted("k"), stop("k")) == "checkpoint of k")
+assert(not checkpoint_after(compact("k"), stop("k"), compacted("k")))
+assert(checkpoint_after(compact("k"), stop("k"), compact("l"), compacted("k"), compacted("l")) == "checkpoint of l")

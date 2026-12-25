@@ -164,6 +164,7 @@ function M.activity(state, run, item, is_last, options)
     return text(reasoning(value.text, live, expanded), STYLE.reasoning, "word")
   end
   if kind == "tool_call" then return call_widget(state, value.value, expanded or options.whole_calls) end
+  if kind == "compaction" then return text(value.text, STYLE.system, "word") end
   if kind == "assistant" then
     return tui.column { children = { text(kind, STYLE.footer), text(value.text, nil, "word") } }
   end

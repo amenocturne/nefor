@@ -352,6 +352,7 @@ let answer = agent<InvestigationInput, TextAnswer>("answer", AgentConfig {
     policy: ToolApprovalPolicy.Default, tools: ["read_file", "unavailable_fixture_tool"],
   },
   corrections: 0,
+  compacts: false,
 })
 compile_graph(source("task", InvestigationInput {prompt: "read fixture"}) >>> answer)
 "#;

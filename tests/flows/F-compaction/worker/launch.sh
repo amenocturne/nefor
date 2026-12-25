@@ -1,0 +1,3 @@
+# The example shortens no conversation by itself, so its settings are changed here.
+sed -i.old 's/kind = "Disabled"/soft_percent = 60, step_percent = 10, hard_percent = 90/' "$NEFOR_CONFIG_DIR/config/settings.lua"
+nefor --permission-mode yolo

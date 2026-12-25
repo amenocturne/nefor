@@ -250,6 +250,26 @@ do -- what an agent thinks, its lines under each other, and answers
   chat.shows("Ctrl+O")
 end
 
+do -- an agent's conversation is compacted
+  local nodes = { { path = { "stage" }, members = { "agent.task" } },
+    { path = { "stage", "compact" }, members = { "agent.compact" } }, { path = { "stage", "llm" }, members = { "agent.llm" } } }
+  local chat = with_run(nodes, { "agent.task", "agent.compact", "agent.llm" })
+  local function compacts(id, ended)
+    chat.hears { kind = "conversation.provider.compact", request_id = id, invocation = { run_id = "run", actor_id = "agent.compact" } }
+    ended.kind, ended.request_id = "conversation.provider.event", id
+    chat.hears(ended)
+  end
+  -- Why a model gave no answer is shown with what comes of it.
+  chat.hears { kind = "conversation.provider.invoke", request_id = "one", invocation = { run_id = "run", actor_id = "agent.llm" } }
+  chat.hears { kind = "conversation.provider.event", request_id = "one", event = "failed", error = { message = "overloaded" } }
+  compacts("two", { event = "failed", error = { message = "no such model" } })
+  compacts("three", { event = "compacted" })
+  inspect(chat, 2)
+  chat.shows("· agent.compact\nCompacting the conversation…\nThe conversation was not compacted: no such model\n"
+    .. "Compacting the conversation…\nThe conversation was compacted.")
+  assert(not chat.screen():find("overloaded", 1, true))
+end
+
 do -- the tools of an agent: the calls of its last answer, each with its result
   local chat, actor = with_run({ { path = { "tools" }, members = { "tools" } } }, {})
   chat.mag("actor_spawned", { run_id = "run", id = "tools", factory = "nefor.factory.run-tool" })

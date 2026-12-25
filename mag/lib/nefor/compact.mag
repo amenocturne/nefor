@@ -1,0 +1,23 @@
+// The compact node: it stands before an llm node and keeps its conversation within what the
+// model can read. When the conversation is nearly full, it has the provider replace the older
+// part with something shorter, before the next messages go on. From when that happens is a
+// setting of the configuration, so a graph only says whether it has such a node.
+import nefor.contracts.{Failure}
+import nefor.graph.named.{NamedNode}
+import nefor.graph.ports.{gives, node_with_ports}
+import nefor.llm.{Model}
+import nefor.turn.{GenerationSelection}
+
+// Options say which model comes next, as for the llm node, and go on to it.
+type CompactInput = Messages(List<JsonValue>) | Options(GenerationSelection)
+
+// 'llm' is the id of the llm node.
+type CompactConfig {llm: String, model: Model}
+
+let compact: fn(String, String, Model) -> NamedNode = |id, llm, model| =>
+  node_with_ports<CompactInput, _>(id, "compact", [], CompactConfig {llm: llm, model: model}, [
+    gives<List<JsonValue>>("Out"),
+    gives<GenerationSelection>("Options"),
+    gives<Failure>("Failed"),
+    gives<Unit>("Cancelled"),
+  ])

@@ -33,7 +33,8 @@ return {
     chatgpt = "gpt-5.6-sol",
   },
   reasoning_effort = "xhigh", -- low, medium, high or xhigh
-  -- When a long conversation is shortened by itself. { kind = "Disabled" } leaves it to
+  -- When a long conversation is shortened by itself, the lead's and that of an agent in a
+  -- workflow, which has its own context. { kind = "Disabled" } leaves the lead's to
   -- /compact. With { soft_percent = 60, step_percent = 10, hard_percent = 90 } the model
   -- is told when 60% of its context is used, then at 70% and 80%, and may do it itself;
   -- at 90% it happens. Only ChatGPT can do it. With another provider every request would

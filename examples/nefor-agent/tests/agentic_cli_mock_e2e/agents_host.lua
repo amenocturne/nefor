@@ -1,7 +1,7 @@
 -- Starts the graph of chat.mag beside the lead's, as the lead's host does with its own, and
--- says a few things to it, each when the turn before it has ended. One turn is cancelled while
--- the model works, and one while a tool does. What the graph gives back is kept in
--- outcomes.jsonl.
+-- says a few things to it, each when the turn before it has ended. A turn is cancelled while the
+-- model works, while a tool does, and while the conversation is compacted for the first time.
+-- What the graph gives back is kept in outcomes.jsonl.
 local bus, json = nefor.bus, nefor.json
 
 local BINDING, LOAD, RUN = "test-binding", "test-load", "test-chat"
@@ -56,6 +56,11 @@ local function start()
   on("conversation.provider.invoke", function(body)
     local last = body.messages and body.messages[#body.messages]
     if last and last.content == "two" then cancel_turn() end
+  end)
+  local compacting = false
+  on("conversation.provider.compact", function()
+    if not compacting then cancel_turn() end
+    compacting = true
   end)
   -- The gate has allowed the call, so it goes to its end.
   on("lead-workflow.tool.invoke", cancel_turn)

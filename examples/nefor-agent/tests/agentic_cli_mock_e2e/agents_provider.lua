@@ -1,6 +1,10 @@
 -- The lead starts the workflow in workflow.mag, stops it if stop.txt is there, and answers with
 -- what it hears of it. `AGENT` is what the agent's model does; each request it gets is kept in
 -- requests.jsonl. With wait-for-turns.txt the lead only waits.
+--
+-- With a `COMPACT` the model has a window of 100 tokens, and this makes the checkpoints of
+-- conversations. What it gets is kept in compactions.jsonl. A checkpoint is one more message
+-- here, the first that the model reads.
 local mock = require("libs.mock-provider")
 
 local function read(path)
@@ -11,10 +15,17 @@ local function read(path)
   return text
 end
 
-local function keep(request)
-  local file = assert(io.open("requests.jsonl", "a"))
-  file:write(nefor.json.encode(request.messages), "\n")
+-- Keeps what the model reads, and returns it.
+local function keep(name, request)
+  local messages = request.messages
+  if request.shortened then
+    messages = { { role = "checkpoint", content = request.shortened.checkpoint.artifact } }
+    table.move(request.shortened.messages, 1, #request.shortened.messages, 2, messages)
+  end
+  local file = assert(io.open(name, "a"))
+  file:write(nefor.json.encode(messages), "\n")
   file:close()
+  return messages
 end
 
 local function lines(path)
@@ -47,6 +58,7 @@ end
 
 return { respond = function(request)
   if not request.system:find("AGENT UNDER TEST", 1, true) then return lead(request.messages) end
-  keep(request)
-  return AGENT(request.messages, mock)
-end }
+  return AGENT(keep("requests.jsonl", request), mock)
+end, compact = COMPACT and function(request)
+  return COMPACT(keep("compactions.jsonl", request), mock)
+end, context_windows = COMPACT and { ["mock-model"] = 100 } }

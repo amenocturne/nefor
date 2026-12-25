@@ -93,6 +93,30 @@
       }
     },
     {
+      "identity": "nefor.factory.compact",
+      "implementation": "compact",
+      "params": {
+        "llm": "string",
+        "model": "table"
+      },
+      "signals": [],
+      "type_scheme": {
+        "input_tags": [
+          "nefor.compact.In"
+        ],
+        "inputs": {
+          "in": "nefor.compact.In"
+        },
+        "outputs": [
+          "nefor.compact.Out",
+          "nefor.compact.Options",
+          "nefor.compact.Failed",
+          "nefor.compact.Cancelled"
+        ],
+        "variables": []
+      }
+    },
+    {
       "identity": "nefor.factory.exit-code",
       "implementation": "exit-code",
       "params": {
@@ -858,6 +882,18 @@
   "approvals": {
     "nefor.factory.check": {
       "noun": "check",
+      "permission": {
+        "kind": "noop"
+      },
+      "judge": {
+        "kind": "noop"
+      },
+      "cancel": {
+        "kind": "noop"
+      }
+    },
+    "nefor.factory.compact": {
+      "noun": "compact",
       "permission": {
         "kind": "noop"
       },

@@ -217,7 +217,7 @@ pub(crate) fn module_roots() -> [PathBuf; 3] {
 
 /// What the example's config passes on to its programs, with its settings as they are.
 pub(crate) fn inputs() -> Value {
-    json!({"answer_corrections": 5})
+    json!({"answer_corrections": 5, "agents_compact": false})
 }
 
 /// Compiles a program without asking whether it can run.

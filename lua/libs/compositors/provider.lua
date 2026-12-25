@@ -228,8 +228,9 @@ local function compactions(provider)
       request_id = request.request_id, outcome = outcome })
   end
 
-  -- What a node needs for its compaction policy before it calls the model:
-  -- whether this provider can compact, and the size of the model's window.
+  -- What a node needs for its compaction policy before it calls the model: whether this
+  -- provider can compact, the size of the model's window, and for a conversation of an agent
+  -- how much of that is `used`.
   function compaction.prepare(request)
     local policy, failure = request.policy, nil
     local window = context_windows and context_windows[request.model]
@@ -246,7 +247,8 @@ local function compactions(provider)
       end
     end
     prepared(request, failure and { kind = "Error", error = failure }
-      or { kind = "Ready", regular_window = window, capability = compaction.capability })
+      or { kind = "Ready", regular_window = window, capability = compaction.capability,
+        used = request.conversation_id and provider.conversations:used(request.conversation_id) })
   end
 
   function compaction.models_listed(list, failure)
@@ -263,44 +265,58 @@ local function compactions(provider)
     end
   end
 
-  local function settle(message, request, fields)
-    running[request.request_id] = nil
+  -- How whoever asked hears of the end, with a `checkpoint` or an `error`: the lead's
+  -- conversation takes it as a fact, and an agent as an event of its request.
+  local function tell_the_lead(request, fields)
     for _, key in ipairs({ "request_id", "conversation_id", "epoch_id", "history_id", "provider", "model" }) do
       fields[key] = request[key]
     end
+    local message = fields.checkpoint and conversation_protocol.context_compact_complete
+      or conversation_protocol.context_compact_failed
     publish(message(fields))
   end
 
-  local function fail(request, failure)
-    local failed = error_value.normalize(failure, "provider_compaction_failed", "context compaction failed")
-    failed.outcome = type(failure) == "table" and failure.outcome or nil
-    settle(conversation_protocol.context_compact_failed, request, { error = failed })
+  local function tell_the_agent(request, fields)
+    fields.event = fields.checkpoint and "compacted" or "failed"
+    fields.provider, fields.request_id, fields.conversation_id = name, request.request_id, request.conversation_id
+    publish(provider_protocol.event(fields))
   end
 
-  local function progress(request, body)
+  local function settle(request, tell, fields)
+    running[request.request_id] = nil
+    tell(request, fields)
+  end
+
+  local function fail(request, tell, failure)
+    local failed = error_value.normalize(failure, "provider_compaction_failed", "context compaction failed")
+    failed.outcome = type(failure) == "table" and failure.outcome or nil
+    settle(request, tell, { error = failed })
+  end
+
+  local function progress(request, tell, body)
     if body.kind == "retry" then
       -- The notice has the compaction's own ID: it lasts until the next attempt,
       -- and whoever shows it can drop it once the compaction settles.
       publish(chat_protocol.toast { id = request.request_id, level = "warn", ttl_ms = body.delay_ms + 1500,
         text = ("Compaction retries in %d s: %s"):format(math.ceil(body.delay_ms / 1000), body.message) })
     elseif body.kind == "completed" then
-      settle(conversation_protocol.context_compact_complete, request, { checkpoint = body.checkpoint })
+      settle(request, tell, { checkpoint = body.checkpoint })
     elseif body.kind == "failed" then
-      fail(request, body)
+      fail(request, tell, body)
     elseif body.kind == "lost" then
-      fail(request, { code = "provider_delivery_failed", outcome = "unknown",
+      fail(request, tell, { code = "provider_delivery_failed", outcome = "unknown",
         message = "Provider compaction delivery failed; prior effects are unknown" })
     end
   end
 
-  local function start(request)
+  -- `read()` gives the part of the conversation to compact, or nil and why not. This provider
+  -- has read as far as the message that asks for it, so its copy of the conversation is as long
+  -- as that of whoever asks.
+  local function start(request, tell, read)
     local failure = unsupported()
-    if failure then return fail(request, failure) end
-    -- This provider has read as far as this fact, so its copy of the conversation is what
-    -- the compaction was accepted for.
-    local context, unavailable = provider.conversations:context(request.conversation_id,
-      { provider = name, model = request.model, history_cutoff = request.history_cutoff })
-    if not context then return fail(request, unavailable) end
+    if failure then return fail(request, tell, failure) end
+    local context, unavailable = read()
+    if not context then return fail(request, tell, unavailable) end
     running[request.request_id] = true
     local handle = client:compact({
       model = request.model,
@@ -311,8 +327,20 @@ local function compactions(provider)
       -- is not known here.
       tools = provider.registered_tools,
       options = request.provider_options,
-    }, function(answer) progress(request, answer) end)
+    }, function(answer) progress(request, tell, answer) end)
     if running[request.request_id] then running[request.request_id] = handle end
+  end
+
+  -- An agent asks.
+  function compaction.compact(request)
+    if request.provider ~= name then return end
+    start(request, tell_the_agent, function() return provider.conversations:to_compact(request.conversation_id) end)
+  end
+
+  function compaction.cancel(request)
+    if not running[request.request_id] then return end
+    running[request.request_id]:cancel()
+    running[request.request_id] = nil
   end
 
   -- The conversation accepted a compaction, or gave one up: the person
@@ -321,10 +349,12 @@ local function compactions(provider)
     local fact = body.event
     if body.duplicate then return end
     if fact.kind == "context_compaction_requested" and fact.provider == name then
-      start(fact)
-    elseif fact.kind == "context_compaction_failed" and running[fact.request_id] then
-      running[fact.request_id]:cancel()
-      running[fact.request_id] = nil
+      start(fact, tell_the_lead, function()
+        return provider.conversations:context(fact.conversation_id,
+          { provider = name, model = fact.model, history_cutoff = fact.history_cutoff })
+      end)
+    elseif fact.kind == "context_compaction_failed" then
+      compaction.cancel(fact)
     end
   end
 
@@ -366,7 +396,11 @@ function M.agent_side(name, client, opts)
 
   local from_bus = {
     [provider_protocol.generate.kind] = requests.start,
-    [provider_protocol.cancel.kind] = requests.cancel,
+    [provider_protocol.cancel.kind] = function(body)
+      requests.cancel(body)
+      compaction.cancel(body)
+    end,
+    [provider_protocol.compact.kind] = compaction.compact,
     [account_usage.query.kind] = accounts.answer,
     [conversation_protocol.fact_recorded.kind] = compaction.fact_recorded,
     [conversation_protocol.compaction_prepare_request.kind] = function(body)

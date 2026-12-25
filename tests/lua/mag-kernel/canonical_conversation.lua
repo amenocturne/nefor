@@ -13,8 +13,7 @@ local conversations = {}
 function conversations.peek(_, id) return store:peek(id) end
 function conversations.context(_, id, options)
   if not histories.has(agents, id) then return store:context(id, options) end
-  local messages, problem = histories.messages(agents, id)
-  return messages and { messages = messages }, problem
+  return histories.context(agents, id)
 end
 local emitted, delivered, providers = {}, {}, {}
 local function capture(payload) emitted[#emitted+1] = nefor.json.decode(payload) end

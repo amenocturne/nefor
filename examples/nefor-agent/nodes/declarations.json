@@ -210,6 +210,37 @@
       "judge": {
         "kind": "noop"
       },
+      "noun": "compact",
+      "permission": {
+        "kind": "noop"
+      }
+    },
+    "inputs": {
+      "in": "nefor.compact.In"
+    },
+    "name": "compact",
+    "run": {
+      "send": "graph.node.compact"
+    },
+    "outputs": [
+      "nefor.compact.Out",
+      "nefor.compact.Options",
+      "nefor.compact.Failed",
+      "nefor.compact.Cancelled"
+    ],
+    "params": {
+      "llm": "string",
+      "model": "table"
+    }
+  },
+  {
+    "approval": {
+      "cancel": {
+        "kind": "noop"
+      },
+      "judge": {
+        "kind": "noop"
+      },
       "noun": "agent",
       "permission": {
         "kind": "agent",

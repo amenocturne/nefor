@@ -24,7 +24,7 @@ and sessions stay in `tmp/check-flows.*`.
 | `F-workflows` | Starting, following, correcting and ending workflows, also ones that are longer than the screen. |
 | `F-busy-and-cancel` | Writing while the agent works, stopping it, and what goes on without it. |
 | `F-sessions` | Resuming, going back, switching, large sessions, another provider or model. |
-| `F-compaction` | Shortening a conversation. |
+| `F-compaction` | Shortening a conversation; the same for an agent of a workflow, by itself (`worker`). |
 | `F-status-and-errors` | The status line, failures of the provider, and bugs in an actor or in the view. |
 
 ## Writing one

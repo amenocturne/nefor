@@ -26,6 +26,7 @@ let reader = agent_with_ports("reader", AgentConfig {
   system: "AGENT UNDER TEST",
   toolset: read_only,
   corrections: 0,
+  compacts: false,
 }, NudgesConfig {waits_for_workflows: false})
 
 // Nobody counts the turns.

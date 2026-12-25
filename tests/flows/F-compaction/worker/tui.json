@@ -1,0 +1,29 @@
+{
+  "size": [170, 50],
+  "run": "source \"$NEFOR_FLOW_DIR/launch.sh\"",
+  "steps": [
+    { "see": "mock-model", "within": 30 },
+    { "enter": "start the writer" },
+    { "see": "The writer started", "within": 30 },
+    { "see": "○ idle lead" },
+    { "key": "Tab" },
+    { "see": "Workflows · focused" },
+    { "type": "\u001b[F\u001b[32u" },
+    { "see": "node · writer" },
+    { "see": "Compacting the conversation…" },
+    { "see": "writer.compact=working" },
+    { "gone": "The conversation was compacted." },
+    { "resize": [171, 50] },
+    { "see": "The conversation was compacted." },
+    { "see": "writer.llm=working" },
+    { "resize": [172, 50] },
+    { "see": "I still know about the copper bicycle" },
+    { "key": "q" },
+    { "gone": "node · writer" },
+    { "key": "Tab" },
+    { "gone": "Workflows · focused" },
+    { "see": "The writer finished" },
+    { "enter": "/quit" },
+    { "exit": 0 }
+  ]
+}

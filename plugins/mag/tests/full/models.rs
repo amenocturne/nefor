@@ -17,7 +17,7 @@ fn agents(model: &str, ids: &[&str]) -> Value {
 import core.types.{{Option, Result}}
 import nefor.{{>>>, AgentConfig, AgentError, FixedModel, Model, Node, TextAnswer, ToolApprovalPolicy, Toolset, agent, compile_graph, source}}
 let config = AgentConfig {{
-  model: Model.{model}, role: Option.None, system: "Work.", corrections: 0,
+  model: Model.{model}, role: Option.None, system: "Work.", corrections: 0, compacts: false,
   toolset: Toolset {{policy: ToolApprovalPolicy.Default, tools: []}},
 }}
 let worker<I>: fn(String) -> Node<I, Result<AgentError, TextAnswer>> = |id| => agent<I, TextAnswer>(id, config)
@@ -107,7 +107,7 @@ import core.map.{empty}
 import nefor.turn.{GenerationSelection}
 import nefor.contracts.{OptionalIdentifier}
 let config = AgentConfig {
-  model: Model.Profile("current"), role: Option.None, system: "Work.", corrections: 0,
+  model: Model.Profile("current"), role: Option.None, system: "Work.", corrections: 0, compacts: false,
   toolset: Toolset {policy: ToolApprovalPolicy.Default, tools: []},
 }
 let worker = agent_with_ports("worker", config, NudgesConfig {waits_for_workflows: true})

@@ -31,6 +31,7 @@
 --   frontend/   the chat, and `nefor exec` (the map is in frontend/startup.lua)
 --   tools.lua   the config's own tools, and yours
 --   skills.lua  where skills are found, and what agents hear of them
+--   self_compact.lua  the tool with which an agent shortens its conversation
 --   mag/        the lead's graph, and what workflows can import
 --   runtime/    the parts that are too long for this file and actors.lua:
 --

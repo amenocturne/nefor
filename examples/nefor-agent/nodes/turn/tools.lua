@@ -7,7 +7,8 @@ local uuid = require("core.envelope").uuid_lite
 local M = {}
 
 -- With a compaction policy a model can also shorten its own conversation
--- (compaction.lua). No tool source has this one, so the request brings its schema.
+-- (compaction.lua). Workers have a tool with this name too (self_compact.lua), but the lead's
+-- is done in its own node, so the request brings its schema.
 local SELF_COMPACT = {
   name = "self_compact", owner = "mag-runtime",
   description = "Compact the current context after a context-usage notice has been received. Takes no arguments.",

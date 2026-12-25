@@ -11,10 +11,10 @@
 --
 -- `node` has the `config` that the author of the graph wrote, the `context` of the run, an
 -- `id`, `run_id` and `node_id`, the `services` of this config (nodes/init.lua), and a `state`
--- that nobody else reads.
+-- that nobody else reads. `node.id_of(node_id)` is the `id` of another node of the graph.
 --
 -- `open`, `cancel` and `close` return messages for the bus, or nothing. An input returns one
--- of these, and so does what is heard, except for `ask`:
+-- of these, and so does what is heard, once the node waits for an answer:
 --
 --   nothing              the graph has nothing to do because of this
 --   { Out = value, … }   what the node gives, by the names of its outputs
@@ -42,6 +42,10 @@ return function(definition)
       for _, message in ipairs(messages or {}) do publish(message) end
     end
 
+    local function id_of(firing, node_id)
+      return ("%s/%s/%s"):format(firing.context.session_id, firing.run_id, node_id)
+    end
+
     local function answer(firing, given)
       if given.fail then return nodes.fail(firing, given.fail) end
       nodes.answer(firing, outputs_of(definition, given))
@@ -50,7 +54,8 @@ return function(definition)
     return nodes.receiver(module.kinds, {
       open = function(firing)
         local node = {
-          id = ("%s/%s/%s"):format(firing.context.session_id, firing.run_id, firing.node_id),
+          id = id_of(firing, firing.node_id),
+          id_of = function(node_id) return id_of(firing, node_id) end,
           run_id = firing.run_id, node_id = firing.node_id,
           config = firing.params, context = firing.context, services = services, state = {},
           waiting = {}, -- the firings that get their answer once it hears something
@@ -68,7 +73,9 @@ return function(definition)
 
       hear = function(node, message)
         local given = definition.hears[message.kind](node, message)
-        if given then answer(table.remove(node.waiting, 1), given) end
+        if not given then return end
+        if given.ask then return say(given.ask) end
+        answer(table.remove(node.waiting, 1), given)
       end,
       heard = definition.hears,
 

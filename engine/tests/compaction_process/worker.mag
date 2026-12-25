@@ -9,4 +9,5 @@ compile_graph(source("task", "begin") >>> agent<String, TextAnswer>("worker", Ag
   system: "Say what you see.",
   toolset: Toolset {policy: ToolApprovalPolicy.Default, tools: []},
   corrections: 0,
+  compacts: false,
 }))

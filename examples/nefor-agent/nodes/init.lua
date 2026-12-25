@@ -15,6 +15,7 @@
 --   task                  task.lua        an agent's task as a prompt, and where its answer goes
 --   llm                   llm.lua         messages in, one reply of a model out
 --   nudges                nudges.lua      when the model hears something new
+--   compact               compact.lua     keeping the conversation within what the model can read
 --   tools                 tools.lua       the tool calls of one reply, and their results
 --   check                 check.lua       whether the answer that an agent wrote has its type
 --   repeat                repeat.lua      how often a loop goes round
@@ -29,8 +30,9 @@
 -- actor (`run.send`, the kind of the firing). It belongs to nefor's MAG library
 -- (mag/lib/nefor), whose functions make these nodes, and has to match it.
 --
--- An agent of a workflow is made of the first five (mag/lib/nefor/agent.mag draws how), and
--- each of them does one thing. What they have in common, their ports, is in ports.lua.
+-- An agent of a workflow is made of the first six (mag/lib/nefor/agent.mag draws how), without
+-- `compact` when the settings turn that off. Each of them does one thing. What they have in
+-- common, their ports, is in ports.lua.
 --
 -- The lead is a single node that does all of this itself. What a turn of it goes through is in
 -- turn/phases.lua, and the other files of turn/ hold a part of it each:
@@ -53,7 +55,7 @@
 -- `config` is what the nodes need of the rest of the config:
 --
 --   actions                        the name of the actions actor
---   limits                         those of config/settings.lua
+--   limits, compaction_policy      those of config/settings.lua
 --   registered_tools               the names of the tools the lead may be offered (turn/tools.lua)
 --   system_prompt(config, run_id, node_id)
 --                                  what the model of an agent is told first, for the `config` of
@@ -63,13 +65,14 @@
 return function(mag, config)
   local model_context = require("libs.model-context").new(config.limits)
   local services = {
-    limits = config.limits, system_prompt = config.system_prompt, agent_folder = config.agent_folder,
+    limits = config.limits, compaction_policy = config.compaction_policy, system_prompt = config.system_prompt, agent_folder = config.agent_folder,
     project_notice = config.project_notice, model_context = model_context, tool_outputs = mag.tool_outputs,
   }
   return {
     mag.node(require("nodes.task"), services),
     mag.node(require("nodes.llm"), services),
     mag.node(require("nodes.nudges"), services),
+    mag.node(require("nodes.compact"), services),
     mag.node(require("nodes.tools"), services),
     mag.node(require("nodes.check"), services),
     mag.node(require("nodes.repeat")),

@@ -32,7 +32,9 @@ local skills = require("skills")
 -- `settings` is what is chosen (runtime/settings.lua). A model gets no more than
 -- `max_bytes` of a result.
 return function(settings, max_bytes)
-  return {
+  local tools = {
     skills.tool(settings.skills_folders, max_bytes),
   }
+  if settings.compaction_policy.kind ~= "Disabled" then tools[#tools + 1] = require("self_compact") end
+  return tools
 end

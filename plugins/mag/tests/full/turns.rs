@@ -23,7 +23,7 @@ import nefor.{{
 }}
 let config = AgentConfig {{
   model: Model.Fixed(FixedModel {{provider: "mock-provider", model: "mock-model", reasoning_effort: Option.None}}),
-  role: Option.None, system: "Work.", corrections: 1,
+  role: Option.None, system: "Work.", corrections: 1, compacts: false,
   toolset: Toolset {{policy: ToolApprovalPolicy.Default, tools: {}}},
 }}
 {workflow}"#,

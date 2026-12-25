@@ -98,9 +98,9 @@ local function did(state, run_id, actor_id, source, value, now_ms, call)
   end)
 end
 
--- An actor asks a model or calls a tool. Only calls made by the actors of a workflow come here
--- (frontend/inspector_feed.lua).
-function M.call_started(state, msg, now_ms)
+-- Remembers who asked for something, to know whose the answers are. Nothing when it wasn't an
+-- actor of a workflow that is shown.
+local function asked(state, msg)
   local id, invocation = msg.request_id or msg.id, msg.invocation
   local run = state.runs[invocation.run_id]
   local node = run and run.nodes[invocation.actor_id]
@@ -109,14 +109,32 @@ function M.call_started(state, msg, now_ms)
   local call = {
     id = id, name = msg.name, run_id = run.run_id, actor_id = invocation.actor_id,
     tool_slot = slot, batch_id = slot and slot.firing_id or node.latest_firing,
+    compacts = msg.kind == provider_protocol.compact.kind,
   }
-  state = runs.update(state, run.run_id, function()
+  return runs.update(state, run.run_id, function()
     return { capabilities = with(run.capabilities, { [id] = call }) }
-  end)
+  end), call
+end
+
+-- An actor asks a model or calls a tool. Only calls made by the actors of a workflow come here
+-- (frontend/inspector_feed.lua).
+function M.call_started(state, msg, now_ms)
+  local call
+  state, call = asked(state, msg)
   -- What a model is asked isn't shown, only what it answers.
-  if msg.kind == provider_protocol.generate.kind then return state end
+  if not call or msg.kind == provider_protocol.generate.kind then return state end
   return did(state, call.run_id, call.actor_id, "capability",
-    { kind = "tool_call", value = { id = id, name = msg.name, arguments = msg.args } }, now_ms, call)
+    { kind = "tool_call", value = { id = call.id, name = msg.name, arguments = msg.args } }, now_ms, call)
+end
+
+local function compaction(state, call, text, now_ms)
+  return did(state, call.run_id, call.actor_id, "provider", { kind = "compaction", text = text }, now_ms)
+end
+
+function M.compaction_started(state, msg, now_ms)
+  local call
+  state, call = asked(state, msg)
+  return call and compaction(state, call, "Compacting the conversation…", now_ms) or state
 end
 
 local function find_call(state, id)
@@ -128,6 +146,12 @@ end
 function M.provider_event(state, msg, now_ms)
   local call = find_call(state, msg.request_id)
   if not call then return state end
+  if msg.event == "compacted" then return compaction(state, call, "The conversation was compacted.", now_ms) end
+  if msg.event == "failed" then
+    -- The next actor gets why the model gave no answer, and shows it.
+    if not call.compacts then return state end
+    return compaction(state, call, "The conversation was not compacted: " .. msg.error.message, now_ms)
+  end
   local value
   if msg.event == "text_delta" then value = { kind = "assistant", text = msg.text }
   elseif msg.event == "reasoning_delta" then value = { kind = "reasoning", text = msg.text }

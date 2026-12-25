@@ -67,7 +67,8 @@ to it while it runs. An agent writes it in MAG and starts it with `mag-apply`;
 [`lead-workflow`](../lua/libs/lead-workflow/README.md) compiles it, has it approved as a whole
 and brings back its result. An agent in it is a few nodes of the config that the graph connects
 ([`nefor/agent.mag`](../mag/lib/nefor/agent.mag)): one asks the model, one runs the tools, one decides
-when the model hears something, and one checks an answer that has a type. Its programs and Git worktrees run through the
+when the model hears something, one keeps the conversation short enough, and one checks an answer
+that has a type. Its programs and Git worktrees run through the
 [actions actor](../lua/libs/actions/actor.lua), which also serves the file tools.
 
 Some things are too long for the bus, where every actor would read them and the session would

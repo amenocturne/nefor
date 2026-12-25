@@ -27,13 +27,14 @@ function M.new()
   -- As the function of the store with this name, but after a fault the context is nil and
   -- what it was.
   function history:context(conversation_id, options)
-    if agents.has(of_agents, conversation_id) then
-      local messages, problem = agents.messages(of_agents, conversation_id)
-      return messages and { messages = messages }, problem
-    end
+    if agents.has(of_agents, conversation_id) then return agents.context(of_agents, conversation_id) end
     if fault then return nil, fault end
     return store:context(conversation_id, options)
   end
+
+  -- Only those of agents.
+  function history:to_compact(conversation_id) return agents.context(of_agents, conversation_id, true) end
+  function history:used(conversation_id) return agents.used(of_agents, conversation_id) end
 
   -- Only the lead's.
   function history:peek(conversation_id)

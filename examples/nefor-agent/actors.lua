@@ -62,6 +62,7 @@ return function(root, packages, programs, settings, providers, launch, sessions)
   -- one changes, every program is compiled again, so only what they need is here.
   local program_inputs = {
     answer_corrections = settings.limits.answer_corrections,
+    agents_compact = settings.compaction_policy.kind ~= "Disabled",
   }
   local snapshot = require("runtime.model_snapshot")(settings.compaction_policy)
 
@@ -154,6 +155,7 @@ return function(root, packages, programs, settings, providers, launch, sessions)
   add(table.unpack(require("nodes")(agent.mag, {
     actions = ACTIONS,
     limits = settings.limits,
+    compaction_policy = settings.compaction_policy,
     registered_tools = require("nodes.turn.tools").registered(sources),
     agent_folder = agent.workflows.agent_folder,
     -- What an agent hears of a project when it begins to work there.

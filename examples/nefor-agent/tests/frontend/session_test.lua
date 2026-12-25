@@ -391,7 +391,7 @@ local reducers = {
   [graph.run_started.kind] = runs.run_started, [graph.actor_spawned.kind] = runs.actor_spawned,
   [graph.actor_killed.kind] = runs.actor_killed,
   [provider.generate.kind] = preview.call_started, [gate_invoke.kind] = preview.call_started,
-  [provider.event.kind] = preview.provider_event,
+  [provider.compact.kind] = preview.compaction_started, [provider.event.kind] = preview.provider_event,
   [tool.stream.kind] = preview.tool_event, [tool.result.kind] = preview.tool_event,
 }
 local function shows(body, source)
@@ -433,6 +433,9 @@ shows(answer('r1/1', 'reasoning_delta', { text = 'thinking' }), 'mock-plugin')
 shows(answer('r2/1', 'text_delta', { text = 'elsewhere' }), 'mock-plugin')
 shows(answer('r1/1', 'text_delta', { text = 'answer' }), 'mock-plugin')
 shows(answer('r1/1', 'tool_call', { id = 'r1/2', name = 'check', arguments = { path = 'fixture' } }), 'mock-plugin')
+shows(provider.compact { request_id = 'r1/3', provider = 'mock-plugin', conversation_id = 'c',
+  invocation = invocation('r1/3', 'run', 'model') }, model_node)
+shows(answer('r1/3', 'compacted', { checkpoint = {} }), 'mock-plugin')
 drops(answer('r1/1', 'usage', { completion_tokens = 3 }), 'mock-plugin')
 drops(answer('r1/1', 'completed', { result = {} }), 'mock-plugin')
 
@@ -463,7 +466,8 @@ local function values(run, actor, stream)
   end
   return table.concat(seen, ', ')
 end
-assert(values('run', 'model', 'provider') == 'reasoning thinking, assistant answer, tool_call check')
+assert(values('run', 'model', 'provider') == 'reasoning thinking, assistant answer, tool_call check, '
+  .. 'compaction Compacting the conversation…, compaction The conversation was compacted.')
 assert(values('run', 'tools', 'capability') == 'tool_call check, stdout live, tool_result done')
 assert(values('other', 'model', 'provider') == 'assistant elsewhere')
 for _, item in ipairs(state.runs.run.nodes.tools.streams.capability) do

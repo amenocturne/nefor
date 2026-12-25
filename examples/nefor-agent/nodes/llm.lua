@@ -10,25 +10,13 @@
 -- node, so it goes on with the same conversation.
 local conversation = require("nefor.conversation_protocol")
 local provider = require("nefor.provider_protocol")
+local chosen_model = require("nodes.chosen_model")
 local uuid = require("core.envelope").uuid_lite
 
 -- For a model that was stopped before it said anything. Some services refuse an answer
 -- without any text.
 local STOPPED = "[interrupted by user]"
 local NOTHING = nefor.json.decode("null")
-
--- Which model to ask. A graph names one of the config's profiles
--- (runtime/model_snapshot.lua), or writes the model down.
-local function chosen_model(node)
-  local model = node.config.model
-  if model.constructor == "Profile" then
-    local found = node.context.model_snapshot.profiles[model.value]
-    return found, not found and ("there is no model profile %q"):format(model.value) or nil
-  end
-  local effort = model.value.reasoning_effort
-  return { provider = model.value.provider, model = model.value.model,
-    reasoning_effort = effort.constructor == "Some" and effort.value or nil }
-end
 
 -- What the provider says about the request, by its `event`. The others, such as how many
 -- tokens it took, are for the chat.
@@ -71,7 +59,7 @@ return require("nodes.ports") {
 
   open = function(node)
     local system, no_model, no_system
-    node.state.model, no_model = chosen_model(node)
+    node.state.model, no_model = chosen_model.first(node)
     system, no_system = node.services.system_prompt(node.config, node.run_id, node.node_id)
     node.state.problem = no_model or no_system
     if system then return { conversation.opened { conversation_id = node.id, system = system } } end
@@ -92,11 +80,7 @@ return require("nodes.ports") {
     end,
 
     -- The next request goes to this model.
-    Options = function(node, chosen)
-      local effort = chosen.reasoning_effort
-      node.state.model = { provider = chosen.provider, model = chosen.model,
-        reasoning_effort = effort.present and effort.value or nil, provider_options = chosen.provider_options }
-    end,
+    Options = function(node, options) node.state.model = chosen_model.next(options) end,
   },
 
   hears = {

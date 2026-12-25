@@ -859,12 +859,13 @@ fn an_agent_has_the_tools_and_the_checks_that_its_config_asks_for() {
         "agent-nodes",
         r#"
 import core.types.{Option}
+import nefor.basics.{==}
 import nefor.{AgentConfig, FixedModel, Model, TextAnswer, ToolApprovalPolicy, Toolset, agent}
 type Nested {label: String}
 type Record {nested: Nested}
 let config: fn(ToolApprovalPolicy, String) -> AgentConfig = |policy, tool| => AgentConfig {
   model: Model.Profile("some"), role: Option.Some("worker"), system: "Work.", corrections: 3,
-  toolset: Toolset {policy: policy, tools: [tool]},
+  toolset: Toolset {policy: policy, tools: [tool]}, compacts: tool == "lookup",
 }
 artifact {
   text: agent<String, TextAnswer>("text", config(ToolApprovalPolicy.ReadOnly, "start-child")),
@@ -890,7 +891,7 @@ artifact {
         (
             "list",
             "Default",
-            json!(["lookup", "write_file"]),
+            json!(["lookup", "write_file", "self_compact"]),
             none.clone(),
         ),
     ] {
@@ -913,6 +914,12 @@ artifact {
     assert_eq!(
         (&llm["role"], &llm["system"]),
         (&some("worker"), &json!("Work."))
+    );
+
+    assert!(params("text", "compact").is_none());
+    assert_eq!(
+        params("list", "compact").unwrap(),
+        json!({"llm": "list.llm", "model": llm["model"]})
     );
 
     assert_eq!(params("text", "task").unwrap()["answer"], none);
@@ -943,7 +950,7 @@ fn nefor_facade_exports_exact_authoring_allowlist() {
             Some(name.to_owned())
         })
         .collect();
-    let expected: std::collections::BTreeSet<_> = "Node compile_graph source identity discard >>> compose *> then <* before &&& fanout *** parallel keep_left sequence node_named rename lift and_then >=> result_map map_error branch on otherwise wrap TextAnswer ProviderInput Failure AgentError ToolApprovalPolicy Toolset Timeout ProcessExited ProcessSignaled ProcessTermination ProcessResult ShellScriptParams script ProcessExecParams exec exit by_exit_code cwd join CreateSpec OpenSpec Worktree WorktreeError create open repeat ToolCall ToolCalls ToolHandle tool_call tools read_only_tools general_tools Model FixedModel AgentConfig agent agent_with_ports llm LlmToolCall LlmToolCalls nudges NudgesConfig agent_tools ToolResult WorkflowResult task check GenerationSelection Graph Into output add_edges compile_topology PortSpec NodeType NamedNode InputPort OutputPort port node_type node subgraph whole_input whole_output wire_output input_alternative input_port output_port edge edge_into edge_case".split_whitespace().map(str::to_owned).collect();
+    let expected: std::collections::BTreeSet<_> = "Node compile_graph source identity discard >>> compose *> then <* before &&& fanout *** parallel keep_left sequence node_named rename lift and_then >=> result_map map_error branch on otherwise wrap TextAnswer ProviderInput Failure AgentError ToolApprovalPolicy Toolset Timeout ProcessExited ProcessSignaled ProcessTermination ProcessResult ShellScriptParams script ProcessExecParams exec exit by_exit_code cwd join CreateSpec OpenSpec Worktree WorktreeError create open repeat ToolCall ToolCalls ToolHandle tool_call tools read_only_tools general_tools Model FixedModel AgentConfig agent agent_with_ports llm LlmToolCall LlmToolCalls nudges NudgesConfig agent_tools ToolResult WorkflowResult task check compact GenerationSelection Graph Into output add_edges compile_topology PortSpec NodeType NamedNode InputPort OutputPort port node_type node subgraph whole_input whole_output wire_output input_alternative input_port output_port edge edge_into edge_case".split_whitespace().map(str::to_owned).collect();
     assert_eq!(actual, expected);
     for name in [
         "Task",

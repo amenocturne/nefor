@@ -246,6 +246,7 @@ local on = {
   [graph_protocol.firing.kind] = of_actor(inspector_state.firing),
   [graph_protocol.diagnostic.kind] = of_actor(inspector_state.unused_results),
   [provider_protocol.generate.kind] = of_actor(inspector_state.call_started),
+  [provider_protocol.compact.kind] = of_actor(inspector_state.compaction_started),
   [provider_protocol.event.kind] = of_actor(inspector_state.provider_event),
   [tool_protocol.invoke.kind] = of_actor(inspector_state.call_started),
   [tool_protocol.stream.kind] = of_actor(inspector_state.tool_event),

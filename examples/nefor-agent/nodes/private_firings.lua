@@ -12,7 +12,8 @@ local M = {
 
 local PRIVATE = {
   ["mag.model_turn"] = true, ["graph.node.run_tool"] = true,
-  ["graph.node.task"] = true, ["graph.node.llm"] = true, ["graph.node.nudges"] = true, ["graph.node.tools"] = true,
+  ["graph.node.task"] = true, ["graph.node.nudges"] = true, ["graph.node.compact"] = true,
+  ["graph.node.llm"] = true, ["graph.node.tools"] = true,
 }
 
 -- Whether the firings of this kind, and their answers, stay off the bus.

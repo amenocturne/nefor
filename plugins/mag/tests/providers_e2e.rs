@@ -339,6 +339,7 @@ compile_graph(source("task", Task {prompt: "say done"}) >>> agent<Task, TextAnsw
   system: "Do what you are asked to.",
   toolset: Toolset {policy: ToolApprovalPolicy.Default, tools: ["echo"]},
   corrections: 0,
+  compacts: false,
 }))"#;
 
 async fn load(

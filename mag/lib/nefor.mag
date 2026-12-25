@@ -3,6 +3,7 @@
 // taken from below; every other nefor.* module is an internal detail.
 import nefor.agent.{}
 import nefor.answer.{}
+import nefor.compact.{}
 import nefor.llm.{}
 import nefor.nudges.{}
 import nefor.turn.{}
@@ -108,6 +109,7 @@ let agent_with_ports = nefor.agent.agent_with_ports
 let llm = nefor.llm.llm
 type LlmToolCall = nefor.llm.ToolCall
 type LlmToolCalls = nefor.llm.ToolCalls
+let compact = nefor.compact.compact
 let nudges = nefor.nudges.nudges
 type NudgesConfig = nefor.nudges.NudgesConfig
 let agent_tools = nefor.tools.agent_tools

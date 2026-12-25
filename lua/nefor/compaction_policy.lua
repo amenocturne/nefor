@@ -1,5 +1,6 @@
 -- When a conversation has to become shorter, and when its model hears that it is getting
--- full. This only decides; nodes/turn/compaction.lua of the example agent acts on it.
+-- full. This only decides; in the example agent nodes/compact.lua acts on it for workers, and
+-- nodes/turn/compaction.lua for the lead.
 --
 -- A config says { kind = "Disabled" }, or in percent of what the model can read:
 --
@@ -58,6 +59,12 @@ function M.raw(policy)
     hard_percent = policy.hard_percent }
 end
 
+-- The last percentage at which the model is told, for one between soft and hard. With a tiny
+-- step, counting the steps would overflow; the remainder doesn't.
+function M.milestone(policy, percent)
+  return percent - math.fmod(percent - policy.soft_percent, policy.step_percent)
+end
+
 -- === What to do ===
 --
 -- `state` is what `reduce` made of the conversation's facts.
@@ -74,8 +81,7 @@ function M.preflight(policy, state, measured, regular_window)
   local percent = 100 * (total / regular_window)
   if percent >= policy.hard_percent then return { kind = "Compact", trigger = "hard" } end
   if percent < policy.soft_percent or state.outstanding_notice then return { kind = "Allow" } end
-  -- With a tiny step, counting the steps would overflow; the remainder doesn't.
-  local milestone = percent - math.fmod(percent - policy.soft_percent, policy.step_percent)
+  local milestone = M.milestone(policy, percent)
   if milestone >= policy.hard_percent or milestone <= (state.notified_through or 0) then return { kind = "Allow" } end
   return { kind = "Notice", notice_data = { milestone_percent = milestone, measured_percent = percent,
     total_tokens = total, regular_window = regular_window } }

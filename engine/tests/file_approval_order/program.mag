@@ -9,4 +9,5 @@ compile_graph(source("task", "begin") >>> agent<String, TextAnswer>("worker", Ag
   system: "file approval ordering",
   toolset: Toolset {policy: ToolApprovalPolicy.Default, tools: ["write_file"]},
   corrections: 0,
+  compacts: false,
 }))
