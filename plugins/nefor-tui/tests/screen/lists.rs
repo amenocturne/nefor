@@ -38,17 +38,18 @@ fn a_list_that_becomes_shorter_shows_its_end() {
 }
 
 #[test]
-fn a_list_stays_one_row_from_its_start() {
-    // One row from its end a transcript goes back to the end, to show what comes.
-    for (view, y, expected) in [
+fn a_list_stays_one_row_from_its_start_or_its_end() {
+    for (view, delta, expected) in [
         (list(lines(20)), 1, [1, 2, 3]),
-        (transcript(lines(20)), 16, [17, 18, 19]),
+        (transcript(lines(20)), -1, [16, 17, 18]),
     ] {
         let mut screen = Screen::with(10, 3, view.clone());
-        screen.send(json!({"kind": "scroll_to", "key": "list", "y": y}));
+        screen.send(json!({"kind": "scroll_by", "key": "list", "delta": delta}));
         for _ in 0..2 {
+            assert_eq!(numbers(&mut screen), expected);
             screen.view(view.clone());
         }
+        screen.resize(11, 3);
         assert_eq!(numbers(&mut screen), expected);
     }
 }

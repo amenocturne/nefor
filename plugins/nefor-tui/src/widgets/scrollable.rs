@@ -87,9 +87,7 @@ impl ScrollState {
         if let Some((start, end)) = self.revealed {
             self.reveal(start, end);
         }
-        // Close to the end counts as the end: a row more or less, as when text wraps anew,
-        // must not stop a transcript from following what comes.
-        self.at_end = last - self.first_row <= 1;
+        self.at_end = self.first_row == last;
     }
 
     /// For each row of the scrollbar, whether the thumb covers it. The thumb is to the bar as
