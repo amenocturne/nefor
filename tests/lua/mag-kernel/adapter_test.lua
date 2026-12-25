@@ -2,8 +2,8 @@ local adapter = require("nodes.adapter")
 local function project(kind, value, root)
   local answer
   local receive = adapter.new(function(body)
-    assert(not answer and body.firing_id == "first" and body.output.wire == "nefor.turn.Projection")
-    answer = body.output.value.messages
+    assert(not answer and body.firing_id == "first" and body.outputs[1].wire == "nefor.turn.Projection")
+    answer = body.outputs[1].value.messages
   end, require("nodes.tool_outputs").new(), require("libs.model-context").new { result_bytes = 32 * 1024, round_bytes = 96 * 1024 })
   receive { kind = "graph.node.adapter", run_id = "run", node_id = "entry", firing_id = "first",
     params = { schema = { version = 2, root = root } }, input = { constructor = kind, value = value } }

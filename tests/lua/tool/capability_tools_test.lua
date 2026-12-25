@@ -201,7 +201,7 @@ do -- a shell step of a workflow
   eq({ files.last().operation, files.last().args.script, files.last().args.cwd }, { "shell.script", "just test", "/tree" })
   files.answers { stdout = "ok", stderr = "", termination = { kind = "code", code = 0 } }
   step(last("action.result", asked.id))
-  eq({ asked.kind, asked.output.value.stdout }, { "graph.node.done", "ok" })
+  eq({ asked.kind, asked.outputs[1].value.stdout }, { "graph.node.done", "ok" })
 end
 
 do -- each caller has ids of its own, and only the program that was asked can answer

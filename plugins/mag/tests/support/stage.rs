@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use serde_json::{json, Value};
 
 use crate::example_nodes::ExampleNodes;
-use crate::program::{answer, example_nodes, Event, Mag};
+use crate::program::{answer, answer_to, example_nodes, Event, Mag};
 
 pub(crate) const SHELL: &str = "graph.node.shell_script";
 pub(crate) const EXEC: &str = "graph.node.process_exec";
@@ -136,8 +136,7 @@ impl Stage {
             }
             for body in said {
                 if body["kind"] == "test.stub" {
-                    let value = body["params"].get("value").unwrap_or(&body["input"]);
-                    self.mag.done(&answer(&body, "stub.Out", value.clone()));
+                    self.mag.done(&stub_answer(&body));
                 }
                 if body["kind"] == SHELL || body["kind"] == EXEC {
                     self.events.borrow_mut().push(body);
@@ -163,7 +162,11 @@ impl Stage {
             panic!("expected one answer: {answers:?}")
         };
         assert_eq!(answer["run_id"], run);
-        assert_eq!(answer["output"]["wire"], "nefor.llm.TurnOutput");
+        let outputs = answer["outputs"].as_array().unwrap();
+        assert!(outputs.iter().all(|output| {
+            let wire = output["wire"].as_str().unwrap();
+            wire.starts_with("nefor.llm.")
+        }));
     }
 
     /// The result of a tool call. Whether a node still waited for it.
@@ -208,6 +211,22 @@ impl Stage {
     }
 }
 
+/// A stub says its param `value`, or else what it got. With the param `only` it says what
+/// that constructor holds, and nothing of the others.
+fn stub_answer(firing: &Event) -> Event {
+    let (params, input) = (&firing["params"], &firing["input"]);
+    let Some(only) = params.get("only") else {
+        let value = params.get("value").unwrap_or(input);
+        return answer(firing, "stub.Out", value.clone());
+    };
+    if input["constructor"] == *only {
+        return answer(firing, "stub.Out", input["value"].clone());
+    }
+    let mut nothing = answer_to(firing);
+    nothing.insert("outputs".into(), json!([]));
+    nothing
+}
+
 pub(crate) fn provider_request(events: &[Event]) -> &Event {
     request_to(events, "mock-provider")
 }
@@ -225,10 +244,9 @@ pub(crate) fn request_to<'a>(events: &'a [Event], provider: &str) -> &'a Event {
     request
 }
 
-pub(crate) fn turn_output(e: &Event, constructor: &str) -> bool {
-    e["kind"] == "mag.arrival"
-        && e["wire"] == "nefor.llm.TurnOutput"
-        && e["value"]["value"]["constructor"] == constructor
+/// Whether a model gave this value on the wire `nefor.llm.<name>`.
+pub(crate) fn turn_output(e: &Event, name: &str) -> bool {
+    e["kind"] == "mag.arrival" && e["wire"] == format!("nefor.llm.{name}")
 }
 
 /// The first shell step sent to the config, or the one for `node`.

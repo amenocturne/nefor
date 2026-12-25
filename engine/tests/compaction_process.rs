@@ -324,33 +324,19 @@ fn assert_pairing(messages: &[Value]) {
 fn assert_worker_tool_batches(case: &str, events: &[Value]) {
     use serde_json::json;
 
-    const TURN: &str = "nefor.llm.TurnOutput";
+    const CALLS: &str = "nefor.llm.ToolCalls";
     let mut batches = Vec::new();
     for event in events {
         let body = &event["body"];
-        if body["kind"] != "mag.arrival" || body["from"] != "worker.llm" {
+        if body["kind"] != "mag.arrival" || body["from"] != "worker.llm" || body["wire"] != CALLS {
             continue;
         }
-        assert_eq!(body["wire"], TURN, "{case}");
-        assert_eq!(body["value"]["kind"], TURN, "{case}");
-        let ty = &body["semantic_type"];
-        assert_eq!(ty["name"], TURN, "{case}");
-        assert_eq!(ty["kind"], "adt", "{case}");
-        let output = &body["value"]["value"];
-        if output["constructor"] != "ToolCalls" {
-            continue;
-        }
-        let variant = ty["constructors"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|v| v["name"] == "ToolCalls")
-            .expect("TurnOutput.ToolCalls");
+        assert_eq!(body["value"]["kind"], CALLS, "{case}");
         assert_eq!(
-            variant["payload"]["name"], "nefor.tools.ToolCalls",
+            body["semantic_type"]["name"], "nefor.tools.ToolCalls",
             "{case}"
         );
-        let calls = output["value"]["calls"].as_array().unwrap().iter();
+        let calls = body["value"]["value"]["calls"].as_array().unwrap().iter();
         let calls: Vec<_> = calls
             .map(|call| json!({"id": call["id"], "name": call["name"], "args": call["args"]}))
             .collect();

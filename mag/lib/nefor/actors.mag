@@ -2,7 +2,7 @@
 // not use this module directly: a configuration wraps agent in a module that
 // names its own models.
 import core.types.{Option, Result}
-import nefor.basics.{is_empty}
+import nefor.basics.{flatten, is_empty}
 import nefor.contracts.{AgentError, Toolset, identifier, no_identifier}
 import nefor.contracts as contracts
 import nefor.graph.{Node, actor_ids, edge_routes, logical_node, node, port_of}
@@ -13,6 +13,7 @@ import nefor.nudges.{inbox as inbox_node}
 import nefor.nudges as nudges
 import nefor.tools as tools
 import nefor.toolsets.{workflow_tool}
+import nefor.turn.{Projection}
 
 // ---- What a configuration says of an agent ----
 
@@ -135,27 +136,26 @@ let assemble<M, I, O>: fn(
   let spec = resolve_agent_spec(resolve_model, config)
   let task = llm_nodes.prompt_projection<I>(str(id, ".entry"))
   let entry = named.subgraph(task, [], [named.whole_output("projected", task)])
-  let ports = ModelPorts {options: false, completed: false, cancelled: true}
+  let ports = ModelPorts {options: false, completed: false, cancelled: cancellation}
   let params = nudges.Params {one_shot: true, publish_cancelled: cancellation}
-  let model = llm_nodes.model<String, O>(str(id, ".llm"), spec, ports)
-  let inbox = inbox_node<Answer<O>>(str(id, ".inbox"), params)
-  let runners = if is_empty(config.toolset.tools) then [] else {
-    [executor(str(id, ".tools"), config.toolset)]
-  }
-  let edges = concat(
+  let has_tools = not(is_empty(config.toolset.tools))
+  let model = llm_nodes.turn_model<String, O>(str(id, ".llm"), spec, ports)
+  let inbox = inbox_node<Projection, Answer<O>>(str(id, ".inbox"), params, has_tools)
+  let runners = if has_tools then [executor(str(id, ".tools"), config.toolset)] else []
+  let edges = flatten([
     [
-      named.edge(entry, "projected", inbox, "projected"),
-      named.edge_case(inbox, "out", "Projected", model, "projected"),
-      named.edge_case(inbox, "out", "Followup", model, "followup"),
+      named.edge(entry, "projected", inbox, "prompt"),
+      named.edge(inbox, "prompt", model, "projected"),
+      named.edge(inbox, "followup", model, "followup"),
       named.edge(model, "answer", inbox, "answer"),
-      named.edge(model, "cancelled", inbox, "cancelled"),
     ],
+    if cancellation then [named.edge(model, "cancelled", inbox, "cancelled")] else [],
     flat_map(
       |runner| => concat(
         [
           named.edge(model, "tool_calls", runner, "calls"),
           named.edge(runner, "handle", inbox, "results"),
-          named.edge_case(inbox, "out", "Resume", model, "tool_results"),
+          named.edge(inbox, "resume", model, "tool_results"),
         ],
         match workflow_tool(config.toolset) {
           case Some(_) => [named.edge(runner, "workflow_result", inbox, "workflow_result")],
@@ -164,7 +164,7 @@ let assemble<M, I, O>: fn(
       ),
       runners,
     ),
-  )
+  ])
   let members = concat([entry, model, inbox], runners)
   let step: fn(String, List<named.NamedNode>) -> LogicalNode = |name, nodes| =>
     logical_node([id, name], actor_ids(flat_map(|one| => one.backing.actors, nodes)))

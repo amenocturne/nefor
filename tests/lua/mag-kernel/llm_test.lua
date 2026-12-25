@@ -57,9 +57,9 @@ local function generation_selection_with_compaction(tokens, same_turn)
       while #commands > 0 do
         local body = table.remove(commands, 1)
         if body.kind == "graph.node.done" then
-          assert_eq(body.output.wire, "nefor.llm.TurnOutput")
           assert(not done[body.firing_id], "duplicate firing completion")
-          done[body.firing_id] = body.output.value
+          assert(#body.outputs <= 1)
+          done[body.firing_id] = body.outputs[1] or "nothing"
         elseif body.kind == "conversation.compaction.prepare.request" then
           replies[#replies + 1] = { kind = "conversation.compaction.prepared", request_id = body.request_id,
             provider = body.provider, outcome = { kind = "Ready", regular_window = 100, capability = { kind = "supported" } } }
@@ -98,7 +98,7 @@ local function generation_selection_with_compaction(tokens, same_turn)
     local id = "call-" .. prompt
     reply(request, { tool_calls = {{ id = id, name = "read", arguments = {} }},
       latest_response_usage = usage and { kind = "completed_response", total_tokens = usage } })
-    assert_eq(done[prompt].constructor, "ToolCalls")
+    assert_eq(done[prompt].wire, "nefor.llm.ToolCalls")
     assert_eq(done[prompt].value.calls[1].id, id)
     receive({ kind = "gate.tool.invoke", id = id, name = "read", invocation = { capability_id = id,
       run_id = "run", actor_id = "tools", model_actor_id = "model", conversation_id = cid,
@@ -115,17 +115,15 @@ local function generation_selection_with_compaction(tokens, same_turn)
   local selection = { provider = "q", model = "new", reasoning_effort = { present = false, value = "" },
     provider_options = { mode = "exact" } }
   input("options", "Options", selection)
-  assert_eq(done.options.constructor, "OptionsApplied")
-  assert_eq(done.options.value.model, "new")
+  assert_eq(done.options, "nothing")
   assert(not done.A and not done.B)
   provider_requests(1)
   input("invalid", "Options", { provider = "r", model = "", reasoning_effort = selection.reasoning_effort, provider_options = {} })
-  assert_eq(done.invalid.constructor, "Finished")
+  assert_eq(done.invalid.wire, "nefor.llm.Finished")
   assert_eq(done.invalid.value.constructor, "Error")
   assert_eq(done.invalid.value.value.reason.constructor, "ProviderError")
   local diagnostic = assert(done.invalid.value.value.reason.value.message)
   provider_requests(1)
-  done.options.value.provider_options.mode = "changed ack"
   selection.provider_options.mode = "changed input"
   assert_eq(first.provider, "p")
   assert_eq(first.model, "old")
@@ -150,7 +148,7 @@ local function generation_selection_with_compaction(tokens, same_turn)
     pump()
     provider_requests(2)
     reply(continued, { text = "A done" })
-    assert_eq(done["call-A"].constructor, "Finished")
+    assert_eq(done["call-A"].wire, "nefor.llm.Finished")
     assert_eq(done["call-A"].value.value, "A done")
     local queued = provider_requests(3)
     assert_eq(queued.provider, "q")
@@ -210,7 +208,7 @@ local function generation_selection_with_compaction(tokens, same_turn)
     reply(request, { text = answer })
   end
   local finished = done[same_turn and "call-call-A" or "call-B"]
-  assert_eq(finished.constructor, "Finished")
+  assert_eq(finished.wire, "nefor.llm.Finished")
   assert_eq(finished.value.value, answer)
   provider_requests(invocation)
   if same_turn then
@@ -283,7 +281,7 @@ local function usage_of_resumed_request()
     while #commands > 0 or #replies > 0 do
       while #commands > 0 do
         local body = table.remove(commands, 1)
-        if body.kind == "graph.node.done" then done[body.firing_id] = body.output.value
+        if body.kind == "graph.node.done" then done[body.firing_id] = body.outputs[1]
         elseif body.kind == "conversation.compaction.prepare.request" then
           prepared[#prepared + 1] = body.request_id
           replies[#replies + 1] = { kind = "conversation.compaction.prepared", request_id = body.request_id,
@@ -321,7 +319,7 @@ local function usage_of_resumed_request()
     manager(answer)
     receive(answer)
     pump()
-    assert_eq(done[firing].constructor, "Finished", json.encode(done[firing]))
+    assert_eq(done[firing].wire, "nefor.llm.Finished", json.encode(done[firing]))
     return request
   end
   local first, second = process("run-before-restart", "a"), process("run-after-restart", "b")

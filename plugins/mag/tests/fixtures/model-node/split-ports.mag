@@ -1,10 +1,10 @@
 import core.map as maps
 import nefor.{
-  *>, GenerationSelection, PersonNudge, ToolCalls, edge_case, identity, NudgeTiming,
+  *>, GenerationSelection, PersonNudge, ToolCalls,  identity, NudgeTiming,
   nudges_until_completion, options, source, subgraph, whole_input, whole_output
 }
 
-let inbox = nudges_until_completion("inbox", NudgeTiming.WithFeedback)
+let inbox = nudges_until_completion<String>("inbox", NudgeTiming.WithFeedback)
 let chooser = options("options")
 let selection = GenerationSelection {
   provider: "chatgpt-provider",

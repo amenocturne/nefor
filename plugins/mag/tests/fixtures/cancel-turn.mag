@@ -2,7 +2,7 @@ import core.types.{Result}
 import nefor.{
   *>, AgentConfig, AgentError, AuthoredModel, Cancelled, Graph, ModelPorts, NudgeTiming,
   PersonNudge, ResolvedModel, ShellScriptParams, TextAnswer, Timeout, ToolApprovalPolicy, ToolCalls,
-  Toolset, add_edges, compile_topology, disabled_compaction, edge, edge_case, identity, llm,
+  Toolset, add_edges, compile_topology, disabled_compaction, edge,  identity, llm,
   no_reasoning_effort, nudges_until_completion, output, script, source, subgraph, tools,
   whole_input, whole_output
 }
@@ -20,7 +20,7 @@ let model = llm<_, String, TextAnswer>(
   AgentConfig<Unit> {model: nil, system: "Test cancel.", toolset: scope},
   ModelPorts {options: false, completed: true, cancelled: true},
 )
-let inbox = nudges_until_completion("inbox", NudgeTiming.WithFeedback)
+let inbox = nudges_until_completion<String>("inbox", NudgeTiming.WithFeedback)
 let runner = tools("tools", scope)
 let executor = subgraph(runner, [whole_input("calls", runner)], [whole_output("results", runner)])
 let start = source("start", "Start")
@@ -41,12 +41,12 @@ let result = output<Result<AgentError, TextAnswer>>("result")
 compile_topology(|graph| => add_edges(
   graph,
   [
-    edge(subgraph(start, [], [whole_output("out", start)]), "out", inbox, "in"),
+    edge(subgraph(start, [], [whole_output("out", start)]), "out", inbox, "prompt"),
     edge(
       subgraph(held, [whole_input("trigger", held)], [whole_output("out", held)]),
       "out",
       inbox,
-      "in",
+      "prompt",
     ),
     edge(
       subgraph(nudge, [whole_input("trigger", nudge)], [whole_output("out", nudge)]),
@@ -89,11 +89,11 @@ compile_topology(|graph| => add_edges(
       subgraph(fresh, [whole_input("trigger", fresh)], [whole_output("out", fresh)]),
       "out",
       inbox,
-      "in",
+      "prompt",
     ),
-    edge_case(inbox, "out", "Start", model, "prompt"),
-    edge_case(inbox, "out", "Resume", model, "tool_results"),
-    edge_case(inbox, "out", "Followup", model, "followup"),
+    edge(inbox, "prompt", model, "prompt"),
+    edge(inbox, "resume", model, "tool_results"),
+    edge(inbox, "followup", model, "followup"),
     edge(model, "tool_calls", executor, "calls"),
     edge(executor, "results", inbox, "results"),
     edge(model, "completed", inbox, "completed"),

@@ -133,11 +133,12 @@ local function play(seed, saved)
     ["graph.node.done"] = function(body)
       if not graph.live then return end
       if body.error then return graph_dies() end
-      local output = body.output.value
-      if output.constructor == "Report" then
+      local output = body.outputs[1]
+      if not output then return end
+      if output.wire == "nefor.llm.Report" then
         send("mag", { kind = "mag.host.outcome", run_id = graph.run_id, port = "turns",
           packet = { occurrence = output.value[1], value = output.value[2] } })
-      elseif output.constructor == "ToolCalls" then
+      elseif output.wire == "nefor.llm.ToolCalls" then
         batches[#batches + 1] = { firing_id = body.firing_id, calls = output.value.calls, ended = {} }
         for _, call in ipairs(output.value.calls) do
           call.bus_id = body.firing_id .. "/" .. call.id

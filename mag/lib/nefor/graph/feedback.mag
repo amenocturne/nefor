@@ -138,9 +138,9 @@ let sharing_problems: fn(Actor, List<Actor>, List<Route>) -> List<String> =
 let senders_of_results: fn(Actor, List<Route>) -> List<String> = |model, routes| => flat_map(
   |route| => {
     let sender = actor_of(route.from)
-    if contains(["nefor.nudges.Decision", "nefor.nudges.Dispatch"], route.from.wire) then {
-      senders(sender, "Results", routes)
-    } else [sender]
+    if route.from.wire == "nefor.nudges.Resume" then senders(sender, "Results", routes) else {
+      [sender]
+    }
   },
   entering(model.id, "Right", routes),
 )

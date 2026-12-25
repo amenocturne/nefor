@@ -175,15 +175,17 @@ fn an_answer_that_is_none_ends_the_run() {
     let more = json!({"wire": OUT, "value": "done", "more": 1});
     let answers = [
         json!({}),
-        json!({"output": good, "error": "boom"}),
-        json!({"output": good, "status": "ok"}),
+        json!({"outputs": [good], "error": "boom"}),
+        json!({"outputs": [good], "status": "ok"}),
         json!({"error": ""}),
         json!({"error": {"code": 1}}),
-        json!({"output": more}),
-        json!({"output": {"wire": OUT}}),
-        json!({"output": {"wire": "work.Elsewhere", "value": "done"}}),
-        json!({"output": {"wire": OUT, "value": 7}}),
-        json!({"output": "done"}),
+        json!({"outputs": [more]}),
+        json!({"outputs": [{"wire": OUT}]}),
+        json!({"outputs": [{"wire": "work.Elsewhere", "value": "done"}]}),
+        json!({"outputs": [{"wire": OUT, "value": 7}]}),
+        json!({"outputs": [good, {"wire": OUT, "value": 7}]}),
+        json!({"outputs": good}),
+        json!({"outputs": "done"}),
     ];
     let mag = mag();
     for (number, fields) in answers.into_iter().enumerate() {
@@ -198,6 +200,38 @@ fn an_answer_that_is_none_ends_the_run() {
             "{fields}"
         );
     }
+}
+
+#[test]
+fn an_answer_can_be_nothing_or_a_value_on_each_wire() {
+    let mag = mag();
+    let [agent, next] = [worker("agent"), worker("next")];
+    let go = message(&agent["input"], json!("go"));
+    let program = program(
+        &[agent.clone(), next.clone()],
+        &[route(&agent["outputs"][1], &next["input"], json!([]))],
+        &[go.clone(), go],
+    );
+    let program = with_result(
+        program,
+        result(&string(), &[(&next["outputs"][0], json!([]))]),
+    );
+    let firings = started(&mag, &program);
+    let answers = |outputs: Value, firing: &Event| {
+        let mut done = answer_to(firing);
+        done.insert("outputs".into(), outputs);
+        mag.done(&done);
+        mag.take_events()
+    };
+
+    assert!(answers(json!([]), &firings[0]).is_empty());
+    let both = json!([{"wire": OUT, "value": "taken by nobody"}, {"wire": MID, "value": "on"}]);
+    let events = answers(both, &firings[1]);
+    let said = of_kind(&events, "mag.arrival").into_iter();
+    let wires: Vec<_> = said.map(|arrival| arrival["wire"].clone()).collect();
+    assert_eq!(wires, [OUT, MID]);
+    let work = of_kind(&events, "test.work");
+    assert_eq!((work.len(), &work[0]["input"]), (1, &json!("on")));
 }
 
 #[test]

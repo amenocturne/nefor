@@ -8,8 +8,9 @@
 --   input                        the value that arrived
 --   context                      the run: its session, conversation, agent and models
 --
--- Every firing gets one answer: a value, or an error, which fails the run. A
--- `graph.node.cancel` says one of two things:
+-- Every firing gets one answer: what the node gives, or an error, which fails the run. A
+-- node can give a value on each of its wires, and also nothing, when the graph has nothing
+-- to do because of this firing. A `graph.node.cancel` says one of two things:
 --
 --   interrupt   the run is interrupted. What is being worked on should end now,
 --               and still needs its answer.
@@ -19,9 +20,15 @@
 -- between two firings is kept by run and node, until it is retired.
 local M = {}
 
-function M.done(firing, wire, value)
+-- `outputs` is a list of { wire, value }.
+function M.answered(firing, outputs)
   return { kind = "graph.node.done", run_id = firing.run_id, node_id = firing.node_id, firing_id = firing.firing_id,
-    output = { wire = wire, value = value } }
+    outputs = nefor.json.mark_array(outputs) }
+end
+
+-- The usual answer: one value.
+function M.done(firing, wire, value)
+  return M.answered(firing, { { wire = wire, value = value } })
 end
 
 function M.failed(firing, message)

@@ -66,7 +66,7 @@ local function test_mag_live_inputs()
       payload = json.encode { from = "worker", type = "event", body = body } }
   end
   local done = { kind = "graph.node.done", node_id = "node", firing_id = "fire", run_id = "run",
-    output = { wire = "example", value = 42 } }
+    outputs = { { wire = "example", value = 42 } } }
   spec.receive_msg(row { kind = "mag.host.input" })
   spec.on_stdout('{"ready":true}')
   for _, entry in ipairs({ row { kind = "graph.node.signal" }, row(done), row { kind = "mag.interrupt_run" },
@@ -77,7 +77,7 @@ local function test_mag_live_inputs()
   for _, line in ipairs(lines_to_mag()) do
     assert_eq(line.from, "worker")
     kinds[#kinds + 1] = line.body.kind
-    if line.body.kind == done.kind then assert_eq(line.body.output.value, 42) end
+    if line.body.kind == done.kind then assert_eq(line.body.outputs[1].value, 42) end
   end
   assert_eq(table.concat(kinds, ","), "mag.host.input,graph.node.done,mag.interrupt_run,mag.kill_run,mag.signal_node")
 end

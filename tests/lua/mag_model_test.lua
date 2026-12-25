@@ -29,8 +29,8 @@ local function input()
 end
 local function done(id, tag)
   local body = take('graph.node.done')
-  assert(body.firing_id == id and body.output.value.constructor == tag)
-  return body.output.value.value
+  assert(body.firing_id == id and body.outputs[1].value.constructor == tag)
+  return body.outputs[1].value.value
 end
 local function event(request, name, text)
   receive { kind = 'conversation.provider.event', conversation_id = request.conversation_id,

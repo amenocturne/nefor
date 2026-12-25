@@ -96,12 +96,12 @@ local function play(answers)
       model(provider.event { conversation_id = body.conversation_id, request_id = body.request_id,
         event = "completed", result = assert(answers[requests]) })
     elseif body.kind == "graph.node.done" then
-      local output = assert(body.output, body.error).value
-      if output.constructor == "ToolCalls" then
+      local output = assert(body.outputs, body.error)[1]
+      if output.wire == "nefor.llm.ToolCalls" then
         assert(#output.value.calls == 0)
         fire("resume", "Right", { feedback = { results = {} }, following = {} })
       else
-        assert(not ended and output.constructor == "Finished")
+        assert(not ended and output.wire == "nefor.llm.Finished")
         ended = output.value
       end
     end

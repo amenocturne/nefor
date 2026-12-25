@@ -1,6 +1,6 @@
 import nefor.{
   AgentConfig, ModelPorts, AgentError, AuthoredModel, Into, Graph, ResolvedModel, TextAnswer,
-  ToolApprovalPolicy, Toolset, add_edges, compile_topology, disabled_compaction, edge, edge_case,
+  ToolApprovalPolicy, Toolset, add_edges, compile_topology, disabled_compaction, edge,
   edge_into, llm, no_reasoning_effort, nudges, output, source, subgraph, tools, whole_input,
   whole_output
 }
@@ -25,7 +25,7 @@ let execute = subgraph(
   [whole_input("calls", executor)],
   [whole_output("results", executor)],
 )
-let inbox = nudges("inbox")
+let inbox = nudges<String>("inbox")
 let prompt = source("prompt", "Hello")
 let start = subgraph(prompt, [], [whole_output("out", prompt)])
 type Answer = Result<AgentError, TextAnswer>
@@ -33,12 +33,12 @@ let result = output<(Answer, Answer)>("result")
 let terminal = subgraph(result, [whole_input("in", result)], [])
 
 compile_topology(|topology| => add_edges(topology, [
-  edge(start, "out", inbox, "in"),
-  edge_case(inbox, "out", "Start", model, "prompt"),
+  edge(start, "out", inbox, "prompt"),
+  edge(inbox, "prompt", model, "prompt"),
   edge(model, "tool_calls", execute, "calls"),
   edge(execute, "results", inbox, "results"),
-  edge_case(inbox, "out", "Resume", model, "tool_results"),
-  edge_case(inbox, "out", "Followup", model, "followup"),
+  edge(inbox, "resume", model, "tool_results"),
+  edge(inbox, "followup", model, "followup"),
   // Both outputs have routes, but neither supplies the inbox's Answer input.
   edge_into(model, "answer", terminal, "in", Into.RightSlot(0)),
   edge_into(inbox, "answer", terminal, "in", Into.RightSlot(1)),

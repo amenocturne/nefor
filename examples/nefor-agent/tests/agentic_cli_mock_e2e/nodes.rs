@@ -168,11 +168,13 @@ fn worker_waits_for_its_workflow_before_its_answer_counts() {
         r#"
 return function(phase, value)
   if phase ~= "session-opening" then return value end
-  nefor.bus.on_event("mag.arrival", function(entry)
-    local body = nefor.json.decode(entry.payload).body
-    if body.wire ~= "nefor.nudges.Decision" then return end
-    local outcome, dispatch = table.unpack(body.value.value)
-    if outcome.constructor == "Pending" and dispatch.constructor == "Held" then
+  -- It has answered for the task and for the calls. The third time is for the answer of
+  -- the model, which is only provisional.
+  local answered = 0
+  nefor.bus.on_event("mag.actor_idle", function(entry)
+    if not nefor.json.decode(entry.payload).body.id:find("%.inbox$") then return end
+    answered = answered + 1
+    if answered == 3 then
       assert(io.open(assert(os.getenv("HOME")) .. "/release-child", "w")):close()
     end
   end)
@@ -190,22 +192,29 @@ end
     assert_eq!(seen.answer(), "Lead received final answer.");
 
     let bodies = nefor.saved(&seen.session());
-    let decisions: Vec<_> = bodies
-        .iter()
-        .filter(|b| b["kind"] == "mag.arrival" && b["wire"] == "nefor.nudges.Decision")
-        .map(|b| {
-            let decision = &b["value"]["value"];
-            [0, 1].map(|slot| decision[slot]["constructor"].as_str().unwrap())
-        })
-        .collect();
+    // What the inbox gave because of each of its firings.
+    let mut given: Vec<Vec<&str>> = Vec::new();
+    for body in &bodies {
+        let is_inbox = |field: &str| {
+            body[field]
+                .as_str()
+                .is_some_and(|id| id.ends_with(".inbox"))
+        };
+        if body["kind"] == "mag.firing" && is_inbox("id") {
+            given.push(Vec::new());
+        } else if body["kind"] == "mag.arrival" && is_inbox("from") {
+            let wire = body["wire"].as_str().unwrap();
+            given.last_mut().unwrap().push(wire);
+        }
+    }
     assert_eq!(
-        decisions,
+        given,
         [
-            ["Pending", "Send"], // the task
-            ["Pending", "Send"], // the workflow has started
-            ["Pending", "Held"], // the provisional answer
-            ["Pending", "Send"], // the workflow's result
-            ["Answer", "Held"],
+            vec!["nefor.nudges.Prompt"],   // the task
+            vec!["nefor.nudges.Resume"],   // the workflow has started
+            vec![],                        // the provisional answer
+            vec!["nefor.nudges.Followup"], // the workflow's result
+            vec!["nefor.nudges.Answer"],
         ]
     );
     let results: Vec<_> = bodies

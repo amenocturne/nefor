@@ -103,13 +103,14 @@ impl HostPorts {
         Ok((port.clone(), packet))
     }
 
-    /// What the host is told of an output, if it is of an outcome port.
+    /// What the host is told of a value that has come to `actor`, if that is an outcome port.
     pub(crate) fn outcome(
         &self,
         session_id: &str,
+        actor: &str,
         arrival: &Arrival,
     ) -> Option<Result<Value, String>> {
-        let name = self.outcomes.get(&arrival.from)?;
+        let name = self.outcomes.get(actor)?;
         let packet = arrival.value();
         let admitted = packet[0]
             .as_i64()

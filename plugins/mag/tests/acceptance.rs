@@ -152,21 +152,23 @@ fn two_agent_program(shape: ResultShape) -> String {
     let program = include_str!("fixtures/two-agents.mag");
     let (output, view) = match shape {
         ResultShape::Direct => return program.to_owned(),
-        ResultShape::Unwrap => (
-            "TextAnswer",
-            r#"node >>> nodes.unpack_adt<Answer, TextAnswer>(id, "Ok")"#,
-        ),
+        ResultShape::Unwrap => ("TextAnswer", "node >>> text(id)"),
         ResultShape::Tuple => (
             "(TextAnswer, TextAnswer)",
-            r#"node >>> (nodes.unpack_adt<Answer, TextAnswer>(str(id, "-left"), "Ok") &&&
-  nodes.unpack_adt<Answer, TextAnswer>(str(id, "-right"), "Ok"))"#,
+            r#"node >>> (text(str(id, "-left")) &&& text(str(id, "-right")))"#,
         ),
     };
+    let text = r#"let text: fn(String) -> graph.Node<Answer, TextAnswer> = |id| => branch(id, [
+  on("Ok", identity<TextAnswer>(str(id, "-ok"))),
+  on("Error", identity<AgentError>(str(id, "-error")) *> source(str(id, "-none"), ("no answer": TextAnswer))),
+])
+let view:"#;
     program
         .replace(
             "import nefor.graph as graph",
-            "import nefor.{&&&}\nimport nefor.graph as graph\nimport nefor.node as nodes",
+            "import nefor.{&&&, *>, branch, identity, on}\nimport nefor.graph as graph",
         )
+        .replace("let view:", text)
         .replace(
             "-> graph.Node<String, Answer> = |id, node| => node",
             &format!("-> graph.Node<String, {output}> = |id, node| => {view}"),
@@ -437,6 +439,7 @@ async fn assert_first_answer(shape: ResultShape) {
 
     // Deterministic event loop. Every action is a reply to an observed event;
     // nothing is timed.
+    let mut arrivals = std::collections::HashMap::<Value, Map<String, Value>>::new();
     let mut result_arrival: Option<Map<String, Value>> = None;
     let mut completion = None;
     let mut seen: Vec<String> = Vec::new();
@@ -473,17 +476,17 @@ async fn assert_first_answer(shape: ResultShape) {
                 .push(Value::Object(body.clone()));
         }
 
-        if kind == "mag.arrival" && body["from"] == "mag.result" {
-            assert!(result_arrival.replace(body.clone()).is_none());
+        if kind == "mag.arrival" {
+            arrivals.insert(body["arrival_id"].clone(), body.clone());
         }
 
         match kind.as_str() {
             "mag.run_complete" => {
-                let arrival = result_arrival
-                    .as_ref()
+                let arrival = arrivals
+                    .remove(&body["result"]["arrival_id"])
                     .expect("final output arrival is on the wire before run completion");
-                assert_eq!(arrival["arrival_id"], body["result"]["arrival_id"]);
                 assert!(arrival["observation_seq"].as_u64() < body["observation_seq"].as_u64());
+                assert!(result_arrival.replace(arrival).is_none());
                 assert!(completion.replace(body).is_none());
             }
             "mag.error" => panic!("mag rejected acceptance request: {body:#?}"),
@@ -719,9 +722,13 @@ async fn assert_first_answer(shape: ResultShape) {
     assert_eq!(inline["kind"], "out");
     assert_eq!(inline["value"], expected);
     let node = model.last().unwrap();
-    assert_eq!(node["wire"], "nefor.llm.TurnOutput");
+    assert_eq!(node["wire"], "nefor.llm.Finished");
     let arrival = result_arrival.unwrap();
-    assert_ne!(arrival["arrival_id"], node["arrival_id"]);
+    let from = match shape {
+        ResultShape::Direct => "a1.inbox",
+        ResultShape::Unwrap | ResultShape::Tuple => "mag.result",
+    };
+    assert_eq!(arrival["from"], from);
     assert_eq!(arrival["value"]["value"], expected);
 
     drop(stdin);
@@ -856,8 +863,8 @@ async fn execute_worktree_program(
                 }
                 match result {
                     Ok(worktree) => done.insert(
-                        "output".into(),
-                        json!({"wire": "nefor.worktree.Ready", "value": worktree}),
+                        "outputs".into(),
+                        json!([{"wire": "nefor.worktree.Ready", "value": worktree}]),
                     ),
                     Err(error) => done.insert(
                         "error".into(),
@@ -1579,10 +1586,7 @@ async fn check_isolated_feedback(stdin: &mut ChildStdin, reader: &mut ProcessRea
                     }
                 }
             }
-            "mag.arrival"
-                if body["wire"] == "nefor.llm.TurnOutput"
-                    && body["value"]["value"]["constructor"] == "Finished" =>
-            {
+            "mag.arrival" if body["wire"] == "nefor.llm.Finished" => {
                 let actor = body["from"].as_str().unwrap();
                 let label = match actor {
                     "model" => "A",
@@ -1590,7 +1594,7 @@ async fn check_isolated_feedback(stdin: &mut ChildStdin, reader: &mut ProcessRea
                     _ => panic!("unexpected answer: {body:?}"),
                 };
                 assert_eq!(
-                    body["value"]["value"]["value"],
+                    body["value"]["value"],
                     json!({"constructor":"Ok", "value":label})
                 );
                 assert!(answers.insert(actor.to_owned()));
@@ -1649,13 +1653,13 @@ fn split_ports_program(staged: bool) -> String {
         );
     if staged {
         source = source
-            .replace(r#""out", model, "prompt""#, r#""out", inbox, "in""#)
+            .replace(r#""out", model, "prompt""#, r#""out", inbox, "prompt""#)
             .replace(
                 MODEL_RETURN,
                 r#"  edge(execute, "results", inbox, "results"),
-  edge_case(inbox, "out", "Start", model, "prompt"),
-  edge_case(inbox, "out", "Resume", model, "tool_results"),
-  edge_case(inbox, "out", "Followup", model, "followup"),
+  edge(inbox, "prompt", model, "prompt"),
+  edge(inbox, "resume", model, "tool_results"),
+  edge(inbox, "followup", model, "followup"),
   edge(model, "tool_calls", note_source, "trigger"),
   edge(note_source, "out", inbox, "nudge"),
   edge(model, "completed", inbox, "completed"),"#,
@@ -1697,7 +1701,7 @@ async fn check_split_ports(stdin: &mut ChildStdin, reader: &mut ProcessReader) {
                         .await;
                     }
                     2 => {
-                        assert_eq!(ack, 1);
+                        assert_eq!((ack, &body["model"]), (1, &json!("new-model")));
                         send_event(
                             stdin,
                             completed(request, json!({"text":"A done","finish_reason":"stop"})),
@@ -1714,12 +1718,8 @@ async fn check_split_ports(stdin: &mut ChildStdin, reader: &mut ProcessReader) {
             "mag.host.admitted" | "mag.host.rejected" => {
                 panic!("routed options must not produce a control-plane receipt: {body:?}")
             }
-            "mag.arrival"
-                if body["from"] == "model"
-                    && body["wire"] == "nefor.llm.TurnOutput"
-                    && body["value"]["value"]["constructor"] == "OptionsApplied" =>
-            {
-                assert_eq!(body["value"]["value"]["value"]["model"], "new-model");
+            "mag.arrival" if body["from"] == "options" => {
+                assert_eq!(body["value"]["value"]["model"], "new-model");
                 assert_eq!(requests, 1, "selection must not generate");
                 ack += 1;
             }
@@ -2191,16 +2191,10 @@ async fn check_authored_model(case: ModelCase) {
                     && (if prompt_only {
                         body["wire"] == "nefor.agent.Result"
                     } else {
-                        body["wire"] == "nefor.llm.TurnOutput"
-                            && body["value"]["value"]["constructor"] == "Finished"
+                        body["wire"] == "nefor.llm.Finished"
                     }) =>
             {
-                let output = &body["value"]["value"];
-                let answer = if prompt_only {
-                    output
-                } else {
-                    &output["value"]
-                };
+                let answer = &body["value"]["value"];
                 match answers.len() {
                     0 if matches!(case, ModelCase::UnexpectedExternalTool) => {
                         assert_eq!(answer["constructor"], "Error");
@@ -2298,10 +2292,10 @@ async fn check_typed_prompt(stdin: &mut ChildStdin, reader: &mut ProcessReader) 
             }
             Some("mag.arrival") if body["from"] == "model" => {
                 assert_eq!(requests, 1);
-                assert_eq!(body["wire"], "nefor.llm.TurnOutput");
+                assert_eq!(body["wire"], "nefor.llm.Finished");
                 assert_eq!(
                     body["value"]["value"],
-                    json!({"constructor":"Finished", "value":{"constructor":"Ok", "value":"reviewed"}})
+                    json!({"constructor":"Ok", "value":"reviewed"})
                 );
                 return;
             }

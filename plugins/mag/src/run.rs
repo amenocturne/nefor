@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::host_ports::HostPorts;
@@ -225,11 +225,13 @@ impl Run {
             return;
         }
         self.close_firing(id, firing_id);
-        match read_answer(body) {
-            Ok((wire, value)) => match self.output(id, wire, value) {
-                Ok(arrival) => self.route(arrival),
-                Err(error) => self.fail(id, "external-node", error),
-            },
+        let arrivals = read_answer(body).and_then(|outputs| {
+            let said = outputs.into_iter();
+            said.map(|output| self.output(id, &output.wire, output.value))
+                .collect::<Result<Vec<_>, _>>()
+        });
+        match arrivals {
+            Ok(arrivals) => arrivals.into_iter().for_each(|arrival| self.route(arrival)),
             Err(error) => self.fail(id, "external-node", error),
         }
     }
@@ -339,23 +341,27 @@ impl Run {
     }
 }
 
-/// The wire and the value of an answer, or why it has none.
-fn read_answer(body: &Body) -> Result<(&str, Value), String> {
+/// One of the values that a node of the config answers with.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Said {
+    wire: String,
+    value: Value,
+}
+
+/// What a node has answered, which can be nothing, or its error.
+fn read_answer(body: &Body) -> Result<Vec<Said>, String> {
     if body.len() != 5 {
         return Err(
-            "expected graph.node.done with run_id, node_id, firing_id and only output or error"
+            "expected graph.node.done with run_id, node_id, firing_id and only outputs or error"
                 .into(),
         );
     }
-    match (body.get("output"), body.get("error")) {
+    match (body.get("outputs"), body.get("error")) {
         (None, Some(Value::String(error))) if !error.is_empty() => Err(error.clone()),
-        (Some(Value::Object(output)), None) if output.len() == 2 => {
-            match (output.get("wire"), output.get("value")) {
-                (Some(Value::String(wire)), Some(value)) => Ok((wire, value.clone())),
-                _ => Err("expected output with wire and value".into()),
-            }
-        }
-        _ => Err("expected one output {wire,value} or an error string".into()),
+        (Some(outputs), None) => Vec::deserialize(outputs)
+            .map_err(|error| format!("expected a list of outputs {{wire, value}}: {error}")),
+        _ => Err("expected a list of outputs or an error string".into()),
     }
 }
 

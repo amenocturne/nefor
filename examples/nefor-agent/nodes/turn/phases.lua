@@ -34,8 +34,8 @@
 --                the conversation says no                             agent's result
 --   M.fail_run   the request can't be made, or  a failed turn         a failed node, and
 --                the graph is wired wrong                             with it a failed run
---   M.stop       the person or the graph stops  an interrupted turn   model-turn: Cancelled;
---                it, the run is interrupted,                          model-prompt: an error
+--   M.stop       the person or the graph stops  an interrupted turn   Cancelled, or an error
+--                it, the run is interrupted,                          if it has no such output
 --                or the node is gone                                  (when the node is gone,
 --                                                                     nobody reads it)
 --

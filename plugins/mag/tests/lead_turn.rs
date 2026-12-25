@@ -1125,11 +1125,10 @@ async fn shipped_lead_graph_keeps_distinct_turns_after_provider_error() {
         loop {
             let event = next_event(&mut reader, "hosted turn outcome").await;
             if event["kind"] == "mag.arrival" && event["from"] == "lead-model" {
-                assert_eq!(event["wire"], "nefor.llm.TurnOutput");
+                assert_eq!(event["wire"], "nefor.llm.Report");
                 let output = &event["value"]["value"];
-                assert_eq!(output["constructor"], "Report");
-                assert_eq!(output["value"][0], occurrence);
-                assert!(report.replace(output["value"][1].clone()).is_none());
+                assert_eq!(output[0], occurrence);
+                assert!(report.replace(output[1].clone()).is_none());
             }
             match event["kind"].as_str() {
                 Some("mag.error" | "mag.run_result" | "mag.run_failed" | "mag.run_started") => {

@@ -15,7 +15,8 @@ local function with_run(nodes, actors)
   chat.mag("run_started", { run_id = "run", run_name = "review", principal = "subagent" })
   chat.mag("nodes_declared", { run_id = "run", nodes = nodes or {} })
   for _, id in ipairs(actors) do
-    chat.mag("actor_spawned", { run_id = "run", id = id, factory = id:match("[^.]+$") })
+    local name = id:match("[^.]+$")
+    chat.mag("actor_spawned", { run_id = "run", id = id, factory = name == "inbox" and "nudges" or name })
     chat.mag("actor_ready", { run_id = "run", id = id })
   end
   return chat, {
@@ -123,25 +124,27 @@ end
 
 do -- an agent whose answer waits for its own workflow isn't done
   local chat, actor = with_run(AGENT, { "agent.inbox", "agent.run-tool" })
-  actor.busy("agent.inbox")
-  actor.idle("agent.inbox")
+  local function hears(firing_id, gives)
+    actor.busy("agent.inbox")
+    chat.mag("firing", { run_id = "run", id = "agent.inbox", firing_id = firing_id, arrivals = {} })
+    actor.idle("agent.inbox")
+    if not gives then return end
+    chat.mag("arrival", { run_id = "run", arrival_id = firing_id, from = "agent.inbox", wire = "nefor.nudges." .. gives, value = {} })
+  end
+  hears("task", "Prompt")
   chat.wait(1)
   chat.mag("run_started", { run_id = "inner", run_name = "checks", principal = "subagent" })
   chat.hears { kind = "tool-gate.tool.invoke", id = "apply", name = "mag-apply", args = {},
     invocation = { run_id = "run", actor_id = "agent.run-tool" } }
   chat.hears { kind = "tool.result", id = "apply", output = { status = "executing", run_id = "inner" } }
-  local function decides(answer, work)
-    chat.mag("arrival", { run_id = "run", arrival_id = answer .. work, from = "agent.inbox", wire = "nefor.nudges.Decision",
-      value = { value = { { constructor = answer }, { constructor = work } } } })
-  end
-  decides("Pending", "Held")
+  hears("provisional answer")
   eq({ chat.sidebar()[1], chat.sidebar()[2] }, { "MAG 00s review (0/2)", "○ waits stage" })
   inspect(chat, 2)
   chat.shows("waits for checks")
   chat.press("escape", "enter")
   eq(chat.sidebar()[3], "  ○ waits agent (2)")
   completes(chat, "inner")
-  decides("Answer", "Held")
+  hears("answer", "Answer")
   eq(chat.sidebar()[3], "  ✓ 00s agent (2)")
 end
 
@@ -191,8 +194,8 @@ do -- an agent: what it was asked, what it does, and its answer, or why there is
     asks(chat, "Review the change.")
     chat.shows("Initial assignment\nReview the change.")
     if answered then
-      arrives(chat, "agent.llm", "nefor.llm.TurnOutput",
-        { value = { constructor = "Finished", value = { content = "Looks good." } } }, { semantic_type = { name = "FinalAnswer" } })
+      arrives(chat, "agent.llm", "nefor.llm.Finished",
+        { value = { content = "Looks good." } }, { semantic_type = { name = "FinalAnswer" } })
     end
     chat.mag("run_failed", { run_id = "run", from = "agent.llm", failure = "actor", error = "provider disconnected" })
     chat.shows(answered and "Result\nLooks good." or "Result\nprovider disconnected")

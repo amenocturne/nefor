@@ -164,7 +164,7 @@ fn gate_approves_before_process_dispatch_and_a_nonzero_exit_is_a_result() {
         "stdout":"", "stderr":"",
         "termination":{"constructor":"ProcessExited", "value":{"code":1}}
     });
-    assert_eq!(body(finished)["output"]["value"], result);
+    assert_eq!(body(finished)["outputs"][0]["value"], result);
     assert_eq!(output["value"], result);
 }
 

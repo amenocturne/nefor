@@ -61,20 +61,29 @@ local function prompt(id, occurrence, control, thresholds)
   receive { kind = "mag.model_turn", run_id = "run", node_id = "model", firing_id = id,
     context = { conversation_id = "root", scope = "run-scope" }, input = input,
     params = { system = "", tools = thresholds and { "echo" } or {}, tool_approval_policy = { constructor = "Default" },
-      live_report = occurrence ~= nil, provider = "mock", model = "test", model_profile = absent,
+      live_report = occurrence ~= nil, cancelled = true, provider = "mock", model = "test", model_profile = absent,
       reasoning_effort = absent, provider_options = {}, compaction_policy = thresholds or { constructor = "Disabled" } } }
 end
 
-local function terminal(id, occurrence, constructor)
+-- The one value that the node gave: a report of `occurrence` that says `name`, or what is
+-- on the wire of that name.
+local function terminal(id, occurrence, name)
   local done = only("graph.node.done")
-  assert(done.firing_id == id and done.output.wire == "nefor.llm.TurnOutput")
-  local result = done.output.value
-  if occurrence then
-    assert(result.constructor == "Report" and result.value[1] == occurrence)
-    result = result.value[2]
+  assert(done.firing_id == id and #done.outputs == 1)
+  local output = done.outputs[1]
+  if not occurrence then
+    assert(output.wire == "nefor.llm." .. name, output.wire)
+    return output.value
   end
-  assert(result.constructor == constructor, result.constructor)
-  return result.value
+  assert(output.wire == "nefor.llm.Report" and output.value[1] == occurrence)
+  local report = output.value[2]
+  assert(report.constructor == name, report.constructor)
+  return report.value
+end
+
+local function gave_nothing(id)
+  local done = only("graph.node.done")
+  assert(done.firing_id == id and #done.outputs == 0)
 end
 
 local function observe(request, event)
@@ -224,7 +233,7 @@ function cases.bad_feedback()
     receive { kind = "graph.node.cancel", run_id = "run", node_id = "model", reason = "retired" }
     receipts()
     local done = only("graph.node.done")
-    assert(#published == 2 and done.firing_id == "feedback" and not done.output)
+    assert(#published == 2 and done.firing_id == "feedback" and not done.outputs)
     assert(done.error:find(mixed and "does not match" or "more results", 1, true))
     if mixed then assert(done.error:find("conversation fact rejected: invalid_message", 1, true)) end
   end
@@ -301,16 +310,16 @@ end
 
 function cases.cancel_mixed_batch()
   receive = new_actor()
-  local dispatch
+  local released
   local inbox = require("nodes.nudges").new(function(done)
-    dispatch = done.output.value[2].value
+    released = done.outputs[1]
   end)
   local function put(tag, value)
     inbox { kind = "graph.node.nudges", run_id = "run", node_id = "inbox", firing_id = tag,
       params = {}, input = { constructor = tag, value = value } }
   end
   put("Prompt", "hello")
-  prompt("first", nil, { constructor = "Left", value = dispatch.value }, { constructor = "Disabled" })
+  prompt("first", nil, { constructor = "Left", value = released.value }, { constructor = "Disabled" })
   receipts()
   local request = only(provider.invoke_requested.kind)
   complete(request, { finish_reason = "tool_calls", tool_calls = {
@@ -336,8 +345,8 @@ function cases.cancel_mixed_batch()
     { id = "A", name = "echo", origin = origin, settlement = { constructor = "Returned", value = "A" } },
     { id = "B", name = "echo", origin = origin, settlement = { constructor = "Interrupted", value = "interrupt" } },
   } })
-  assert(dispatch.constructor == "Resume")
-  prompt("feedback", nil, { constructor = "Right", value = dispatch.value }, { constructor = "Disabled" })
+  assert(released.wire == "nefor.nudges.Resume")
+  prompt("feedback", nil, { constructor = "Right", value = released.value }, { constructor = "Disabled" })
   receipts()
   local settled = {}
   for _, body in ipairs(published) do
@@ -364,7 +373,7 @@ function cases.stop_queued()
   published, cursor = {}, 0
   prompt("B", 22)
   prompt("stop", nil, { constructor = "StopTurn", value = { turn_id = "B", reason = "skip" } })
-  terminal("stop", nil, "ControlAck")
+  gave_nothing("stop")
   assert(#published == 1)
   published, cursor = {}, 0
   complete(first)
@@ -390,7 +399,7 @@ function cases.queued_begin_options()
   prompt("B", 32)
   local next = { provider = "mock", model = "next", reasoning_effort = absent, provider_options = {} }
   prompt("options", nil, { constructor = "Options", value = next })
-  assert(terminal("options", nil, "OptionsApplied").model == "next")
+  gave_nothing("options")
   published, cursor = {}, 0
   complete(first)
   receipts()

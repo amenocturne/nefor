@@ -2,8 +2,8 @@ import core.types.{Result}
 import nefor.{
   *>, AgentConfig, ModelPorts, AgentError, AuthoredModel, ResolvedModel, Graph, PersonNudge,
   ProcessResult, ShellScriptParams, Timeout, ToolApprovalPolicy, ToolCalls, Toolset, add_edges,
-  compile_topology, disabled_compaction, edge, edge_case, identity, llm, no_reasoning_effort,
-  NudgeTiming, nudges_until_completion, output, script, source, subgraph, whole_input, whole_output
+  compile_topology, disabled_compaction, edge, identity, llm, no_reasoning_effort, NudgeTiming,
+  nudges_until_completion, output, script, source, subgraph, whole_input, whole_output
 }
 import nefor.tools as tool_nodes
 
@@ -21,7 +21,7 @@ let model = llm<_, String, List<String>>(
   ModelPorts {options: false, completed: true, cancelled: false},
 )
 let runner = tool_nodes.tools_with_workflow_results("tools", scope, "mag-apply")
-let inbox = nudges_until_completion("inbox", NudgeTiming.AfterTurn)
+let inbox = nudges_until_completion<String>("inbox", NudgeTiming.AfterTurn)
 let start = source("prompt", "Start")
 let note = identity<ToolCalls>("note-trigger") *>
   source("note", PersonNudge {text: "From a person"})
@@ -46,10 +46,10 @@ let answer_edges = [edge(
 )]
 
 let topology: fn(Graph) -> Graph = |graph| => add_edges(graph, concat([
-  edge(subgraph(start, [], [whole_output("out", start)]), "out", inbox, "in"),
-  edge_case(inbox, "out", "Start", model, "prompt"),
-  edge_case(inbox, "out", "Resume", model, "tool_results"),
-  edge_case(inbox, "out", "Followup", model, "followup"),
+  edge(subgraph(start, [], [whole_output("out", start)]), "out", inbox, "prompt"),
+  edge(inbox, "prompt", model, "prompt"),
+  edge(inbox, "resume", model, "tool_results"),
+  edge(inbox, "followup", model, "followup"),
   edge(model, "tool_calls", runner, "calls"),
   edge(model, "tool_calls", note_source, "trigger"),
   edge(note_source, "out", inbox, "nudge"),

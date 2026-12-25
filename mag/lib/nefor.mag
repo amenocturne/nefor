@@ -122,7 +122,6 @@ let options = nefor.options.options
 type PersonNudge = nefor.turn.PersonNudge
 type Cancelled = nefor.turn.Cancelled
 type Round = nefor.turn.Round
-type NudgeRelease = nefor.nudges.Release
 type GenerationSelection = nefor.turn.GenerationSelection
 
 // Named graph authoring. edge and edge_into take port names; they are not

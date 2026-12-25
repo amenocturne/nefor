@@ -1,6 +1,7 @@
 // One lead graph stays open across turns. Begin, Steer and Cancel drive the
 // model; tool calls go through the lead toolset, and results feed the next
-// model round. Turn reports return to the host; Stop ends the graph.
+// model round. Turn reports go to the host. End ends the graph; a session keeps
+// its lead until it closes, so nothing sends it here.
 
 import agents.{}
 import nefor.actors as actors
@@ -10,18 +11,17 @@ import nefor.graph as graph
 import nefor.graph.named as named
 import nefor.host as host
 import nefor.llm as llm
-import nefor.node.{project, unpack_adt}
+import nefor.node.{project}
 import nefor.tools as tools
 import nefor.turn as turn
 
-type Command = Ready(Unit) | Begin(turn.TurnStart) | Steer(turn.TurnSteer) | Cancel(turn.TurnCancel)
+type Command = Begin(turn.TurnStart) | Steer(turn.TurnSteer) | Cancel(turn.TurnCancel) | End(Unit)
 type Report = turn.TurnReport<llm.ModelAnswer>
 let scope = nefor.toolsets.toolset("lead")
 let settings = actors.resolve_agent_spec(
   agents.resolve_model,
   actors.AgentConfig<Unit> {model: nil, system: "", toolset: scope},
 )
-let boot = graph.source("boot", (0, Command.Ready(())))
 let commands = host.input<Command>("commands", "person")
 let payload = project<host.Packet<Command>, Command>("payload", 1)
 let entry = named.subgraph(
@@ -37,21 +37,15 @@ let calls = named.subgraph(
   [named.whole_output("results", executor)],
 )
 let reports = host.outcome<Report>("reports", "turns")
-let notices = named.subgraph(
-  reports,
-  [named.whole_input("packet", reports)],
-  [named.whole_output("packet", reports)],
-)
-let report = project<host.Packet<Report>, Report>("report", 1)
-let stop = unpack_adt<Report, Unit>("stop", "Stop")
 let result = graph.output<Unit>("result")
+let ending = named.subgraph(result, [named.whole_input("in", result)], [])
 artifacts.compile(|g| => graph.add_edges(g, [
-  graph.edge(boot, commands), graph.edge(commands, payload),
+  graph.edge(commands, payload),
   named.edge_case(entry, "command", "Begin", model, "begin"),
   named.edge_case(entry, "command", "Steer", model, "steer"),
   named.edge_case(entry, "command", "Cancel", model, "cancel"),
   named.edge(model, "tool_calls", calls, "calls"),
   llm.round_edge(calls, "results", model, "tool_results"),
-  named.edge(model, "report", notices, "packet"),
-  graph.edge(reports, report), graph.edge(report, stop), graph.edge(stop, result),
+  named.edge(model, "report", reports, "packet"),
+  named.edge_case(entry, "command", "End", ending, "in"),
 ]))

@@ -30,7 +30,7 @@ end
 
 local function how(done)
   local settled = {}
-  for i, result in ipairs(done.output.value.results) do settled[i] = result.id .. " " .. result.settlement.constructor end
+  for i, result in ipairs(done.outputs[1].value.results) do settled[i] = result.id .. " " .. result.settlement.constructor end
   return table.concat(settled, ", ")
 end
 
@@ -88,7 +88,7 @@ do -- the list names the replies; a task and the result of a workflow carry what
   assert(require("nefor.image_media").is_image_reference(image))
   local asked = run_tools("tools", "f", { call("a", "read_file"), call("b", "read_image") })
   reply(asked[1], { output = { text = "content" }, output_path = "a.output" })
-  local handle = reply(asked[2], { output = image })[1].output.value
+  local handle = reply(asked[2], { output = image })[1].outputs[1].value
   assert(handle.results[1].output == nil)
   local function copy() return nefor.json.decode(nefor.json.encode(handle)) end
   assert(outputs.of_task("run", { value = copy() }).value.results[1].output.text == "content")

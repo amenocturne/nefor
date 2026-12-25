@@ -8,7 +8,7 @@
     { "see": "○ idle lead" },
     { "key": "Tab" },
     { "see": "Workflows · focused" },
-    { "type": "\u001b[B\u001b[B\u001b[B\u001b[B\u001b[32u" },
+    { "type": "\u001b[B\u001b[B\u001b[B\u001b[32u" },
     { "see": "Ctrl+O details" },
     { "type": "\u001b[111;5u" },
     { "see": "chronological activity" },

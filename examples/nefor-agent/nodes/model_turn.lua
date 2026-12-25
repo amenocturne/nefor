@@ -1,11 +1,14 @@
 -- The `model-turn` node: the model of an agent. The lead's lives as long as the
 -- session (mag/lead.mag); each worker has its own, with a draft for typed answers.
 --
--- What reaches the node is one of its inputs, and each gets an answer:
+-- What reaches the node is one of its inputs, and each gets an answer. What the graph is
+-- to hear goes out on a wire of its own: ToolCalls, Finished, Cancelled or Report. It has
+-- nothing to do because of Options, a Steer, a StopTurn or a Cancel, so the answer to
+-- those is empty.
 --
 --   Begin, Left, Messages, Followup    a prompt, in the forms it can have.
---                    It starts a turn. The turn ends with Finished or Cancelled; the
---                    lead's host hears of its own turns as a Report.
+--                    It starts a turn. The turn ends with Finished, or with Cancelled if the
+--                    graph has a use for that; the lead's host hears of its turns as a Report.
 --   Right            what the tools returned for the calls of the turn. (An edge that can
 --                    bring one of two things brings MAG's Either: Left is the prompt and
 --                    Right the results.)
@@ -82,17 +85,22 @@ function M.new(publish, registered, model_context, max_invalid_answers)
 
   -- === Answers ===
 
-  local function answer(firing, constructor, value)
-    publish(nodes.done(firing, "nefor.llm.TurnOutput", { constructor = constructor, value = value }))
+  local function answer(firing, output, value)
+    publish(nodes.done(firing, "nefor.llm." .. output, value))
   end
+
+  local function answer_nothing(firing) publish(nodes.answered(firing, {})) end
 
   -- The end of a turn: its result, or why it was cancelled.
   local function report(firing, occurrence, result, cancelled)
     local value = cancelled and { reason = cancelled } or result
     if occurrence then
-      return answer(firing, "Report", { occurrence, { constructor = cancelled and "Cancelled" or "Settled", value = value } })
+      answer(firing, "Report", { occurrence, { constructor = cancelled and "Cancelled" or "Settled", value = value } })
+    elseif cancelled and firing.params.cancelled then
+      answer(firing, "Cancelled", value)
+    else
+      answer(firing, "Finished", result or turns.failure(cancelled))
     end
-    answer(firing, cancelled and "Cancelled" or "Finished", value)
   end
 
   -- === Asking ===
@@ -288,21 +296,20 @@ function M.new(publish, registered, model_context, max_invalid_answers)
   -- === What each input does ===
 
   local on = {}
-  local function acknowledge(firing) answer(firing, "ControlAck", nefor.json.decode("null")) end
 
   function on.StopTurn(node, firing, which)
     stop(node, which.reason, which.turn_id)
-    acknowledge(firing)
+    answer_nothing(firing)
   end
 
   function on.Cancel(node, firing, reason)
     stop(node, reason)
-    acknowledge(firing)
+    answer_nothing(firing)
   end
 
   function on.Steer(node, firing, which)
     if node.turn and node.turn.turn_id == which.turn_id then steer(node.turn, messages.of(firing, model_context)) end
-    acknowledge(firing)
+    answer_nothing(firing)
   end
 
   function on.Options(node, firing, selection)
@@ -313,7 +320,7 @@ function M.new(publish, registered, model_context, max_invalid_answers)
     node.selection = selection
     -- A prompt that waits was sent with the older choice.
     for _, waiting in ipairs(node.queue) do waiting.settings.selection = selection end
-    answer(firing, "OptionsApplied", selection)
+    answer_nothing(firing)
   end
 
   function on.Right(node, firing, round)
@@ -321,6 +328,8 @@ function M.new(publish, registered, model_context, max_invalid_answers)
     if not turn or turn.phase ~= "feedback" then
       node.replies.take(handle, node.id)
       tool_replies.report_unused(publish, node.run_id, handle, "feedback_without_waiting_turn")
+      -- The lead's host has heard how that turn ended.
+      if firing.params.live_report then return answer_nothing(firing) end
       return answer(firing, "Finished", turns.failure("no outstanding tool batch"))
     end
     turn.firing = firing

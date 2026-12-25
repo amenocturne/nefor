@@ -36,8 +36,9 @@ how to execute Lua, nothing more.
 A declaration associates a factory identity with its typed ports, parameters
 and approval rules. Structural nodes run in the kernel. All other declarations
 name a message kind in `run.send`. The config actor for that kind answers
-with `graph.node.done`, naming the run, node and firing. A late answer cannot
-settle a different firing. `Run::fire` in `src/run/routing.rs` writes a firing, and
+with `graph.node.done`, naming the run, node and firing, and with `outputs`, a list
+of `{wire, value}`. A node with an output for each kind of result gives one of them, or
+several, or none. A late answer cannot settle a different firing. `Run::fire` in `src/run/routing.rs` writes a firing, and
 `read_answer` in `src/run.rs` reads its answer.
 
 ## Lifecycle
@@ -80,15 +81,15 @@ equals `invocation.capability_id`), not the gate-private request or result
 ID. A `generic-tool.ToolHandle` arrival instead names the `executor` and its
 `firing_id`; its results keep input slot order. In either case, use the run
 and firing IDs to find the executor's `mag.firing`, then follow its input
-arrival ID to the calls, a `nefor.tools.ToolCalls` (a model's are inside its
-`nefor.llm.TurnOutput`), and take the call with the same one-based `index`. Its
+arrival ID to the calls, a `nefor.tools.ToolCalls` (a model gives them on the wire
+`nefor.llm.ToolCalls`), and take the call with the same one-based `index`. Its
 `caller` says whether a model asked, and in which conversation.
 
 That entry carries `conversation_id` and `tool_call_id`. It identifies a call,
 not a durable result: the inspector reads the text from that conversation, if
 there is one. Standalone calls have no conversation reference; request-local
-settlements do not become executor slots. An inbox passes the handle on inside
-its own decision, so an inspector finds the same slots there. No arrival
+settlements do not become executor slots. An inbox passes the handle on in
+`nefor.nudges.Resume`, so an inspector finds the same slots there. No arrival
 contains the final allocated text used for display.
 - `mag.diagnostic { run_id, from, diagnostic }` carries serializable domain
   diagnostics such as validation failures or process exit facts. Diagnostics

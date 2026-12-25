@@ -52,7 +52,7 @@ compile_topology(|graph| => add_edges(graph, [
   edge(model, "answer", settings, "trigger"),
   edge(settings, "out", chooser, "selection"),
   edge(chooser, "changed", model, "options"),
-  edge(model, "options_applied", prompt, "trigger"),
+  edge(chooser, "changed", prompt, "trigger"),
   edge(prompt, "out", model, "prompt"),
   edge(model, "tool_calls", executor, "calls"),
   round_edge(executor, "results", model, "tool_results"),

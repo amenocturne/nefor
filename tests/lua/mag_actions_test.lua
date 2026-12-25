@@ -26,7 +26,7 @@ local function done(body, run, firing)
   assert(body.firing_id == firing)
   local count = 0
   for _ in pairs(body) do count = count + 1 end
-  assert(count == 5 and (body.output == nil) ~= (body.error == nil))
+  assert(count == 5 and (body.outputs == nil) ~= (body.error == nil))
 end
 
 do
@@ -53,13 +53,13 @@ do
   assert(#sent == 2)
   receive(reply(sent[2], { kind = 'signal', signal = 15 }))
   done(sent[3], 'b', '1')
-  local signal = sent[3].output.value.termination
+  local signal = sent[3].outputs[1].value.termination
   assert(signal.constructor == 'ProcessSignaled' and signal.value.signal == 15)
   local exited = reply(first, { kind = 'code', code = 7 })
   receive(exited)
   done(sent[4], 'a', '1')
-  assert(sent[4].output.wire == 'nefor.process.Result')
-  local value = sent[4].output.value
+  assert(sent[4].outputs[1].wire == 'nefor.process.Result')
+  local value = sent[4].outputs[1].value
   assert(value.stdout == '$literal' and value.stderr == 'warning')
   assert(value.termination.constructor == 'ProcessExited' and value.termination.value.code == 7)
   assert(sent[5].kind == 'action.request' and sent[5].id ~= first.id)
@@ -67,7 +67,7 @@ do
   assert(#sent == 5)
   receive(reply(sent[5], { kind = 'code', code = 0 }))
   done(sent[6], 'a', '2')
-  assert(sent[6].output.value.termination.value.code == 0)
+  assert(sent[6].outputs[1].value.termination.value.code == 0)
   receive(reply(sent[7], { kind = 'code', code = 0 }))
   done(sent[8], 'a', '3')
   assert(#sent == 8)
@@ -130,8 +130,8 @@ do
     { script = 'printf hello', cwd = '/repo', timeout = { present = false, milliseconds = 0 } }))
   assert(sent[1].operation == 'shell.script' and sent[1].args.script == 'printf hello')
   receive(reply(sent[1], { kind = 'code', code = 7 }))
-  assert(sent[2].output.wire == 'nefor.process.Result')
-  assert(sent[2].output.value.termination.value.code == 7)
+  assert(sent[2].outputs[1].wire == 'nefor.process.Result')
+  assert(sent[2].outputs[1].value.termination.value.code == 7)
 end
 
 do
@@ -142,7 +142,7 @@ do
   local worktree = { repository = '/repo', path = '/wt', branch = 'topic', head = 'abc' }
   receive { kind = 'action.result', caller = process.name, id = sent[1].id, output = { ok = true, worktree = worktree } }
   assert(sent[2].kind == 'graph.node.done' and sent[2].node_id == 'graph.node.worktree_create')
-  assert(sent[2].output.wire == 'nefor.worktree.Ready' and sent[2].output.value.head == 'abc')
+  assert(sent[2].outputs[1].wire == 'nefor.worktree.Ready' and sent[2].outputs[1].value.head == 'abc')
 
   receive(step('graph.node.worktree_open', { repository = '/repo', path = '/wt', branch = 'topic' }))
   assert(sent[3].operation == 'git_worktree_open' and sent[3].args.base == nil)

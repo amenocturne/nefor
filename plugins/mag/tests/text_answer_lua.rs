@@ -90,11 +90,10 @@ fn zero_tool_model_turn_returns_provider_error_for_unexpected_call() {
         end
         if row.to_mag then
           assert(failed and not terminal and row.to_mag[1].body.firing_id == "one")
-          assert(row.to_mag[1].body.output.wire == "nefor.llm.TurnOutput")
-          terminal = row.to_mag[1].body.output.value
+          terminal = row.to_mag[1].body.outputs[1]
         end
       end
-      assert(terminal.constructor == "Finished" and terminal.value.constructor == "Error")
+      assert(terminal.wire == "nefor.llm.Finished" and terminal.value.constructor == "Error")
       local err = terminal.value.value
       assert(err.last_output == nefor.json.decode("null"))
       assert(err.reason.constructor == "ProviderError")
@@ -118,10 +117,10 @@ fn text_answer_consumes_multiline_terminal_text_without_schema_or_correction() {
         assert(row.event.body.kind ~= "conversation.provider.invoke.request")
         if row.to_mag then
           assert(not terminal and row.to_mag[1].body.firing_id == "one")
-          terminal = row.to_mag[1].body.output.value
+          terminal = row.to_mag[1].body.outputs[1]
         end
       end
-      assert(terminal.constructor == "Finished" and terminal.value.constructor == "Ok")
+      assert(terminal.wire == "nefor.llm.Finished" and terminal.value.constructor == "Ok")
       assert(terminal.value.value == answer)
     "#,
         )

@@ -5,6 +5,7 @@
 --   run.firings[id]       what an actor worked on in one activation: { { arrival_id } … }
 --   run.capabilities[id]  the calls of models and tools, and who made them
 --   node.inputs, node.outputs, node.last_output    the last arrivals, by their wire
+--   node.gave_nothing     whether its last firing has led to no output, or not yet
 --   node.streams          what the actor did, by where it is known from: lists of
 --                         { value = { kind, text or value }, seq, capability_id, batch_id }
 local tool_protocol = require("nefor.tool_protocol")
@@ -31,7 +32,7 @@ function M.arrival(state, msg, now_ms)
   end)
   return update_node(state, msg.run_id, msg.from, function(node)
     return {
-      outputs = with(node.outputs, { [msg.wire] = arrival }), last_output = arrival,
+      outputs = with(node.outputs, { [msg.wire] = arrival }), last_output = arrival, gave_nothing = false,
       last_activity_ms = now_ms, last_activity_kind = "output",
     }
   end)
@@ -49,7 +50,7 @@ function M.firing(state, msg, now_ms)
     end
     -- Results may come after a newer firing, so only this message says which is the last.
     return {
-      inputs = inputs, latest_firing = msg.firing_id,
+      inputs = inputs, latest_firing = msg.firing_id, gave_nothing = true,
       last_activity_ms = now_ms, last_activity_kind = "firing",
     }
   end)
@@ -183,7 +184,6 @@ end
 local function calls_in(arrival)
   local value = arrival.value.value
   if type(value) ~= "table" then return nil end
-  if value.constructor == "ToolCalls" then value = value.value end
   return value.calls
 end
 
@@ -207,9 +207,7 @@ end
 local function results_in(arrival)
   local value = arrival.value.value
   if arrival.wire == "generic-tool.ToolHandle" then return value end
-  if arrival.wire == "nefor.nudges.Decision" then value = value[2]
-  elseif arrival.wire ~= "nefor.nudges.Dispatch" then return nil end
-  if value.constructor == "Send" and value.value.constructor == "Resume" then return value.value.value.feedback end
+  if arrival.wire == "nefor.nudges.Resume" then return value.feedback end
 end
 
 -- Those results, and by their place in the list where to find each. Nothing when no model
@@ -249,11 +247,7 @@ function M.waits(run, actor_ids)
   for _, actor_id in ipairs(actor_ids) do
     local node = run.nodes[actor_id]
     if node and node.status == "working" then return false end
-    local decision = node and node.outputs["nefor.nudges.Decision"]
-    if decision then
-      local answer, work = table.unpack(decision.value.value)
-      waits = waits or (answer.constructor == "Pending" and work.constructor == "Held")
-    end
+    if node and M.factory_kind(node) == "nudges" then waits = waits or node.gave_nothing end
   end
   return waits and not run.completed_at_ms
 end
@@ -280,8 +274,8 @@ end
 -- What the agent answered, or why the workflow ended before it did.
 function M.agent_result(run, group)
   local output = run.nodes[group .. ".llm"].last_output
-  if output and output.wire == "nefor.llm.TurnOutput" and output.value.value.constructor == "Finished" then
-    return with(output, { value = output.value.value.value })
+  if output and output.wire == "nefor.llm.Finished" then
+    return with(output, { value = output.value.value })
   end
   local failure = run.failure
   if failure and (failure.from == group or failure.from:sub(1, #group + 1) == group .. ".") then return failure end

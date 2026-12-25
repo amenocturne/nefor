@@ -41,7 +41,7 @@ type TurnStart {
 }
 type TurnSteer {turn_id: String, messages: List<PromptMessage>}
 type TurnCancel {turn_id: String, reason: String}
-type TurnReport<O> = Settled(O) | Cancelled(Cancelled) | Stop(Unit)
+type TurnReport<O> = Settled(O) | Cancelled(Cancelled)
 type Projection {messages: List<JsonValue>}
 type ModelInput =
   | Messages(Projection)

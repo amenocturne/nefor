@@ -21,7 +21,7 @@ fn standalone_nudges_releases_only_at_turn_boundaries() {
     let source = include_str!("../fixtures/nudges.mag");
     let graph = compile(source).unwrap();
     let wrong = source.replace(
-        "edge(prompt, \"out\", gate, \"in\")",
+        "edge(prompt, \"out\", gate, \"prompt\")",
         "edge(prompt, \"out\", gate, \"nudge\")",
     );
     assert!(compile(&wrong).unwrap_err().contains("incompatible type"));
@@ -794,7 +794,7 @@ fn check_worker_reuse(cancelled: bool) {
         .iter()
         .find(|e| turn_output(e, "ToolCalls") && e["from"] == "worker.llm")
         .unwrap();
-    let call = &tool_arrival["value"]["value"]["value"]["calls"][0];
+    let call = &tool_arrival["value"]["value"]["calls"][0];
     assert_eq!(call["id"], "child-a");
     assert_eq!(
         call["caller"]["value"]["conversation_id"],
@@ -878,14 +878,10 @@ fn worker_reuse_after_cancel_collects_earlier_task_workflow_results() {
 
 /// The answers that the worker `parent` gave in `events`.
 fn worker_answers(events: &[Event]) -> Vec<Value> {
-    let decisions = events
+    let answers = events
         .iter()
-        .filter(|e| e["kind"] == "mag.arrival" && e["wire"] == "nefor.nudges.Decision");
-    decisions
-        .map(|e| &e["value"]["value"][0])
-        .filter(|outcome| outcome["constructor"] == "Answer")
-        .map(|outcome| outcome["value"].clone())
-        .collect()
+        .filter(|e| e["kind"] == "mag.arrival" && e["wire"] == "nefor.nudges.Answer");
+    answers.map(|e| e["value"]["value"].clone()).collect()
 }
 
 /// The inbox collects whatever A's publication sets off for B's turn:
@@ -1334,7 +1330,7 @@ fn check_typed_turn(draft: Value, settle: bool, provider_error: bool) {
     let answers: Vec<_> = completed
         .iter()
         .filter(|e| turn_output(e, "Finished"))
-        .map(|e| &e["value"]["value"]["value"])
+        .map(|e| &e["value"]["value"])
         .collect();
     assert_eq!(answers.len(), 1, "{answers:?}");
     if provider_error {
@@ -1455,7 +1451,7 @@ fn an_authored_typed_model_answers_one_turn_after_another() {
         let answers: Vec<_> = events
             .iter()
             .filter(|e| turn_output(e, "Finished"))
-            .map(|e| &e["value"]["value"]["value"])
+            .map(|e| &e["value"]["value"])
             .collect();
         assert_eq!(answers, [&json!({"constructor": "Ok", "value": draft})]);
         if round < 2 {

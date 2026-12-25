@@ -3,10 +3,10 @@
 // plugin asks that of every program before it runs (plugins/mag/src/check.rs).
 import core.map.{}
 import nefor.basics.{
-  ==, contains, distinct, flatten, is_empty, joined, same, type_name, type_of
+  ==, and, any, contains, distinct, flatten, is_empty, joined, same, type_name, type_of
 }
 import nefor.graph.{Actor, Graph, StoredNode, address}
-import nefor.graph.flat.{nodes_of, output_of, roots_of}
+import nefor.graph.flat.{is_fed_by_host, nodes_of, output_of, roots_of}
 import nefor.graph.steps.{assemblies, with_paths}
 import nefor.mag.{
   BoundaryLeaf, LogicalNode, Route, StoredBoundary, StoredPort, Transform
@@ -49,7 +49,7 @@ let output_problems: fn(Graph) -> List<String> = |graph| => {
 let root_problem: fn(StoredNode) -> List<String> = |root| => {
   let id = canonical(root.id)
   if root.is_output then [str("output node ", id, " needs an incoming edge")] else {
-    if root.input.type == type_of<Unit>() then [] else [str(
+    if or(root.input.type == type_of<Unit>(), is_fed_by_host(root)) then [] else [str(
       "node ",
       id,
       " has no incoming edge, and it cannot start without one: it takes ",
@@ -65,15 +65,22 @@ let unreachable_problems: fn(Graph) -> List<String> = |graph| => {
     map(|edge| => Link {from: edge.from.id, to: edge.to.id}, graph.edges),
     map(|root| => root.id, roots_of(graph)),
   )
+  let ends = filter(tells_host, nodes_of(graph))
   let ending = reached(
     map(|edge| => Link {from: edge.to.id, to: edge.from.id}, graph.edges),
-    [output_of(graph).id],
+    concat([output_of(graph).id], map(|node| => node.id, ends)),
   )
   concat(
     left_out("node", "cannot be reached from a node that starts by itself", nodes, started),
     left_out("node", "does not lead to the output node", nodes, ending),
   )
 }
+
+// What this node gets leaves the graph for the host.
+let tells_host: fn(StoredNode) -> Bool = |node| => any(
+  |actor| => (actor.factory == "nefor.factory.host-port") and is_empty(actor.outputs),
+  node.actors,
+)
 
 let left_out: fn(String, String, List<String>, List<String>) -> List<String> =
   |kind, problem, all, reached| => map(

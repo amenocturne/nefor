@@ -83,7 +83,7 @@ impl Trace {
             self.body(done),
             &json!({
                 "kind":"graph.node.done", "run_id":slot["run_id"], "node_id":slot["node_id"],
-                "firing_id":slot["firing_id"], "output":{"wire":"nefor.agent.Result","value":result}
+                "firing_id":slot["firing_id"], "outputs":[{"wire":"nefor.agent.Result","value":result}]
             })
         );
         if outcome == "turn_completed" {

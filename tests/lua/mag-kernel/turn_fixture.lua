@@ -33,8 +33,9 @@ return function(opts)
   local receive = require("nodes.model_turn").new(function(body)
     local kind = body.kind
     if kind == "graph.node.done" then
-      assert(not t.done[body.firing_id] and (body.output or body.error), json.encode(body))
-      t.done[body.firing_id] = body.error or body.output.value
+      assert(not t.done[body.firing_id] and (body.outputs or body.error), json.encode(body))
+      local given = body.outputs and body.outputs[1]
+      t.done[body.firing_id] = body.error or given or "nothing"
     elseif kind == "mag.schema" then
       assert(body.schema == opts.schema and not body.source)
       enqueue { kind = "mag.schema_result", id = body.id, json_schema = { type = "string" } }

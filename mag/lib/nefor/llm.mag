@@ -1,6 +1,6 @@
 // Nodes that ask a model. One turn of a model is an actor that takes prompts, the
-// results of its tools and controls through one input, and says through one output
-// what came of it; the named ports of the nodes here are the alternatives of both.
+// results of its tools and controls through one input, and what comes of them has an
+// output for each kind. A control such as Steer or Options gives nothing.
 import core.types.{Option, Result}
 import nefor.basics.{==, and, flatten, is_empty, type_of}
 import nefor.contracts.{
@@ -13,7 +13,7 @@ import nefor.graph.{
 }
 import nefor.graph.named as named
 import nefor.graph.steps.{pack_as, round_without_nudges, unpack_as}
-import nefor.mag.{Transform}
+import nefor.mag.{StoredPort, Transform}
 import nefor.node.{compose}
 import nefor.tools.{ToolCalls, tools}
 import nefor.turn as turn
@@ -21,13 +21,6 @@ import nefor.turn as turn
 type Answer<O> = Result<AgentError, O>
 type ModelAnswer = Answer<TextAnswer>
 type ModelInput = turn.ModelInput
-type TurnOutput<R> =
-  | ToolCalls(ToolCalls)
-  | Finished(R)
-  | Cancelled(turn.Cancelled)
-  | Report((Int, turn.TurnReport<R>))
-  | OptionsApplied(turn.GenerationSelection)
-  | ControlAck(Unit)
 
 // ---- What a model node is told ----
 
@@ -50,6 +43,7 @@ type AgentSpec {
 type LlmParams {
   root_conversation: Bool,
   live_report: Bool,
+  cancelled: Bool,
   compaction_policy: CompactionPolicy,
   model: String,
   provider: String,
@@ -59,9 +53,12 @@ type LlmParams {
   tools: List<String>,
   tool_approval_policy: ToolApprovalPolicy,
 }
-let llm_params: fn(AgentSpec) -> LlmParams = |spec| => LlmParams {
+// A model that is stopped says so on an output of its own when it has the 'cancelled' port.
+// Otherwise the stop is its answer, as an error.
+let llm_params: fn(AgentSpec, Bool) -> LlmParams = |spec, cancelled| => LlmParams {
   root_conversation: false,
   live_report: false,
+  cancelled: cancelled,
   compaction_policy: spec.compaction_policy,
   model: spec.model,
   provider: spec.provider,
@@ -73,6 +70,7 @@ let llm_params: fn(AgentSpec) -> LlmParams = |spec| => LlmParams {
 }
 
 type StructuredOutputParams {
+  cancelled: Bool,
   compaction_policy: CompactionPolicy,
   model: String,
   provider: String,
@@ -83,8 +81,9 @@ type StructuredOutputParams {
   tool_approval_policy: ToolApprovalPolicy,
   schema: TypeSchema,
 }
-let structured_params: fn(AgentSpec, TypeSchema) -> StructuredOutputParams =
-  |spec, schema| => StructuredOutputParams {
+let structured_params: fn(AgentSpec, Bool, TypeSchema) -> StructuredOutputParams =
+  |spec, cancelled, schema| => StructuredOutputParams {
+    cancelled: cancelled,
     compaction_policy: spec.compaction_policy,
     model: spec.model,
     provider: spec.provider,
@@ -143,7 +142,7 @@ let prompt_model: fn(String, AgentSpec) -> named.NamedNode = |id, spec| => {
     id,
     "nefor.factory.model-prompt",
     [type_of<ModelAnswer>()],
-    llm_params(spec),
+    llm_params(spec, false),
     "nefor.model.Prompt",
     "nefor.agent.Result",
   )
@@ -162,11 +161,18 @@ let prompt_ports<I, O>: fn(Node<I, O>, Node<ModelInput, O>) -> List<named.InputP
 // The model with everything around a turn: tools, controls and compaction.
 let turn_model<I, O>: fn(String, AgentSpec, ModelPorts) -> named.NamedNode = |id, spec, ports| => {
   let input = port(id, type_tag<ModelInput>(), "nefor.model.Input")
-  let event = port(id, type_tag<TurnOutput<Answer<O>>>(), "nefor.llm.TurnOutput")
-  let answer = outcome<_, Answer<O>>(event, "Finished")
-  let calls = outcome<_, ToolCalls>(event, "ToolCalls")
+  let answer = port(id, type_tag<Answer<O>>(), "nefor.llm.Finished")
+  let calls = port(id, type_tag<ToolCalls>(), "nefor.llm.ToolCalls")
+  let cancelled = if ports.cancelled then [
+    named.actor_output<turn.Cancelled>("cancelled", id, "nefor.llm.Cancelled"),
+  ] else []
+  let outputs = concat(
+    [store_port(answer), store_port(calls)],
+    map(|output| => output.port, cancelled),
+  )
+  let made = turn_actor<O>(id, spec, ports.cancelled, store_port(input), outputs)
   let has_tools = not(is_empty(spec.toolset.tools))
-  let alone = node(id, [turn_actor(id, spec, input, event)], [], input, answer)
+  let alone = node(id, [made], [], input, answer)
   let asked = if has_tools then alone else with_empty_tools(alone, calls, spec.toolset)
   let is_text = type_of<I>() == type_of<String>()
   let node: Node<I, Answer<O>> = if is_text then {
@@ -177,8 +183,7 @@ let turn_model<I, O>: fn(String, AgentSpec, ModelPorts) -> named.NamedNode = |id
       asked,
     ))
   }
-  let completed: Port<Unit> = output_with_steps(event, [
-    unpack_as(type_of<TurnOutput<Answer<O>>>(), "Finished"),
+  let completed: Port<Unit> = output_with_steps(answer, [
     unpack_as(type_of<Answer<O>>(), "Ok"),
     Transform.Unit(type_of<O>()),
   ])
@@ -192,38 +197,25 @@ let turn_model<I, O>: fn(String, AgentSpec, ModelPorts) -> named.NamedNode = |id
     ]),
     flatten([
       [named.whole_output("answer", node)],
-      if ports.cancelled then [
-        named.wire_output("cancelled", outcome<_, turn.Cancelled>(event, "Cancelled")),
-      ] else [],
-      if ports.options then [
-        named.wire_output(
-          "options_applied",
-          outcome<_, turn.GenerationSelection>(event, "OptionsApplied"),
-        ),
-      ] else [],
+      map(|output| => output.named, cancelled),
       if ports.completed then [named.wire_output("completed", completed)] else [],
       if has_tools then [named.wire_output("tool_calls", calls)] else [],
     ]),
   )
 }
 
-let turn_actor<O>: fn(
-  String, AgentSpec, Port<ModelInput>, Port<TurnOutput<Answer<O>>>,
-) -> Actor = |id, spec, input, event| => {
-  let gives = [type_of<Answer<O>>()]
-  let entry = store_port(input)
-  let made = if type_of<O>() == type_of<TextAnswer>() then {
-    actor(id, "nefor.factory.model-turn", gives, llm_params(spec), entry, [store_port(event)])
-  } else {
-    let params = structured_params(spec, type_schema(type_tag<O>()))
-    actor(id, "nefor.factory.structured-turn", gives, params, entry, [store_port(event)])
+let turn_actor<O>: fn(String, AgentSpec, Bool, StoredPort, List<StoredPort>) -> Actor =
+  |id, spec, cancelled, input, outputs| => {
+    let gives = [type_of<Answer<O>>()]
+    let made = if type_of<O>() == type_of<TextAnswer>() then {
+      let params = llm_params(spec, cancelled)
+      actor(id, "nefor.factory.model-turn", gives, params, input, outputs)
+    } else {
+      let params = structured_params(spec, cancelled, type_schema(type_tag<O>()))
+      actor(id, "nefor.factory.structured-turn", gives, params, input, outputs)
+    }
+    assoc(made, "toolset", Option.Some(spec.toolset))
   }
-  assoc(made, "toolset", Option.Some(spec.toolset))
-}
-
-// One alternative of what a turn came to.
-let outcome<R, T>: fn(Port<TurnOutput<R>>, String) -> Port<T> = |event, constructor| =>
-  output_with_steps(event, [unpack_as(type_of<TurnOutput<R>>(), constructor)])
 
 // A model can call a tool it was never offered. Someone has to answer that, so a
 // model without tools has the ones that refuse every call.
@@ -271,17 +263,17 @@ let live_text_model_in_root: fn(String, AgentSpec) -> named.NamedNode = |id, spe
 
 let live_model: fn(String, AgentSpec, Bool) -> named.NamedNode = |id, spec, in_root| => {
   let input = port(id, type_tag<ModelInput>(), "nefor.model.Input")
-  let event = port(id, type_tag<TurnOutput<ModelAnswer>>(), "nefor.llm.TurnOutput")
-  let params = assoc(assoc(llm_params(spec), "root_conversation", in_root), "live_report", true)
+  let report = port(id, type_tag<(Int, turn.TurnReport<ModelAnswer>)>(), "nefor.llm.Report")
+  let calls = named.actor_output<ToolCalls>("tool_calls", id, "nefor.llm.ToolCalls")
+  let params = assoc(assoc(llm_params(spec, false), "root_conversation", in_root), "live_report", true)
   let made = actor(
     id,
     "nefor.factory.model-turn",
     [type_of<ModelAnswer>()],
     params,
     store_port(input),
-    [store_port(event)],
+    [store_port(report), calls.port],
   )
-  let report = outcome<_, (Int, turn.TurnReport<ModelAnswer>)>(event, "Report")
   let node = node(id, [assoc(made, "toolset", Option.Some(spec.toolset))], [], input, report)
   named.subgraph(
     node,
@@ -291,9 +283,6 @@ let live_model: fn(String, AgentSpec, Bool) -> named.NamedNode = |id, spec, in_r
       named.input_alternative("cancel", node, "StopTurn"),
       named.input_alternative("tool_results", node, "Right"),
     ],
-    [
-      named.whole_output("report", node),
-      named.wire_output("tool_calls", outcome<_, ToolCalls>(event, "ToolCalls")),
-    ],
+    [named.whole_output("report", node), calls.named],
   )
 }

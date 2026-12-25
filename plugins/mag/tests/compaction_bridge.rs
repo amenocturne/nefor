@@ -109,7 +109,8 @@ const INBOX: &str = r#"
       project(body)
       receive(body)
       assert(reply and not reply.error, reply and reply.error)
-      return nefor.json.encode(reply.output)
+      assert(#reply.outputs == 1)
+      return nefor.json.encode(reply.outputs[1])
     end
 "#;
 

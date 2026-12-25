@@ -188,11 +188,11 @@ fn read_line(line: &str) -> Event {
 /// An answer to the firing `fired`, with the value `value` on `wire`.
 pub(crate) fn answer(fired: &Event, wire: &str, value: Value) -> Event {
     let mut done = answer_to(fired);
-    done.insert("output".into(), json!({"wire": wire, "value": value}));
+    done.insert("outputs".into(), json!([{"wire": wire, "value": value}]));
     done
 }
 
-/// An answer to the firing `fired` that has neither a value nor an error yet.
+/// An answer to the firing `fired` that has neither outputs nor an error yet.
 pub(crate) fn answer_to(fired: &Event) -> Event {
     let mut done = Event::new();
     done.insert("kind".into(), json!("graph.node.done"));

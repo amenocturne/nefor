@@ -240,8 +240,11 @@ rule is required.
   Incomplete cohorts do not activate an actor or fabricate completion.
 - **`Unit` is made on the way.** The node that others wait for says its ordinary
   output, and does not know that something only waits for it.
+- **An answer is a list.** `graph.node.done` has `outputs: [{wire, value}, …]`, and
+  its values are routed in this order. The list is empty when the graph has nothing to
+  do because of the firing. All values are checked before the first is routed.
 - **Failures are values.** A node answers with an ordinary output for what can go
-  wrong in its work. A `graph.node.done` with an `error` instead of an output is
+  wrong in its work. A `graph.node.done` with an `error` instead of `outputs` is
   for what nobody expected, and it fails the run.
 - There is deliberately no "fire when X did _not_ happen" — absence is
   expressed as a timeout or a value that says so, never a negative predicate.
@@ -291,14 +294,12 @@ and a node of the config is told to cancel. See actor-model.md.
 A composition can start a program once and deliver typed values to that live
 run without producing new artifacts. The program declares the names
 with `nefor.host.input<T>(node_id, name)` and
-`nefor.host.outcome<T>(node_id, name)`. Both relay `Packet<T>` (the product
-`(Int, T)`). The outcome additionally publishes the packet to the host. The
-ordinary graph still has one result boundary; an outcome does not settle it.
-The artifact must declare each host relay's input and output endpoints on the
-relay's own actor, even if a different actor has the same packet type.
-Connect input relays into the graph as ordinary nodes, including an authored
-bootstrap path for graph validation; an authored bootstrap can use occurrence
-zero, which is not valid for host delivery.
+`nefor.host.outcome<T>(node_id, name)`. Both have to do with a `Packet<T>` (the
+product `(Int, T)`). An input gives what the host sends, so it needs no edge before
+it. A packet that comes to an outcome is told to the host and leaves the graph there,
+so an outcome gives nothing. The ordinary graph still has one result boundary; an
+outcome does not settle it. The artifact must declare the endpoints of each such node
+on its own actor, even if a different actor has the same packet type.
 
 The composition supplies a fresh non-empty `host_binding` with `mag.execute`
 and retains it alongside `session_id` and `run_id`. It routes `mag.host.input`

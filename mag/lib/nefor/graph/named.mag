@@ -3,7 +3,9 @@
 import nefor.basics.{
   ==, accepts, all, and, any, contains, distinct, is_empty, member_type, type_of
 }
-import nefor.graph.{Edge, Into, Node, Port, StoredNode, incompatible, store_node}
+import nefor.graph.{
+  Edge, Into, Node, Port, StoredNode, incompatible, port as actor_port, store_node, store_port
+}
 import nefor.graph.steps.{into, pack_as, taken_type, unpack_as}
 import nefor.mag.{StoredBoundary, StoredPort, Transform}
 
@@ -34,6 +36,13 @@ let whole_output<I, O>: fn(String, Node<I, O>) -> OutputPort = |name, node| =>
 
 let wire_output<T>: fn(String, Port<T>) -> OutputPort = |name, port| =>
   OutputPort {name: name, boundary: port.boundary}
+
+// An output of an actor, under the name that its node gives it.
+type ActorOutput {port: StoredPort, named: OutputPort}
+let actor_output<T>: fn(String, String, String) -> ActorOutput = |name, actor, wire| => {
+  let given = actor_port(actor, type_tag<T>(), wire)
+  ActorOutput {port: store_port(given), named: wire_output(name, given)}
+}
 
 let input_alternative<I, O>: fn(String, Node<I, O>, String) -> InputPort =
   |name, node, constructor| => InputPort {

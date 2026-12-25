@@ -1,23 +1,34 @@
-import core.types.{Either}
+import core.types.{Result}
 import nefor.{
-  Graph, Into, add_edges, compile_topology, edge, edge_into, output, source, subgraph, whole_input,
-  whole_output
+  PersonNudge, Round, add_edges, compile_topology, edge, input_alternative, nudges, output, source,
+  subgraph, whole_output
 }
 import nefor.contracts.{AgentError, TextAnswer}
-import core.types.{Result}
-type ModelAnswer = Result<AgentError, TextAnswer>
-import nefor.{PersonNudge, NudgeRelease, nudges}
+import nefor.turn.{TurnNudge}
 
-let gate = nudges("inbox")
+type Said =
+  | Prompt(String)
+  | Resume(Round)
+  | Followup(List<TurnNudge>)
+  | Answer(Result<AgentError, TextAnswer>)
+
+let gate = nudges<String>("inbox")
 let text = source("prompt", "A")
 let prompt = subgraph(text, [], [whole_output("out", text)])
 let message = source("person", PersonNudge {text: "N"})
 let person = subgraph(message, [], [whole_output("out", message)])
-let sink = output<Either<NudgeRelease, ModelAnswer>>("sink")
-let result = subgraph(sink, [whole_input("in", sink)], [])
+let sink = output<Said>("sink")
+let result = subgraph(sink, [
+  input_alternative("prompt", sink, "Prompt"),
+  input_alternative("resume", sink, "Resume"),
+  input_alternative("followup", sink, "Followup"),
+  input_alternative("answer", sink, "Answer"),
+], [])
 compile_topology(|graph| => add_edges(graph, [
-  edge(prompt, "out", gate, "in"),
+  edge(prompt, "out", gate, "prompt"),
   edge(person, "out", gate, "nudge"),
-  edge_into(gate, "out", result, "in", Into.Left),
-  edge_into(gate, "answer", result, "in", Into.Right),
+  edge(gate, "prompt", result, "prompt"),
+  edge(gate, "resume", result, "resume"),
+  edge(gate, "followup", result, "followup"),
+  edge(gate, "answer", result, "answer"),
 ]))
