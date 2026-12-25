@@ -307,9 +307,8 @@ on[session.session_start.kind] = function(state)
 end
 
 -- For the copy of the conversation: which calls still waited for the user.
-for _, message in ipairs { approval.gate_permission_requested, approval.permission_decided, approval.permission_closed } do
-  on[message.kind] = function(state) return state end
-end
+on[approval.gate_permission_requested.kind] = function(state) return state end
+on[approval.permission_decided.kind] = function(state) return state end
 
 -- Whether a message of this kind says something about what the user saw.
 function M.is_needed(kind) return on[kind] ~= nil or tool.has_addressed_kind(kind, tool.invoke) end

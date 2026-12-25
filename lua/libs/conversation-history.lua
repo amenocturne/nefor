@@ -186,8 +186,8 @@ local function set_asked(histories, body, is_asked)
 end
 
 on[approval.gate_permission_requested.kind] = function(histories, body) set_asked(histories, body, true) end
+-- When nobody needs an answer any more, the gate takes the question back and never runs the call.
 on[approval.permission_decided.kind] = function(histories, body) set_asked(histories, body, false) end
-on[approval.permission_closed.kind] = function(histories, body) set_asked(histories, body, false) end
 
 -- === Going back ===
 

@@ -196,9 +196,9 @@ end
 local asked = approval.gate_permission_requested { id = "r2" }
 local results = results_after(asked)
 assert(results[1] == "stopped halfway" and results[2] == "not run")
-for _, over in ipairs { approval.permission_decided { id = "r2", decision = "approve" }, approval.permission_closed { id = "r2" } } do
-  assert(results_after(asked, over)[2] == "stopped halfway")
-end
+-- The gate takes the question back when nefor ends.
+assert(results_after(asked, approval.permission_closed { id = "r2" })[2] == "not run")
+assert(results_after(asked, approval.permission_decided { id = "r2", decision = "approve" })[2] == "stopped halfway")
 
 -- A compaction doesn't go on either, so a late checkpoint is nobody's.
 histories = reopened(ask("1", "Tell me."), answer("1", full), compact("k"))
