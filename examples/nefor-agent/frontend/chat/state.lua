@@ -23,7 +23,7 @@ function M.new(fields)
 
     -- === The transcript (entry.lua, transcript.lua) ===
     entries = new_entries(),     -- a list that is changed in place (entry_list.lua)
-    held_graph_results = {},     -- results of workflows that wait for the turn to end
+    held_graph_results = {},     -- results of workflows that the model hasn't read yet
     expanded_details = false,    -- Ctrl+O: tool calls and reasoning in full
     raw_tool_id = nil,           -- the call shown raw
     tool_displays = {},          -- how each tool's calls are shown, by tool name
@@ -31,11 +31,12 @@ function M.new(fields)
     -- === The conversation ===
     conversation_id = nil,       -- the lead's, once it has one
     histories = new_histories(), -- the chat's own copy of it, which is changed in place
-    active_turn_id = nil,        -- the turn of the lead that runs
+    active_turn_id = nil,        -- the turn of the lead that runs, …
+    turn_started_at = nil,       -- … and since when
     request = nil,               -- what its model is asked now: { id, usage }
     failure_passes = nil,        -- its last request failed, and can go well when asked again
     awaiting_answer = false,     -- something was sent and nothing has come back yet
-    turn_started_at = nil,       -- when it was sent, for the time beside [thinking...]
+    waiting_since = nil,         -- when it was sent, for the time beside [thinking...]
     rewind_notice = nil,         -- the line under the input after going back to an earlier prompt
 
     -- === The input ===

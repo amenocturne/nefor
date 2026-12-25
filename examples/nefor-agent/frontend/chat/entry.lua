@@ -72,6 +72,7 @@ function M.tool_call(id, raw_number)
   return { role = "tool", kind = "tool_call", id = id, raw_number = raw_number }
 end
 
+-- `status` is "success", "failed" with an `error`, or "stopped" by the user.
 function M.graph_result(result)
   return {
     role = "graph", kind = "graph_result",

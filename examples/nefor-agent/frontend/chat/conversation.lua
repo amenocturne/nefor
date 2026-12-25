@@ -50,7 +50,7 @@ local read = {} -- by the role of the message
 
 -- How a workflow ended has an entry of its own, which says more than the model reads.
 function read.user(state, message, place)
-  if message.workflow then return state end
+  if message.workflow then return transcript.show_held_result(state, message.workflow) end
   return queued_input.read(state, message, place)
 end
 
@@ -72,7 +72,7 @@ end
 on[provider.generate.kind] = function(state, asked)
   state = on[conversation.added.kind](state, asked)
   return with(state, { request = { id = asked.request_id }, awaiting_answer = true,
-    turn_started_at = state.turn_started_at or clock.now_ms() })
+    waiting_since = state.waiting_since or clock.now_ms() })
 end
 
 -- === What it answers ===
@@ -100,15 +100,15 @@ end
 function answered.retry(state, event) return transcript.break_off(state, event.request_id) end
 
 function answered.completed(state, event)
-  for _, call in ipairs(event.message.tool_calls) do
-    state = transcript.show_tool_call(state, call.id, { name = call.name, arguments = call.arguments })
-  end
   local usage, text = state.request.usage or {}, event.message.content
   state = transcript.finish_answer(state, event.request_id, {
     text = text ~= "" and text or nil,
     model = event.model, duration_ms = event.duration_ms,
     output_tokens = usage.output_tokens or usage.completion_tokens,
   })
+  for _, call in ipairs(event.message.tool_calls) do
+    state = transcript.show_tool_call(state, call.id, { name = call.name, arguments = call.arguments })
+  end
   return prompt.refresh_completion(with(state, {
     request = NONE, current_context_tokens = context_usage.total(event.latest_response_usage),
   }))
@@ -166,14 +166,14 @@ end
 on[conversation.turn_started.kind] = function(state, started)
   -- What the inspector has of the lead's last turn would grow with the session.
   return with(inspector_state.forget_activity(state, lead.RUN), {
-    active_turn_id = started.turn, awaiting_answer = true, failure_passes = NONE,
-    turn_started_at = state.turn_started_at or clock.now_ms(),
+    active_turn_id = started.turn, turn_started_at = clock.now_ms(), failure_passes = NONE,
+    awaiting_answer = true, waiting_since = state.waiting_since or clock.now_ms(),
   })
 end
 
 on[conversation.turn_ended.kind] = function(state, ended)
   state = transcript.stop_running(toasts.drop(state, "turn_id", ended.turn))
-  state = with(state, { active_turn_id = NONE })
+  state = with(state, { active_turn_id = NONE, turn_started_at = NONE })
   if ended.how == "Final" then return state end
   state = transcript.show_held_results(state)
   if ended.how == "Cancelled" then return transcript.push(state, Entry.system("interrupted by user")) end
@@ -183,7 +183,7 @@ end
 -- The lead is gone, and nobody will answer what was sent to it.
 on[lead.ended.kind] = function(state, ended)
   state = queued_input.restore(transcript.stop_running(state), true)
-  return transcript.push(with(state, { active_turn_id = NONE }), Entry.error("The lead has ended",
+  return transcript.push(with(state, { active_turn_id = NONE, turn_started_at = NONE }), Entry.error("The lead has ended",
     ended.message .. "\nUse /resume or /new to go on."))
 end
 
@@ -263,7 +263,7 @@ on[session.session_start.kind] = function(state)
   for _, entry in ipairs(state.entries:all("compacting")) do
     state = compaction_ended(state, entry.request_id, "interrupted")
   end
-  return with(state, { active_turn_id = NONE, request = NONE, pending = {} })
+  return with(state, { active_turn_id = NONE, turn_started_at = NONE, request = NONE, pending = {} })
 end
 
 M.saved_kinds = {}

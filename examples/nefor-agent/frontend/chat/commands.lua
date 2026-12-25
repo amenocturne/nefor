@@ -150,7 +150,7 @@ local function send(state, text, limits)
   if not busy then
     -- An Esc from before this prompt was about something else.
     next_state = with(escape.forget_presses(next_state),
-      { awaiting_answer = true, turn_started_at = clock.now_ms() })
+      { awaiting_answer = true, waiting_since = clock.now_ms() })
   end
   return next_state, {
     common.scroll_to_end("transcript"),

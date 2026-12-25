@@ -42,7 +42,7 @@ local function welcome_banner(lines)
 end
 
 local function thinking(state)
-  local elapsed_ms = state.turn_started_at and clock.now_ms() - state.turn_started_at or 0
+  local elapsed_ms = state.waiting_since and clock.now_ms() - state.waiting_since or 0
   if elapsed_ms < 1000 then return text("[thinking...]", STYLE.system) end
   return text("[thinking... " .. chat_format.humanize_duration_ms(elapsed_ms) .. "]", STYLE.system)
 end

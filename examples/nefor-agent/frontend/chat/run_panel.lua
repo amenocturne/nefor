@@ -1,5 +1,6 @@
 -- The sidebar: a header for each workflow, with its nodes below. What is inside a node shows
--- once it is unfolded (`run.unfolded`).
+-- once it is unfolded (`run.unfolded`). The lead comes first, with the steps that its agent has
+-- done something in.
 local tui = require("libs.tui.primitives")
 local picker = require("libs.tui.widget.picker")
 local projection = require("nefor.mag_run_projection")
@@ -40,18 +41,26 @@ local function in_creation_order(all)
   return list
 end
 
--- An agent that waits for its workflows is idle, and would look finished. The lead's graph waits
--- for the user, and that would look like work.
+-- An agent that waits for its workflows is idle, and would look finished.
 local function mark_waiting(run, nodes)
   for _, node in ipairs(nodes) do
     local ids = {}
     for i, member in ipairs(node.members) do ids[i] = member.id end
-    local for_user = #ids == 1 and runs.has_user(node.members[1].node)
-    if node.status == "done" and inspector_state.waits(run, ids) or node.status == "running" and for_user then
-      node.status = "waiting"
-    end
+    if node.status == "done" and inspector_state.waits(run, ids) then node.status = "waiting" end
     mark_waiting(run, node.children)
   end
+end
+
+-- The lead's graph also has the user in it, and where it begins and ends. None of that is work,
+-- and it would look as if something were unfinished. So does a step that wasn't needed yet.
+local function steps_of_lead(nodes)
+  local steps = {}
+  for _, node in ipairs(nodes) do
+    for _, step in ipairs(node.children) do
+      if step.status ~= "pending" then steps[#steps + 1] = step end
+    end
+  end
+  return steps
 end
 
 local function count_ended(nodes)
@@ -72,7 +81,7 @@ local function stale_text(node, now_ms)
   end
 end
 
--- A row is { run, nodes, done, total } for the header of a run, and { run, node, depth, stale }
+-- A row is { run, done, total } for the header of a run, and { run, node, depth, stale }
 -- for a node of it. `first_line` and `end_line` say where it is drawn, for scrolling to it.
 function M.rows(state, now_ms)
   local rows = {}
@@ -93,8 +102,9 @@ function M.rows(state, now_ms)
     if not runs.has_left(run, now_ms) then
       if #rows > 0 then line = line + 1 end -- an empty line between two runs
       local nodes = projection.build_nodes(run)
+      if run.principal == "lead" then nodes = steps_of_lead(nodes) end
       mark_waiting(run, nodes)
-      add({ run = run, nodes = nodes, done = count_ended(nodes), total = #nodes }, 1)
+      add({ run = run, done = count_ended(nodes), total = #nodes }, 1)
       for _, node in ipairs(nodes) do add_node(run, node, 0) end
     end
   end
@@ -107,19 +117,20 @@ local function name(content, style)
   return tui.expanded { loose = true, child = text(content, style, "ellipsis") }
 end
 
-local function header_row(row, now_ms, selected, active_turn_id)
+-- The time since it started, unlike a node's, which counts only while it works.
+local function header_row(row, now_ms, style)
   local run = row.run
-  local style = selected and STYLE.cursor_row or STYLE.footer
-  local lead = run.principal == "lead"
-  -- The time since it started, unlike a node's, which counts only while it works.
-  local elapsed = short_duration_ms((run.completed_at_ms or now_ms) - run.started_at_ms)
   return tui.row { children = {
-    text(not lead and "MAG " or active_turn_id and "● " or "○ ", style),
-    text(lead and not active_turn_id and not run.completed_at_ms and "idle" or elapsed, style),
-    text(" ", style),
+    text("MAG " .. short_duration_ms((run.completed_at_ms or now_ms) - run.started_at_ms) .. " ", style),
     name(runs.title(run), style),
     text((" (%d/%d)"):format(row.done, row.total), style),
   } }
+end
+
+-- The lead is there as long as nefor, so its time is that of the turn.
+local function lead_row(row, now_ms, style, turn_started_at)
+  local now = turn_started_at and "● " .. short_duration_ms(now_ms - turn_started_at) or "○ idle"
+  return tui.row { children = { text(now .. " ", style), name(runs.title(row.run), style) } }
 end
 
 local function node_row(row, now_ms, selected)
@@ -158,7 +169,9 @@ function M.view(state)
       if row.stale then add(text(("  "):rep(row.depth + 2) .. row.stale, STYLE.status_danger)) end
     else
       if i > 1 then add(text("")) end
-      add(header_row(row, now_ms, i == cursor, state.active_turn_id))
+      local style = i == cursor and STYLE.cursor_row or STYLE.footer
+      local is_lead = row.run.principal == "lead"
+      add(is_lead and lead_row(row, now_ms, style, state.turn_started_at) or header_row(row, now_ms, style))
     end
   end
   if #rows == 0 then add(nothing_running(state, now_ms)) end

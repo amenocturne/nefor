@@ -437,8 +437,10 @@ local function new(opts)
     if run.has_receipt then
       tell_agent(run, ending)
       if run.caller.principal == "lead" and run.stopped_for ~= STOPPED_BY_AGENT then
+        -- Here nobody but the user can have stopped it.
+        local status = run.stopped_for and "stopped" or ending.error and "failed" or "success"
         show(chat_protocol.graph_result_appended { run_id = run.run_id, run_name = run.run_name,
-          status = ending.error and "failed" or "success", error = ending.error, duration_ms = ending.duration_ms,
+          status = status, error = status == "failed" and ending.error or nil, duration_ms = ending.duration_ms,
           invocation_label = run.invocation_label, nodes = Registry.node_summaries(run) })
       end
     end

@@ -316,7 +316,8 @@ do -- those that the user stops show in the chat, and the lead hears who did tha
   for _, run_id in ipairs(runs) do
     T.ended(run_id, "killed")
     eq(T.last("chat.graph_result.append").run_id, run_id)
-    eq(T.last("chat.graph_result.append").error, "run killed")
+    eq(T.last("chat.graph_result.append").status, "stopped")
+    eq(T.last("chat.graph_result.append").error, nil)
     local text, told = T.told(run_id)
     eq(text, ("The user stopped the workflow %s."):format(run_id == runs[1] and "first" or "second"))
     eq(told.stopped_by_user, true)

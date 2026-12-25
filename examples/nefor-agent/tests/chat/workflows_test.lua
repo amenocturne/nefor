@@ -153,22 +153,48 @@ do -- an agent whose answer waits for its own workflow isn't done
   eq(chat.sidebar()[3], "  ✓ 00s agent (3)")
 end
 
-do -- the lead's own program is there for the whole session
+do -- the lead's own program is there for the whole session, and of it only what its agent does shows
   local chat = T.open()
   local lead = chat.lead()
-  chat.mag("run_started", { run_id = "lead", run_name = "lead", principal = "lead" })
-  chat.mag("nodes_declared", { run_id = "lead",
-    nodes = { { path = { "user" }, members = { "user" } }, { path = { "lead" }, members = { "lead.llm" } } } })
-  for id, factory in pairs { user = "user", ["lead.llm"] = "llm" } do
-    chat.mag("actor_spawned", { run_id = "lead", id = id, factory = "nefor.factory." .. factory })
-    chat.mag("actor_ready", { run_id = "lead", id = id })
+  local function lead_node(kind, id, fields)
+    local body = { run_id = "lead", id = id }
+    for name, value in pairs(fields or {}) do body[name] = value end
+    chat.mag(kind, body)
   end
+  chat.mag("run_started", { run_id = "lead", run_name = "lead", principal = "lead" })
+  chat.mag("nodes_declared", { run_id = "lead", nodes = {
+    { path = { "start" }, members = { "start" } }, { path = { "user" }, members = { "user" } },
+    { path = { "lead" }, members = { "lead.nudges" } }, { path = { "lead", "llm" }, members = { "lead.llm" } },
+    { path = { "lead", "tools" }, members = { "lead.tools" } }, { path = { "result" }, members = { "result" } } } })
+  for _, id in ipairs { "start", "user", "lead.nudges", "lead.llm", "lead.tools", "result" } do
+    lead_node("actor_spawned", id, { factory = "nefor.factory." .. id:match("[^.]+$") })
+    lead_node("actor_ready", id)
+  end
+  lead_node("actor_busy", "start")
+  lead_node("actor_idle", "start")
   -- Its node for the user always waits for them, and that isn't work.
-  chat.mag("actor_busy", { run_id = "lead", id = "user" })
-  chat.wait(1000)
-  eq({ chat.sidebar()[1], chat.ticks() }, { "○ idle lead (0/2)", false })
+  lead_node("actor_busy", "user")
+  chat.wait(60000)
+  eq({ chat.sidebar(), chat.ticks() }, { { "○ idle lead" }, false })
+
+  -- A turn has several answers, and its time goes on from one to the next.
   lead.starts()
-  eq(chat.sidebar()[1], "● 01s lead (0/2)")
+  lead.hears("go")
+  lead_node("actor_busy", "lead.llm")
+  chat.wait(2000)
+  eq(chat.sidebar(), { "● 02s lead", "● 02s llm" })
+  lead.answers("", { { "one" } })
+  lead_node("actor_idle", "lead.llm")
+  lead_node("actor_busy", "lead.tools")
+  chat.wait(3000)
+  eq(chat.sidebar(), { "● 05s lead", "✓ 02s llm", "● 03s tools" })
+  lead_node("actor_idle", "lead.tools")
+  lead.ends()
+  chat.wait(1000)
+  eq(chat.sidebar(), { "○ idle lead", "✓ 02s llm", "✓ 03s tools" })
+  chat.wait(60000)
+  lead.starts()
+  eq(chat.sidebar()[1], "● 00s lead")
 end
 
 do -- how a time is written, in three columns and in full
@@ -246,6 +272,31 @@ do -- a command: what it was started with and what it prints, in order; and a no
   chat.shows("run review · completed preview")
   chat.shows("Content\nDo this.")
   chat.shows("shell-script · done")
+end
+
+do -- a value that says only that something has happened isn't shown
+  local NOTHING = nefor.json.decode("null")
+  local chat, actor = with_run({ { path = { "start" }, members = { "start" } }, { path = { "wait" }, members = { "wait" } } }, {})
+  chat.mag("actor_spawned", { run_id = "run", id = "start", factory = "nefor.factory.source", spec = { params = { value = NOTHING } } })
+  chat.mag("actor_spawned", { run_id = "run", id = "wait", factory = "nefor.factory.user", spec = { params = { llm = "llm", role = NOTHING } } })
+  inspect(chat, 2)
+  local function shown()
+    local screen = chat.screen()
+    assert(not screen:find("null", 1, true) and not screen:find("userdata", 1, true), screen)
+    return screen
+  end
+  assert(not shown():find("Content", 1, true))
+  arrives(chat, "start", "nefor.graph.Value", { value = NOTHING }, { arrival_id = "begun" })
+  assert(not shown():find("Content", 1, true))
+  chat.press("escape")
+  inspect(chat, 3)
+  chat.mag("firing", { run_id = "run", id = "wait", firing_id = "one", arrivals = { { arrival_id = "begun" } } })
+  arrives(chat, "wait", "nefor.user.Listen", { value = NOTHING })
+  arrives(chat, "wait", "nefor.user.Said", { value = { constructor = "Said", value = { text = "go", more = NOTHING } } })
+  chat.shows("Params\nllm\nllm")
+  assert(not shown():find("Input", 1, true))
+  chat.shows("Output\nnefor.user.Said\n{\n  value: {\n    constructor: Said,\n    value: {\n      text: go\n    }\n  }\n}")
+  actor.killed("wait", "killed")
 end
 
 do -- what an agent thinks, its lines under each other, and answers

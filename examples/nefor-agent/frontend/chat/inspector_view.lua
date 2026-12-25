@@ -13,9 +13,22 @@ local M = {}
 
 -- === Values ===
 
+local JSON_NULL = nefor.json.decode("null")
+
+-- Whether there is nothing in it to read. Many nodes say with such a value only that something
+-- happened: { value = null }.
+local function is_empty(value)
+  if value == nil or value == JSON_NULL then return true end
+  if type(value) ~= "table" or next(value) == nil then return false end
+  for _, field in pairs(value) do
+    if not is_empty(field) then return false end
+  end
+  return true
+end
+
 -- Any value as text, to read rather than to parse.
 local function encode(value, level)
-  if value == nil then return "—" end
+  if is_empty(value) then return "—" end
   if type(value) ~= "table" then return tostring(value) end
   level = level or 0
   local parts = {}
@@ -23,7 +36,9 @@ local function encode(value, level)
     for i, item in ipairs(value) do parts[i] = encode(item, level + 1) end
     return "[" .. table.concat(parts, ", ") .. "]"
   end
-  for i, key in ipairs(common.sorted_keys(value)) do parts[i] = key .. ": " .. encode(value[key], level + 1) end
+  for _, key in ipairs(common.sorted_keys(value)) do
+    if not is_empty(value[key]) then parts[#parts + 1] = key .. ": " .. encode(value[key], level + 1) end
+  end
   local indent = ("  "):rep(level + 1)
   return "{\n" .. indent .. table.concat(parts, ",\n" .. indent) .. "\n" .. ("  "):rep(level) .. "}"
 end
@@ -71,9 +86,9 @@ local function origin(arrival)
   return table.concat(lines, "\n")
 end
 
--- With where it came from when `expanded`. Nothing when there is no arrival.
+-- With where it came from when `expanded`. Nothing when there is no arrival, or nothing in it.
 function M.arrival(title, arrival, expanded)
-  if not arrival then return nil end
+  if not arrival or is_empty(arrival.value) then return nil end
   return tui.column { gap = 1, children = {
     text(title, STYLE.popup),
     text(readable(arrival.value), STYLE.status, "word"),
@@ -163,10 +178,22 @@ local OPTIONS = {
 
 local RUNS_TOOLS = { ["run-tool"] = true, tools = true }
 
-local function section(title, values, draw)
+-- Nothing for a section without values.
+local function section(title, values)
   local rows = { text(title, STYLE.popup) }
-  for _, name in ipairs(common.sorted_keys(values)) do rows[#rows + 1] = draw(name, values[name]) end
+  for _, name in ipairs(common.sorted_keys(values)) do
+    if not is_empty(values[name]) then
+      rows[#rows + 1] = text(name .. "\n" .. encode(values[name]), STYLE.status, "word")
+    end
+  end
   return #rows > 1 and tui.column { gap = 1, children = rows } or nil
+end
+
+-- What has arrived, by wire.
+local function values_of(arrivals)
+  local values = {}
+  for wire, arrival in pairs(arrivals) do values[wire] = arrival.value end
+  return values
 end
 
 local function activities(state, run, actor_id, kind)
@@ -186,16 +213,13 @@ function M.actor(state, run, actor_id)
   local rows = { text(node.factory .. " · " .. node.status, STYLE.status, "word") }
   local function add(widget) rows[#rows + 1] = widget end
 
-  local function draw_value(name, value) return text(name .. "\n" .. encode(value), STYLE.status, "word") end
-  local function draw_arrival(wire, arrival) return draw_value(wire, arrival.value) end
-
   if kind == "source" then
     add(M.arrival("Content", inspector_state.source_content(node, actor_id), state.expanded_details))
   else
-    add(section("Params", node.params, draw_value))
+    add(section("Params", node.params))
   end
-  add(section("Input", node.inputs, draw_arrival))
-  if kind ~= "source" then add(section("Output", node.outputs, draw_arrival)) end
+  add(section("Input", values_of(node.inputs)))
+  if kind ~= "source" then add(section("Output", values_of(node.outputs))) end
 
   local activity = activities(state, run, actor_id, kind)
   if #activity > 0 then

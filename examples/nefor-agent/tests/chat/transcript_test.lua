@@ -54,6 +54,37 @@ do
   eq(T.reopen(chat.rows).lines(), lines)
 end
 
+-- How a workflow ended shows above the answer about it, also when the lead hears of it in the
+-- middle of a turn.
+do
+  local chat = T.open()
+  local lead = chat.lead()
+  local function hears_of(workflow) lead.asks { role = "user", workflow = workflow, content = "[It ended.]" } end
+  chat.workflow_ends("first")
+  lead.starts()
+  hears_of("first")
+  chat.workflow_ends("second")
+  chat.workflow_ends("third")
+  lead.answers("about the first")
+  hears_of("second")
+  lead.answers("about the second")
+  lead.ends()
+  local lines = { "workflow first", "about the first", "workflow second", "about the second", "workflow third" }
+  eq(chat.lines(), lines)
+  eq(T.reopen(chat.rows).lines(), lines)
+end
+
+-- A model says something and then calls a tool. That is the order on the screen, also when the
+-- text came only with the whole answer.
+do
+  local chat = T.open()
+  local lead = chat.lead()
+  lead.starts()
+  lead.hears("go")
+  lead.answers("I will read it", { { "one", "read" } })
+  eq(chat.lines(), { "> go", "I will read it", "read..." })
+end
+
 -- Whether to ask again can help, only the provider knows.
 for _, passing in ipairs { true, false } do
   local chat = T.open()
@@ -356,6 +387,16 @@ do
   chat.press("ctrl_o")
   chat.shows("  run_id: run\n  nodes:  2 nodes\n")
   chat.shows("  nodes:\n    поиск   llm\n    review  llm")
+end
+
+-- A workflow that the user stopped has not failed.
+do
+  local chat = T.open()
+  chat.hears { kind = "chat.graph_result.append", run_id = "run", run_name = "slow1", invocation_label = "slow1.mag",
+    status = "stopped", duration_ms = 12000 }
+  chat.shows("◆ mag result [async] · slow1.mag · stopped · 12s")
+  chat.press("ctrl_o")
+  chat.shows("◇ mag result [async] · slow1.mag · stopped · 12s")
 end
 
 -- The numbers for /raw go on where the saved session stopped.

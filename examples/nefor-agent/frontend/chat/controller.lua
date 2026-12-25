@@ -51,7 +51,7 @@ local M = {}
 -- A prompt given on the command line. What is typed goes through commands.lua.
 local function prompt_submitted(msg, state)
   if msg.text == "" then return state, {} end
-  state = with(state, { awaiting_answer = true, turn_started_at = clock.now_ms() })
+  state = with(state, { awaiting_answer = true, waiting_since = clock.now_ms() })
   return queued_input.submit(state, { id = msg.submission_id, text = msg.text }, false), {}
 end
 

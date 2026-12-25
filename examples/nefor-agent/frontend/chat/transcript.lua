@@ -2,7 +2,8 @@
 -- (entry_list.lua). Each returns the state to go on with.
 --
 -- The result of a workflow can come at any moment. While the lead is in the middle of something
--- it waits in `held_graph_results`, so that it doesn't split a turn.
+-- it waits in `held_graph_results`. It shows where the model reads of it, above the answer that
+-- is about it, or when the lead has nothing to do any more.
 local common = require("frontend.chat.common")
 local Entry = require("frontend.chat.entry")
 local with = common.with
@@ -67,7 +68,7 @@ function M.finish_answer(state, request_id, changes)
   entry = Entry.finished(with(entry, { broken_off = NONE }), changes)
   if index then state = M.replace(state, index, entry)
   elseif changes.text or changes.model or changes.duration_ms then state = M.push(state, entry) end
-  return with(state, { awaiting_answer = false, turn_started_at = NONE })
+  return with(state, { awaiting_answer = false, waiting_since = NONE })
 end
 
 -- The provider asks again for the answer to this request.
@@ -109,7 +110,7 @@ local function end_all(state, output)
   for _, call in ipairs(state.entries:all("running")) do
     state.entries:replace(state.entries:place_of(call), with(call, { output = output, error = true }))
   end
-  return with(state, { awaiting_answer = false, turn_started_at = NONE })
+  return with(state, { awaiting_answer = false, waiting_since = NONE })
 end
 
 -- The user stopped it, or the turn is over. A call can still get a result after that.
@@ -122,6 +123,15 @@ function M.cut_off(state, told) return end_all(state, told) end
 
 -- Whether the lead is in the middle of something, or about to be.
 local function is_busy(state) return state.active_turn_id ~= nil or state.awaiting_answer end
+
+-- The model reads now how this workflow ended.
+function M.show_held_result(state, run_id)
+  local others = {}
+  for _, entry in ipairs(state.held_graph_results) do
+    if entry.run_id == run_id then state = M.push(state, entry) else others[#others + 1] = entry end
+  end
+  return with(state, { held_graph_results = others })
+end
 
 function M.show_held_results(state)
   if #state.held_graph_results == 0 then return state end

@@ -172,11 +172,12 @@ end
 
 -- === Workflow results ===
 
--- The glyph and the color say how it ended. The rest is in the expanded look.
+-- One that failed is red. The rest is in the expanded look.
 local function graph_result_header(entry, glyph)
   local name = entry.run_name ~= "" and entry.run_name or entry.run_id
   local parts = { glyph .. "mag result [async]", entry.invocation_label or name }
-  if entry.duration_ms then parts[3] = chat_format.format_wall_clock_duration_ms(entry.duration_ms) end
+  if entry.status == "stopped" then parts[#parts + 1] = "stopped" end
+  if entry.duration_ms then parts[#parts + 1] = chat_format.format_wall_clock_duration_ms(entry.duration_ms) end
   return text(table.concat(parts, " · "),
     entry.status == "failed" and STYLE.status_danger or STYLE.graph_result)
 end
