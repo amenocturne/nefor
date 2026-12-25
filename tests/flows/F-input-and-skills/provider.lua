@@ -66,6 +66,12 @@ local function respond(request)
     return mock.tool_call('read_file', {path = plan[reads + 1][1]})
   end
   if worker then return mock.text('Worker own project-a notice alpha-probe') end
+  if last.role == 'tool' and last.name == 'read_file' then
+    return mock.tool_call('skill', {name = 'beta-probe', path = 'project-b'})
+  end
+  if last.role == 'tool' and last.name == 'skill' and last.content ~= 'Disposable skill fixture\n' then
+    return mock.error('The skill was not given: ' .. nefor.json.encode(last.content))
+  end
   if not applied and not worker_finished then return mock.tool_call('mag-apply', {file = 'skills-worker.mag', content = worker_source}) end
   local result = type(last.content) == 'string' and last.content or nefor.json.encode(last.content)
   -- On a busy machine the worker is still running when mag-apply answers; its result comes as a message then.
