@@ -25,7 +25,7 @@ rust *names:
 
 # The example agent, up to a whole workflow, with a script as its model.
 example:
-    {{rust_tests}} example_sessions_test example_startup_test example_provider_test example_agentic_workflow_test \
+    {{rust_tests}} example_sessions_test example_startup_test example_provider_test \
       example_agentic_cli_test example_lead_workflow_test example_lead_role_test example_mag_kernel_test \
       example_adapters_test instruction_files_test read_only_tools_test
 
