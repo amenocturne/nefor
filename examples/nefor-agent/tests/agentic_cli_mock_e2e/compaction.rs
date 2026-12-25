@@ -153,7 +153,7 @@ local function COMPACT(messages, mock)
   return mock.checkpoint("one")"#,
     ));
     let chat = include_str!("agents_chat.mag").replace(
-        "compaction: Compaction.Never",
+        "compaction: Compaction.WhenAsked",
         "compaction: Compaction.BeforeFull",
     );
     nefor.write("chat.mag", &chat);
@@ -163,10 +163,10 @@ local function COMPACT(messages, mock)
     let turns = nefor.read("outcomes.jsonl");
     let turns = turns.lines().map(|line| {
         let turn: Value = serde_json::from_str(line).unwrap();
-        turn["constructor"].as_str().unwrap().to_owned()
+        turn["how"].as_str().unwrap().to_owned()
     });
     let turns: Vec<_> = turns.take(3).collect();
-    assert_eq!(turns, ["Answered", "Cancelled", "Answered"]);
+    assert_eq!(turns, ["Final", "Cancelled", "Final"]);
     assert_eq!(said(&run), ["compacted"]);
     assert_eq!(compactions(&nefor).len(), 2);
     assert_eq!(roles(&run.requests[0]), ["system", "user"]);

@@ -7,7 +7,7 @@
 --   Notice (comes with results) ───┤
 --   Final, Failed, Cancelled ──────┘            └─> Final, Failed, Cancelled  the turn is over
 --
--- What comes during a turn, such as a word of a person or the end of a workflow that the
+-- What comes during a turn, such as a word of the user or the end of a workflow that the
 -- agent started, must not get between a tool call and its result. So it is held, and goes
 -- with the next results, or after the answer as one more round.
 --
@@ -75,8 +75,12 @@ end
 
 -- The next round: everything that is held goes to the model. Between two turns, that begins one.
 local function ask_model(node)
-  node.state.turn = node.state.turn or uuid()
-  return { Out = { turn = node.state.turn, messages = take_held(node) } }
+  local say
+  if not node.state.turn then
+    node.state.turn = uuid()
+    say = { conversation.turn_started { conversation_id = node.state.conversation_id, turn = node.state.turn } }
+  end
+  return { say = say, Out = { turn = node.state.turn, messages = take_held(node) } }
 end
 
 -- The user knows of a workflow that they stopped themselves, so the lead doesn't have to say
@@ -90,20 +94,27 @@ local function has_news(node)
   return #node.state.said > 0
 end
 
-local function end_turn(node, how, value)
+-- Returns the message that says so.
+local function close_turn(node, how, reason)
+  local ended = conversation.turn_ended { conversation_id = node.state.conversation_id, turn = node.state.turn,
+    how = how, error = reason, running_workflows = node.state.running }
   node.state.turn, node.state.stopping, node.state.unreadable = nil, false, 0
-  return { [how] = value }
+  return ended
+end
+
+local function end_turn(node, how, value)
+  return { say = { close_turn(node, how) }, [how] = value }
 end
 
 -- The model wasn't asked, or gave no answer. What is held has its place in the conversation all
 -- the same: every call must have a result, and what the user said isn't said again.
 local function fail(node, reason)
-  local held = take_held(node)
-  local given = end_turn(node, "Failed", reason)
+  local held, say = take_held(node), {}
   if #held > 0 then
-    given.say = { conversation.added { conversation_id = node.state.conversation_id, messages = held } }
+    say[1] = conversation.added { conversation_id = node.state.conversation_id, messages = held }
   end
-  return given
+  table.insert(say, close_turn(node, "Failed", reason))
+  return { say = say, Failed = reason }
 end
 
 local function hear(node, message)
@@ -202,11 +213,11 @@ return require("nodes.ports") {
     node.state = {
       conversation_id = conversation_id,
       turn = nil,       -- the id of the turn that runs
-      stopping = false, -- a person stopped it, and the other nodes haven't ended yet
+      stopping = false, -- the user stopped it, and the other nodes haven't ended yet
       paused = false,   -- the next turn begins with what the user says
       -- What the model hasn't heard, in the order in which it will.
       results = {},     -- of tools
-      said = {},        -- what persons said and notices, as messages
+      said = {},        -- what the user said and notices, as messages
       workflows = not_heard_of(memory, conversation_id), -- how workflows ended
       running = 0,      -- how many workflows of the agent still run. One can end before the
                         -- result that says it started
@@ -251,8 +262,7 @@ return require("nodes.ports") {
       if node.state.stopping then return end_turn(node, "Final", answer) end
       if has_news(node) then return ask_model(node) end
       if node.config.waits_for_workflows and node.state.running > 0 then
-        node.state.turn = nil
-        return
+        return { say = { close_turn(node, "Final") } }
       end
       return end_turn(node, "Final", answer)
     end,

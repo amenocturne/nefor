@@ -241,6 +241,37 @@
       "judge": {
         "kind": "noop"
       },
+      "noun": "user",
+      "permission": {
+        "kind": "noop"
+      }
+    },
+    "inputs": {
+      "in": "nefor.user.In"
+    },
+    "name": "user",
+    "run": {
+      "send": "graph.node.user"
+    },
+    "outputs": [
+      "nefor.user.Options",
+      "nefor.user.Compact",
+      "nefor.user.Nudge",
+      "nefor.user.Fatal",
+      "nefor.user.Listen"
+    ],
+    "params": {
+      "llm": "string"
+    }
+  },
+  {
+    "approval": {
+      "cancel": {
+        "kind": "noop"
+      },
+      "judge": {
+        "kind": "noop"
+      },
       "noun": "agent",
       "permission": {
         "kind": "agent",

@@ -8,7 +8,7 @@ import nefor.graph.named.{NamedNode}
 import nefor.turn.{GenerationSelection}
 
 // Which model to ask. The configuration says what model a profile is, so a program with one
-// goes with the person's choice.
+// goes with the user's choice.
 type FixedModel {provider: String, model: String, reasoning_effort: Option<String>}
 type Model = Profile(String) | Fixed(FixedModel)
 

@@ -159,6 +159,11 @@ return function(root, packages, programs, settings, providers, launch, sessions)
     agent_folder = agent.workflows.agent_folder,
     -- What an agent hears of a project when it begins to work there.
     project_notice = skills_of_project or function() end,
+    model_settings = snapshot,
+    -- It also wins over what a saved session had.
+    chosen_at_start = {
+      provider = launch.model and settings.provider, model = launch.model, reasoning_effort = launch.effort,
+    },
     -- What the model of an agent is told first, for the `config` of its llm node. Without a
     -- role of runtime/prompts.lua that is what the graph says.
     system_prompt = function(config, run_id, node_id)

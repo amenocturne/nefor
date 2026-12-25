@@ -491,19 +491,19 @@ compile_graph(script("child", ShellScriptParams {
     let ended = nefor.read("outcomes.jsonl");
     let ended = ended.lines().map(|line| {
         let ended: Value = serde_json::from_str(line).unwrap();
-        let said = ended["value"].as_str().unwrap_or("").to_owned();
-        (ended["constructor"].as_str().unwrap().to_owned(), said)
+        let part = |name: &str| ended[name].as_str().unwrap().to_owned();
+        (part("how"), part("said"))
     });
     let ended: Vec<_> = ended.collect();
     let ended: Vec<_> = ended.iter().map(|(how, said)| (&**how, &**said)).collect();
     let expected = [
-        ("Answered", "I heard a note"),
+        ("Final", "I heard a note"),
         ("Cancelled", ""),
-        ("Answered", "I heard three"),
+        ("Final", "I heard three"),
         ("Cancelled", ""),
-        ("Answered", "I heard five"),
+        ("Final", "I heard five"),
         ("Cancelled", ""),
-        ("Answered", "I heard seven"),
+        ("Final", "I heard seven"),
     ];
     assert_eq!(ended, expected);
     let last_request = run.requests.last().unwrap();

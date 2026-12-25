@@ -15,12 +15,13 @@ local function texts(messages)
   return table.concat(list, " | ")
 end
 
--- The node of a lead. `given` are the outputs of its last answer by their name, and `said` what
--- it put on the bus. `saved` are the messages of the session that is opened again.
+-- The node of a lead. `given` are the outputs of its last answer by their name, `added` what it
+-- wrote into the conversation, and `turn` what it last said about a turn. `saved` are the messages of the session that is opened again.
 local function agent(saved)
-  local node, firings = { said = {} }, 0
+  local node, firings = { added = {} }, 0
   local receive, remember = nudges.new(function(message)
-    if message.kind ~= "graph.node.done" then return table.insert(node.said, message) end
+    if message.kind == "conversation.added" then return table.insert(node.added, message) end
+    if message.kind:find("^conversation%.turn_") then node.turn = message return end
     assert(not message.error, message.error)
     node.given = {}
     for _, output in ipairs(message.outputs) do node.given[output.wire:match("[^.]+$")] = output.value end
@@ -59,7 +60,10 @@ end
 local node = agent()
 eq(node.says("hello"), "hello")
 eq(node.given.Out.messages[1].submission_ids[1], "s-hello")
+eq(node.turn.kind .. " " .. node.turn.turn, "conversation.turn_started " .. node.given.Out.turn)
 node.take("Final", "Hello.")
+eq(node.turn.kind .. " " .. node.turn.how, "conversation.turn_ended Final")
+eq(node.turn.running_workflows, 0)
 eq(node.take("WorkflowResult", ended("one", "one is done")), "one is done")
 eq(node.given.Out.messages[1].workflow, "one")
 node.take("Final", "I see.")
@@ -86,18 +90,17 @@ eq(node.says("again"), "again | five is done")
 -- === A turn that fails ===
 
 -- What the model didn't get is in the conversation then, so nothing of it can get lost.
-node.said = {}
 eq(node.says("quickly"), nil)
 node.take("Failed", { code = "no_luck", message = "the service is away" })
 eq(node.given.Failed.code, "no_luck")
-eq(node.said[1].kind, "conversation.added")
-eq(node.said[1].conversation_id, LEAD)
-eq(texts(node.said[1].messages), "quickly")
+eq(node.turn.error.code, "no_luck")
+eq(node.added[1].conversation_id, LEAD)
+eq(texts(node.added[1].messages), "quickly")
 eq(node.says("once more"), "once more")
 eq(node.take("Results", { result("a", true) }), "a")
 node.take("Results", { result("b", true), result("c") })
 eq(node.given.Failed.code, "invalid_tool_calls")
-eq(texts(node.said[2].messages), "b | c")
+eq(texts(node.added[2].messages), "b | c")
 eq(node.says("write it well"), "write it well")
 
 -- === A session that is opened again ===

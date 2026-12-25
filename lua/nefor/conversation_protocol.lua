@@ -9,9 +9,13 @@ return {
   -- that are `added` without asking.
   opened = message("conversation.opened"),
   added = message("conversation.added"),
-  -- A person went back in it: only the first `keep` of its `length` messages stay.
+  -- The user went back in it: only the first `keep` of its `length` messages stay.
   rewound = message("conversation.rewound"),
-  -- A person stopped this `turn` of an agent. Nothing begins for it any more (nodes/nudges.lua
+  -- An agent works from the beginning of a `turn` to its end. `how` is "Final", "Failed" with an
+  -- `error`, or "Cancelled". Then `running_workflows` are how many it still hears of.
+  turn_started = message("conversation.turn_started"),
+  turn_ended = message("conversation.turn_ended"),
+  -- The user stopped this `turn` of an agent. Nothing begins for it any more (nodes/nudges.lua
   -- of the example agent).
   turn_stopped = message("conversation.turn_stopped"),
   active_set = message("conversation.active.set"),

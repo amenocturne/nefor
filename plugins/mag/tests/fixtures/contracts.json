@@ -704,6 +704,30 @@
       }
     },
     {
+      "identity": "nefor.factory.user",
+      "implementation": "user",
+      "params": {
+        "llm": "string"
+      },
+      "signals": [],
+      "type_scheme": {
+        "input_tags": [
+          "nefor.user.In"
+        ],
+        "inputs": {
+          "in": "nefor.user.In"
+        },
+        "outputs": [
+          "nefor.user.Options",
+          "nefor.user.Compact",
+          "nefor.user.Nudge",
+          "nefor.user.Fatal",
+          "nefor.user.Listen"
+        ],
+        "variables": []
+      }
+    },
+    {
       "identity": "nefor.factory.workflow-results",
       "implementation": "workflow-results",
       "params": {},
@@ -927,6 +951,18 @@
       "permission": {
         "kind": "agent",
         "parameter": "tool_approval_policy"
+      },
+      "judge": {
+        "kind": "noop"
+      },
+      "cancel": {
+        "kind": "noop"
+      }
+    },
+    "nefor.factory.user": {
+      "noun": "user",
+      "permission": {
+        "kind": "noop"
       },
       "judge": {
         "kind": "noop"

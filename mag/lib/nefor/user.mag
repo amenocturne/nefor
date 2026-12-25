@@ -1,0 +1,30 @@
+// The user node: what the user of nefor says, for the graph of a lead. The user talks on the
+// bus, so the node is asked to Listen, and once more after each answer.
+//
+//                      Nudge, Options, Compact
+//   start ──> user ──────────────────────────────> lead (nefor.agent)
+//              ^ │ ^                                 │
+//        Listen└─┘ └─────────────────────────────────┘
+//                      Final, Failed, Cancelled
+//
+// The lead never ends by itself. It does when its conversation can't be used any more: that is
+// Fatal, for the output of the graph.
+import nefor.contracts.{Failure, TextAnswer}
+import nefor.graph.named.{NamedNode}
+import nefor.graph.ports.{gives, node_with_ports}
+import nefor.nudges.{Said}
+import nefor.turn.{GenerationSelection}
+
+type UserInput = Listen(Unit) | Final(TextAnswer) | Failed(Failure) | Cancelled(Unit)
+
+// 'llm' is the id of the lead's llm node, whose conversation the user has.
+type UserConfig {llm: String}
+
+let user: fn(String, String) -> NamedNode = |id, llm| =>
+  node_with_ports<UserInput, _>(id, "user", [], UserConfig {llm: llm}, [
+    gives<GenerationSelection>("Options"),
+    gives<Unit>("Compact"),
+    gives<Said>("Nudge"),
+    gives<Failure>("Fatal"),
+    gives<Unit>("Listen"),
+  ])

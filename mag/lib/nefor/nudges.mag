@@ -1,5 +1,5 @@
 // The nudges node: what decides when a model hears something new. A prompt, the results of
-// tools, the word of a person and the end of a workflow all come here, and leave as the next
+// tools, the word of the user and the end of a workflow all come here, and leave as the next
 // messages for the model. So they never race to it by different edges.
 import nefor.contracts.{Failure, TextAnswer}
 import nefor.graph.named.{NamedNode}

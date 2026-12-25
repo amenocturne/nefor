@@ -5,7 +5,7 @@
 --                            └─> Notice   what the agent should know of a project that it
 --                                         begins to work in
 --
--- The gate decides about each call, asks the person if it has to, and has it done. A call
+-- The gate decides about each call, asks the user if it has to, and has it done. A call
 -- that isn't allowed has a result too: the reason, for the model to read.
 local conversation = require("nefor.conversation_protocol")
 local image = require("nefor.image_media")

@@ -44,6 +44,11 @@ fn nudges_node_unit_tests() {
 }
 
 #[test]
+fn user_node_unit_tests() {
+    run("user_node_test.lua");
+}
+
+#[test]
 fn stopped_turn_unit_tests() {
     run("stopped_turn_test.lua");
 }

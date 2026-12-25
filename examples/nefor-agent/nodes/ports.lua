@@ -6,7 +6,7 @@
 --   open(node, memory)          a graph has the node now
 --   input.X(node, value)        a value has arrived at the port X
 --   hears[kind](node, message)  a message of the bus. Every node of this type hears it
---   cancel(node)     optional: a person stops what the run does now. What the node was asked it
+--   cancel(node)     optional: the user stops what the run does now. What the node was asked it
 --                    still answers
 --   close(node)      the graph is gone, and nobody waits for an answer any more
 --   remembers[kind](memory, message)
@@ -19,7 +19,7 @@
 -- `node` has the `config` that the author of the graph wrote, the `context` of the run, an
 -- `id`, `run_id` and `node_id`, the `services` of this config (nodes/init.lua), and a `state`
 -- that nobody else reads. `node.id_of(node_id)` is the `id` of another node of the graph, and
--- `node.is_stopped(turn)` says whether a person has stopped this turn of an agent (nudges.lua).
+-- `node.is_stopped(turn)` says whether the user has stopped this turn of an agent (nudges.lua).
 --
 -- `open`, `cancel` and `close` return messages for the bus, or nothing. An input returns one
 -- of these, and so does what is heard, once the node waits for an answer:

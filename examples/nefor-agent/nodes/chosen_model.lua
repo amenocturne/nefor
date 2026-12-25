@@ -15,7 +15,13 @@ function M.first(node)
     reasoning_effort = effort.constructor == "Some" and effort.value or nil }
 end
 
--- The one that comes next, when a person chooses another.
+-- The same as a value of the graph, for an agent that goes on with another model.
+function M.options(model, provider_options)
+  local effort = model.reasoning_effort
+  return { provider = model.provider, model = model.model, provider_options = provider_options or {},
+    reasoning_effort = { present = effort ~= nil, value = effort or "" } }
+end
+
 function M.next(options)
   local effort = options.reasoning_effort
   return { provider = options.provider, model = options.model,

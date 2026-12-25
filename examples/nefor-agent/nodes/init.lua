@@ -17,6 +17,7 @@
 --   nudges                nudges.lua      when the model hears something new
 --   compact               compact.lua     keeping the conversation within what the model can read
 --   tools                 tools.lua       the tool calls of one reply, and their results
+--   user                  user.lua        what the user says to the lead
 --   check                 check.lua       whether the answer that an agent wrote has its type
 --   repeat                repeat.lua      how often a loop goes round
 --   process-exec,         actions.lua     a program, a script
@@ -61,11 +62,16 @@
 --                                  its llm node
 --   agent_folder(run_id, node_id)  the folder of the agent that a node belongs to
 --   project_notice(folder)         what an agent hears of a project when it begins to work there
+--   model_settings(model)          all that a run has to know of a model that the user chose, or
+--                                  nil and why it can't be used
+--   chosen_at_start                { provider, model, reasoning_effort } as far as the user named
+--                                  them when nefor was started
 return function(mag, config)
   local model_context = require("libs.model-context").new(config.limits)
   local services = {
     limits = config.limits, compaction_policy = config.compaction_policy, system_prompt = config.system_prompt, agent_folder = config.agent_folder,
-    project_notice = config.project_notice, model_context = model_context, tool_outputs = mag.tool_outputs,
+    project_notice = config.project_notice, model_settings = config.model_settings,
+    chosen_at_start = config.chosen_at_start, model_context = model_context, tool_outputs = mag.tool_outputs,
   }
   return {
     mag.node(require("nodes.task"), services),
@@ -73,6 +79,7 @@ return function(mag, config)
     mag.node(require("nodes.nudges"), services),
     mag.node(require("nodes.compact"), services),
     mag.node(require("nodes.tools"), services),
+    mag.node(require("nodes.user"), services),
     mag.node(require("nodes.check"), services),
     mag.node(require("nodes.repeat")),
     mag.node(require("nodes.actions"), config.actions),
