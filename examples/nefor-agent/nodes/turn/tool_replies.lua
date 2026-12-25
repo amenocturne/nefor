@@ -7,14 +7,8 @@
 local M = {}
 
 function M.new()
-  local calls = {} -- by id, from the call on: { run_id, conversation, reply }
+  local calls = {} -- by id, from the call on: { conversation, reply }
   local replies = {}
-
-  local function drop(field, value)
-    for id, call in pairs(calls) do
-      if call[field] == value then calls[id] = nil end
-    end
-  end
 
   -- See a message. `conversations` holds those of the models that take from here.
   function replies.observe(body, conversations)
@@ -22,14 +16,16 @@ function M.new()
     if body.kind == "tool.result" then
       if calls[body.id] then calls[body.id].reply = body end
     elseif invocation and body.id == invocation.capability_id and conversations[invocation.conversation_id] then
-      calls[body.id] = { run_id = invocation.run_id, conversation = invocation.conversation_id }
-    elseif body.kind == "mag.run_complete" or body.kind == "mag.run_failed" then
-      drop("run_id", body.run_id)
+      calls[body.id] = { conversation = invocation.conversation_id }
     end
   end
 
-  -- The late reply of an interrupted call must not wait for the end of the run.
-  function replies.turn_ended(conversation) drop("conversation", conversation) end
+  -- Nobody takes what is left of the turn, such as the late reply of an interrupted call.
+  function replies.turn_ended(conversation)
+    for id, call in pairs(calls) do
+      if call.conversation == conversation then calls[id] = nil end
+    end
+  end
 
   local function take_one(result, index, conversation)
     local how, value = result.settlement.constructor, result.settlement.value

@@ -45,33 +45,42 @@ end
 
 -- `outputs` is described in tool_outputs.lua.
 function M.new(publish, outputs)
-  local pending, groups = {}, {} -- what a reply does, by the id of its call; the batches a turn can cancel
+  local nodes = node.new(publish)
 
-  local function forget(batch)
+  local function open()
+    return {
+      batches = {}, -- those that wait for replies
+      pending = {}, -- what a reply does, by the id of its call
+      groups = {},  -- the batches that a turn can cancel
+    }
+  end
+
+  local function forget(groups, batch)
     for id, group in pairs(groups) do
       if group == batch then groups[id] = nil end
     end
   end
 
-  local function fire(batches, firing)
+  local function fire(runner, firing)
+    local pending, groups = runner.pending, runner.groups
     local params = firing.params
     local policy, err = approval.from_mag(params.tool_approval_policy)
-    if not policy then return publish(node.failed(firing, err)) end
+    if not policy then return nodes.fail(firing, err) end
     if not nefor.json.is_array(params.tools) then
-      return publish(node.failed(firing, "run-tool params.tools: provide an explicit list of tool names (use [] for no tools)"))
+      return nodes.fail(firing, "run-tool params.tools: provide an explicit list of tool names (use [] for no tools)")
     end
     local calls = firing.input.calls
     local results = nefor.json.mark_array({})
     local handle = { executor = firing.node_id, firing_id = firing.firing_id, results = results }
     local batch = { handle = handle, run_id = firing.run_id, ids = {}, count = #calls }
     local returned = {}
-    batches[batch] = true
+    runner.batches[batch] = true
     local left = #calls
     local function finish()
-      batches[batch] = nil
-      forget(batch)
+      runner.batches[batch] = nil
+      forget(groups, batch)
       outputs.keep(firing.run_id, handle, returned)
-      publish(node.done(firing, "generic-tool.ToolHandle", handle))
+      nodes.done(firing, "generic-tool.ToolHandle", handle)
     end
     if left == 0 then return finish() end
     for index, call in ipairs(calls) do
@@ -108,40 +117,39 @@ function M.new(publish, outputs)
 
   -- The turn is over. The gate refuses the calls that haven't started, and those that run
   -- go on to their end. So each still has a reply, and the node answers when it has them all.
-  local function cancel(batches)
-    for batch in pairs(batches) do
-      for _, id in pairs(batch.ids) do
-        if pending[id] then publish(tool.cancel { id = id }) end
-      end
+  local function cancel_batch(runner, batch)
+    for _, id in pairs(batch.ids) do
+      if runner.pending[id] then publish(tool.cancel { id = id }) end
     end
+  end
+
+  local function cancel(runner)
+    for batch in pairs(runner.batches) do cancel_batch(runner, batch) end
   end
 
   -- The node is gone, and what it runs has to stop.
-  local function kill(batches)
-    for batch in pairs(batches) do
+  local function kill(runner)
+    for batch in pairs(runner.batches) do
       for index = 1, batch.count do
         local id = batch.ids[index]
-        if pending[id] then
-          publish(tool.kill { id = id })
-          pending[id] = nil
-        end
+        if runner.pending[id] then publish(tool.kill { id = id }) end
       end
-      forget(batch)
       replies.report_unused(publish, batch.run_id, batch.handle, "incomplete_batch_killed", batch.count)
     end
   end
-  local receive = node.receiver(M.kinds, { open = function() return {} end, fire = fire,
-    interrupt = cancel, retire = kill })
 
-  return function(body)
-    if body.kind == "mag.cancel_batch" then
-      local group = groups[body.cancel_group]
-      if group then cancel { [group] = true } end
-      return
-    end
-    if body.kind == tool.result.kind and pending[body.id] then return pending[body.id](body) end
-    receive(body)
-  end
+  local hears = {
+    [tool.result.kind] = function(runner, reply)
+      if runner.pending[reply.id] then runner.pending[reply.id](reply) end
+    end,
+    ["mag.cancel_batch"] = function(runner, cancelled)
+      local batch = runner.groups[cancelled.cancel_group]
+      if batch then cancel_batch(runner, batch) end
+    end,
+  }
+
+  return nodes.receiver(M.kinds, { open = open, fire = fire, interrupt = cancel, retire = kill,
+    hear = function(runner, message) hears[message.kind](runner, message) end, heard = hears })
 end
 
 return M

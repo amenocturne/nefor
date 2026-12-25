@@ -34,7 +34,7 @@ local M = { name = "mag-actions", kinds = STEPS }
 
 -- `executor` is the name of the actions actor.
 function M.new(publish, executor)
-  local asked = {} -- the queue of the node that asked for an action, by the action's id
+  local nodes = node.new(publish)
   local count = 0
 
   -- A node's queue is a list of firings. The first one is being done, as the
@@ -44,7 +44,6 @@ function M.new(publish, executor)
     local context = firing.context
     count = count + 1
     queue.id = context.scope .. "/" .. M.name .. ":" .. count
-    asked[queue.id] = queue
     publish(action.request {
       executor = executor, id = queue.id, from = firing.node_id,
       operation = STEPS[firing.kind].operation, args = firing.params,
@@ -62,38 +61,36 @@ function M.new(publish, executor)
   local function fail_all(queue, why)
     for i, firing in ipairs(queue) do
       queue[i] = nil
-      publish(node.failed(firing, STEPS[firing.kind].operation .. " " .. why))
+      nodes.fail(firing, STEPS[firing.kind].operation .. " " .. why)
     end
   end
 
   -- Stop what the node does. A cancelled action isn't answered.
   local function cancel(queue)
     if not queue.id then return false end
-    asked[queue.id] = nil
     publish(action.cancel { executor = executor, id = queue.id })
     queue.id = nil
     return true
   end
 
-  local function finished(body)
-    local queue = body.caller == M.name and asked[body.id]
-    if not queue then return end
-    asked[body.id], queue.id = nil, nil
+  local function finished(queue, body)
+    if body.caller ~= M.name or body.id ~= queue.id then return end
+    queue.id = nil
     local firing = table.remove(queue, 1)
     local step = STEPS[firing.kind]
     local wire, value = nil, body.error
     if value == nil then wire, value = step.result(body.output) end
     if wire then
-      publish(node.done(firing, wire, value))
+      nodes.done(firing, wire, value)
       if #queue > 0 then start(queue) end
     else
-      publish(node.failed(firing, step.operation .. ": " .. value))
+      nodes.fail(firing, step.operation .. ": " .. value)
       -- The run fails with it. Nothing more should happen in the meantime.
       fail_all(queue, "skipped after failure")
     end
   end
 
-  local receive = node.receiver(M.kinds, {
+  return nodes.receiver(M.kinds, {
     open = function() return {} end,
     fire = function(queue, firing)
       queue[#queue + 1] = firing
@@ -103,12 +100,9 @@ function M.new(publish, executor)
       if cancel(queue) then fail_all(queue, "interrupted") end
     end,
     retire = cancel,
+    hear = finished,
+    heard = { [action.result.kind] = true },
   })
-
-  return function(body)
-    if body.kind == action.result.kind then return finished(body) end
-    receive(body)
-  end
 end
 
 return M

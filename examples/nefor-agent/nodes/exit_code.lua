@@ -17,12 +17,15 @@ end
 local M = { name = "mag-exit-code", kinds = { ["graph.node.exit_code"] = true } }
 
 function M.new(publish)
-  return function(body)
-    if not M.kinds[body.kind] then return end
-    local result = body.input
-    local outcome = { constructor = constructor_for(result.termination, body.params), value = result }
-    publish(node.done(body, "nefor.process.Outcome", outcome))
-  end
+  local nodes = node.new(publish)
+  return nodes.receiver(M.kinds, {
+    open = function() return {} end,
+    fire = function(_, firing)
+      local result = firing.input
+      local outcome = { constructor = constructor_for(result.termination, firing.params), value = result }
+      nodes.done(firing, "nefor.process.Outcome", outcome)
+    end,
+  })
 end
 
 return M

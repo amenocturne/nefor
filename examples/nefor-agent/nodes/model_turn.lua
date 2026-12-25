@@ -22,7 +22,7 @@
 local compaction = require("nodes.turn.compaction")
 local firings = require("nodes.turn.firing")
 local messages = require("nodes.turn.messages")
-local nodes = require("nodes.node")
+local node_module = require("nodes.node")
 local tools = require("nodes.turn.tools")
 local tool_replies = require("nodes.turn.tool_replies")
 local turns = require("nodes.turn.phases")
@@ -66,15 +66,16 @@ end
 -- much a model reads (libs/model-context.lua), and `max_invalid_answers` is the limit
 -- `invalid_answers` of config/settings.lua.
 function M.new(publish, registered, model_context, max_invalid_answers)
+  local nodes = node_module.new(publish)
   local spec = { name = M.name, kinds = M.kinds, read_calls = read_calls, compaction = compaction.new(publish) }
 
   -- === Answers ===
 
   local function answer(firing, output, value)
-    publish(nodes.done(firing, "nefor.model." .. output, value))
+    nodes.done(firing, "nefor.model." .. output, value)
   end
 
-  local function answer_nothing(firing) publish(nodes.answered(firing, {})) end
+  local function answer_nothing(firing) nodes.answer(firing, {}) end
 
   -- The end of a turn: its result, or why it was cancelled.
   local function report(firing, occurrence, result, cancelled)
@@ -187,7 +188,7 @@ function M.new(publish, registered, model_context, max_invalid_answers)
   end
 
   function spec.finished(node, turn)
-    if turn.run_error then return publish(nodes.failed(turn.firing, turn.run_error)) end
+    if turn.run_error then return nodes.fail(turn.firing, turn.run_error) end
     if not turn.reported then report(turn.firing, turn.occurrence, turn.result, turn.stopped) end
     start_next(node)
   end
@@ -257,7 +258,7 @@ function M.new(publish, registered, model_context, max_invalid_answers)
 
   function spec.fire(node, firing) on[firing.input.constructor](node, firing, firing.input.value) end
 
-  return turns.receiver(publish, spec)
+  return turns.receiver(publish, nodes, spec)
 end
 
 return M

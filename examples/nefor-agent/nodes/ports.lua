@@ -36,55 +36,45 @@ return function(definition)
   local module = { name = "mag-" .. definition.name, kinds = { ["graph.node." .. definition.name] = true } }
 
   function module.new(publish, services)
-    -- The nodes there are, each with the firings that wait for an answer.
-    local waiting = {}
+    local nodes = firings.new(publish)
 
     local function say(messages)
       for _, message in ipairs(messages or {}) do publish(message) end
     end
 
     local function answer(firing, given)
-      if given.fail then return publish(firings.failed(firing, given.fail)) end
-      publish(firings.answered(firing, outputs_of(definition, given)))
+      if given.fail then return nodes.fail(firing, given.fail) end
+      nodes.answer(firing, outputs_of(definition, given))
     end
 
-    local function open(firing)
-      local node = {
-        id = ("%s/%s/%s"):format(firing.context.session_id, firing.run_id, firing.node_id),
-        run_id = firing.run_id, node_id = firing.node_id,
-        config = firing.params, context = firing.context, services = services, state = {},
-      }
-      waiting[node] = {}
-      say(definition.open(node))
-      return node
-    end
-
-    local function arrives(node, firing)
-      local given = definition.input[firing.input.constructor](node, firing.input.value) or {}
-      if not given.ask then return answer(firing, given) end
-      table.insert(waiting[node], firing)
-      say(given.ask)
-    end
-
-    local receive = firings.receiver(module.kinds, {
-      open = open,
-      fire = arrives,
-      interrupt = function(node) say(definition.cancel(node)) end,
-      retire = function(node)
-        waiting[node] = nil
-        say(definition.close(node))
+    return nodes.receiver(module.kinds, {
+      open = function(firing)
+        local node = {
+          id = ("%s/%s/%s"):format(firing.context.session_id, firing.run_id, firing.node_id),
+          run_id = firing.run_id, node_id = firing.node_id,
+          config = firing.params, context = firing.context, services = services, state = {},
+          waiting = {}, -- the firings that get their answer once it hears something
+        }
+        say(definition.open(node))
+        return node
       end,
-    })
 
-    return function(body)
-      receive(body)
-      local hears = definition.hears[body.kind]
-      if not hears then return end
-      for node, asked in pairs(waiting) do
-        local given = hears(node, body)
-        if given then answer(table.remove(asked, 1), given) end
-      end
-    end
+      fire = function(node, firing)
+        local given = definition.input[firing.input.constructor](node, firing.input.value) or {}
+        if not given.ask then return answer(firing, given) end
+        table.insert(node.waiting, firing)
+        say(given.ask)
+      end,
+
+      hear = function(node, message)
+        local given = definition.hears[message.kind](node, message)
+        if given then answer(table.remove(node.waiting, 1), given) end
+      end,
+      heard = definition.hears,
+
+      interrupt = function(node) say(definition.cancel(node)) end,
+      retire = function(node) say(definition.close(node)) end,
+    })
   end
 
   return module

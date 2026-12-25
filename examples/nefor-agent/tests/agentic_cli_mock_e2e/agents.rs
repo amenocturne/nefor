@@ -394,6 +394,36 @@ compile_graph(source("task", "Read the notes.") >>> parts.agent<String, TextAnsw
     assert_eq!(error, r#"there is no prompt for the role "nobody""#);
 }
 
+/// The bug is in the config's own Lua code.
+#[test]
+fn a_bug_in_a_node_fails_the_workflow_and_names_the_step() {
+    if deadline::supervise() {
+        return;
+    }
+    let nefor = with_agent("TextAnswer", r#"(_, mock) return mock.text("Done.")"#);
+    nefor.hook(
+        r#"
+return function(phase, value)
+  if phase == "composition-start" then
+    local answer = require("nefor.provider_protocol").event.kind
+    package.loaded["nodes.llm"] = require("nodes.ports") {
+      name = "llm", outputs = {}, open = function() end, cancel = function() end, close = function() end,
+      input = { Messages = function(node)
+        return { ask = { { kind = answer, event = "test", conversation_id = node.id, request_id = "none" } } }
+      end },
+      hears = { [answer] = function(node) return node.state.nothing.here end },
+    }
+  end
+  return value
+end"#,
+    );
+    let seen = nefor.exec(&["--one-shot", "--json", "--permission-mode", "auto", "go"]);
+    let error = seen.turn()["error"]["message"].to_string();
+    assert!(error.contains("reader.llm"), "{error}");
+    assert!(error.contains("bug in its Lua code"), "{error}");
+    assert!(error.contains("nil value (field 'nothing')"), "{error}");
+}
+
 /// The same agent, with prompts that come in while its graph runs.
 #[test]
 fn an_agent_can_be_talked_to_also_after_cancelled_turns() {

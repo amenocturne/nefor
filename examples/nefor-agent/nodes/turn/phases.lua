@@ -56,7 +56,6 @@
 --   compaction                 compaction.lua
 local conversation = require("nefor.conversation_protocol")
 local facts = require("libs.conversation-facts")
-local nodes = require("nodes.node")
 local provider = require("nefor.provider_protocol")
 local stream = require("nodes.turn.stream")
 local tool_replies = require("nodes.turn.tool_replies")
@@ -355,12 +354,30 @@ end
 -- === The nodes ===
 
 -- What a module does with messages. `spec` is described at the top.
-function M.receiver(publish, spec)
+function M.receiver(publish, nodes, spec)
   local replies = tool_replies.new()
   local conversations = {} -- the nodes, by the conversation they write
   local count = 0
 
-  local on_node = nodes.receiver(spec.kinds, {
+  local function hear(node, body)
+    replies.observe(body, conversations)
+    spec.compaction.receive(body)
+    if body.kind == conversation.fact_recorded.kind then
+      if body.event.conversation_id == node.id then receipt(node, spec, body.event) end
+    elseif body.conversation_id ~= node.id then
+      return
+    elseif body.kind == conversation.fact_rejected.kind then
+      receipt(node, spec, body, body.code)
+    elseif body.kind == provider.event.kind or body.kind == provider.invoke_rejected.kind then
+      -- A request that was cancelled or has ended can still say something.
+      if not node.turn or not node.turn.request or node.turn.request ~= body.request_id then return end
+      if body.kind == provider.event.kind then return provider_event(node, spec, body) end
+      node.turn.request = nil
+      M.fail(node, "provider invocation rejected: " .. body.code)
+    end
+  end
+
+  return nodes.receiver(spec.kinds, {
     open = function(firing)
       count = count + 1
       local name = spec.name .. ":" .. firing.run_id .. ":" .. count
@@ -382,31 +399,12 @@ function M.receiver(publish, spec)
     interrupt = spec.interrupt,
     retire = function(node)
       conversations[node.id] = nil
+      replies.turn_ended(node.id)
       spec.retire(node)
     end,
     signal = spec.signal,
+    hear = hear,
   })
-
-  return function(body)
-    replies.observe(body, conversations)
-    spec.compaction.receive(body)
-    if body.kind == conversation.fact_recorded.kind then
-      local node = conversations[body.event.conversation_id]
-      if node then receipt(node, spec, body.event) end
-    elseif body.kind == conversation.fact_rejected.kind then
-      local node = conversations[body.conversation_id]
-      if node then receipt(node, spec, body, body.code) end
-    elseif body.kind == provider.event.kind or body.kind == provider.invoke_rejected.kind then
-      local node = conversations[body.conversation_id]
-      -- A request that was cancelled or has ended can still say something.
-      if not node or not node.turn or not node.turn.request or node.turn.request ~= body.request_id then return end
-      if body.kind == provider.event.kind then return provider_event(node, spec, body) end
-      node.turn.request = nil
-      M.fail(node, "provider invocation rejected: " .. body.code)
-    else
-      on_node(body)
-    end
-  end
 end
 
 return M

@@ -6,7 +6,8 @@ local node = require("nodes.node")
 local M = { name = "mag-repeat", kinds = { ["graph.node.repeat"] = true } }
 
 function M.new(publish)
-  return node.receiver(M.kinds, {
+  local nodes = node.new(publish)
+  return nodes.receiver(M.kinds, {
     open = function() return { used = 0 } end,
     fire = function(loop, firing)
       local value = firing.input
@@ -18,7 +19,7 @@ function M.new(publish)
         loop.used = 0
         decision = { constructor = "Over", value = value }
       end
-      publish(node.done(firing, "nefor.repeat.Result", decision))
+      nodes.done(firing, "nefor.repeat.Result", decision)
     end,
   })
 end

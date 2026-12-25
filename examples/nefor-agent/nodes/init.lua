@@ -44,7 +44,7 @@
 --
 -- To change what a node does, replace its actor: put a module of your own in its place in
 -- the list below. It is given the same firings and owes the same answers (node.lua), and no
--- graph has to change. options.lua is the shortest example.
+-- graph has to change. exit_code.lua is the shortest example.
 --
 -- A new kind of node is advanced work, since MAG has to know it too: declare it in
 -- declarations.json, answer it with a module that you add below, and write a MAG function

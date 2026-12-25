@@ -31,6 +31,11 @@ fn example_mag_kernel_run_tool() {
 }
 
 #[test]
+fn a_bug_in_the_code_of_a_node_fails_its_run() {
+    run_lua_test("tests/lua/mag-kernel/node_bug_test.lua");
+}
+
+#[test]
 fn example_mag_kernel_creator_ceiling() {
     run_lua_test("tests/lua/mag-kernel/creator_ceiling_test.lua");
 }
