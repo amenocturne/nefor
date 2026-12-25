@@ -1,4 +1,4 @@
-//! The engine: it runs programs, carries their lines and keeps one ordered log.
+//! The engine: it runs programs, carries their lines and orders the rows of one log.
 //!
 //! It starts one command, its client, and does what the client asks for over a
 //! socket: [`protocol`] says what that is. In nefor the client is the Lua

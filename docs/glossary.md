@@ -5,7 +5,7 @@ Words that mean something particular in nefor.
 | Word | Meaning |
 | --- | --- |
 | **Config** | A folder with an `init.lua`. It decides everything ([Writing a config](config.md)). |
-| **Engine** | The program that starts processes, carries their lines and keeps the bus. Knows nothing else. |
+| **Engine** | The program that starts processes, carries their lines and orders the bus. Knows nothing else. |
 | **Executor** | The program that runs a config's Lua. The engine starts it first. |
 | **`nefor`** | The command in front of both, with the terminal. Its code is in `wrapper/`. |
 | **Bus** | The list of messages everyone in a config can read and add to ([The bus and its processes](protocol.md)). |

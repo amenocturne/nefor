@@ -36,7 +36,6 @@ pub(crate) fn run(
         if host.phase == Phase::Exiting {
             return Ok(());
         }
-        host.engine.read_log()?;
         host.phase = Phase::Running;
         host.log_end
     };
@@ -63,7 +62,7 @@ struct Owner {
     lua: Lua,
     told: Told,
     called: mpsc::UnboundedReceiver<Callback>,
-    /// Every row of the log so far. A reader may ask for old ones.
+    /// Every row of the log so far, kept only here. A reader may ask for old ones.
     rows: Vec<LogEntry>,
     /// A callback, and the length of the log it waits for: the rows we had
     /// appended when it came are read first. Waiting for all we append would
@@ -187,7 +186,7 @@ impl Owner {
         let out_of_order = |what: &str| mlua::Error::runtime(format!("{what} came out of order"));
         match frame {
             BusFrame::Entry { position, row } => {
-                if position.get() != self.rows.len() + 1 {
+                if position != self.rows.len() + 1 {
                     return Err(out_of_order("a row"));
                 }
                 self.rows
@@ -204,9 +203,9 @@ impl Owner {
                     .tasks
                     .push_back(Task::Observed(observation));
             }
-            BusFrame::Published { .. }
-            | BusFrame::Reading { .. }
-            | BusFrame::ProcessResult { .. } => return Err(out_of_order("an answer")),
+            BusFrame::Published { .. } | BusFrame::ProcessResult { .. } => {
+                return Err(out_of_order("an answer"))
+            }
         }
         Ok(())
     }

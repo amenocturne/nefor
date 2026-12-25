@@ -1,10 +1,9 @@
-//! The log, the programs and the one client that is told of both.
+//! The rows, the programs and the one client that is told of both.
 
 use std::{
     collections::{HashMap, VecDeque},
     future::Future,
     io,
-    num::NonZeroUsize,
     pin::pin,
     time::Instant,
 };
@@ -49,11 +48,10 @@ pub async fn serve(client: UnixStream, exit: impl Future<Output = i32>) -> i32 {
     ));
     tokio::spawn(write_messages(to_client, queued_frames));
     let mut bus = Bus {
-        log: Vec::new(),
+        rows: 0,
         client: frames,
         written: Fuse::terminated(),
-        read_next: None,
-        observations: VecDeque::new(),
+        untold: VecDeque::new(),
         programs: HashMap::new(),
         exits: FuturesUnordered::new(),
         events,
@@ -106,15 +104,14 @@ enum Event {
 }
 
 struct Bus {
-    log: Vec<String>,
+    /// How many rows were published.
+    rows: usize,
     client: mpsc::UnboundedSender<Outbound<BusFrame>>,
     /// Pending while a row or an observation is being written to the client.
     /// The next one waits for it, so an answer has at most one ahead of it.
     written: Fuse<oneshot::Receiver<()>>,
-    /// The next row for the client, once it reads the log.
-    read_next: Option<NonZeroUsize>,
-    /// What programs did, each with the length of the log at that moment.
-    observations: VecDeque<(usize, ProcessObservation)>,
+    /// The rows and observations for the client, in the order they happened.
+    untold: VecDeque<BusFrame>,
     programs: HashMap<ProcessName, Program>,
     exits: FuturesUnordered<BoxFuture<'static, (ProcessName, i32)>>,
     events: mpsc::UnboundedSender<Event>,
@@ -146,16 +143,12 @@ impl Bus {
             })),
             Ok(BusCommand::Exit { code }) => return Some(code),
             Ok(BusCommand::Publish { batch }) => {
-                self.log.extend(batch);
-                BusFrame::Published {
-                    through: self.log.len(),
+                for row in batch {
+                    self.rows += 1;
+                    let position = self.rows;
+                    self.untold.push_back(BusFrame::Entry { position, row });
                 }
-            }
-            Ok(BusCommand::ReadFrom { position }) => {
-                self.read_next = Some(position);
-                BusFrame::Reading {
-                    through: self.log.len(),
-                }
+                BusFrame::Published { through: self.rows }
             }
             Ok(BusCommand::Spawn { peer, command }) => result(self.start(peer, &command)),
             Ok(BusCommand::Deliver { peer, line }) => result(self.write(peer, line)),
@@ -170,30 +163,12 @@ impl Bus {
         self.client.send(Outbound { message, written }).is_ok()
     }
 
-    /// Give the client the next row or observation, in the order they happened.
+    /// Give the client the next row or observation.
     fn tell_next(&mut self) {
-        let Some(position) = self.read_next else {
-            return;
-        };
         if !self.written.is_terminated() {
             return;
         }
-        let rows_first = self
-            .observations
-            .front()
-            .map_or(self.log.len(), |(through, _)| *through);
-        let frame = if position.get() <= rows_first {
-            self.read_next = position.checked_add(1);
-            BusFrame::Entry {
-                position,
-                row: self.log[position.get() - 1].clone(),
-            }
-        } else if let Some((through, observation)) = self.observations.pop_front() {
-            BusFrame::Observation {
-                through,
-                observation,
-            }
-        } else {
+        let Some(frame) = self.untold.pop_front() else {
             return;
         };
         let (written, is_written) = oneshot::channel();
@@ -304,10 +279,12 @@ impl Bus {
             });
         }
         // Lines that follow each other go to the client together.
-        if let Some((through, ProcessObservation::Stdout { peer, lines })) =
-            self.observations.back_mut()
+        if let Some(BusFrame::Observation {
+            observation: ProcessObservation::Stdout { peer, lines },
+            ..
+        }) = self.untold.back_mut()
         {
-            if *through == self.log.len() && *peer == program {
+            if *peer == program {
                 lines.push(line);
                 return;
             }
@@ -319,7 +296,10 @@ impl Bus {
     }
 
     fn observe(&mut self, observation: ProcessObservation) {
-        self.observations.push_back((self.log.len(), observation));
+        self.untold.push_back(BusFrame::Observation {
+            through: self.rows,
+            observation,
+        });
     }
 
     fn output_ended(&mut self, name: ProcessName, broken: bool) {

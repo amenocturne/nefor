@@ -4,13 +4,13 @@ What a config can rely on when it sends a message or runs a program. The functio
 in [`lua/meta/nefor.lua`](../lua/meta/nefor.lua), and the lines between the engine and the
 Lua executor in [`engine/README.md`](../engine/README.md).
 
-Two programs run a config. The engine starts processes, carries their lines and keeps the bus.
+Two programs run a config. The engine starts processes, carries their lines and orders the bus.
 It never looks into a line, and knows nothing of Lua or sessions. The Lua executor
 is the first process it starts, and runs `init.lua`.
 
 ## The bus
 
-The bus is a list of lines in the engine's memory. It is gone when the engine ends; what
+The bus is a list of lines in the executor's memory. It is gone when the engine ends; what
 should stay is written by the config ([sessions](#saved-sessions)).
 
 - Everyone who listens gets the entries in the same order, the sender too. What a sender

@@ -5,7 +5,7 @@ Each part explains itself at the top of its file; this page says which file that
 
 ```text
 nefor                       keeps the terminal, or the input and output of `nefor exec`
-└─ nefor-engine             starts processes, carries lines, keeps the bus
+└─ nefor-engine             starts processes, carries lines, orders the bus
    ├─ nefor-lua-executor    runs the config: init.lua and the Lua libraries
    ├─ mag                   compiles workflows and runs them
    ├─ tool-gate             decides whether a tool call runs

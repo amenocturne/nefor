@@ -1,8 +1,6 @@
 //! What the client asks the engine for, and what the engine tells it. Each
 //! command and each frame is one line of JSON.
 
-use std::num::NonZeroUsize;
-
 use serde::{Deserialize, Serialize};
 
 /// The name the client gave a program, for its lines and later commands.
@@ -35,9 +33,6 @@ pub enum BusCommand {
     Kill { peer: ProcessName },
     /// Append rows to the log, all of them next to each other.
     Publish { batch: Vec<String> },
-    /// Read the log from this position on, now and as it grows. Positions start
-    /// at 1. Another read replaces this one.
-    ReadFrom { position: NonZeroUsize },
 }
 
 /// What the engine sends.
@@ -50,13 +45,11 @@ pub enum BusFrame {
     /// The answer to `Publish`: the rows are in the log, which now ends at
     /// `through`. Zero means that it is empty.
     Published { through: usize },
-    /// The answer to `ReadFrom`. The log ends at `through` now.
-    Reading { through: usize },
-    /// One row of the log that the client reads.
-    Entry { position: NonZeroUsize, row: String },
+    /// One row of the log. Positions start at 1. Each row is told once, and the
+    /// engine doesn't keep it.
+    Entry { position: usize, row: String },
     /// Something a program did, when the log ended at `through`. The rows up to
-    /// there come first. Observations wait until the client reads the log, and
-    /// are told once.
+    /// there come first.
     Observation {
         through: usize,
         observation: ProcessObservation,

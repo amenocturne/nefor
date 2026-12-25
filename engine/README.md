@@ -11,10 +11,10 @@ is taken off: an empty line is an empty message, a carriage return stays, and a
 last line without a line feed arrives too. Its exit is reported after the last
 of its output, and stops nothing else.
 
-**The log.** Only `Publish` adds to it, and a row is any string. `ReadFrom`
-reads it from a position on, first what is there and then what comes. What
-programs do is not in the log. It is told once, in its place between the rows,
-and waits until the client reads the log.
+**The log.** Only `Publish` adds to it, and a row is any string. The client is
+told each row once, and the engine doesn't keep it: whoever needs old rows
+keeps them. What programs do is not in the log, but is told in its place between
+the rows.
 
 **A slow program** loses nothing and holds up nobody. No queue and no line has
 a limit; the engine's log says how far behind the program is. A program that

@@ -41,9 +41,9 @@ pub(crate) fn connect(
                 BusFrame::Entry { .. } | BusFrame::Observation { .. } => {
                     tell.send(frame).map_err(|_| ())
                 }
-                BusFrame::Published { .. }
-                | BusFrame::Reading { .. }
-                | BusFrame::ProcessResult { .. } => answer.send(frame).map_err(|_| ()),
+                BusFrame::Published { .. } | BusFrame::ProcessResult { .. } => {
+                    answer.send(frame).map_err(|_| ())
+                }
             };
         }
         Ok(())
@@ -77,15 +77,6 @@ impl EngineClient {
     pub(crate) fn publish(&self, batch: Vec<String>) -> mlua::Result<usize> {
         match self.ask(BusCommand::Publish { batch })? {
             BusFrame::Published { through } => Ok(through),
-            other => Err(unexpected(&other)),
-        }
-    }
-
-    /// Ask for every row from the first on.
-    pub(crate) fn read_log(&self) -> mlua::Result<()> {
-        let position = std::num::NonZeroUsize::MIN;
-        match self.ask(BusCommand::ReadFrom { position })? {
-            BusFrame::Reading { .. } => Ok(()),
             other => Err(unexpected(&other)),
         }
     }

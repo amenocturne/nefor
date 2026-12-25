@@ -43,13 +43,6 @@ impl Client {
         }
     }
 
-    /// A client that reads the log from its start.
-    async fn reading() -> Self {
-        let mut client = Self::new();
-        client.ask(json!({"op":"read_from","position":1})).await;
-        client
-    }
-
     async fn send(&mut self, command: &Value) {
         let line = format!("{command}\n");
         self.commands.write_all(line.as_bytes()).await.unwrap();
@@ -150,33 +143,25 @@ impl Client {
 }
 
 #[tokio::test]
-async fn the_log_is_read_from_any_position_and_then_as_it_grows() {
+async fn every_row_is_told_once_and_in_order() {
     let mut client = Client::new();
-    let reading = |end| json!({"op":"reading","through":end});
     let published = |end| json!({"op":"published","through":end});
-    let read = |position| json!({"op":"read_from","position":position});
 
-    assert_eq!(client.ask(read(1)).await, reading(0));
     assert_eq!(client.publish(&["not JSON", ""]).await, published(2));
     assert_eq!(client.row().await, (1, "not JSON".into()));
     assert_eq!(client.row().await, (2, String::new()));
-
-    assert_eq!(client.ask(read(2)).await, reading(2));
-    assert_eq!(client.row().await, (2, String::new()));
-    assert_eq!(client.ask(read(4)).await, reading(2));
     assert_eq!(client.publish(&[]).await, published(2));
-    assert_eq!(client.publish(&["c", "d", "e"]).await, published(5));
+    assert_eq!(client.publish(&["c", "d"]).await, published(4));
+    assert_eq!(client.row().await, (3, "c".into()));
     assert_eq!(client.row().await, (4, "d".into()));
-    assert_eq!(client.row().await, (5, "e".into()));
     client.exit(7).await;
 }
 
 #[tokio::test]
-async fn an_answer_does_not_wait_for_a_long_log_to_be_read() {
+async fn an_answer_does_not_wait_for_many_rows_to_be_told() {
     let mut client = Client::new();
     let row = "x".repeat(1024);
     client.publish(&vec![row.as_str(); 5_000]).await;
-    client.ask(json!({"op":"read_from","position":1})).await;
     client.publish(&["last"]).await;
     let before = client.told.len();
     assert!(before < 2_500, "{before} rows came before the answer");
@@ -188,7 +173,7 @@ async fn an_answer_does_not_wait_for_a_long_log_to_be_read() {
 
 #[tokio::test]
 async fn a_program_gets_its_lines_then_the_end_of_input_and_exits_after_its_last_output() {
-    let mut client = Client::reading().await;
+    let mut client = Client::new();
     client.start("a b", "cat; printf 'end'; exit 9").await;
     for line in ["a", "", "b\r\r\n", "\0ü"] {
         client.write("a b", line).await;
@@ -218,7 +203,7 @@ async fn a_program_gets_its_lines_then_the_end_of_input_and_exits_after_its_last
 
 #[tokio::test]
 async fn a_line_has_no_size_limit_and_no_newline_inside() {
-    let mut client = Client::reading().await;
+    let mut client = Client::new();
     client.start("cat", "cat").await;
     let refused = client
         .ask(json!({"op":"deliver","peer":"cat","line":"two\nlines"}))
@@ -234,7 +219,7 @@ async fn a_line_has_no_size_limit_and_no_newline_inside() {
 
 #[tokio::test]
 async fn a_program_that_does_not_read_holds_up_nobody_and_loses_nothing() {
-    let mut client = Client::reading().await;
+    let mut client = Client::new();
     // Its wait has an end, or a failed test would leave it behind.
     let slow = "for _ in $(seq 3000); do [ -e \"$0\" ] && break; sleep 0.01; done; cat";
     let folder = tempfile::tempdir().unwrap();
@@ -261,7 +246,7 @@ async fn a_program_that_does_not_read_holds_up_nobody_and_loses_nothing() {
 
 #[tokio::test]
 async fn a_program_that_closed_its_input_can_no_longer_be_written_to() {
-    let mut client = Client::reading().await;
+    let mut client = Client::new();
     client
         .start("deaf", "exec 0<&-; echo closed; exec sleep 60")
         .await;
@@ -285,7 +270,7 @@ async fn a_program_that_closed_its_input_can_no_longer_be_written_to() {
 
 #[tokio::test]
 async fn output_that_is_no_text_ends_a_programs_input_but_not_its_stderr() {
-    let mut client = Client::reading().await;
+    let mut client = Client::new();
     let script =
         r"printf 'good\n\377\nlost\n'; read -r line || printf 'closed\n\nbad \377\ntail' >&2";
     client.start("odd", script).await;
@@ -297,7 +282,7 @@ async fn output_that_is_no_text_ends_a_programs_input_but_not_its_stderr() {
 
 #[tokio::test]
 async fn kill_ends_a_program_and_what_it_started() {
-    let mut client = Client::reading().await;
+    let mut client = Client::new();
     client.start("parent", "sleep 60 & echo ready; wait").await;
     client.next().await;
     client
@@ -312,7 +297,7 @@ async fn kill_ends_a_program_and_what_it_started() {
 
 #[tokio::test]
 async fn a_program_that_ended_takes_no_more_commands_while_its_output_is_open() {
-    let mut client = Client::reading().await;
+    let mut client = Client::new();
     client
         .start("parent", "sleep 60 <&0 & echo $!; exit 3")
         .await;
@@ -341,7 +326,7 @@ async fn a_program_that_ended_takes_no_more_commands_while_its_output_is_open() 
 
 #[tokio::test]
 async fn a_program_that_cannot_start_is_an_answer() {
-    let mut client = Client::reading().await;
+    let mut client = Client::new();
     client.start("cat", "cat").await;
     for (name, command, why) in [
         ("none", json!(["/no/such/program"]), "/no/such/program"),
@@ -381,8 +366,6 @@ async fn an_echo_of_a_row_is_told_after_the_row() {
         client.until_done(name).await;
     }
 
-    // Nothing was told so far, so all of it comes now.
-    client.ask(json!({"op":"read_from","position":1})).await;
     let mut rows = 0;
     while !sent.is_empty() {
         let frame = client.next().await;
@@ -425,7 +408,7 @@ async fn a_client_that_ends_is_obeyed_to_its_last_command() {
 
 #[tokio::test]
 async fn a_line_that_is_no_command_is_answered_with_an_error() {
-    let mut client = Client::reading().await;
+    let mut client = Client::new();
     for line in ["", "{\"op\":", "{\"op\":\"dance\"}"] {
         client.commands.write_all(line.as_bytes()).await.unwrap();
         client.commands.write_all(b"\n").await.unwrap();

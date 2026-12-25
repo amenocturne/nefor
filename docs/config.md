@@ -51,7 +51,7 @@ There are two ways for text to travel, and they have nothing to do with each oth
 
 - **Between the config and a program.** `nefor.spawn` starts the program and gives you its
   stdin; its output comes to your functions, line by line. Nobody else sees any of it.
-- **On the bus.** `nefor.engine.send` appends one line to a list that the engine keeps, and
+- **On the bus.** `nefor.engine.send` appends one line to a list that the engine orders, and
   every function that listens gets it, in the same order. The bus is how parts of a config
   talk without knowing each other. A config with one part doesn't need it.
 
