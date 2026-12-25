@@ -45,7 +45,7 @@ function M.shorten(result, session_id, limits)
     return nefor.log.warn("a long tool result could not be written to a file; the model gets all of it",
       { tool_id = result.id, error = err })
   end
-  result.output, result.output_path, result.full_tool_output_path = beginning_of(text, path, limits.preview_bytes), path, path
+  result.output, result.output_path = beginning_of(text, path, limits.preview_bytes), path
 end
 
 return M

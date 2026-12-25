@@ -263,7 +263,7 @@ end
 
 -- === A new session ===
 
-T.MODEL = { provider = "provider", model = "model", compaction_policy = { kind = "Disabled" } }
+T.MODEL = { provider = "provider", model = "model" }
 
 function T.options(extra)
   local options = {

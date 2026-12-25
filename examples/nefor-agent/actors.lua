@@ -62,7 +62,7 @@ return function(root, packages, programs, settings, providers, launch, sessions)
     answer_corrections = settings.limits.answer_corrections,
     agents_compact = settings.compaction_policy.kind ~= "Disabled",
   }
-  local snapshot = require("runtime.model_snapshot")(settings.compaction_policy)
+  local snapshot = require("runtime.model_snapshot")
 
   add(require("runtime.lead") {
     root = root,

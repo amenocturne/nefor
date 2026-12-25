@@ -17,8 +17,6 @@ end
 
 function M.uuid_lite() return unique("rg") end
 
-function M.chat_run_id() return unique("chat-run") end
-
 -- These ids start over whenever a session is opened, so a saved one can come back. They
 -- have a counter of their own: with the one above, how many uuids were made before would
 -- decide whether that happens, and the tests that open a session twice couldn't count on it.

@@ -73,8 +73,7 @@ function M.new(publish, outputs)
           local output = reply.output
           if output == nil then output = reply.result end
           settle(tool.has_error(reply) and "Failed" or "Returned", reply.id, {
-            id = reply.id, output = output, error = reply.error, output_path = reply.output_path,
-            full_tool_output_path = reply.full_tool_output_path })
+            id = reply.id, output = output, error = reply.error, output_path = reply.output_path })
         end
         publish(ask)
       end

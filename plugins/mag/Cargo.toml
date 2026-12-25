@@ -57,9 +57,5 @@ test = false
 name = "providers_e2e"
 path = "tests/providers_e2e.rs"
 
-[[test]]
-name = "compaction_bridge"
-path = "tests/compaction_bridge.rs"
-
 [lints]
 workspace = true

@@ -9,7 +9,7 @@ const LEAD: &str = "lead";
 const WORKFLOWS: &str = "lead-workflow";
 
 fn model() -> Value {
-    json!({"provider": "mock", "model": "mock", "compaction_policy": {"kind": "Disabled"}})
+    json!({"provider": "mock", "model": "mock"})
 }
 
 /// The first line of a run that `from` has asked for, and the work it begins with.

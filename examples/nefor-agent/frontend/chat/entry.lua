@@ -86,19 +86,13 @@ function M.agents_md(notice)
   return { role = "system", kind = "agents_md", path = notice.path, text = notice.text, notice_id = notice.notice_id }
 end
 
--- Why a compaction failed: a line of text, or { code, message, detail }.
-local function failure_text(failure)
-  if type(failure) == "string" then return failure end
-  if not failure then return "Context compaction failed." end
-  return error_value.display(failure, "context_compaction_failed", "Context compaction failed.")
-end
-
--- `status` is "pending", "complete", "failed" with a `reason`, or "interrupted".
+-- `status` is "pending", "complete", "failed" with a `reason`, { code, message, detail }, or
+-- "interrupted".
 function M.compaction(status, compaction, reason)
   return {
     role = "system", kind = "compaction", status = status, request_id = compaction.request_id,
     provider = compaction.provider, model = compaction.model, trigger = compaction.trigger,
-    summary = status == "complete" and "Context compacted." or status == "failed" and failure_text(reason) or nil,
+    summary = status == "complete" and "Context compacted." or status == "failed" and error_value.display(reason) or nil,
   }
 end
 

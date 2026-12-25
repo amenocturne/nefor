@@ -16,9 +16,4 @@ function M.bus_control(entry, message)
   return type(body) == "table" and body.kind == session_start.kind and body.kind or nil
 end
 
--- The run of nefor that opened the session with this entry, or nil.
-function M.original_producer(entry, message)
-  if M.bus_control(entry, message) then return message.body.producer_id end
-end
-
 return M

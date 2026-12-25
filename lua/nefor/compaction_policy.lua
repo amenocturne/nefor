@@ -7,54 +7,28 @@
 --   step_percent   it gets another one each time so much more is in use
 --   hard_percent   here the conversation is compacted before the next request
 
-local json_data = require("nefor.json_copy")
-
 local M = {}
 
-local THRESHOLDS = { "soft_percent", "step_percent", "hard_percent" }
-
--- JSON's null is a userdata.
-local function absent(value) return value == nil or type(value) == "userdata" end
+local function has_only(value, ...)
+  local known = {}
+  for _, name in ipairs { ... } do known[name] = true end
+  for name in pairs(value) do
+    if not known[name] then return false end
+  end
+  return true
+end
 
 local function finite(n)
   return type(n) == "number" and n == n and n > -math.huge and n < math.huge
 end
 
-local function field_except(value, ...)
-  local known = {}
-  for _, name in ipairs { ... } do known[name] = true end
-  for name in pairs(value) do
-    if not known[name] then return tostring(name) end
-  end
-end
-
--- === What a config says ===
-
--- Returns the policy that the functions below take, or nil and what is wrong.
-function M.validate(raw)
-  if absent(raw) then return nil, "compaction_policy must be explicit; use { kind = \"Disabled\" }" end
-  if type(raw) ~= "table" or json_data.is_array(raw) then
-    return nil, "compaction_policy must be a closed threshold object or { kind = \"Disabled\" }"
-  end
-  if raw.kind == "Disabled" then
-    local unknown = field_except(raw, "kind")
-    if unknown then return nil, "Disabled compaction_policy has unknown field " .. unknown end
-    return { kind = "Disabled" }
-  end
-  local unknown = field_except(raw, table.unpack(THRESHOLDS))
-  if unknown then return nil, "compaction_policy has unknown field " .. unknown end
-  local soft, step, hard = raw.soft_percent, raw.step_percent, raw.hard_percent
-  if not (finite(soft) and finite(step) and finite(hard) and 0 < soft and soft < hard and hard <= 100 and step > 0) then
-    return nil, "compaction_policy requires finite 0 < soft_percent < hard_percent <= 100 and step_percent > 0"
-  end
-  return { kind = "Thresholds", soft_percent = soft, step_percent = step, hard_percent = hard }
-end
-
--- The policy as a config writes it.
-function M.raw(policy)
-  if policy.kind == "Disabled" then return { kind = "Disabled" } end
-  return { soft_percent = policy.soft_percent, step_percent = policy.step_percent,
-    hard_percent = policy.hard_percent }
+function M.is_valid(policy)
+  if type(policy) ~= "table" then return false end
+  if policy.kind == "Disabled" then return has_only(policy, "kind") end
+  local soft, step, hard = policy.soft_percent, policy.step_percent, policy.hard_percent
+  return has_only(policy, "soft_percent", "step_percent", "hard_percent")
+    and finite(soft) and finite(step) and finite(hard)
+    and 0 < soft and soft < hard and hard <= 100 and step > 0
 end
 
 -- The last percentage at which the model is told, for one between soft and hard. With a tiny

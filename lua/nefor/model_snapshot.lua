@@ -1,14 +1,11 @@
 -- Which model to use with which settings, as a config says it: { provider, model,
--- reasoning_effort, provider_options, compaction_policy }, and `profiles` by name, each with
--- the same fields. A copy stays as it is when the config changes its settings.
+-- reasoning_effort, provider_options }, and `profiles` by name, each with the same fields. A copy stays as it is when the config changes its settings.
 
-local policy = require("nefor.compaction_policy")
 local json_data = require("nefor.json_copy")
 
 local M = {}
 
-local FIELDS = { provider = true, model = true, reasoning_effort = true, provider_options = true,
-  compaction_policy = true }
+local FIELDS = { provider = true, model = true, reasoning_effort = true, provider_options = true }
 
 local function nonempty(value) return type(value) == "string" and value ~= "" end
 
@@ -33,14 +30,11 @@ local function copy_model(source, label)
   if copy.reasoning_effort ~= nil and not nonempty(copy.reasoning_effort) then
     return nil, label .. " reasoning_effort must be a non-empty string when present"
   end
-  local problem
   if copy.provider_options ~= nil then
+    local problem
     copy.provider_options, problem = copy_json_object(copy.provider_options, label .. " provider_options")
     if problem then return nil, problem end
   end
-  copy.compaction_policy, problem = policy.validate(copy.compaction_policy)
-  if problem then return nil, label .. " " .. problem end
-  copy.compaction_policy = policy.raw(copy.compaction_policy)
   return copy
 end
 

@@ -53,7 +53,7 @@ local function effort(value)
 end
 
 local function compaction_policy(value)
-  if not compaction.validate(value) then
+  if not compaction.is_valid(value) then
     return 'must be { kind = "Disabled" } or { soft_percent = 60, step_percent = 10, hard_percent = 90 },'
       .. " with 0 < soft_percent < hard_percent <= 100"
   end

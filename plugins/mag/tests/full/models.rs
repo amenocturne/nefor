@@ -29,8 +29,7 @@ compile_graph({chain})"#
 
 fn model(name: &str, effort: &str, options: Value) -> Value {
     json!({"provider": format!("{name}-provider"), "model": format!("{name}-model"),
-        "reasoning_effort": effort, "provider_options": options,
-        "compaction_policy": {"kind": "Disabled"}})
+        "reasoning_effort": effort, "provider_options": options})
 }
 
 /// Starts a workflow with the models of `snapshot`, and gives what it does.

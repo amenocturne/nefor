@@ -93,7 +93,7 @@ end
 local function how_full(node)
   if node.services.compaction_policy.kind == "Disabled" then return pass_on(node) end
   return { ask = { request(node, conversation.compaction_prepare_request,
-    { policy = policy.raw(node.services.compaction_policy) }) } }
+    { policy = node.services.compaction_policy }) } }
 end
 
 local function compaction(node)

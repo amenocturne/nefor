@@ -85,10 +85,12 @@ do -- the model is the one in use now; without a usable one nothing starts
   eq(call.execute, nil)
 
   local copy = require("nefor.model_snapshot").copy
-  local policy = { kind = "Disabled" }
   local good = { provider = "p", model = "m", reasoning_effort = "low", provider_options = { tier = "fast" },
-    compaction_policy = policy, profiles = { small = { provider = "p", model = "s", compaction_policy = policy } } }
-  eq(copy(good).profiles.small.model, "s")
+    profiles = { small = { provider = "p", model = "s", provider_options = { tier = "fast" } } } }
+  local kept = copy(good)
+  good.provider_options.tier, good.profiles.small.provider_options.tier = "slow", "slow"
+  eq(kept.profiles.small.model, "s")
+  T.same({ kept.provider_options.tier, kept.profiles.small.provider_options.tier }, { "fast", "fast" })
   for problem, change in pairs {
     ["provider must be a non-empty string"] = { provider = "" },
     ["reasoning_effort must be a non-empty string when present"] = { reasoning_effort = "" },

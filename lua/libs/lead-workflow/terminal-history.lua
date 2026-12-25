@@ -21,7 +21,7 @@ function M.new(limit)
   fold[graph.execute.kind] = function(body)
     started = started + 1
     open[body.run_id] = { number = started, actors = {},
-      summary = { run_id = body.run_id, run_name = body.run_name, terminal = "result" } }
+      summary = { run_id = body.run_id, run_name = body.run_name } }
   end
 
   -- A tree that is too large to show is left out whole.

@@ -62,11 +62,6 @@ local function render(text, budget, path, size)
   return head_of(shown, budget)
 end
 
--- One text in the room that it has got (`project_tool_contents`).
-function M.render_tool_text_at_budget(entry, budget)
-  return render(as_text(entry.value), budget, entry.output_path, entry.original_size)
-end
-
 -- === Several texts in one request ===
 
 -- How many of the `total` bytes each text gets. All get the same, and what a short one
@@ -105,7 +100,8 @@ function M.new(limits)
     return head_of(text, head) .. tail_of(text, limits.result_bytes - head), #text
   end
 
-  local function fit(entries)
+  -- What the model reads of each entry.
+  function context.project(entries)
     local texts, sizes, shown = {}, {}, {}
     for i, entry in ipairs(entries) do
       texts[i] = as_text(entry.value)
@@ -117,18 +113,13 @@ function M.new(limits)
     for i, entry in ipairs(entries) do
       shown[i] = render(texts[i], budgets[i], entry.output_path, sizes[i])
     end
-    return shown, budgets
-  end
-
-  -- What the model reads of each entry.
-  function context.project(entries)
-    return (fit(entries))
+    return shown
   end
 
   -- The same for results of tools, some of which can be images: those stay as they are, and
-  -- take no room. Returns also how much each got, so that one can be made again alone.
+  -- take no room.
   function context.project_tool_contents(entries)
-    local shown, budgets, texts, place = {}, {}, {}, {}
+    local shown, texts, place = {}, {}, {}
     for i, entry in ipairs(entries) do
       if image.is_image(entry.value) then
         shown[i] = entry.value
@@ -136,9 +127,9 @@ function M.new(limits)
         texts[#texts + 1], place[#place + 1] = entry, i
       end
     end
-    local contents, shares = fit(texts)
-    for n, i in ipairs(place) do shown[i], budgets[i] = contents[n], shares[n] end
-    return shown, budgets
+    local contents = context.project(texts)
+    for n, i in ipairs(place) do shown[i] = contents[n] end
+    return shown
   end
 
   -- A prompt that says so: before its section on tools, or at the end if there is none.

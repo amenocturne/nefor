@@ -193,7 +193,7 @@ function M.node_summaries(run)
   local list = {}
   for i, id in ipairs(run.node_order) do
     local node = run.nodes[id]
-    list[i] = { id = id, role = node.factory, reasoner = node.factory, status = node.status,
+    list[i] = { id = id, role = node.factory, status = node.status,
       started_at = node.started_at, completed_at = node.completed_at, error = node.error }
   end
   return list
@@ -202,7 +202,7 @@ end
 function M.summary(run)
   return {
     run_id = run.run_id, run_name = run.run_name, invocation_label = run.invocation_label,
-    status = run.status, error = run.error, terminal = "result",
+    status = run.status, error = run.error,
     dispatched_at = run.dispatched_at, updated_at = run.updated_at,
     nodes = M.node_summaries(run),
   }

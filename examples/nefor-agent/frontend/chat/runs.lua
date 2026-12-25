@@ -177,7 +177,6 @@ local function ended(node, status, now_ms)
   if ENDED[node.status] then return node end
   return with(node, {
     status = status,
-    finished_at_ms = now_ms,
     settled_at_ms = node.settled_at_ms or (node.status == "working" and now_ms or nil),
   })
 end

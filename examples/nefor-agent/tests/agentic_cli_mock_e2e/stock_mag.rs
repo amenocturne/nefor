@@ -129,7 +129,7 @@ fn gate_approves_before_process_dispatch_and_a_nonzero_exit_is_a_result() {
     });
     assert_eq!(events[approved]["from"], "tool-gate");
     assert_eq!(body(approved)["id"], body(assessed)["id"]);
-    let execute = one(&events, "mag.execute", |b| b["invocation_kind"] == "apply");
+    let execute = one(&events, "mag.execute", |b| b["principal"] == "subagent");
     let process = one(&events, "graph.node.process_exec", |_| true);
     let request = one(&events, "action.request", |b| {
         b["operation"] == "process.exec"

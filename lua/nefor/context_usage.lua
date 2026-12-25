@@ -17,8 +17,7 @@ function M.total(value)
   return measurement and measurement.total_tokens or nil
 end
 function M.from_response(usage)
-  if type(usage) ~= "table" or usage.billing_components ~= nil
-      or usage.accuracy == "estimated" or usage.context_input_accuracy == "estimated" then return nil end
+  if type(usage) ~= "table" or usage.billing_components ~= nil then return nil end
   local input = usage.input_tokens or usage.prompt_tokens
   local output = usage.output_tokens or usage.completion_tokens
   local total = usage.total_tokens

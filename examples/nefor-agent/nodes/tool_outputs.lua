@@ -10,7 +10,7 @@ local graph = require("nefor.graph_protocol")
 
 local M = {}
 
-local FIELDS = { "output", "error", "output_path", "full_tool_output_path" }
+local FIELDS = { "output", "error", "output_path" }
 
 function M.new()
   local runs = {} -- by its id, the last list of each node: { [node] = { firing_id, replies } }

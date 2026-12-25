@@ -55,7 +55,7 @@ local function result_of(node, call, reply)
     output = "[tool error] " .. reply.error
   end
   if output == nil then output = "" end
-  local path = reply.output_path or reply.full_tool_output_path
+  local path = reply.output_path
   local result = { call_id = call.id, name = call.name, content = output, size = 0,
     output_path = { present = path ~= nil, value = path or "" },
     failed = failed, started_workflow = reply.completion_delivery == "async", unreadable = reply.unreadable == true }

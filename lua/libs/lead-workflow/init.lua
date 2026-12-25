@@ -333,7 +333,7 @@ local function new(opts)
     publish("mag", graph.execute {
       id = run.run_id, run_id = run.run_id, run_name = run.run_name, session_id = session_id(),
       parent_run_id = caller.run_id, conversation_id = caller.conversation_id,
-      principal = "subagent", invocation_kind = "apply", invocation_label = file,
+      principal = "subagent", invocation_label = file,
       artifact = judged.artifact, model_snapshot = model,
     })
     local started = receipt(run, judged.hash)
@@ -448,7 +448,7 @@ local function new(opts)
       if run.caller.principal == "lead" and run.stopped_for ~= STOPPED_BY_AGENT then
         show(chat_protocol.graph_result_appended { run_id = run.run_id, run_name = run.run_name,
           status = ending.error and "failed" or "success", error = ending.error, duration_ms = ending.duration_ms,
-          invocation_label = run.invocation_label, invocation_kind = "apply", nodes = Registry.node_summaries(run) })
+          invocation_label = run.invocation_label, nodes = Registry.node_summaries(run) })
       end
     end
     answer_waiting_calls(run, ending)

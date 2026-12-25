@@ -2,15 +2,8 @@
 
 use serde_json::{json, Value};
 
-use crate::program::{compile, repository, Event};
+use crate::program::{compile, Event};
 use crate::stage::{dispatched, provider_request, shell_step, tool_invoke, Stage, ASKED};
-
-#[test]
-fn compaction_policy_pure_contract() {
-    let host = Stage::new();
-    let test = repository().join("tests/lua/mag-kernel/compaction_policy_test.lua");
-    host.nodes.lua.load(test).exec().unwrap();
-}
 
 /// A workflow for agents of the `config`, which can call these tools.
 fn program(tools: &[&str], workflow: &str) -> Value {

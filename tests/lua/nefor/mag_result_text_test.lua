@@ -1,7 +1,7 @@
-local format = require("nefor.mag_result_text").format_deferred
+local deferred_parts = require("nefor.mag_result_text").deferred_parts
 
 local function check(label, completion, expected)
-  local actual = format(completion)
+  local actual = table.concat { deferred_parts(completion) }
   assert(actual == expected, label .. (": expected %q, got %q"):format(expected, actual))
 end
 
@@ -14,10 +14,10 @@ The MAG run you submitted earlier has finished. Use the output below to answer t
 second line
 ]]
 check("success with workflow", {
-  run_id = "run-1", run_name = "inventory", status = "success", content_available = true,
+  run_id = "run-1", run_name = "inventory", status = "success",
   output = "  résumé\nsecond line\n", workflow_tree = "✓ inspect\n  ✓ report",
 }, success .. "\n\n--- workflow ---\n✓ inspect\n  ✓ report")
-check("success with inferred content and no workflow", {
+check("success without a workflow", {
   run_id = "run-1", run_name = "inventory", status = "success",
   output = "  résumé\nsecond line\n",
 }, success)
@@ -27,9 +27,6 @@ local unavailable = [[
 The MAG run you submitted earlier finished, but no usable result content was available. Tell the user that the result content is unavailable and do not infer or fabricate findings from the fact that the run completed. Do not re-run the program unless the user asks you to.]]
 check("whitespace-only fallback", {
   run_id = "run-1", run_name = "", status = "success", output = " \t\n", workflow_tree = "✓ inspect",
-}, unavailable)
-check("explicitly unavailable content", {
-  run_id = "run-1", status = "success", content_available = false, output = "do not include",
 }, unavailable)
 
 check("failure with workflow", {

@@ -696,7 +696,7 @@ do -- a result that is too long for a model goes to a file; a second one of the 
     program.says { kind = "tool.result", id = "long/../1", name = "read_file", output = letter:rep(40 * 1024) }
     local result = answer("long/../1")
     paths[i] = result.output_path
-    eq({ result.name, result.full_tool_output_path }, { "read_file", paths[i] })
+    eq(result.name, "read_file")
     has(result.output, "[Output written to " .. paths[i] .. "; 40960 bytes; truncated preview below]\n\n" .. letter:rep(4096) .. "\n\n")
     has(paths[i], nefor.fs.data_root() .. "/tool-results/s/")
     local file <close> = assert(io.open(paths[i]))

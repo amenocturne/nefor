@@ -220,11 +220,7 @@ local COMPACTION_TITLE = {
 }
 
 local function compaction_header(entry)
-  local parts = { COMPACTION_TITLE[entry.status] }
-  if entry.trigger then parts[#parts + 1] = entry.trigger end
-  if entry.provider and entry.model then parts[#parts + 1] = entry.provider .. "/" .. entry.model
-  else parts[#parts + 1] = entry.provider or entry.model end
-  local label = table.concat(parts, " · ")
+  local label = ("%s · %s · %s/%s"):format(COMPACTION_TITLE[entry.status], entry.trigger, entry.provider, entry.model)
   if entry.status ~= "complete" then return text(label, STYLE.system) end
   -- What the model remembers from before this line is the summary.
   return tui.row { gap = 1, children = {
