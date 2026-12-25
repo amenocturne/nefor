@@ -175,6 +175,22 @@ const MODEL: &str = "actor:5:model";
 const OTHER: &str = "actor:5:other";
 const GROWN: &str = "operation:4:grow:template:4:slot";
 
+/// The request of the lead for a run with an overlay.
+fn lead_with(overlay: &Value) -> Value {
+    json!({"principal": "lead", "conversation_id": "talk", "params_overlay": overlay})
+}
+
+#[test]
+fn only_those_who_run_agents_overlay_a_program() {
+    let mag = models();
+    let overlay = json!({MODEL: {"system": "be kind"}});
+    let error = mag
+        .execute("someone", "run", &program_of_models(), lead_with(&overlay))
+        .unwrap_err();
+    assert!(error.contains("params_overlay"), "{error}");
+    assert!(!mag.has_ended("run"));
+}
+
 #[test]
 fn an_overlay_changes_params_of_the_actors_it_names() {
     let mag = models();
@@ -183,7 +199,7 @@ fn an_overlay_changes_params_of_the_actors_it_names() {
         "actor:6:nobody": {"label": "x"}, "other": {"label": "not an address"},
     });
     let program = program_of_models();
-    mag.execute("test", "run", &program, json!({"params_overlay": overlay}))
+    mag.execute(LEAD, "run", &program, lead_with(&overlay))
         .unwrap();
     let firings = work(&mag);
     assert_eq!(
@@ -215,9 +231,12 @@ fn an_overlay_of_a_kept_program_is_only_for_its_run() {
     .unwrap();
     let kept = mag.compile(json!({"kind": "mag.load", "source_dir": project.path(), "entry": "main.mag", "keep": true}));
     let params = |run: &str, overlay: Value| {
-        let request = json!({"kind": "mag.execute", "id": run, "run_id": run, "session_id": "s",
-            "kept": kept["hash"], "params_overlay": overlay});
-        let events = mag.tell("test", &request);
+        let mut request = lead_with(&overlay);
+        request["kind"] = json!("mag.execute");
+        request["run_id"] = json!(run);
+        request["session_id"] = json!("s");
+        request["kept"] = kept["hash"].clone();
+        let events = mag.tell(LEAD, &request);
         of_kind(&events, "test.work")[1]["params"].clone()
     };
     assert_eq!(
@@ -237,7 +256,7 @@ fn an_overlay_leaves_what_the_types_say() {
             json!(format!("nefor.factory.{factory}"));
         let overlay = json!({MODEL: {param: "other"}});
         let error = mag
-            .execute("test", "run", &program, json!({"params_overlay": overlay}))
+            .execute(LEAD, "run", &program, lead_with(&overlay))
             .unwrap_err();
         assert!(
             error.contains("protected") && error.contains(param),

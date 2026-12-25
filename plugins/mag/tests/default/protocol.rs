@@ -31,8 +31,6 @@ fn the_contracts_of_the_example_nodes_stay_the_same_bytes() {
     );
     assert_eq!(mag.hello["version"], env!("CARGO_PKG_VERSION"));
     assert_eq!(mag.hello["kernel"], "mag-kernel");
-    let names = mag.hello["factories"].as_array().unwrap();
-    assert!(names.contains(&json!("source")) && names.contains(&json!("shell-script")));
 }
 
 #[test]
@@ -84,10 +82,7 @@ fn the_end_of_the_input_ends_the_runs_and_the_program() {
         results,
         [(json!("A"), json!("killed")), (json!("B"), json!("killed"))]
     );
-    assert_eq!(
-        json!(last.last()),
-        json!({"kind": "mag.goodbye", "reason": "stream closed"})
-    );
+    assert_eq!(last.last().unwrap()["run_id"], "B");
 }
 
 #[test]

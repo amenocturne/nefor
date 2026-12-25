@@ -33,16 +33,11 @@ fn a_graph_can_change_while_its_run_lives() {
     );
     assert_eq!(
         kinds(&events),
-        [
-            "graph.node.cancel",
-            "mag.actor_killed",
-            "mag.modification_applied",
-            "mag.applied"
-        ]
+        ["graph.node.cancel", "mag.actor_killed", "mag.applied"]
     );
     assert_eq!(events[1]["reason"], "modification");
     assert_eq!(
-        json!(events[3]),
+        json!(events[2]),
         json!({"kind": "mag.applied", "in_reply_to": "a", "ok": true})
     );
 

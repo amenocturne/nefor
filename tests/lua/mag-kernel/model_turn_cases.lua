@@ -334,7 +334,6 @@ function cases.cancel_mixed_batch()
     { id = "A", name = "echo", origin = origin, settlement = { constructor = "Returned", value = "A" } },
     { id = "B", name = "echo", origin = origin, settlement = { constructor = "Interrupted", value = "interrupt" } },
   } })
-  receive { kind = "mag.run_interrupted", run_id = "run" }
   assert(dispatch.constructor == "Resume")
   prompt("feedback", nil, { constructor = "Right", value = dispatch.value }, { constructor = "Disabled" })
   receipts()

@@ -1304,23 +1304,18 @@ async fn dynamic_tasks_real_agents_complete_out_of_order_and_preserve_planner_or
         "equal values materialize disjoint actor constellations"
     );
     // Collection completion is a routed value, not a graph modification.
-    // The fold applies the initial program, each occurrence, and the final reap.
-    let applied = observed_events
+    // The fold applies the initial program and each occurrence.
+    let declared = observed_events
         .iter()
-        .filter(|event| event["kind"] == "mag.modification_applied")
+        .filter(|event| event["kind"] == "mag.nodes_declared")
         .collect::<Vec<_>>();
-    assert_eq!(
-        applied.len(),
-        4,
-        "initial program, two occurrences, teardown"
-    );
-    fn spawned_by(event: &Value) -> std::collections::HashSet<&str> {
-        event["spawned"]
-            .as_array()
-            .expect("applied modification lists spawned actors")
-            .iter()
-            .map(|id| id.as_str().expect("spawned actor id"))
-            .collect::<std::collections::HashSet<_>>()
+    assert_eq!(declared.len(), 3, "initial program, two occurrences");
+    fn members_of(event: &Value) -> std::collections::HashSet<&str> {
+        let nodes = event["nodes"].as_array().unwrap().iter();
+        nodes
+            .flat_map(|node| node["members"].as_array().unwrap())
+            .map(|id| id.as_str().unwrap())
+            .collect()
     }
     let initial_ids = initial["actors"]
         .as_array()
@@ -1328,15 +1323,9 @@ async fn dynamic_tasks_real_agents_complete_out_of_order_and_preserve_planner_or
         .iter()
         .map(|actor| actor["id"].as_str().unwrap())
         .collect::<std::collections::HashSet<_>>();
-    assert_eq!(spawned_by(applied[0]), initial_ids);
-    assert_eq!(spawned_by(applied[1]), first_occurrence);
-    assert_eq!(spawned_by(applied[2]), second_occurrence);
-    // Empty Lua tables may be encoded as either an empty object or array.
-    let empty_collection = |value: &Value| value == &json!({}) || value == &json!([]);
-    for modification in &applied[..3] {
-        assert!(empty_collection(&modification["killed"]));
-    }
-    assert!(empty_collection(&applied[3]["spawned"]));
+    assert_eq!(members_of(declared[0]), initial_ids);
+    assert_eq!(members_of(declared[1]), first_occurrence);
+    assert_eq!(members_of(declared[2]), second_occurrence);
     assert_eq!(
         lifecycle_trace.last().map(String::as_str),
         Some("mag.run_result"),
@@ -1365,16 +1354,6 @@ async fn dynamic_tasks_real_agents_complete_out_of_order_and_preserve_planner_or
     assert_eq!(
         killed_ids, all_ids,
         "teardown reaps every actor exactly once"
-    );
-    assert_eq!(
-        applied[3]["killed"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|id| id.as_str().unwrap())
-            .collect::<std::collections::HashSet<_>>(),
-        killed_ids,
-        "the final modification owns all teardown kills"
     );
     shutdown(stdin, child).await;
 }

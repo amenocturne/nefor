@@ -133,10 +133,6 @@ basic-tools *args:
 compaction: _build-headless
     "{{just_executable()}}" test engine compaction_process
 
-# Check a source config against MAG factories.
-source-config config:
-    NEFOR_SOURCE_CONFIG="{{config}}" "{{just_executable()}}" test mag compaction_bridge source_config
-
 # Bounded prerequisite discovery and failure coverage.
 source-prerequisites:
     bun test --timeout 20000 ./tools/source-prerequisites.test.ts

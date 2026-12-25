@@ -51,7 +51,7 @@ fn error(answer: &Event) -> &str {
 }
 
 #[test]
-fn a_loaded_workflow_comes_with_the_node_types() {
+fn a_loaded_workflow_comes_with_what_its_nodes_may_do() {
     let mag = mag();
     let change = delta(&[worker("agent")], &[], &[], &[]);
     for artifact in [one_worker(), change] {
@@ -59,9 +59,7 @@ fn a_loaded_workflow_comes_with_the_node_types() {
         assert_eq!(loaded["kind"], "mag.loaded");
         assert_eq!(loaded["artifact"], artifact);
         assert!(loaded["hash"].as_str().unwrap().starts_with("sha256:"));
-        for field in ["factories", "factory_contracts", "factory_approvals"] {
-            assert_eq!(loaded[field], mag.hello[field]);
-        }
+        assert_eq!(loaded["factory_approvals"], mag.hello["factory_approvals"]);
         assert!(!loaded.contains_key("build"));
     }
 }
@@ -307,8 +305,5 @@ fn the_end_of_the_input_ends_unfinished_builds() {
     );
     let (last, ended_well) = close(mag);
     assert!(ended_well);
-    assert_eq!(
-        json!(last),
-        json!([{"kind": "mag.goodbye", "reason": "stream closed"}])
-    );
+    assert!(last.is_empty());
 }

@@ -9,7 +9,6 @@ use crate::program::InitialMessage;
 use crate::transform::{Destination, Transformed};
 use crate::types::Type;
 
-const UNIT_WIRE: &str = "mag.Unit";
 const RESULT: &str = "mag.result";
 const DYNAMIC_LIST: &str = "nefor.dynamic.DynamicList";
 
@@ -117,7 +116,7 @@ impl Run {
             if let Some(Transformed { mut arrival, .. }) = transformed {
                 arrival.wire.clone_from(&route.to.wire);
                 if self.actors.contains_key(&route.to.actor) {
-                    self.fire(&route.to.actor, Some(&arrival), arrival.payload.clone());
+                    self.fire(&route.to.actor, arrival);
                 }
             }
         }
@@ -154,7 +153,7 @@ impl Run {
                 id: String::new(),
                 from: "mag.control".into(),
                 edge_id: String::new(),
-                wire: UNIT_WIRE.into(),
+                wire: "mag.Unit".into(),
                 constructor_id: Some(unit.id().to_owned()),
                 ty: unit.clone(),
                 payload: Payload::default(),
@@ -170,17 +169,9 @@ impl Run {
     }
 
     fn settle(&mut self, settlement: Settlement) {
-        let from = match settlement.reshaped {
-            true => RESULT,
-            false => &settlement.arrival.from,
-        };
-        if let Some(accepted_from) = &self.end.settled_by {
-            let ignored = json!({
-                "from": from, "accepted_from": accepted_from, "reason": "already_settled",
-            });
-            return self.observe("mag.terminal_settlement_ignored", ignored);
+        if std::mem::replace(&mut self.end.settled, true) {
+            return;
         }
-        self.end.settled_by = Some(from.to_owned());
         if self.operations.is_empty() {
             self.complete(settlement);
         } else {
@@ -241,7 +232,7 @@ impl Run {
         if let Some(Transformed { arrival, .. }) = transformed {
             if self.actors.contains_key(&to.actor) {
                 self.say_arrival(&arrival);
-                self.fire(&to.actor, Some(&arrival), arrival.payload.clone());
+                self.fire(&to.actor, arrival);
             }
         }
     }
@@ -274,26 +265,25 @@ impl Run {
         );
     }
 
-    /// Fires an actor that lives with a value, which came as `arrival` unless
-    /// someone outside sent it. A structural node answers at once.
-    pub(super) fn fire(&mut self, id: &str, arrival: Option<&Arrival>, input: Payload) {
+    /// Fires an actor that lives with a value. A structural node answers at once.
+    fn fire(&mut self, id: &str, arrival: Arrival) {
         let Some(actor) = self.actors.get_mut(id) else {
             return;
         };
         let first = !std::mem::replace(&mut actor.ready, true);
-        let mut firing = json!({"id": id, "arrivals": {}});
-        if let Some(arrival) = arrival {
-            let whole = actor.spec.input.ty.is_product();
-            firing["port"] = json!(actor.node.input_port(&arrival.wire));
-            firing["shape"] = json!(if whole { "product" } else { "single" });
-            firing["arrivals"] = json!([{"arrival_id": arrival.id, "wire": arrival.wire}]);
-        }
+        self.counts.firings += 1;
+        let firing_id = format!("firing:{}", self.counts.firings);
+        let whole = actor.spec.input.ty.is_product();
+        let firing = json!({
+            "id": id,
+            "port": actor.node.input_port(&arrival.wire),
+            "shape": if whole { "product" } else { "single" },
+            "arrivals": [{"arrival_id": arrival.id, "wire": arrival.wire}],
+            "firing_id": firing_id,
+        });
         if first {
             self.observe("mag.actor_ready", json!({"id": id}));
         }
-        self.counts.firings += 1;
-        let firing_id = format!("firing:{}", self.counts.firings);
-        firing["firing_id"] = json!(firing_id);
         self.observe("mag.firing", firing);
         self.open_firing(id, &firing_id);
         let Some(actor) = self.actors.get_mut(id) else {
@@ -318,13 +308,13 @@ impl Run {
                         node_id: id,
                         firing_id: &firing_id,
                         params: &spec.params,
-                        input: input.typed_value(),
+                        input: arrival.payload.typed_value(),
                         context: &self.context,
                     },
                 });
             }
             Worker::Structural(structural) => {
-                let answer = structural.fire(id, &spec.params, input);
+                let answer = structural.fire(id, &spec.params, arrival.payload);
                 let (outputs, broken) = match answer {
                     Ok(outputs) => (outputs, None),
                     Err(broken) => (Vec::new(), Some(broken)),
@@ -336,26 +326,10 @@ impl Run {
                     }
                 }
                 self.close_firing(id, &firing_id);
-                match broken {
-                    None => self.say_unit(id),
-                    Some(broken) => {
-                        let error = format!("actor '{id}' failed with mag.Failed");
-                        self.fail(id, "mag.Failed", error, Some(broken.by(id)));
-                    }
+                if let Some(broken) = broken {
+                    let error = format!("actor '{id}' failed with mag.Failed");
+                    self.fail(id, "mag.Failed", error, Some(broken.by(id)));
                 }
-            }
-        }
-    }
-
-    /// Says `Unit` for an actor that has an output for having done its work.
-    pub(super) fn say_unit(&mut self, id: &str) {
-        let declared = self
-            .actors
-            .get(id)
-            .is_some_and(|actor| actor.spec.output(UNIT_WIRE).is_some());
-        if declared {
-            if let Ok(arrival) = self.output(id, UNIT_WIRE, Payload::of(Value::Null)) {
-                self.route(arrival);
             }
         }
     }

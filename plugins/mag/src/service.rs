@@ -66,7 +66,6 @@ impl Service {
             "kind": "mag.hello",
             "version": env!("CARGO_PKG_VERSION"),
             "kernel": "mag-kernel",
-            "factories": self.types.names(),
             "factory_contracts": self.types.contracts(),
             "factory_approvals": self.types.approvals(),
         }));
@@ -89,11 +88,6 @@ impl Service {
                 }
             }
             "mag.kill_run" => self.end_run(run_id, Outcome::Killed),
-            "mag.kill_all_runs" => {
-                for run_id in self.runs.keys().cloned().collect::<Vec<_>>() {
-                    self.end_run(&run_id, Outcome::Killed);
-                }
-            }
             "mag.interrupt_run" if body.get("terminate") == Some(&json!(true)) => {
                 self.end_run(run_id, Outcome::Failed("interrupted by user".into()));
             }
@@ -102,7 +96,6 @@ impl Service {
             "mag.signal_node" => self.step(run_id, |run| run.signal(body)),
             "mag.host.input" => self.host_input(body),
             "mag.deferred_reply" => self.deferred_reply(run_id, body),
-            "mag.resume_actor" => self.resume_actor(run_id, body),
             "mag.apply" => self.apply(body),
             "tool.invoke" => self.tools.invoke(body, &mut self.lines),
             "tool.cancel" => self.tools.cancel(body, &mut self.lines),
@@ -170,8 +163,6 @@ impl Service {
             }
             None => {
                 loaded["artifact"] = workflow.artifact;
-                loaded["factories"] = json!(self.types.names());
-                loaded["factory_contracts"] = self.types.contracts();
                 loaded["factory_approvals"] = self.types.approvals();
             }
         }
@@ -260,8 +251,6 @@ impl Service {
         for result in results {
             self.lines.say(&result);
         }
-        self.lines
-            .say(&json!({"kind": "mag.goodbye", "reason": "stream closed"}));
     }
 
     /// Feeds a packet of the host into its run.
@@ -310,20 +299,6 @@ impl Service {
             self.lines
                 .say(&json!({"kind": "mag.deferred_reply_received", "accepted": false, "id": id}));
         }
-    }
-
-    fn resume_actor(&mut self, run_id: &str, body: &Body) {
-        let actor = text(body, "actor_id").unwrap_or_default();
-        let message = body.get("message").cloned().unwrap_or_default();
-        let resumed = match self.runs.get_mut(run_id) {
-            Some(live) => live.run.resume(actor, message),
-            None => false,
-        };
-        if resumed {
-            return self.settle(run_id);
-        }
-        let refused = json!({"run_id": run_id, "actor_id": actor, "accepted": false});
-        self.reply(text(body, "id"), "mag.actor_resumed", refused);
     }
 
     /// Changes the graph of a run: the one named, or the only one there is.

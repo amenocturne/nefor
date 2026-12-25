@@ -102,9 +102,9 @@ display.
   subsequent request-id stream locally; MAG does not wrap or replay those
   events as actor display data.
 
-`mag.modification_applied` is a structural summary (`spawned`, `killed`) rather
-than a second copy of the modification. Spawn specs and arrival facts already
-own the data. Rejected modifications may retain the attempted modification as
+No event sums up a modification that was applied: the `mag.nodes_declared`,
+`mag.actor_spawned` and `mag.actor_killed` it led to own the data. Rejected
+modifications may retain the attempted modification as
 diagnostic evidence because no accepted fact owns it.
 
 Aliases, chronological activity lists, hidden/expanded formatting, and

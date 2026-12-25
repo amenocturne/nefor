@@ -24,8 +24,8 @@ local READ_BY_MAG = {
   -- What others ask of it.
   [graph.load.kind] = true, [graph.build.kind] = true, [graph.execute.kind] = true,
   [graph.apply.kind] = true, [graph.host_input.kind] = true, [graph.deferred_reply.kind] = true,
-  [graph.kill_run.kind] = true, [graph.kill_all_runs.kind] = true, [graph.interrupt_run.kind] = true,
-  [graph.resume_actor.kind] = true, ["mag.ping"] = true, ["mag.signal_node"] = true,
+  [graph.kill_run.kind] = true, [graph.interrupt_run.kind] = true,
+  ["mag.ping"] = true, ["mag.signal_node"] = true,
   -- What the nodes answer.
   ["graph.node.done"] = true,
   -- What the tools reply to the nodes that run them.

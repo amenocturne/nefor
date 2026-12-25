@@ -13,7 +13,7 @@ pub(crate) fn workers() -> Vec<Value> {
         let mut declaration = json!({
             "name": name, "run": {"send": "test.work"}, "signals": ["update"],
             "params": {"label": "string?", "fixed": "bool?", "peer": "string?", "peers": "table?"},
-            "inputs": {"input": IN}, "outputs": [OUT, MID, "mag.Unit"],
+            "inputs": {"input": IN}, "outputs": [OUT, MID],
             "approval": {"noun": "test node", "permission": {"kind": "noop"},
                 "judge": {"kind": "noop"}, "cancel": {"kind": "noop"}},
         });

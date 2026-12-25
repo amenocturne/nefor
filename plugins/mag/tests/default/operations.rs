@@ -41,7 +41,6 @@ fn each_value_of_an_output_adds_a_template_to_the_graph() {
                 "mag.arrival",
                 "mag.nodes_declared",
                 "mag.actor_spawned",
-                "mag.modification_applied",
                 "mag.arrival",
                 "mag.actor_ready",
                 "mag.firing",

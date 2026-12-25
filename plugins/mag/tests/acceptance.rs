@@ -693,11 +693,7 @@ async fn assert_survivor(shape: ResultShape) {
     );
 
     // ── STEP #2: load/start lifecycle events reached the wire. ─────────
-    for expected in [
-        "mag.run_started",
-        "mag.actor_ready",
-        "mag.modification_applied",
-    ] {
+    for expected in ["mag.run_started", "mag.actor_ready"] {
         assert!(
             seen.iter().any(|k| k == expected),
             "lifecycle event {expected} on the wire; saw {seen:?}"
@@ -1763,7 +1759,7 @@ async fn check_split_ports(stdin: &mut ChildStdin, reader: &mut ProcessReader, c
                     _ => panic!("unexpected provider request: {body:?}"),
                 }
             }
-            "mag.actor_resumed" | "mag.host.admitted" | "mag.host.rejected" => {
+            "mag.host.admitted" | "mag.host.rejected" => {
                 panic!("routed options must not produce a control-plane receipt: {body:?}")
             }
             "mag.arrival"

@@ -2,7 +2,7 @@
 
 use serde_json::{json, Value};
 
-use crate::graph::message;
+use crate::graph::{delta, message};
 use crate::program::{answer, compile, example_nodes, Event, Mag};
 
 /// `planner` answers with lists. Each item has a command, and what the commands of
@@ -93,9 +93,8 @@ fn lists_that_overlap_come_out_apart_and_in_order() {
         .into_iter()
         .find(|spawned| spawned["factory"] == "nefor.factory.dynamic-index")
         .unwrap();
-    let again = json!({"kind": "mag.resume_actor", "run_id": "run", "actor_id": marking["id"],
-        "message": {"value": printed("again")}});
-    mag.step("test", &again);
+    let again = message(&marking["spec"]["input"], printed("again"));
+    mag.apply("run", &delta(&[], &[], &[again], &[])).unwrap();
     let error = format!(
         "actor '{}' failed with mag.Failed",
         marking["id"].as_str().unwrap()

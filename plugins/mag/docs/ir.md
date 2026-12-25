@@ -233,7 +233,7 @@ runs, and routes and sends resolve within one run only.
 
 - **Every kernel→control-plane event carries `run_id`** — `mag.run_started`,
   `mag.nodes_declared`, `mag.actor_spawned/ready/killed`,
-  `mag.modification_applied/rejected/noop`, `mag.run_complete`,
+  `mag.modification_rejected/noop`, `mag.run_complete`,
   `mag.run_failed` — so consumers key overlapping runs apart.
 - **Scope.** Two runs of the same program have the same actor ids, so each run has
   a token `r<K>`, never used twice by one process. `mag.run_started` and the
@@ -260,11 +260,10 @@ Dataflow subsumes dependency: if `A -> B` carries data, B structurally cannot
 fire before A's output arrives. There is no separate dependency graph in the
 IR — the authoring layer may present dataflow and firing constraints as two
 views, but both lower to routes plus input contracts. Ordering without data
-is a status-typed route (`mag.Unit`, failure variants), consumed like any
-other input.
+is a route whose steps make `Unit` of the value, consumed like any other input.
 
 Dependencies use the same language: "A depends on C finishing" is the edge
-`C -> A` carrying `mag.Unit` — an informationless payload whose sole purpose
+`C -> A` with a `Unit` step — an informationless payload whose sole purpose
 is to encode the ordering. No second vocabulary exists.
 
 The shipped process and shell libraries lean on exactly this algebra: each
@@ -281,9 +280,8 @@ rule is required.
   explorers — remains unambiguous, and one producer can feed distinct slots.
   Two completions from one sender fill the same slot twice, never another slot.
   Incomplete cohorts do not activate an actor or fabricate completion.
-- **`mag.Unit` is kernel-emitted.** An actor whose node type declares the output
-  `mag.Unit` says it whenever it has answered. The node never returns it and does
-  not know that something depends on it.
+- **`Unit` is made on the way.** The node that others wait for says its ordinary
+  output, and does not know that something only waits for it.
 - **Failures are values.** A node answers with an ordinary output for what can go
   wrong in its work. A `graph.node.done` with an `error` instead of an output is
   for what nobody expected, and it fails the run.

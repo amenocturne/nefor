@@ -89,6 +89,9 @@ pub(crate) fn apply_overlay(
     program: &mut Program,
     overlay: &Map<String, Value>,
 ) -> Result<(), String> {
+    if ![LEAD, WORKFLOWS].contains(&source) {
+        return Err(format!("params_overlay is not for runs of {source:?}"));
+    }
     let judged = source == WORKFLOWS;
     let mut unknown: Vec<&String> = overlay.keys().collect();
     let mut patch = |address: String, factory: &str, params: &mut Value| {

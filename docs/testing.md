@@ -55,8 +55,3 @@ Tests download nothing and use no model. Two things have to be there before:
 
 The example's tests run the real program with its real plugins, on a copy of the config. Only the model is a
 script, and in some tests the classifier.
-
-## A config of your own
-
-`just test source-config <folder>` checks that the models and agents of a config still fit nefor's MAG
-library. It reads only the MAG files and the models, no login, and changes nothing.

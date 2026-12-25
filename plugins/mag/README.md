@@ -52,13 +52,13 @@ preparation reads exactly `project_root/mag.toml` and constructs roots in order:
 project, manifest roots, request roots (duplicates retained). Missing or invalid
 manifests fail normally. No parent discovery or source staging occurs.
 
-With `"keep": true`, on either request, MAG holds the compiled program for as
-long as the process runs and `mag.loaded` carries its `hash` without the
-artifact or the registry; `mag.execute` then takes `"kept": "<hash>"` in place
-of `artifact`. Only a program can be kept.
+With `"keep": true`, on either request, MAG holds the compiled program for as long as
+the process runs and `mag.loaded` carries its `hash` without the artifact; `mag.execute`
+then takes `"kept": "<hash>"` in place of `artifact`. Only a program can be kept.
 
-Otherwise `mag.loaded` carries `artifact`, `hash`, `factories`, and
-`factory_contracts`. Build replies additionally contain:
+Otherwise `mag.loaded` carries `artifact`, `hash` and `factory_approvals`: what the
+nodes of each type mean for whoever approves the workflow. Build replies additionally
+contain:
 
 ```json
 {
@@ -93,15 +93,15 @@ not dispose an artifact.
 
 ## Lines
 
-MAG speaks JSON lines with its owning actor (`examples/nefor-agent/nodes/mag_process.lua`
-in the example config). It first writes `{"ready":true}`, loads the kernel, and
-writes `mag.hello` with the kernel's registry. Each line it reads is one bus
-message and its sender, `{"from": "<sender>", "body": {"kind": ..., ...}}`; each
-line it writes is the body of one message, which the actor publishes as sent by
-MAG. The message kinds are the bus kinds (`mag.execute`, `mag.run_result`,
-`tool.result`, ...). Lines have no size limit. A line of another shape is logged
-and skipped. At EOF on stdin MAG ends its live runs as killed, writes their
-`mag.run_result` and `mag.goodbye`, and exits.
+MAG speaks JSON lines with its owning actor
+(`examples/nefor-agent/nodes/mag_process.lua` in the example config). It first writes
+`{"ready":true}`, then `mag.hello` with the contracts and approvals of the node types.
+Each line it reads is one bus message and its sender,
+`{"from": "<sender>", "body": {"kind": ..., ...}}`; each line it writes is the body of
+one message, which the actor publishes as sent by MAG. The message kinds are the bus kinds (`mag.execute`,
+`mag.run_result`, `tool.result`, ...). Lines have no size limit. A line of another shape
+is logged and skipped. At EOF on stdin MAG ends its live runs as killed, writes their
+`mag.run_result`, and exits.
 
 Kernel bus emissions carry explicit run identity, not identity parsed from actor
 names. If the writer closes, the plugin tears down local kernel authority and

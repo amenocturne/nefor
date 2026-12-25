@@ -181,10 +181,6 @@ impl NodeTypes {
         self.by_identity.get(identity)
     }
 
-    pub(crate) fn names(&self) -> Vec<&str> {
-        self.by_name.keys().map(String::as_str).collect()
-    }
-
     /// What the compiler is told about the node types. The key of its cache has
     /// these bytes in it, so equal declarations must give equal ones.
     pub(crate) fn contracts(&self) -> Value {

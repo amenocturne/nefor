@@ -103,7 +103,7 @@ pub(crate) struct Run {
 /// the run's; it waits while an operation could still fail.
 #[derive(Debug, Default)]
 struct End {
-    settled_by: Option<String>,
+    settled: bool,
     waiting: Option<routing::Settlement>,
     completed: Option<Value>,
     failed: Option<String>,
@@ -205,9 +205,7 @@ impl Run {
             Outcome::Killed => KillReason::Killed,
         };
         let alive: Vec<String> = self.actors.keys().cloned().collect();
-        if !alive.is_empty() {
-            self.kill(&alive, reason, Vec::new());
-        }
+        self.kill(&alive, reason);
         self.lines
     }
 
@@ -240,21 +238,21 @@ impl Run {
         if !change.nodes.is_empty() {
             self.observe("mag.nodes_declared", json!({"nodes": change.nodes}));
         }
-        let mut spawned = Vec::new();
         for spec in &change.actors {
-            if self.spawn(spec) {
-                spawned.push(spec.id.clone());
-            }
+            self.spawn(spec);
         }
-        self.kill(&change.kills, KillReason::Modification, spawned);
+        let noops = self.kill(&change.kills, KillReason::Modification);
+        if change.actors.is_empty() && noops.len() == change.kills.len() {
+            self.observe("mag.modification_noop", json!({"noops": lua_list(&noops)}));
+        }
         for message in &change.messages {
             self.send_initial(message);
         }
     }
 
-    fn spawn(&mut self, spec: &Arc<ActorSpec>) -> bool {
+    fn spawn(&mut self, spec: &Arc<ActorSpec>) {
         let Some(node) = self.types.get(&spec.factory).cloned() else {
-            return false;
+            return;
         };
         #[derive(Serialize)]
         struct Spawned<'a> {
@@ -281,11 +279,10 @@ impl Run {
             busy_since: Instant::now(),
         };
         self.actors.insert(spec.id.clone(), actor);
-        true
     }
 
-    /// Kills those of `ids` that live, and says what the whole change came to.
-    fn kill(&mut self, ids: &[String], reason: KillReason, spawned: Vec<String>) {
+    /// Kills those of `ids` that live, and gives what to say about the others.
+    fn kill(&mut self, ids: &[String], reason: KillReason) -> Vec<Value> {
         let mut killed = Vec::new();
         let mut noops = Vec::new();
         for id in ids {
@@ -310,14 +307,7 @@ impl Run {
         for id in &killed {
             self.observe("mag.actor_killed", json!({"id": id, "reason": reason}));
         }
-        if spawned.is_empty() && killed.is_empty() {
-            self.observe("mag.modification_noop", json!({"noops": lua_list(&noops)}));
-        } else {
-            self.observe(
-                "mag.modification_applied",
-                json!({"spawned": lua_list(&spawned), "killed": lua_list(&killed)}),
-            );
-        }
+        noops
     }
 
     fn cancel(&mut self, id: &str, reason: &str) {
@@ -340,10 +330,7 @@ impl Run {
         self.close_firing(id, firing_id);
         match read_answer(body) {
             Ok((wire, value)) => match self.output(id, wire, Payload::of(value)) {
-                Ok(arrival) => {
-                    self.route(arrival);
-                    self.say_unit(id);
-                }
+                Ok(arrival) => self.route(arrival),
                 Err(error) => self.fail(id, "external-node", error, None),
             },
             Err(error) => self.fail(id, "external-node", error, None),
@@ -388,16 +375,6 @@ impl Run {
         self.send_initial(&InitialMessage::plain(to, value));
     }
 
-    /// Fires an actor with a message no output has made. False when it does not live.
-    pub(crate) fn resume(&mut self, id: &str, message: Value) -> bool {
-        if !self.actors.contains_key(id) {
-            return false;
-        }
-        self.fire(id, None, Payload::of(message));
-        self.finish_step();
-        true
-    }
-
     /// Passes a signal on to a node that takes signals of that name.
     pub(crate) fn signal(&mut self, body: &Body) {
         let (Some(id), Some(name), Some(message)) = (
@@ -427,7 +404,6 @@ impl Run {
         for id in ids {
             self.cancel(&id, "interrupt");
         }
-        self.observe("mag.run_interrupted", json!({}));
     }
 
     /// Does what the last step has triggered, and what that triggers. Then a result

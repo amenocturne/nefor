@@ -66,7 +66,6 @@ fn a_run_says_what_happens_in_order() {
             "mag.run_started",
             "mag.nodes_declared",
             "mag.actor_spawned",
-            "mag.modification_applied",
             "mag.arrival",
             "mag.actor_ready",
             "mag.firing",
@@ -77,13 +76,12 @@ fn a_run_says_what_happens_in_order() {
             "mag.run_complete",
             "graph.node.cancel",
             "mag.actor_killed",
-            "mag.modification_applied",
             "mag.run_result",
         ]
     );
     let is_observed = |event: &&Event| event.contains_key("observation_seq");
     let observed: Vec<&Event> = events.iter().filter(is_observed).collect();
-    assert_eq!(observed.len(), 13);
+    assert_eq!(observed.len(), 11);
     for (event, number) in observed.iter().zip(1..) {
         assert_eq!(event["run_id"], "run");
         assert_eq!(event["observation_seq"], number);
@@ -100,15 +98,6 @@ fn a_run_says_what_happens_in_order() {
     assert_eq!(
         of("mag.actor_spawned")["spec"]["factory"],
         "nefor.factory.worker"
-    );
-    let applied = of_kind(&events, "mag.modification_applied");
-    assert_eq!(
-        (&applied[0]["spawned"], &applied[0]["killed"]),
-        (&json!(["agent"]), &json!({}))
-    );
-    assert_eq!(
-        (&applied[1]["spawned"], &applied[1]["killed"]),
-        (&json!({}), &json!(["agent"]))
     );
     assert_eq!(of("mag.firing")["port"], "input");
     assert_eq!(of("mag.firing")["shape"], "single");
@@ -433,10 +422,6 @@ fn the_first_value_that_gets_to_the_result_is_it() {
     let firing = &started(&mag, &with_result(one_worker(), twice))[0];
     mag.done(&answer(firing, OUT, json!("done")));
     let events = mag.take_events();
-    let ignored = of_kind(&events, "mag.terminal_settlement_ignored")[0];
-    assert_eq!(ignored["from"], "agent");
-    assert_eq!(ignored["accepted_from"], "agent");
-    assert_eq!(ignored["reason"], "already_settled");
     assert_eq!(of_kind(&events, "mag.run_complete").len(), 1);
     assert_eq!(mag.result("run")["value"], "done");
 }
@@ -455,35 +440,6 @@ fn a_result_no_actor_has_a_part_in_is_there_at_once() {
         "mag.result"
     );
     assert_eq!(mag.result("run")["value"], json!([]));
-}
-
-/// An actor that has done its work says so, for those that only wait for that.
-#[test]
-fn a_node_that_has_answered_says_unit() {
-    let mag = mag();
-    let unit = primitive("Unit");
-    let agent = actor(
-        "agent",
-        "worker",
-        &string(),
-        &[(OUT, string()), ("mag.Unit", unit.clone())],
-    );
-    let next = actor("next", "worker", &unit, &[(OUT, string())]);
-    let program = with_result(
-        program(
-            &[agent.clone(), next.clone()],
-            &[route(&agent["outputs"][1], &next["input"], json!([]))],
-            &[message(&agent["input"], json!("go"))],
-        ),
-        result(&string(), &[(&next["outputs"][0], json!([]))]),
-    );
-    let firing = &started(&mag, &program)[0];
-    mag.done(&answer(firing, OUT, json!("done")));
-    let next = &work(&mag)[0];
-    assert_eq!(next["node_id"], "next");
-    assert_eq!(next["input"], json!(null));
-    mag.done(&answer(next, OUT, json!("end")));
-    assert_eq!(mag.result("run")["value"], "end");
 }
 
 #[test]
@@ -559,14 +515,7 @@ fn an_interrupted_node_still_answers() {
     let firing = &started(&mag, &program)[0];
     let interrupt = json!({"kind": "mag.interrupt_run", "run_id": "run"});
     let events = mag.tell("test", &interrupt);
-    assert_eq!(
-        kinds(&events),
-        [
-            "graph.node.cancel",
-            "graph.node.cancel",
-            "mag.run_interrupted"
-        ]
-    );
+    assert_eq!(kinds(&events), ["graph.node.cancel", "graph.node.cancel"]);
     for (cancel, node) in events.iter().zip(["agent", "idle"]) {
         assert_eq!(cancel["node_id"], node);
         assert_eq!(cancel["reason"], "interrupt");
@@ -601,22 +550,6 @@ fn a_terminated_run_fails_at_once() {
     assert_eq!(
         of_kind(&events, "mag.actor_killed")[0]["reason"],
         "run_failed"
-    );
-}
-
-#[test]
-fn every_run_can_be_killed_at_once() {
-    let mag = mag();
-    mag.start("A", &one_worker());
-    mag.start("B", &one_worker());
-    let events = mag.tell("test", &json!({"kind": "mag.kill_all_runs"}));
-    let results: Vec<_> = of_kind(&events, "mag.run_result")
-        .iter()
-        .map(|result| (result["run_id"].clone(), result["status"].clone()))
-        .collect();
-    assert_eq!(
-        results,
-        [(json!("A"), json!("killed")), (json!("B"), json!("killed"))]
     );
 }
 
@@ -664,33 +597,4 @@ fn a_deferred_reply_is_input_for_its_node() {
     assert_eq!(firing["input"], "late");
     mag.done(&answer(firing, OUT, json!("done")));
     assert_eq!(mag.result("run")["value"], "done");
-}
-
-#[test]
-fn a_node_can_be_resumed_without_an_arrival() {
-    let mag = mag();
-    mag.start("run", &one_worker());
-    mag.take_events();
-    let resume = |run: &str, actor: &str| {
-        mag.tell(
-            "test",
-            &json!({"kind": "mag.resume_actor", "id": "r", "run_id": run,
-            "actor_id": actor, "message": {"cause": "person"}}),
-        )
-    };
-    let events = resume("run", "agent");
-    let firing = of_kind(&events, "mag.firing")[0];
-    assert_eq!(firing["arrivals"], json!({}));
-    assert!(!firing.contains_key("port") && !firing.contains_key("shape"));
-    assert_eq!(
-        of_kind(&events, "test.work")[0]["input"],
-        json!({"cause": "person"})
-    );
-    for (run, actor) in [("run", "nobody"), ("another", "agent")] {
-        assert_eq!(
-            json!(resume(run, actor)),
-            json!([{"kind": "mag.actor_resumed", "in_reply_to": "r",
-            "run_id": run, "actor_id": actor, "accepted": false}])
-        );
-    }
 }

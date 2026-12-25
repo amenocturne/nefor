@@ -327,9 +327,10 @@ async fn named_host_ports_rearm_on_the_real_process_wire() {
     // An authored value of the right type can still fail when bootstrap fires:
     // occurrence one hasn't been admitted by a host input on the new run.
     let mut bootstrap_failure = start("bootstrap-failure", "b", "two", "bind-b");
-    bootstrap_failure["params_overlay"] = json!({
-        "actor:4:boot": {"value": [1, {"constructor": "Ready", "value": null}]}
-    });
+    let actors = &mut bootstrap_failure["artifact"]["program"]["initial"]["actors"];
+    let mut actors = actors.as_array_mut().unwrap().iter_mut();
+    let boot = actors.find(|actor| actor["id"] == "boot").unwrap();
+    boot["params"]["value"]["value"] = json!([1, {"constructor": "Ready", "value": null}]);
     send(&mut stdin, bootstrap_failure).await;
     let failed = receive(&mut reader, &mut seen, "in_reply_to", "bootstrap-failure").await;
     assert_eq!(failed["kind"], "mag.run_result", "{failed}");
@@ -375,17 +376,6 @@ async fn named_host_ports_rearm_on_the_real_process_wire() {
         assert_eq!(ready["host_binding"], "bind-c");
         assert_eq!(ready["packet"]["occurrence"], 0);
     }
-    send(
-        &mut stdin,
-        json!({"kind":"mag.resume_actor", "id":"resume-missing", "run_id":"two", "actor_id":"missing"}),
-    )
-    .await;
-    let rejected = receive(&mut reader, &mut seen, "in_reply_to", "resume-missing").await;
-    assert_eq!(rejected["kind"], "mag.actor_resumed");
-    assert_eq!(rejected["run_id"], "two");
-    assert_eq!(rejected["actor_id"], "missing");
-    assert_eq!(rejected["accepted"], false);
-
     let replay = command(
         "old-binding",
         "b",

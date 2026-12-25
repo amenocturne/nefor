@@ -44,11 +44,10 @@ meaning.
 
 ## Ordering without data
 
-The kernel emits `mag.Unit` when an actor completes successfully. A Unit edge
-therefore expresses sequencing without pretending that the downstream node
-consumes the upstream result. `nefor.node.*>` is the standard keep-right
-composition: it discards the left value, waits for successful completion, and
-runs a `Node<Unit, O>`.
+A `Unit` step on a route turns any value into `Unit`. An edge with one expresses
+sequencing without pretending that the downstream node consumes the upstream
+result. `nefor.node.*>` is the standard keep-right composition: it discards the
+left value, waits for successful completion, and runs a `Node<Unit, O>`.
 
 ## Errors as values
 
