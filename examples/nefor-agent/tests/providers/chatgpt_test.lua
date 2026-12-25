@@ -26,7 +26,7 @@ local client = {
 function client:connect() return self end
 package.loaded.chatgpt = { start = function(options) given = options; return client end }
 
-local context = { messages = { { role = "user", content = "all of it" } }, tail_messages = {}, watermark = 3 }
+local context = { messages = { { role = "user", content = "all of it" } }, short_messages = {}, watermark = 3 }
 local unreadable, cutoff
 package.loaded["libs.provider-history"] = { new = function()
   return { context = function(_, id, asked)
@@ -142,7 +142,7 @@ first.on_event { kind = "completed", text = "yes" }
 assert(only(protocol.event).event == "completed")
 
 local checkpoint = { provider = "plan", model = "small", format = "f", artifact = "sealed" }
-context = { messages = context.messages, tail_messages = { { role = "user", content = "after" } },
+context = { messages = context.messages, short_messages = { { role = "user", content = "after" } },
   compaction = { checkpoint = checkpoint }, watermark = 4 }
 local second = ask("second").request
 assert(second.shortened.checkpoint.artifact == "sealed" and second.shortened.messages[1].content == "after")

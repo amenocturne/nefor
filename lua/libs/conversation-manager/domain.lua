@@ -380,6 +380,7 @@ function handlers.context_notice_appended(c, event)
   end
   if event.expected_watermark ~= c.last_sequence then return err("stale_context_watermark") end
   add_message(c, { id = event.message_id, role = "system", status = "completed", visibility = "diagnostic",
+    turn_id = event.turn_id,
     chunks = { { kind = "text", data = event.text } }, exchange_ids = {}, submission_ids = {} })
   local notice = copy(event)
   notice.text, notice.history_id, notice.request_ids = nil, event.message_id, {}

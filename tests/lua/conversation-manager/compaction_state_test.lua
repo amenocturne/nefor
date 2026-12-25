@@ -70,6 +70,36 @@ do
   chat.reopens()
 end
 
+-- After a compaction the model still has its system prompt and the skills of the projects it
+-- works in. What it was told in a turn went with that turn.
+do
+  local chat = T.chat()
+  chat.message("rules", "system", "rules")
+  chat.message("prompt", "user", "prompt")
+  chat.message("skills", "system", "skills of a project", { visibility = "diagnostic" })
+  chat.add("turn_started", { turn_id = "turn" })
+  chat.message("correction", "system", "call it again", { turn_id = "turn", visibility = "diagnostic" })
+  local context = chat.context()
+  chat.add("context_notice_appended", { notice_id = "n", message_id = "n:message", turn_id = "turn",
+    epoch_id = context.policy_state.epoch_id, provider = "p", model = "m", history_id = context.history_id,
+    expected_watermark = context.watermark, text = "nearly full", milestone_percent = 80, measured_percent = 81,
+    total_tokens = 81, regular_window = 100 })
+  chat.add("turn_completed", { turn_id = "turn" })
+  chat.add("context_compaction_completed", chat.compacted(chat.compact("first", 5)))
+  chat.message("other skills", "system", "skills of another project", { visibility = "diagnostic" })
+  chat.message("next", "user", "next")
+  local function short() return T.texts(chat.context().short_messages) end
+  eq(short(), { "rules", "skills of a project", "skills of another project", "next" })
+  eq(#chat.context().messages, 7)
+  chat.add("context_compaction_completed", chat.compacted(chat.compact("second", 7)))
+  eq(short(), { "rules", "skills of a project", "skills of another project" })
+  -- With a rewind to before a compaction, all is as it was then.
+  chat.rewind("prompt")
+  eq(chat.context().compaction, nil)
+  eq(T.texts(chat.context().messages), { "rules" })
+  chat.reopens()
+end
+
 -- What is compacted is fixed when the compaction is accepted, and never cuts a
 -- tool call from its result.
 do
@@ -102,8 +132,9 @@ do
   chat.add("message_completed", { message_id = "result" })
   local context = chat.context()
   eq({ context.policy_state.epoch_id, context.compaction.checkpoint.artifact.data }, { "safe", "safe" })
-  eq({ #context.messages, #context.tail_messages }, { 5, 2 })
-  eq(context.tail_messages[1].tool_calls[1].id, context.tail_messages[2].tool_call_id)
+  eq(T.texts(context.short_messages)[1], "rules")
+  eq({ #context.messages, #context.short_messages }, { 5, 3 })
+  eq(context.short_messages[2].tool_calls[1].id, context.short_messages[3].tool_call_id)
   eq(chat.context { provider = "p", model = "other" }.compaction, nil)
 
   chat.add("context_compaction_completed", chat.compacted(chat.compact("again", 5)))
@@ -171,7 +202,7 @@ do
   eq(bus.send(invoke).code, "compaction_pending")
   command("compact.complete", checkpoint(first))
   eq(last().kind, "context_compaction_completed")
-  eq({ context().compaction.checkpoint.artifact, #context().tail_messages, #context().messages }, { "made by the provider", 1, 2 })
+  eq({ context().compaction.checkpoint.artifact, #context().short_messages, #context().messages }, { "made by the provider", 1, 2 })
   -- The agent loop learns of the checkpoint, not what is in it.
   local view = bus.ask("c", { provider = "p", model = "m" }).context
   eq({ view.compaction.request_id, view.compaction.checkpoint, view.history_length }, { "first", nil, 2 })

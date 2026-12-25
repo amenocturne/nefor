@@ -73,7 +73,7 @@ do
   bus.add("c", "context_compaction_requested", request)
   request.checkpoint = { provider = "p", model = "m", format = "test", artifact = {} }
   bus.add("c", "context_compaction_completed", request)
-  eq(#bus.store:context("c").tail_messages, 0)
+  eq(#bus.store:context("c").short_messages, 0)
   eq({ bus.look("first"), bus.look("last") }, { first, last })
 end
 

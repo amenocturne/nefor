@@ -57,7 +57,7 @@ local question = "question"
 -- What the plugin writes to its program for a request that the bus asks for.
 local function check(context, plugin, compatible)
   local before = json.encode(context)
-  local expected = compatible and context.tail_messages or context.messages
+  local expected = compatible and context.short_messages or context.messages
   local lines = {}
   nefor.spawn = function()
     return { write = function(_, line)

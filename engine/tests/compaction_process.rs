@@ -205,9 +205,11 @@ fn resume_compacted_history_before_next_request() {
         context["checkpoint"]["artifact"]["items"][0]["encrypted_content"],
         "opaque-native-test"
     );
-    let tail = context["messages"].as_array().unwrap();
-    assert_eq!(tail.len(), 6);
-    assert_eq!(tail.last().unwrap()["content"], "continued");
+    let messages = context["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 7);
+    assert_eq!(messages[0]["content"], "Synthetic lead");
+    assert!(messages[1..].iter().all(|said| said["role"] == "user"));
+    assert_eq!(messages[6]["content"], "continued");
 }
 
 fn assert_barriers(result: &Value) {
@@ -587,9 +589,11 @@ fn manual_compaction_sends_the_whole_history_once() {
         context["checkpoint"]["artifact"]["items"][0]["encrypted_content"],
         "opaque-native-test"
     );
-    let tail = context["messages"].as_array().unwrap();
-    assert_eq!(tail.len(), 1);
-    assert_eq!(tail[0]["content"], "continued");
+    let messages = context["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 2);
+    assert_eq!(messages[0]["role"], "system");
+    assert_eq!(messages[0]["content"], "Synthetic lead");
+    assert_eq!(messages[1]["content"], "continued");
 }
 
 #[test]

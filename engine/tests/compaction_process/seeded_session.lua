@@ -9,7 +9,7 @@ function M.observe(payload, send)
   local b = env.body
   local label
   if b.kind == "conversation.context.snapshot" and b.request_id:match("^conversation%-context%-") then
-    assert(b.context.messages == nil and b.context.tail_messages == nil)
+    assert(b.context.messages == nil and b.context.short_messages == nil)
     label = "history_before_compaction"
   elseif b.kind == "conversation.fact.recorded" then
     if b.event.kind == "context_compaction_requested" then label = "pending"

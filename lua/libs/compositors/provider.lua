@@ -47,7 +47,7 @@ local M = {}
 local function has_notice(context, body)
   local notice = context.policy_state.notices[body.notice_id]
   if not notice or notice.epoch_id ~= body.epoch_id then return false end
-  for _, message in ipairs(context.compaction and context.tail_messages or context.messages) do
+  for _, message in ipairs(context.compaction and context.short_messages or context.messages) do
     if message.id == notice.message_id then return true end
   end
   return false
@@ -91,7 +91,7 @@ end
 -- The conversation from its latest checkpoint on, for a model that can read that.
 local function shortened(context)
   local checkpoint = context.compaction and context.compaction.checkpoint
-  return checkpoint and { checkpoint = checkpoint, messages = context.tail_messages }
+  return checkpoint and { checkpoint = checkpoint, messages = context.short_messages }
 end
 
 local ENDINGS = { completed = true, failed = true, error = true, cancelled = true, lost = true }

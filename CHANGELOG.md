@@ -107,6 +107,7 @@ A config made from the `starter` of 0.4.0 does not start with this version: prog
 
 ### Fixed
 
+- After a compaction the model still gets its system prompt and still knows which skills the projects it works in have. Both were missing from its next requests.
 - The prompt shows its cursor also behind a full row, at a space where a row wraps, and over a placeholder.
 - A word too long for a row, such as a URL, wraps in the prompt wherever it stands; behind other words its end was cut off. In all texts, what follows such a word goes on in the same row.
 - What you select in the prompt with Shift is highlighted, with its colors reversed.

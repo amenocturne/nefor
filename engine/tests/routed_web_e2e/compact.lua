@@ -33,15 +33,17 @@ end)
 
 local function compact()
   local format = COMPATIBLE and "chatgpt.responses.compaction.v1" or "opaque.other.v1"
+  chat.message("prompt", "system", "You are the lead.")
   chat.message("prefix", "user", "prefix")
-  chat.add("context_compaction_completed", chat.compacted(chat.compact("seed", 1), {
+  chat.message("skills", "system", "Project skills for /project: probe.")
+  chat.add("context_compaction_completed", chat.compacted(chat.compact("seed", 3), {
     provider = "p", model = "m", format = format,
     artifact = { items = { { type = "compaction", encrypted_content = "seed artifact" } } } }))
   opened = true
   chat.add("message_started", { message_id = "late", role = "assistant" })
   chat.add("content_chunk_appended", { message_id = "late", chunk = { kind = "text", data = "late close" } })
   chat.message("tail", "user", "accepted \"tail\"\\\r\n\t雪 ")
-  chat.compact("target", 2, { provider_options = { service_tier = "fast" } })
+  chat.compact("target", 4, { provider_options = { service_tier = "fast" } })
   -- By the time the provider asks, the conversation has gone on.
   chat.add("message_completed", { message_id = "late" })
   chat.message("new tail", "assistant", "new tail")

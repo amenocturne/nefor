@@ -134,25 +134,37 @@ function M.summary(conversation, options)
   }
 end
 
+-- A checkpoint stands for what was said, not for what the model has to know all along: its
+-- system prompt, and the skills of the projects it works in, of which it is told once. What it
+-- is told in a turn, such as how full its context is, is about that moment.
+local function is_for_the_whole_conversation(message)
+  return message.role == "system" and not message.turn_id
+end
+
 -- What a provider needs to ask the model: the summary, and
 --
 --   messages                every message that the model reads
 --   compaction.checkpoint   what stands for the first of them, if the model can read it
---   tail_messages           and then the ones after that
+--   short_messages          and then what the model reads with it: what it was told for the
+--                           whole conversation, and the messages after the checkpoint
 --
 -- Every provider makes this from its own copy of the conversation. It is never sent over
 -- the bus.
 function M.context(conversation, options)
-  local context, messages = M.summary(conversation, options), {}
+  local context, messages, short_messages = M.summary(conversation, options), {}, {}
+  local done = context.compaction
+  local replaced = done and done.history_cutoff or 0
   for i, message in ipairs(domain.context_messages(conversation)) do
     if i > context.history_length then break end
     messages[i] = message_for_model(conversation, message)
+    if i > replaced or is_for_the_whole_conversation(message) then
+      short_messages[#short_messages + 1] = messages[i]
+    end
   end
   context.messages = messages
-  local done = context.compaction
   if done then
     done.checkpoint = conversation.compaction_by_id[done.request_id].checkpoint
-    context.tail_messages = table.move(messages, done.history_cutoff + 1, #messages, 1, {})
+    context.short_messages = short_messages
   end
   return context
 end

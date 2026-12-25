@@ -488,6 +488,15 @@ fn compact_and_go_on(compatible: bool) {
     );
     let captured = server_thread.join().expect("loopback fixture thread");
     assert_eq!(captured.len(), 3);
+    // A checkpoint doesn't have what the model was told before the conversation, nor which
+    // skills a project has.
+    for request in &captured {
+        let request: Value = serde_json::from_str(request).unwrap();
+        assert_eq!(
+            request["instructions"],
+            "You are the lead.\n\nProject skills for /project: probe."
+        );
+    }
     let request: Value = serde_json::from_str(&captured[0]).expect("Responses request");
     let user = |text| json!({"type":"message", "role":"user", "content":[{"type":"input_text", "text":text}]});
     let first = if compatible {
