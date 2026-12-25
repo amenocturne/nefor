@@ -3,6 +3,11 @@
 local T = dofile(_repo_root .. "/examples/nefor-agent/tests/chat/harness.lua")
 local eq = T.eq
 
+do -- the terminal is told where a pasted picture goes, if one can be pasted
+  eq(T.open().widget("input").pasted_images, "/pictures")
+  eq(T.open(nil, { settings = { pasted_images_folder = false } }).widget("input").pasted_images, nil)
+end
+
 -- === Prompts ===
 
 do -- a prompt shows at once, and what is sent while the lead works waits together

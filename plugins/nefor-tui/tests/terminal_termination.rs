@@ -47,8 +47,7 @@ async fn supervise_terminal() {
     let mut terminate = signal(SignalKind::terminate()).unwrap();
     let (display, screen) = mpsc::unbounded_channel();
     let (out, _inputs) = mpsc::unbounded_channel();
-    let images = std::path::Path::new("unused");
-    let terminal = nefor_tui::run(out, screen, images);
+    let terminal = nefor_tui::run(out, screen);
     let stop = async {
         // Don't let the parent's raw-mode probe consume the first paint too.
         let gate = std::io::stdin().read_exact(&mut [0]);

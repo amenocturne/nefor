@@ -82,6 +82,10 @@ local function existing_folders(value)
   end
 end
 
+local function absolute_or_false(value)
+  if value ~= false and not (is_text(value) and value:sub(1, 1) == "/") then return "must be an absolute folder, or false" end
+end
+
 local LIMITS = {
   result_bytes = whole_number,
   preview_bytes = whole_number,
@@ -113,6 +117,7 @@ local CHECKS = {
   compaction_policy = compaction_policy,
   skills_folders = list_of("folders", is_text),
   sessions_folder = text,
+  pasted_images_folder = absolute_or_false,
   write_folders = existing_folders,
   create_worktree = judgement,
   open_worktree = judgement,

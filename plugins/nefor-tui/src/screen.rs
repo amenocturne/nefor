@@ -9,6 +9,7 @@
 mod mouse;
 mod selection;
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use crossterm::event::{Event, KeyEvent};
@@ -200,8 +201,9 @@ impl Screen {
         }
     }
 
-    pub fn has_focused_input(&mut self) -> bool {
-        self.focused_input().is_some()
+    /// Where an image that is pasted now goes, if it can be pasted.
+    pub(crate) fn pasted_images(&mut self) -> Option<PathBuf> {
+        self.focused_input()?.pasted_images.clone()
     }
 
     fn tell(&mut self, input: &ToConfig) {

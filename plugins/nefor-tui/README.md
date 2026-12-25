@@ -58,5 +58,9 @@ is `"#rrggbb"`. A view that can't be read is named over the screen, and the one 
   person or the config has scrolled a list, and this is where it is now. A wheel over no list has
   no fields.
 
+A `text_input` with `pasted_images`, the path of a folder, also takes an image: `Ctrl+V` with one
+in the clipboard saves it there as a PNG file and types its path at the cursor. The config sees
+only the new text.
+
 Typing, moving the cursor and scrolling happen at once, without waiting for the config, and a
 `text_input` is emptied at once when `Enter` sends its text.

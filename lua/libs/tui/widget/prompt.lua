@@ -110,6 +110,8 @@ end
 
 -- `prompt` has:
 --   key, focused, placeholder    of the input
+--   pasted_images                the folder where an image goes that is pasted into it;
+--                                without one, none can be pasted
 --   style                        of its border
 --   completion                   the open list, if there is one
 --   cursor_style, empty_style    of the list
@@ -118,6 +120,7 @@ function M.view(prompt)
     key = prompt.key,
     focused = prompt.focused,
     placeholder = prompt.placeholder,
+    pasted_images = prompt.pasted_images,
     max_lines = 6,
   }
   -- With its key the input stays the same one when the list opens above it.

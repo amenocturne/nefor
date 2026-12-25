@@ -1,5 +1,5 @@
 //! Pasting an image. A terminal pastes only text, so on a paste key the system clipboard is
-//! asked for an image. It is saved as a PNG file, and the path of the file is what gets pasted.
+//! asked for an image. It is saved as a PNG file in the folder the config names, and the path of the file is what gets pasted.
 
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;

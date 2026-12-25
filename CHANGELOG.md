@@ -17,6 +17,7 @@ A config made from the `starter` of 0.4.0 does not start with this version: prog
 - **Tools of your own** go into `tools.lua`, and the actor that has them is called `own-tools`.
 - **Chat commands:** `/mode`, `/approve`, `/reject` and `/debug` are gone. A workflow is approved as a whole before it starts.
 - **The limits on sizes and counts are in one table**, `limits` in `config/settings.lua`: how much a model reads of a result, how large a file or a picture may be, how much of a command's output is kept, how many prompts are remembered, and so on. The programs and libraries have none of their own any more, so whoever uses them names them: `limits` for `basic_actor_spec` and the actor of the gate, `max_result_bytes` for `libs.lead-workflow`, and five options for the program `basic-tools`. `libs.model-context-policy` is gone; `libs.model-context.new(limits)` takes its place.
+- **Where a pasted picture goes** is `pasted_images_folder` in `config/settings.lua`, or `false` for no pasting. For a config of your own it is `pasted_images` of the `text_input`; without it, pictures aren't pasted.
 - **The permission mode `normal` is gone:** it was an old name for `safe`.
 - `NEFOR_STARTER_CHAT_DIR`, `NEFOR_STARTER_CONFIG_DIR`, `NEFOR_PLUGIN_DIR`, `NEFOR_USE_REPO_PLUGIN_BINS` and `NEFOR_READ_IMAGE_DEBUG_DIR` do nothing any more. `NEFOR_DEV_DIR` names a checkout of nefor to use.
 

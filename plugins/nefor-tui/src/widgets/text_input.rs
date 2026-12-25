@@ -8,6 +8,8 @@ mod draft;
 mod keys;
 mod rows;
 
+use std::path::PathBuf;
+
 use serde::Deserialize;
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -25,6 +27,9 @@ pub(crate) struct TextInput {
     pub(crate) focused: bool,
     /// How many rows it may take.
     max_lines: usize,
+    /// The folder for images that are pasted from the clipboard. Each becomes a PNG file there,
+    /// and its path is typed. Without the folder no image is pasted.
+    pub(crate) pasted_images: Option<PathBuf>,
     /// Shown while nothing is typed.
     placeholder: Option<String>,
     #[serde(skip)]

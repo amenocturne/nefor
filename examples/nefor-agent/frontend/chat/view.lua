@@ -90,7 +90,7 @@ end
 
 -- === The input ===
 
-local function input(state)
+local function input(state, pasted_images)
   local switching = state.opening ~= nil
   local focused = prompt.has_focus(state)
   local highlighted = focused or state.rewind_notice ~= nil
@@ -99,6 +99,7 @@ local function input(state)
     -- before the new config can mount an input with the same key.
     key = switching and "inactive-input" or "input",
     focused = focused,
+    pasted_images = pasted_images,
     -- An empty grey input looks broken, so it says how to get back to it.
     placeholder = state.focus == "sidebar" and "— Tab to return" or nil,
     style = highlighted and STYLE.input_border or STYLE.input_border_unfocused,
@@ -132,7 +133,7 @@ local function chat_column(state, options, failed)
       tui.expanded { child = transcript(state, options.banner, failed) },
       queued_message(state),
       state.waiting_for and text(waiting_text(state), STYLE.system, "word"),
-      input(state),
+      input(state, options.pasted_images),
       state.rewind_notice and text(state.rewind_notice, STYLE.popup, "word"),
       options.statusline(state),
       BLANK_ROW,
@@ -141,8 +142,8 @@ local function chat_column(state, options, failed)
 end
 
 -- `options` has the `banner` of an empty chat, as a list of lines, the `statusline` of a
--- state, and `help`, which returns the text of the help popup. `opening` is set while the
--- session isn't open yet.
+-- state, `help`, which returns the text of the help popup, and `pasted_images`, the folder for
+-- images that are pasted. `opening` is set while the session isn't open yet.
 function M.build(options)
   return function(state, failed, opening)
     if opening or state.opening and state.opening.operation == "resume" then return loading(state) end

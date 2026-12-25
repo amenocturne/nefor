@@ -84,7 +84,7 @@ async fn run_engines(
         let status = {
             let mut relay = pin!(async {
                 let (config, _) = engine.channel.accept().await?;
-                let terminal = terminal.get_or_insert_with(|| Terminal::open(&programs.data));
+                let terminal = terminal.get_or_insert_with(Terminal::open);
                 relay(config, terminal, &mut next).await
             });
             let mut is_connected = true;

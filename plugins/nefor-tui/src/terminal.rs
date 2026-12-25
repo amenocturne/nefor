@@ -2,7 +2,6 @@
 //! person.
 
 use std::io::{self, Write as _};
-use std::path::Path;
 use std::time::{Duration, Instant};
 
 use crossterm::event::{Event, EventStream};
@@ -18,12 +17,10 @@ use crate::tty::{open_tty, RawModeGuard};
 const FRAME_INTERVAL: Duration = Duration::from_millis(8);
 
 /// Show what comes in until the config closes the terminal or `incoming` ends, and send what the
-/// person does to `out`. Pasted images are saved in `images`. The terminal is given back as it
-/// was.
+/// person does to `out`. The terminal is given back as it was.
 pub async fn run(
     out: UnboundedSender<String>,
     mut incoming: UnboundedReceiver<Vec<u8>>,
-    images: &Path,
 ) -> io::Result<()> {
     let mut tty = open_tty()?;
     let guard = RawModeGuard::enter(open_tty()?)?;
@@ -44,7 +41,7 @@ pub async fn run(
             }
             event = events.next() => match event {
                 Some(Ok(event)) => {
-                    let event = paste_image(&mut screen, event, images);
+                    let event = paste_image(&mut screen, event);
                     screen.handle(event);
                 }
                 Some(Err(error)) => tracing::warn!(%error, "terminal event failed"),
@@ -88,12 +85,15 @@ fn copy(text: String) {
 }
 
 /// A key that pastes becomes a paste of the path of the image in the clipboard, if there is one
-/// and a text input to take it.
-fn paste_image(screen: &mut Screen, event: Event, images: &Path) -> Event {
-    if !clipboard_image::is_paste_key(&event) || !screen.has_focused_input() {
+/// and a text input that takes images.
+fn paste_image(screen: &mut Screen, event: Event) -> Event {
+    if !clipboard_image::is_paste_key(&event) {
         return event;
     }
-    match clipboard_image::save(images) {
+    let Some(folder) = screen.pasted_images() else {
+        return event;
+    };
+    match clipboard_image::save(&folder) {
         Ok(Some(path)) => Event::Paste(path.to_string_lossy().into_owned()),
         Ok(None) => event,
         Err(error) => {

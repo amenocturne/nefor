@@ -40,11 +40,14 @@ return {
   -- fail, so nefor doesn't start with one, and /model shouldn't switch to one.
   compaction_policy = { kind = "Disabled" },
 
-  -- === Skills and sessions ===
+  -- === Skills, sessions and pictures ===
 
   -- A relative folder is looked up in every project the agent works in.
   skills_folders = { ".claude/skills", ".codex/skills", ".nefor/skills" },
   sessions_folder = nefor.fs.data_root() .. "/sessions",
+  -- Ctrl+V with a picture in the clipboard saves it here as a PNG file and writes its path
+  -- into the prompt. With false, pictures can't be pasted.
+  pasted_images_folder = nefor.fs.data_root() .. "/clipboard-images",
 
   -- === What needs a question first ===
   --

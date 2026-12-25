@@ -51,6 +51,7 @@ local WRONG = {
   compaction_policy = { "Disabled", { kind = "Off" }, { soft_percent = 90, step_percent = 10, hard_percent = 60 } },
   limits = { 5, { result_bytes = "5" }, { invalid_answers = 0 }, { preview_bytes = 2.5 }, { classifier_ms = 0 }, { most = 5 } },
   skills_folders = { ".claude", { 3 }, { a = "x" } }, sessions_folder = { false, {} },
+  pasted_images_folder = { true, "", "images" },
   write_folders = { "~/notes", { "notes" }, { 3 }, { "/no-such-folder" } },
   create_worktree = { "yes", { "unsure" } }, open_worktree = { true, { "maybe", "why" } },
 }

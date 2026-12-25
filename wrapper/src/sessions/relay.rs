@@ -2,7 +2,6 @@
 //! them; here only a few are read, about the session itself.
 
 use std::io;
-use std::path::Path;
 
 use anyhow::{anyhow, Result};
 use serde::Deserialize;
@@ -42,11 +41,10 @@ pub(super) struct Terminal {
 }
 
 impl Terminal {
-    pub(super) fn open(data: &Path) -> Self {
+    pub(super) fn open() -> Self {
         let (out, inputs) = unbounded_channel();
         let (display, incoming) = unbounded_channel();
-        let images = data.join("clipboard-images");
-        let task = spawn_local(async move { nefor_tui::run(out, incoming, &images).await });
+        let task = spawn_local(nefor_tui::run(out, incoming));
         Self {
             inputs,
             display,

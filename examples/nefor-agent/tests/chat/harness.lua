@@ -55,10 +55,13 @@ local function find(widget, key)
 end
 
 -- A chat with its session open, or one that is about to open the session that
--- `opening` names. `given` is what chat/init.lua takes besides the settings.
+-- `opening` names. `given` is what chat/init.lua takes besides the settings,
+-- and `settings` to change.
 function T.open(opening, given)
   local limits = { mentioned_file_bytes = 16 * 1024, remembered_prompts = 50 }
-  local spec = require("frontend.terminal_chat").new({ provider = "p", model = "m", limits = limits }, opening, given)
+  local settings = { provider = "p", model = "m", limits = limits, pasted_images_folder = "/pictures" }
+  for name, value in pairs(given and given.settings or {}) do settings[name] = value end
+  local spec = require("frontend.terminal_chat").new(settings, opening, given)
   local chat = { rows = {}, state = spec.initial_state }
   local timers = {}
 

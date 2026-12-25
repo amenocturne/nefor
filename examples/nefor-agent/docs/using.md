@@ -7,7 +7,8 @@ prompt, lists all keys, and typing `/` lists the commands.
   (`mentioned_file_bytes` in the settings). `Tab` completes the path, which is relative to the
   folder nefor was started in.
 - **Pictures** from the clipboard are pasted with `Ctrl+V`: nefor saves the picture and
-  writes its path into the prompt, and an agent looks at it with `read_image`.
+  writes its path into the prompt, and an agent looks at it with `read_image`. Where they go is
+  `pasted_images_folder` in the settings; `false` turns it off.
 - **Selecting** text with the mouse copies it. A click on a link opens it in the browser.
 - **`Ctrl+O`** shows what a tool was given and what it answered, and the model's reasoning.
   `/raw N` shows the raw data of one call.

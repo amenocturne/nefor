@@ -85,6 +85,7 @@ function M.new(settings, opening, given)
     update = function(state, message) return reduce(message, state) end,
     view = view.build {
       banner = presentation.welcome_banner_lines,
+      pasted_images = settings.pasted_images_folder or nil,
       statusline = function(state) return statusline.view(state, usage_ids) end,
       help = function() return keys.help() .. "\n\n" .. slash.help(shows_usage) end,
     },
