@@ -1,10 +1,7 @@
--- Conversation-level provider operations. The MAG bridge requests and the
--- compositor operations are distinct wire messages.
+-- What a provider is asked for a conversation of an agent, and what it says.
 local message = require("nefor.message_type").new
 
 return {
-  invoke_requested = message("conversation.provider.invoke.request"),
-  cancel_requested = message("conversation.provider.cancel.request"),
   generate = message("conversation.provider.invoke"),
   cancel = message("conversation.provider.cancel"),
   -- What a provider says about a request, from the first piece of the answer to its end.
@@ -14,5 +11,4 @@ return {
   -- Make the older part of an agent's conversation shorter. How it ended comes as an `event`:
   -- `compacted` with a `checkpoint`, or `failed`.
   compact = message("conversation.provider.compact"),
-  invoke_rejected = message("conversation.provider.invoke.rejected"),
 }

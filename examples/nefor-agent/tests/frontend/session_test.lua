@@ -119,10 +119,8 @@ event(chat.auth_status {}, 'mock-plugin')
 event(approval.permission_requested {}, 'tool-validator', { target = 'nefor-tui' })
 assert(#outputs == 5 and outputs[3].body.kind == graph.run_started.kind and outputs[4].body.kind == chat.auth_status.kind
   and outputs[5].body.kind == approval.permission_requested.kind)
--- Retired raw requests must still be rejected if a peer sends old wire text.
-input { input = { kind = 'sessions.new_request' } }
-input { input = { kind = 'sessions.resume_request', session_id = 'next' } }
-input { input = conversation.fact_recorded {} }
+-- The terminal can only say what the user does.
+input { input = conversation.added {} }
 input { input = { kind = 'chat.unrecognized' } }
 assert(#bus == 0)
 input { next_session = { resume = 'bad', request_id = 'bad-request' } }

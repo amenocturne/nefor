@@ -68,7 +68,6 @@ An agent and its workflows:
 | [`libs.compositors.gate`](libs/compositors/gate.lua) | The actor of the tool gate. It also tells agents of the instruction files in a folder. |
 | [`libs.compositors.tools`](libs/compositors/tools.lua) | The actor of `basic-tools`. |
 | [`libs.conversation-history`](libs/conversation-history.lua) | Puts conversations together from what the bus says, and makes the context of the next request from them. |
-| [`libs.conversation-manager`](libs/conversation-manager/init.lua) | Records conversations as numbered facts. The example agent doesn't use it. |
 | [`libs.lead-workflow`](libs/lead-workflow/README.md) | The tools with which an agent writes, starts and stops workflows. |
 | [`libs.mag-context`](libs/mag-context/init.lua) | What a model is told about MAG. |
 | [`libs.mag-workspace`](libs/mag-workspace/init.lua) | The folders with the MAG files of agents. [`program.lua`](libs/mag-workspace/program.lua) reads what MAG compiled. |
