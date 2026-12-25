@@ -114,6 +114,26 @@ do -- while somebody types, a question waits for a pause. Then it has the keys
   eq(chat.state.popup.id, "three", "nobody types")
 end
 
+do -- a question stays until it is answered or withdrawn. What opens meanwhile is shown after it
+  local chat = T.open()
+  local function asks(id) chat.hears { kind = "chat.tool.popup_request", id = id, tool = "process", args = {} } end
+  local function says(message) chat.hears { kind = "chat.popup", message = message } end
+  asks("one")
+  says("disk full")
+  chat.press("?")
+  chat.sends("/raw")
+  asks("two")
+  eq(chat.state.popup.id, "one")
+  chat.press("a")
+  eq(chat.state.popup.id, "two")
+  chat.hears { kind = "chat.tool.permission_closed", id = "two" }
+  chat.shows("disk full")
+  chat.press("escape")
+  chat.shows("Usage: /raw <number>")
+  chat.press("escape")
+  eq(chat.state.popup, nil)
+end
+
 do -- a retry says so until its turn or its compaction is over
   local chat = T.open()
   local lead = chat.lead()

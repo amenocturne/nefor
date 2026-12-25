@@ -271,6 +271,7 @@ function M.build(submit)
     if is_typing(msg.kind) then state = questions.typed(state) end
 
     local next_state, effects = handle(msg, state, submit)
+    next_state = questions.keep(state, next_state)
     next_state = sidebar.follow(state, next_state, effects, msg.kind)
     return transcript.show_held_results_if_idle(next_state), effects
   end

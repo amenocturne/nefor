@@ -17,6 +17,7 @@ local common = require("frontend.chat.common")
 local escape = require("frontend.chat.escape")
 local popups = require("frontend.chat.popups")
 local prompt = require("frontend.chat.prompt")
+local questions = require("frontend.chat.questions")
 local quit = require("frontend.chat.quit")
 local sidebar = require("frontend.chat.sidebar")
 local with = common.with
@@ -42,7 +43,7 @@ local function toggle_raw(_msg, state)
 end
 
 local function open_help(_msg, state)
-  if state.input_value ~= "" then return state, {} end
+  if state.input_value ~= "" or questions.on_screen(state) then return state, {} end
   return with(state, { popup = { variant = "help" } }), {}
 end
 

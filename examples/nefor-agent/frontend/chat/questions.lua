@@ -3,6 +3,9 @@
 --
 -- The popup takes the keys, so what somebody is typing would answer it. While they type, a
 -- question waits too, until they pause.
+--
+-- It stays on screen until it is answered or withdrawn. A popup that opens meanwhile waits in
+-- `state.popups_behind` and is shown after it.
 local approval_protocol = require("nefor.approval_protocol")
 local clock = require("frontend.chat.clock")
 local common = require("frontend.chat.common")
@@ -16,6 +19,8 @@ local PAUSE_MS = 1000
 local function is_question(popup)
   return popup ~= nil and popup.variant == "tool_permission"
 end
+
+function M.on_screen(state) return is_question(state.popup) end
 
 -- One per line. Nested tables are left out; most tools have none, and they would fill the
 -- popup.
@@ -74,6 +79,19 @@ function M.closed(msg, state)
     if question.id ~= msg.id then queue[#queue + 1] = question end
   end
   return with(state, { popup_queue = queue }), {}
+end
+
+-- `after` is the chat after a message, `before` the chat before it. A question that was on
+-- screen stays there, whatever popup the message opened.
+function M.keep(before, after)
+  if is_question(before.popup) and after.popup and not is_question(after.popup) then
+    return with(after, {
+      popup = before.popup, popups_behind = common.appended(after.popups_behind, after.popup),
+    })
+  end
+  if after.popup or #after.popups_behind == 0 then return after end
+  local behind = { table.unpack(after.popups_behind) }
+  return with(after, { popup = table.remove(behind, 1), popups_behind = behind })
 end
 
 return M

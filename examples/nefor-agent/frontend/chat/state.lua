@@ -72,6 +72,7 @@ function M.new(fields)
     -- === Over the screen ===
     popup = nil,                 -- { variant, … } (popups.lua)
     popup_queue = {},            -- permission questions behind the one shown, or waiting for a pause
+    popups_behind = {},          -- other popups that opened behind a question
     toasts = {},
 
     -- === Repeated keys (escape.lua, quit.lua) ===
