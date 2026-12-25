@@ -86,9 +86,9 @@ do -- instruction files of the repository, which git finds. It is asked through 
     eq(folder, ROOT .. "/project/nested")
     return { output = { ok = true, root = ROOT .. "/project" } }
   end)
-  eq(result.output, "Instruction files for " .. ROOT .. "/project\nstatus: all files shown\n\nunread\n- AGENTS.md\n- nested/CLAUDE.md")
+  eq(result.output, "Instruction files for " .. ROOT .. "/project\nstatus: all files shown\n\n- AGENTS.md\n- nested/CLAUDE.md")
   result = discover({ path = "nested" }, function() return { output = { ok = false, error = { operation = "root", kind = "no-worktree", message = "" } } } end)
-  eq(result.output, "Instruction files for " .. ROOT .. "/project/nested\nstatus: all files shown\n\nunread\n- CLAUDE.md")
+  eq(result.output, "Instruction files for " .. ROOT .. "/project/nested\nstatus: all files shown\n\n- CLAUDE.md")
   assert(discover({ scope = "subfolders" }, no_git).output:find("nested/CLAUDE.md", 1, true))
 
   for code, answer in pairs {

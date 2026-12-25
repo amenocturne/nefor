@@ -87,17 +87,8 @@ end
 
 -- === What the agent reads ===
 
-do
-  local instructions = new()
-  local function text(options)
-    options.only_below, options.principal = true, "lead"
-    return display.format_discovery(discover("sub", options, instructions))
-  end
-  local head = "Instruction files for " .. ROOT .. "/sub\nstatus: all files shown\n\n"
-  eq(text {}, head .. "unread\n- CLAUDE.md")
-instructions.remind("lead", { tool = "read_file", args = { path = "CLAUDE.md", cwd = "sub" } }, ROOT, error, function() end)
-  eq(text {}, head .. "read\n- CLAUDE.md")
-end
+eq(display.format_discovery(discover("sub", { only_below = true })),
+  "Instruction files for " .. ROOT .. "/sub\nstatus: all files shown\n\n- CLAUDE.md")
 
 -- === Reminders ===
 
@@ -125,6 +116,8 @@ do -- each agent hears once of a folder, the first time that it uses it, and wha
     { { ROOT .. "/sub" }, {}, { ROOT }, { ROOT .. "/sub" } })
   eq(text, "Local instruction files available for " .. ROOT .. "/sub\nstatus: all files shown\n\nunread\n- CLAUDE.md\n\n"
     .. "Contents are not loaded automatically. Read any that seem relevant.")
+  uses("reader", "sub/CLAUDE.md")
+  assert(text:find("\n\nread\n- CLAUDE.md\n", 1, true), text)
   eq({ uses("lead", nil), uses("lead", 7), uses("lead", "sub/x", "calculate"), uses("lead", "sub/x", "unknown") }, { {}, {}, {}, {} })
 
   eq(uses("lead", "/bin/later"), {}, "nothing to say of a folder without any")
@@ -143,7 +136,7 @@ do -- each agent hears once of a folder, the first time that it uses it, and wha
     if row[1] == "lead" then reopened.restore_memory(table.unpack(row, 1, 4)) end
     saved[i] = table.concat(row, " ", 1, 3):gsub((ROOT:gsub("%p", "%%%0")), "")
   end
-  eq(saved, { "lead reminder /sub", "lead reminder ", "worker reminder /sub", "lead reminder /later", "lead read /sub/CLAUDE.md" })
+  eq(saved, { "lead reminder /sub", "lead reminder ", "worker reminder /sub", "reader read /sub/CLAUDE.md", "reader reminder /sub", "lead reminder /later", "lead read /sub/CLAUDE.md" })
   reopened.remind("lead", { tool = "read_file", args = { path = "sub/x" } }, ROOT, error, function() end)
   eq(discover("sub", { principal = "lead" }, reopened).files, { { relative_path = "CLAUDE.md", read = true } })
 end

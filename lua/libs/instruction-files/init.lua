@@ -173,7 +173,7 @@ function M.new(opts)
   --
   --   cwd           where a relative path starts
   --   only_below    don't look further than this folder
-  --   principal     optional: the agent whose files are read or unread
+  --   principal     optional: the agent, to say of each file whether it has `read` it
   function instructions.discover(path, options, done)
     local folder = folder_of(absolute(path, options.cwd))
     if options.only_below then
