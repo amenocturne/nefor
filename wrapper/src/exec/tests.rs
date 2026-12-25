@@ -25,10 +25,10 @@ fn engine(script: &str) -> Engine {
     Engine::start(command, &[]).unwrap()
 }
 
-/// The config's end of the channel.
-struct Config(Lines<BufReader<UnixStream>>);
+/// The config's end of the channel, or the caller's end of the control socket.
+struct Peer(Lines<BufReader<UnixStream>>);
 
-impl Config {
+impl Peer {
     async fn connect(engine: &Engine) -> Self {
         let address = engine.channel.local_addr().unwrap();
         let stream = UnixStream::connect(address.as_pathname().unwrap()).await;
@@ -60,7 +60,7 @@ async fn stop_twice(flushes: bool) {
 
     let (signals, received) = mpsc::unbounded_channel();
     let mut stops = Stops(received);
-    let mut config = Config::connect(&engine).await;
+    let mut config = Peer::connect(&engine).await;
     let controls = Controls::open(&options).unwrap();
     let session = run_session(&mut engine, &options, controls, &mut stops);
     let config = async {
@@ -112,12 +112,16 @@ async fn one_signal_during_a_one_shot_flush_lets_it_finish() {
     let mut engine = engine("sleep 0.5");
     let (signals, received) = mpsc::unbounded_channel();
     let mut stops = Stops(received);
-    let mut config = Config::connect(&engine).await;
+    let mut config = Peer::connect(&engine).await;
     let controls = Controls::open(&options).unwrap();
     let session = run_session(&mut engine, &options, controls, &mut stops);
     let config = async move {
         config.say(json!({"type": "ready"})).await;
         let prompt = config.hear().await;
+        // An answer to something else doesn't end it.
+        config
+            .say(json!({"type": "turn_finished", "request_id": "another", "status": "error"}))
+            .await;
         let id = &prompt["request_id"];
         config
             .say(json!({"type": "turn_finished", "request_id": id, "status": "success", "answer": "hi"}))
@@ -130,5 +134,36 @@ async fn one_signal_during_a_one_shot_flush_lets_it_finish() {
         signals
     };
     let (code, _signals) = tokio::join!(session, config);
+    assert_eq!(code.unwrap(), 0);
+}
+
+#[tokio::test]
+async fn whoever_connects_is_shown_what_happened_before_and_then_what_happens() {
+    let directory = tempfile::tempdir().unwrap();
+    let options = options(&directory);
+    let mut engine = engine("sleep 0.5");
+    let (_signals, received) = mpsc::unbounded_channel();
+    let mut stops = Stops(received);
+    let mut config = Peer::connect(&engine).await;
+    let controls = Controls::open(&options).unwrap();
+    let session = run_session(&mut engine, &options, controls, &mut stops);
+    let caller = async {
+        config.say(json!({"type": "ready"})).await;
+        let path = options.control_socket.as_ref().unwrap();
+        let stream = UnixStream::connect(path).await.unwrap();
+        let mut client = Peer(BufReader::new(stream).lines());
+        assert_eq!(config.hear().await, json!({"type": "attach"}));
+        config.say(json!({"type": "too early"})).await;
+        for event in [json!({"type": "projection"}), json!({"type": "news"})] {
+            config.say(event.clone()).await;
+            assert_eq!(client.hear().await, event);
+        }
+        client.say(json!({"type": "stop"})).await;
+        assert_eq!(config.hear().await, json!({"type": "shutdown"}));
+        config.say(json!({"type": "flushed"})).await;
+        assert_eq!(config.hear().await, json!({"type": "flush_received"}));
+        drop(config);
+    };
+    let (code, ()) = tokio::join!(session, caller);
     assert_eq!(code.unwrap(), 0);
 }
