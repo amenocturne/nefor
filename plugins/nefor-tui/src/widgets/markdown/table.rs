@@ -25,7 +25,12 @@ impl Table {
         self.row.push(std::mem::take(&mut self.cell));
     }
 
-    pub(super) fn end_row(&mut self) {
+    /// `rest` is what was written behind the last column, mostly nothing. It is shown in that
+    /// column: a `|` in a command begins another one, though none was meant.
+    pub(super) fn end_row(&mut self, rest: &str) {
+        if let (Some(cell), false) = (self.row.last_mut(), rest.is_empty()) {
+            cell.extend(plain(&format!(" {rest}")));
+        }
         self.rows.push(std::mem::take(&mut self.row));
     }
 

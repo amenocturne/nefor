@@ -1,7 +1,9 @@
 //! Markdown as styled text, by the theme the config gives. Without a theme all of it is plain.
+//! What is not drawn in a way of its own, such as HTML and formulas, is shown as it was written.
 
 mod table;
 
+use std::ops::Range;
 use std::sync::Arc;
 
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
@@ -14,6 +16,16 @@ use crate::layout::{Limits, Rect, Size};
 use crate::letters::text_width;
 use crate::style::Style;
 use crate::wrap::Wrap;
+
+/// What is read besides plain Markdown. Formulas are, so that no `_` or `\` in them is taken for
+/// Markdown, and `~a~` is, so that it isn't taken for `~~a~~`. The parser knows more, but would
+/// drop its marks or, for typographic quotes, turn `--flag` into `–flag`.
+const EXTENSIONS: Options = Options::ENABLE_TABLES
+    .union(Options::ENABLE_FOOTNOTES)
+    .union(Options::ENABLE_STRIKETHROUGH)
+    .union(Options::ENABLE_TASKLISTS)
+    .union(Options::ENABLE_MATH)
+    .union(Options::ENABLE_SUBSCRIPT);
 
 #[derive(Debug, Deserialize)]
 pub(crate) struct Markdown {
@@ -77,6 +89,7 @@ impl Markdown {
     /// are made to fit `width`; the rest is left to wrap.
     fn cells(&self, width: usize) -> Vec<Cell> {
         let mut writer = Writer {
+            source: &self.source,
             theme: *self.theme,
             width,
             out: Vec::new(),
@@ -86,17 +99,66 @@ impl Markdown {
             link: None,
             lists: Vec::new(),
             in_code_block: false,
+            cell_end: 0,
             after_mark: false,
             table: None,
         };
-        for event in Parser::new_ext(&self.source, Options::all()) {
-            writer.handle(event);
+        let events = Parser::new_ext(&self.source, EXTENSIONS);
+        let mut unused = unused_definitions(&self.source, &events)
+            .into_iter()
+            .peekable();
+        let mut events = events.into_offset_iter();
+        while let Some((event, at)) = events.next() {
+            let reached = match event {
+                Event::End(_) => at.end,
+                _ => at.start,
+            };
+            while let Some(definition) = unused.next_if(|definition| definition.start < reached) {
+                writer.write_paragraph(definition);
+            }
+            if is_shown_as_written(&event, &self.source[at.clone()]) {
+                writer.push(&self.source[at.clone()], writer.style());
+                events.find(|(event, end)| matches!(event, Event::End(_)) && *end == at);
+            } else {
+                writer.handle(event, at);
+            }
         }
+        unused.for_each(|definition| writer.write_paragraph(definition));
         writer.out
     }
 }
 
-struct Writer {
+/// A picture can't be drawn, and of a link without text, such as `[]()` in code, nothing would
+/// be left.
+fn is_shown_as_written(event: &Event<'_>, written: &str) -> bool {
+    match event {
+        Event::Start(Tag::Image { .. }) => true,
+        Event::Start(Tag::Link { .. }) => written.starts_with("[]"),
+        _ => false,
+    }
+}
+
+/// Where `[name]: address` stands without a link that uses it. Often it is no address at all,
+/// as in `[error]: failed`, and Markdown would leave it out.
+fn unused_definitions(source: &str, parser: &Parser<'_>) -> Vec<Range<usize>> {
+    let definitions = parser.reference_definitions();
+    let mut unused: Vec<_> = definitions.iter().map(|(_, it)| it.span.clone()).collect();
+    if unused.is_empty() {
+        return unused;
+    }
+    for event in Parser::new_ext(source, EXTENSIONS) {
+        if let Event::Start(Tag::Link { id, .. }) = event {
+            if let Some(used) = definitions.get(&id) {
+                unused.retain(|span| *span != used.span);
+            }
+        }
+    }
+    unused.sort_by_key(|span| span.start);
+    unused
+}
+
+struct Writer<'a> {
+    source: &'a str,
     theme: Theme,
     width: usize,
     out: Vec<Cell>,
@@ -109,16 +171,19 @@ struct Writer {
     /// The number of the next item in each open list, if it has numbers.
     lists: Vec<Option<u64>>,
     in_code_block: bool,
+    /// Where the last cell of a table ends in the source.
+    cell_end: usize,
     /// The mark of an item or a quote is on this line, and its first paragraph goes beside it.
     after_mark: bool,
     table: Option<Table>,
 }
 
-impl Writer {
-    fn handle(&mut self, event: Event<'_>) {
+impl Writer<'_> {
+    /// `at` is where the event stands in the source.
+    fn handle(&mut self, event: Event<'_>, at: Range<usize>) {
         match event {
             Event::Start(tag) => self.start(tag),
-            Event::End(tag) => self.end(tag),
+            Event::End(tag) => self.end(tag, at),
             Event::Text(text) if self.in_code_block => self.push_code(&text),
             Event::Text(text) | Event::Html(text) | Event::InlineHtml(text) => {
                 self.push(&text, self.style());
@@ -136,14 +201,16 @@ impl Writer {
                 let mark = if checked { "[x] " } else { "[ ] " };
                 self.push(mark, self.theme.list_marker);
             }
-            Event::FootnoteReference(_) | Event::DisplayMath(_) | Event::InlineMath(_) => {}
+            Event::FootnoteReference(_) | Event::DisplayMath(_) | Event::InlineMath(_) => {
+                self.push(&self.source[at], self.style());
+            }
         }
     }
 
     fn start(&mut self, tag: Tag<'_>) {
         match tag {
-            Tag::Paragraph if self.after_mark => self.after_mark = false,
-            Tag::Paragraph => self.start_block(),
+            Tag::Paragraph | Tag::HtmlBlock if self.after_mark => self.after_mark = false,
+            Tag::Paragraph | Tag::HtmlBlock => self.start_block(),
             Tag::Heading { level, .. } => {
                 self.start_block();
                 let Heading { style, prefix } = self.theme.headings[level as usize - 1];
@@ -155,6 +222,11 @@ impl Writer {
             Tag::BlockQuote(_) => {
                 self.start_block();
                 self.push("▎ ", self.theme.blockquote);
+                self.after_mark = true;
+            }
+            Tag::FootnoteDefinition(name) => {
+                self.start_block();
+                self.push(&format!("[^{name}]: "), self.style());
                 self.after_mark = true;
             }
             Tag::CodeBlock(_) => {
@@ -173,6 +245,7 @@ impl Writer {
                 self.style_with(self.theme.link);
                 self.link = Some(Arc::new(dest_url.into_string()));
             }
+            Tag::Subscript => self.push("~", self.style()),
             // How wide the columns are is known only after the last cell.
             Tag::Table(_) => {
                 self.start_block();
@@ -182,7 +255,7 @@ impl Writer {
         }
     }
 
-    fn end(&mut self, tag: TagEnd) {
+    fn end(&mut self, tag: TagEnd, at: Range<usize>) {
         match tag {
             TagEnd::Paragraph => self.end_line(),
             TagEnd::Heading(_) => {
@@ -193,7 +266,10 @@ impl Writer {
                 self.in_code_block = false;
                 self.finish_line();
             }
-            TagEnd::BlockQuote(_) | TagEnd::Item => self.finish_line(),
+            TagEnd::BlockQuote(_)
+            | TagEnd::Item
+            | TagEnd::HtmlBlock
+            | TagEnd::FootnoteDefinition => self.finish_line(),
             TagEnd::List(_) => {
                 self.lists.pop();
             }
@@ -204,9 +280,17 @@ impl Writer {
                 self.styles.pop();
                 self.link = None;
             }
-            TagEnd::TableCell => self.table.iter_mut().for_each(Table::end_cell),
+            TagEnd::Subscript => self.push("~", self.style()),
+            TagEnd::TableCell => {
+                self.cell_end = at.end;
+                self.table.iter_mut().for_each(Table::end_cell);
+            }
             TagEnd::TableHead | TagEnd::TableRow => {
-                self.table.iter_mut().for_each(Table::end_row);
+                let rest = self.source[self.cell_end..at.end].trim_end();
+                let rest = rest.strip_suffix('|').unwrap_or(rest).trim_end();
+                if let Some(table) = &mut self.table {
+                    table.end_row(rest);
+                }
             }
             TagEnd::Table => {
                 if let Some(table) = self.table.take() {
@@ -215,6 +299,13 @@ impl Writer {
             }
             _ => {}
         }
+    }
+
+    /// Show a part of the source as a paragraph.
+    fn write_paragraph(&mut self, written: Range<usize>) {
+        self.start(Tag::Paragraph);
+        self.push(&self.source[written], self.style());
+        self.end_line();
     }
 
     fn start_item(&mut self) {

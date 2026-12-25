@@ -158,3 +158,44 @@ fn a_wide_table_is_made_to_fit() {
 │ ✅  │ 2 │";
     assert_eq!(shown(15, 9, markdown(source)), expected);
 }
+
+/// Whatever has no look of its own must not vanish: a reader couldn't know that it was there.
+#[test]
+fn what_is_not_drawn_is_shown_as_it_was_written() {
+    for source in [
+        "if $x_1 < \\{y\\}$ then",
+        "$$\n\\frac{a}{b}\n$$",
+        "costs $5 and $6",
+        "as said[^1] before\n\n[^1]: by the source\n\n[^b]: https://b.example",
+        "a Vec<T> and <b>bold</b><!-- note -->",
+        "text\n\n<div>\n  x\n</div>\n\ntext",
+        "- <hr>\n- b",
+        "run --all \"quoted\" ...",
+        "H~2~O, x^2^, ~5~ and [[ -f x ]]",
+        "see ![a *b*](c.png \"d\") and []() and [](e)",
+        "[error]: failed\n\ntext\n\n[note]: x",
+        "- [error]: failed\n- b",
+        "term\n: definition",
+        "[!NOTE]\nbe careful",
+    ] {
+        assert_eq!(shown(60, 20, markdown(source)), source);
+    }
+    assert_eq!(shown(60, 3, markdown("# A {#id}")), "A {#id}");
+    assert_eq!(
+        shown(60, 3, markdown("---\na: b")).lines().last(),
+        Some("a: b")
+    );
+    // An address that a link uses is behind that link.
+    assert_eq!(shown(60, 3, markdown("see [A][a]\n\n[a]: b")), "see A");
+}
+
+#[test]
+fn cells_behind_the_last_column_are_shown_in_it() {
+    let source = "| a | b |\n| - | - |\n| 1 | ls | `wc` |\n| 2 |";
+    let expected = "\
+│ a │ b         │
+├───┼───────────┤
+│ 1 │ ls | `wc` │
+│ 2 │           │";
+    assert_eq!(shown(40, 6, markdown(source)), expected);
+}
