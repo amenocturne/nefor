@@ -308,10 +308,8 @@ do -- it first closes what is in the way
   chat.shows("from: tool-gate")
   chat.hears { kind = "chat.toast", text = "by the way" }
   chat.press("escape")
-  eq({ chat.state.popup, #chat.state.toasts }, { nil, 1 })
-  chat.press("escape")
-  eq(#chat.state.toasts, 0)
-  eq(chat.press("escape", "escape"), { "chat.interrupt" })
+  eq(chat.state.popup, nil)
+  eq(chat.press("escape", "escape"), { "chat.interrupt" }, "a notice isn't in the way")
 end
 
 do -- /stop
@@ -319,6 +317,11 @@ do -- /stop
   local lead = chat.lead()
   eq(chat.sends("/stop"), {})
   lead.starts()
+  eq(chat.sends("/stop"), { "chat.interrupt" })
+  lead.ends("Cancelled")
+  eq(chat.sends("/stop"), {})
+  chat.sends("/compact")
+  lead.compacts("one")
   eq(chat.sends("/stop"), { "chat.interrupt" })
 end
 

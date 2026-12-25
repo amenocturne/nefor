@@ -39,7 +39,7 @@ function commands.new(state) return opening.open(state, "new") end
 
 function commands.quit(state) return quit.now(state) end
 
-function commands.stop(state) return escape.stop_turn(taken(state)) end
+function commands.stop(state) return escape.stop(taken(state)) end
 
 function commands.help(state) return taken(state, { popup = { variant = "help" } }), {} end
 

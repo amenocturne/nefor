@@ -45,9 +45,14 @@ local function stop_everything(state)
   return stopped, effects
 end
 
+-- Without a turn, a prompt can be on its way to the lead, and a compaction can run.
+local function is_idle(state)
+  return not state.awaiting_answer and not state.active_turn_id and not state.entries:find("compacting")
+end
+
 -- What /stop does.
-function M.stop_turn(state)
-  if not state.active_turn_id then return state, {} end
+function M.stop(state)
+  if is_idle(state) then return state, {} end
   return stop_lead(state)
 end
 
@@ -89,7 +94,8 @@ end
 
 -- === One press ===
 
--- Close or leave what is in the way. Returns nothing when nothing is.
+-- Close or leave what is in the way. Returns nothing when nothing is. A notice comes and goes by
+-- itself, so it isn't in the way.
 local function closed_something(state, before)
   local popup = state.popup
   local variant = popup and popup.variant
@@ -102,8 +108,8 @@ local function closed_something(state, before)
     -- The second Esc opened this. A third one means to stop everything.
     if before == 2 then return stop_everything(closed) end
     return M.forget_presses(closed), {}
-  elseif popup or #state.toasts > 0 then
-    return with(state, { popup = NONE, toasts = {} }), {}
+  elseif popup then
+    return with(state, { popup = NONE }), {}
   end
 
   if state.focus == "sidebar" then return with(state, { focus = "prompt" }), {} end
@@ -129,8 +135,7 @@ function M.pressed(_msg, state)
     local timeout = { kind = M.timeout_kind, pressed_ms = now }
     return remember_press(state, now, 1), { common.later(DELAY_MS, timeout) }
   end
-  local idle = not state.awaiting_answer and not state.active_turn_id and not state.entries:find("compacting")
-  if idle then return with(remember_press(state, now, 2), { popup = rewind_picker(state) }), {} end
+  if is_idle(state) then return with(remember_press(state, now, 2), { popup = rewind_picker(state) }), {} end
   local stopped, stop = stop_lead(state)
   return remember_press(stopped, now, 2), stop
 end
