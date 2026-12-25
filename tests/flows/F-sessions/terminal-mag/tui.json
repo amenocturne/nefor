@@ -106,8 +106,8 @@
       "timeout_ms": 5000
     },
     {
-      "kind": "wait_not_text",
-      "text": "unfinished-witness",
+      "kind": "wait_text",
+      "text": "Nefor stopped before this tool returned",
       "timeout_ms": 5000
     },
     {
