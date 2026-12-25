@@ -1,4 +1,5 @@
--- A notice in the lower right corner that slides in, stays for a while and slides out:
+-- A notice in the upper right corner that slides in, stays for a while and slides out. There it
+-- hides neither what is typed nor what is new:
 --
 --   { text, level = "info", "warn" or "error", started_at_ms, ttl_ms }
 --
@@ -55,7 +56,7 @@ function M.view(toasts, now_ms)
   local look = LOOK[toast.level] or LOOK.info
   local line = ("─"):rep(width - 1)
   return tui.anchored {
-    anchor = "bottom_right",
+    anchor = "top_right",
     width = { cells = visible },
     height = { cells = HEIGHT },
     child = tui.column {

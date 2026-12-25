@@ -21,7 +21,7 @@ pub(crate) struct Anchored {
 enum Anchor {
     #[default]
     Center,
-    BottomRight,
+    TopRight,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize)]
@@ -62,7 +62,7 @@ impl Anchored {
         let free = rect.size.minus(self.child.size);
         let (row, col) = match self.anchor {
             Anchor::Center => (free.height / 2, free.width / 2),
-            Anchor::BottomRight => (free.height, free.width),
+            Anchor::TopRight => (0, free.width),
         };
         self.child.draw(rect.part(row, col, self.child.size), out);
     }

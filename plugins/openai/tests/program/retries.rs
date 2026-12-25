@@ -28,6 +28,14 @@ async fn after(changes: Value, answer: Answer) -> (Value, Value) {
         !text.contains("private") && !text.contains("127.0.0.1"),
         "{text}"
     );
+    // The user reads only the end of a long reason, where its cause is.
+    let message = heard[0]["message"].as_str().unwrap();
+    let whole = heard[0]["failure_message"].as_str().unwrap();
+    assert!(
+        !message.is_empty() && !message.contains("source: "),
+        "{message}"
+    );
+    assert!(whole.ends_with(message), "{whole}");
     (heard[0]["category"].clone(), heard[0]["status"].clone())
 }
 
@@ -250,8 +258,7 @@ async fn a_busy_service_gets_all_rounds() {
             "kind": "retry", "phase": phase, "round": round, "max_rounds": 2, "attempt": attempt, "max_attempts": 2,
             "next_round": next_round, "next_attempt": next_attempt, "total_attempts": total, "delay_ms": 0,
             "category": "rate_limit", "status": 429, "failure_message": "HTTP 429 Too Many Requests",
-            "message": format!("rate_limit HTTP 429; round {round}/2 attempt {attempt}/2; \
-                next round {next_round} attempt {next_attempt} in 0ms"),
+            "message": "HTTP 429 Too Many Requests",
         })
     };
     assert_eq!(

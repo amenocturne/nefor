@@ -91,7 +91,7 @@ fn anchored(anchor: &str, size: Value, child: Value) -> Value {
 
 #[test]
 fn anchored_places_its_child() {
-    for (anchor, expected) in [("center", "\n    AB"), ("bottom_right", "\n\n\n        AB")] {
+    for (anchor, expected) in [("center", "\n    AB"), ("top_right", "        AB")] {
         let view = anchored(anchor, json!({}), text("AB"));
         assert_eq!(shown(10, 4, view), expected, "{anchor}");
     }
@@ -107,16 +107,16 @@ fn a_popup_hides_what_is_in_its_rectangle() {
     );
     let sized = json!({"width": {"cells": 4}, "height": {"cells": 2}});
     assert_eq!(
-        over(anchored("bottom_right", sized, text("x"))),
-        "aaaaaaaaaa\nbbbbbbx\ncccccc"
+        over(anchored("top_right", sized, text("x"))),
+        "aaaaaax\nbbbbbb\ncccccccccc"
     );
     let half = json!({"width": {"percent": 50}});
     assert_eq!(
-        over(anchored("bottom_right", half, text("hi there"))),
-        "aaaaaaaaaa\nbbbbbhi\ncccccthere"
+        over(anchored("top_right", half, text("hi there"))),
+        "aaaaahi\nbbbbbthere\ncccccccccc"
     );
     let too_big = json!({"width": {"cells": 100}, "height": {"cells": 100}});
-    assert_eq!(over(anchored("bottom_right", too_big, text("all"))), "all");
+    assert_eq!(over(anchored("top_right", too_big, text("all"))), "all");
 }
 
 #[test]

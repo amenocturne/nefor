@@ -48,7 +48,7 @@ opening.session_control = opening.body.kind
 -- The chat gets the report as it is, and shows of it only what it is for.
 local function check(frame, phase)
   assert(frame.body.kind == provider.event.kind and frame.body.phase == phase)
-  local expected = { id = phase, text = 'safe ' .. phase, level = 'warn', ttl_ms = 1525 }
+  local expected = { id = phase, text = 'Retrying in 1 s: safe ' .. phase, level = 'warn', ttl_ms = 1525 }
   local shown = notices.toast(frame.body)
   for k, v in pairs(expected) do assert(shown[k] == v, k) end
   for k in pairs(shown) do assert(expected[k] ~= nil, 'unexpected field: ' .. k) end
@@ -84,8 +84,7 @@ check(private[2], 'attempt'); check(private[4], 'round')
 for k, v in pairs(legacy.body) do assert(private[3].body[k] == v, k) end
 feed(wrong_source)
 assert(#private == 4)
--- One that says only why it failed, not when it tries again.
-local plain = notices.toast { request_id = 'plain', message = 'HTTP 503', delay_ms = 30000 }
-assert(plain.text == 'Retrying in 30 s: HTTP 503')
-assert(plain.ttl_ms > 30000, 'the notice outlives the wait')
+local long = notices.toast { request_id = 'long', message = 'HTTP 503', delay_ms = 30000 }
+assert(long.text == 'Retrying in 30 s: HTTP 503')
+assert(long.ttl_ms > 30000, 'the notice outlives the wait')
 print('retry_notice: toasts and private live projection passed')

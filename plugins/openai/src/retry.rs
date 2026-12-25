@@ -114,10 +114,9 @@ impl<'a> Attempts<'a> {
         counts["next_round"] = next_round.into();
         counts["next_attempt"] = next_attempt.into();
         counts["delay_ms"] = delay_ms.into();
+        // The user has one line for it, so this is only what began the trouble.
+        counts["message"] = failure.message.rsplit("source: ").next().into();
         counts["failure_message"] = failure.message.into();
-        counts["message"] = format!(
-            "{category}{status}; {place}; next round {next_round} attempt {next_attempt} in {delay_ms}ms"
-        ).into();
         events.send("retry", counts).await;
         tokio::time::sleep(delay).await;
 
