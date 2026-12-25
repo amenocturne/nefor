@@ -12,7 +12,8 @@ impl Service {
     pub(crate) async fn models(&self) -> Result<Value, Value> {
         let failed = |message: String| json!({"message": message});
         let request = self.http.get(format!("{}/v1/models", self.config.base_url));
-        let request = self.with_key(request.timeout(Duration::from_secs(30)));
+        let limit = Duration::from_millis(self.config.retry_policy.short_request_timeout_ms);
+        let request = self.with_key(request.timeout(limit));
         let unreachable = |error: reqwest::Error| failed(format!("request failed: {error}"));
         let response = request.send().await.map_err(unreachable)?;
         let status = response.status().as_u16();

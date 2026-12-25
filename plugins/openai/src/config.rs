@@ -37,6 +37,9 @@ pub(crate) struct RetryPolicy {
     pub(crate) max_delay_ms: u64,
     pub(crate) round_cooldown_ms: u64,
     pub(crate) jitter_bps: u32,
+    pub(crate) connect_timeout_ms: u64,
+    /// For the list of models.
+    pub(crate) short_request_timeout_ms: u64,
     pub(crate) response_headers_timeout_ms: u64,
     /// Longest wait for any data, keep-alive comments included.
     #[serde(default = "five_minutes")]
@@ -67,6 +70,8 @@ fn retry_policy(json: &str) -> Result<RetryPolicy, String> {
         return Err("`initial_delay_ms` is longer than `max_delay_ms`".into());
     }
     let timeouts = [
+        policy.connect_timeout_ms,
+        policy.short_request_timeout_ms,
         policy.response_headers_timeout_ms,
         policy.stream_idle_timeout_ms,
         policy.stream_event_timeout_ms,

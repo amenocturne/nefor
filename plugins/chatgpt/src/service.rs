@@ -16,17 +16,16 @@ use crate::config::Config;
 use crate::known;
 use crate::login::Tokens;
 
-/// For the short requests: the models, the limits, the web.
-pub(crate) const SHORT: Duration = Duration::from_secs(120);
-
-const LONGEST_RETRY_AFTER: Duration = Duration::from_secs(30);
-
 pub(crate) struct Service {
     http: reqwest::Client,
     pub(crate) base_url: String,
     installation: String,
     pub(crate) headers_within: Duration,
     pub(crate) event_within: Duration,
+    /// For the short requests: the models, the limits, the web.
+    pub(crate) short_within: Duration,
+    /// Between two attempts.
+    pub(crate) longest_delay_ms: u64,
 }
 
 /// Why there is no answer.
@@ -113,8 +112,7 @@ impl Failure {
         Self {
             status: Some(code),
             passing: is_transient_status(code) && !signals_terminal_quota_denial(code, &body),
-            retry_after: retry_after
-                .map(|seconds| Duration::from_secs(seconds).min(LONGEST_RETRY_AFTER)),
+            retry_after: retry_after.map(Duration::from_secs),
             body,
             ..failure
         }
@@ -148,6 +146,8 @@ impl Service {
             installation: installation(folder)?,
             headers_within: config.response_headers_timeout_ms,
             event_within: config.stream_idle_timeout_ms,
+            short_within: config.short_request_timeout_ms,
+            longest_delay_ms: config.max_delay_ms,
         })
     }
 
@@ -183,7 +183,7 @@ impl Service {
         accept: &str,
     ) -> Result<Value, Failure> {
         let request = self.request(Method::GET, url, login, accept);
-        json(request, SHORT).await
+        json(request, self.short_within).await
     }
 
     pub(crate) async fn post(

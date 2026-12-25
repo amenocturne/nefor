@@ -59,7 +59,7 @@ use `arguments = { "--auth-header", "Its-Header" }`.
 
 `retry` of `start` says when to try again; the example agent's
 [`config/providers.lua`](../../examples/nefor-agent/config/providers.lua) has every field with
-its meaning. Without it, a request is tried twice.
+its meaning, also how long to wait for the service. Without it, a request is tried twice.
 
 - A request is tried again when the connection fails, for HTTP 429 and 5xx, and when the answer
   breaks off: the stream ends or goes silent before there is a `finish_reason`, or has an error

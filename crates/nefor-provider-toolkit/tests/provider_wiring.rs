@@ -8,6 +8,6 @@ fn every_provider_client_is_built_through_shared_trust() {
     ]
     .concat();
     assert!(!sources.contains("Client::new()") && !sources.contains("Client::builder()"));
-    let shared = sources.matches("nefor_provider_toolkit::http::client()");
+    let shared = sources.matches("nefor_provider_toolkit::http::client(");
     assert_eq!(shared.count(), 3);
 }

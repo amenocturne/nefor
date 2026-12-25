@@ -63,13 +63,16 @@ service had finished by then counts, and what was only half there doesn't:
 Tool calls are passed on only at the end of an answer, so no tool runs twice.
 
 It tries until it succeeds or is cancelled. The wait between two attempts grows, by chance
-between nothing and a limit, up to 30 seconds. A `Retry-After` makes it longer, up to the
+between nothing and a limit, up to `max_delay_ms` (default 30000). A `Retry-After` makes it longer, up to the
 same limit. `compact` gives up after five minutes.
 
 - `response_headers_timeout_ms` (default 120000) is how long the headers may take, and with
   an HTTP error, the whole answer.
 - `stream_idle_timeout_ms` (default 300000, as in Codex) is how long the service may be
   silent between two events. SSE comments are not events.
+- `connect_timeout_ms` (default 10000) is how long a connection may take.
+- `short_request_timeout_ms` (default 120000) is how long the models, the limits and a look at
+  the web may take, each as a whole.
 
 `retry` has a `message` that is safe to show and to log. `error` can quote the service.
 

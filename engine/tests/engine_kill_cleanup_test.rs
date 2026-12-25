@@ -180,7 +180,7 @@ error("a mistake")
 #[test]
 fn plugins_exit_when_their_output_is_gone_though_stdin_stays_open() {
     let temp = tempfile::tempdir().unwrap();
-    let retry = r#"{"max_attempts":1,"max_rounds":1,"backoff_multiplier":2,"initial_delay_ms":1,"max_delay_ms":1,"round_cooldown_ms":1,"jitter_bps":0,"response_headers_timeout_ms":1000}"#;
+    let retry = r#"{"max_attempts":1,"max_rounds":1,"backoff_multiplier":2,"initial_delay_ms":1,"max_delay_ms":1,"round_cooldown_ms":1,"jitter_bps":0,"connect_timeout_ms":1000,"response_headers_timeout_ms":1000,"short_request_timeout_ms":1000}"#;
     let url = "http://127.0.0.1:1";
     let limits = [
         "--read-file-max-bytes=1024",

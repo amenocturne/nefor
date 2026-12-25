@@ -27,6 +27,18 @@ pub(crate) struct Config {
     #[arg(long, default_value = "300000", value_parser = milliseconds)]
     pub(crate) stream_idle_timeout_ms: Duration,
 
+    /// The longest wait for a connection.
+    #[arg(long, default_value = "10000", value_parser = milliseconds)]
+    pub(crate) connect_timeout_ms: Duration,
+
+    /// The longest wait for a whole answer to a short request: the models, the limits, the web.
+    #[arg(long, default_value = "120000", value_parser = milliseconds)]
+    pub(crate) short_request_timeout_ms: Duration,
+
+    /// The longest wait between two attempts, also when the service asks for a longer one.
+    #[arg(long, default_value = "30000")]
+    pub(crate) max_delay_ms: u64,
+
     /// Where a test signs in. No browser opens then, and any port will do.
     #[arg(long, hide = true, global = true)]
     pub(crate) issuer: Option<String>,

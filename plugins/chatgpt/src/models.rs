@@ -45,7 +45,7 @@ pub(crate) async fn reply(provider: &Provider) -> Result<Value, Failure> {
     if !provider.account.is_connected() {
         return Ok(listed(&[]));
     }
-    let mut retries = Retries::for_minutes();
+    let mut retries = Retries::for_minutes(provider.service.longest_delay_ms);
     let list = loop {
         let login = provider.account.login().await?;
         let url = format!(

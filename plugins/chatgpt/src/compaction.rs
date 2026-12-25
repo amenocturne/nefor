@@ -16,7 +16,7 @@ pub(crate) async fn reply(
 ) -> Result<Value, Failure> {
     let mut request = Request::read(provider, asked)?;
     let mut turn = Turn::new(&request.conversation);
-    let mut retries = Retries::for_minutes();
+    let mut retries = Retries::for_minutes(provider.service.longest_delay_ms);
     let mut attempt = 0;
     loop {
         let failure = match checkpoint(provider, &mut request, &mut turn).await {

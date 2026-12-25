@@ -18,8 +18,8 @@ pub(crate) struct Retries {
 
 impl Retries {
     /// For the model list and to shorten a conversation.
-    pub(crate) fn for_minutes() -> Self {
-        Self::new(300, 1_000, 30_000)
+    pub(crate) fn for_minutes(longest_ms: u64) -> Self {
+        Self::new(300, 1_000, longest_ms)
     }
 
     /// For a token refresh.
@@ -32,7 +32,7 @@ impl Retries {
             started: Instant::now(),
             attempt: 0,
             within: Duration::from_secs(seconds),
-            first_ms,
+            first_ms: first_ms.min(longest_ms),
             longest_ms,
         }
     }
@@ -52,10 +52,11 @@ impl Retries {
 
 /// For an answer, which is asked for until it comes. A random delay up to a limit that
 /// doubles.
-pub(crate) fn delay_of_answer(attempt: u32, failure: &Failure) -> Duration {
-    let limit = (200_u64 << (attempt - 1).min(16)).min(30_000);
+pub(crate) fn delay_of_answer(attempt: u32, failure: &Failure, longest_ms: u64) -> Duration {
+    let limit = (200_u64 << (attempt - 1).min(16)).min(longest_ms);
     let own = Duration::from_millis(rand::thread_rng().gen_range(0..=limit));
-    own.max(failure.retry_after.unwrap_or_default())
+    let longest = Duration::from_millis(longest_ms);
+    own.max(failure.retry_after.unwrap_or_default().min(longest))
 }
 
 /// What whoever asked is told of it.

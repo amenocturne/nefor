@@ -61,16 +61,16 @@ async fn main() {
     start_logging();
     let config = Config::parse();
     let result = match config.command {
-        Some(Command::Login) => login(config.issuer).await,
+        Some(Command::Login) => login(config).await,
         None => run(config).await,
     };
     exit("chatgpt-provider", result);
 }
 
-async fn login(issuer: Option<String>) -> Result<(), Box<dyn Error>> {
+async fn login(config: Config) -> Result<(), Box<dyn Error>> {
     let file = login::folder()?.join(login::FILE);
-    let http = nefor_provider_toolkit::http::client()?;
-    let tokens = OAuth::new(http, issuer).sign_in().await?;
+    let http = nefor_provider_toolkit::http::client(config.connect_timeout_ms)?;
+    let tokens = OAuth::new(http, config.issuer).sign_in().await?;
     Login::new(tokens).save(&file)?;
     eprintln!("login complete; it is saved in {}", file.display());
     Ok(())
@@ -80,7 +80,7 @@ async fn run(config: Config) -> Result<(), Box<dyn Error>> {
     let mut program = Program::start().await?;
 
     let folder = login::folder()?;
-    let http = nefor_provider_toolkit::http::client()?;
+    let http = nefor_provider_toolkit::http::client(config.connect_timeout_ms)?;
     let events = program.events();
     let oauth = OAuth::new(http.clone(), config.issuer.clone());
     let provider = Arc::new(Provider {

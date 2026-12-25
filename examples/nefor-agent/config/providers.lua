@@ -22,6 +22,7 @@ local retry = {
   max_delay_ms = 30000,       -- up to this
   round_cooldown_ms = 60000,  -- the break between two rounds
   jitter_bps = 1000,          -- how much a wait may differ, in hundredths of a percent
+  connect_timeout_ms = 10000,           -- until there is a connection
   response_headers_timeout_ms = 120000, -- until the answer begins
   -- The longest silence in an answer. A model that thinks for longer still sends
   -- something to say so.
@@ -29,6 +30,7 @@ local retry = {
   -- The longest time with only such signs of life. OpenRouter sends them also when the
   -- service behind it has stopped answering, and names no limit. This one is ours.
   stream_event_timeout_ms = 900000,
+  short_request_timeout_ms = 30000, -- for the list of models, after which /model says why not
 }
 
 return {
@@ -38,7 +40,13 @@ return {
     mock_script = os.getenv("NEFOR_MOCK_PROVIDER_SCRIPT") or "mock-provider/init.lua" },
   { name = "chatgpt", kind = "chatgpt", enable = "NEFOR_ENABLE_CHATGPT",
     response_headers_timeout_ms = retry.response_headers_timeout_ms,
-    stream_idle_timeout_ms = retry.stream_idle_timeout_ms },
+    stream_idle_timeout_ms = retry.stream_idle_timeout_ms,
+    connect_timeout_ms = retry.connect_timeout_ms,
+    -- For the list of models, what is left of the plan, and one look at the web, after which
+    -- the agent reads that it failed.
+    short_request_timeout_ms = 120000,
+    -- Between two attempts, also when ChatGPT asks for a longer wait.
+    max_delay_ms = retry.max_delay_ms },
   { name = "openrouter", kind = "openai", enable = "NEFOR_ENABLE_OPENROUTER",
     base_url = "https://openrouter.ai/api",
     -- It says what each answer costs. The status line and /usage show the sum. (What is

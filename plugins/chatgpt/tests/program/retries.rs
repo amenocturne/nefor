@@ -382,7 +382,7 @@ async fn an_effort_that_the_model_refuses_fails_with_a_code() {
 
 #[tokio::test]
 async fn it_waits_as_long_as_the_service_wants_but_not_for_ever() {
-    let mut program = Program::start().await;
+    let mut program = Program::start_with(&["--max-delay-ms", "2000"]).await;
     let started = Instant::now();
     let answers = [busy_until(1), says("x")];
     let (_, heard) = program.converse(json!({}), &answers).await;
@@ -391,7 +391,20 @@ async fn it_waits_as_long_as_the_service_wants_but_not_for_ever() {
 
     program.ask("1", json!({})).await;
     program.service.answer(&[busy_until(3600)]).await;
-    assert_eq!(program.hear().await["delay_ms"], 30_000);
+    assert_eq!(program.hear().await["delay_ms"], 2000);
+}
+
+#[tokio::test]
+async fn a_short_request_gives_up_when_no_answer_comes() {
+    let mut program = Program::start_with(&["--short-request-timeout-ms", "200"]).await;
+    program.request("limits.read", "1", json!({})).await;
+    let _still_open = program.service.asked().await;
+    let failed = program.last().await;
+    let message = failed["message"].as_str().unwrap();
+    assert!(
+        message.starts_with("timed out sending the request"),
+        "{failed}"
+    );
 }
 
 /// Clients that failed together must not come back together.
@@ -508,10 +521,21 @@ async fn a_timeout_that_ends_every_request_is_refused() {
     let help = crate::program::spawn(command.arg("--help"));
     let help = help.wait_with_output().await.unwrap();
     let help = String::from_utf8(help.stdout).unwrap();
-    for usual in ["https://chatgpt.com/backend-api/codex", "120000", "300000"] {
+    for usual in [
+        "https://chatgpt.com/backend-api/codex",
+        "10000",
+        "30000",
+        "120000",
+        "300000",
+    ] {
         assert!(help.contains(&format!("[default: {usual}]")), "{help}");
     }
-    for option in ["--response-headers-timeout-ms", "--stream-idle-timeout-ms"] {
+    for option in [
+        "--response-headers-timeout-ms",
+        "--stream-idle-timeout-ms",
+        "--connect-timeout-ms",
+        "--short-request-timeout-ms",
+    ] {
         for value in ["0", "soon"] {
             let mut command = crate::program::command("http://localhost", &folder);
             let mut child = crate::program::spawn(command.args([option, value]));

@@ -4,7 +4,7 @@ use nefor_provider_toolkit::refusal::snippet;
 use serde_json::{json, Value};
 
 use crate::response::session_id;
-use crate::service::{Failure, SHORT};
+use crate::service::Failure;
 use crate::{known, text, Provider};
 
 pub(crate) async fn reply(provider: &Provider, asked: &Value) -> Result<Value, Failure> {
@@ -22,7 +22,9 @@ pub(crate) async fn reply(provider: &Provider, asked: &Value) -> Result<Value, F
     });
     let login = provider.account.login().await?;
     let service = &provider.service;
-    let found = service.post("alpha/search", &login, &body, SHORT).await?;
+    let found = service
+        .post("alpha/search", &login, &body, service.short_within)
+        .await?;
     if !found["output"].is_string() {
         let said = snippet(&found.to_string());
         return Err(format!("the service could not look at the web: {said}").into());

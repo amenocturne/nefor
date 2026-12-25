@@ -131,7 +131,7 @@ async fn answer(
         } else if let Some(Value::Array(input)) = request.body.get_mut("input") {
             input.extend(finished);
         }
-        let delay = delay_of_answer(attempt, &failure);
+        let delay = delay_of_answer(attempt, &failure, provider.service.longest_delay_ms);
         events.send("retry", told(attempt, delay, &failure)).await;
         answer.say_again(events).await;
         tokio::time::sleep(delay).await;

@@ -366,6 +366,8 @@ async fn a_policy_that_makes_no_sense_is_refused() {
         json!({"backoff_multiplier": 0.5}),
         json!({"initial_delay_ms": 1}),
         json!({"response_headers_timeout_ms": 0}),
+        json!({"connect_timeout_ms": 0}),
+        json!({"short_request_timeout_ms": 0}),
         json!({"stream_idle_timeout_ms": 0}),
         json!({"max_attempt": 3}),
     ] {

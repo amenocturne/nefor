@@ -4,8 +4,6 @@ use reqwest::{Certificate, Client, ClientBuilder};
 use rustls_native_certs::CertificateResult;
 use rustls_pki_types::CertificateDer;
 
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
-
 #[derive(Debug, thiserror::Error)]
 pub enum ProviderHttpError {
     #[error("native system trust store contained no usable certificates: {errors}")]
@@ -61,8 +59,9 @@ pub fn client_builder() -> Result<(ClientBuilder, NativeRootReport), ProviderHtt
     builder_from_native_roots(rustls_native_certs::load_native_certs())
 }
 
-/// The HTTP client a provider asks its service with.
-pub fn client() -> Result<Client, ProviderHttpError> {
+/// The HTTP client a provider asks its service with. It gives up connecting after
+/// `connect_within`.
+pub fn client(connect_within: Duration) -> Result<Client, ProviderHttpError> {
     let (builder, roots) = client_builder()?;
     tracing::info!(
         native_roots = roots.loaded,
@@ -70,7 +69,7 @@ pub fn client() -> Result<Client, ProviderHttpError> {
         "provider HTTPS trust initialized"
     );
     builder
-        .connect_timeout(CONNECT_TIMEOUT)
+        .connect_timeout(connect_within)
         .build()
         .map_err(ProviderHttpError::ClientBuild)
 }

@@ -267,17 +267,23 @@ async fn an_answer_that_went_wrong_is_a_failure() {
     }
 }
 
+#[tokio::test]
+async fn a_list_of_models_that_never_comes_is_given_up() {
+    let quick = json!({"short_request_timeout_ms": 200});
+    let listed = models_of(quick, Answer::Stuck(String::new())).await;
+    assert_eq!(listed["kind"], "models.failed");
+}
+
 async fn models(answer: String) -> Value {
-    let mut program = Program::start().await;
+    models_of(json!({}), Answer::Whole(answer)).await
+}
+
+async fn models_of(changes: Value, answer: Answer) -> Value {
+    let mut program = Program::start_with(changes, &[]).await;
     program
         .say(json!({"kind": "models.list", "request_id": "7"}))
         .await;
-    program
-        .service
-        .asked()
-        .await
-        .answer(&Answer::Whole(answer))
-        .await;
+    program.service.asked().await.answer(&answer).await;
     let mut listed = program.hear().await;
     assert_eq!(
         listed.as_object_mut().unwrap().remove("request_id"),

@@ -61,6 +61,8 @@ local default_retry = {
   max_delay_ms = 500,
   round_cooldown_ms = 0,
   jitter_bps = 0,
+  connect_timeout_ms = 10000,
+  short_request_timeout_ms = 30000,
   response_headers_timeout_ms = 120000,
 }
 
@@ -134,7 +136,7 @@ end
 --   base_url     where the service is
 --   model        for requests that name none
 --   key          what the service knows you by, if it wants one
---   retry        when to try again (the example agent explains them in config/providers.lua)
+--   retry        when to try again, and how long to wait (the example agent explains them in config/providers.lua)
 --   name         kept with what a model returns of its thinking: only a client with the same
 --                name gives it back to the model
 --   program      where the program is, if not in this checkout's target folder

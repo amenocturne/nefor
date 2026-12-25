@@ -67,6 +67,7 @@ local function what_start_was_given_reaches_the_program()
   local client, children = start {
     name = "mine", program = "/bin/chatgpt", token = "sesame", arguments = { "--more" },
     base_url = "http://localhost", response_headers_timeout_ms = 5, stream_idle_timeout_ms = 6,
+    connect_timeout_ms = 7, short_request_timeout_ms = 8, max_delay_ms = 9,
     on_ready = function() ready = ready + 1 end,
     on_account = function(account) heard.account = account end,
     on_limits = function(limits) heard.limits = limits end,
@@ -78,7 +79,7 @@ local function what_start_was_given_reaches_the_program()
   local command = " " .. table.concat(child.command, " ") .. " "
   assert(child.command[1] == "/bin/chatgpt" and child.command[#child.command] == "--more")
   for _, part in ipairs { "--name mine", "--base-url http://localhost", "--response-headers-timeout-ms 5",
-    "--stream-idle-timeout-ms 6" } do assert(command:find(" " .. part .. " ", 1, true), command) end
+    "--stream-idle-timeout-ms 6", "--connect-timeout-ms 7", "--short-request-timeout-ms 8", "--max-delay-ms 9" } do assert(command:find(" " .. part .. " ", 1, true), command) end
   assert(child.sent[1].kind == "token.set" and child.sent[1].token == "sesame")
 
   child.stdout { ready = true }

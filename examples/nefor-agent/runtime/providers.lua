@@ -12,7 +12,8 @@ local M = {}
 local KINDS = {
   mock = { needs = "mock_script" },
   chatgpt = { binary = "chatgpt-provider",
-    fields = { "base_url", "response_headers_timeout_ms", "stream_idle_timeout_ms", "extra_args" } },
+    fields = { "base_url", "response_headers_timeout_ms", "stream_idle_timeout_ms", "connect_timeout_ms",
+      "short_request_timeout_ms", "max_delay_ms", "extra_args" } },
   openai = { binary = "openai-provider", needs = "base_url",
     fields = { "static_token", "reports_cost", "transport_retry", "model", "extra_args" } },
 }
@@ -192,6 +193,9 @@ function make.chatgpt(provider, program, agent, opts)
       name = provider.name, base_url = provider.base_url, program = program, arguments = provider.extra_args,
       response_headers_timeout_ms = provider.response_headers_timeout_ms,
       stream_idle_timeout_ms = provider.stream_idle_timeout_ms,
+      connect_timeout_ms = provider.connect_timeout_ms,
+      short_request_timeout_ms = provider.short_request_timeout_ms,
+      max_delay_ms = provider.max_delay_ms,
       on_account = hooks.on_account, on_limits = hooks.on_limits,
       on_ready = hooks.on_ready, on_stderr = hooks.on_stderr, on_exit = hooks.on_exit,
     }

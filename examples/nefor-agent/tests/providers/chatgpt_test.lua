@@ -32,7 +32,7 @@ local warnings = {}
 nefor.log.warn = function(message, fields) table.insert(warnings, { message = message, fields = fields }) end
 
 local entry = { name = "plan", kind = "chatgpt", base_url = "http://localhost", response_headers_timeout_ms = 5,
-  stream_idle_timeout_ms = 6, extra_args = { "--more" } }
+  stream_idle_timeout_ms = 6, connect_timeout_ms = 7, short_request_timeout_ms = 8, max_delay_ms = 9, extra_args = { "--more" } }
 local actor = assert(require("runtime.providers").actors({ entry }, {
   binaries = { ["chatgpt-provider"] = "/bin/chatgpt-provider" }, tool_gate = "gate",
   settings = { provider = "plan", compaction_policy = { kind = "Thresholds" } },
@@ -61,6 +61,7 @@ end
 tell(conversation.opened { conversation_id = "talk", run_id = "lead", principal = "lead", system = "" })
 assert(given.name == "plan" and given.base_url == "http://localhost" and given.program == "/bin/chatgpt-provider")
 assert(given.response_headers_timeout_ms == 5 and given.stream_idle_timeout_ms == 6 and given.arguments == entry.extra_args)
+assert(given.connect_timeout_ms == 7 and given.short_request_timeout_ms == 8 and given.max_delay_ms == 9)
 given.on_ready()
 assert(said()[1].kind == "plan.hello")
 given.on_account { state = "login_required" }

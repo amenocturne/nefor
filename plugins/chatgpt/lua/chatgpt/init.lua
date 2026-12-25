@@ -113,6 +113,9 @@ local function command(options, name)
     ["--base-url"] = options.base_url,
     ["--response-headers-timeout-ms"] = options.response_headers_timeout_ms,
     ["--stream-idle-timeout-ms"] = options.stream_idle_timeout_ms,
+    ["--connect-timeout-ms"] = options.connect_timeout_ms,
+    ["--short-request-timeout-ms"] = options.short_request_timeout_ms,
+    ["--max-delay-ms"] = options.max_delay_ms,
   } do
     argv[#argv + 1], argv[#argv + 2] = flag, tostring(value)
   end
@@ -182,6 +185,9 @@ end
 --   base_url             where the service is, if not at chatgpt.com
 --   response_headers_timeout_ms, stream_idle_timeout_ms
 --                        how long the service may be silent before a request is tried again
+--   connect_timeout_ms, short_request_timeout_ms, max_delay_ms
+--                        how long to wait for a connection, for the answer to `models`,
+--                        `limits` or a look at the web, and at most between two attempts
 --   name                 kept with what a model returns: only a client with the same name gives
 --                        it back to the model
 --   program              where the program is, if not in this checkout's target folder

@@ -62,7 +62,9 @@ impl Failure {
 impl Service {
     pub(crate) fn new(config: Config) -> Result<Self, ProviderHttpError> {
         Ok(Self {
-            http: nefor_provider_toolkit::http::client()?,
+            http: nefor_provider_toolkit::http::client(Duration::from_millis(
+                config.retry_policy.connect_timeout_ms,
+            ))?,
             config: Arc::new(config),
             key: None,
         })

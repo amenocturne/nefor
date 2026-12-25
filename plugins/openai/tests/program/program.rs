@@ -23,7 +23,7 @@ pub(crate) struct Program {
 pub(crate) fn policy(changes: Value) -> Value {
     let mut policy = json!({"max_attempts": 3, "max_rounds": 2, "backoff_multiplier": 2,
         "initial_delay_ms": 0, "max_delay_ms": 0, "round_cooldown_ms": 0, "jitter_bps": 0,
-        "response_headers_timeout_ms": 5000});
+        "connect_timeout_ms": 5000, "response_headers_timeout_ms": 5000, "short_request_timeout_ms": 5000});
     merge(&mut policy, changes);
     policy
 }
