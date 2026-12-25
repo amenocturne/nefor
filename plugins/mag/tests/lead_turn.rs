@@ -45,7 +45,6 @@ fn gate_specs(lua: &mlua::Lua) -> Vec<Value> {
             if not definition.workflow_only then
               local spec = definition.spec()
               spec.owner, spec.context = source.name, nil
-              spec.execution = spec.execution or { kind = 'routed' }
               specs[#specs + 1] = spec
             end
           end

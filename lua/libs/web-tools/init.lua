@@ -128,7 +128,7 @@ local function definitions(run, cancel)
   for i, spec in ipairs(descriptions()) do
     defined[i] = tool.define {
       name = spec.name, description = spec.description .. CITATIONS,
-      parameters = spec.parameters, display = spec.display, execution = { kind = "routed" },
+      parameters = spec.parameters, display = spec.display,
       permission = "ReadOnly", approval = { ReadOnly = SAFE, Default = SAFE }, prepare = tool.nothing,
       execute = function(args, call) run(spec.name, args, call) end,
       cancel = cancel,

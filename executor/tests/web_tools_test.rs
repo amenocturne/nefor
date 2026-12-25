@@ -75,7 +75,7 @@ fn lua_with_tools() -> Lua {
 }
 
 #[test]
-fn advertises_six_routed_read_tools_with_closed_schemas_and_content_results() {
+fn advertises_six_read_tools_with_closed_schemas_and_content_results() {
     let lua = lua_with_tools();
     lua.load(
         r#"
@@ -91,7 +91,6 @@ fn advertises_six_routed_read_tools_with_closed_schemas_and_content_results() {
           assert(expected[tool.name], "unexpected tool " .. tostring(tool.name))
           expected[tool.name] = nil
           assert(tool.access == nil)
-          assert(tool.execution.kind == "routed" and tool.execution.provider == nil)
           assert(tool.parameters.type == "object")
           assert(tool.parameters.additionalProperties == false)
           assert(type(tool.parameters.required) == "table")
@@ -129,7 +128,7 @@ fn advertises_six_routed_read_tools_with_closed_schemas_and_content_results() {
         "#,
     )
     .exec()
-    .expect("validate routed descriptors");
+    .expect("validate descriptors");
 }
 
 #[test]

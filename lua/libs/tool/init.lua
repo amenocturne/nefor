@@ -28,7 +28,6 @@
 --     validate = function(args) end,
 --     cancel = function(call) end,      -- stops a call that runs
 --     context = { folders = { ... } },  -- which arguments name folders, for the gate
---     execution = { kind = "routed" },  -- who runs it, for the gate
 --     workflow_only = true,             -- only for nodes of workflows, not for agents
 --   }
 --

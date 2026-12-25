@@ -35,12 +35,10 @@ impl Gate {
     pub(crate) fn with_tools(arguments: &[&str]) -> Self {
         let mut gate = Self::new(arguments);
         let step = with(tool("run_step"), "workflow_only", json!(true));
-        let search = with(tool("web_search"), "execution", native("chatgpt"));
         for (source, tools) in [
             ("files", json!([tool("write_file"), tool("read_file")])),
             ("lead-workflow", json!([tool("mag-apply")])),
             ("steps", json!([step])),
-            ("chatgpt", json!([search])),
         ] {
             assert_eq!(gate.advertise(source, tools)["kind"], "tool.register");
         }
@@ -144,11 +142,6 @@ pub(crate) fn mode_changed(mode: &str) -> Value {
 
 pub(crate) fn tool(name: &str) -> Value {
     json!({"name": name, "description": "", "parameters": {}, "display": {"compact": {}}})
-}
-
-/// The `execution` of a tool that a provider runs itself.
-pub(crate) fn native(provider: &str) -> Value {
-    json!({"kind": "provider_native", "provider": provider})
 }
 
 pub(crate) fn with(mut body: Value, field: &str, value: Value) -> Value {

@@ -115,7 +115,7 @@ do
   local settings = {
     model = "m", reasoning_effort = "high", notice_id = "notice", epoch_id = "epoch",
     provider_options = { service_tier = "fast", nested = { retained = true } }, tools = json.decode "[]", output_schema = schema,
-    tool_specs = { { name = "write_output", description = "draft", parameters = schema, execution = { kind = "routed" } } },
+    tool_specs = { { name = "write_output", description = "draft", parameters = schema } },
   }
   local request = T.domain.copy(settings)
   request.request_id, request.conversation_id, request.context_watermark = "r", "c", bus.state("c").last_sequence

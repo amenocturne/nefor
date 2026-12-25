@@ -25,7 +25,7 @@ function M.request_tool_specs(names, registered, tool_specs, policy)
       defined[name] = true
       specs[#specs + 1] = json_data.copy {
         name = name, owner = spec.owner, description = spec.description .. "\n\n" .. text,
-        parameters = spec.parameters, execution = spec.execution,
+        parameters = spec.parameters,
       }
     end
   end

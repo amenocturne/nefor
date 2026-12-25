@@ -2,7 +2,7 @@
 
 use serde_json::{json, Value};
 
-use crate::gate::{error, invoke, native, tool, with, Gate};
+use crate::gate::{error, invoke, tool, with, Gate};
 
 fn names(registered: &Value) -> Vec<&str> {
     let tools = registered["tools"].as_array().unwrap().iter();
@@ -17,10 +17,7 @@ fn a_list_says_who_has_a_tool_and_keeps_workflow_steps_apart() {
     // What the gate doesn't know isn't published.
     let private = with(tool("read_file"), "context", json!({"folders": ["path"]}));
     let described = descriptions(json!({"ReadOnly": "No."}));
-    let published = |name| {
-        let tool = with(tool(name), "owner", json!("files"));
-        with(tool, "execution", json!({"kind": "routed"}))
-    };
+    let published = |name| with(tool(name), "owner", json!("files"));
     let described_published = with(
         published("write_file"),
         "policy_descriptions",
@@ -35,9 +32,8 @@ fn a_list_says_who_has_a_tool_and_keeps_workflow_steps_apart() {
         })
     );
 
-    let search = with(tool("web_search"), "execution", native("chatgpt"));
-    let registered = gate.advertise("chatgpt", json!([search]));
-    assert_eq!(registered["tools"][1]["execution"], native("chatgpt"));
+    let registered = gate.advertise("chatgpt", json!([tool("web_search")]));
+    assert_eq!(registered["tools"][1]["owner"], "chatgpt");
 
     // A new list of a source replaces its old one, and no other.
     let least = json!([{"name": "least", "display": {}}, descriptions(json!({}))]);
@@ -47,7 +43,7 @@ fn a_list_says_who_has_a_tool_and_keeps_workflow_steps_apart() {
     assert_eq!(
         replaced["tools"][0],
         json!({"name": "least", "owner": "files", "description": "", "parameters": {},
-            "display": {}, "execution": {"kind": "routed"}})
+            "display": {}})
     );
     assert!(replaced["tools"][2].get("policy_descriptions").is_none());
     assert_eq!(names(&gate.advertise("files", json!([]))), ["web_search"]);
@@ -86,16 +82,6 @@ fn a_list_with_a_mistake_is_reported_and_changes_nothing() {
         let tools = json!([tool("fine"), with(tool("x"), field, value)]);
         refused("files", tools, message);
     };
-    for execution in [
-        json!("routed"),
-        json!({"kind": "future"}),
-        json!({"kind": "routed", "provider": "files"}),
-        json!({"kind": "provider_native"}),
-        native("other"),
-    ] {
-        let message = r#"invalid execution for x: it must be {"kind":"routed"} or {"kind":"provider_native","provider":"files"}"#;
-        refused("execution", execution, message);
-    }
     for descriptions in [
         json!("text"),
         json!({"Rules": "x"}),
@@ -108,12 +94,6 @@ fn a_list_with_a_mistake_is_reported_and_changes_nothing() {
         let message = "workflow_only for `x` must be true when present";
         refused("workflow_only", value, message);
     }
-    let step = with(tool("x"), "workflow_only", json!(true));
-    let native_step = with(step, "execution", native("files"));
-    assert_eq!(
-        gate.advertise("files", json!([native_step]))["message"],
-        "workflow_only tool `x` must use routed execution"
-    );
 }
 
 /// The caller learns which tools it can call, in the order its model was offered them, and
@@ -131,7 +111,7 @@ fn a_tool_the_caller_cannot_use_is_refused_before_anyone_hears_of_the_call() {
         let mut unknown = |name: &str, says: Value, rest: &str| {
             refused(name, says, &format!("unknown tool `{name}`; {rest}"));
         };
-        let all = "available tools: mag-apply, read_file, web_search, write_file";
+        let all = "available tools: mag-apply, read_file, write_file";
         unknown("bash", json!({}), all);
         unknown("run_step", json!({}), all);
         // Nobody advertises `bash`, so the model was never offered it.
@@ -150,10 +130,6 @@ fn a_tool_the_caller_cannot_use_is_refused_before_anyone_hears_of_the_call() {
             );
         }
 
-        for says in [json!({}), json!({"allowlist": ["web_search"]})] {
-            let message = "tool `web_search` is provider-native to `chatgpt` and cannot be invoked through tool-gate";
-            refused("web_search", says, message);
-        }
         for (field, value) in [
             ("allowlist", json!(["read_file", 7])),
             ("allowlist", json!("read_file")),

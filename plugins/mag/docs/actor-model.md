@@ -89,11 +89,10 @@ arrival ID to the calls, a `nefor.tools.ToolCalls` (a model's are inside its
 
 That entry carries `conversation_id` and `tool_call_id`. It identifies a call,
 not a durable result: the inspector reads the text from that conversation, if
-there is one. Standalone calls have no conversation reference;
-provider-native and request-local settlements do not become executor slots.
-An inbox passes the handle on inside its own decision, so an inspector finds
-the same slots there. No arrival contains the final allocated text used for
-display.
+there is one. Standalone calls have no conversation reference; request-local
+settlements do not become executor slots. An inbox passes the handle on inside
+its own decision, so an inspector finds the same slots there. No arrival
+contains the final allocated text used for display.
 - `mag.diagnostic { run_id, from, diagnostic }` carries serializable domain
   diagnostics such as validation failures or process exit facts. Diagnostics
   describe what happened; they do not prescribe a view.

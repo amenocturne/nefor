@@ -23,9 +23,6 @@ struct Tool {
 enum Caller {
     /// An agent, through the gate.
     Agent,
-    /// The provider that advertised it, and runs it too. It is published, and
-    /// never called through the gate.
-    Provider,
     /// A declared workflow. No agent is offered it.
     Workflow,
 }
@@ -118,13 +115,7 @@ impl Registry {
         let Some(tool) = tool else {
             return Err(self.unknown_tool(name, allowlist, request_local));
         };
-        let source = &tool.source;
-        if tool.caller == Caller::Provider {
-            return Err(format!(
-                "tool `{name}` is provider-native to `{source}` and cannot be invoked through tool-gate"
-            ));
-        }
-        Ok(source)
+        Ok(&tool.source)
     }
 
     /// Names the tools in the order the caller's model was offered them.
@@ -165,23 +156,9 @@ impl Tool {
         let display = value
             .get("display")
             .ok_or_else(|| format!("tool missing display contract: {name}"))?;
-        let routed = json!({ "kind": "routed" });
-        let execution = value.get("execution").unwrap_or(&routed);
-        let native = json!({ "kind": "provider_native", "provider": source });
-        if *execution != routed && *execution != native {
-            return Err(format!(
-                "invalid execution for {name}: it must be {routed} or {native}"
-            ));
-        }
         let descriptions = policy_descriptions(name, value)?;
         let caller = match value.get("workflow_only") {
-            None if *execution == native => Caller::Provider,
             None => Caller::Agent,
-            Some(Value::Bool(true)) if *execution == native => {
-                return Err(format!(
-                    "workflow_only tool `{name}` must use routed execution"
-                ));
-            }
             Some(Value::Bool(true)) => Caller::Workflow,
             Some(_) => {
                 return Err(format!(
@@ -195,7 +172,6 @@ impl Tool {
             "description": text(value, "description").unwrap_or_default(),
             "parameters": value.get("parameters").unwrap_or(&json!({})),
             "display": display,
-            "execution": execution,
         });
         if let Some(descriptions) = descriptions {
             published["policy_descriptions"] = descriptions.clone();

@@ -9,7 +9,7 @@ local M = {}
 -- With a compaction policy a model can also shorten its own conversation
 -- (compaction.lua). No tool source has this one, so the request brings its schema.
 local SELF_COMPACT = {
-  name = "self_compact", owner = "mag-runtime", execution = { kind = "routed" },
+  name = "self_compact", owner = "mag-runtime",
   description = "Compact the current context after a context-usage notice has been received. Takes no arguments. Do not combine with submit_output.",
   parameters = { type = "object", properties = {}, additionalProperties = false },
 }
@@ -62,7 +62,7 @@ end
 
 function M.add_result_tools(offer, output_schema)
   local specs = {
-    { name = "write_output", owner = "mag-runtime", execution = { kind = "routed" },
+    { name = "write_output", owner = "mag-runtime",
       description =
         "Writes your result draft: the JSON value of your result for this assignment. It must match this schema:\n"
         .. nefor.json.encode(output_schema) .. "\n\n"
@@ -75,7 +75,7 @@ function M.add_result_tools(offer, output_schema)
           old_string = { type = "string", description = "Optional literal substring to replace. It must occur exactly once in the existing draft; zero or multiple matches fail without changing it." },
           validate = { type = "boolean", default = false, description = "Also check the saved draft against the schema. Defaults to false." },
         } } },
-    { name = "submit_output", owner = "mag-runtime", execution = { kind = "routed" },
+    { name = "submit_output", owner = "mag-runtime",
       description =
         "Submits your result draft and finishes the assignment. The draft is checked against the result schema. "
         .. "If it matches, it becomes your result and your work on this assignment ends. If not, nothing is submitted, "

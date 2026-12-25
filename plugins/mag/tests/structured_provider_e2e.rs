@@ -124,7 +124,6 @@ impl AnswerCase {
                 .find(|spec| spec["name"] == name)
                 .expect("intrinsic spec");
             assert_eq!(spec["owner"], "mag-runtime");
-            assert_eq!(spec["execution"]["kind"], "routed");
             assert_eq!(spec["parameters"]["type"], "object");
             assert!(request["tools"].as_array().unwrap().contains(&json!(name)));
         }

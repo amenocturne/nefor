@@ -94,15 +94,15 @@ end
 
 do -- the whole definition, and lists stay lists when they are empty
   local gate = tool.actor { gate = "gate", source = source("files", {
-    context = { folders = {} }, execution = { kind = "routed" }, approval = both("safe", "Says no."),
+    context = { folders = {} }, approval = both("safe", "Says no."),
     parameters = { type = "object", properties = {}, required = {} },
   }) }
   gate.receive_msg { origin = "step", payload = json.encode { from = "gate", body = { kind = "gate.hello" } } }
   local advertised = sent[#sent]
   eq({ advertised.kind, advertised.source, #advertised.tools }, { "gate.tools.advertise", "files", 1 })
   local offered = advertised.tools[1]
-  eq({ offered.name, offered.description, offered.execution, offered.display.compact.label, offered.policy_descriptions },
-    { "echo", "Echo text.", { kind = "routed" }, "echo", { ReadOnly = "Says no.", Default = "Says no." } })
+  eq({ offered.name, offered.description, offered.display.compact.label, offered.policy_descriptions },
+    { "echo", "Echo text.", "echo", { ReadOnly = "Says no.", Default = "Says no." } })
   local parameters = json.encode(offered.parameters)
   has(parameters, '"required":[]')
   has(parameters, '"properties":{}')
@@ -115,12 +115,12 @@ do -- what a tool says for one policy is added to its description once, for the 
   local described = tool.define(spec { approval = { ReadOnly = { decide = "safe", describe = "Says no." }, Default = { decide = "safe", describe = tool.nothing } } })
   eq(described.spec().policy_descriptions, { ReadOnly = "Says no." })
   local registered = {
-    write = { name = "write", owner = "files", description = "Writes.", execution = { kind = "routed" }, policy_descriptions = { ReadOnly = "Not for you." } },
+    write = { name = "write", owner = "files", description = "Writes.", policy_descriptions = { ReadOnly = "Not for you." } },
     read = { name = "read", owner = "files", description = "Reads." },
   }
   local names = { "read", "write", "gone" }
   local specs = tool.request_tool_specs(names, registered, nil, "ReadOnly")
-  eq(specs, { { name = "write", owner = "files", description = "Writes.\n\nNot for you.", execution = { kind = "routed" } } })
+  eq(specs, { { name = "write", owner = "files", description = "Writes.\n\nNot for you." } })
   eq(registered.write.description, "Writes.")
   eq(#tool.request_tool_specs(names, registered, nil, "Default"), 0)
   eq(#tool.request_tool_specs({ "read" }, registered, nil, "ReadOnly"), 0)

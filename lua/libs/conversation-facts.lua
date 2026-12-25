@@ -103,25 +103,17 @@ function M.new(options)
     record(turn, "content_chunk_appended", { message_id = message_id, chunk = { kind = kind, data = data } })
   end
 
-  local function start_call(turn, message_id, exchange_id, call_id, name)
-    exchange_of[call_id] = exchange_id
-    record(turn, "tool_exchange_started", { exchange_id = exchange_id, message_id = message_id,
-      tool_call_id = call_id, tool_name = name })
-  end
-
-  local function complete_call(turn, exchange_id, call_id, name, arguments)
-    record(turn, "tool_call_completed", { exchange_id = exchange_id,
-      call = { tool_call_id = call_id, name = name, arguments = arguments } })
-  end
-
   -- `about` is what the provider said of the answer: `model`, `duration_ms`, `usage`,
   -- `finish_reason`, `completion` and `provider_context`.
   local function finish_message(turn, message_id, message, about)
     for i, call in ipairs(message.tool_calls or {}) do
       local id, name = call.id, call.name or (call["function"] or {}).name
       local exchange_id = message_id .. ":exchange:" .. i
-      start_call(turn, message_id, exchange_id, id, name)
-      complete_call(turn, exchange_id, id, name, arguments_of(call))
+      exchange_of[id] = exchange_id
+      record(turn, "tool_exchange_started", { exchange_id = exchange_id, message_id = message_id,
+        tool_call_id = id, tool_name = name })
+      record(turn, "tool_call_completed", { exchange_id = exchange_id,
+        call = { tool_call_id = id, name = name, arguments = arguments_of(call) } })
     end
     about = about or {}
     record(turn, "message_completed", { message_id = message_id, visibility = message.visibility,
@@ -146,23 +138,6 @@ function M.new(options)
   -- `visibility` is "discarded" for an attempt that the provider gave up.
   function recorder:interrupt_message(message_id, detail, visibility)
     record(turn_id, "message_interrupted", { message_id = message_id, detail = detail or {}, visibility = visibility })
-  end
-
-  -- A tool that the provider runs itself, while it answers.
-  function recorder:start_tool_exchange(message_id, exchange_id, call_id, name)
-    start_call(turn_id, message_id, exchange_id, call_id, name)
-  end
-
-  function recorder:complete_tool_call(exchange_id, call_id, name, arguments)
-    complete_call(turn_id, exchange_id, call_id, name, arguments)
-  end
-
-  function recorder:record_tool_result(exchange_id, result)
-    record(turn_id, "tool_result_recorded", { exchange_id = exchange_id, result = result })
-  end
-
-  function recorder:record_tool_error(exchange_id, error)
-    record(turn_id, "tool_error_recorded", { exchange_id = exchange_id, error = error })
   end
 
   -- === A whole message ===

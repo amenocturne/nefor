@@ -29,7 +29,6 @@ mod support;
 struct Peer {
     nodes: example_nodes::ExampleNodes,
     native_request: Option<Map<String, Value>>,
-    facts: Vec<Value>,
 }
 
 impl Peer {
@@ -38,7 +37,6 @@ impl Peer {
         Self {
             nodes,
             native_request: None,
-            facts: Vec::new(),
         }
     }
 
@@ -50,16 +48,9 @@ impl Peer {
     ) -> Option<Map<String, Value>> {
         let mut thin = None;
         for row in self.nodes.step(from, body) {
-            if let Some(append) = row.get("private_append") {
-                self.facts.push(append["fact"].clone());
-            }
             let event = &row["event"]["body"];
-            match event["kind"].as_str() {
-                Some("conversation.provider.invoke.request") => {
-                    assert!(thin.replace(object(event.clone())).is_none());
-                }
-                Some("conversation.fact.append") => self.facts.push(event["fact"].clone()),
-                _ => {}
+            if event["kind"] == "conversation.provider.invoke.request" {
+                assert!(thin.replace(object(event.clone())).is_none());
             }
             for native in row["delivered"].as_array().into_iter().flatten() {
                 assert!(self
@@ -599,164 +590,6 @@ nefor.artifact.compile(topology)
     mag.kill().await.ok();
     gate.kill().await.ok();
     basic_tools.kill().await.ok();
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn provider_executed_lifecycle_records_facts_without_activating_run_tool() {
-    let temp = tempfile::tempdir().expect("tempdir");
-    let mut mag = spawn_mag(temp.path()).await;
-    let mut mag_in = mag.stdin.take().expect("MAG stdin");
-    let mut mag_out = BufReader::new(mag.stdout.take().expect("MAG stdout"));
-    expect_ready(&mut mag_out, "MAG").await;
-
-    let source = r#"
-import core.types.{}
-import nefor.actors.{}
-import nefor.artifact.{}
-import nefor.contracts.{}
-import nefor.graph.{}
-type InvestigationInput {prompt: String}
-
-let exact_model: fn(nefor.actors.ResolvedModel) -> nefor.actors.AuthoredModel = |model| => nefor.actors.AuthoredModel.ResolvedModel(model)
-let resolved = nefor.actors.ResolvedModel {compaction_policy: nefor.actors.disabled_compaction, provider: "provider", model: "test-model", reasoning_effort: nefor.actors.reasoning_effort("medium")}
-let start = nefor.graph.source("task", InvestigationInput {prompt: "research"})
-let answer = nefor.actors.agent<nefor.actors.ResolvedModel, InvestigationInput, nefor.contracts.TextAnswer>("answer", exact_model, nefor.actors.AgentConfig<nefor.actors.ResolvedModel> {model: resolved, system: "Research, then answer.", toolset: nefor.contracts.Toolset {policy: nefor.contracts.ToolApprovalPolicy.Default, tools: ["web_search"]}})
-let output = nefor.graph.output<core.types.Result<nefor.contracts.AgentError, nefor.contracts.TextAnswer>>("result")
-let topology: fn(nefor.graph.Graph) -> nefor.graph.Graph = |graph| => nefor.graph.add_edges(graph, [
-  nefor.graph.edge(start, answer),
-  nefor.graph.edge(answer, output),
-])
-nefor.artifact.compile(topology)
-"#;
-    tokio::fs::write(temp.path().join("native.mag"), source)
-        .await
-        .expect("fixture");
-    send(
-        &mut mag_in,
-        "engine",
-        object(json!({
-            "kind": "mag.load", "id": "load-native", "source_dir": temp.path(),
-            "module_roots": [
-                crate::mag_checkout::root().join("lib"), repo_root().join("mag/lib"),
-                repo_root().join("examples/nefor-agent/mag/lib")
-            ], "entry": "native.mag"
-        })),
-    )
-    .await;
-    let artifact = next_kind(&mut mag_out, "mag.loaded").await["artifact"].clone();
-    send(
-        &mut mag_in,
-        "agentic-loop",
-        object(json!({
-            "kind": "mag.execute", "id": "execute-native", "run_id": "native-run",
-            "session_id": "native-session", "principal": "lead",
-            "conversation_id": "native-conversation", "artifact": artifact,
-            "params_overlay": {"actor:10:answer.llm": {"provider": PROVIDER}}
-        })),
-    )
-    .await;
-
-    let mut manager = Peer::new(
-        temp.path(),
-        &[json!({
-            "name":"web_search", "owner":PROVIDER, "description":"Search the web",
-            "parameters":{"type":"object", "properties":{"query":{"type":"string"}}},
-            "execution":{"kind":"provider"}
-        })],
-    );
-    let request = next_mag_kind(
-        &mut mag_out,
-        &mut mag_in,
-        &mut manager,
-        "conversation.provider.invoke.request",
-    )
-    .await;
-    let request_id = request["request_id"]
-        .as_str()
-        .expect("provider request id")
-        .to_owned();
-    for body in [
-        object(json!({
-            "kind": "conversation.provider.event", "provider": PROVIDER,
-            "request_id": request_id, "event": "tool_execution_started",
-            "tool_call_id": "web-native-1", "name": "web_search",
-            "arguments": {"action": "search", "query": "rust native tools"},
-            "provider_context": {"encrypted_content": "must-not-be-public"}
-        })),
-        object(json!({
-            "kind": "conversation.provider.event", "provider": PROVIDER,
-            "request_id": request_id, "event": "tool_execution_completed",
-            "tool_call_id": "web-native-1", "name": "web_search",
-            "arguments": {"action": "search", "query": "rust provider tools"},
-            "result": {"status": "completed"},
-            "extra": {"response_body": "must-not-be-public"}
-        })),
-        object(json!({
-            "kind": "conversation.provider.event", "provider": PROVIDER,
-            "request_id": request_id, "event": "completed",
-            "text": "native answer", "finish_reason": "stop"
-        })),
-    ] {
-        manager
-            .reply(&mut mag_in, &request, Value::Object(body))
-            .await;
-    }
-
-    let native = manager.native_request.take().unwrap();
-    assert_eq!(native["request_id"], request_id);
-    let mut facts = std::mem::take(&mut manager.facts);
-    let result = loop {
-        let Some(body) = outgoing(&mut mag_out, "native lifecycle result").await else {
-            continue;
-        };
-        let kind = body.get("kind").and_then(Value::as_str);
-        assert!(
-            !kind.is_some_and(|value| value == "tool.invoke" || value.ends_with(".tool.invoke")),
-            "provider-executed observation reached tool execution: {body:?}"
-        );
-        if matches!(
-            kind,
-            Some("mag.actor_ready" | "mag.actor_busy" | "mag.actor_idle" | "mag.firing")
-        ) && body
-            .get("id")
-            .and_then(Value::as_str)
-            .is_some_and(|id| id.ends_with(".tools"))
-        {
-            panic!("provider-executed observation activated the tools actor: {body:?}");
-        }
-        assert!(manager.step(&mut mag_in, "mag", &body).await.is_none());
-        facts.append(&mut manager.facts);
-        if kind == Some("mag.run_result") {
-            break body;
-        }
-    };
-
-    let count = |kind: &str| {
-        facts
-            .iter()
-            .filter(|fact| fact.get("kind").and_then(Value::as_str) == Some(kind))
-            .count()
-    };
-    assert_eq!(count("tool_exchange_started"), 1);
-    assert_eq!(count("tool_call_completed"), 1);
-    assert_eq!(count("tool_result_recorded"), 1);
-    let tool_facts: Vec<_> = facts
-        .iter()
-        .filter(|fact| {
-            fact.get("kind")
-                .and_then(Value::as_str)
-                .is_some_and(|kind| kind.starts_with("tool_"))
-        })
-        .collect();
-    let tool_wire = serde_json::to_string(&tool_facts).expect("tool facts serialize");
-    assert!(tool_wire.contains("rust provider tools"));
-    assert!(!tool_wire.contains("must-not-be-public"));
-    assert!(!tool_wire.contains("provider_context"));
-    assert!(!tool_wire.contains("response_body"));
-    assert_eq!(result["status"], "completed");
-    assert_eq!(result["result"]["value"]["value"], "native answer");
-
-    mag.kill().await.ok();
 }
 
 #[path = "../../../tests/mag_checkout.rs"]

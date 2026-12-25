@@ -116,7 +116,7 @@ function M.open(node, firing, selection, opening)
     compaction_ends = nil, -- the end waits for what compaction.lua still has to write
 
     -- stream.lua: what came of the answer.
-    message = nil, text = nil, streamed_calls = nil, native = nil, native_order = nil,
+    message = nil, text = nil, streamed_calls = nil,
 
     -- compaction.lua.
     notice_id = nil, epoch_id = nil, -- the notice in the request, if it has one
@@ -226,7 +226,6 @@ local function finish(node, reason, ending, detail)
         provider = turn.selection.provider })
       turn.request = nil
     end
-    stream.close(turn, reason)
     detail = detail or {}
     detail.reason = reason
     detail.error = detail.error or turn.run_error
@@ -290,7 +289,6 @@ end
 
 local function answered(node, spec, body, measurement)
   local turn, result = node.turn, body.result or body
-  stream.close(turn, "provider completion ended before native tool execution completed")
   local calls, err, correctable = spec.read_calls(turn, result)
   if correctable then return spec.correct(node, turn, err) end
   if err then return M.fail(node, err) end

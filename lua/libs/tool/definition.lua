@@ -135,7 +135,7 @@ function M.define(spec)
   function definition.spec()
     return json_data.copy {
       name = name, description = spec.description, parameters = parameters, display = spec.display,
-      context = spec.context, execution = spec.execution, workflow_only = definition.workflow_only,
+      context = spec.context, workflow_only = definition.workflow_only,
       policy_descriptions = approvals.texts,
     }
   end

@@ -50,7 +50,7 @@ impl Stage {
         ];
         let spec = |name| {
             json!({"name": name, "owner": "mock-tools", "description": name,
-                "parameters": {"type": "object", "properties": {}}, "execution": {"kind": "routed"}})
+                "parameters": {"type": "object", "properties": {}}})
         };
         Self {
             mag: mag(),
