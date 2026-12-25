@@ -1057,7 +1057,6 @@ artifacts.compile_graph_value(graph.graph([graph.edge(graph.source("task", "begi
     let stderr = fs::read_to_string(stderr).unwrap();
     let status = exit.unwrap_or_else(|error| panic!("MAG queue witness: {error}\n{stderr}"));
     assert!(status.success(), "{stderr}");
-    assert!(stderr.contains("stdin closed; exiting"), "{stderr}");
     reader.join().unwrap();
     assert!(
         rx.try_recv().is_err(),

@@ -148,6 +148,9 @@ end
 local events={}
 local kill_sent=false
 local rows={}
+-- A cancelled run is over before its compaction has been recorded as interrupted.
+local held_result=nil
+local compaction_failed=false
 
 local function emit(body) nefor.engine.send(nefor.json.encode{type="event",from="test-driver",ts=nefor.engine.now(),body=body}) end
 actor.spawn{name="test-driver",receive_msg=function(entry)
@@ -156,6 +159,15 @@ actor.spawn{name="test-driver",receive_msg=function(entry)
   rows[#rows+1]=entry
   events[#events+1]={from=entry.origin,body=b}
   local f=assert(io.open(DIR.."/trace.jsonl","a")); f:write(nefor.json.encode(events[#events]),"\n"); f:close()
+  if CASE=="cancel" then
+    if b.kind=="mag.run_result" then held_result=b end
+    if b.kind=="conversation.fact.recorded" and b.event.kind=="context_compaction_failed" then compaction_failed=true end
+    if held_result and compaction_failed then
+      b,held_result=held_result,nil
+    elseif b==held_result then
+      return
+    end
+  end
   if b.kind=="fixture.ready" then
     emit{kind="mag.load",id="load",source_dir=DIR,entry="program.mag",module_roots={MAG .. "/lib", ROOT.."/mag/lib",ROOT.."/examples/nefor-agent/mag/lib"}}
   elseif b.kind=="mag.loaded" then
