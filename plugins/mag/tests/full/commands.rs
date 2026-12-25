@@ -341,23 +341,3 @@ fn an_exit_code_with_a_wrong_constructor_does_not_compile() {
         assert!(error.contains(problem), "{error}");
     }
 }
-
-#[test]
-fn a_value_is_wrapped_only_in_a_constructor_that_holds_its_type() {
-    let wrapped = |constructor: &str| {
-        let source = r#"
-import nefor.{>>>, compile_graph, source, wrap}
-type Work = Task(String) | Attempt(Int)
-compile_graph(source("task", "a") >>> wrap<String, Work>("work", "__NAME__"))
-"#;
-        compile(&source.replace("__NAME__", constructor))
-    };
-    let host = Stage::new();
-    host.start("run", &wrapped("Task").unwrap());
-    host.drain();
-    let task = json!({"constructor": "Task", "value": "a"});
-    assert_eq!(host.result("run")["value"], task);
-    let error = wrapped("Attempt").unwrap_err();
-    let problem = "wrap work in Attempt: incompatible type; expected Int, got String";
-    assert!(error.contains(problem), "{error}");
-}

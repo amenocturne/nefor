@@ -15,7 +15,7 @@ fn params_of<'a>(program: &'a Value, id: &str) -> &'a Value {
 
 /// The program `source` with the modules most of these tests use.
 fn program(source: &str) -> Value {
-    let imports = "import core.map.{}\nimport core.types.{}\nimport nefor.artifact.{}\nimport nefor.contracts.{}\nimport nefor.graph.{}\nimport nefor.workflow.{}\n";
+    let imports = "import core.map.{}\nimport core.types.{}\nimport nefor.artifact.{}\nimport nefor.branch.{}\nimport nefor.contracts.{}\nimport nefor.graph.{}\nimport nefor.workflow.{}\n";
     compile(&format!("{imports}{source}")).unwrap_or_else(|error| panic!("{error}: {source}"))
 }
 
@@ -89,7 +89,7 @@ fn fixed_operators_run_without_actors_of_their_own() {
         ),
         (
             "choice",
-            r#"nefor.workflow.`>>>`(nefor.graph.source("source", core.types.Either<Int, String>.Left(7)), nefor.workflow.`+++`(nefor.graph.identity<Int>("left"), nefor.graph.identity<String>("right")))"#,
+            r#"nefor.workflow.`>>>`(nefor.graph.source("source", core.types.Either<Int, String>.Left(7)), nefor.branch.branch<core.types.Either<Int, String>, core.types.Either<Int, String>>("choice", [nefor.branch.on("Left", nefor.branch.wrap<Int, _>("Left")), nefor.branch.on("Right", nefor.branch.wrap<String, _>("Right"))]))"#,
             left,
         ),
         (
@@ -286,7 +286,11 @@ fn an_alternative_goes_only_to_its_branch_and_keeps_its_constructor() {
 type Left {{value: String}}
 type Right {{value: Int}}
 let start = nefor.graph.source("start", core.types.Either<Left, Right>.Left(Left {{value: "chosen"}}))
-nefor.artifact.compile_graph(nefor.workflow.`>>>`(start, nefor.workflow.choose("selected", {left}, {right})))"#
+let selected = nefor.branch.branch<core.types.Either<Left, Right>, core.types.Either<Left, Right>>("selected", [
+  nefor.branch.on("Left", nefor.workflow.`>>>`({left}, nefor.branch.wrap("Left"))),
+  nefor.branch.on("Right", nefor.workflow.`>>>`({right}, nefor.branch.wrap("Right"))),
+])
+nefor.artifact.compile_graph(nefor.workflow.`>>>`(start, selected))"#
     );
     let events = run(&host, &source);
     assert!(was_ready(&events, "left"));

@@ -615,8 +615,6 @@ let explicit_fanout = nefor.workflow.fanout("fanout", int_identity, int_identity
 let operator_fanout = nefor.workflow.`&&&`(int_identity, int_identity_2)
 let explicit_parallel = nefor.workflow.parallel("parallel", int_identity, string_identity)
 let operator_parallel = nefor.workflow.`***`(int_identity, string_identity)
-let explicit_choose = nefor.workflow.choose("choose", int_identity, string_identity)
-let operator_choose = nefor.workflow.`+++`(int_identity, string_identity)
 let first_source = nefor.graph.source("first", 1)
 let second_source = nefor.graph.source("second", 2)
 let nonempty_sequence = nefor.workflow.sequence([first_source, second_source])
@@ -647,7 +645,6 @@ artifact {
   then_ids: [explicit_then.id, operator_then.id, operator_before.id],
   fanout_ids: [explicit_fanout.id, operator_fanout.id],
   parallel_ids: [explicit_parallel.id, operator_parallel.id],
-  choose_ids: [explicit_choose.id, operator_choose.id],
   sequence_ids: [nonempty_sequence.id, repeated_sequence.id, reordered_sequence.id, collision_sequence_left.id, collision_sequence_right.id],
   result_ids: [lifted.id, mapped.id, mapped_error.id, bound.id, operator_bound.id],
   map_error_output_matches: (=)(canonical(type_id(type_evidence(mapped_error.output.type))), canonical(type_id(type_evidence(type_tag<core.types.Result<Unit, Int>>())))),
@@ -663,7 +660,6 @@ artifact {
     assert_eq!(artifact["then_ids"], json!(["then", "int", "int"]));
     assert_eq!(artifact["fanout_ids"], json!(["fanout", "int"]));
     assert_eq!(artifact["parallel_ids"], json!(["parallel", "int"]));
-    assert_eq!(artifact["choose_ids"], json!(["choose", "int"]));
     assert_eq!(
         artifact["sequence_ids"],
         json!(["first", "first", "second", "a", "asequenceb"])
@@ -1023,7 +1019,7 @@ fn nefor_facade_exports_exact_authoring_allowlist() {
             Some(name.to_owned())
         })
         .collect();
-    let expected: std::collections::BTreeSet<_> = "Graph output add_edges compile_topology Node NodeType NamedNode PortSpec InputPort OutputPort port node_type node subgraph whole_input whole_output wire_output input_alternative input_port output_port edge edge_into source identity wrap compile_graph Into AgentConfig agent llm ModelPorts Round Cancelled GenerationSelection options NudgeRelease NudgeTiming PersonNudge nudges nudges_until_completion edge_case round_edge prompt_projection AuthoredModel ResolvedModel CompactionPolicy CompactionThresholds disabled_compaction ModelProfile model_profile OptionalReasoningEffort reasoning_effort no_reasoning_effort read_only_tools general_tools ToolApprovalPolicy Toolset ToolCall ToolCalls ToolHandle tool_call tools ProviderInput TextAnswer ProviderError AgentErrorReason AgentError repeat node_named rename compose >>> discard then *> keep_left before <* fanout &&& parallel *** choose +++ sequence lift and_then >=> result_map_named result_map map_error_named map_error Timeout ProcessExecParams exec exit by_exit_code ShellScriptParams script ProcessExited ProcessSignaled ProcessTermination ProcessResult cwd CreateSpec OpenSpec Worktree WorktreeError create open join".split_whitespace().map(str::to_owned).collect();
+    let expected: std::collections::BTreeSet<_> = "Graph output add_edges compile_topology Node NodeType NamedNode PortSpec InputPort OutputPort port node_type node subgraph whole_input whole_output wire_output input_alternative input_port output_port edge edge_into source identity wrap compile_graph Into AgentConfig agent llm ModelPorts Round Cancelled GenerationSelection options NudgeRelease NudgeTiming PersonNudge nudges nudges_until_completion edge_case round_edge prompt_projection AuthoredModel ResolvedModel CompactionPolicy CompactionThresholds disabled_compaction ModelProfile model_profile OptionalReasoningEffort reasoning_effort no_reasoning_effort read_only_tools general_tools ToolApprovalPolicy Toolset ToolCall ToolCalls ToolHandle tool_call tools ProviderInput TextAnswer ProviderError AgentErrorReason AgentError repeat node_named rename compose >>> discard then *> keep_left before <* fanout &&& parallel *** branch on otherwise sequence lift and_then >=> result_map map_error Timeout ProcessExecParams exec exit by_exit_code ShellScriptParams script ProcessExited ProcessSignaled ProcessTermination ProcessResult cwd CreateSpec OpenSpec Worktree WorktreeError create open join".split_whitespace().map(str::to_owned).collect();
     assert_eq!(actual, expected);
     for name in [
         "Task",
@@ -1117,6 +1113,7 @@ fn every_fixed_operator_and_nonempty_sequence_add_no_runtime_or_logical_entity()
         "all-anonymous-fixed-combinators",
         r#"
 import core.types.{}
+import nefor.branch.{}
 import nefor.graph.{}
 import nefor.workflow.{}
 
@@ -1129,7 +1126,10 @@ let then = nefor.workflow.`*>`(nefor.graph.source("then-source", 7), nefor.graph
 let before = nefor.workflow.`<*`(nefor.graph.source("before-source", 7), nefor.graph.identity<Unit>("before-right"))
 let chosen = nefor.workflow.`>>>`(
   nefor.graph.source("choice-source", core.types.Either<Int, String>.Left(7)),
-  nefor.workflow.`+++`(nefor.graph.identity<Int>("choice-left"), nefor.graph.identity<String>("choice-right")),
+  nefor.branch.branch<core.types.Either<Int, String>, core.types.Either<Int, String>>("choice", [
+    nefor.branch.on("Left", nefor.branch.wrap<Int, _>("Left")),
+    nefor.branch.on("Right", nefor.branch.wrap<String, _>("Right")),
+  ]),
 )
 let sequenced = nefor.workflow.`>>>`(
   nefor.graph.source("sequence-source", 7),

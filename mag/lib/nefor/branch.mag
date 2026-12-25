@@ -1,0 +1,127 @@
+// Values of enums: a way for each constructor, and putting a value into one.
+import nefor.basics.{
+  ==, constructors_of, contains, distinct, is_empty, member_type, type_name, type_of
+}
+import nefor.graph.{
+  Node, StoredNode, boundary, incompatible, passing, pure, store_node, toward
+}
+import nefor.graph.steps.{pack_as, unpack_as}
+import nefor.mag.{Flow}
+import nefor.node.{named, side_by_side}
+
+// One way of a branch: the node at its end, and which values go there. Opaque: made by
+// on and otherwise.
+type Taken = Named(String) | Others
+type Case<O> {taken: Taken, node: StoredNode, gives: TypeTag<O>}
+
+// The values of this constructor, as what it holds. One that holds nothing gives Unit.
+let on<P, O>: fn(String, Node<P, O>) -> Case<O> = |constructor, node| =>
+  Case<O> {taken: Taken.Named(constructor), node: store_node(node), gives: type_tag<O>()}
+
+// The values of all constructors that no other case names, each still in its enum T.
+let otherwise<T, O>: fn(Node<T, O>) -> Case<O> = |node| =>
+  Case<O> {taken: Taken.Others, node: store_node(node), gives: type_tag<O>()}
+
+// A node that takes any enum T and gives what the case of its constructor gives:
+//
+//   branch("next", [on("Passed", report), on("Failed", repair)])
+//
+// Only that case runs. A constructor without a case doesn't compile, unless there is an
+// otherwise. The cases are a step of the run, with the nodes in them under it.
+let branch<T, O>: fn(String, List<Case<O>>) -> Node<T, O> = |id, cases| => {
+  let made: Node<T, O> = branch_unnamed(id, cases)
+  if is_empty(made.nodes) then made else named(id, made)
+}
+
+// The same without a step of its own among those that a person sees.
+let branch_unnamed<T, O>: fn(String, List<Case<O>>) -> Node<T, O> = |id, cases| => {
+  let enum = type_of<T>()
+  let problems = case_problems(enum, cases)
+  if is_empty(problems) then {
+    side_by_side(id, map(|one| => entered<T>(ways_to(enum, one, cases), one.node), cases))
+  } else fail(map(|problem| => str("branch ", id, ": ", problem), problems))
+}
+
+// A node that puts its input into a constructor of the enum O.
+let wrap<T, O>: fn(String) -> Node<T, O> = |constructor| => {
+  let held = member_type(type_of<O>(), constructor)
+  if held == type_of<T>() then pure(constructor, [pack_as(type_of<O>(), constructor)]) else {
+    fail([incompatible(str("wrap ", constructor), held, type_of<T>())])
+  }
+}
+
+// ---- The ways to a case ----
+
+let ways_to<O>: fn(TypeDescriptor, Case<O>, List<Case<O>>) -> List<Flow> = |enum, one, cases| =>
+  match one.taken {
+    case Named(name) => [Flow {steps: [unpack_as(enum, name)]}],
+    case Others => map(
+      |name| => Flow {steps: [unpack_as(enum, name), pack_as(enum, name)]},
+      unnamed(enum, names_of(cases)),
+    ),
+  }
+
+// The node with these ways before its input.
+let entered<T>: fn(List<Flow>, StoredNode) -> StoredNode = |ways, node| => {
+  let input = boundary<T>(toward(ways, node.input), []).boundary
+  let given = boundary<T>([], ways).boundary
+  assoc(assoc(node, "input", input), "output", passing(given, node.output))
+}
+
+let names_of<O>: fn(List<Case<O>>) -> List<String> = |cases| => flat_map(
+  |one| => match one.taken { case Named(name) => [name], case Others => [] },
+  cases,
+)
+
+// The constructors that are not among 'names'.
+let unnamed: fn(TypeDescriptor, List<String>) -> List<String> = |enum, names| => filter(
+  |name| => not(contains(names, name)),
+  map(|constructor| => constructor.name, constructors_of(enum)),
+)
+
+// ---- What is wrong with the cases ----
+
+let case_problems<O>: fn(TypeDescriptor, List<Case<O>>) -> List<String> = |enum, cases| =>
+  if is_empty(constructors_of(enum)) then [str(type_name(enum), " is not an enum")] else {
+    let names = names_of(cases)
+    let doubled = filter(
+      |name| => int_gt(count(filter(|other| => other == name, names)), 1),
+      distinct(names),
+    )
+    let rest = count(filter(
+      |one| => match one.taken { case Others => true, case Named(_) => false },
+      cases,
+    ))
+    concat(
+      flat_map(|one| => node_problems(enum, one), cases),
+      concat(
+        map(|name| => str(type_name(enum), ".", name, " has several cases"), doubled),
+        rest_problems(enum, unnamed(enum, names), rest),
+      ),
+    )
+  }
+
+let node_problems<O>: fn(TypeDescriptor, Case<O>) -> List<String> = |enum, one| => {
+  let taken = one.node.input.type
+  let mismatch: fn(String, TypeDescriptor) -> List<String> = |what, given| =>
+    if taken == given then [] else {
+      [str(what, " gives ", type_name(given), ", but its node takes ", type_name(taken))]
+    }
+  match one.taken {
+    case Others => mismatch("otherwise", enum),
+    case Named(name) => {
+      let found = filter(|constructor| => constructor.name == name, constructors_of(enum))
+      if is_empty(found) then [str(type_name(enum), " has no constructor ", name)] else {
+        mismatch(str(type_name(enum), ".", name), first(found).type)
+      }
+    },
+  }
+}
+
+// 'missing' are the constructors that no case names, for 'rest' cases of otherwise.
+let rest_problems: fn(TypeDescriptor, List<String>, Int) -> List<String> =
+  |enum, missing, rest| => if rest == 0 then {
+    map(|name| => str(type_name(enum), ".", name, " has no case"), missing)
+  } else if int_gt(rest, 1) then ["otherwise is there several times"] else {
+    if is_empty(missing) then ["every constructor has a case, so otherwise gets nothing"] else []
+  }

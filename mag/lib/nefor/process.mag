@@ -1,7 +1,6 @@
 // Running one program directly, without a shell, as a workflow step, and choosing
 // what a workflow does next by how a program or a script has ended.
-import core.type_shape.{type_shape}
-import nefor.basics.{==, distinct, is_empty, type_name, type_of}
+import nefor.basics.{==, constructors_of, distinct, is_empty, type_name, type_of}
 import nefor.capability.{}
 import nefor.contracts.{ProcessResult}
 import nefor.graph.{Node, single}
@@ -61,11 +60,7 @@ let exit_problems: fn(TypeDescriptor, List<Exit>, String) -> List<String> =
   }
 
 let constructor_problems: fn(TypeDescriptor, String) -> List<String> = |outcome, name| => {
-  let constructors = match type_shape(outcome) {
-    case Sum(sum) => sum.constructors,
-    case _ => [],
-  }
-  let found = filter(|constructor| => constructor.name == name, constructors)
+  let found = filter(|constructor| => constructor.name == name, constructors_of(outcome))
   if is_empty(found) then [str(type_name(outcome), " has no constructor ", name)] else {
     let held = first(found).type
     if held == type_of<ProcessResult>() then [] else {

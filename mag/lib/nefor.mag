@@ -7,6 +7,7 @@ import nefor.nudges.{}
 import nefor.options.{}
 import nefor.actors.{}
 import nefor.artifact.{}
+import nefor.branch.{}
 import nefor.contracts.{}
 import nefor.graph.{}
 import nefor.path.{}
@@ -24,7 +25,6 @@ let compile_graph = nefor.workflow.compile_graph
 let source = nefor.workflow.source
 let identity = nefor.workflow.identity
 let discard = nefor.workflow.discard
-let wrap = nefor.workflow.wrap
 let `>>>` = nefor.workflow.`>>>`
 let compose = nefor.workflow.compose
 let `*>` = nefor.workflow.`*>`
@@ -36,8 +36,6 @@ let fanout = nefor.workflow.fanout
 let `***` = nefor.workflow.`***`
 let parallel = nefor.workflow.parallel
 let keep_left = nefor.workflow.keep_left
-let `+++` = nefor.workflow.`+++`
-let choose = nefor.workflow.choose
 let sequence = nefor.workflow.sequence
 let node_named = nefor.workflow.node_named
 let rename = nefor.workflow.rename
@@ -45,9 +43,13 @@ let lift = nefor.workflow.lift
 let and_then = nefor.workflow.and_then
 let `>=>` = nefor.workflow.`>=>`
 let result_map = nefor.workflow.result_map
-let result_map_named = nefor.workflow.result_map_named
 let map_error = nefor.workflow.map_error
-let map_error_named = nefor.workflow.map_error_named
+
+// nefor.branch: a way for each constructor of an enum, and putting a value into one.
+let branch = nefor.branch.branch
+let on = nefor.branch.on
+let otherwise = nefor.branch.otherwise
+let wrap = nefor.branch.wrap
 
 // nefor.contracts: what agents and commands take and return.
 type TextAnswer = nefor.contracts.TextAnswer

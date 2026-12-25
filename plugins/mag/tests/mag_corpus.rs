@@ -711,14 +711,16 @@ compile_graph(fanout("pair", first, second))"#
         temp_root.join("node-choice.mag"),
         r#"import core.types.{}
 import nefor.artifact.{}
+import nefor.branch.{}
 import nefor.graph.{}
 import nefor.workflow.{}
 type LeftValue {value: String}
 type RightValue {value: Int}
 let start = nefor.graph.source("start", core.types.Either<LeftValue, RightValue>.Left(LeftValue {value: "left"}))
-let left = nefor.graph.identity<LeftValue>("left")
-let right = nefor.graph.identity<RightValue>("right")
-let selected = nefor.workflow.choose("selected", left, right)
+let selected = nefor.branch.branch<core.types.Either<LeftValue, RightValue>, core.types.Either<LeftValue, RightValue>>("selected", [
+  nefor.branch.on("Left", nefor.branch.wrap<LeftValue, _>("Left")),
+  nefor.branch.on("Right", nefor.branch.wrap<RightValue, _>("Right")),
+])
 let result = nefor.graph.output_for("result", selected)
 nefor.artifact.compile(|graph| => nefor.graph.add_edges(graph, [nefor.graph.edge(start, selected), nefor.graph.edge(selected, result)]))"#,
     )

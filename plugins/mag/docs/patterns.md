@@ -24,10 +24,11 @@ Slots bind to sender edges, so `(Finding, Finding)` from two producers keeps
 the occurrences distinct. `fanout` and `parallel` construct common product
 shapes.
 
-A nominal ADT arrives as one complete owner value. `choose` explicitly unpacks an
-`Either`, applies one node to each payload, and repacks the selected constructor. When two paths carry the same payload type but different
-meanings, distinct nominal types such as `Approved` and `NeedChanges` keep that
-reason visible to validation.
+A nominal ADT arrives as one complete owner value. `branch` has a case with a
+node for each constructor, and gives the payload to the node of the constructor
+that arrived. When two paths carry the same payload type but different meanings,
+distinct constructors such as `Approved(Review)` and `NeedChanges(Review)` keep
+that reason visible to validation.
 
 The fixed combinators behind these shapes are compile-time transforms —
 `Unit`, `Project`, `Pack`, `Unpack`, `Assemble`, and `EmptyList` — carried by
@@ -46,8 +47,8 @@ left value, waits for successful completion, and runs a `Node<Unit, O>`.
 ## Errors as values
 
 Agent results include `AgentError`; process nodes return `ProcessResult` with a
-typed exit-or-signal termination, which `by_exit_code` turns into an enum for
-the edges to choose by. These are semantic values. A workflow may
+typed exit-or-signal termination, which `by_exit_code` turns into an enum to
+`branch` on. These are semantic values. A workflow may
 route them, retry them, continue with partial evidence, or make them its final
 business result.
 

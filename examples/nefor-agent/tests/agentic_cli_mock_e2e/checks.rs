@@ -12,6 +12,8 @@ local mock = require("libs.mock-provider")
 local program = [=[
 __PROGRAM__
 ]=]
+-- Which of the agent's attempts the provider fails, if any.
+local provider_down = __PROVIDER_DOWN__
 
 local function asked_so_far(messages)
   local asked = {}
@@ -28,6 +30,7 @@ local function implement(request)
   local file = assert(io.open("asked.json", "w"))
   file:write(nefor.json.encode(asked))
   file:close()
+  if #asked == provider_down then return mock.error("the provider is down") end
   return mock.tool_call("write_file", { path = "attempt-" .. #asked .. ".txt", new_string = "work" })
 end
 
@@ -41,16 +44,19 @@ return { respond = function(request)
 end }
 "#;
 
-/// Runs the workflow with these checks. Returns its result, and everything that the workflow
-/// had asked in the conversation of the agent by its last attempt.
-fn work_until(checks: &str) -> (Value, Vec<Value>) {
+/// Runs the workflow with these checks, and with a provider that is down at one of the
+/// attempts. Returns its result, and everything that the workflow had asked in the
+/// conversation of the agent by its last attempt.
+fn work_until(checks: &str, provider_down: Option<u32>) -> (Value, Vec<Value>) {
     let program = CHAPTER
         .split("```")
         .find_map(|fence| fence.strip_prefix("mag\nimport agents.{}"))
         .expect("the chapter has the workflow");
     assert!(program.contains(CHECKS));
     let program = format!("import agents.{{}}{}", program.replace(CHECKS, checks));
-    let nefor = Nefor::new(&MODEL.replace("__PROGRAM__", &program));
+    let provider_down = provider_down.map_or("nil".into(), |attempt| attempt.to_string());
+    let model = MODEL.replace("__PROVIDER_DOWN__", &provider_down);
+    let nefor = Nefor::new(&model.replace("__PROGRAM__", &program));
     let seen = nefor.exec(&["--one-shot", "--json", "--permission-mode", "yolo", "go"]);
     let (_, result) = completed(&seen.answer());
     let asked: Vec<Value> = serde_json::from_str(&nefor.read("asked.json")).unwrap();
@@ -63,9 +69,10 @@ fn checks_that_fail_twice_send_the_agent_back_with_what_they_printed() {
     if deadline::supervise() {
         return;
     }
-    let (result, asked) = work_until("ls attempt-* | tail -1; test -e attempt-3.txt");
+    let (result, asked) = work_until("ls attempt-* | tail -1; test -e attempt-3.txt", None);
     assert_eq!(result["constructor"], "Right", "{result}");
-    assert_eq!(result["value"]["stdout"], "attempt-3.txt\n");
+    assert_eq!(result["value"]["constructor"], "Done", "{result}");
+    assert_eq!(result["value"]["value"]["stdout"], "attempt-3.txt\n");
     let failed = |attempt: &str| {
         json!({"constructor": "ChecksFailed", "value": {"stdout": attempt, "stderr": "",
             "termination": {"constructor": "ProcessExited", "value": {"code": 1}}}})
@@ -80,9 +87,22 @@ fn checks_that_never_pass_end_the_workflow_after_the_last_retry() {
     if deadline::supervise() {
         return;
     }
-    let (result, asked) = work_until("echo broken >&2; exit 1");
+    let (result, asked) = work_until("echo broken >&2; exit 1", None);
     assert_eq!(result["constructor"], "Left", "{result}");
     assert_eq!(result["value"]["constructor"], "ChecksFailed");
     assert_eq!(result["value"]["value"]["stderr"], "broken\n");
     assert_eq!(asked.len(), 4, "{asked:#?}");
+}
+
+#[test]
+fn an_agent_that_fails_ends_the_workflow_with_its_error() {
+    if deadline::supervise() {
+        return;
+    }
+    let (result, asked) = work_until("echo broken >&2; exit 1", Some(2));
+    assert_eq!(result["constructor"], "Right", "{result}");
+    assert_eq!(result["value"]["constructor"], "AgentFailed", "{result}");
+    let error = result["value"]["value"].to_string();
+    assert!(error.contains("the provider is down"), "{error}");
+    assert_eq!(asked.len(), 2, "{asked:#?}");
 }

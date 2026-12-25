@@ -9,6 +9,8 @@ mod program;
 #[path = "support/stage.rs"]
 mod stage;
 
+#[path = "full/branches.rs"]
+mod branches;
 #[path = "full/commands.rs"]
 mod commands;
 #[path = "full/graphs.rs"]

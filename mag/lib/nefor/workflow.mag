@@ -4,13 +4,14 @@
 //
 // Every function that takes a String first uses it as the id of the node it
 // returns; ids must be unique within one program. The operators take no id.
-import core.types.{Either, Result}
+import core.types.{Result}
 import nefor.artifact.{}
-import nefor.basics.{==, is_empty, member_type, type_of}
-import nefor.graph.{StoredNode, incompatible, pure, store_node}
+import nefor.basics.{is_empty, type_of}
+import nefor.branch.{branch_unnamed, on, wrap}
+import nefor.graph.{StoredNode, pure, store_node}
 import nefor.graph.steps.{slot_of_list, slot_of_pair}
 import nefor.mag.{Transform}
-import nefor.node.{pack_adt, project, side_by_side, unpack_adt}
+import nefor.node.{project, side_by_side}
 
 // A step that consumes an I and produces an O. Opaque: build nodes with the
 // functions of the nefor modules and combine them here; never read or
@@ -32,15 +33,6 @@ let identity<T>: fn(String) -> Node<T, T> = |id| => nefor.graph.identity(id)
 // A node that drops its input and emits Unit.
 let discard<T>: fn(String) -> Node<T, Unit> = |id| =>
   pure(id, [Transform.Unit(type_of<T>())])
-
-// A node that puts its input into a constructor of the enum O, such as
-// wrap<ProcessResult, Work>("failed", "ChecksFailed").
-let wrap<T, O>: fn(String, String) -> Node<T, O> = |id, constructor| => {
-  let payload = member_type(type_of<O>(), constructor)
-  if payload == type_of<T>() then pack_adt(id, constructor) else {
-    fail([incompatible(str("wrap ", id, " in ", constructor), payload, type_of<T>())])
-  }
-}
 
 // ---- Combining nodes ----
 
@@ -86,23 +78,6 @@ let parallel<A, B, C, D>: fn(String, Node<A, B>, Node<C, D>) -> Node<(A, C), (B,
 // The first half of a pair.
 let keep_left<A, B>: fn(String) -> Node<(A, B), A> = |id| => project(id, 0)
 
-// left +++ right: route Either.Left to the left node and Either.Right to the
-// right node; only the selected one runs.
-let `+++`<A, B, C, D>: fn(
-  Node<A, C>, Node<B, D>,
-) -> Node<Either<A, B>, Either<C, D>> = |left, right| =>
-  side_by_side(left.id, [
-    store_node(unpack_adt<Either<A, B>, A>(left.id, "Left") >>> left >>>
-      pack_adt<C, Either<C, D>>(left.id, "Left")),
-    store_node(unpack_adt<Either<A, B>, B>(left.id, "Right") >>> right >>>
-      pack_adt<D, Either<C, D>>(left.id, "Right")),
-  ])
-
-let choose<A, B, C, D>: fn(
-  String, Node<A, C>, Node<B, D>,
-) -> Node<Either<A, B>, Either<C, D>> = |id, left, right| =>
-  node_named(id, left +++ right)
-
 // Give one input to every node of a list that is fixed when the program is
 // written; the outputs come back as a list in the same order.
 let sequence<I, O>: fn(List<Node<I, O>>) -> Node<I, List<O>> = |nodes| =>
@@ -127,10 +102,10 @@ let rename<I, O>: fn(String, Node<I, O>) -> Node<I, O> = |id, node| => nefor.nod
 
 // Put a node that cannot fail into the Result channel as Ok.
 let lift<I, E, O>: fn(String, Node<I, O>) -> Node<I, Result<E, O>> = |id, node| =>
-  node_named(id, node >>> ok(id))
+  node_named(id, node >>> ok<E, O>())
 
-let ok<E, A>: fn(String) -> Node<A, Result<E, A>> = |id| => pack_adt(id, "Ok")
-let error<E, A>: fn(String) -> Node<E, Result<E, A>> = |id| => pack_adt(id, "Error")
+let ok<E, A>: fn() -> Node<A, Result<E, A>> = | | => wrap("Ok")
+let error<E, A>: fn() -> Node<E, Result<E, A>> = | | => wrap("Error")
 
 // Continue an Ok value with a node that itself produces a Result.
 let and_then<I, E, A, B>: fn(
@@ -142,33 +117,18 @@ let and_then<I, E, A, B>: fn(
 let `>=>`<I, E, A, B>: fn(
   Node<I, Result<E, A>>, Node<A, Result<E, B>>,
 ) -> Node<I, Result<E, B>> = |left, right| =>
-  left >>> either_way(left.id, error<E, B>(left.id), right)
+  left >>> branch_unnamed(left.id, [on("Error", error<E, B>()), on("Ok", right)])
 
 // Continue an Ok value with a node that cannot fail.
 let result_map<I, E, A, B>: fn(
   Node<I, Result<E, A>>, Node<A, B>,
 ) -> Node<I, Result<E, B>> = |result, node| =>
-  result `>=>` (node >>> ok<E, B>(node.id))
-
-let result_map_named<I, E, A, B>: fn(
-  String, Node<I, Result<E, A>>, Node<A, B>,
-) -> Node<I, Result<E, B>> = |id, result, node| =>
-  node_named(id, result_map(result, node))
+  result `>=>` (node >>> ok<E, B>())
 
 // Transform only the Error value.
 let map_error<I, E, F, A>: fn(
   Node<I, Result<E, A>>, Node<E, F>,
-) -> Node<I, Result<F, A>> = |result, node| =>
-  result >>> either_way(result.id, node >>> error<F, A>(node.id), ok<F, A>(result.id))
-
-let map_error_named<I, E, F, A>: fn(
-  String, Node<I, Result<E, A>>, Node<E, F>,
-) -> Node<I, Result<F, A>> = |id, result, node| =>
-  node_named(id, map_error(result, node))
-
-// Takes the Error and the Ok of a Result each its own way.
-let either_way<E, A, O>: fn(String, Node<E, O>, Node<A, O>) -> Node<Result<E, A>, O> =
-  |id, for_error, for_ok| => side_by_side(id, [
-    store_node(unpack_adt<Result<E, A>, E>(id, "Error") >>> for_error),
-    store_node(unpack_adt<Result<E, A>, A>(id, "Ok") >>> for_ok),
-  ])
+) -> Node<I, Result<F, A>> = |result, node| => result >>> branch_unnamed(result.id, [
+  on("Error", node >>> error<F, A>()),
+  on("Ok", ok<F, A>()),
+])
