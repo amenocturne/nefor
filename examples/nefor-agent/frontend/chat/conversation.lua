@@ -270,9 +270,9 @@ end
 
 -- What was sent and never read comes back into the input. What the user took back was theirs
 -- again before nefor ended.
-on[chat.submitted.kind] = function(state, prompt)
-  if prompt.text == "" then return state end
-  return queued_input.submit(state, { id = prompt.submission_id, text = prompt.text }, true)
+on[chat.submitted.kind] = function(state, sent)
+  if sent.text == "" then return state end
+  return queued_input.submit(state, { id = sent.submission_id, text = sent.text }, true)
 end
 
 on[chat.cancel_requested.kind] = queued_input.forget

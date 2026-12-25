@@ -131,6 +131,7 @@ watch(basic)
 for _, node in ipairs(require("nodes")(mag, {
   actions = actions.name,
   limits = { result_bytes = 32768, round_bytes = 98304, invalid_answers = 5 },
+  has_provider = function() return true end,
   system_prompt = function(config) return config.system end,
   agent_folder = function() return DIR .. "/agent" end,
   project_notice = function() end,

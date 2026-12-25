@@ -38,6 +38,7 @@ end }
 local actors = require("nodes")(mag, {
   actions = "actions",
   limits = { result_bytes = 32 * 1024, round_bytes = 96 * 1024, invalid_answers = 5 },
+  has_provider = function() return true end,
   system_prompt = function(config) return config.system end,
   agent_folder = function(run_id, node_id)
     return nefor.fs.data_root() .. "/" .. run_id .. "/" .. node_id:match("^[^.]+")
