@@ -71,14 +71,10 @@ function on.tool_execution_failed(turn, body)
 end
 
 -- The provider starts over. What it had said doesn't count.
-function on.attempt_discarded(turn, body)
+function on.retry(turn, body)
   M.close(turn, "provider attempt discarded before native tool execution completed")
   if turn.message then turn.recorder:interrupt_message(turn.message, body, "discarded") end
   M.reset(turn)
-end
-
-function on.retry(turn, body)
-  on.attempt_discarded(turn, body)
   -- `error` can quote the provider's response; `failure_message` never does.
   turn.recorder:retry(body.failure_message or "provider retry", body)
 end

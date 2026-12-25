@@ -69,7 +69,7 @@ actor.spawn {
       generate("after-checkpoint")
     elseif body.kind == "conversation.context.compact.failed" and body.request_id == "target" then
       finish(1, "compaction: " .. nefor.json.encode(body))
-    elseif body.kind == "conversation.provider.event.reported" then
+    elseif body.kind == "conversation.provider.event" then
       if body.event == "failed" or body.event == "error" then
         finish(1, "provider request: " .. nefor.json.encode(body))
       elseif body.event == "completed" and body.request_id == "after-checkpoint" then

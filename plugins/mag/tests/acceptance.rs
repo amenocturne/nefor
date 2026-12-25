@@ -3,7 +3,7 @@
 //!
 //! The fixture speaks both canonical capability protocols. Provider turns are
 //! thin `conversation.provider.invoke.request` messages answered by correlated
-//! manager-relayed `conversation.provider.event` observations. Tool calls
+//! `conversation.provider.event` messages of the provider. Tool calls
 //! are rewritten onto `<gate>.tool.invoke` and answered with `tool.result`.
 //! Every response is driven by observed request content and correlated only by
 //! the request's opaque `request_id`; no provider-owned conversation state is
@@ -130,7 +130,7 @@ async fn send_event(stdin: &mut ChildStdin, body: Map<String, Value>) {
     } else if kind == Some("action.result") {
         "actions"
     } else if kind == Some("conversation.provider.event") {
-        "conversation-manager"
+        "mock-provider"
     } else {
         "engine"
     };

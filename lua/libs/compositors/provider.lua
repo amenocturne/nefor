@@ -108,9 +108,10 @@ local function model_requests(provider)
   local registered_tools = {} -- the gate's, by name
   local requests = {}
 
-  local function report(id, body)
-    local reported = provider_protocol.event_reported(body)
-    reported.provider, reported.request_id, reported.event = name, id, body.kind
+  local function report(request, body)
+    local reported = provider_protocol.event(body)
+    reported.provider, reported.request_id, reported.event = name, request.id, body.kind
+    reported.conversation_id = request.conversation_id
     provider.publish(reported)
   end
 
@@ -120,20 +121,12 @@ local function model_requests(provider)
     if request.cancelled then return end
 
     if body.kind == "lost" then
-      body = { kind = "error", conversation_id = request.conversation_id,
-        error = { code = "provider_delivery_failed", outcome = "unknown",
+      body = { kind = "error", error = { code = "provider_delivery_failed", outcome = "unknown",
           message = "Provider delivery failed; prior effects are unknown" } }
     end
     measure_context(request, body)
     if body.kind == "completed" then provider.accounts.require_charge(request) end
-    -- TODO: remove when no node of MAG reads the answers of a provider itself. A turn of
-    -- the agent knows what a retry means.
-    if body.kind == "retry" and request.streamed then
-      report(request.id, { kind = "attempt_discarded", attempt = body.attempt })
-    end
-    request.streamed = body.kind == "text_delta" or body.kind == "reasoning_delta"
-      or body.kind ~= "retry" and request.streamed
-    report(request.id, body)
+    report(request, body)
     if body.failure_message then
       nefor.log.warn("provider: failed attempt", { provider = name, request_id = request.id,
         attempt = body.attempt, status = body.status,
@@ -144,9 +137,9 @@ local function model_requests(provider)
   function requests.start(body)
     if body.provider ~= name then return end
     local id = body.request_id
+    local request = { id = id, conversation_id = body.conversation_id, model = body.model, charged = {} }
     local function refuse(code, message)
-      report(id, { kind = "failed", conversation_id = body.conversation_id,
-        error = { code = code, message = message }, message = message })
+      report(request, { kind = "failed", error = { code = code, message = message }, message = message })
     end
 
     local context, unavailable = provider.conversations:context(body.conversation_id)
@@ -161,7 +154,6 @@ local function model_requests(provider)
       return refuse("notice_not_in_submitted_context", "Canonical notice is absent from submitted model context")
     end
 
-    local request = { id = id, conversation_id = body.conversation_id, model = body.model, charged = {} }
     open[id] = request
     request.running = provider.client:stream({
       model = body.model,

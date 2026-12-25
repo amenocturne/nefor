@@ -298,7 +298,7 @@ async fn send_event(stdin: &mut ChildStdin, mut body: Map<String, Value>) {
             .or_insert_with(|| model_snapshot("mock-provider", "mock-model"));
         "agentic-loop"
     } else if kind == Some("conversation.provider.event") {
-        "conversation-manager"
+        "mock-provider"
     } else {
         "engine"
     };
@@ -2233,7 +2233,7 @@ async fn check_hosted_model_stop_turn(b_tokens: Option<u64>, tool: bool) {
     send_event(
         &mut stdin,
         obj(json!({
-            "kind": "conversation.provider.event.reported", "event": "usage", "provider": PROVIDER,
+            "kind": "conversation.provider.event", "event": "usage", "provider": PROVIDER,
             "request_id": a["request_id"], "latest_response_usage": a_usage,
         })),
     )
@@ -2323,7 +2323,7 @@ async fn check_hosted_model_stop_turn(b_tokens: Option<u64>, tool: bool) {
     let b_usage =
         b_tokens.map(|tokens| json!({"kind": "completed_response", "total_tokens": tokens}));
     let mut completion = obj(json!({
-        "kind": "conversation.provider.event.reported", "event": "completed", "provider": PROVIDER,
+        "kind": "conversation.provider.event", "event": "completed", "provider": PROVIDER,
         "request_id": b["request_id"], "text": "B finished", "finish_reason": "stop",
     }));
     if let Some(usage) = &b_usage {

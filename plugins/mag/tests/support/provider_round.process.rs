@@ -67,18 +67,16 @@ pub(crate) fn attach_with_routing(
                     let conversation = input["body"]["request_id"].as_str().and_then(|id| requests.get(id));
                     let mut source = input["from"].as_str().unwrap().to_owned();
                     let body = &mut input["body"];
-                    match body["kind"].as_str() {
-                        Some("conversation.provider.event.reported") => {
-                            assert!(conversation.is_some(), "unknown provider request: {body}");
-                            source = body["provider"].as_str().unwrap().to_owned();
+                    let is_event = body["kind"] == "conversation.provider.event";
+                    if is_event || body["kind"] == "conversation.provider.invoke.rejected" {
+                        source = if is_event {
+                            body["provider"].as_str().unwrap().to_owned()
+                        } else {
+                            "conversation-manager".into()
+                        };
+                        if let Some(conversation) = conversation {
+                            body.as_object_mut().unwrap().entry("conversation_id").or_insert_with(|| Value::clone(conversation));
                         }
-                        Some("conversation.provider.event" | "conversation.provider.invoke.rejected") => {
-                            if let Some(conversation) = conversation {
-                                body.as_object_mut().unwrap().entry("conversation_id").or_insert_with(|| Value::clone(conversation));
-                            }
-                            source = "conversation-manager".into();
-                        }
-                        _ => {}
                     }
                     nodes.step(&source, body.as_object().unwrap())
                 }

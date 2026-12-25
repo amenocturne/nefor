@@ -77,7 +77,7 @@ for _, event in ipairs(published()) do
     saw_a = event.body.amount == "0.0000001" and event.body.currency == "USD"
   elseif event.kind == "meter.usage.b.recorded" then
     saw_b = event.body.amount == "0.0000002" and event.body.currency == "EUR"
-  elseif event.kind == "conversation.provider.event.reported" then
+  elseif event.kind == "conversation.provider.event" then
     assert(event.body.latest_response_usage == nil, "the response is not known to have completed")
   end
 end

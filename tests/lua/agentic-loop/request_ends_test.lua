@@ -223,7 +223,7 @@ local function play(seed, saved)
   function events.provider(answer_only)
     local request = asked[1]
     if not request then return end
-    local reply = { kind = "conversation.provider.event.reported", request_id = request.request_id,
+    local reply = { kind = "conversation.provider.event", request_id = request.request_id,
       conversation_id = request.conversation_id, provider = request.provider, event = "completed" }
     local kind = answer_only and 1 or roll(7)
     if kind == 7 then

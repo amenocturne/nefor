@@ -127,7 +127,7 @@ do
 
   local function reported(event, fields)
     fields = fields or {}
-    fields.kind, fields.event = "conversation.provider.event.reported", event
+    fields.kind, fields.event = "conversation.provider.event", event
     fields.request_id, fields.provider = fields.request_id or "r", fields.provider or "p"
     return bus.send(fields)
   end
@@ -135,9 +135,6 @@ do
     local usage = T.projection.response_usage(bus.state("c"))
     return usage and usage.latest_response_usage.total_tokens
   end
-  local event = reported("text_delta", { text = "hello", provider_detail = { opaque = true } })
-  eq({ event.kind, event.conversation_id, event.text, event.provider_detail.opaque },
-    { "conversation.provider.event", "c", "hello", true })
   reported("usage", { model = "m", latest_response_usage = { kind = "completed_response", total_tokens = 55 } })
   eq(tokens(), 55)
   reported("usage", { latest_response_usage = { kind = "completed_response", total_tokens = 56 } })
@@ -146,8 +143,8 @@ do
   reported("usage", { request_id = "old", model = "m", latest_response_usage = other })
   reported("usage", { model = "another", latest_response_usage = other })
   for _, last in ipairs { "completed", "error", "failed" } do
-    eq(reported(last).kind, "conversation.provider.event")
-    eq(reported("text_delta", { text = "late" }), nil)
+    reported(last)
+    reported("usage", { model = "m", latest_response_usage = other })
     invoke({ request_id = "r", conversation_id = "c" })
   end
   eq(tokens(), 56)
@@ -155,7 +152,8 @@ do
   invoke({ request_id = "r2", conversation_id = "c" })
   local cancelled = bus.send { kind = "conversation.provider.cancel.request", request_id = "r2", provider = "p" }
   eq({ cancelled.kind, cancelled.conversation_id }, { "conversation.provider.cancel", "c" })
-  eq(reported("text_delta", { request_id = "r2", text = "late" }), nil)
+  reported("usage", { request_id = "r2", latest_response_usage = other })
+  eq(tokens(), 56, "what comes after the end or a cancel is not counted")
 end
 
 -- An engine runs one session. A start or an end after its own is a mistake of

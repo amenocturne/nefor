@@ -40,7 +40,7 @@ local function tell(body)
   actor.receive_msg { origin = "step", payload = nefor.json.encode { type = "event", from = "someone", body = body } }
 end
 local function event(body, kind, request_id)
-  assert(body.kind == protocol.event_reported.kind and body.provider == "lab")
+  assert(body.kind == protocol.event.kind and body.provider == "lab")
   assert(body.event == kind and body.request_id == request_id, body.event)
   return body
 end

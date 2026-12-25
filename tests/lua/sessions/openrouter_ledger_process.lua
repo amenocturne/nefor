@@ -90,7 +90,7 @@ actor.spawn { name = source, receive_msg = function(entry)
       and body.event.event_id == 'create-openrouter-ledger' then
     emit(source, nil, provider_protocol.invoke_requested { conversation_id = conversation_id,
       request_id = 'priced-invocation', provider = p.name, model = 'offline-model', approval_policy = 'Default' })
-  elseif phase == 'live' and from == 'conversation-manager' and body.kind == provider_protocol.event.kind
+  elseif phase == 'live' and from == p.name and body.kind == provider_protocol.event.kind
       and body.request_id == 'priced-invocation' and body.event == 'completed' then
     assert(not asked)
     query()

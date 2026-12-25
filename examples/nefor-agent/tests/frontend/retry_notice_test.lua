@@ -34,7 +34,7 @@ local function env(body, from)
     body = body }
 end
 local function report(phase, patch)
-  local b = provider.event_reported { event = 'retry', phase = phase,
+  local b = provider.event { event = 'retry', phase = phase,
     request_id = phase, provider = 'mock-provider', message = 'safe ' .. phase, delay_ms = 25,
     failure_message = 'private diagnostic', result = 'private result' }
   for key, v in pairs(patch or {}) do b[key] = v end
@@ -84,7 +84,7 @@ for k, v in pairs(legacy.body) do assert(private[3].body[k] == v, k) end
 feed(wrong_source); feed(report('round', { event = 'retry_decision' }))
 assert(#private == 4)
 -- One that says only why it failed, not when it tries again.
-feed(env(provider.event_reported { event = 'retry', request_id = 'plain', provider = 'mock-provider',
+feed(env(provider.event { event = 'retry', request_id = 'plain', provider = 'mock-provider',
   message = 'HTTP 503', delay_ms = 2000 }))
 assert(#private == 5 and private[5].body.text == 'Retrying in 2 s: HTTP 503')
 assert(notices.ttl_ms(30000) > 30000, 'the notice outlives the wait')

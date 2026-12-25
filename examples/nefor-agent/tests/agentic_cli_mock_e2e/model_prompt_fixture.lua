@@ -83,7 +83,7 @@ return function(phase, actors)
       publish { kind = "graph.node.cancel", reason = "interrupt", run_id = fire.run_id, node_id = fire.node_id }
     elseif kind == "test.native" and b.operation == "completed"
         and b.conversation_id == request.conversation_id then
-      publish { kind = "conversation.provider.event.reported", event = "completed", result = b.result,
+      publish { kind = "conversation.provider.event", event = "completed", result = b.result,
         provider = request.provider, conversation_id = request.conversation_id, request_id = request.request_id }
     end
   end }

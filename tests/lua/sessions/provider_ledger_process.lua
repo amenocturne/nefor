@@ -74,7 +74,7 @@ actor.spawn { name = 'ledger-witness', receive_msg = function(entry)
       and body.producer_id == opening.producer_id then
     opened = true
     advance()
-  elseif phase == 'live' and body.kind == provider_protocol.event_reported.kind and body.event == 'completed' then
+  elseif phase == 'live' and body.kind == provider_protocol.event.kind and body.event == 'completed' then
     ask()
   elseif asked and decoded.decoded.from == 'ledger-witness' and body.kind == account_usage.query.kind then
     assert(opened and ready)

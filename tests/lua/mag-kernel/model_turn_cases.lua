@@ -491,7 +491,6 @@ function cases.retry()
   local request = only(provider.invoke_requested.kind)
   observe(request, { event = "text_delta", text = "provisional" })
   observe(request, { event = "tool_call", name = "echo" })
-  observe(request, { event = "attempt_discarded", attempt = 1, failure_kind = "body_read" })
   observe(request, { event = "retry_decision", retry = true, message = "connection reset" })
   observe(request, { event = "text_delta", text = "replacement" })
   local result = { text = "replacement", finish_reason = "stop", usage = { total_tokens = 23 } }

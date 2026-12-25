@@ -129,21 +129,17 @@ assert(first.request.messages[1].content == "all of it" and not first.request.sh
 local failed_attempt = { kind = "retry", attempt = 1, delay_ms = 250, status = 503, category = "endpoint",
   message = "HTTP 503", failure_message = "HTTP 503: untrusted text" }
 first.on_event(failed_attempt)
-local retry = only(protocol.event_reported)
+local retry = only(protocol.event)
 assert(retry.event == "retry" and retry.request_id == "first" and retry.delay_ms == 250)
 local logged = warnings[#warnings]
 assert(logged.message == "provider: failed attempt" and logged.fields.request_id == "first" and logged.fields.attempt == 1)
 assert(logged.fields.failure_kind == "endpoint" and logged.fields.status == 503)
 assert(logged.fields.error == "HTTP 503: untrusted text")
--- What the broken attempt has said must go.
-first.on_event { kind = "text_delta", text = "half an ans" }
-said()
 failed_attempt.kind = "retry"
 first.on_event(failed_attempt)
-local bodies = said()
-assert(#bodies == 2 and bodies[1].event == "attempt_discarded" and bodies[2].event == "retry")
+assert(only(protocol.event).event == "retry")
 first.on_event { kind = "completed", text = "yes" }
-assert(only(protocol.event_reported).event == "completed")
+assert(only(protocol.event).event == "completed")
 
 local checkpoint = { provider = "plan", model = "small", format = "f", artifact = "sealed" }
 context = { messages = context.messages, tail_messages = { { role = "user", content = "after" } },

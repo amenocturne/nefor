@@ -482,7 +482,7 @@ async fn configured_openrouter_session_total_reopens_from_the_session_file_alone
     assert_eq!(
         events(&bytes)
             .filter(|env| env["from"] == "openrouter"
-                && env["body"]["kind"] == "conversation.provider.event.reported"
+                && env["body"]["kind"] == "conversation.provider.event"
                 && env["body"]["event"] == "usage"
                 && env["body"]["completion_id"] == "priced-completion")
             .count(),
@@ -524,7 +524,7 @@ async fn configured_openrouter_session_total_reopens_from_the_session_file_alone
             let body = &env["body"];
             assert_ne!(body["kind"], cost_kind, "{phase}: re-emitted charge: {env}");
             assert_ne!(
-                body["kind"], "conversation.provider.event.reported",
+                body["kind"], "conversation.provider.event",
                 "{phase}: re-emitted generation: {env}"
             );
             if body["kind"] == "account_usage.values" {

@@ -50,7 +50,7 @@ do -- Most of a session is streaming and progress that nothing is rebuilt from. 
     { "agentic-loop", "mag.execute", { principal = "lead", artifact = { program = {} } } },
     { "mag", "mag.arrival", { value = {} } },
     { "tool-gate", "tool.register", { tools = {} } },
-    { "mock", "conversation.provider.event.reported", { event = "text_delta" } },
+    { "mock", "conversation.provider.event", { event = "text_delta" } },
     { "lead", "conversation.fact.append", { fact = { kind = "created", conversation_id = "c" } } },
     { "tool-gate", "tool.result", { id = "call", output = "text" } },
   }, 0)

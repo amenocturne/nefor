@@ -90,7 +90,7 @@ impl Peer {
         body["provider"] = request["provider"].clone();
         body["kind"] = json!("conversation.provider.event");
         assert!(self
-            .step(stdin, "conversation-manager", body.as_object().unwrap())
+            .step(stdin, PROVIDER, body.as_object().unwrap())
             .await
             .is_none());
     }

@@ -78,7 +78,7 @@ fn zero_tool_model_turn_returns_provider_error_for_unexpected_call() {
         .load(
             r#"
       local terminal, failed
-      for _, row in ipairs(step("conversation-manager", { kind = "conversation.provider.event",
+      for _, row in ipairs(step("provider", { kind = "conversation.provider.event",
         event = "completed", provider = request.provider, conversation_id = request.conversation_id,
         request_id = request.request_id, result = { finish_reason = "tool_calls",
           tool_calls = {{ id = "c1", name = "echo", arguments = {} }} } })) do
@@ -112,7 +112,7 @@ fn text_answer_consumes_multiline_terminal_text_without_schema_or_correction() {
             r#"
       local answer = "first line\nsecond line"
       local terminal
-      for _, row in ipairs(step("conversation-manager", { kind = "conversation.provider.event",
+      for _, row in ipairs(step("provider", { kind = "conversation.provider.event",
         event = "completed", provider = request.provider, conversation_id = request.conversation_id,
         request_id = request.request_id, result = { text = answer } })) do
         assert(row.event.body.kind ~= "conversation.provider.invoke.request")

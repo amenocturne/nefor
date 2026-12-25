@@ -7,8 +7,8 @@ return {
   cancel_requested = message("conversation.provider.cancel.request"),
   generate = message("conversation.provider.invoke"),
   cancel = message("conversation.provider.cancel"),
-  -- The existing single kind carries deltas and terminal events alike.
-  event_reported = message("conversation.provider.event.reported"),
+  -- What a provider says about a request, from the first piece of the answer to its end.
+  -- `event` says which: text_delta, usage, retry, completed, failed and others.
   event = message("conversation.provider.event"),
   invoke_rejected = message("conversation.provider.invoke.rejected"),
   context_included = message("conversation.provider.context_included"),

@@ -429,13 +429,12 @@ shows(graph.actor_spawned { run_id = 'run', id = 'tools', factory = 'run-tool' }
 
 shows(ask_model('r1/1', 'run'), model_node)
 shows(ask_model('r2/1', 'other'), model_node)
-shows(answer('r1/1', 'reasoning_delta', { text = 'thinking' }), 'conversation-manager')
-shows(answer('r2/1', 'text_delta', { text = 'elsewhere' }), 'conversation-manager')
-shows(answer('r1/1', 'text_delta', { text = 'answer' }), 'conversation-manager')
-drops(provider.event_reported(answer('r1/1', 'text_delta', { text = 'answer' })), 'mock-plugin')
-shows(answer('r1/1', 'tool_call', { id = 'r1/2', name = 'check', arguments = { path = 'fixture' } }), 'conversation-manager')
-drops(answer('r1/1', 'usage', { completion_tokens = 3 }), 'conversation-manager')
-drops(answer('r1/1', 'completed', { result = {} }), 'conversation-manager')
+shows(answer('r1/1', 'reasoning_delta', { text = 'thinking' }), 'mock-plugin')
+shows(answer('r2/1', 'text_delta', { text = 'elsewhere' }), 'mock-plugin')
+shows(answer('r1/1', 'text_delta', { text = 'answer' }), 'mock-plugin')
+shows(answer('r1/1', 'tool_call', { id = 'r1/2', name = 'check', arguments = { path = 'fixture' } }), 'mock-plugin')
+drops(answer('r1/1', 'usage', { completion_tokens = 3 }), 'mock-plugin')
+drops(answer('r1/1', 'completed', { result = {} }), 'mock-plugin')
 
 -- A config can call tools and models itself, outside any workflow.
 for i, own in ipairs { false, {}, { run_id = 'run' } } do
@@ -453,7 +452,7 @@ shows(tool.result { id = 'r1/2', name = 'check', output = 'done' }, 'custom-gate
 
 -- A stopped agent's output can still be on its way, and so can its next request.
 shows(graph.actor_killed { run_id = 'other', id = 'model', reason = 'terminated' }, 'mag')
-drops(answer('r2/1', 'text_delta', { text = 'late' }), 'conversation-manager')
+drops(answer('r2/1', 'text_delta', { text = 'late' }), 'mock-plugin')
 drops(ask_model('r2/2', 'other'), model_node)
 
 local function values(run, actor, stream)

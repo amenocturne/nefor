@@ -282,8 +282,9 @@ fn model_prompt_interrupt_then_late_terminal() {
     let native = trace.native(&first);
     let events = &trace.events;
     let same = |b: &Value| b["request_id"] == first.request["request_id"];
-    let delta = one(events, "conversation.provider.event", same);
-    assert_eq!(trace.body(delta)["event"], "text_delta");
+    let delta = one(events, "conversation.provider.event", |b| {
+        same(b) && b["event"] == "text_delta"
+    });
     assert_eq!(trace.body(delta)["text"], "partial");
     let interrupt = one(events, "graph.node.cancel", |b| {
         b["reason"] == "interrupt" && b["run_id"] == trace.receipts[0]["run_id"]

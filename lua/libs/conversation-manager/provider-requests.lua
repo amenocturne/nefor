@@ -1,11 +1,11 @@
 -- Requests to the model, on their way between a node and a provider.
 --
 --   node ──conversation.provider.invoke.request──> here ──.invoke──> provider
---   node <──conversation.provider.event── here <──.event.reported── provider
+--   node, chat and here <──────────conversation.provider.event────── provider
 --
 -- A request names a conversation and has nothing of what is in it. Passing here, it comes
 -- to the provider behind the facts it is about. What the provider counted of the context
--- becomes a fact on the way back.
+-- becomes a fact.
 
 local protocol = require("nefor.provider_protocol")
 local context_usage = require("nefor.context_usage")
@@ -50,7 +50,7 @@ function M.handlers(store, record, send)
   end
 
   -- What still comes after the end of a request, or after it was cancelled, is for nobody.
-  on[protocol.event_reported.kind] = function(body)
+  on[protocol.event.kind] = function(body)
     local request = open[body.request_id]
     if not request then return end
     local measured = context_usage.measurement(body.latest_response_usage)
@@ -60,8 +60,6 @@ function M.handlers(store, record, send)
         event_id = ("response-usage:%s:%d"):format(body.request_id, request.counted),
         provider = body.provider, model = body.model or request.model, latest_response_usage = measured }
     end
-    body.conversation_id = request.conversation_id
-    send(protocol.event(body))
     if LAST[body.event] then open[body.request_id] = nil end
   end
 

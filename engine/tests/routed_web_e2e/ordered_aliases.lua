@@ -47,7 +47,7 @@ actor.spawn { name = 'ordered-alias-driver', receive_msg = function(entry)
     generate('first')
     -- This is on the bus already when the provider reads the first request.
     message('after', 'after first request')
-  elseif b.kind == protocol.event_reported.kind then
+  elseif b.kind == protocol.event.kind then
     local id = b.request_id
     if not target[id] or b.provider ~= target[id] then finish(1, 'unexpected provider event: ' .. nefor.json.encode(b)); return end
     if b.event == 'failed' or b.event == 'error' then finish(1, nefor.json.encode(b)); return end

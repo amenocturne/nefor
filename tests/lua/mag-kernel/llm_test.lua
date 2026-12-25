@@ -315,9 +315,11 @@ local function usage_of_resumed_request()
           input_cause = { present = false, value = "" }, authored_prompt = { present = true, value = firing } }} } } })))
     pump()
     local request = requests[#requests]
-    manager({ kind = "conversation.provider.event.reported", event = "completed", provider = "p", request_id = request.request_id,
-      conversation_id = cid, result = { text = "answer" },
-      latest_response_usage = { kind = "completed_response", total_tokens = 10 * #requests } })
+    local answer = { kind = "conversation.provider.event", event = "completed", provider = "p",
+      request_id = request.request_id, conversation_id = cid, result = { text = "answer" },
+      latest_response_usage = { kind = "completed_response", total_tokens = 10 * #requests } }
+    manager(answer)
+    receive(answer)
     pump()
     assert_eq(done[firing].constructor, "Finished", json.encode(done[firing]))
     return request

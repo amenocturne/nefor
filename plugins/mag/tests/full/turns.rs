@@ -1131,7 +1131,7 @@ fn authored_dynamic_turn_settles_explicit_provider_interrupts() {
         let request = provider_request(&events);
         let id = request["request_id"].as_str().unwrap();
         let observe = |event: &str| {
-            host.act("conversation-manager", &json!({"kind":"conversation.provider.event","event":event,"provider":request["provider"],"conversation_id":request["conversation_id"],"request_id":id,"text":"Partial answer","message":"mock interrupt"}))
+            host.act("provider", &json!({"kind":"conversation.provider.event","event":event,"provider":request["provider"],"conversation_id":request["conversation_id"],"request_id":id,"text":"Partial answer","message":"mock interrupt"}))
         };
         observe("text_delta");
         let partial = host.drain();

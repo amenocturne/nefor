@@ -53,7 +53,7 @@ local function image_admission(reader, sessions)
       ready = true
     elseif b.kind == "gpt.hello" then
       provider_ready = true
-    elseif requested and b.kind == "conversation.provider.event.reported" and b.event == "completed"
+    elseif requested and b.kind == "conversation.provider.event" and b.event == "completed"
         and b.request_id == phase then
       local f = assert(io.open(DIR .. "/result.json", "w"))
       f:write(nefor.json.encode { session_id = session_id, canonical = canonical, settlement = settlement }); f:close()

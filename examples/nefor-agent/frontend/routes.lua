@@ -37,7 +37,7 @@ function M.live_routes(providers, gate)
   -- The loop can refuse a /compact before anything was recorded of it.
   allow(from("agentic-loop"), loop.request_completed, chat.compaction_failed)
   allow(from_provider, chat.models_listed, chat.models_list_failed, chat.auth_status, account_usage.values,
-    provider.event_reported)
+    provider.event)
   allow(from_loop_or_provider, session.model_selection_ack, session.model_selection_failed,
     session.reasoning_selection_ack, chat.toast)
   allow(from("startup"), chat.submitted)
@@ -53,7 +53,7 @@ function M.live_routes(providers, gate)
     }
   end
   -- Of what providers report, only that they wait before they try again.
-  instead[provider.event_reported.kind] = function(body)
+  instead[provider.event.kind] = function(body)
     return body.event == "retry" and retry_notice.toast(body) or nil
   end
 

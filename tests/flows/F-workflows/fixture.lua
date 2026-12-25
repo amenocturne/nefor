@@ -3,7 +3,7 @@
 return function(phase, value)
   if phase ~= "actor-start" then return value end
   local answered = false
-  nefor.bus.on_event("conversation.provider.event.reported", function(entry)
+  nefor.bus.on_event("conversation.provider.event", function(entry)
     local body = nefor.json.decode(entry.payload).body
     local text = body.event == "completed" and body.text
     if type(text) == "string" and text:match("^Still running: .+") then answered = true end
