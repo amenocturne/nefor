@@ -99,7 +99,7 @@ local scrolling = {
   { on = { "key.pageup", "key.pagedown" }, run = scroll_page,
     help = { { "PgUp / PgDn", "scroll transcript by one page" } } },
   { on = { "key.home" }, run = scroll_to_start, help = {} },
-  { on = { "key.end" }, run = scroll_to_end, help = { { "Home / End", "jump to top / bottom" } } },
+  { on = { "key.end" }, run = scroll_to_end, help = { { "Home / End", "jump to top / bottom of the transcript, or of the line you type" } } },
 }
 
 -- === A key is pressed ===

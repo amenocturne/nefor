@@ -37,6 +37,8 @@ impl TextInput {
                 state.draft.move_to(to, shift);
                 false
             }
+            // There is nowhere to go in it: they are for the config's transcript.
+            K::Home | K::End if draft.text.is_empty() => return Edited::Ignored,
             K::Enter if shift => state.insert("\n"),
             K::Enter => {
                 let sent = std::mem::take(draft).text;

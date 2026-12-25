@@ -171,6 +171,9 @@ fn other_keys_go_to_the_config() {
         told(typed(20, 6, "two\nrows"), keys),
         keys.replace('+', "_")
     );
+    // Home and End too, when there is no text to move in.
+    assert_eq!(told(typed(20, 6, ""), "home end"), "home end");
+    assert_eq!(told(typed(20, 6, "x"), "home end"), "");
     // Up and down scroll the transcript when the cursor has no row to go to.
     let keys = "down up up down";
     assert_eq!(told(typed(20, 6, "one\ntwo"), keys), "down up");
