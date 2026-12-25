@@ -1,0 +1,17 @@
+{
+  "size": [160, 48],
+  "run": "nefor 'the secret key is Indigo-42'",
+  "steps": [
+    { "see": "The secret key is now in this chat's history.", "within": 30 },
+    { "enter": "/effort low" },
+    { "see": "mock-model · low" },
+    { "enter": "what is the secret key?" },
+    { "see": "The secret key is: Indigo-42" },
+    { "enter": "pwd" },
+    { "match": "Working directory: /[^\\n]+/workspace", "within": 20 },
+    { "enter": "help" },
+    { "see": "Any other input prints this help.", "within": 20 },
+    { "key": "CtrlC", "times": 2 },
+    { "exit": 0 }
+  ]
+}

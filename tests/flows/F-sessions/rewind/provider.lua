@@ -1,27 +1,27 @@
 local mock = require("libs.mock-provider")
 local retained = ("p"):rep(64 * 1024) .. "\n\nFirst page saved."
+
+-- What has to be said before each prompt, and the answer to it.
+local prompts = {
+  ["Keep the first page"] = { {}, retained },
+  ["Write the old ending"] = { { "Keep the first page", retained }, "Original ending." },
+  ["Write the old ending instead"] = { { "Keep the first page", retained }, "Revised ending." },
+  ["Is this a new conversation?"] = { {}, "Nothing was said before." },
+  ["Check the saved branch"] = {
+    { "Keep the first page", retained, "Write the old ending instead", "Revised ending." },
+    "Only the revised branch survived resume.",
+  },
+}
+
 return {
   chunk_codepoints = #retained,
   respond = function(request)
-    local last = request.messages[#request.messages].content
-    if last == "Keep the first page" then return mock.text(retained) end
-
-    if last == "Write the old ending" or last == "Write the old ending instead" or last == "Check the saved branch" then
-      local users, assistants = {}, {}
-      for _, message in ipairs(request.messages) do
-        if message.role == "user" then users[#users + 1] = message.content end
-        if message.role == "assistant" then assistants[#assistants + 1] = message.content end
-      end
-      if last == "Write the old ending" and #users == 2 and users[1] == "Keep the first page"
-          and #assistants == 1 and assistants[1] == retained then return mock.text("Original ending.") end
-      if last == "Write the old ending instead" and #users == 2 and users[1] == "Keep the first page"
-          and #assistants == 1 and assistants[1] == retained then return mock.text("Revised ending.") end
-      if last == "Check the saved branch" and #users == 3 and users[1] == "Keep the first page"
-          and users[2] == "Write the old ending instead" and #assistants == 2
-          and assistants[1] == retained and assistants[2] == "Revised ending." then
-        return mock.text("Only the revised branch survived resume.")
-      end
+    local said = {}
+    for _, message in ipairs(request.messages) do
+      if message.role == "user" or message.role == "assistant" then said[#said + 1] = message.content end
     end
+    local before, answer = table.unpack(prompts[table.remove(said)] or {})
+    if before and table.concat(said, "\0") == table.concat(before, "\0") then return mock.text(answer) end
     return mock.error("Unexpected rewind history or prompt")
   end,
 }

@@ -8,6 +8,7 @@ import {
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { da } from "../../tools/da.ts";
+import { magCheckout } from "../../tools/mag-checkout.ts";
 
 const flows = import.meta.dir;
 const repo = resolve(flows, "../..");
@@ -59,19 +60,6 @@ function select(names: string[]): Run[] {
     if (!runs.length) throw new Error(`${name} has no tui.json and no headless.sh`);
     return runs;
   });
-}
-
-/** The commit of MAG that Cargo fetched for the build. */
-function magCheckout() {
-  const capture = (...command: string[]) => {
-    const child = Bun.spawnSync(command, { cwd: repo, stderr: "inherit" });
-    if (!child.success) throw new Error(`"${command.join(" ")}" failed`);
-    return child.stdout.toString().trim();
-  };
-  const host = capture("rustc", "--print", "host-tuple"); // What other systems need may not be there.
-  const metadata = capture("cargo", "metadata", "--format-version=1", "--locked", "--offline", "--filter-platform", host);
-  const mag = JSON.parse(metadata).packages.find(({ name, source }) => name === "mag" && source);
-  return dirname(mag.manifest_path);
 }
 
 /** A copy of the example agent, with an init.lua that calls example-fixture.lua. */
@@ -145,7 +133,7 @@ const shared = {
   // In the home of a flow, rustup would install Rust again.
   CARGO_HOME: process.env.CARGO_HOME ?? join(homedir(), ".cargo"),
   RUSTUP_HOME: process.env.RUSTUP_HOME ?? join(homedir(), ".rustup"),
-  NEFOR_TEST_MAG_DIR: magCheckout(),
+  NEFOR_TEST_MAG_DIR: magCheckout(repo),
   NEFOR_FLOW_DA: join(root, "da"),
   // Moves an actor to the front: nothing may depend on the order in which they start.
   NEFOR_FLOW_GATE_FIRST: process.env.NEFOR_FLOW_GATE_FIRST ?? "",

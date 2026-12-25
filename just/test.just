@@ -16,8 +16,7 @@ full: docs scripts build-version
     NEFOR_TEST_REAL_DA=$(bun --no-env-file tools/da.ts)
     export NEFOR_TEST_REAL_DA
     {{rust_tests}} full
-    NEFOR_TEST_DA_BINARY=$NEFOR_TEST_REAL_DA $isolated bash tools/run-tui-scenarios.sh "$PWD"
-    "{{just_executable()}}" check::flows F-status-and-errors F-input-and-skills
+    "{{just_executable()}}" check::flows F-demo F-workflows/sidebar-scroll F-status-and-errors F-input-and-skills
 
 # Some Rust tests by name, and what to pass to them: just test rust liveness openai/program -- --nocapture
 [positional-arguments]

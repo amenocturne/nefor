@@ -15,12 +15,13 @@ and sessions stay in `tmp/check-flows.*`.
 
 | Flow | What it checks |
 | --- | --- |
+| `F-demo` | The demo model that comes with the example, from the first prompt to Ctrl-C. |
 | `F-startup` | Options, mistakes in the settings, signing in; an unpacked release (`installed`) and a checkout (`dev-loader`). |
 | `F-plain-turn` | A question, a tool and an answer; the same with a service that speaks OpenAI's protocol (`openai`). |
 | `F-input-and-skills` | Writing, completion, commands; which skills and instructions the model is told of. |
 | `F-tools` | How calls and results look; their order; a tool that isn't there. |
 | `F-approval` | What runs, what asks and what is refused in each permission mode, also for an agent that may only read. |
-| `F-workflows` | Starting, following, correcting and ending workflows. |
+| `F-workflows` | Starting, following, correcting and ending workflows, also ones that are longer than the screen. |
 | `F-busy-and-cancel` | Writing while the agent works, stopping it, and what goes on without it. |
 | `F-sessions` | Resuming, going back, switching, large sessions, another provider or model. |
 | `F-compaction` | Shortening a conversation. |

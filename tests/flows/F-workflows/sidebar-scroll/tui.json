@@ -1,0 +1,27 @@
+{
+  "size": [120, 16],
+  "run": "nefor --permission-mode yolo 'Start twenty steps'",
+  "steps": [
+    { "see": "step-01", "within": 30 },
+    { "gone": "step-20" },
+    { "key": "Tab" },
+    { "see": "Workflows · focused" },
+    { "type": "\u001b[6~" },
+    { "idle": 200 },
+    { "type": "\u001b[6~" },
+    { "see": "step-14" },
+    { "key": "Down" },
+    { "see": "step-15" },
+    { "type": "\u001b[F" },
+    { "see": "step-20" },
+    { "gone": "step-01" },
+    { "type": "\u001b[5~", "times": 2 },
+    { "see": "step-01" },
+    { "gone": "step-20" },
+    { "gone": "reports" },
+    { "key": "Up" },
+    { "see": "reports" },
+    { "key": "CtrlC", "times": 2 },
+    { "exit": 0 }
+  ]
+}

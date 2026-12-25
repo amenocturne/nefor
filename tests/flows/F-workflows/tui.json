@@ -10,6 +10,8 @@
     { "see": "Files in cwd: flow-directory-probe.txt", "within": 20 },
     { "enter": "run delayed workflow" },
     { "see": "Still running: ", "within": 20 },
+    { "see": "○ idle lead" },
+    { "resize": [231, 42] },
     { "see": "Detached result: violet workflow payload" },
     { "enter": "retry typed workflow" },
     { "see": "Corrected worker count: 17", "within": 20 },

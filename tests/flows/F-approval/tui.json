@@ -21,6 +21,8 @@
     { "see": "Workflow wrote: amber" },
     { "enter": "/auto" },
     { "see": "AUTO" },
+    { "enter": "/safe" },
+    { "see": "SAFE │" },
     { "enter": "/yolo" },
     { "see": "YOLO" },
     { "enter": "/new" },

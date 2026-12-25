@@ -2,7 +2,8 @@ local mock = require('libs.mock-provider')
 local commands = {
   ['what is my cwd'] = {name = 'pwd', argv = {'pwd'}, prefix = 'Working directory: '},
   ['list files'] = {name = 'list', argv = {'ls', '-1'}, prefix = 'Files in cwd: '},
-  ['run delayed workflow'] = {name = 'delayed', argv = {'sh', '-c', 'until test -f delayed-release; do sleep 0.05; done; cat flow-directory-probe.txt'}, prefix = 'Detached result: '},
+  -- Ends when tui.json makes the terminal wider.
+  ['run delayed workflow'] = {name = 'delayed', argv = {'sh', '-c', 'until stty size < $NEFOR_FLOW_TTY | grep -q 231; do sleep 0.05; done; cat flow-directory-probe.txt'}, prefix = 'Detached result: '},
 }
 local program = [=[
 import nefor.{ProcessExecParams, Timeout, compile_graph, exec}

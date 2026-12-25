@@ -6,10 +6,6 @@
 
 local mock = require("libs.mock-provider")
 
--- Tests that drive this demo through the TUI opt out of pacing.
-local fast = os.getenv("NEFOR_TEST_FAST_MOCK") == "1" or os.getenv("NEFOR_TEST_FAST_MOCK") == "true"
-local function delay(ms) if fast then return nil end return ms end
-
 -- The demo keeps the first summary while the second worker runs. It recognises
 -- its agents by their system instructions and writes their typed results directly.
 local MAG_FILE = "octo-lighthouse.mag"
@@ -202,7 +198,7 @@ local function typed_result(last, value)
     return mock.error("demo typed result was rejected: " .. text_of(last.content))
   end
   return mock.tool_call("write_output", { new_string = nefor.json.encode(value), validate = true },
-    { delay_ms = delay(5000) })
+    { delay_ms = 5000 })
 end
 
 local function demo_agent(request)
@@ -221,7 +217,7 @@ local function demo_agent(request)
     if not (has_octopus and has_lighthouse) then
       return mock.error("demo combine prompt is missing one or both worker summaries")
     end
-    return mock.text(COMBINED_TEXT, { delay_ms = delay(5000) })
+    return mock.text(COMBINED_TEXT, { delay_ms = 5000 })
   end
 end
 
@@ -307,7 +303,7 @@ local function respond(request)
   local low = string.lower(user)
   if string.find(low, "octopus", 1, true) and string.find(low, "lighthouse", 1, true) then
     return mock.tool_call("mag-write-file", { file = MAG_FILE, new_string = MAG_PROGRAM },
-      { delay_ms = delay(1500) })
+      { delay_ms = 1500 })
   end
   if contains(low, "read readme") then
     return mock.tool_call("read_file", { path = "README.md" })
@@ -353,5 +349,5 @@ end
 return {
   respond = respond,
   -- ~200 tok/s: 16-codepoint chunks every 20ms read as live output.
-  pace_ms = fast and 0 or 20,
+  pace_ms = 20,
 }

@@ -13,7 +13,7 @@
 // run several of these commands at a time, run `build` first and the others with NEFOR_TESTS_BUILT=1:
 // they run what it built, without Cargo.
 import { basename, dirname } from "node:path";
-import { magCheckout } from "./example-package-fixtures.ts";
+import { magCheckout } from "./mag-checkout.ts";
 import { print, runIsolated, stopped } from "./run-isolated.ts";
 
 type Test = { name: string; command: string[]; cwd: string; slow: boolean };
