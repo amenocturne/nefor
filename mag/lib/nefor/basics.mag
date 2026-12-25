@@ -35,7 +35,9 @@ let distinct<T>: fn(List<T>) -> List<T> = |values| => {
       values: concat(found.values, [value]),
     }
   }
-  fold(add, Distinct<T> {seen: core.set.empty(), values: []}, values).values
+  if int_gt(2, count(values)) then values else {
+    fold(add, Distinct<T> {seen: core.set.empty(), values: []}, values).values
+  }
 }
 
 let joined: fn(String, List<String>) -> String = |separator, parts| =>

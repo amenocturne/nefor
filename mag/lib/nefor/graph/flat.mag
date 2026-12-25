@@ -17,8 +17,12 @@ type FlatGraph {
   result: StoredBoundary,
 }
 
-let nodes_of: fn(Graph) -> List<StoredNode> = |graph| =>
-  distinct(flat_map(|edge| => [edge.from, edge.to], graph.edges))
+// Only nodes of one id are compared: a node can hold a whole workflow.
+let nodes_of: fn(Graph) -> List<StoredNode> = |graph| => {
+  let nodes = flat_map(|edge| => [edge.from, edge.to], graph.edges)
+  let by_id = group_by(|node| => node.id, nodes)
+  flat_map(|id| => distinct(core.map.get(by_id, id)), distinct(map(|node| => node.id, nodes)))
+}
 
 // The nodes no edge comes to, which start by themselves.
 let roots_of: fn(Graph) -> List<StoredNode> = |graph| => {

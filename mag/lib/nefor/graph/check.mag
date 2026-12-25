@@ -127,24 +127,24 @@ let differing_fields: fn(Actor, Actor) -> List<String> = |left, right| => flatte
 
 let different<T>: fn(String, fn(T) -> String, fn(T, T) -> String, List<T>) -> List<String> =
   |kind, id_of, difference, values| => {
-    let known = distinct(values)
-    let by_id = group_by(id_of, known)
+    let by_id = group_by(id_of, values)
     flat_map(
-      |value| => {
-        let first_one = first(core.map.get(by_id, id_of(value)))
-        if same(value, first_one) then [] else {
-          [str(
+      |id| => {
+        let definitions = distinct(core.map.get(by_id, id))
+        map(
+          |other| => str(
             "identity conflict: ",
             kind,
             " ",
-            canonical(id_of(value)),
+            canonical(id),
             " has different definitions",
-            difference(first_one, value),
+            difference(first(definitions), other),
             ". Use distinct IDs for different definitions.",
-          )]
-        }
+          ),
+          remove_at(definitions, 0),
+        )
       },
-      known,
+      distinct(map(id_of, values)),
     )
   }
 
@@ -174,14 +174,17 @@ let wiring_problems: fn(
 
 let port_problems: fn(List<Actor>, List<StoredPort>, List<StoredPort>) -> List<String> =
   |actors, given, taken| => {
-    let given_to = map(address, given)
-    let taken_from = map(address, taken)
+    let given_to = group_by(address, given)
+    let taken_from = group_by(address, taken)
     let idle = filter(
-      |actor| => not(or(actor.fed_by_host, contains(given_to, address(actor.input)))),
+      |actor| => not(or(
+        actor.fed_by_host,
+        core.map.contains_key(given_to, address(actor.input)),
+      )),
       actors,
     )
     let lost = filter(
-      |port| => not(contains(taken_from, address(port))),
+      |port| => not(core.map.contains_key(taken_from, address(port))),
       flat_map(|actor| => actor.outputs, actors),
     )
     concat(
@@ -226,10 +229,11 @@ let product_problems: fn(List<Arrival>) -> List<String> = |arrivals| => {
   )
   let by_product = group_by(|slot| => slot.of, slots)
   distinct(flat_map(
-    |slot| => {
-      let filled = distinct(map(|other| => other.slot, core.map.get(by_product, slot.of)))
-      if count(filled) == slot.count then [] else {
-        [str(
+    |product| => {
+      let its_slots = core.map.get(by_product, product)
+      let filled = distinct(map(|slot| => slot.slot, its_slots))
+      map(
+        |slot| => str(
           "the ",
           type_name(slot.product),
           " for ",
@@ -238,9 +242,10 @@ let product_problems: fn(List<Arrival>) -> List<String> = |arrivals| => {
           joined(", ", map(|index| => str(index), filled)),
           " of ",
           slot.count,
-        )]
-      }
+        ),
+        filter(|slot| => not(slot.count == count(filled)), its_slots),
+      )
     },
-    slots,
+    distinct(map(|slot| => slot.of, slots)),
   ))
 }
