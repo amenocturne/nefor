@@ -3,9 +3,7 @@
 // A node is a set of actors behind one typed input and one typed output. Neither
 // has to be a port of an actor: a boundary lists the ports behind it, each with
 // the steps a value takes there. So nodes combine without any actor of their own.
-import nefor.basics.{accepts, any, distinct, flatten, same, type_name, type_of}
-import nefor.graph.steps.{taken_type}
-import nefor.graph.steps as steps
+import nefor.basics.{any, distinct, flatten, same, type_name, type_of}
 import nefor.mag.{
   BoundaryLeaf, Endpoint, Flow, LogicalNode, Message, MessageContent, Route, StoredBoundary,
   StoredPort, Transform
@@ -209,25 +207,15 @@ type Edge {
   input: StoredBoundary,
 }
 
-let edge<I, T, O>: fn(Node<I, T>, Node<T, O>) -> Edge = |from, to| =>
-  whole_edge(store_node(from), [], store_node(to))
-
-let whole_edge: fn(StoredNode, List<Transform>, StoredNode) -> Edge = |from, between, to| =>
-  Edge {from: from, output: from.output, steps: between, to: to, input: to.input}
+let edge<I, T, O>: fn(Node<I, T>, Node<T, O>) -> Edge = |from, to| => Edge {
+  from: store_node(from),
+  output: from.output.boundary,
+  steps: [],
+  to: store_node(to),
+  input: to.input.boundary,
+}
 
 let edge_routes: fn(Edge) -> List<Route> = |edge| => connect(edge.output, edge.steps, edge.input)
-
-type Into = steps.Into
-
-// Fills a part of the input: a constructor of an Either, or one slot of a pair.
-let edge_into<I, T, U, O>: fn(Node<I, T>, Node<U, O>, Into) -> Edge = |from, to, target| => {
-  let name = str("edge_into ", from.id, " -> ", to.id)
-  let between = steps.into(type_of<U>(), target, name)
-  let expected = taken_type(type_of<U>(), between)
-  if accepts(expected, type_of<T>()) then {
-    whole_edge(store_node(from), between, store_node(to))
-  } else fail([incompatible(name, expected, type_of<T>())])
-}
 
 let incompatible: fn(String, TypeDescriptor, TypeDescriptor) -> String = |edge, expected, got| =>
   str(edge, ": incompatible type; expected ", type_name(expected), ", got ", type_name(got))

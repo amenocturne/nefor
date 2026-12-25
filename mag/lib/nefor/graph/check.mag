@@ -7,11 +7,8 @@ import nefor.basics.{
 }
 import nefor.graph.{Actor, Graph, StoredNode, address}
 import nefor.graph.flat.{is_fed_by_host, nodes_of, output_of, roots_of}
-import nefor.graph.steps.{assemblies, with_paths}
 import nefor.graph.taken.{untaken_problems}
-import nefor.mag.{
-  BoundaryLeaf, LogicalNode, Route, StoredBoundary, StoredPort, Transform
-}
+import nefor.mag.{BoundaryLeaf, LogicalNode, Route, StoredBoundary, StoredPort}
 
 // What the first check that finds something finds. The ones after it may rely on
 // what the ones before it make sure of.
@@ -159,15 +156,8 @@ let wiring_problems: fn(
     map(|route| => route.from, routes),
     map(|leaf| => leaf.port, result.leaves),
   )
-  let arrivals = flatten([
-    map(|route| => Arrival {to: address(route.to), steps: route.transforms}, routes),
-    map(|start| => Arrival {to: address(start.port), steps: start.steps}, starts),
-    map(|leaf| => Arrival {to: "the output", steps: leaf.steps}, result.leaves),
-    map(|way| => Arrival {to: "the output", steps: way.steps}, result.through),
-  ])
   first_found([
     |_| => port_problems(actors, given, taken),
-    |_| => product_problems(arrivals),
     |_| => untaken_problems(actors, routes, result),
   ])
 }
@@ -208,44 +198,3 @@ let port_problems: fn(List<Actor>, List<StoredPort>, List<StoredPort>) -> List<S
       ),
     )
   }
-
-type Arrival {to: String, steps: List<Transform>}
-type Slot {of: String, to: String, product: TypeDescriptor, slot: Int, count: Int}
-
-// A pair or a list waits for all its slots, so each of them needs a value.
-let product_problems: fn(List<Arrival>) -> List<String> = |arrivals| => {
-  let slots = flat_map(
-    |arrival| => map(
-      |assembly| => Slot {
-        of: canonical((arrival.to, assembly.path)),
-        to: arrival.to,
-        product: assembly.output,
-        slot: assembly.slot,
-        count: count(assembly.inputs),
-      },
-      assemblies(with_paths(arrival.steps)),
-    ),
-    arrivals,
-  )
-  let by_product = group_by(|slot| => slot.of, slots)
-  distinct(flat_map(
-    |product| => {
-      let its_slots = core.map.get(by_product, product)
-      let filled = distinct(map(|slot| => slot.slot, its_slots))
-      map(
-        |slot| => str(
-          "the ",
-          type_name(slot.product),
-          " for ",
-          slot.to,
-          " gets a value only in slot ",
-          joined(", ", map(|index| => str(index), filled)),
-          " of ",
-          slot.count,
-        ),
-        filter(|slot| => not(slot.count == count(filled)), its_slots),
-      )
-    },
-    distinct(map(|slot| => slot.of, slots)),
-  ))
-}

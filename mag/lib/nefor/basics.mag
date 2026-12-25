@@ -53,12 +53,6 @@ let parts_of: fn(TypeDescriptor) -> List<TypeDescriptor> = |type_| => match type
   case _ => [],
 }
 
-let is_pair: fn(TypeDescriptor) -> Bool = |type_| => count(parts_of(type_)) == 2
-
-// An input takes its own type, or one part of a pair: the other has an edge of its own.
-let accepts: fn(TypeDescriptor, TypeDescriptor) -> Bool = |input, given| =>
-  if input == given then true else any(|part| => accepts(part, given), parts_of(input))
-
 // The constructors of an enum, and none of any other type.
 let constructors_of: fn(TypeDescriptor) -> List<TypeMember> = |type_| => match type_shape(type_) {
   case Sum(sum) => sum.constructors,
@@ -75,15 +69,6 @@ let member_type: fn(TypeDescriptor, String) -> TypeDescriptor = |type_, name| =>
   if not(is_empty(found)) then first(found).type else {
     fail([str(type_name(type_), " has no field or constructor ", name)])
   }
-}
-
-// The name of a type without what it is applied to, and "" for one that has no
-// declaration, such as a list.
-let declared_name: fn(TypeDescriptor) -> String = |type_| => match type_shape(type_) {
-  case Record(record) => record.name,
-  case Newtype(newtype) => newtype.name,
-  case Sum(sum) => sum.name,
-  case _ => "",
 }
 
 // How an error message writes a type.

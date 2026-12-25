@@ -1,9 +1,6 @@
 // The steps a value takes between an output and an input: making them, what type
 // each one takes, and which slots belong to one product.
-import nefor.basics.{
-  ==, constructors_of, contains, declared_name, flatten, is_empty, is_pair, member_type, parts_of,
-  type_name, type_of
-}
+import nefor.basics.{==, constructors_of, flatten, is_empty, member_type, parts_of}
 import nefor.mag.{AdtTransform, Assembly, Projection, Transform}
 
 let pack_as: fn(TypeDescriptor, String) -> Transform = |owner, constructor| =>
@@ -58,38 +55,6 @@ let taken_type: fn(TypeDescriptor, List<Transform>) -> TypeDescriptor = |whole, 
     case EmptyList(_) => whole,
   }
 
-// ---- Aiming an edge at part of an input ----
-
-// A constructor of an Either, or one slot of a pair. The pair may be what the
-// Either's Right wraps.
-type Into = Left | Right | RightSlot(Int)
-
-// 'edge' names the edge in errors.
-let into: fn(TypeDescriptor, Into, String) -> List<Transform> = |input, target, edge| => {
-  let is_either = declared_name(input) == "core.types.Either"
-  let alternative_of_either: fn(String) -> List<Transform> = |constructor| =>
-    if is_either then [pack_as(input, constructor)] else {
-      fail([str(edge, ": ", constructor, " requires an Either input, not ", type_name(input))])
-    }
-  match target {
-    case Left => alternative_of_either("Left"),
-    case Right => alternative_of_either("Right"),
-    case RightSlot(slot) => if is_either then {
-      [slot_by_edge(member_type(input, "Right"), slot, edge), pack_as(input, "Right")]
-    } else [slot_by_edge(input, slot, edge)],
-  }
-}
-
-let slot_by_edge: fn(TypeDescriptor, Int, String) -> Transform = |pair, slot, edge| =>
-  if not(is_pair(pair)) then {
-    fail([str(edge, ": RightSlot requires a pair, not ", type_name(pair))])
-  } else if not(contains([0, 1], slot)) then {
-    fail([str(edge, ": RightSlot index must be 0 or 1")])
-  } else {
-    // Its path keeps it apart from the pairs that nodes make whole.
-    Transform.Assemble(assoc(first(assemblies([slot_of_pair(pair, slot)])), "path", [-1]))
-  }
-
 // ---- Telling products apart ----
 
 let assemblies: fn(List<Transform>) -> List<Assembly> = |steps| => flat_map(
@@ -107,7 +72,7 @@ let with_paths: fn(List<Transform>) -> List<Transform> = |steps| =>
     let rest = remove_at(steps, 0)
     let assembly = assemblies([first(steps)])
     let step = if is_empty(assembly) then first(steps) else {
-      let path = flatten([first(assembly).path, [count(rest)], flat_map(place, rest)])
+      let path = flatten([[count(rest)], flat_map(place, rest)])
       Transform.Assemble(assoc(first(assembly), "path", path))
     }
     concat([step], with_paths(rest))

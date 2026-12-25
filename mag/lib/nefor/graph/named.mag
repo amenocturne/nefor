@@ -1,12 +1,12 @@
 // Ports with names, for nodes that take or give more than one thing. Names exist
 // only while a workflow compiles; the program that runs does not have them.
 import nefor.basics.{
-  ==, accepts, all, and, any, contains, distinct, is_empty, member_type, type_of
+  ==, all, and, any, contains, distinct, is_empty, member_type, type_of
 }
 import nefor.graph.{
-  Edge, Into, Node, Port, StoredNode, incompatible, port as actor_port, store_node, store_port
+  Edge, Node, Port, StoredNode, incompatible, port as actor_port, store_node, store_port
 }
-import nefor.graph.steps.{into, pack_as, taken_type, unpack_as}
+import nefor.graph.steps.{pack_as, taken_type, unpack_as}
 import nefor.mag.{StoredBoundary, StoredPort, Transform}
 
 type InputPort {name: String, boundary: StoredBoundary, steps: List<Transform>}
@@ -112,20 +112,13 @@ let taken_by: fn(InputPort) -> TypeDescriptor = |port| => taken_type(port.bounda
 let edge: fn(NamedNode, String, NamedNode, String) -> Edge = |from, out, to, in| =>
   edge_through([], from, out, to, in)
 
-// Fills a part of what the port takes.
-let edge_into: fn(NamedNode, String, NamedNode, String, Into) -> Edge =
-  |from, out, to, in, target| => {
-    let name = edge_name(from, out, to, in)
-    edge_through(into(taken_by(input_of(to, in)), target, name), from, out, to, in)
-  }
-
 // Takes only the values of one constructor of what the output gives.
 let edge_case: fn(NamedNode, String, String, NamedNode, String) -> Edge =
   |from, out, constructor, to, in| => {
     let given = output_of(from, out).boundary.type
     let payload = member_type(given, constructor)
     let expected = taken_by(input_of(to, in))
-    if accepts(expected, payload) then {
+    if expected == payload then {
       edge_through([unpack_as(given, constructor)], from, out, to, in)
     } else {
       let name = str(edge_name(from, out, to, in), " for ", constructor)
@@ -138,7 +131,7 @@ let edge_through: fn(List<Transform>, NamedNode, String, NamedNode, String) -> E
     let output = output_of(from, out)
     let input = input_of(to, in)
     let expected = taken_type(taken_by(input), between)
-    if accepts(expected, output.boundary.type) then Edge {
+    if expected == output.boundary.type then Edge {
       from: from.backing,
       output: output.boundary,
       steps: concat(between, input.steps),

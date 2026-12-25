@@ -346,7 +346,6 @@ fn book_example(heading: &str) -> &'static str {
 
 #[test]
 fn the_books_examples_of_ports_compile_and_say_what_is_wrong() {
-    compile(book_example("## Targeting part of an input")).unwrap();
     let named = book_example("## Named, typed ports");
     compile(named).unwrap();
     for (from, to, message) in [
@@ -365,10 +364,11 @@ fn the_books_examples_of_ports_compile_and_say_what_is_wrong() {
             r#"renamed, "record""#,
             "edge flag.out -> receiver.record: incompatible type",
         ),
+        // Half of the pair.
         (
-            r#"start_text, "out", renamed, "record", Into.RightSlot(0)"#,
-            r#"start_text, "out", renamed, "record", Into.RightSlot(1)"#,
-            "edge text.out -> receiver.record: incompatible type",
+            r#"source("text", "A") &&& source("count", 2)"#,
+            r#"source("text", "A")"#,
+            "edge text.out -> receiver.record: incompatible type; expected (String, Int), got String",
         ),
     ] {
         assert!(named.contains(from));
@@ -411,134 +411,74 @@ artifact(edge(
     }
 }
 
-/// A node `receiver` whose input gets values from `a`, `b` and `c` by `edges`.
-fn receiving_graph(input: &str, edges: &str) -> String {
-    let is_used = |id: &&str| {
-        edges.contains(&format!("_into({id}, ")) || edges.contains(&format!("named_{id},"))
-    };
-    let used = ["a", "b", "c"].into_iter().filter(is_used);
-    let starts: String = used
-        .map(|id| format!("nefor.graph.edge(begin, {id}), "))
-        .collect();
-    format!(
-        r#"
-import core.map.{{}}
-import core.types.{{Either}}
-import nefor.{{Into, edge_into as named_edge_into, identity}}
-import nefor.graph.{{edge_into}}
-import nefor.artifact.{{}}
-import nefor.graph.{{}}
-import nefor.graph.named as named
-
-type Input = {input}
-let stub<T>: fn(String, TypeTag<T>) -> nefor.graph.Node<T, T> = |id, `type`| => {{
-  let input = nefor.graph.port(id, `type`, "stub.In")
-  let output = nefor.graph.port(id, `type`, "stub.Out")
-  let actor = nefor.graph.actor(id, "nefor.factory.stub", [], core.map.empty<String, String>(), nefor.graph.store_port(input), [nefor.graph.store_port(output)])
-  nefor.graph.node(id, [actor], [], input, output)
-}}
-let begin = nefor.graph.source("begin", "begin")
-let fed<T>: fn(String, TypeTag<T>) -> nefor.graph.Node<String, T> = |id, `type`| => {{
-  let input = nefor.graph.port(id, type_tag<String>(), "stub.In")
-  let output = nefor.graph.port(id, `type`, "stub.Out")
-  let actor = nefor.graph.actor(id, "nefor.factory.stub", [], core.map.empty<String, String>(), nefor.graph.store_port(input), [nefor.graph.store_port(output)])
-  nefor.graph.node(id, [actor], [], input, output)
-}}
-let a = fed("a", type_tag<String>())
-let b = fed("b", type_tag<Int>())
-let c = fed("c", type_tag<Bool>())
-let pair = identity<(String, Int)>("pair")
-let receiver = stub("receiver", type_tag<Input>())
-let result = nefor.graph.output<Input>("result")
-let named_a = named.subgraph(a, [], [named.whole_output("out", a)])
-let named_b = named.subgraph(b, [], [named.whole_output("out", b)])
-let named_c = named.subgraph(c, [], [named.whole_output("out", c)])
-nefor.artifact.compile(|g| => nefor.graph.add_edges(g, [
-  {starts}
-  {edges}
-  nefor.graph.edge(receiver, result),
-]))"#
-    )
-}
-
-const RIGHT: &str = r#"edge_into(a, receiver, Into.RightSlot(0)),
-  edge_into(c, receiver, Into.Left),
-  edge_into(b, receiver, Into.RightSlot(1)),"#;
+/// `receiver` gets the pair of `a` and `b`, or what `c` gives.
+const RECEIVING: &str = r#"
+import nefor.{&&&, Node, add_edges, compile_topology, edge, input_alternative, output, subgraph, whole_input, whole_output}
+import nefor.graph.{single}
+type Input = Flag(Bool) | Pair((String, Int))
+let stub<I, O>: fn(String) -> Node<I, O> = |id| =>
+  single(id, "nefor.factory.stub", [], (), "stub.In", "stub.Out")
+let pair = stub<Unit, String>("a") &&& stub<Unit, Int>("b")
+let flag = stub<Unit, Bool>("c")
+let receiver = stub<Input, String>("receiver")
+let result = output<String>("result")
+let pair_given = subgraph(pair, [], [whole_output("out", pair)])
+let flag_given = subgraph(flag, [], [whole_output("out", flag)])
+let receiving = subgraph(
+  receiver,
+  [input_alternative("flag", receiver, "Flag"), input_alternative("pair", receiver, "Pair")],
+  [whole_output("out", receiver)],
+)
+compile_topology(|graph| => add_edges(graph, [
+  edge(pair_given, "out", receiving, "pair"),
+  edge(flag_given, "out", receiving, "flag"),
+  edge(receiving, "out", subgraph(result, [whole_input("in", result)], []), "in"),
+]))"#;
 
 /// A pair waits for its other half while the other alternative goes through.
 #[test]
-fn edge_into_interleaves_a_whole_alternative_with_a_waiting_pair() {
-    let left = r#"edge_into(a, pair, Into.RightSlot(0)),
-  edge_into(c, receiver, Into.Right),
-  edge_into(b, pair, Into.RightSlot(1)),
-  edge_into(pair, receiver, Into.Left),"#;
-    let named = r#"named_edge_into(named_a, "out", named_receiver, "pair", Into.RightSlot(0)),
-  named.edge(named_c, "out", named_receiver, "flag"),
-  named_edge_into(named_b, "out", named_receiver, "pair", Into.RightSlot(1)),"#;
-    for (input, edges, whole, assembled) in [
-        ("Either<(String, Int), Bool>", left, "Right", "Left"),
-        ("Either<Bool, (String, Int)>", RIGHT, "Left", "Right"),
-        ("Either<Bool, (String, Int)>", named, "Left", "Right"),
-    ] {
-        let host = mag();
-        let mut source = receiving_graph(input, edges);
-        if edges == named {
-            source = source.replace(
-                "nefor.artifact.compile(",
-                r#"let named_receiver = named.subgraph(receiver, [named.input_alternative("flag", receiver, "Left"), named.input_alternative("pair", receiver, "Right")], [named.whole_output("out", receiver)])
-nefor.artifact.compile("#,
-            );
-        }
-        host.start("run", &compile(&source).unwrap());
-        let fired = host.take_events();
-        let feed = |id: &str, value: Value| {
-            let step = fired
-                .iter()
-                .find(|event| event["kind"] == "test.stub" && event["node_id"] == id)
-                .unwrap();
-            assert!(host.done(&answer(step, "stub.Out", value)));
-            let events = host.take_events();
-            let mut received = events
-                .iter()
-                .filter(|event| event["kind"] == "test.stub" && event["node_id"] == "receiver");
-            let input = received.next().map(|event| event["input"].clone());
-            assert!(received.next().is_none());
-            input
-        };
-        assert_eq!(feed("a", json!("A")), None);
-        assert_eq!(
-            feed("c", json!(true)),
-            Some(json!({"constructor": whole, "value": true}))
-        );
-        assert_eq!(
-            feed("b", json!(2)),
-            Some(json!({"constructor": assembled, "value": ["A", 2]}))
-        );
-    }
+fn another_alternative_does_not_wait_for_a_pair() {
+    let host = mag();
+    host.start("run", &compile(RECEIVING).unwrap());
+    let started = host.take_events();
+    let feed = |id: &str, value: Value| {
+        let is_step = |event: &&Event| event["kind"] == "test.stub" && event["node_id"] == id;
+        let step = started.iter().find(is_step).unwrap();
+        assert!(host.done(&answer(step, "stub.Out", value)));
+        let events = host.take_events();
+        let received = events.iter().filter(|event| event["kind"] == "test.stub");
+        received
+            .map(|event| event["input"].clone())
+            .collect::<Vec<_>>()
+    };
+    let flag = json!({"constructor": "Flag", "value": true});
+    let pair = json!({"constructor": "Pair", "value": ["A", 2]});
+    assert_eq!(feed("a", json!("A")), Vec::<Value>::new());
+    assert_eq!(feed("c", json!(true)), [flag]);
+    assert_eq!(feed("b", json!(2)), [pair]);
+
+    // An alternative may have no edge at all.
+    let edge = "  edge(flag_given, \"out\", receiving, \"flag\"),\n";
+    assert!(RECEIVING.contains(edge));
+    compile(&RECEIVING.replace(edge, "")).unwrap();
 }
 
 #[test]
-fn edge_into_refuses_an_input_that_is_never_whole() {
-    let input = "Either<Bool, (String, Int)>";
-    let missing =
-        "edge_into(a, receiver, Into.RightSlot(0)), edge_into(c, receiver, Into.Left),".to_owned();
-    for (edges, message) in [
-        (missing, "gets a value only in slot 0 of 2"),
-        (
-            RIGHT.replace("RightSlot(1)", "RightSlot(2)"),
-            "RightSlot index must be 0 or 1",
-        ),
-        (
-            RIGHT.replace("RightSlot(1)", "RightSlot(0)"),
-            "incompatible type; expected String, got Int",
-        ),
-    ] {
-        let error = compile(&receiving_graph(input, &edges)).unwrap_err();
-        assert!(error.contains(message), "{error}");
-    }
-    // An alternative may have no edge at all.
-    let one = receiving_graph(input, "edge_into(c, receiver, Into.Left),");
-    compile(&one).unwrap();
+fn an_edge_that_gives_one_half_of_a_pair_is_refused() {
+    let source = r#"
+import nefor.{add_edges, compile_topology, edge, output, source, subgraph, whole_input, whole_output}
+let text = source("text", "A")
+let number = source("number", 1)
+let result = output<(String, Int)>("result")
+let pair = subgraph(result, [whole_input("in", result)], [])
+compile_topology(|graph| => add_edges(graph, [
+  edge(subgraph(text, [], [whole_output("out", text)]), "out", pair, "in"),
+  edge(subgraph(number, [], [whole_output("out", number)]), "out", pair, "in"),
+]))"#;
+    let error = compile(source).unwrap_err();
+    let expected =
+        "edge text.out -> result.in: incompatible type; expected (String, Int), got String";
+    assert!(error.contains(expected), "{error}");
 }
 
 #[test]

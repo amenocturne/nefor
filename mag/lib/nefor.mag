@@ -120,11 +120,10 @@ let task = nefor.answer.task
 let check = nefor.answer.check
 type GenerationSelection = nefor.turn.GenerationSelection
 
-// Named graph authoring. edge and edge_into take port names; they are not
-// the two- and three-argument whole-node functions in nefor.graph.
+// Named graph authoring. edge takes port names; it is not the function of two whole nodes
+// in nefor.graph.
 import nefor.graph.named.{}
 type Graph = nefor.graph.Graph
-type Into = nefor.graph.Into
 let output = nefor.graph.output
 let add_edges = nefor.graph.add_edges
 let compile_topology = nefor.artifact.compile
@@ -144,5 +143,4 @@ let input_alternative = nefor.graph.named.input_alternative
 let input_port = nefor.graph.named.input_port
 let output_port = nefor.graph.named.output_port
 let edge = nefor.graph.named.edge
-let edge_into = nefor.graph.named.edge_into
 let edge_case = nefor.graph.named.edge_case
