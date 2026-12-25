@@ -1,6 +1,6 @@
 // On a repository made for the test. The script looks at the time of files, so everything is made old.
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -27,6 +27,10 @@ function addTree(name: string) {
   for (const folder of ["target/debug", "tmp"]) {
     mkdirSync(join(tree(name), folder), { recursive: true });
     writeFileSync(join(tree(name), folder, "built"), "x".repeat(100_000));
+    const locked = join(tree(name), folder, "locked");
+    mkdirSync(locked);
+    writeFileSync(join(locked, "file"), "");
+    chmodSync(locked, 0o500);
   }
 }
 const makeOld = () => run(repo, "find", repo, "-exec", "touch", "-h", "-t", "202001010000", "{}", "+");
@@ -38,7 +42,10 @@ beforeEach(() => {
   writeFileSync(join(repo, ".gitignore"), "/target\ntmp/\n.worktrees/\n");
   commit(repo, "start");
 });
-afterEach(() => rmSync(repo, { recursive: true }));
+afterEach(() => {
+  run(repo, "chmod", "-R", "u+w", repo);
+  rmSync(repo, { recursive: true });
+});
 
 test("a landed worktree goes and its branch stays, one with other work loses its build output only", () => {
   addTree("picked");

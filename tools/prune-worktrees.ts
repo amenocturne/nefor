@@ -83,6 +83,8 @@ for (const { path, onBranch, locked } of trees) {
     const goes = blocker ? buildOutput.map(name => join(path, name)).filter(existsSync) : [path];
     const size = kilobytes(goes);
     if (blocker && !size) { kept(`${blocker}; no build output`); continue; }
+    // Tests leave folders that nobody may write to, and what is in those can't be deleted.
+    if (!dryRun) output(path, "chmod", "-R", "u+w", ...goes);
     if (!dryRun && blocker) output(path, "git", "clean", "-ffdXq", "--", ...buildOutput);
     if (!dryRun && !blocker) output(primary, "git", "worktree", "remove", path);
     freed += size;
