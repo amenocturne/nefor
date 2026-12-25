@@ -17,11 +17,6 @@ function M.progress(line)
   io.stderr:flush()
 end
 
-local function outcome(result)
-  if result.ok then return true end
-  return nil, result.error
-end
-
 function M.fs.kind(path)
   if fs.is_dir(path) then return "directory" end
   if fs.exists(path) or fs.is_symlink(path) then return "other" end
@@ -30,13 +25,13 @@ end
 
 -- In the same folder, so that the finished install can be moved into place.
 function M.fs.stage(parent)
-  local ok, err = outcome(fs.mkdir_p(parent))
+  local ok, err = fs.mkdir_p(parent)
   if not ok then return nil, err end
   return fs.temp_dir(parent)
 end
 
 M.fs.rename = os.rename
-function M.fs.remove_tree(path) return outcome(fs.remove_dir_all(path)) end
+M.fs.remove_tree = fs.remove_dir_all
 
 -- Let `require` find the modules of a config and of the nefor package it installed. The
 -- config's own come first.

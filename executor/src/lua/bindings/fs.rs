@@ -1,6 +1,6 @@
 //! `nefor.fs`: files and folders. A question about a path is answered with a
-//! boolean, a change with `{ ok, error }`, and anything else with the value, or
-//! nil and the reason.
+//! boolean, a change with true, or nil and the reason, and anything else with
+//! the value, or nil and the reason.
 
 use std::{
     ffi::{CString, OsStr},
@@ -35,14 +35,14 @@ pub fn install_fs(lua: &Lua, nefor: &Table, data_dir: DataDir) -> mlua::Result<(
     ask("is_executable", is_executable)?;
 
     let change = |name, change: fn(&Path) -> io::Result<()>| {
-        about_path(lua, &table, name, move |path| Changed(change(path)))
+        about_path(lua, &table, name, move |path| true_or_reason(change(path)))
     };
     change("mkdir_p", |path| fs::create_dir_all(path))?;
     change("remove_dir_all", |path| fs::remove_dir_all(path))?;
     let write = |name, write: fn(&Path, &[u8]) -> io::Result<()>| {
         let write =
             lua.create_function(move |_, (LuaPath(path), content): (_, mlua::String)| {
-                Ok(Changed(write(&path, &content.as_bytes())))
+                Ok(true_or_reason(write(&path, &content.as_bytes())))
             })?;
         table.set(name, write)
     };
@@ -93,21 +93,14 @@ impl FromLua for LuaPath {
     }
 }
 
-/// `{ ok = true }`, or `{ ok = false, error = reason }`.
-struct Changed(io::Result<()>);
-
-impl IntoLuaMulti for Changed {
-    fn into_lua_multi(self, lua: &Lua) -> mlua::Result<mlua::MultiValue> {
-        let changed = lua.create_table()?;
-        changed.set("ok", self.0.is_ok())?;
-        changed.set("error", self.0.err().map(|error| error.to_string()))?;
-        changed.into_lua_multi(lua)
-    }
-}
-
 /// As mlua returns it: the value, or nil and the reason.
 pub(super) fn or_reason<T>(result: io::Result<T>) -> Result<T, String> {
     result.map_err(|error| error.to_string())
+}
+
+/// The same for what has no value of its own.
+pub(super) fn true_or_reason(result: io::Result<()>) -> Result<bool, String> {
+    or_reason(result).map(|()| true)
 }
 
 fn is_executable(path: &Path) -> bool {

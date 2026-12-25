@@ -6,7 +6,7 @@ local tool = require("libs.tool")
 
 local ROOT = nefor.fs.data_root()
 local function write(path, text)
-  assert(nefor.fs.mkdir_p(ROOT .. "/" .. path:match("^(.*)/")).ok)
+  assert(nefor.fs.mkdir_p(ROOT .. "/" .. path:match("^(.*)/")))
   local file <close> = assert(io.open(ROOT .. "/" .. path, "w"))
   file:write(text)
 end

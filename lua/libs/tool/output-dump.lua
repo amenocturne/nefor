@@ -20,14 +20,16 @@ local function safe_name(value) return (value:gsub("[^%w%-_]", "_")) end
 -- path, or nil and why not.
 function M.save(group, id, text)
   local folder = nefor.fs.data_root() .. "/tool-results/" .. safe_name(group)
-  local made = nefor.fs.mkdir_p(folder)
-  if not made.ok then return nil, made.error end
+  local made, err = nefor.fs.mkdir_p(folder)
+  if not made then return nil, err end
   -- An id can come again, also from another nefor that runs now. So each file has a folder.
-  local own, err = nefor.fs.temp_dir(folder)
+  local own
+  own, err = nefor.fs.temp_dir(folder)
   if not own then return nil, err end
   local path = own .. "/" .. safe_name(id) .. ".txt"
-  local written = nefor.fs.create_file(path, text)
-  if not written.ok then return nil, written.error end
+  local written
+  written, err = nefor.fs.create_file(path, text)
+  if not written then return nil, err end
   return path
 end
 

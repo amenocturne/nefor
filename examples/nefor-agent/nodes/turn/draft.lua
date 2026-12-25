@@ -60,11 +60,10 @@ end
 -- Keep a failed replacement from damaging the previous draft.
 local function save(path, content)
   local temporary = path .. "." .. uuid()
-  local written = nefor.fs.write_file(temporary, content)
-  if not written.ok then os.remove(temporary); return written end
-  local ok, err = os.rename(temporary, path)
-  if not ok then os.remove(temporary) end
-  return { ok = ok, error = err }
+  local saved, err = nefor.fs.write_file(temporary, content)
+  if saved then saved, err = os.rename(temporary, path) end
+  if not saved then os.remove(temporary) end
+  return saved, err
 end
 
 -- `check(text, done)` tells whether a text has the type. A `collection` is published item by
@@ -121,17 +120,18 @@ function M.new(collection, check)
       end
       content = text:sub(1, first - 1) .. args.new_string .. text:sub(last + 1)
     end
-    local created = nefor.fs.mkdir_p(directory)
-    if not created.ok then
+    local created, problem = nefor.fs.mkdir_p(directory)
+    if not created then
       return receipt("write", "failed", {
-        code = "draft_directory_failed", operation = "mkdir", draft = draft, message = created.error,
+        code = "draft_directory_failed", operation = "mkdir", draft = draft, message = problem,
         action = "Repair the draft directory operation and try write_output again.",
       })
     end
-    local saved = save(draft, content)
-    if not saved.ok then
+    local saved
+    saved, problem = save(draft, content)
+    if not saved then
       return receipt("write", "failed", {
-        code = "draft_write_failed", operation = "write", draft = draft, message = saved.error,
+        code = "draft_write_failed", operation = "write", draft = draft, message = problem,
         action = "Restore draft file access and retry write_output.",
       })
     end
@@ -164,7 +164,7 @@ function M.new(collection, check)
         slots[i] = slot
         if answer then return done(external, slots, answer) end
         local path = draft .. ".receipt-" .. uuid() .. ".json"
-        if nefor.fs.create_file(path, json_encode(result)).ok then slot.output_path = path end
+        if nefor.fs.create_file(path, json_encode(result)) then slot.output_path = path end
         return step(i + 1)
       end
       if call.name == "write_output" then

@@ -15,11 +15,11 @@ return function(continuation_request, batch)
   local function exercise()
     nefor.fs = {
       data_root = function() return tmp end,
-      mkdir_p = function(path) return { ok = os.execute("mkdir -p " .. quote(path)) } end,
+      mkdir_p = function(path) return os.execute("mkdir -p " .. quote(path)) end,
       create_file = function(path, text)
         local file <close> = assert(io.open(path, "wb"))
         file:write(text)
-        return { ok = true }
+        return true
       end,
       temp_dir = function(parent)
         return (command("mktemp -d " .. quote(parent .. "/.tmp-XXXXXX")):gsub("\n$", ""))

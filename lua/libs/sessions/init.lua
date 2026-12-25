@@ -103,11 +103,10 @@ local function new(options)
   end
 
   local function create_file()
-    local made = nefor.fs.mkdir_p(root)
-    if not made.ok then return fail(made.error) end
-    local created, problem = nefor.fs.open_append(path)
-    if not created then return fail(problem) end
-    file = created
+    local made, problem = nefor.fs.mkdir_p(root)
+    if not made then return fail(problem) end
+    file, problem = nefor.fs.open_append(path)
+    if not file then return fail(problem) end
     local header = json.encode { _session = true, session_id = session_id, started_at = nefor.engine.now() }
     local written
     written, problem = file:write(header .. "\n")
@@ -138,8 +137,8 @@ local function new(options)
     if failure then return close_file(failure.message) end
     if not file then
       -- Tools may have written into the session's folder.
-      local removed = nefor.fs.remove_dir_all(root .. "/" .. session_id)
-      if not removed.ok and nefor.fs.exists(root .. "/" .. session_id) then return nil, removed.error end
+      local removed, problem = nefor.fs.remove_dir_all(root .. "/" .. session_id)
+      if not removed and nefor.fs.exists(root .. "/" .. session_id) then return nil, problem end
       return true
     end
     local ending = session_protocol.session_end { session_id = session_id, producer_id = producer_id }

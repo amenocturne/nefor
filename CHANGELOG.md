@@ -44,6 +44,7 @@ A config made from the `starter` of 0.4.0 does not start with this version: prog
 - **nefor-pm is a function `(root, specs, host)`** instead of `pm.install`. Each package has a full commit or a tag; `lua/nefor-pm/host.lua` is the `host` for a config.
 - `libs.mock-provider` takes the place of `mock-plugin`: a model that answers from a function, `mock.start { respond }`, in nefor's own Lua. It waits with `mock.sleep` instead of `nefor.sleep`.
 - **`nefor.fs` has no `read_link`, `remove`, `symlink`, `sha256_file` and `sync_file` any more**, because nothing of ours used them. Take `os.remove`, and `nefor.engine.exec` with `readlink`, `ln -s` or `shasum -a 256`. A file from `nefor.fs.open_append` has `:sync(path)`.
+- **`nefor.fs` says a failure like the rest of `nefor`:** `mkdir_p`, `remove_dir_all`, `write_file` and `create_file` return `true`, or `nil` and the reason, instead of `{ ok, error }`.
 - `libs.generic-provider`, `libs.generic-tool`, `libs.cli`, `libs.output-persistence`, `libs.state-tracking` and `libs.chat-emitter` are gone, and `require("core")` with `core.ids`: require the file you need, such as `core.actor`.
 
 ### What breaks: MAG

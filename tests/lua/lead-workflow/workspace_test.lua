@@ -31,7 +31,7 @@ do -- a file is created, overwritten or edited in one place, in a folder that co
   has(overwritten.message, "Overwrote the entire file")
   eq(T.read_file(created.source_path), "")
   eq(T.read_file(folder .. "/mag.toml"), "the author's")
-  eq(nefor.fs.create_file(folder .. "/mag.toml", "x").ok, false, "also not when it was made at the same moment")
+  eq(nefor.fs.create_file(folder .. "/mag.toml", "x"), nil, "also not when it was made at the same moment")
 end
 
 do -- every tool that takes a file says what is wrong with its name, before it does anything

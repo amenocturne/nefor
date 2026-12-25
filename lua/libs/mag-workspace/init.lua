@@ -61,9 +61,10 @@ local function folder_name(name)
 end
 
 local function write_text(path, text)
-  local made = fs.mkdir_p(path:match("(.+)/[^/]+$"))
-  if not made.ok then return "cannot create parent directory: " .. made.error end
-  local file, problem = io.open(path, "w")
+  local made, problem = fs.mkdir_p(path:match("(.+)/[^/]+$"))
+  if not made then return "cannot create parent directory: " .. problem end
+  local file
+  file, problem = io.open(path, "w")
   if not file then return problem end
   local _, write_problem = file:write(text)
   local _, close_problem = file:close()
@@ -136,12 +137,12 @@ function M.new(options)
   -- there is the author's, whatever is in it.
   function folders.ensure_project(folder)
     if has_link(folder) then return nil, "workspace is a symlink" end
-    local made = fs.mkdir_p(folder)
-    if not made.ok then return nil, "failed to create workspace: " .. folder .. ": " .. made.error end
+    local made, problem = fs.mkdir_p(folder)
+    if not made then return nil, "failed to create workspace: " .. folder .. ": " .. problem end
     local manifest = folder .. "/mag.toml"
     if fs.exists(manifest) then return folder end
-    made = fs.create_file(manifest, "version = 1\n")
-    if not made.ok then return nil, "failed to initialize project manifest: " .. manifest .. ": " .. made.error end
+    made, problem = fs.create_file(manifest, "version = 1\n")
+    if not made then return nil, "failed to initialize project manifest: " .. manifest .. ": " .. problem end
     return folder
   end
 

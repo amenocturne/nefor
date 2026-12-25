@@ -75,17 +75,13 @@
 
 -- Files, JSON and the log --------------------------------------------------------------
 
----@class nefor.FileResult
----@field ok boolean
----@field error? string
-
 --- An open file to append to. Each method returns true, or nil and the reason.
 ---@class nefor.AppendFile
 ---@field write fun(self: nefor.AppendFile, bytes: string): true?, string?
 ---@field flush fun(self: nefor.AppendFile): true?, string?
 ---@field check_path fun(self: nefor.AppendFile, path: string): true?, string? is this still the file at `path`?
 ---@field sync fun(self: nefor.AppendFile, path: string): true?, string? `check_path`, and wait until file and folder are on the disk
----@field close fun(self: nefor.AppendFile): boolean
+---@field close fun(self: nefor.AppendFile): true?, string?
 
 ---@class nefor.fs
 ---@field data_root fun(): string the data folder, NEFOR_DATA_DIR
@@ -99,11 +95,11 @@
 ---@field read fun(path: string): string?, string? the bytes of a file
 ---@field list_dir fun(path: string): { name: string, is_dir: boolean, modified_at?: number }[]?, string? in no order
 ---@field list_dir_physical fun(path: string): { name: string, kind: 'directory'|'file'|'other' }[]?, string? follows no links
----@field mkdir_p fun(path: string): nefor.FileResult
+---@field mkdir_p fun(path: string): true?, string?
 ---@field temp_dir fun(parent: string): string?, string? a new empty folder in `parent`; removing it is up to you
----@field remove_dir_all fun(path: string): nefor.FileResult
----@field write_file fun(path: string, content: string): nefor.FileResult replaces what is there
----@field create_file fun(path: string, content: string): nefor.FileResult fails when something is there; never leaves half a file
+---@field remove_dir_all fun(path: string): true?, string?
+---@field write_file fun(path: string, content: string): true?, string? replaces what is there
+---@field create_file fun(path: string, content: string): true?, string? fails when something is there; never leaves half a file
 ---@field open_append fun(path: string): nefor.AppendFile?, string?
 ---@field open_verified_append fun(path: string, chunks: string[]): nefor.AppendFile?, string? only if the file has exactly these bytes, one chunk after another
 

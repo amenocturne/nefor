@@ -529,7 +529,7 @@ end
 local FOLDER = nefor.fs.data_root() .. "/repo"
 local function lead_with_gate(options)
   options.cwd, options.actions = FOLDER, "actions"
-  assert(nefor.fs.mkdir_p(FOLDER).ok)
+  assert(nefor.fs.mkdir_p(FOLDER))
   local file <close> = assert(io.open(FOLDER .. "/AGENTS.md", "w"))
   file:write("Write tests.")
   fresh()

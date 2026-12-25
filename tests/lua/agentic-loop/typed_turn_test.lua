@@ -8,12 +8,12 @@ assert(not tools.offer({ "submit_output" }, {}, false, true))
 local files = {}
 local function save(path, text)
   files[path] = text
-  return { ok = true }
+  return true
 end
 nefor.fs = {
   data_root = function() return "data" end,
   read = function(path) return files[path], "missing" end,
-  mkdir_p = function() return { ok = true } end,
+  mkdir_p = function() return true end,
   write_file = save, create_file = save,
 }
 function os.rename(from, to)

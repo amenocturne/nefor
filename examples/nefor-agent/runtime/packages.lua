@@ -14,11 +14,12 @@ local function clone(repo, commit)
   if fs.is_dir(folder) then return folder end
   io.stderr:write("Installing nefor-pm at " .. commit .. "\n")
   io.stderr:flush()
-  local made = fs.mkdir_p(root)
-  if not made.ok then return nil, made.error end
+  local made, err = fs.mkdir_p(root)
+  if not made then return nil, err end
   -- Beside its place, and moved there when it is complete: a clone that broke off must not
   -- look like an installation.
-  local stage, err = fs.temp_dir(root)
+  local stage
+  stage, err = fs.temp_dir(root)
   if not stage then return nil, err end
   for _, git in ipairs({
     { "git", "clone", "--no-local", "--no-checkout", "--", repo, stage },

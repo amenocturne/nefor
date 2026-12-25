@@ -4,14 +4,14 @@ local draft = require("nodes.turn.draft")
 local function exercise()
   local files, checks = {}, {}
   local function save(path, text)
-    if text == "FAIL_IO" then return { ok = false, error = "disk unavailable" } end
+    if text == "FAIL_IO" then return nil, "disk unavailable" end
     files[path] = text
-    return { ok = true }
+    return true
   end
   nefor.fs = {
     data_root = function() return "/runtime-data" end,
     read = function(path) return files[path], "missing" end,
-    mkdir_p = function() return { ok = true } end,
+    mkdir_p = function() return true end,
     write_file = save, create_file = save,
   }
   os.rename = function(from, to) files[to], files[from] = files[from], nil; return true end

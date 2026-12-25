@@ -11,7 +11,7 @@ local ROOT = fs.data_root() .. "/project"
 local function files(...)
   for _, path in ipairs { ... } do
     path = ROOT .. "/" .. path
-    assert(fs.mkdir_p(path:match("^(.*)/")).ok)
+    assert(fs.mkdir_p(path:match("^(.*)/")))
     local file <close> = assert(io.open(path, "w"))
     file:write("text")
   end

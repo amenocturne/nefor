@@ -9,10 +9,12 @@ use std::{
 
 use mlua::{Lua, Table, UserData, UserDataMethods};
 
-use super::fs::{folder_of, or_reason, LuaPath};
+use super::fs::{folder_of, or_reason, true_or_reason, LuaPath};
 
 /// Nothing once it is closed.
 pub(super) struct AppendFile(Option<fs::File>);
+
+const CLOSED: &str = "file is closed";
 
 type Opened = mlua::Result<Result<AppendFile, String>>;
 
@@ -67,15 +69,17 @@ impl UserData for AppendFile {
         methods.add_method_mut("sync", |_, this, LuaPath(path)| {
             Ok(this.with(|file| sync(file, &path)))
         });
-        methods.add_method_mut("close", |_, this, ()| Ok(this.0.take().is_some()));
+        methods.add_method_mut("close", |_, this, ()| {
+            Ok(this.0.take().map(|_| true).ok_or(CLOSED))
+        });
     }
 }
 
 impl AppendFile {
     /// True, or nil and the reason.
     fn with(&mut self, act: impl FnOnce(&mut fs::File) -> io::Result<()>) -> Result<bool, String> {
-        let file = self.0.as_mut().ok_or("file is closed")?;
-        or_reason(act(file)).map(|()| true)
+        let file = self.0.as_mut().ok_or(CLOSED)?;
+        true_or_reason(act(file))
     }
 }
 

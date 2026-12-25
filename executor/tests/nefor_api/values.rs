@@ -47,7 +47,7 @@ fn a_config_knows_its_arguments_folders_versions_and_neighbours() {
           assert(nefor.fs.data_root():match("/data$"))
           assert(nefor.engine.cwd() == nefor.engine.exec { "/bin/pwd", "-P" }.stdout:sub(1, -2))
           assert(nefor.engine.version():find(nefor.engine.release_version, 1, true) and type(nefor.version) == "string")
-          assert(nefor.fs.mkdir_p(NEFOR_CONFIG_DIR .. "/people").ok)
+          assert(nefor.fs.mkdir_p(NEFOR_CONFIG_DIR .. "/people"))
           for file, text in pairs { ["people/guest.lua"] = "return ...", ["people/init.lua"] = "return 'all'" } do
             local handle <close> = assert(io.open(NEFOR_CONFIG_DIR .. "/" .. file, "w"))
             handle:write(text)
