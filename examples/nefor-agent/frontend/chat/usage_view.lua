@@ -53,7 +53,7 @@ local function window_title(window, place)
   local seconds = window.window_seconds
   if seconds == 18000 then return "5-hour window" end
   if seconds == 604800 then return "Weekly window" end
-  if seconds and seconds % 3600 == 0 then return seconds / 3600 .. "-hour window" end
+  if seconds and seconds % 3600 == 0 then return seconds // 3600 .. "-hour window" end
   return place == 1 and "Primary window" or "Secondary window"
 end
 

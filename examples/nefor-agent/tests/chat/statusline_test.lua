@@ -123,9 +123,10 @@ do -- /usage shows each account as soon as its provider answers
   answers("plan/limits", { kind = "unknown", reason = "login required" })
   eq(popup(), "### cost/total\n\n**Cost**\n$1.5\n\nUnavailable: `plan/limits`, `absent/total`.")
   answers("plan/limits", { kind = "subscription", plan = "pro",
-    windows = { { used_percent = 10, window_seconds = 18000 }, { used_percent = 20, window_seconds = 604800 }, { used_percent = 30 } } })
+    windows = { { used_percent = 10, window_seconds = 18000 }, { used_percent = 20, window_seconds = 604800 }, { used_percent = 30 },
+      { used_percent = 40, window_seconds = 86400 } } })
   eq(popup(), "### plan/limits\n\n**5-hour window**\n10% used · 90% available\n\n**Weekly window**\n20% used · 80% available\n\n"
-    .. "**Secondary window**\n30% used · 70% available\n\nPlan: `pro`\n\n### cost/total\n\n**Cost**\n$1.5\n\nUnavailable: `absent/total`.")
+    .. "**Secondary window**\n30% used · 70% available\n\n**24-hour window**\n40% used · 60% available\n\nPlan: `pro`\n\n### cost/total\n\n**Cost**\n$1.5\n\nUnavailable: `absent/total`.")
   chat.press("escape")
   answers("plan/limits", { kind = "free" })
   eq(chat.state.popup, nil)
