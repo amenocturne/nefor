@@ -294,7 +294,7 @@ function M.agent_assignment(run, group)
   local entry = run.nodes[group .. ".entry"]
   local task = entry and entry.outputs["nefor.turn.Projection"]
   if not task then return nil end
-  local content = task.value.messages[1].content
+  local content = task.value.value.messages[1].content
   return with(task, { value = type(content) == "table" and content.value or content })
 end
 

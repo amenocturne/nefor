@@ -175,7 +175,8 @@ end
 
 -- The first actor of an agent says what the agent is asked.
 local function asks(chat, content)
-  arrives(chat, "agent.entry", "nefor.turn.Projection", { messages = { { role = "user", content = content } } })
+  arrives(chat, "agent.entry", "nefor.turn.Projection",
+    { kind = "nefor.turn.Projection", value = { messages = { { role = "user", content = content } } } })
 end
 
 do -- an agent: what it was asked, what it does, and its answer, or why there is none
