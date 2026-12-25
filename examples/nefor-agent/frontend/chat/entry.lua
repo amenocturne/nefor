@@ -16,6 +16,7 @@
 --   text = "Half a", asking_again = true        it broke off
 --   text = "Hal", broken_off = "Half a"         the next attempt streams
 --   text = "Half an answer."                    it is whole
+local answer_so_far = require("nefor.answer_so_far")
 local error_value = require("nefor.error")
 local common = require("frontend.chat.common")
 local with = common.with
@@ -61,7 +62,7 @@ end
 function M.finished(answer, changes)
   local reasoning = answer.reasoning and with(answer.reasoning, { streaming = false })
   local finished = with(with(answer, { streaming = false, reasoning = reasoning }), changes or {})
-  local text = finished.text ~= "" and finished.text or finished.broken_off or ""
+  local text = answer_so_far.first_readable(finished.text, finished.broken_off or "")
   return with(finished, { text = text, broken_off = NONE, asking_again = NONE })
 end
 

@@ -6,7 +6,8 @@
 --   conversation.opened      a new conversation, with its system prompt
 --   provider invoke          what is said to the model: only what is new
 --   conversation.added       the same, but the model isn't asked
---   provider event           the model's answer, once it is complete
+--   provider event           the model's answer, once it is complete, or what it had said of
+--                            it when it failed
 --   provider cancel          what the model had said when it was stopped
 --   tool invoke, and the     a call that waits for the user to allow it
 --   gate's question
@@ -149,9 +150,17 @@ function on_event.compacted(history, body)
   table.insert(history.measured, { length = asked.covered })
 end
 
--- There is no answer, and what the model said of it doesn't count.
+-- What the model had said stays, since the user has read it. A model that hadn't said anything
+-- leaves no answer.
 function on_event.failed(history, body)
-  if history.request_id == body.request_id then history.request_id, history.said = nil, answer_so_far.new() end
+  if history.request_id == body.request_id then
+    local said = answer_so_far.text(history.said)
+    if said ~= "" then
+      end_request(history, { role = "assistant", content = said })
+    else
+      history.request_id = nil
+    end
+  end
   local compacting = history.compacting
   if compacting and compacting.request_id == body.request_id then history.compacting = nil end
 end

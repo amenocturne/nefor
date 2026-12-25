@@ -42,6 +42,27 @@ assert(roles(said) == "system user assistant" and said[3].content == full.conten
 said = messages_after(ask("1", "Tell me."), cancel("1"), answer("1", full), ask("2", "Go on."))
 assert(roles(said) == "system user assistant user" and said[3].content == "The first ha")
 
+-- An answer that failed leaves what the user has read of it, and the model reads the same. It can
+-- have broken off before.
+local function delta(request_id, text) return event_of(request_id, "text_delta", { text = text }) end
+local function retry(request_id) return event_of(request_id, "retry", {}) end
+local function failed(request_id) return event_of(request_id, "failed", {}) end
+for _, attempts in ipairs {
+  { delta("1", "The first "), delta("1", "half") },
+  { delta("1", "The first half"), retry("1") },
+  { delta("1", "The first half"), retry("1"), delta("1", "\n") },
+} do
+  local before = after(ask("1", "Tell me."), table.unpack(attempts))
+  for _, body in ipairs { failed("1"), ask("2", "Go on.") } do history.observe(before, body) end
+  said = history.context(before, "c").messages
+  assert(roles(said) == "system user assistant user" and said[3].content == "The first half")
+end
+
+-- When there was nothing to read, no answer is left.
+for _, nothing in ipairs { retry("1"), delta("1", "\n") } do
+  assert(roles(messages_after(ask("1", "Tell me."), nothing, failed("1"), ask("2", "Go on."))) == "system user user")
+end
+
 -- A service refuses arguments that aren't an object, so they are put into one.
 local call = { id = "a", name = "read_file", arguments = "{ path = " }
 said = messages_after(ask("1", "Read."), answer("1", { role = "assistant", content = "", tool_calls = { call } }))

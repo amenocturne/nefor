@@ -2,6 +2,7 @@
 -- when its session is opened again.
 local T = dofile(_repo_root .. "/examples/nefor-agent/tests/chat/harness.lua")
 local eq = T.eq
+local history = require("libs.conversation-history")
 local CUT_OFF = require("nefor.tool_protocol").CUT_OFF
 
 local function result(id, content, fields)
@@ -83,6 +84,27 @@ do
   lead.hears("go")
   lead.answers("I will read it", { { "one", "read" } })
   eq(chat.lines(), { "> go", "I will read it", "read..." })
+end
+
+-- An answer that fails keeps on the screen what was read of it, and the model reads the same
+-- afterwards.
+for _, breaks_off in ipairs { false, true } do
+  local chat = T.open()
+  local lead = chat.lead()
+  lead.starts()
+  lead.hears("go")
+  lead.says("half an")
+  if breaks_off then
+    lead.retries()
+    lead.says("\n")
+  end
+  lead.fails("no quota")
+  lead.ends("Failed", "no quota")
+  for _, shown in ipairs { chat, T.reopen(chat.rows) } do
+    eq(shown.lines(), { "> go", "half an", "error: The turn has failed: no quota" })
+    local read = history.context(shown.state.histories, "lead").messages
+    eq({ #read, read[3] }, { 3, { role = "assistant", content = "half an" } })
+  end
 end
 
 -- Whether to ask again can help, only the provider knows.

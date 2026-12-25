@@ -41,6 +41,38 @@ fn a_conversation_goes_on_with_its_history_and_its_model() {
     assert_eq!(last.stdout, "hello / again / and now?\n", "{last:?}");
 }
 
+/// The model reads what the person has read, and nothing in the place of an answer that failed
+/// before its first word.
+#[test]
+fn an_answer_that_failed_stays_as_far_as_it_was_read() {
+    if deadline::supervise() {
+        return;
+    }
+    let nefor = Nefor::new(
+        r#"local mock = require("libs.mock-provider")
+        return { respond = function(request)
+          local asked = request.messages[#request.messages].content
+          if asked == "fail" then return mock.error("no luck") end
+          if asked == "break" then
+            return mock.text("The first half, and then the rest.", { hold = function() error("no line") end })
+          end
+          local read = {}
+          for _, message in ipairs(request.messages) do
+            if message.role ~= "system" then read[#read + 1] = message.role .. ": " .. message.content end
+          end
+          return mock.text(table.concat(read, " / "))
+        end }"#,
+    );
+    let failed = nefor.ask("break");
+    assert_eq!(failed.code(), Some(1), "{failed:?}");
+    let session = failed.session();
+    assert_eq!(nefor.resume(&session, "fail").code(), Some(1));
+    assert_eq!(
+        nefor.resume(&session, "again").answer(),
+        "user: break / assistant: The first half,  / user: fail / user: again"
+    );
+}
+
 /// It says so instead of waiting for it, and the person can go on with another model.
 #[test]
 fn a_session_whose_provider_is_gone_says_so() {
