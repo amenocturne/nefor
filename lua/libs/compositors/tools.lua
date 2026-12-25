@@ -2,7 +2,6 @@
 -- and `git-worktree`. Both work for the actions actor (lua/libs/actions/actor.lua).
 local action = require("nefor.action_protocol")
 local tool_protocol = require("nefor.tool_protocol")
-local action_image = require("libs.action-image")
 local envelope = require("core.envelope")
 local event = require("core.event")
 local json_lines_plugin = require("libs.json-lines-plugin")
@@ -105,7 +104,6 @@ function M.basic_actor_spec(options)
     envelope.emit_as(from, nil, action.request {
       id = id, executor = options.actions.name, operation = operation, args = args,
       image_reference = operation == "read_image" or nil,
-      tool_source = operation == "read_image" and { name = name, id = call.id } or nil,
     })
   end
 
@@ -130,7 +128,10 @@ function M.basic_actor_spec(options)
     forget(call)
     if body.error ~= nil then return call.err(body.error, { error_code = body.error_code }) end
     if body.image_occurrence then
-      return call.ok(action_image.reference(body.output, body.image_occurrence))
+      -- The session has the bytes of an image once, in this answer. Whatever is said of the
+      -- image from here on has only its name.
+      return call.ok { type = "media", media_type = body.output.media_type, filename = body.output.filename,
+        occurrence = body.image_occurrence }
     end
     call.ok(body.output)
   end

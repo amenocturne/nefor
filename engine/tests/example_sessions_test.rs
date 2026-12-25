@@ -35,11 +35,6 @@ fn several_readers_of_one_file() {
     lua_file::run("sessions/readers_test.lua");
 }
 
-#[test]
-fn images_of_earlier_runs() {
-    lua_file::run("sessions/seeded_image_reader_test.lua");
-}
-
 #[tokio::test]
 async fn fresh_engines_open_saved_sessions_once_without_repeating_effects() {
     use std::{collections::HashSet, process::Stdio, time::Duration};

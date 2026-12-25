@@ -322,16 +322,9 @@ created receives `mag.error` without `duration_ms`, including rejection of an
 already-live run ID. Preflight does not fire the graph or change incumbent runs.
 
 The bytes of an image are in a session once, in the `action.result` of the tool that read
-it. That row also has the image's name, `image_occurrence`, and a result has only the name.
-To read a result with the images in it, call
-`require("libs.mag-run-result").read(rows, index)`, where `rows` are the rows of the bus or
-of a session's file in their order, and `index` is the number of the `mag.run_result` in
-them. For one image there is `require("libs.action-image").read(rows, before, reference)`,
-which looks at the rows before the number `before`. Both return `nil` and what is wrong when
-no earlier row has the image.
-
-A result with images also says in `image_references` where in `result` each of them is, and
-which call of a tool it came from.
+it. That row also has the image's name, `image_occurrence`. A result has the image without
+its bytes, as `{ "type": "media", "media_type", "filename", "occurrence" }`, and `occurrence`
+is that name.
 
 ## Bootstrap failure and modification rejection
 

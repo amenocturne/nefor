@@ -103,7 +103,5 @@ do -- the list names the replies; a task and the result of a workflow carry what
   local result = { kind = "mag.run_result", run_id = "run", result = { value = copy() } }
   outputs.complete(result)
   assert(result.result.value.results[1].output_path == "a.output")
-  local reference = result.image_references[1]
-  assert(#result.image_references == 1 and reference.tool_call_id == "b" and reference.capability_id == asked[2].id)
-  assert(table.concat(reference.path, ".") == "value.results.2.output")
+  assert(result.result.value.results[2].output.occurrence == "image:1")
 end

@@ -17,8 +17,6 @@ if fixture_phase ~= 'session-opening' then return value end
 local sessions_root = value.sessions_root
 local sessions = { current_id = value.current_session_id }
 local event = require('core.event')
-local read_mag = require('libs.mag-run-result').read
-local read_action = require('libs.action-image').read
 local json = nefor.json
 local captured = false
 
@@ -68,35 +66,13 @@ for _, spec in ipairs(value.actors) do
   end
 end
 
-local function inspect(rows)
-  local results = {}
-  for i = 1, #rows do
-    local ev = event.decode(rows[i])
-    if ev and ev.kind == 'mag.run_result' and ev.body.image_references then
-      local mag, mag_error = read_mag(rows, i)
-      local reference = ev.body.result.value.results[1].output
-      local action, action_error = read_action(rows, i, reference)
-      local after, after_error = read_action(rows, #rows + 1, reference)
-      results[#results + 1] = { index = i, mag = mag, mag_error = mag_error,
-        action = action, action_error = action_error, after = after, after_error = after_error }
-    end
-  end
-  return results
-end
-
 local function snapshot(log)
   local transcript = sessions_root .. '/' .. assert(sessions.current_id()) .. '.jsonl'
   local disk = read(transcript)
-  local rows, bus = {}, {}
-  for line in disk:gmatch('[^\n]+') do rows[#rows + 1] = json.decode(line) end
+  local bus = {}
   for i = 1, #log do bus[i] = json.encode(log[i]) end
-  local bus_before = table.concat(bus, '\n') .. '\n'
-  local report = { disk = inspect(rows), bus = inspect(log) }
-  for i = 1, #log do assert(json.encode(log[i]) == bus[i], 'reader mutated the bus') end
-  assert(read(transcript) == disk, 'reader rewrote the transcript')
-  write('linked-cold-bus.jsonl', bus_before)
+  write('linked-cold-bus.jsonl', table.concat(bus, '\n') .. '\n')
   write('linked-cold-disk.jsonl', disk)
-  write('linked-cold-read.json', json.encode(report))
 end
 
 -- A quit flush has its own ID, independent of opening and turn requests.

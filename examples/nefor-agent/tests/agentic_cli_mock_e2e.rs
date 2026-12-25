@@ -4604,12 +4604,11 @@ end }
 }
 
 #[test]
-fn standalone_image_terminal_resolves_exact_png_from_bus() {
+fn the_result_of_a_workflow_names_images_that_the_session_has_once() {
     if deadline::supervise() {
         return;
     }
-    use mlua::LuaSerdeExt;
-    use serde_json::{json, Value};
+    use serde_json::Value;
     use std::fs;
 
     let dir = stage_image_terminal();
@@ -4658,22 +4657,25 @@ fn standalone_image_terminal_resolves_exact_png_from_bus() {
         raw["result"]["semantic_type"]["name"],
         "nefor.wire.ToolHandle"
     );
-    let refs = raw["image_references"].as_array().unwrap();
-    assert_eq!(refs.len(), 2);
-    let mut sources = Vec::new();
-    for (offset, r) in refs.iter().enumerate() {
-        let slot = &raw["result"]["value"]["results"][offset];
-        assert_eq!(r["path"], json!(["value", "results", offset + 1, "output"]));
-        assert_eq!(r["tool_call_id"], slot["id"]);
-        assert_eq!(r["occurrence"], slot["output"]["occurrence"]);
-        assert!(slot["output"].get("data").is_none());
-        let index = rows
-            .iter()
+    // What the result has in place of each image, and the row with its bytes.
+    let images = |body: &Value| -> Vec<Value> {
+        let results = body["result"]["value"]["results"].as_array().unwrap();
+        results.iter().map(|slot| slot["output"].clone()).collect()
+    };
+    let source_of = |rows: &[Value], image: &Value| {
+        rows.iter()
             .position(|row| {
                 let b = &env(row)["body"];
-                b["kind"] == "action.result" && b["image_occurrence"] == r["occurrence"]
+                b["kind"] == "action.result" && b["image_occurrence"] == image["occurrence"]
             })
-            .unwrap();
+            .unwrap()
+    };
+    let first_images = images(&raw);
+    assert_eq!(first_images.len(), 2);
+    let mut sources = Vec::new();
+    for (offset, image) in first_images.iter().enumerate() {
+        assert!(image.get("data").is_none());
+        let index = source_of(&rows, image);
         assert!(index < terminal);
         sources.push(index);
         let bytes = env(&rows[index])["body"]["output"]["data"]
@@ -4688,31 +4690,6 @@ fn standalone_image_terminal_resolves_exact_png_from_bus() {
         assert_eq!(log.matches(&bytes).count(), 1);
     }
 
-    let lua = mlua::Lua::new();
-    let runtime = lua.create_table().unwrap();
-    nefor_lua_executor::lua::bindings::install_json(&lua, &runtime).unwrap();
-    lua.globals().set("nefor", runtime).unwrap();
-    let read: mlua::Function = lua.load(format!(
-        "package.path = {path:?} .. ';' .. package.path; return require('libs.mag-run-result').read",
-        path = root().join("lua/?.lua").to_str().unwrap(),
-    )).eval().unwrap();
-    let decode = |rows: &[Value], index| -> (Value, Option<String>) {
-        let (body, err): (mlua::Value, Option<String>) =
-            read.call((lua.to_value(rows).unwrap(), index + 1)).unwrap();
-        (lua.from_value(body).unwrap(), err)
-    };
-    // The source file is not needed by the reader.
-    fs::remove_file(dir.join("witness.png")).unwrap();
-    let (decoded, problem) = decode(&rows, terminal);
-    assert_eq!(problem, None);
-    let mut expected = raw.clone();
-    expected.as_object_mut().unwrap().remove("image_references");
-    for (offset, source) in sources.iter().enumerate() {
-        expected["result"]["value"]["results"][offset]["output"] =
-            env(&rows[*source])["body"]["output"].clone();
-    }
-    assert_eq!(decoded, expected);
-
     // A real second engine opens the same session and starts the same local
     // counters for actions. Reuse the two names but not their bytes.
     let session_id = path.file_stem().unwrap().to_str().unwrap();
@@ -4720,16 +4697,6 @@ fn standalone_image_terminal_resolves_exact_png_from_bus() {
     for (name, suffix) in new_files.iter().zip([b"third", b"four!"]) {
         fs::write(dir.join(name), [IMAGE_WITNESS_BYTES, suffix].concat()).unwrap();
     }
-    stage_example_cold_import(&dir);
-    add_fixture_layer(
-        &dir,
-        "image-cold-prefix",
-        &format!(
-            "return function(phase, value)\n  if phase == \"session-opening\" then\n{}\n  end\n  return value\nend\n",
-            include_str!("agentic_cli_mock_e2e/image_cold_prefix.lua")
-        ),
-    );
-
     let resumed = run(
         &dir,
         &[
@@ -4760,116 +4727,27 @@ fn standalone_image_terminal_resolves_exact_png_from_bus() {
     let fresh = env(&all[new_terminal])["body"].clone();
     assert_eq!(fresh["status"], "completed");
     assert_ne!(fresh["run_id"], raw["run_id"]);
-    let fresh_refs = fresh["image_references"].as_array().unwrap();
-    assert_eq!(fresh_refs.len(), refs.len());
+    let fresh_images = images(&fresh);
+    assert_eq!(fresh_images.len(), first_images.len());
     let requests: Vec<_> = all[rows.len()..]
         .iter()
         .map(env)
         .filter(|e| e["body"]["kind"] == "action.request" && e["body"]["operation"] == "read_image")
         .collect();
     assert_eq!(requests.len(), 2, "only the new tool calls may execute");
-    let read_action: mlua::Function = lua
-        .load("return require('libs.action-image').read")
-        .eval()
-        .unwrap();
-    let mut fresh_expected = fresh.clone();
-    fresh_expected
-        .as_object_mut()
-        .unwrap()
-        .remove("image_references");
-    let mut actions = Vec::new();
-    for (offset, (old, new)) in refs.iter().zip(fresh_refs).enumerate() {
+    for (offset, (old, new)) in first_images.iter().zip(&fresh_images).enumerate() {
         assert_ne!(old["occurrence"], new["occurrence"]);
+        assert!(new.get("data").is_none());
         let old_source = env(&all[sources[offset]])["body"].clone();
-        let new_source = all[rows.len()..new_terminal]
-            .iter()
-            .map(env)
-            .find(|e| {
-                e["body"]["kind"] == "action.result"
-                    && e["body"]["image_occurrence"] == new["occurrence"]
-            })
-            .unwrap()["body"]
-            .clone();
+        let index = source_of(&all, new);
+        assert!((rows.len()..new_terminal).contains(&index));
+        let new_source = env(&all[index])["body"].clone();
         assert_eq!(old_source["caller"], new_source["caller"]);
         let old_bytes = old_source["output"]["data"].as_str().unwrap();
         let new_bytes = new_source["output"]["data"].as_str().unwrap();
         assert_ne!(old_bytes, new_bytes);
         assert_eq!(tail.matches(old_bytes).count(), 0);
         assert_eq!(after.matches(new_bytes).count(), 1);
-        for (t, source) in [(&raw, old_source), (&fresh, new_source.clone())] {
-            let reference = &t["result"]["value"]["results"][offset]["output"];
-            assert!(reference.get("data").is_none());
-            actions.push((reference, source["output"].clone()));
-        }
-        fresh_expected["result"]["value"]["results"][offset]["output"] =
-            new_source["output"].clone();
-    }
-    for name in new_files {
-        fs::remove_file(dir.join(name)).unwrap();
-    }
-    assert_eq!(
-        decode(&all, terminal),
-        (expected.clone(), None),
-        "old MAG result"
-    );
-    let fresh_decoded = decode(&all, new_terminal);
-    let decode_action = |rows: &[Value], reference: &Value| -> (Value, Option<String>) {
-        let (output, err): (mlua::Value, Option<String>) = read_action
-            .call((
-                lua.to_value(rows).unwrap(),
-                rows.len() + 1,
-                lua.to_value(reference).unwrap(),
-            ))
-            .unwrap();
-        (lua.from_value(output).unwrap(), err)
-    };
-    let action_results: Vec<_> = actions
-        .iter()
-        .map(|(reference, expected)| (decode_action(&all, reference), (expected.clone(), None)))
-        .collect();
-    assert!(
-        fresh_decoded == (fresh_expected.clone(), None)
-            && action_results
-                .iter()
-                .all(|(actual, expected)| actual == expected),
-        "fresh MAG error: {:?}; action errors: {:?}",
-        fresh_decoded.1,
-        action_results
-            .iter()
-            .map(|(actual, _)| &actual.1)
-            .collect::<Vec<_>>()
-    );
-    assert_eq!(fs::read_to_string(&path).unwrap(), after);
-
-    let cold_bus: Vec<Value> = fs::read_to_string(dir.join("image-cold-prefix.jsonl"))
-        .unwrap()
-        .lines()
-        .map(|line| serde_json::from_str(line).unwrap())
-        .collect();
-    let cold_terminal = |body: &Value| {
-        cold_bus
-            .iter()
-            .position(|row| env(row)["body"] == *body)
-            .unwrap()
-    };
-    assert!(!cold_bus.iter().any(|row| env(row)["body"] == raw));
-    let new_index = cold_terminal(&fresh);
-    assert_eq!(decode(&cold_bus, new_index), (fresh_expected, None));
-    for (reference, expected) in actions.iter().skip(1).step_by(2) {
-        assert_eq!(
-            decode_action(&cold_bus, reference),
-            (expected.clone(), None)
-        );
-    }
-
-    let missing = sources[0];
-    for forward in [false, true] {
-        let mut bad = rows.clone();
-        let row = bad.remove(missing);
-        if forward {
-            bad.push(row);
-        }
-        assert!(decode(&bad, terminal - 1).1.is_some());
     }
 }
 
@@ -4969,7 +4847,6 @@ fn saved_image_producers_stay_distinct_on_third_opening() {
     assert_ne!(a, b);
 
     let mut identities = Vec::new();
-    let mut expected = Vec::new();
     for (segment, png) in [(&*saved_a, IMAGE_WITNESS_PNG), (saved_b, SECOND_PNG)] {
         let execute = one(segment, "mag", "basic-tools.file.execute", &|e| {
             e["name"] == "read_image"
@@ -4984,10 +4861,6 @@ fn saved_image_producers_stay_distinct_on_third_opening() {
         });
         assert!(request["id"].is_string());
         assert_eq!(request["id"], source["id"]);
-        assert_eq!(
-            request["tool_source"],
-            json!({"name":"basic-tools", "id":execute["id"]})
-        );
         assert_eq!(request["image_reference"], true);
         identities.push((
             source["id"].clone(),
@@ -4998,21 +4871,12 @@ fn saved_image_producers_stay_distinct_on_third_opening() {
         let media =
             json!({"type":"media", "filename":"witness.png", "media_type":"image/png", "data":png});
         assert_eq!(source["output"], media);
-        let mut terminal = one(segment, "mag", "mag.run_result", &|e| {
-            e.get("image_references").is_some()
+        let terminal = one(segment, "mag", "mag.run_result", &|e| {
+            e["result"]["value"]["results"][0]["id"] == "linked-image-call"
         });
         assert_eq!(terminal["status"], "completed");
         let reference = json!({"type":"media", "filename":"witness.png", "media_type":"image/png", "occurrence":source["image_occurrence"]});
         assert_linked_image_slot(&terminal, &reference);
-        let refs = terminal
-            .as_object_mut()
-            .unwrap()
-            .remove("image_references")
-            .unwrap();
-        assert_eq!(refs.as_array().unwrap().len(), 1);
-        assert_eq!(refs[0]["occurrence"], source["image_occurrence"]);
-        terminal["result"]["value"]["results"][0]["output"] = media.clone();
-        expected.push((media, terminal));
     }
     assert_eq!(
         identities[0].0, identities[1].0,
@@ -5027,8 +4891,6 @@ fn saved_image_producers_stay_distinct_on_third_opening() {
         "occurrences must not collide"
     );
 
-    // The existing barrier calls both shipped readers inside C against its
-    // exact log and the flushed JSONL, and checks that neither read mutates them.
     install_linked_image_barrier(&dir);
     assert_eq!(success(&reopen(FRESH)).trim(), "fresh import turn finished");
     let load = |name| fs::read_to_string(dir.join(name)).unwrap();
@@ -5087,45 +4949,6 @@ fn saved_image_producers_stay_distinct_on_third_opening() {
             event["body"]["kind"].as_str(),
             Some("action.request" | "action.result" | "basic-tools.file.execute")
         ));
-    }
-
-    let read: Value = serde_json::from_str(&load("linked-cold-read.json")).unwrap();
-    assert!(read["bus"].as_object().unwrap().is_empty());
-    {
-        let medium = "disk";
-        let entries = read[medium].as_array().unwrap();
-        assert_eq!(
-            entries.len(),
-            2,
-            "{medium} must have exactly the two saved terminals"
-        );
-        let failures: Vec<_> = entries
-            .iter()
-            .zip(&expected)
-            .enumerate()
-            .filter(|(_, (entry, (media, terminal)))| {
-                &entry["action"] != media
-                    || &entry["after"] != media
-                    || &entry["mag"] != terminal
-                    || !entry["action_error"].is_null()
-                    || !entry["after_error"].is_null()
-                    || !entry["mag_error"].is_null()
-            })
-            .map(|(i, (entry, _))| {
-                format!(
-                    "producer {}: action={:?}, action at end={:?}, MAG={:?}",
-                    i + 1,
-                    entry["action_error"],
-                    entry["after_error"],
-                    entry["mag_error"]
-                )
-            })
-            .collect();
-        assert!(
-            failures.is_empty(),
-            "C {medium} readback failed (same local caller/action ID, distinct saved producers): {}",
-            failures.join("; ")
-        );
     }
 }
 
