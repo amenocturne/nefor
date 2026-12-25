@@ -1,5 +1,7 @@
 //! What a service means when it answers with an error.
 
+use serde_json::Value;
+
 /// Whether the same request can succeed later. A 429 can also say that the
 /// account is used up: see [`signals_terminal_quota_denial`].
 pub fn is_transient_status(status: u16) -> bool {
@@ -25,6 +27,28 @@ pub fn signals_terminal_quota_denial(status: u16, body: &str) -> bool {
         || normalized.contains("payment required")
 }
 
+/// Whether the same request can succeed after this error, which the service sent in place of
+/// the rest of an answer. Its `code` is a name, or a status as if of HTTP.
+pub fn is_transient_error(error: &Value) -> bool {
+    let field = |name| error[name].as_str().unwrap_or_default();
+    let said = format!("{} {} {}", field("code"), field("type"), field("message")).to_lowercase();
+    let status = error["code"].as_u64().and_then(|code| code.try_into().ok());
+    if let Some(status) = status {
+        return is_transient_status(status) && !signals_terminal_quota_denial(status, &said);
+    }
+    [
+        "overload",
+        "server_error",
+        "service_unavailable",
+        "temporarily unavailable",
+        "server busy",
+        "try again later",
+        "an error occurred while processing your request",
+    ]
+    .iter()
+    .any(|sign| said.contains(sign))
+}
+
 /// The start of what the service sent, for a message or the log.
 pub fn snippet(text: &str) -> String {
     let end = text.floor_char_boundary(200);
@@ -35,6 +59,7 @@ pub fn snippet(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn only_rate_limits_and_server_failures_are_transient() {
@@ -70,6 +95,32 @@ mod tests {
             429,
             r#"{"error":"rate limited"}"#
         ));
+    }
+
+    #[test]
+    fn an_error_inside_an_answer_can_be_transient() {
+        for (error, transient) in [
+            (
+                json!({"code": 502, "message": "Provider disconnected"}),
+                true,
+            ),
+            (json!({"code": 429, "message": "slow down"}), true),
+            (
+                json!({"code": 429, "message": "Insufficient balance"}),
+                false,
+            ),
+            (json!({"code": 400, "message": "context too long"}), false),
+            (json!({"code": "server_is_overloaded"}), true),
+            (json!({"code": "server_error"}), true),
+            (json!({"message": "Please try again later."}), true),
+            (json!({"code": "insufficient_quota"}), false),
+            (
+                json!({"message": "the runner crashed", "code": null}),
+                false,
+            ),
+        ] {
+            assert_eq!(is_transient_error(&error), transient, "{error}");
+        }
     }
 
     /// Cut inside a character, a string panics, and that ends the process.

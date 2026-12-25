@@ -14,7 +14,7 @@ use crate::Events;
 pub(crate) enum Broken {
     /// Not one byte of an answer came.
     Transport,
-    /// The answer broke off before the model said anything.
+    /// The answer broke off, whatever had come of it.
     Stream,
     RateLimit,
     Server,
@@ -73,9 +73,10 @@ impl<'a> Attempts<'a> {
 
         let category = broken.name();
         let status = failure.status.filter(|_| broken != Broken::Stream);
-        let status = status
-            .map(|status| format!(" HTTP {status}"))
-            .unwrap_or_default();
+        let status = status.map_or_else(
+            || format!(": {}", failure.message),
+            |status| format!(" HTTP {status}"),
+        );
         let place = format!("round {round}/{max_rounds} attempt {attempt}/{max_attempts}");
         let mut counts = json!({
             "round": round, "max_rounds": max_rounds, "attempt": attempt, "max_attempts": max_attempts,

@@ -32,7 +32,8 @@
 --
 --   text_delta, reasoning_delta    { text }
 --   reasoning_end    { text, duration_ms }
---   retry            { message, delay_ms, attempt, … }: it broke off, and is tried again
+--   retry            { message, delay_ms, attempt, … }: it broke off, and is asked for again.
+--                    What has come so far counts for nothing.
 --   usage            { usage, completion_id, model }, also after a cancel, if it is known
 --   tool_call        { id, name, arguments }: what the model wants done
 --

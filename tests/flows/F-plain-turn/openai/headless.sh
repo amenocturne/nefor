@@ -17,6 +17,13 @@ ask 'Are you busy?' --screen > busy.json
 answers busy.json '. == "You have said 1 things."'
 grep -Eq '[0-9]+ tok/s' busy.json
 
+# Two answers break off, one in its text and one in a tool call. Nothing of them is left.
+rm requests.jsonl
+ask 'Tell the story on the postcard' > story.json
+answers story.json 'startswith("It says: ") and contains("ARCTIC POSTCARD") and (contains("Once") | not)'
+jq -es 'length == 4 and (.[0:3] | unique | length) == 1
+  and ([.[3].messages[] | select(.role == "tool")] | length) == 1' requests.jsonl
+
 ends_with 1 ask 'Something forbidden' --screen > forbidden.json
 turn forbidden.json | jq -e '.status == "error"'
 grep -Fq 'this model is not for you' forbidden.json

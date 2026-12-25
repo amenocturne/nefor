@@ -2,9 +2,11 @@
 
 use std::collections::BTreeMap;
 
+use nefor_provider_toolkit::refusal::is_transient_error;
 use serde_json::{json, Map, Value};
 
 use crate::reasoning::Reasoning;
+use crate::service::Failure;
 use crate::Events;
 
 #[derive(Default)]
@@ -28,20 +30,32 @@ pub(crate) struct ToolCall {
 }
 
 impl Answer {
-    /// Takes the data of one event. An error is final: the service has said what is wrong, or
-    /// says what nobody understands.
-    pub(crate) async fn read(&mut self, data: &str, events: &Events) -> Result<(), String> {
+    /// Takes the data of one event.
+    pub(crate) async fn read(&mut self, data: &str, events: &Events) -> Result<(), Failure> {
         let data = data.trim();
-        if data.is_empty() || data == "[DONE]" {
+        if data.is_empty() {
             return Ok(());
+        }
+        if data == "[DONE]" {
+            // The service means it, and would end the next answer in the same way.
+            let unfinished = self.finish_reason.is_none() && !self.is_empty();
+            let problem = "the service ended the answer without a finish_reason";
+            return if unfinished {
+                Err(problem.to_owned().into())
+            } else {
+                Ok(())
+            };
         }
         let malformed = |problem: String| format!("malformed streamed response: {problem}");
         let chunk: Value =
             serde_json::from_str(data).map_err(|error| malformed(error.to_string()))?;
         if let Some(error) = chunk["error"].as_object() {
+            if is_transient_error(&chunk["error"]) {
+                return Err(Failure::broken_off("the service reported an error"));
+            }
             let message = error.get("message").and_then(Value::as_str);
             let message = message.unwrap_or("provider returned an error");
-            return Err(format!("provider stream error: {message}"));
+            return Err(format!("provider stream error: {message}").into());
         }
         if self.id.is_none() {
             self.id = text(&chunk["id"]).map(str::to_owned);
@@ -52,7 +66,7 @@ impl Answer {
             self.say(text, events).await;
         }
         if let Some(reason) = text(&delta["refusal"]) {
-            return Err(format!("provider refused the request: {reason}"));
+            return Err(format!("provider refused the request: {reason}").into());
         }
         self.reasoning.read(delta, events).await;
         for piece in delta["tool_calls"].as_array().into_iter().flatten() {
@@ -75,8 +89,9 @@ impl Answer {
                 self.finish_reason = Some(reason.into());
                 self.reasoning.end(events).await;
             }
-            // OpenRouter ends an answer with "error" when the service behind it broke off.
-            Some(other) => return Err(malformed(format!("unknown finish_reason {other:?}"))),
+            // OpenRouter, when the service behind it broke off.
+            Some("error") => return Err(Failure::broken_off("the service gave up the answer")),
+            Some(other) => return Err(malformed(format!("unknown finish_reason {other:?}")).into()),
         }
         if let Some(usage) = chunk["usage"].as_object() {
             self.usage = Some(sorted_usage(usage));
@@ -98,8 +113,8 @@ impl Answer {
         }
     }
 
-    /// Whether the service has said nothing yet, so that asking again repeats nothing.
-    pub(crate) fn is_empty(&self) -> bool {
+    /// Whether the service has said nothing yet.
+    fn is_empty(&self) -> bool {
         self.text.is_empty() && self.reasoning.is_empty() && self.tool_calls.is_empty()
     }
 

@@ -52,6 +52,16 @@ impl From<String> for Failure {
     }
 }
 
+impl Failure {
+    /// The answer broke off. `message` doesn't quote the service.
+    pub(crate) fn broken_off(message: impl Into<String>) -> Self {
+        Self {
+            broken: Some(Broken::Stream),
+            ..Self::from(message.into())
+        }
+    }
+}
+
 impl Service {
     pub(crate) fn new(config: Config) -> Result<Self, ProviderHttpError> {
         Ok(Self {
@@ -109,6 +119,8 @@ impl Service {
     ) -> Result<(), Failure> {
         let mut attempts = Attempts::new(&self.config.retry_policy);
         loop {
+            // This protocol doesn't say which parts of an answer are finished before all of it
+            // is. So the next attempt starts from nothing.
             *answer = Answer {
                 structured: body.contains_key("response_format"),
                 ..Answer::default()
@@ -159,7 +171,11 @@ impl Service {
             .unwrap_or("<missing>");
         let media_type = content_type.split(';').next().unwrap_or_default().trim();
         if status.is_success() && media_type.eq_ignore_ascii_case("text/event-stream") {
-            return self.read(response, answer, events).await;
+            let read = self.read(response, answer, events).await;
+            return read.map_err(|failure| Failure {
+                status: Some(status.as_u16()),
+                ..failure
+            });
         }
 
         let not_before =
@@ -202,7 +218,6 @@ impl Service {
         answer: &mut Answer,
         events: &Events,
     ) -> Result<(), Failure> {
-        let status = response.status().as_u16();
         let policy = &self.config.retry_policy;
         let idle = Duration::from_millis(policy.stream_idle_timeout_ms);
         let patience = Duration::from_millis(policy.stream_event_timeout_ms);
@@ -214,7 +229,7 @@ impl Service {
             match timeout_at(data_by.min(event_by), bytes.next()).await {
                 Ok(Some(Ok(bytes))) => buffer.push(&bytes),
                 Ok(Some(Err(error))) => break reqwest_error_detail(&error.without_url()),
-                Ok(None) => break "stream ended before a complete semantic response".into(),
+                Ok(None) => break "the answer ended before it was complete".into(),
                 Err(_) if event_by < data_by => {
                     break format!("only keep-alives for {}ms", patience.as_millis())
                 }
@@ -227,20 +242,13 @@ impl Service {
                 event_by = Instant::now() + patience;
             }
         };
-        // Then it doesn't matter how the connection ended.
-        if answer.finish_reason.is_some() && buffer.is_empty() {
-            return answer
-                .problem()
-                .map_or(Ok(()), |problem| Err(problem.into()));
+        // With a reason, the answer is whole, however the connection ended.
+        if answer.finish_reason.is_none() {
+            return Err(Failure::broken_off(ended));
         }
-        if answer.is_empty() {
-            return Err(Failure {
-                broken: Some(Broken::Stream),
-                status: Some(status),
-                ..Failure::from(ended)
-            });
-        }
-        Err(format!("read error mid-stream: {ended}").into())
+        answer
+            .problem()
+            .map_or(Ok(()), |problem| Err(problem.into()))
     }
 }
 

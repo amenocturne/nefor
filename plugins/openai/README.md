@@ -40,7 +40,8 @@ use `arguments = { "--auth-header", "Its-Header" }`.
 - **The service has to stream.** An answer that isn't `text/event-stream` fails.
 - **Pictures** are not sent. A tool's picture reaches the model as an error that says so.
 - **An answer is complete** when it has a `finish_reason`, however the connection ends after
-  that. A refusal, an error in the stream and a tool call without a name or ID fail.
+  that. A refusal, a tool call without a name or ID, and a `[DONE]` without a `finish_reason`
+  fail.
 - **Thinking** of a model that gives it back in a form of its own comes as `provider_context`.
   Return it with the assistant's message. Only a client with the same `name`, for the same model
   at the same `base_url`, sends it on.
@@ -56,9 +57,12 @@ use `arguments = { "--auth-header", "Its-Header" }`.
 [`config/providers.lua`](../../examples/nefor-agent/config/providers.lua) has every field with
 its meaning. Without it, a request is tried twice.
 
-- A request is tried again when the connection fails, or for HTTP 429 and 5xx, and only while
-  nothing of the answer has arrived. Once there is text, thinking or a tool call, an
-  interruption is a failure, because a second answer would be another one.
+- A request is tried again when the connection fails, for HTTP 429 and 5xx, and when the answer
+  breaks off: the stream ends or goes silent before there is a `finish_reason`, or has an error
+  in it that can pass, such as OpenRouter's when the service behind it is gone.
+- Unlike ChatGPT's, this protocol doesn't say which parts of half an answer are finished. So
+  `retry` takes back all that has come, and the same request is sent again. Tool calls are passed on
+  only when the answer is complete, so none runs of an answer that broke off.
 - A 429 that says the quota or the credit is used up is final.
 - The attempts of a round wait longer and longer. A new round begins only after a 429.
 - `Retry-After` of the service is respected, also when it is longer than `max_delay_ms`.

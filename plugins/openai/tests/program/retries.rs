@@ -104,10 +104,83 @@ async fn an_answer_may_take_longer_than_the_wait_for_one_event() {
 }
 
 #[tokio::test]
-async fn it_does_not_ask_again_when_that_repeats_something_or_is_no_use() {
+async fn half_an_answer_is_taken_back_and_asked_for_again() {
     let said = |said: Value| stream(&[delta(said)]);
-    let call = json!({"tool_calls": [{"index": 0, "id": "c", "function": {"name": "look", "arguments": "{}"}}]});
-    let broke = "read error mid-stream: ";
+    let half = || said(json!({"content": "hal"}));
+    let call = |arguments: &str| {
+        said(
+            json!({"tool_calls": [{"index": 0, "id": "half", "function": {"name": "look", "arguments": arguments}}]}),
+        )
+    };
+    let error = |error: Value| half() + &events(&[json!({"error": error, "choices": []})]);
+    let ended = "the answer ended before it was complete";
+    for (answer, reason) in [
+        (Answer::Whole(half()), ended),
+        (Answer::Cut(half()), ""),
+        (Answer::Stuck(half()), "no data for 1000ms"),
+        // In the middle of an event.
+        (
+            Answer::Whole(half() + "data: {\"choices\": [{\"finish"),
+            ended,
+        ),
+        (Answer::Whole(said(json!({"reasoning": "x"}))), ended),
+        (Answer::Whole(call("{\"path\": \"a")), ended),
+        // The service hasn't said that this is all of the call.
+        (Answer::Whole(call("{}")), ended),
+        // OpenRouter, when the service behind it broke off.
+        (
+            Answer::Whole(half() + &events(&[finish("error")])),
+            "the service gave up the answer",
+        ),
+        (
+            Answer::Whole(error(json!({"code": 502, "message": "private"}))),
+            "the service reported an error",
+        ),
+    ] {
+        let quick = json!({"stream_idle_timeout_ms": 1000});
+        let mut program = Program::start_with(quick, &[]).await;
+        let whole = stream(&[
+            delta(json!({"content": "Whole."})),
+            delta(
+                json!({"tool_calls": [{"index": 0, "id": "whole", "function": {"name": "look", "arguments": "{}"}}]}),
+            ),
+            finish("tool_calls"),
+        ]);
+        let (asked, heard) = program
+            .converse(json!({}), &[answer, Answer::Whole(whole)])
+            .await;
+        assert_eq!(asked[0].body, asked[1].body);
+
+        let retry = heard
+            .iter()
+            .position(|event| kind(event) == "retry")
+            .unwrap();
+        assert_eq!(heard[retry]["category"], "stream_transport");
+        let why = heard[retry]["failure_message"].as_str().unwrap();
+        assert!(!why.is_empty() && why.contains(reason), "{why}");
+        assert!(!heard[retry].to_string().contains("private"));
+        let after: Vec<_> = heard[retry + 1..].iter().map(kind).collect();
+        assert_eq!(after, ["text_delta", "tool_call", "completed"]);
+        let calls = heard.iter().filter(|event| kind(event) == "tool_call");
+        let calls: Vec<_> = calls.map(|call| &call["id"]).collect();
+        assert_eq!(calls, ["whole"]);
+        assert_eq!(heard.last().unwrap()["text"], "Whole.");
+    }
+}
+
+#[tokio::test]
+async fn an_answer_that_always_breaks_off_fails_after_the_last_attempt() {
+    let mut program = Program::start().await;
+    let half = || Answer::Whole(stream(&[delta(json!({"content": "x"}))]));
+    let (_, heard) = program.converse(json!({}), &[half(), half(), half()]).await;
+    let expected = "attempts_exhausted: round 1/2 attempt 3/3; \
+        stream_transport: the answer ended before it was complete; 3 sends";
+    assert_eq!(heard.last().unwrap()["message"], expected);
+    assert_eq!(kind(heard.last().unwrap()), "failed");
+}
+
+#[tokio::test]
+async fn it_does_not_ask_again_when_that_is_no_use() {
     for (answer, message) in [
         (failing("400 Bad Request"), "HTTP 400: private"),
         (failing("401 Unauthorized"), "HTTP 401: private"),
@@ -118,21 +191,8 @@ async fn it_does_not_ask_again_when_that_repeats_something_or_is_no_use() {
             "HTTP 429: insufficient_quota",
         ),
         (
-            Answer::Whole(said(json!({"content": "x"}))),
-            "read error mid-stream: stream ended before a complete semantic response",
-        ),
-        (Answer::Cut(said(json!({"content": "x"}))), broke),
-        (Answer::Cut(said(json!({"reasoning": "x"}))), broke),
-        (
-            Answer::Cut(said(
-                json!({"reasoning_details": [{"type": "reasoning.encrypted"}]}),
-            )),
-            broke,
-        ),
-        (Answer::Cut(said(call)), broke),
-        (
-            Answer::Stuck(said(json!({"content": "x"}))),
-            "read error mid-stream: no data for 1000ms",
+            Answer::Whole(stream(&[delta(json!({"content": "x"}))]) + "data: [DONE]\n\n"),
+            "the service ended the answer without a finish_reason",
         ),
         (
             Answer::Stuck("HTTP/1.1 400 No\r\nContent-Length: 9\r\n\r\nhalf".into()),
@@ -158,10 +218,16 @@ async fn it_does_not_ask_again_when_that_repeats_something_or_is_no_use() {
     }
 }
 
-/// Some services close without the end that HTTP wants, or don't close.
+/// Some services close without the end that HTTP wants, or don't close, or leave out the empty
+/// line after the last event.
 #[tokio::test]
 async fn a_finished_answer_counts_however_the_connection_ends() {
-    for answer in [Answer::Cut(says("x")), Answer::Stuck(says("x"))] {
+    for answer in [
+        Answer::Cut(says("x")),
+        Answer::Stuck(says("x")),
+        Answer::Whole(says("x") + "data: [DONE]"),
+        Answer::Cut(says("x") + "data: {\"choices\": [], \"usa"),
+    ] {
         let quick = json!({"stream_idle_timeout_ms": 1000});
         let mut program = Program::start_with(quick, &[]).await;
         let (_, heard) = program.converse(json!({}), &[answer]).await;

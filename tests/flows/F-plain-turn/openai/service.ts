@@ -15,11 +15,23 @@ function complete(id: string, cost: number, finish_reason: string, ...deltas: ob
     `data: ${JSON.stringify({ id, choices: [], usage })}\n\ndata: [DONE]\n\n`, events);
 }
 
+// The answer breaks off: the connection ends, and nothing said that this was all.
+const half = (delta: object) => new Response(chunk("half", delta), events);
+
+const postcard = (path: string) => ({ tool_calls: [{ index: 0, id: "call-1", type: "function",
+  function: { name: "read_file", arguments: path } }] });
+
 let refused = false;
+let halves = 0;
 const answering = Promise.withResolvers<void>(); // when it has begun the answer that never ends
 
 function answer(request: any): Response {
   const last = request.messages.at(-1);
+  // Half a text, half a call, and then the call.
+  if (last.content.includes("story") && halves < 2) {
+    halves += 1;
+    return half(halves === 1 ? { content: "Once upon a" } : postcard('{"path": "postc'));
+  }
   if (last.role === "tool") {
     return complete("second", 0.002, "stop", { content: "It says: " }, { content: last.content.trim() });
   }
@@ -35,8 +47,7 @@ function answer(request: any): Response {
     return new Response(new ReadableStream({ start: (controller) => controller.enqueue(beginning) }), events);
   }
   if (last.content.includes("postcard")) {
-    return complete("first", 0.001, "tool_calls", { reasoning: "I should look." }, { tool_calls: [{ index: 0, id: "call-1",
-      type: "function", function: { name: "read_file", arguments: '{"path": "postcard.txt"}' } }] });
+    return complete("first", 0.001, "tool_calls", { reasoning: "I should look." }, postcard('{"path": "postcard.txt"}'));
   }
   const said = request.messages.filter((message: any) => message.role === "user").length;
   return complete("other", 0.004, "stop", { content: `You have said ${said} things.` });

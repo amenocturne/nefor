@@ -3,6 +3,7 @@
 use std::collections::VecDeque;
 
 use nefor_provider_toolkit::http::reqwest_error_detail;
+use nefor_provider_toolkit::refusal::is_transient_error;
 use nefor_provider_toolkit::sse::{SseBuffer, SseError, SseFrame};
 use reqwest::Method;
 use serde::Deserialize;
@@ -218,21 +219,10 @@ impl Response {
 /// The service ended the answer with an error of its own.
 pub(crate) fn failed(response: &Value) -> Failure {
     let error = &response["error"];
-    let field = |name| error[name].as_str().unwrap_or_default();
-    let said = format!("{} {} {}", field("code"), field("type"), field("message")).to_lowercase();
-    let passing = [
-        "overload",
-        "server_error",
-        "service_unavailable",
-        "temporarily unavailable",
-        "server busy",
-        "try again later",
-        "an error occurred while processing your request",
-    ];
     let message = error["message"].as_str().unwrap_or("response.failed");
     Failure {
         message: message.into(),
-        passing: passing.iter().any(|sign| said.contains(sign)),
+        passing: is_transient_error(error),
         ..Failure::new("semantic", "the service reported response.failed", "")
     }
 }

@@ -226,21 +226,21 @@ async fn an_answer_that_went_wrong_is_a_failure() {
     let nameless = json!({"index": 3, "id": "c", "function": {"arguments": "{}"}});
     let without_id = json!({"index": 0, "function": {"name": "look"}});
     let without_index = json!({"id": "c", "function": {"name": "look"}});
-    let broke_off = json!({"error": {"code": 502, "message": "Provider disconnected"}, "choices": [{"finish_reason": "error"}]});
+    let too_long =
+        json!({"error": {"code": 400, "message": "The context is too long"}, "choices": []});
     for (answer, message) in [
         // OpenAI.
         (
             stream(&[delta(json!({"refusal": "I can't."})), finish("stop")]),
             "provider refused the request: I can't.",
         ),
-        // OpenRouter, when the service behind it breaks off.
         (
-            stream(&[broke_off]),
-            "provider stream error: Provider disconnected",
+            stream(&[too_long]),
+            "provider stream error: The context is too long",
         ),
         (
-            stream(&[finish("error")]),
-            "malformed streamed response: unknown finish_reason \"error\"",
+            stream(&[finish("tired")]),
+            "malformed streamed response: unknown finish_reason \"tired\"",
         ),
         (
             stream(&[]) + "data: {oops\n\n",
