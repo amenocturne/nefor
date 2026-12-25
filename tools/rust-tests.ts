@@ -58,8 +58,9 @@ function asTest({ executable, target, manifest_path }): Test {
 
 async function build(): Promise<Built> {
   if (NEFOR_TESTS_BUILT === "1") return Bun.file(list).json();
-  const quick = everything || what === "default" || names.some(name => name.endsWith("/unit"));
-  const byName = names.filter(name => !name.endsWith("/unit")).flatMap(name => ["--test", basename(name)]);
+  const isTarget = (name: string) => !name.endsWith("/unit") && !others.some(test => test.name.endsWith(name));
+  const quick = everything || !names.every(isTarget) || what === "default";
+  const byName = names.filter(isTarget).flatMap(name => ["--test", basename(name)]);
   const some = everything ? ["--test", "*"] : what === "default" ? [] : byName;
   const parts = [...(quick ? [cargoBuild("--tests")] : []), ...(some.length ? [cargoBuild(...some)] : [])];
   const tests = new Map(parts.flatMap(part => part.tests).map(test => [test.command[0], test]));
