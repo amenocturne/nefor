@@ -58,7 +58,6 @@ function M.new(options)
   local leaving          -- the terminal goes on to another engine
   local flush            -- the recorder was asked to finish, by this request
   local closed
-  local waited_for = {}  -- the programs that take long to start
   local connection       -- the terminal, once it is there
   local screen           -- the running chat (actor.lua)
 
@@ -233,13 +232,9 @@ function M.new(options)
     envelope.emit_as(SCREEN, nil, body)
   end
 
-  -- A new session has nothing to show until it is open, and must not look ready. When
-  -- that takes long, it says what it waits for. A saved one shows that it is loading.
+  -- A new session must not look ready until it is open.
   local view = chat.view ---@type function
-  chat.view = function(state, failed)
-    local opening = phase == "waiting" and not resuming
-    if not opening or #waited_for > 0 then return view(state, failed, opening) end
-  end
+  chat.view = function(state, failed) return view(state, failed, phase == "waiting" and not resuming) end
 
   -- Something could not be sent to the terminal.
   local function send_failed(message)
@@ -275,7 +270,6 @@ function M.new(options)
     fail = function(message) close(1, message) end,
     -- The programs that have not started yet, by name. None ends it.
     waiting_for = function(names)
-      waited_for = names
       tell { kind = messages.waiting_for, names = names }
     end,
   }

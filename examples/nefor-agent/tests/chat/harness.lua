@@ -76,7 +76,7 @@ end
 
 -- A chat with its session open, or one that is about to open the session that
 -- `opening` names. `given` is what chat/init.lua takes besides the settings,
--- and `settings` to change.
+-- `settings` to change, and `is_starting` to have it before the first session is there.
 function T.open(opening, given)
   local limits = { mentioned_file_bytes = 16 * 1024, remembered_prompts = 50 }
   local settings = { provider = "p", model = "m", limits = limits, pasted_images_folder = "/pictures" }
@@ -258,9 +258,11 @@ function T.open(opening, given)
     return chat.hears(merged({ kind = "mag." .. kind }, body))
   end
 
+  local function view() return spec.view(chat.state, error, not opening and not chat.state.session_id) end
+
   -- The part of the screen with this name.
   function chat.widget(key)
-    return find(spec.view(chat.state, error), key)
+    return find(view(), key)
   end
 
   -- Whether something on screen changes with the time alone.
@@ -296,7 +298,7 @@ function T.open(opening, given)
 
   -- Everything that is written on the screen.
   function chat.screen()
-    return table.concat(texts(spec.view(chat.state, error), {}), "\n")
+    return table.concat(texts(view(), {}), "\n")
   end
 
   function chat.shows(text)
@@ -304,9 +306,9 @@ function T.open(opening, given)
     if not screen:find(text, 1, true) then error("not on the screen: " .. text .. "\n" .. screen, 2) end
   end
 
-  if not opening then
-    chat.hears { kind = "sessions.session_start", session_id = "s", producer_id = "p" }
-  end
+  -- The new session of a nefor that was just started can be used.
+  function chat.starts() chat.hears { kind = "sessions.session_start", session_id = "s", producer_id = "p" } end
+  if not opening and not (given and given.is_starting) then chat.starts() end
   return chat
 end
 

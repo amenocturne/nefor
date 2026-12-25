@@ -82,8 +82,9 @@ local function input_without_session(message, state)
   if kind == "key.ctrl_d" or QUIT[command] then return state, { { kind = "exit" } } end
   local answers_popup = state.popup and kind:match("^key%.")
   if not opening and state.refused and (RETRY[command] or answers_popup) then return nil end
-  -- The input has just got the focus, when the other session was picked in a popup.
-  local typed = opening and kind:match("^key%.") and prompt.type_late(kind, state)
+  -- The input has just got the focus: nefor was started now, or the other session was picked in a
+  -- popup.
+  local typed = not state.broken and kind:match("^key%.") and prompt.type_late(kind, state)
   return typed or quit.reset(state), {}
 end
 

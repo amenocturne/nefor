@@ -381,6 +381,19 @@ end
 
 -- === Sessions ===
 
+do -- nefor was just started, and the terminal knows of no input yet. What is typed is in it later
+  local chat = T.open(nil, { is_starting = true })
+  chat.shows("Opening session…")
+  assert(not chat.screen():find("Welcome", 1, true), "it doesn't look ready")
+  eq(chat.widget("input").focused, true)
+  chat.press("h", "i")
+  eq(chat.commands, { { kind = "set_value", key = "input", expected = "h", value = "hi" } })
+  chat.types("hi there")
+  eq({ chat.sends("hi there"), chat.commands[1].value }, { {}, "hi there" }, "nobody can read it yet")
+  chat.starts()
+  eq({ chat.state.input_value, chat.commands, chat.widget("input").focused }, { "hi there", {}, true })
+end
+
 do -- before the session opens the person can only type and quit, and sees what it waits for
   local chat = T.open { operation = "new", request_id = "r" }
   chat.hears { kind = "frontend.waiting_for", names = { "basic-tools", "mag" } }

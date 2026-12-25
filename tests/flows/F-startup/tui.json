@@ -2,8 +2,12 @@
   "size": [150, 36],
   "run": "nefor 'Start the example'; nefor --permission-mode auto resume \"$(saved_session)\"",
   "steps": [
+    { "type": "typed before the first screen" },
+    { "see": "│typed before the first screen" },
     { "see": "Startup turn answered." },
     { "see": "tok/s" },
+    { "see": "│typed before the first screen" },
+    { "type": "\u0015" },
     { "enter": "/quit" },
     { "see": "AUTO" },
     { "enter": "Resume the example" },

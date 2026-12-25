@@ -127,15 +127,16 @@ local function waiting_text(state)
   return "[waiting for " .. state.waiting_for .. " to start…]"
 end
 
--- Instead of everything else but the input, until the session is open. The input has the same
+-- Instead of everything else but the last rows, until the session is open. The input has the same
 -- place in the view as later, so that for the terminal it is the same one.
 local function loading(state, options)
-  local progress = state.waiting_for and waiting_text(state) or "[loading session…]"
+  local progress = state.waiting_for and waiting_text(state) or state.opening and "[loading session…]" or ""
   local warning = quit.warning_text(state, clock.now_ms())
   local line = text(warning and progress .. "  " .. warning or progress, STYLE.system)
   return tui.stack { children = { tui.row { children = { tui.expanded { child = tui.column { children = {
     tui.expanded { child = line },
     input(state, options.pasted_images),
+    options.statusline(state),
     BLANK_ROW,
   } } } } } } }
 end
@@ -158,9 +159,11 @@ end
 
 -- `options` has the `banner` of an empty chat, as a list of lines, the `statusline` of a
 -- state, `help`, which returns the text of the help popup, and `pasted_images`, the folder for
--- images that are pasted. `opening` is set while the session isn't open yet.
+-- images that are pasted. `opening` is set while a new session isn't open yet.
 function M.build(options)
   return function(state, failed, opening)
+    -- After /new the terminal still has the screen before.
+    if opening and state.opening and not state.waiting_for then return nil end
     if opening or state.opening and state.opening.operation == "resume" then return loading(state, options) end
 
     local columns = { tui.expanded { child = chat_column(state, options, failed) } }

@@ -53,7 +53,7 @@ local function install(resuming, current_id)
     chat = {
       initial_state = false,
       on_open = on_open,
-      view = function(state) return { kind = 'text', content = tostring(state) } end,
+      view = function(state, _, opening) return { kind = 'text', content = opening and 'opening' or tostring(state) } end,
       update = function(state, message, is_input)
         if is_input then
           if message.kind == 'fixture.switch' then
@@ -166,13 +166,15 @@ for _, leave in ipairs {
   assert(errors[#errors]:find('disk full', 1, true), 'the reason is logged')
 end
 
--- A session that hasn't opened yet shows nothing, except what it waits for when that
--- takes long.
+-- The chat hears that a new session hasn't opened yet, and what it waits for when that takes
+-- long.
 do
   local _, waiting_for = install()
-  assert(#views == 0)
+  assert(#views == 1 and views[1].content == 'opening')
   waiting_for { 'basic-tools', 'mag' }
-  assert(#views == 1 and outputs[1].body.kind == messages.waiting_for and outputs[1].body.names[2] == 'mag')
+  assert(outputs[1].body.kind == messages.waiting_for and outputs[1].body.names[2] == 'mag')
+  event(sessions.session_start { session_id = 'current', producer_id = 'recorder' }, 'sessions')
+  assert(#views == 2 and views[2].content == 'false')
 end
 
 -- Why nefor can't go on is left for the terminal to say once the screen is gone.
