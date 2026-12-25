@@ -1,6 +1,5 @@
-use super::{deadline, isolated_example, one, run, successful_turn};
+use super::{deadline, one, Nefor};
 use serde_json::{json, Value};
-use std::fs;
 
 struct Trace {
     receipts: Vec<Value>,
@@ -8,37 +7,15 @@ struct Trace {
 }
 
 fn apply(case: &str, count: usize) -> Trace {
-    let dir = isolated_example("model-prompt-");
-    let config = dir.join("fixture-config");
-    fs::write(
-        config.join("mock-provider/acceptance.lua"),
-        include_str!("model_prompt_backend.lua")
+    let nefor = Nefor::new(
+        &include_str!("model_prompt_backend.lua")
             .replace("__PROGRAM__", include_str!("model_prompt.mag"))
             .replace("__CASE__", case),
-    )
-    .unwrap();
-    fs::write(
-        config.join("test-fixture.lua"),
-        include_str!("model_prompt_fixture.lua").replace("__CASE__", case),
-    )
-    .unwrap();
-    let output = run(
-        &dir,
-        &[
-            "exec",
-            "--one-shot",
-            "--json",
-            "--permission-mode",
-            "auto",
-            "probe",
-        ],
     );
-    let trace = fs::read_to_string(dir.join("prompt.jsonl"));
-    assert!(!dir.join("refused.txt").exists());
-    fs::remove_dir_all(dir).unwrap();
-    let response: Value = successful_turn(&output);
-    assert_eq!(response["status"], "success", "{response}");
-    let answers: Vec<Value> = serde_json::from_str(response["answer"].as_str().unwrap()).unwrap();
+    nefor.hook(&include_str!("model_prompt_fixture.lua").replace("__CASE__", case));
+    let seen = nefor.exec(&["--one-shot", "--json", "--permission-mode", "auto", "probe"]);
+    let response = seen.answer();
+    let answers: Vec<Value> = serde_json::from_str(&response).unwrap();
     assert_eq!(answers.len(), count, "{response}");
     let receipts = answers
         .into_iter()
@@ -51,8 +28,8 @@ fn apply(case: &str, count: usize) -> Trace {
             receipt
         })
         .collect();
-    let events: Vec<Value> = trace
-        .unwrap()
+    let events: Vec<Value> = nefor
+        .read("prompt.jsonl")
         .lines()
         .map(|line| serde_json::from_str(line).unwrap())
         .collect();

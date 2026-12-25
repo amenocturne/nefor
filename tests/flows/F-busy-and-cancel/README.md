@@ -107,12 +107,12 @@ looping graphs. The stock lead handles it as follows:
 
 Existing coverage includes model interruption, continued use of the same host
 on the next human turn, and survival of an independently detached workflow
-in the still-open session. The cold CLI integration test
-`cold_resume_of_interrupted_lead_does_not_readmit_old_turn` proves a new lead
-run and a single fresh admission with interrupted history **when an explicit
-prompt is supplied on launch**. It is not proof of an idle cold TUI opening
-or of non-restart of a workflow that was active when the old session closed.
-Keep those and stage-specific tool, approval, and compaction assertions
+in the still-open session. The headless test
+`an_interrupt_ends_the_work_and_the_next_nefor_does_not_take_it_up` proves that
+a new process, **given a prompt on launch**, answers with the interrupted history
+and does not restart the workflow that was active when the turn was interrupted.
+It is not proof of an idle cold TUI opening.
+Keep that and stage-specific tool, approval, and compaction assertions
 separate from the already-covered Esc gesture assertions.
 
 Authored-input witnesses beyond the gesture flows:

@@ -4,15 +4,13 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 use std::{env, fs, thread};
 
-const LIMIT: Duration = Duration::from_secs(180);
+pub(super) const LIMIT: Duration = Duration::from_secs(180);
 const WAIT_FILE: &str = "NEFOR_HEADLESS_TEST_WAIT";
 
 pub(super) fn waiting_for(what: impl AsRef<str>) {
-    fs::write(
-        env::var_os(WAIT_FILE).expect("missing headless test supervisor"),
-        what.as_ref(),
-    )
-    .unwrap();
+    if let Some(file) = env::var_os(WAIT_FILE) {
+        fs::write(file, what.as_ref()).unwrap();
+    }
 }
 
 // A blocked read or a pipe held open after wrapper exit cannot poll a timer.
@@ -23,6 +21,7 @@ pub(super) fn supervise() -> bool {
         waiting_for("fixture setup");
         return false;
     }
+    let prepared = super::nefor::prepared_environment();
     let started = Instant::now();
     let current = thread::current();
     let name = current.name().expect("libtest test name");
@@ -33,6 +32,7 @@ pub(super) fn supervise() -> bool {
     let mut cmd = Command::new(env::current_exe().unwrap());
     cmd.args(["--exact", name, "--include-ignored", "--nocapture"])
         .env(WAIT_FILE, &wait)
+        .envs(prepared)
         .stdout(file.try_clone().unwrap())
         .stderr(file);
     // SAFETY: setsid is async-signal-safe.
@@ -63,8 +63,8 @@ pub(super) fn supervise() -> bool {
     let _ = child.kill();
     for _ in 0..3 {
         let mut found = false;
-        for (pid, ..) in super::processes() {
-            let pid = pid as libc::pid_t;
+        for process in super::nefor::processes() {
+            let pid = process.pid as libc::pid_t;
             // SAFETY: only signal live members of this test's session, even after reparenting.
             unsafe {
                 if pid > 0 && libc::getsid(pid) == sid {

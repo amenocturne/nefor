@@ -1,9 +1,31 @@
-use super::{deadline, isolated_example, run, successful_turn};
+//! What happens to a workflow of the library's own nodes, from the call to the result.
+
+use super::{deadline, nefor::Nefor};
 use serde_json::{json, Value};
-use std::fs;
 
 #[path = "model_prompt.rs"]
 mod model_prompt;
+
+/// Writes to a file who said what, for the kinds of messages that these tests look at.
+const TRACE: &str = r#"
+local kinds = {}
+for _, kind in ipairs {
+  "action.request", "action.result", "graph.node.done", "graph.node.process_exec",
+  "graph.node.retry_gate", "lead-workflow.tool.invoke", "lead-workflow.tool.prepare",
+  "mag.execute", "tool.prepared",
+} do kinds[kind] = true end
+return function(phase, value)
+  if phase ~= "session-opening" then return value end
+  nefor.bus.on_event("*", function(entry)
+    local env = nefor.json.decode(entry.payload or "")
+    local body = type(env) == "table" and env.body
+    if type(body) ~= "table" or not kinds[body.kind] then return end
+    local file = assert(io.open("trace.jsonl", "a"))
+    file:write(nefor.json.encode({ from = env.from, body = body }), "\n")
+    file:close()
+  end)
+  return value
+end"#;
 
 fn apply(argv: Value) -> (String, Vec<Value>) {
     let program = r#"import nefor.{>>>, ProcessExecParams, ProcessResult, RetryGateConfig, Timeout, compile_graph, exec, retry_gate}
@@ -16,11 +38,8 @@ compile_graph(command >>> retry_gate<ProcessResult>("again", RetryGateConfig {ma
 }
 
 fn apply_program(program: &str) -> (String, Vec<Value>) {
-    let dir = isolated_example("stock-mag-");
-    fs::write(dir.join("sample.txt"), "haystack\n").unwrap();
-    fs::write(
-        dir.join("fixture-config/mock-provider/acceptance.lua"),
-        r#"
+    let nefor = Nefor::new(
+        &r#"
 local mock = require("libs.mock-provider")
 local program = [=[
 __PROGRAM__
@@ -42,29 +61,17 @@ return { respond = function(request)
 end }
 "#
         .replace("__PROGRAM__", program),
-    )
-    .unwrap();
-    let output = run(
-        &dir,
-        &[
-            "exec",
-            "--one-shot",
-            "--json",
-            "--permission-mode",
-            "auto",
-            "probe",
-        ],
     );
-    let response: Value = successful_turn(&output);
-    assert_eq!(response["status"], "success", "{response}");
-    assert!(!dir.join("refused.txt").exists());
-    let trace = fs::read_to_string(dir.join("boundary-trace.jsonl")).unwrap();
-    let events = trace
+    nefor.hook(TRACE);
+    nefor.write("sample.txt", "haystack\n");
+    let seen = nefor.exec(&["--one-shot", "--json", "--permission-mode", "auto", "probe"]);
+    let answer = seen.answer();
+    let events = nefor
+        .read("trace.jsonl")
         .lines()
         .map(|line| serde_json::from_str(line).unwrap())
         .collect();
-    fs::remove_dir_all(dir).unwrap();
-    (response["answer"].as_str().unwrap().to_owned(), events)
+    (answer, events)
 }
 
 fn completed(answer: &str) -> (String, Value) {
@@ -172,7 +179,7 @@ fn replay_after_retirement(fire: &Value, result: &Value) {
     let lua = mlua::Lua::new();
     let globals = lua.globals();
     globals
-        .set("root", super::root().display().to_string())
+        .set("root", super::nefor::root().display().to_string())
         .unwrap();
     globals.set("fire", lua.to_value(fire).unwrap()).unwrap();
     globals.set("held", lua.to_value(result).unwrap()).unwrap();

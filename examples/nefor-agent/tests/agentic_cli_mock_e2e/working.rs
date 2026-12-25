@@ -1,0 +1,182 @@
+//! Tools that really run: the programs, the files and the Git repositories are real.
+
+use super::{
+    deadline,
+    nefor::{Nefor, OBEYS},
+};
+use serde_json::{json, Value};
+use std::{collections::BTreeSet, fs, os::unix::fs::symlink, process::Command};
+
+/// The results of these tool calls, made one after the other.
+fn results(nefor: &Nefor, mode: &str, calls: Value) -> Vec<String> {
+    let calls = calls.to_string();
+    let seen = nefor.exec(&["--one-shot", "--json", "--permission-mode", mode, &calls]);
+    serde_json::from_str(&seen.answer()).unwrap()
+}
+
+fn write(path: &str) -> Value {
+    json!({"name": "write_file", "arguments": {"path": path, "new_string": "text"}})
+}
+
+/// Files are written in the folder of the start and in those of the settings. It counts where a
+/// path really leads.
+#[test]
+fn files_are_written_only_where_they_may_be() {
+    if deadline::supervise() {
+        return;
+    }
+    let mut nefor = Nefor::new(OBEYS);
+    nefor.lead_may("write_file");
+    let settings = nefor.config("config/local.lua");
+    fs::write(settings, "return { write_folders = { '~/shared' } }").unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    for folder in ["shared", "shared-not"] {
+        let real = outside.path().join(folder);
+        fs::create_dir(&real).unwrap();
+        symlink(real, nefor.path("home").join(folder)).unwrap();
+    }
+
+    let calls = json!([
+        write("here.txt"),
+        write("home/shared/there.txt"),
+        write("home/shared-not/no.txt")
+    ]);
+    let written = |file: &str| outside.path().join(file).exists();
+    assert_eq!(
+        results(&nefor, "auto", calls.clone()),
+        [
+            "wrote 4 bytes to here.txt",
+            "wrote 4 bytes to home/shared/there.txt",
+            "[tool error] tool `write_file` was not run: \
+             the resolved destination is outside the configured write folders",
+        ]
+    );
+    assert_eq!(nefor.read("here.txt"), "text");
+    assert!(written("shared/there.txt") && !written("shared-not/no.txt"));
+
+    // Whoever starts it with yolo has said that anything goes.
+    results(&nefor, "yolo", calls);
+    assert!(written("shared-not/no.txt"));
+}
+
+#[test]
+fn a_workflow_runs_a_program_in_the_worktree_it_makes() {
+    if deadline::supervise() {
+        return;
+    }
+    let nefor = Nefor::new(OBEYS);
+    let git = |args: &[&str]| {
+        let done = Command::new("git")
+            .current_dir(nefor.folder())
+            .args(["-c", "user.name=T", "-c", "user.email=t@example.invalid"])
+            .args(args)
+            .status()
+            .unwrap();
+        assert!(done.success(), "git {args:?}");
+    };
+    git(&["init", "-q", "project"]);
+    git(&[
+        "-C",
+        "project",
+        "commit",
+        "-q",
+        "--allow-empty",
+        "-m",
+        "first",
+    ]);
+    let program = r#"
+import nefor.{*>, CreateSpec, compile_graph, create, script, ShellScriptParams, Timeout}
+let worktree = create("worktree", CreateSpec {
+  repository: "FOLDER/project", path: "FOLDER/checkout", branch: "work", base: "HEAD",
+})
+compile_graph(worktree *> script("look", ShellScriptParams {
+  script: "git branch --show-current; head -c 1000000 /dev/zero | tr '\\000' x; echo the end",
+  cwd: "FOLDER/checkout", timeout: Timeout.Seconds(30),
+}))"#
+        .replace("FOLDER", nefor.folder().to_str().unwrap());
+    let apply = json!({"name": "mag-apply", "arguments": {"file": "look.mag", "content": program}});
+    let result = results(&nefor, "yolo", json!([apply])).remove(0);
+    assert!(result.contains(r#""stdout":"work\nxxxx"#), "{result}");
+    // The model gets a part, and is told where the rest is.
+    assert!(result.len() < 100_000, "{}", result.len());
+    let whole = result
+        .split_once("Output written to ")
+        .and_then(|(_, rest)| rest.split_once(';'))
+        .map(|(path, _)| fs::read_to_string(path).unwrap())
+        .unwrap();
+    assert!(whole.contains(&("x".repeat(1_000_000) + r"the end\n")));
+}
+
+/// The model is told what was wrong with its call, and goes on.
+#[test]
+fn a_call_that_cannot_be_made_does_not_end_the_turn() {
+    if deadline::supervise() {
+        return;
+    }
+    let nefor = Nefor::new(
+        r#"local mock = require("libs.mock-provider")
+        local told = {}
+        return { respond = function(request)
+          local last = request.messages[#request.messages]
+          if last.role ~= "user" then told[#told + 1] = last.content end
+          if #told == 0 then return mock.tool_call("read_file", '{"path": "notes') end
+          if #told == 1 then return mock.tool_call("read_file", '["notes.txt"]') end
+          if #told == 2 then return mock.tool_call("bash", { command = "touch it-ran" }) end
+          return mock.text(table.concat(told, "\n"))
+        end }"#,
+    );
+    let answer = nefor
+        .exec(&["--one-shot", "--json", "--permission-mode", "yolo", "hello"])
+        .answer();
+    let told: Vec<_> = answer.lines().collect();
+    assert_eq!(told.len(), 3, "{told:?}");
+    assert!(
+        told[0].starts_with("invalid JSON arguments for read_file ("),
+        "{told:?}"
+    );
+    assert!(
+        told[1].starts_with("expected object arguments for read_file. No calls were executed."),
+        "{told:?}"
+    );
+    assert!(
+        told[2].starts_with("[tool error] unknown tool `bash`; available tools: read_file, "),
+        "{told:?}"
+    );
+    assert!(!nefor.path("it-ran").exists());
+}
+
+#[test]
+fn all_agents_have_the_model_that_the_person_chose() {
+    if deadline::supervise() {
+        return;
+    }
+    let nefor = Nefor::new(
+        r#"local mock = require("libs.mock-provider")
+        local program = [=[
+import agents.{}
+import nefor.{>>>, TextAnswer, compile_graph, read_only_tools, source}
+compile_graph(source("task", "work") >>> agents.agent<String, TextAnswer>("worker", agents.AgentConfig {
+  system: "You are the worker.", toolset: read_only_tools,
+}))
+]=]
+        return { respond = function(request)
+          if request.system:find("You are the worker.", 1, true) then return mock.text("worked") end
+          if request.messages[#request.messages].content ~= "hello" then return mock.text("done") end
+          return mock.tool_call("mag-apply", { file = "worker.mag", content = program })
+        end }"#,
+    );
+    let model = ["--model", "mock-plugin/another", "--effort", "medium"];
+    let seen = nefor.exec(&[&model[..], &["--one-shot", "--json", "hello"]].concat());
+    assert_eq!(seen.answer(), "done");
+    let mut requests = nefor.saved(&seen.session());
+    requests.retain(|message| message["kind"] == "conversation.provider.invoke");
+    let talks: BTreeSet<_> = requests
+        .iter()
+        .map(|request| request["conversation_id"].as_str())
+        .collect();
+    assert_eq!(talks.len(), 2, "{requests:?}");
+    for request in &requests {
+        assert_eq!(request["model"], "another", "{request}");
+        assert_eq!(request["reasoning_effort"], "medium", "{request}");
+    }
+}
