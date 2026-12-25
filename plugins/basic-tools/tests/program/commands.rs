@@ -215,13 +215,20 @@ fn a_command_is_over_when_its_program_is_and_all_that_it_printed_is_there() {
     Command::new("kill").arg(sleeping.trim()).status().unwrap();
 }
 
-/// `set -m` gives what is started with `&` a process group of its own.
+/// A `sleep` with a process group of its own, which writes the file `pid` once it has left the
+/// group of the command. It still holds the output open. The `set -m` of a shell would not do:
+/// the shell and the new process both set the group, and when they do it at the same time on
+/// macOS, one of them can fail, and the shell prints an error. `LC_ALL=C` keeps Perl from
+/// complaining about a locale that it doesn't know.
+const SLEEP_IN_ITS_OWN_GROUP: &str = "LC_ALL=C perl -e 'setpgrp or die $!; exec @ARGV' \
+    /bin/sh -c 'echo $$ >w; mv w pid; exec sleep 60'";
+
 #[test]
 fn what_has_left_the_group_does_not_hold_up_the_end_of_a_stopped_command() {
     let mut program = Program::start();
-    let script = "/bin/bash -c 'set -m; sleep 60 & echo $! >w; mv w pid'; printf a; sleep 60";
+    let script = format!("{SLEEP_IN_ITS_OWN_GROUP} & printf a; sleep 60");
     for (timeout_ms, how) in [(0, "cancelled"), (2000, "timed out after 2000ms")] {
-        program.start_script("1", script, timeout_ms);
+        program.start_script("1", &script, timeout_ms);
         wait_for("the command", || program.folder.get("pid"));
         let sleeping = program.folder.text("pid");
         if timeout_ms == 0 {
