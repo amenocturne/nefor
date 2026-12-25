@@ -59,7 +59,7 @@ do
   eq(written(), { "message_started", "tool_exchange_started", "tool_call_completed", "message_completed" })
   turn:message { role = "tool", tool_call_id = "call", content = "four" }
   kinds, telling = written()
-  eq({ telling.result, telling.original_size, telling.allocation }, { "four", 4, "continuation" })
+  eq({ telling.result, telling.original_size }, { "four", 4 })
 
   local message = turn:start_message("assistant")
   turn:interrupt_message(message, { reason = "stopped" }, "discarded")

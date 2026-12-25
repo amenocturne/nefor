@@ -246,16 +246,15 @@ function handlers.tool_call_completed(c, event)
 end
 
 -- What is recorded of a result, besides itself. An `error` is the text of what went
--- wrong; the model reads it with "[tool error] " before it if `error_format` is prefixed,
--- and otherwise it reads `error_content`.
+-- wrong; the model reads it with "[tool error] " before it.
 --
--- The results of one answer share the room that a request has (`allocation` is
--- "continuation" for those), so a long one is cut. The conversation keeps its two ends,
--- with its `original_size` in bytes, and where the model can read all of it: in
--- `output_path` what the tool saved itself, in `full_tool_output_path` what nefor saved.
--- `context_budget` is the room it got, if that was decided when it was recorded.
-local result_fields = { "error_format", "error_content", "allocation", "original_size", "output_path",
-  "full_tool_output_path", "context_budget", "completion_delivery" }
+-- The results of one answer share the room that a request has, so a long one is cut. The
+-- conversation keeps its two ends, with its `original_size` in bytes, and where the model
+-- can read all of it: in `output_path` what the tool saved itself, in
+-- `full_tool_output_path` what nefor saved. `context_budget` is the room it got, if that
+-- was decided when it was recorded.
+local result_fields = { "original_size", "output_path", "full_tool_output_path", "context_budget",
+  "completion_delivery" }
 
 local function settle(c, event, field)
   local call, refused = waiting_call(c, event.exchange_id, "call_completed")

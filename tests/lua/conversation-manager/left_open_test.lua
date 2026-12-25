@@ -20,7 +20,7 @@ call("two")
 bus.add("c", "message_completed", { message_id = "answer" })
 for _, id in ipairs { "one", "two" } do
   bus.add("c", "message_started", { message_id = "r:" .. id, role = "tool", tool_call_id = id, turn_id = "t" })
-  bus.add("c", "tool_result_recorded", { exchange_id = "x:" .. id, result = "text of " .. id, allocation = "continuation" })
+  bus.add("c", "tool_result_recorded", { exchange_id = "x:" .. id, result = "text of " .. id })
   bus.add("c", "message_completed", { message_id = "r:" .. id })
 end
 local context = bus.store:context("c")

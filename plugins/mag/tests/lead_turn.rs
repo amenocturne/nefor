@@ -2386,7 +2386,6 @@ async fn check_hosted_model_stop_turn(b_tokens: Option<u64>, tool: bool) {
         assert_eq!(error["exchange_id"], call["exchange_id"]);
         assert_eq!(error["turn_id"], "turn-a");
         assert_eq!(error["error"], "stop-a");
-        assert_eq!(error["error_format"], "prefixed");
         let recorded = settled_rx
             .try_recv()
             .expect("manager committed the interrupted read");

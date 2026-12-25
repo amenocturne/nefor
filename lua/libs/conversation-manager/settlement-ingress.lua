@@ -9,10 +9,8 @@ local protocol = require("nefor.conversation_protocol")
 
 local M = {}
 
--- A text that shares the room of the next request with other results.
-local function is_result(fact)
-  return fact.allocation == "continuation"
-    and (fact.kind == "tool_result_recorded" and type(fact.result) == "string" or fact.kind == "tool_error_recorded")
+local function is_text(fact)
+  return fact.kind == "tool_result_recorded" and type(fact.result) == "string" or fact.kind == "tool_error_recorded"
 end
 
 function M.new()
@@ -20,11 +18,11 @@ function M.new()
   local settlements = {}
 
   -- For who runs the tools: `message` is { from, body }. Leaves its fact here and says so on
-  -- the bus. Returns false for anything but the result of a tool; that goes over the bus
-  -- itself.
+  -- the bus. Returns false for anything but a text that a tool returned; that goes over
+  -- the bus itself.
   function settlements.publish(message)
     local body = message.body
-    if body.kind ~= protocol.fact_append.kind or not is_result(body.fact) then return false end
+    if body.kind ~= protocol.fact_append.kind or not is_text(body.fact) then return false end
     local token = envelope.uuid_lite()
     waiting[token] = body.fact
     envelope.emit_as(message.from, nil, protocol.tool_settlement_pending {

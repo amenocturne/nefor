@@ -163,7 +163,7 @@ do
           "actor message must still carry the unchanged error")
         local fact = assert(table.remove(error_facts, 1))
         local retained, size = model_context.prepare_text(entries[i].value)
-        assert(fact.error_format == "prefixed" and fact.result == nil)
+        assert(fact.result == nil)
         assert(fact.completion_delivery == r.completion_delivery)
         assert(fact.original_size == size and fact.output_path == r.output_path
           and "[tool error] " .. fact.error == retained and #retained <= model_context.ITEM_LIMIT,
@@ -190,8 +190,7 @@ do
     end
   end
   assert(#settlements == 2)
-  assert(settlements[1].kind == "tool_error_recorded" and settlements[1].error == ""
-    and settlements[1].error_format == "prefixed")
+  assert(settlements[1].kind == "tool_error_recorded" and settlements[1].error == "")
   assert(settlements[2].kind == "tool_result_recorded" and settlements[2].result == "")
 end
 

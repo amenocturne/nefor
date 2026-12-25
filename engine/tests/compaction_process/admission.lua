@@ -24,9 +24,8 @@ local function image_admission(reader, sessions)
     append("assistant-done", "message_completed", { message_id = "assistant" })
     append("tool", "message_started", { message_id = tool_id, role = "tool", tool_call_id = "call-image" })
     append("media", "tool_result_recorded", { exchange_id = "none",
-      result = { type = "media", media_type = "image/png", filename = "fixture.png", data = "Yg==" },
-      allocation = "continuation" })
-    append("media", "tool_result_recorded", { exchange_id = "image", result = media, allocation = "continuation" })
+      result = { type = "media", media_type = "image/png", filename = "fixture.png", data = "Yg==" } })
+    append("media", "tool_result_recorded", { exchange_id = "image", result = media })
     append("tool-done", "message_completed", { message_id = tool_id })
   end
   local function request()

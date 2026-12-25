@@ -24,7 +24,7 @@ local function manager()
 
   function bus.result(id, fields, kind)
     bus.add("c", "message_started", { message_id = "r:" .. id, role = "tool", tool_call_id = id })
-    fields.exchange_id, fields.allocation = "x:" .. id, "continuation"
+    fields.exchange_id = "x:" .. id
     bus.add("c", kind or "tool_result_recorded", fields)
     bus.add("c", "message_completed", { message_id = "r:" .. id })
   end
@@ -76,7 +76,7 @@ do
   local bus = manager()
   bus.calls("batch", { "image", "error", "empty" })
   bus.result("image", { result = { type = "media", media_type = "image/png", data = "YQ==" } })
-  bus.result("error", { error = "failed", error_format = "prefixed" }, "tool_error_recorded")
+  bus.result("error", { error = "failed" }, "tool_error_recorded")
   bus.result("empty", { result = "" })
   eq({ bus.look("image"), bus.look("error"), bus.look("empty") },
     { "unsupported_tool_result_text", "[tool error] failed", "" })
@@ -93,14 +93,6 @@ do
   bus.calls("batch", { "read" })
   bus.result("read", { result = "a part • café", full_tool_output_path = "/full-output.txt" })
   eq({ T.projection.tool_result_text(bus.state("c"), "read") }, { "a part • café", nil, "/full-output.txt" })
-end
-
--- A tool that the provider ran itself shares no room with others.
-do
-  local bus = manager()
-  bus.calls("batch", { "search", "read" })
-  bus.add("c", "tool_result_recorded", { exchange_id = "x:search", result = "found" })
-  eq({ bus.look("search"), bus.look("read") }, { "found", "tool_result_not_settled" })
 end
 
 -- However little room there is, a long text keeps to it, and says so between its two ends.
@@ -126,14 +118,13 @@ do
   local image = { type = "media", media_type = "image/png", occurrence = "o" }
   local function result(id, value, budget)
     return "tool_result_recorded", { exchange_id = "x:" .. id, result = value, context_budget = budget,
-      allocation = "continuation", original_size = value == cut and size or nil }
+      original_size = value == cut and size or nil }
   end
   chat.add(result("text", cut, 1000))
   chat.add(result("image", image))
   chat.add(result("none", "no room", 0))
   eq(select(2, T.projection.tool_result_text(chat.state(), "text")), "tool_result_not_settled")
-  chat.add("tool_error_recorded", { exchange_id = "x:error", error = cut, error_format = "prefixed", original_size = size,
-    allocation = "continuation", context_budget = 500 })
+  chat.add("tool_error_recorded", { exchange_id = "x:error", error = cut, original_size = size, context_budget = 500 })
   local messages = chat.context().messages
   local text, failure = messages[2].content, messages[4].content
   assert(#text <= 1000 and #text > 900 and utf8.len(text))

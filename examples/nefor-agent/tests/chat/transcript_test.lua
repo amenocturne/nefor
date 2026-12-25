@@ -22,7 +22,7 @@ do
   lead.add("message_completed", { message_id = "calls", model = "m" })
   lead.add("tool_result_recorded", { exchange_id = "x:unnamed", result = { summary = "found" }, completion_delivery = "async" })
   lead.add("tool_error_recorded", { exchange_id = "x:wrong", error = "denied" })
-  eq(chat.lines(), { "> read both", "[why] reading -- m", 'read: {"summary":"found"}', "write failed: denied" })
+  eq(chat.lines(), { "> read both", "[why] reading -- m", 'read: {"summary":"found"}', "write failed: [tool error] denied" })
   eq(chat.entry("x:unnamed").completion_delivery, "async")
   chat.workflow_ends("early")
   lead.message("answer", "assistant", "done", { turn_id = "one" })
@@ -39,7 +39,7 @@ do
   lead.message("third", "user", "and again", { turn_id = "three" })
   lead.add("turn_failed", { turn_id = "three", run_id = "run", detail = { error = "no quota" } })
   eq(chat.busy(), false)
-  local lines = { "> read both", "[why] reading -- m", 'read: {"summary":"found"}', "write failed: denied", "done -- m2",
+  local lines = { "> read both", "[why] reading -- m", 'read: {"summary":"found"}', "write failed: [tool error] denied", "done -- m2",
     "workflow early", "compaction complete", "> again", "stopped by the person", "> and again",
     "error: Conversation failed: no quota" }
   eq(chat.lines(), lines)
@@ -83,7 +83,7 @@ do
   for _, id in ipairs(calls) do lead.call("calls", id, id) end
   lead.add("message_completed", { message_id = "calls" })
   local function ends(id, fields, kind)
-    fields.exchange_id, fields.allocation = "x:" .. id, "continuation"
+    fields.exchange_id = "x:" .. id
     lead.add("message_started", { message_id = "r:" .. id, role = "tool", tool_call_id = id })
     lead.add(kind or "tool_result_recorded", fields)
     lead.add("message_completed", { message_id = "r:" .. id })
@@ -93,7 +93,7 @@ do
     return { result = cut, original_size = size, output_path = "full/" .. letter }
   end
   ends("longer", long("b"))
-  ends("failed", { error = "no such file", error_format = "prefixed" }, "tool_error_recorded")
+  ends("failed", { error = "no such file" }, "tool_error_recorded")
   ends("image", { result = { type = "media", media_type = "image/png", data = "YQ==" } })
   ends("long", long("a"))
   for _, id in ipairs(calls) do eq(chat.entry("x:" .. id).output, nil, id) end
@@ -181,7 +181,7 @@ for _, workflow in ipairs { false, true } do
     local message = nefor.json.decode(chat.rows[i].payload)
     again.hears(message.body)
   end
-  local lines = { "> go", "read failed: Nefor stopped before this tool returned", "Nefor stopped before this turn ended" }
+  local lines = { "> go", "read failed: [tool error] Nefor stopped before this tool returned", "Nefor stopped before this turn ended" }
   if workflow then table.insert(lines, 1, "workflow early") end
   eq({ again.lines(), again.busy() }, { lines, false })
   eq(T.reopen(chat.rows).lines(), lines)
@@ -312,6 +312,7 @@ do
   lead.call("calls", "two", "mag-apply")
   chat.shows("read a thing …")
   assert(not chat.screen():find("mag-apply", 1, true))
+  lead.add("tool_result_recorded", { exchange_id = "x:one", result = "text" })
   lead.add("tool_result_recorded", { exchange_id = "x:two", result = "running", completion_delivery = "async" })
   chat.shows("mag-apply a thing [async]")
 end
@@ -324,7 +325,8 @@ do
   lead.add("message_started", { message_id = "calls", role = "assistant" })
   lead.call("calls", "one", "read_file", { path = "notes.md" })
   lead.add("tool_result_recorded", { exchange_id = "x:one", result = "text" })
-  lead.call("calls", "two", "mag-apply")
+  lead.add("message_started", { message_id = "more calls", role = "assistant" })
+  lead.call("more calls", "two", "mag-apply")
   local chat = T.reopen(saved.rows)
   chat.shows("▸ read_file")
   local display = require("nefor.tool_display").generic("Read")

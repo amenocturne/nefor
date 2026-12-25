@@ -20,8 +20,7 @@ end
 
 local function result_of(call)
   if call.status == "result" then return call.result end
-  if call.error_format == "prefixed" then return "[tool error] " .. call.error end
-  return call.error_content
+  return "[tool error] " .. call.error
 end
 
 -- What the model reads of the results that share the room, by the id of the call. How
@@ -31,13 +30,11 @@ local function shared_results(conversation, answer)
   for _, id in ipairs(answer.exchange_ids) do
     local call = conversation.exchange_by_id[id]
     if not settled(call) then return {} end
-    if call.allocation == "continuation" then
-      local entry = { value = result_of(call), original_size = call.original_size, output_path = call.output_path }
-      if call.context_budget then
-        contents[id] = model_context.render_tool_text_at_budget(entry, call.context_budget)
-      else
-        entries[#entries + 1], ids[#ids + 1] = entry, id
-      end
+    local entry = { value = result_of(call), original_size = call.original_size, output_path = call.output_path }
+    if call.context_budget then
+      contents[id] = model_context.render_tool_text_at_budget(entry, call.context_budget)
+    else
+      entries[#entries + 1], ids[#ids + 1] = entry, id
     end
   end
   for i, content in ipairs(model_context.project_tool_contents(entries)) do contents[ids[i]] = content end
@@ -46,7 +43,6 @@ end
 
 -- What the model reads as the result of a finished call; nothing while that isn't known.
 function M.result_content(conversation, call)
-  if call.allocation ~= "continuation" then return result_of(call) end
   return shared_results(conversation, conversation.message_by_id[call.message_id])[call.id]
 end
 
@@ -78,7 +74,6 @@ end
 local function content_of(conversation, message, shared)
   if message.tool_exchange_id then
     local call = conversation.exchange_by_id[message.tool_exchange_id]
-    if call.allocation ~= "continuation" then return result_of(call) end
     local answer = conversation.message_by_id[call.message_id]
     shared[answer] = shared[answer] or shared_results(conversation, answer)
     return shared[answer][call.id]

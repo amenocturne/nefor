@@ -145,12 +145,11 @@ function M.new(options)
   -- What a tool returned. The names are explained in conversation-manager/domain.lua.
   local function settle_call(message)
     local fact = { exchange_id = exchange_of[message.tool_call_id], completion_delivery = message.completion_delivery,
-      allocation = "continuation", original_size = message.original_size, output_path = message.output_path,
-      context_budget = message.context_budget }
+      original_size = message.original_size, output_path = message.output_path, context_budget = message.context_budget }
     if tool_protocol.has_error(message) then
       -- The model reads the prefix too, so it counts when a long error gets cut.
       local kept, size = model_context.prepare_text(ERROR_PREFIX .. message.error)
-      fact.error, fact.error_format = kept:sub(#ERROR_PREFIX + 1), "prefixed"
+      fact.error = kept:sub(#ERROR_PREFIX + 1)
       fact.original_size = fact.original_size or size
       return record(turn_id, "tool_error_recorded", fact)
     end

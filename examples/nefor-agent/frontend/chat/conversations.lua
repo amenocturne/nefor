@@ -107,17 +107,10 @@ local function call_started(act, conversation, exchange)
 end
 
 local function call_ended(act, conversation, exchange)
-  if exchange.status ~= "result" and exchange.status ~= "error" then return end
-  local output
-  if exchange.allocation == "continuation" then
-    -- The results of one answer share the room there is. How much of each the model
-    -- reads is known when all are in.
-    output = projection.result_content(conversation, exchange)
-    if output == nil then return end
-  else
-    output = exchange.result
-    if exchange.status == "error" then output = exchange.error end
-  end
+  -- The results of one answer share the room there is. How much of each the model reads is
+  -- known when all are in.
+  local output = projection.result_content(conversation, exchange)
+  if output == nil then return end
   if image.is_image(output) then output = "[Image result: " .. output.media_type .. "]" end
   act("tool_completed", {
     exchange_id = exchange.id, output = output, error = exchange.status == "error",
@@ -174,7 +167,6 @@ on.tool_exchange_started, on.tool_call_completed = call_changed, call_changed
 
 local function result_recorded(act, conversation, fact)
   local exchange = conversation.exchange_by_id[fact.exchange_id]
-  if exchange.allocation ~= "continuation" then return call_ended(act, conversation, exchange) end
   -- The last one of an answer brings the others with it.
   calls_ended(act, conversation, conversation.message_by_id[exchange.message_id])
 end

@@ -289,7 +289,7 @@ do -- a result that a model read: its text is that of the conversation
   end
   local function records(id, fields)
     agent.add("message_started", { message_id = "result " .. id, role = "tool", tool_call_id = id })
-    fields.exchange_id, fields.allocation = "x:" .. id, "continuation"
+    fields.exchange_id = "x:" .. id
     agent.add("tool_result_recorded", fields)
     agent.add("message_completed", { message_id = "result " .. id })
   end

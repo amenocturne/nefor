@@ -32,7 +32,7 @@ do
   bus.add("c", "content_chunk_appended", { message_id = "answer", chunk = { kind = "text", data = "answer" } })
   bus.add("c", "tool_exchange_started", { exchange_id = "x", message_id = "answer", tool_name = "read_file" })
   bus.add("c", "tool_call_completed", { exchange_id = "x", call = { id = "call", name = "read_file", arguments = { path = "x" } } })
-  bus.add("c", "tool_result_recorded", { exchange_id = "x", result = { text = "data" }, completion_delivery = "async" })
+  bus.add("c", "tool_result_recorded", { exchange_id = "x", result = "data", completion_delivery = "async" })
   bus.add("c", "message_completed", { message_id = "answer", model = "m", duration_ms = 42 })
   bus.add("c", "message_started", { turn_id = "turn", message_id = "result", role = "tool", tool_call_id = "call" })
   bus.add("c", "message_completed", { message_id = "result" })
@@ -45,7 +45,7 @@ do
   eq({ where.history_length, where.safe_history_cutoff, where.history_id, where.watermark }, { 4, 4, "came back", sequence })
   eq(where.messages, nil, "the messages don't go over the bus")
   local read = bus.store:context("c").messages
-  eq({ read[1].content, read[2].content, read[3].content.text, read[4].content },
+  eq({ read[1].content, read[2].content, read[3].content, read[4].content },
     { "question", "answer", "data", "[mag_run(run_id=sub) result] payload" })
   eq(read[2].tool_calls, { { id = "call", name = "read_file", arguments = { path = "x" } } })
 

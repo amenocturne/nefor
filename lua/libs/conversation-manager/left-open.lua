@@ -47,8 +47,7 @@ function M.close(conversation, record)
         add("message_started", call.id, { message_id = "left-open:" .. call.id, role = "tool",
           tool_call_id = call.tool_call_id, turn_id = conversation.message_by_id[call.message_id].turn_id })
       end
-      add("tool_error_recorded", call.id, { exchange_id = call.id, error = WHY .. "this tool returned",
-        error_format = "prefixed" })
+      add("tool_error_recorded", call.id, { exchange_id = call.id, error = WHY .. "this tool returned" })
     end
   end
   end_messages(true, "message_completed")

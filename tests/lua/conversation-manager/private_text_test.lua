@@ -16,15 +16,14 @@ local function result_of(call, fields)
   bus.add("c", "tool_exchange_started", { exchange_id = call, message_id = "calls " .. call })
   bus.add("c", "tool_call_completed", { exchange_id = call, call = { id = call, name = "read", arguments = {} } })
   bus.add("c", "message_completed", { message_id = "calls " .. call })
-  local fact = { kind = "tool_result_recorded", event_id = "result " .. call, conversation_id = "c", exchange_id = call,
-    allocation = "continuation" }
+  local fact = { kind = "tool_result_recorded", event_id = "result " .. call, conversation_id = "c", exchange_id = call }
   for key, value in pairs(fields) do fact[key] = value end
   return fact
 end
 local function status(call) return bus.state("c").exchange_by_id[call].status end
 
 eq(publish(result_of("good", { result = "large text: Ä🜁" })), true)
-eq(publish(result_of("bad", { kind = "tool_error_recorded", error = "large error", error_format = "prefixed" })), true)
+eq(publish(result_of("bad", { kind = "tool_error_recorded", error = "large error" })), true)
 eq(#sent, 2)
 for i, row in ipairs(sent) do
   local message = json.decode(row.payload)
@@ -45,7 +44,6 @@ bus.actor.receive_msg(sent[1])
 eq(#bus.said, said)
 
 -- Anything else goes over the bus.
-eq(publish(result_of("alone", { result = "text", allocation = false })), false)
 eq(publish(result_of("image", { result = { type = "media", media_type = "image/png", data = "YQ==" } })), false)
 eq(publish { kind = "turn_started", event_id = "e", conversation_id = "c" }, false)
 eq(#sent, 2)
