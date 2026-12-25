@@ -8,7 +8,7 @@
 -- below picks one; init.lua passes the local directories it wants used.
 local nefor_commit = nil -- installed nefor commit
 local nefor_repo = "https://github.com/amenocturne/nefor.git"
-local mag_commit = "6366c3ef7d6495c143b7b9b8a025afcf687223b7"
+local mag_commit = "c602022ecf78b1402123ba7d9d9fcd97226aa5b8"
 local da_version = "0.3.0"
 local checksums = {
   ["Darwin/arm64"] = { "aarch64-apple-darwin", "04fd66aba05497c954e729b8e48c5eaf87d6319292bbf75cc3b4f7967078e053" },
