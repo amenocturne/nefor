@@ -1332,7 +1332,7 @@ dependencies = [
 [[package]]
 name = "mag"
 version = "0.1.0"
-source = "git+https://github.com/amenocturne/mag.git?rev=3176a61bfe3016151382b4769e7a604c6e894227#3176a61bfe3016151382b4769e7a604c6e894227"
+source = "git+https://github.com/amenocturne/mag.git?rev=99ca66af10f3d8be4eb842c3afd804ad57d1e15c#99ca66af10f3d8be4eb842c3afd804ad57d1e15c"
 dependencies = [
  "clap",
  "serde",
