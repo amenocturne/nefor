@@ -97,7 +97,6 @@ do
   eq(text {}, head .. "unread\n- CLAUDE.md")
 instructions.remind("lead", { tool = "read_file", args = { path = "CLAUDE.md", cwd = "sub" } }, ROOT, error, function() end)
   eq(text {}, head .. "read\n- CLAUDE.md")
-  eq(text { unread_only = true }, "No instruction files found for " .. ROOT .. "/sub.")
 end
 
 -- === Reminders ===

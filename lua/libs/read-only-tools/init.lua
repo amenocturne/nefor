@@ -35,13 +35,11 @@ local function discover_tool(cwd, instructions)
       path = { type = "string", description = "Directory or file path to inspect. Defaults to '.'." },
       scope = { type = "string", enum = { "auto", "subfolders" },
         description = "auto: git repo when inside one, otherwise subfolders. subfolders: only below path." },
-      unread_only = { type = "boolean", description = "Only show instruction files not read this session." },
     } },
     display = {
       compact = { label = "discover instructions", primary = field("path", "args", "path", "path", { omit = "missing" }) },
       expanded = { label = "discover instructions", fields = fields {
         field("scope", "args", "scope", "scalar", { omit = "missing" }),
-        field("unread only", "args", "unread_only", "scalar", { omit = "missing" }),
       } },
       result = { kind = "content", fields = fields {
         field("status", "result", "$", "text", { max_lines = 80, max_bytes = 6400 }),
@@ -50,7 +48,7 @@ local function discover_tool(cwd, instructions)
     permission = "ReadOnly", approval = ALWAYS_SAFE,
     prepare = tool.nothing,
     execute = function(args, call)
-      local options = { cwd = cwd, only_below = args.scope == "subfolders", unread_only = args.unread_only }
+      local options = { cwd = cwd, only_below = args.scope == "subfolders" }
       instructions.discover(args.path or ".", options, function(found, err)
         if err then return call.err(err.message, { error_code = err.kind }) end
         call.ok(instruction_display.format_discovery(found))

@@ -163,10 +163,7 @@ function M.new(opts)
     local found = { root = scope.root, scope = scope.scope, total = #paths, files = {} }
     found.truncated = #paths > MOST_FILES
     for i = 1, math.min(#paths, MOST_FILES) do
-      if not (options.unread_only and read[paths[i]]) then
-        found.files[#found.files + 1] = { relative_path = relative(scope.root, paths[i]),
-          read = read[paths[i]] == true }
-      end
+      found.files[i] = { relative_path = relative(scope.root, paths[i]), read = read[paths[i]] == true }
     end
     return found
   end
@@ -177,7 +174,6 @@ function M.new(opts)
   --   cwd           where a relative path starts
   --   only_below    don't look further than this folder
   --   principal     optional: the agent whose files are read or unread
-  --   unread_only   leave out those it has read
   function instructions.discover(path, options, done)
     local folder = folder_of(absolute(path, options.cwd))
     if options.only_below then
