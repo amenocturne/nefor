@@ -1,6 +1,6 @@
 -- Which AGENTS.md and CLAUDE.md files an agent hears of: when it asks, and when it
 -- first uses a folder.
-local eq = dofile(_repo_root .. "/tests/lua/conversation-manager/harness.lua").eq
+local eq = dofile(_repo_root .. "/tests/lua/eq.lua")
 local display = require("nefor.instruction_display")
 local fs = nefor.fs
 local quote = require("nefor.shell").quote

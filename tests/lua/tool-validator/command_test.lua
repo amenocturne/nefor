@@ -1,7 +1,7 @@
 -- What running a command means: `da` is asked, a program that knows shell commands, and its
 -- exit code is the answer. And the question to the person, which the validator passes on.
 local shell = require("nefor.shell")
-local eq, json = dofile(_repo_root .. "/tests/lua/conversation-manager/harness.lua").eq, nefor.json
+local eq, json = dofile(_repo_root .. "/tests/lua/eq.lua"), nefor.json
 
 local function has(text, part)
   if not tostring(text):find(part, 1, true) then error(("expected %q in: %s"):format(part, tostring(text)), 2) end

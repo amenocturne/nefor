@@ -1,6 +1,6 @@
 -- How a call is shown, and what is refused of a tool that says it.
 local display = require("nefor.tool_display")
-local eq = dofile(_repo_root .. "/tests/lua/conversation-manager/harness.lua").eq
+local eq = dofile(_repo_root .. "/tests/lua/eq.lua")
 local field = display.field
 
 local function tool(primary, fields, result)

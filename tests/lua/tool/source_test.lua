@@ -1,7 +1,6 @@
 -- Defining a tool, and the source that offers tools and answers their calls.
 local tool = require("libs.tool")
-local T = dofile(_repo_root .. "/tests/lua/conversation-manager/harness.lua")
-local eq, json = T.eq, nefor.json
+local eq, json = dofile(_repo_root .. "/tests/lua/eq.lua"), nefor.json
 
 local sent = {}
 nefor.engine.send = function(payload) sent[#sent + 1] = json.decode(payload).body end

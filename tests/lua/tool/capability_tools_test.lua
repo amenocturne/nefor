@@ -5,7 +5,7 @@ local new_gate = require("libs.compositors.gate").new
 local private_bodies = require("libs.private-bodies")
 local action = require("nefor.action_protocol")
 local new_actions = require("libs.actions.actor").new
-local eq, json = dofile(_repo_root .. "/tests/lua/conversation-manager/harness.lua").eq, nefor.json
+local eq, json = dofile(_repo_root .. "/tests/lua/eq.lua"), nefor.json
 
 -- === One bus, with what is on it ===
 

@@ -1,6 +1,5 @@
 -- A saved session is read by several parts of nefor, one after the other.
-local T = dofile(_repo_root .. "/tests/lua/conversation-manager/harness.lua")
-local eq, json = T.eq, nefor.json
+local eq, json = dofile(_repo_root .. "/tests/lua/eq.lua"), nefor.json
 local json_copy = require("nefor.json_copy")
 
 local copy, copies = json_copy.copy, 0

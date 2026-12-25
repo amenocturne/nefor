@@ -1,6 +1,6 @@
 -- The tools that only read: `skill`, `discover_instruction_files`, and what a
 -- config adds.
-local eq, json = dofile(_repo_root .. "/tests/lua/conversation-manager/harness.lua").eq, nefor.json
+local eq, json = dofile(_repo_root .. "/tests/lua/eq.lua"), nefor.json
 local build = require("libs.read-only-tools").build
 local tool = require("libs.tool")
 

@@ -17,12 +17,7 @@ function T.eq(actual, expected, message)
   end
 end
 
--- The same for tables.
-function T.same(actual, expected, message)
-  if not require("libs.conversation-manager.domain").equal(actual, expected) then
-    error(("%s\n  expected: %s\n  actual:   %s"):format(message or "values differ", json.encode(expected), json.encode(actual)), 2)
-  end
-end
+T.same = dofile(_repo_root .. "/tests/lua/eq.lua") -- the same for tables
 
 function T.has(text, part)
   if type(text) ~= "string" or not text:find(part, 1, true) then

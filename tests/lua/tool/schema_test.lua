@@ -1,7 +1,7 @@
 -- What a tool's parameters can be, and what the model reads when it calls the
 -- tool with something else.
 local schema = require("nefor.json_schema")
-local eq, json = dofile(_repo_root .. "/tests/lua/conversation-manager/harness.lua").eq, nefor.json
+local eq, json = dofile(_repo_root .. "/tests/lua/eq.lua"), nefor.json
 
 for problem, property in pairs { -- a schema that a provider wouldn't take, or that says less than its author thinks
   ["parameters.properties.a uses unsupported keyword `format`"] = '{"type":"string","format":"uri"}',

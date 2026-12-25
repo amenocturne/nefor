@@ -1,6 +1,6 @@
 -- The approval policies in their order, and how decisions add up.
 local approval = require("nefor.tool_approval")
-local eq = dofile(_repo_root .. "/tests/lua/conversation-manager/harness.lua").eq
+local eq = dofile(_repo_root .. "/tests/lua/eq.lua")
 
 do -- Lua and MAG name the same policies, the narrower one first
   local file = assert(io.open(_repo_root .. "/mag/lib/nefor/contracts.mag"))

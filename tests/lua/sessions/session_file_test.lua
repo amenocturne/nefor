@@ -1,7 +1,7 @@
 -- The file of a session: what is written, when, and what opens again.
 local Sessions = require("libs.sessions")
 local protocol = require("nefor.session_protocol")
-local eq, json = dofile(_repo_root .. "/tests/lua/conversation-manager/harness.lua").eq, nefor.json
+local eq, json = dofile(_repo_root .. "/tests/lua/eq.lua"), nefor.json
 
 local ROOT = nefor.fs.data_root() .. "/sessions"
 nefor.engine.check_log_entry = function(row)
