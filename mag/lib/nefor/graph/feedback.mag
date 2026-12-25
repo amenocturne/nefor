@@ -25,6 +25,7 @@ let loop_problems: fn(Actor, List<Actor>, List<Actor>, List<Route>) -> List<Stri
     ))
     let results = senders_of_results(model, routes)
     let returning = filter(is_tools, results)
+    let inboxes = filter(|actor| => actor.factory == "nefor.factory.nudges", actors)
     flatten([
       if is_empty(results) then {
         [str(
@@ -51,7 +52,7 @@ let loop_problems: fn(Actor, List<Actor>, List<Actor>, List<Route>) -> List<Stri
       } else [],
       flat_map(|actor| => pair_problem(model, actor, called, returning), tools),
       if is_empty(returning) then [] else {
-        flat_map(|actor| => inbox_problem(model, actor, routes), actors)
+        flat_map(|inbox| => inbox_problem(model, inbox, routes), inboxes)
       },
     ])
   }
@@ -101,7 +102,7 @@ let toolset_of: fn(Actor) -> List<String> = |actor| => match actor.toolset {
 let inbox_problem: fn(Actor, Actor, List<Route>) -> List<String> = |model, inbox, routes| => {
   let resumes = contains(senders(model.id, "Right", routes), inbox.id)
   let hears = contains(senders(inbox.id, "Answer", routes), model.id)
-  if (inbox.factory == "nefor.factory.nudges") and (resumes and not(hears)) then {
+  if resumes and not(hears) then {
     [str(
       "staged tool feedback for model '",
       model.id,
