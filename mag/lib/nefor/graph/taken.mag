@@ -1,0 +1,116 @@
+// Whether the edges of a graph take every value that its steps give. An edge can take only
+// some constructors of an enum, and a value that no edge takes would leave the run waiting
+// forever. That each output has an edge at all is seen before (check.mag).
+import core.map.{}
+import core.type_shape.{type_shape}
+import nefor.basics.{==, any, flatten, is_empty, joined, type_name}
+import nefor.graph.{Actor, address}
+import nefor.mag.{Route, StoredBoundary, Transform}
+
+let untaken_problems: fn(List<Actor>, List<Route>, StoredBoundary) -> List<String> =
+  |actors, routes, result| => {
+    let ways = group_by(|way| => way.from, concat(
+      map(|route| => Way {from: address(route.from), steps: route.transforms}, routes),
+      map(|leaf| => Way {from: address(leaf.port), steps: leaf.steps}, result.leaves),
+    ))
+    flat_map(
+      |actor| => flat_map(
+        |port| => {
+          let leaving = core.map.get_or(ways, address(port), [])
+          let left = untaken(port.type, flat_map(|way| => choices_of(way.steps), leaving))
+          if is_empty(left) then [] else {
+            [str(
+              "step ",
+              canonical(actor.id),
+              " gives ",
+              type_name(port.type),
+              ", but no edge takes ",
+              joined(", ", left),
+            )]
+          }
+        },
+        actor.outputs,
+      ),
+      actors,
+    )
+  }
+
+type Way {from: String, steps: List<Transform>}
+
+// ---- What one way takes ----
+
+// A part of a value that a way chooses: what a constructor holds, or one part of a tuple.
+type Choice = Constructor(String) | Part(Int)
+
+// What the steps up to here have put around the value that came out, the last one first.
+// Replaced is another value in its place.
+type Layer = Packed(String) | Slot(Int) | Replaced
+type Walk {choices: List<Choice>, layers: List<Layer>, blocked: Bool}
+
+// The choices of a way one after the other, and none for the whole value. A way that no
+// value can take, as one that packs one constructor and unpacks another, isn't there.
+let choices_of: fn(List<Transform>) -> List<List<Choice>> = |steps| => {
+  let end = fold(walked, Walk {choices: [], layers: [], blocked: false}, steps)
+  if end.blocked then [] else [end.choices]
+}
+
+let walked: fn(Walk, Transform) -> Walk = |walk, step| => match step {
+  case Pack(alternative) => under(walk, Layer.Packed(alternative.constructor)),
+  case Assemble(assembly) => under(walk, Layer.Slot(assembly.slot)),
+  case Unpack(alternative) => if is_empty(walk.layers) then {
+    chosen(walk, Choice.Constructor(alternative.constructor))
+  } else match first(walk.layers) {
+    case Packed(name) => if name == alternative.constructor then out(walk) else {
+      assoc(walk, "blocked", true)
+    },
+    case _ => walk,
+  },
+  case Project(projection) => if is_empty(walk.layers) then {
+    chosen(walk, Choice.Part(projection.index))
+  } else match first(walk.layers) {
+    case Slot(slot) => if slot == projection.index then out(walk) else replaced(walk),
+    case _ => walk,
+  },
+  case Unit(_) => replaced(walk),
+  case EmptyList(_) => replaced(walk),
+  case EmptyNudgeRound(_) => replaced(walk),
+}
+
+let chosen: fn(Walk, Choice) -> Walk = |walk, choice| =>
+  assoc(walk, "choices", concat(walk.choices, [choice]))
+
+let under: fn(Walk, Layer) -> Walk = |walk, layer| =>
+  assoc(walk, "layers", concat([layer], walk.layers))
+
+let out: fn(Walk) -> Walk = |walk| => assoc(walk, "layers", remove_at(walk.layers, 0))
+
+let replaced: fn(Walk) -> Walk = |walk| => assoc(walk, "layers", [Layer.Replaced])
+
+// ---- What all ways leave ----
+
+// The values of this type that no way takes, by their constructors. The parts of a tuple
+// go ways of their own, and one that no way chooses is not needed.
+let untaken: fn(TypeDescriptor, List<List<Choice>>) -> List<String> = |type_, ways| =>
+  if any(is_empty, ways) then [] else match type_shape(type_) {
+    case Sum(sum) => flat_map(
+      |constructor| => {
+        let further = after(Choice.Constructor(constructor.name), ways)
+        if is_empty(further) then [constructor.name] else {
+          map(|name| => str(constructor.name, ".", name), untaken(constructor.type, further))
+        }
+      },
+      sum.constructors,
+    ),
+    case Product(parts) => flatten(indexed_map(
+      |index, part| => {
+        let further = after(Choice.Part(index), ways)
+        if is_empty(further) then [] else untaken(part, further)
+      },
+      parts,
+    )),
+    case _ => [],
+  }
+
+// The rest of the ways that start with this choice.
+let after: fn(Choice, List<List<Choice>>) -> List<List<Choice>> = |choice, ways| =>
+  map(|way| => remove_at(way, 0), filter(|way| => first(way) == choice, ways))

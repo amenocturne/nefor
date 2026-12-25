@@ -19,5 +19,7 @@ mod graphs;
 mod models;
 #[path = "support/runs.rs"]
 mod runs;
+#[path = "full/taken.rs"]
+mod taken;
 #[path = "full/turns.rs"]
 mod turns;

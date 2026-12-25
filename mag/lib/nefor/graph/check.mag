@@ -8,6 +8,7 @@ import nefor.basics.{
 import nefor.graph.{Actor, Graph, StoredNode, address}
 import nefor.graph.flat.{is_fed_by_host, nodes_of, output_of, roots_of}
 import nefor.graph.steps.{assemblies, with_paths}
+import nefor.graph.taken.{untaken_problems}
 import nefor.mag.{
   BoundaryLeaf, LogicalNode, Route, StoredBoundary, StoredPort, Transform
 }
@@ -167,6 +168,7 @@ let wiring_problems: fn(
   first_found([
     |_| => port_problems(actors, given, taken),
     |_| => product_problems(arrivals),
+    |_| => untaken_problems(actors, routes, result),
   ])
 }
 
