@@ -174,29 +174,35 @@ async fn a_request_that_makes_no_sense_is_not_sent() {
     }
 }
 
-/// Ollama, for models without a template for tools. The answer comes without them, and the
-/// next request for that model does not try.
+/// It isn't asked again in another way: whoever chose the model has to know.
 #[tokio::test]
-async fn tools_are_left_out_for_a_model_that_refuses_them() {
+async fn what_the_model_cannot_do_fails_with_a_code() {
     let mut program = Program::start().await;
-    let refusal = http(
-        "400 Bad Request",
-        r#"{"error":{"message":"gemma3 Does Not support tools"}}"#,
-    );
-    let answer = says("x");
-    for (model, answers, with_tools) in [
-        ("small", vec![refusal, answer.clone()], vec![true, false]),
-        ("small", vec![answer.clone()], vec![false]),
-        ("large", vec![answer], vec![true]),
+    for (says, code) in [
+        ("does not support tools", "tools_unsupported"),
+        ("does not support thinking", "thinking_unsupported"),
     ] {
-        let request = json!({"model": model, "tools": [{"name": "look"}]});
-        let answers: Vec<_> = answers.into_iter().map(Answer::Whole).collect();
-        let (asked, heard) = program.converse(request, &answers).await;
-        let sent: Vec<_> = asked
-            .iter()
-            .map(|asked| asked.json().get("tools").is_some())
-            .collect();
-        assert_eq!(sent, with_tools);
-        assert_eq!(kind(heard.last().unwrap()), "completed");
+        let error = json!({"error": {"message": format!("\"small\" {says}")}});
+        let refusal = Answer::Whole(http("400 Bad Request", &error.to_string()));
+        let request = json!({"tools": [{"name": "look"}], "reasoning_effort": "high"});
+        let (_, heard) = program.converse(request, &[refusal]).await;
+        assert_eq!(heard.len(), 1, "{heard:?}");
+        assert_eq!(kind(&heard[0]), "failed");
+        assert_eq!(heard[0]["code"], code);
+        assert!(heard[0]["message"].as_str().unwrap().contains(says));
+    }
+}
+
+#[tokio::test]
+async fn the_effort_none_says_nothing_about_thinking() {
+    let mut program = Program::start().await;
+    for (effort, sent) in [("none", None), ("low", Some("low"))] {
+        let request = json!({"reasoning_effort": effort});
+        let (asked, _) = program.converse(request, &[Answer::Whole(says("x"))]).await;
+        let body = asked[0].json();
+        let field = body
+            .get("reasoning_effort")
+            .map(|effort| effort.as_str().unwrap());
+        assert_eq!(field, sent);
     }
 }

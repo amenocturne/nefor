@@ -120,7 +120,7 @@ function commands.model(state, args)
 end
 
 function commands.effort(state, args)
-  if not args then return warn(state, "/effort", "Usage: /effort low|medium|high|xhigh") end
+  if not args then return warn(state, "/effort", "Usage: /effort none|low|medium|high|xhigh") end
   return taken(state), {
     publish(session_protocol.reasoning_selected { effort = args, provider = state.provider }),
   }

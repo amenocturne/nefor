@@ -95,6 +95,7 @@ local function runs(given, provider, model)
 end
 runs({}, "mock-plugin", "mock-model")
 runs({ settings = { provider = "chatgpt" } }, "chatgpt", defaults.models.chatgpt)
+assert(runs({ settings = { reasoning_effort = "none" } }, "mock-plugin", "mock-model").reasoning_effort == "none")
 runs({ own = 'return { provider = "chatgpt", model = "gpt-5.5" }' }, "chatgpt", "gpt-5.5")
 runs({ variables = { NEFOR_DEFAULT_MODEL = "variable" } }, "mock-plugin", "variable")
 runs({ variables = { NEFOR_DEFAULT_MODEL = "variable" }, own = 'return { model = "own" }' }, "mock-plugin", "own")

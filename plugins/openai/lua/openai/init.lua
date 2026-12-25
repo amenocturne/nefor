@@ -25,7 +25,8 @@
 --                      result of a call has its `tool_call_id`.
 --   model              if not the one given to `start`
 --   tools              { name, description, parameters }, the parameters as JSON schema
---   reasoning_effort, output_schema
+--   reasoning_effort   with "none" the request says nothing about thinking
+--   output_schema
 --   additions          fields for the service that nothing here knows
 --
 -- and calls `on_event` with these events, by their `kind`:
@@ -40,7 +41,8 @@
 -- and then with exactly one of these, which is the last:
 --
 --   completed        { text, reasoning, finish_reason, model, provider_context, … }
---   failed           { message, code }
+--   failed           { message, code }. The code is "tools_unsupported", "thinking_unsupported"
+--                    or "effort_unsupported" when the model can't do what the request asks for.
 --   cancelled        after `cancel`, unless the answer came first
 --   lost             { message }: the program died, and nobody knows what the service did
 

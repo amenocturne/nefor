@@ -17,7 +17,8 @@ const CODEX_VERSION: &str = "0.177.3";
 pub(crate) struct Models {
     /// Those that call one tool at a time, by the last list.
     serial: Mutex<HashSet<String>>,
-    without_reasoning: Mutex<HashSet<String>>,
+    /// Those that can think, but refuse to sum it up.
+    without_summary: Mutex<HashSet<String>>,
 }
 
 fn locked(names: &Mutex<HashSet<String>>) -> MutexGuard<'_, HashSet<String>> {
@@ -29,13 +30,13 @@ impl Models {
         !locked(&self.serial).contains(model)
     }
 
-    pub(crate) fn reasons(&self, model: &str) -> bool {
-        !locked(&self.without_reasoning).contains(model)
+    pub(crate) fn sums_up(&self, model: &str) -> bool {
+        !locked(&self.without_summary).contains(model)
     }
 
-    pub(crate) fn refuses_reasoning(&self, model: &Value) {
+    pub(crate) fn refuses_summary(&self, model: &Value) {
         let model = model.as_str().unwrap_or_default().to_owned();
-        locked(&self.without_reasoning).insert(model);
+        locked(&self.without_summary).insert(model);
     }
 }
 

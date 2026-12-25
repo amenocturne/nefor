@@ -51,7 +51,6 @@ impl Request {
         }
         let (tools, names) = tools::read(asked)?;
 
-        // Every model is asked to reason, as Codex does, until it refuses.
         let effort = text(asked, "reasoning_effort").to_ascii_lowercase();
         let effort = match &*effort {
             "" => None,
@@ -60,10 +59,10 @@ impl Request {
             "x-high" => Some("xhigh"),
             effort => Some(effort),
         };
-        let reasoning = provider
-            .models
-            .reasons(model)
-            .then(|| known(json!({"effort": effort, "summary": "concise"})));
+        // Every model is asked to sum up its reasoning, as Codex does, until it refuses.
+        let summary = provider.models.sums_up(model).then_some("concise");
+        let reasoning = (effort.is_some() || summary.is_some())
+            .then(|| known(json!({"effort": effort, "summary": summary})));
         // The reasoning comes back sealed, for the next request to bring along. The answer
         // to a compaction is sealed as a whole.
         let include = match reasoning {

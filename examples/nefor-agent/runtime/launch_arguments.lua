@@ -14,7 +14,7 @@ local M = {}
 -- The arguments with a value: what is said when it is missing, and where it goes.
 M.value_flags = {
   ["--model"] = { requires = "[provider/]model", field = "model" },
-  ["--effort"] = { requires = "low, medium, high or xhigh", field = "effort" },
+  ["--effort"] = { requires = "none, low, medium, high or xhigh", field = "effort" },
   ["--resume"] = { requires = "a session id", field = "session_id" },
   ["--prompt"] = { requires = "a prompt", field = "prompt", allow_flag_like = true },
   ["--mode"] = { requires = "one of: safe, auto, yolo", field = "mode" },

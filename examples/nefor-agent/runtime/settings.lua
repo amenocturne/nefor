@@ -49,8 +49,8 @@ local function models(value)
 end
 
 local function effort(value)
-  local known = { low = true, medium = true, high = true, xhigh = true }
-  if not known[value] then return "must be low, medium, high or xhigh" end
+  local known = { none = true, low = true, medium = true, high = true, xhigh = true }
+  if not known[value] then return "must be none, low, medium, high or xhigh" end
 end
 
 local function compaction_policy(value)

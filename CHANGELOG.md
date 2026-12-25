@@ -95,6 +95,7 @@ A config made from the `starter` of 0.4.0 does not start with this version: prog
 - `/usage` shows what is left of a ChatGPT plan, or what the session has cost with a provider that says so.
 - **Web search and other web tools** come with ChatGPT for the agents that may use them. `plugins/chatgpt` can also make pictures (`generate_image`); the agent has no tool for that.
 - Links in the chat open in the browser with a click, `Ctrl+O` shows what a tool got and gave, and `/raw N` its raw data.
+- **The effort `none`** is for models that can't think, in the settings, with `--effort` and with `/effort`. An OpenAI-compatible service is then asked without a word about thinking. A model that can't think, can't use tools or doesn't have the effort says so, with what to choose instead. Before, a model that can't use tools answered without them, and a ChatGPT model that doesn't sum up its reasoning lost the effort you chose.
 - **`da` 0.3.0** judges commands, with rules for each policy and a small local model for commands it doesn't know.
 - An agent without a tool for workflows is not told about MAG, which makes its prompt a lot shorter.
 - When a model calls a tool it can't use, it is told which ones it has: ``unknown tool `bash`; available tools: read_file, mag-apply``.

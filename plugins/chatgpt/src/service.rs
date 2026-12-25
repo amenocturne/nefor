@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use nefor_provider_toolkit::http::reqwest_error_detail;
 use nefor_provider_toolkit::refusal::{
-    is_transient_status, signals_terminal_quota_denial, snippet,
+    is_transient_status, refused_by_model, signals_terminal_quota_denial, snippet,
 };
 use reqwest::header::{ACCEPT, ACCEPT_ENCODING, RETRY_AFTER, USER_AGENT};
 use reqwest::{Method, RequestBuilder, Response};
@@ -122,8 +122,11 @@ impl Failure {
 
     /// What whoever asked is told.
     pub(crate) fn fields(self) -> Value {
+        let code = self
+            .status
+            .and_then(|status| refused_by_model(status, &self.body));
         let mut fields = known(json!({
-            "message": self.message, "category": self.category, "failure_message": self.summary,
+            "message": self.message, "code": code, "category": self.category, "failure_message": self.summary,
             "status": self.status,
         }));
         if let (Value::Object(fields), Value::Object(mut more)) = (&mut fields, *self.more) {

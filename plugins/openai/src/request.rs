@@ -33,7 +33,9 @@ pub(crate) fn body(
     body.insert("model".into(), model.into());
     body.insert("messages".into(), messages);
     body.insert("stream".into(), true.into());
-    if let Some(effort) = request.reasoning_effort {
+    // Many services refuse the field for a model that can't think, whatever it says.
+    let effort = request.reasoning_effort.filter(|effort| effort != "none");
+    if let Some(effort) = effort {
         body.insert("reasoning_effort".into(), effort.into());
     }
     // Without it OpenAI says nothing about the tokens of a streamed answer.

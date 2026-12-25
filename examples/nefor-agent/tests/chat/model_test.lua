@@ -196,7 +196,10 @@ do
   eq({ chat.published[1].effort, chat.published[1].provider }, { "low", "p" })
   chat.hears { kind = "chat.reasoning.set_ack", provider = "p", effort = "low" }
   chat.shows("m · low")
+  chat.sends("/effort none")
+  chat.hears { kind = "chat.reasoning.set_ack", provider = "p", effort = "none" }
+  chat.shows("m · none")
   chat.hears { kind = "chat.models.listed", provider = "p", models = { "m" }, context_windows = { m = 1500 },
     model_capabilities = { m = { reasoning = { default = "high" } } } }
-  eq(shown(chat), { "p", "m", "low", 1500, false, false }, "a new list doesn't change it")
+  eq(shown(chat), { "p", "m", "none", 1500, false, false }, "a new list doesn't change it")
 end

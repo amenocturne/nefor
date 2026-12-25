@@ -112,6 +112,19 @@ ask("third").on_event { kind = "lost", message = "the program died" }
 local lost = event(said()[1], "error", "third")
 assert(lost.error.code == "provider_delivery_failed" and lost.error.outcome == "unknown")
 
+-- When the model can't do what was asked, the message says what to choose instead.
+local function refusal(reason, effort)
+  local request = ask("refused", { reasoning_effort = effort })
+  request.on_event { kind = "failed", code = reason, message = "HTTP 400: no" }
+  return event(said()[1], "failed", "refused").message
+end
+assert(refusal("thinking_unsupported", "high") == "small can't think. Choose the effort `none`.\nHTTP 400: no")
+assert(refusal("tools_unsupported", "none")
+  == "small can't use tools, and this agent needs them. Choose another model.\nHTTP 400: no")
+assert(refusal("effort_unsupported", "none") == "small doesn't have the effort `none`. Choose another one.\nHTTP 400: no")
+assert(refusal("thinking_unsupported", "none") == refusal("effort_unsupported", "none"))
+assert(refusal(nil, "high") == "HTTP 400: no")
+
 -- The notice of a full context counts as read only when the model gets it.
 context.policy_state = { notices = { full = { message_id = "m1", epoch_id = "e" } } }
 ask("told", { notice_id = "full", epoch_id = "e" })

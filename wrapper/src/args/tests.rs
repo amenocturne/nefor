@@ -82,11 +82,11 @@ fn exec_keeps_prompt_and_io_out_of_config_arguments() {
         "file",
         "--control-socket",
         "sock",
-        "--effort=xhigh",
+        "--effort=none",
     ]);
     assert_eq!(
         l.argv,
-        ["--exec", "--last", "--mode", "auto", "--model", "p/m", "--effort", "xhigh"]
+        ["--exec", "--last", "--mode", "auto", "--model", "p/m", "--effort", "none"]
     );
     let Frontend::Exec(e) = l.frontend else {
         panic!()

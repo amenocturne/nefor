@@ -32,6 +32,7 @@ do
   assert_eq(opts.provider, "mock")
   assert_eq(opts.model, "org/model")
   assert_eq(opts.effort, "high")
+  assert_eq(parse({ "--effort", "none" }).effort, "none")
   assert_eq(parse({ "--model", "local" }).provider, nil)
 end
 

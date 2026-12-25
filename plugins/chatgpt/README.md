@@ -78,11 +78,13 @@ same limit. `compact` gives up after five minutes.
 The list comes from the service. A model whose context window nobody knows isn't in it; for
 some the library knows the window, because the service doesn't say it.
 
-Every request asks for reasoning, with its effort if it has one, as Codex does. A model that
-refuses the field is asked again without it, and never again while the program runs. The
-effort is sent as it is, only `off` as `none` and `x-high` as `xhigh`: if the service refuses
-it, the request fails with what the service says. Codex's catalog of December 2026 lists no
-model with `none` or `minimal`.
+Every request asks for a summary of the reasoning, as Codex does. A model that refuses the
+summary is asked again without it, and never again while the program runs. The effort is sent
+as it is, only `off` as `none` and `x-high` as `xhigh`: a model that doesn't have it would
+otherwise think with another one. If the service refuses it, the request fails with what the
+service says, and the `code` is `effort_unsupported`, or `thinking_unsupported` for a model
+that takes no effort at all. Codex's catalog of December 2026 lists no model with `none` or
+`minimal`.
 
 What a model returns beside its text, such as encrypted reasoning, is in the
 `provider_context` of `completed`. Give it back with the message of the assistant. Only a

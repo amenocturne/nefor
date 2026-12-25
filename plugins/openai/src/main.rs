@@ -18,12 +18,13 @@ use std::time::Instant;
 
 use clap::Parser;
 use nefor_provider_toolkit::program::{exit, start_logging, Events, Line, Program, ProgramError};
+use nefor_provider_toolkit::refusal::refused_by_model;
 use serde_json::{json, Value};
 use tokio::sync::oneshot;
 
 use answer::Answer;
 use config::Config;
-use service::{Failure, Service};
+use service::Service;
 
 #[tokio::main]
 async fn main() {
@@ -89,9 +90,11 @@ async fn complete(
     let duration_ms = started.elapsed().as_millis() as u64;
 
     if let Some(Err(failure)) = result {
-        let Failure { message, retry, .. } = failure;
-        let failed =
-            json!({"message": message, "model": model, "duration_ms": duration_ms, "retry": retry});
+        let code = failure
+            .status
+            .and_then(|status| refused_by_model(status, &failure.message));
+        let failed = json!({"message": failure.message, "code": code, "model": model,
+            "duration_ms": duration_ms, "retry": failure.retry});
         return events.send("failed", failed).await;
     }
     // Also after a cancel, because it has to be paid for.

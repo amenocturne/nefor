@@ -49,6 +49,30 @@ pub fn is_transient_error(error: &Value) -> bool {
     .any(|sign| said.contains(sign))
 }
 
+/// Which wish of a request the model can't fulfil, as the `code` of the failure: whoever chose
+/// the model or the effort can choose another. The words are those of Ollama and OpenAI.
+pub fn refused_by_model(status: u16, body: &str) -> Option<&'static str> {
+    if status != 400 {
+        return None;
+    }
+    let said = body.to_ascii_lowercase();
+    let says = |sign: &str| said.contains(sign);
+    let names_effort = says("reasoning.effort") || says("reasoning_effort");
+    if says("does not support tools") {
+        Some("tools_unsupported")
+    } else if says("does not support thinking") {
+        Some("thinking_unsupported")
+    } else if !names_effort {
+        None
+    } else if says("unsupported parameter") || says("unrecognized request argument") {
+        Some("thinking_unsupported")
+    } else if says("unsupported value") || says("invalid value") {
+        Some("effort_unsupported")
+    } else {
+        None
+    }
+}
+
 /// The start of what the service sent, for a message or the log.
 pub fn snippet(text: &str) -> String {
     let end = text.floor_char_boundary(200);
@@ -120,6 +144,40 @@ mod tests {
             ),
         ] {
             assert_eq!(is_transient_error(&error), transient, "{error}");
+        }
+    }
+
+    #[test]
+    fn a_model_can_refuse_tools_thinking_or_an_effort() {
+        for (body, code) in [
+            (
+                r#"{"error":{"message":"\"small\" Does Not support tools"}}"#,
+                Some("tools_unsupported"),
+            ),
+            (
+                r#"{"error":{"message":"\"small\" does not support thinking"}}"#,
+                Some("thinking_unsupported"),
+            ),
+            (
+                "Unsupported parameter: 'reasoning.effort' is not supported with this model.",
+                Some("thinking_unsupported"),
+            ),
+            (
+                "Unrecognized request argument supplied: reasoning_effort",
+                Some("thinking_unsupported"),
+            ),
+            (
+                r#"{"message":"Unsupported value: 'none'","param":"reasoning.effort"}"#,
+                Some("effort_unsupported"),
+            ),
+            (
+                r#"{"message":"Unsupported value: 'high'","param":"text.verbosity"}"#,
+                None,
+            ),
+            ("the context is too long", None),
+        ] {
+            assert_eq!(refused_by_model(400, body), code, "{body}");
+            assert_eq!(refused_by_model(500, body), None, "{body}");
         }
     }
 

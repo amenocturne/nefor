@@ -54,7 +54,7 @@ struct Cli {
     cd: Option<PathBuf>,
     #[arg(short, long, global = true, value_name = "[provider/]model", value_parser = model)]
     model: Option<String>,
-    #[arg(long, global = true, value_parser = ["low", "medium", "high", "xhigh"])]
+    #[arg(long, global = true, value_parser = ["none", "low", "medium", "high", "xhigh"])]
     effort: Option<String>,
     /// Defaults to safe in the terminal and auto in exec
     #[arg(long, global = true, value_parser = ["safe", "auto", "yolo"])]

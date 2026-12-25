@@ -57,7 +57,8 @@
 -- and then with exactly one of these, which is the last:
 --
 --   completed        { text, reasoning, finish_reason, model, provider_context, … }
---   failed           { message, … }
+--   failed           { message, code, … }. The code is "effort_unsupported" or
+--                    "thinking_unsupported" when the model can't do what the request asks for.
 --   cancelled        after `cancel`, unless the answer came first
 --   lost             { message }: the program died, and nobody knows what the service did
 --

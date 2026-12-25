@@ -6,7 +6,7 @@ use serde_json::{json, Value};
 
 use crate::program::{
     completed, failed, folder, gives, http, kind, kinds, made, said, says, stream, whole, Answer,
-    Program,
+    Asked, Program,
 };
 
 const QUICK: [&str; 4] = [
@@ -321,38 +321,63 @@ async fn the_next_attempts_name_the_state_that_the_first_answer_had() {
     assert_eq!(asked[0].header("x-codex-turn-state"), None);
 }
 
-/// Some models of the plan don't take the field, and the list doesn't say which.
+fn refusal(message: &str, field: &str) -> Answer {
+    let error = json!({"error": {"message": message, "param": field}});
+    http("400 Bad Request", &error.to_string())
+}
+
+/// Some models of the plan think, but don't sum it up, and the list doesn't say which.
 #[tokio::test]
-async fn a_model_that_refuses_reasoning_is_asked_without_it_from_then_on() {
-    let refusal = |message: &str| {
-        let error = json!({"error": {"message": message, "param": "reasoning.effort"}});
-        http("400 Bad Request", &error.to_string())
-    };
+async fn a_model_that_refuses_a_summary_is_asked_without_it_from_then_on() {
     let unsupported =
         "Unsupported parameter: 'reasoning.summary' is not supported with the 'small' model.";
     let mut program = Program::start().await;
     let request = json!({"reasoning_effort": "low"});
-    let answers = [refusal(unsupported), says("x")];
+    let answers = [refusal(unsupported, "reasoning.summary"), says("x")];
     let (asked, heard) = program.converse(request.clone(), &answers).await;
     assert_eq!(kinds(&heard), ["text_delta", "usage", "completed"]);
     let mut expected = asked[0].json();
-    expected
-        .as_object_mut()
-        .unwrap()
-        .remove("reasoning")
-        .unwrap();
-    expected["include"] = json!([]);
+    expected["reasoning"] = json!({"effort": "low"});
     assert_eq!(asked[1].json(), expected);
 
-    let (asked, _) = program.converse(request.clone(), &[says("x")]).await;
+    let (asked, _) = program.converse(request, &[says("x")]).await;
     assert_eq!(asked[0].json(), expected);
 
-    // Another model still gets it. An effort that it doesn't know is the person's to change.
-    let request = json!({"model": "large", "reasoning_effort": "huge"});
-    let unknown = refusal("Unsupported value: 'huge' is not supported with the 'large' model.");
-    let (asked, heard) = program.converse(request, &[unknown]).await;
-    assert_eq!(asked[0].json()["reasoning"]["effort"], "huge");
-    assert_eq!(kinds(&heard), ["failed"]);
+    // Without an effort nothing is left to say.
+    let expected = json!({"include": [], "reasoning": null});
+    let without_either = |asked: &Asked| {
+        let body = asked.json();
+        json!({"include": body["include"], "reasoning": body["reasoning"]})
+    };
+    let (asked, _) = program.converse(json!({}), &[says("x")]).await;
+    assert_eq!(without_either(&asked[0]), expected);
+    let request = json!({"model": "large"});
+    let (asked, _) = program.converse(request, &answers).await;
+    assert_eq!(without_either(&asked[1]), expected);
+}
+
+/// It isn't asked with another effort: the person has chosen this one.
+#[tokio::test]
+async fn an_effort_that_the_model_refuses_fails_with_a_code() {
+    let mut program = Program::start().await;
+    for (message, code) in [
+        (
+            "Unsupported value: 'none' is not supported with the 'small' model.",
+            "effort_unsupported",
+        ),
+        (
+            "Unsupported parameter: 'reasoning.effort' is not supported with this model.",
+            "thinking_unsupported",
+        ),
+    ] {
+        let request = json!({"reasoning_effort": "none"});
+        let answer = refusal(message, "reasoning.effort");
+        let (asked, heard) = program.converse(request, &[answer]).await;
+        assert_eq!(asked[0].json()["reasoning"]["effort"], "none");
+        assert_eq!(kinds(&heard), ["failed"]);
+        assert_eq!(heard[0]["code"], code);
+        assert!(heard[0]["message"].as_str().unwrap().contains(message));
+    }
 }
 
 #[tokio::test]

@@ -108,11 +108,25 @@ local function gather_answer(request, body)
   end
 end
 
+-- When the model can't do what the request asks for, the message also says what to choose
+-- instead. Then comes what the service said.
+local function explain_refusal(request, body)
+  local advice
+  if body.code == "tools_unsupported" then
+    advice = ("%s can't use tools, and this agent needs them. Choose another model."):format(request.model)
+  elseif body.code == "thinking_unsupported" and request.reasoning_effort ~= "none" then
+    advice = ("%s can't think. Choose the effort `none`."):format(request.model)
+  elseif body.code == "thinking_unsupported" or body.code == "effort_unsupported" then
+    advice = ("%s doesn't have the effort `%s`. Choose another one."):format(request.model, request.reasoning_effort)
+  end
+  if advice then body.message = advice .. "\n" .. body.message end
+end
+
 -- Model requests, from the invocation to the last event about it.
 local function model_requests(provider)
   local name = provider.name
   -- By request ID, what is known of each:
-  --   id, conversation_id, model
+  --   id, conversation_id, model, reasoning_effort
   --   running     what the client returned
   --   charged     the accounts it has a charge on
   --   counted     its token counts, until it completes
@@ -141,6 +155,7 @@ local function model_requests(provider)
     end
     measure_context(request, body)
     gather_answer(request, body)
+    if body.kind == "failed" then explain_refusal(request, body) end
     if body.kind == "completed" then provider.accounts.require_charge(request) end
     report(request, body)
     if body.failure_message then
@@ -153,7 +168,8 @@ local function model_requests(provider)
   function requests.start(body)
     if body.provider ~= name then return end
     local id = body.request_id
-    local request = { id = id, conversation_id = body.conversation_id, model = body.model, charged = {}, calls = {} }
+    local request = { id = id, conversation_id = body.conversation_id, model = body.model,
+      reasoning_effort = body.reasoning_effort, charged = {}, calls = {} }
     local function refuse(code, message)
       report(request, { kind = "failed", error = { code = code, message = message }, message = message })
     end

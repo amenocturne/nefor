@@ -56,7 +56,7 @@ fn uuid(space: &str, id: &str) -> String {
     uuid.to_string()
 }
 
-/// Asks once, and again when the service refuses the login or the `reasoning`.
+/// Asks once, and again when the service refuses the login or a summary of the reasoning.
 pub(crate) async fn open(
     provider: &Provider,
     body: &mut Map<String, Value>,
@@ -76,9 +76,8 @@ pub(crate) async fn open(
             if provider.account.refused(token, &mut turn.renewed).await? {
                 continue;
             }
-        } else if refuses_reasoning(&failure) && body.shift_remove("reasoning").is_some() {
-            body["include"] = json!([]);
-            provider.models.refuses_reasoning(&body["model"]);
+        } else if refuses_summary(&failure) && remove_summary(body) {
+            provider.models.refuses_summary(&body["model"]);
             continue;
         }
         return Err(failure);
@@ -87,11 +86,24 @@ pub(crate) async fn open(
 
 /// The service words it as "Unsupported parameter: 'reasoning.summary' is not supported with
 /// the '<model>' model."
-fn refuses_reasoning(failure: &Failure) -> bool {
+fn refuses_summary(failure: &Failure) -> bool {
     let body = failure.body.to_ascii_lowercase();
     failure.status == Some(400)
         && body.contains("unsupported parameter")
-        && body.contains("reasoning.")
+        && body.contains("reasoning.summary")
+}
+
+/// The effort stays: the person has chosen it. False if there was no summary to remove.
+fn remove_summary(body: &mut Map<String, Value>) -> bool {
+    let Some(reasoning) = body.get_mut("reasoning").and_then(Value::as_object_mut) else {
+        return false;
+    };
+    let was_asked = reasoning.shift_remove("summary").is_some();
+    if reasoning.is_empty() {
+        body.shift_remove("reasoning");
+        body["include"] = json!([]);
+    }
+    was_asked
 }
 
 async fn send(

@@ -11,7 +11,7 @@ end
 function M.parse(argv, value_flags)
   local opts = { frontend = "tui" }
   local i = 1
-  local efforts = { low = true, medium = true, high = true, xhigh = true }
+  local efforts = { none = true, low = true, medium = true, high = true, xhigh = true }
   while i <= #argv do
     local arg = argv[i]
     local spec = value_flags[arg]

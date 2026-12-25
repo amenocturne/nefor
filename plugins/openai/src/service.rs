@@ -1,7 +1,6 @@
 //! Asks the service, and reads the stream of its answer.
 
-use std::collections::HashSet;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::StreamExt;
@@ -25,8 +24,6 @@ pub(crate) struct Service {
     pub(crate) http: reqwest::Client,
     pub(crate) config: Arc<Config>,
     pub(crate) key: Option<String>,
-    /// Models that have refused a request because of its tools.
-    without_tools: Arc<Mutex<HashSet<String>>>,
 }
 
 /// Why there is no answer.
@@ -68,7 +65,6 @@ impl Service {
             http: nefor_provider_toolkit::http::client()?,
             config: Arc::new(config),
             key: None,
-            without_tools: Arc::default(),
         })
     }
 
@@ -89,34 +85,7 @@ impl Service {
         answer: &mut Answer,
         events: &Events,
     ) -> Result<(), Failure> {
-        let mut body = request::body(request, &self.config)?;
-        let model = body["model"].to_string();
-        let without_tools = || {
-            self.without_tools
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-        };
-        if without_tools().contains(&model) {
-            body.shift_remove("tools");
-        }
-        let result = self.ask_until_answered(&body, answer, events).await;
-        // Ollama, about a model that can't call any. The person has asked for an answer, and
-        // can have one without tools.
-        let refused = matches!(&result, Err(failure) if failure.status == Some(400)
-            && failure.message.to_ascii_lowercase().contains("does not support tools"));
-        if !refused || body.shift_remove("tools").is_none() {
-            return result;
-        }
-        without_tools().insert(model);
-        self.ask_until_answered(&body, answer, events).await
-    }
-
-    async fn ask_until_answered(
-        &self,
-        body: &Map<String, Value>,
-        answer: &mut Answer,
-        events: &Events,
-    ) -> Result<(), Failure> {
+        let body = request::body(request, &self.config)?;
         let mut attempts = Attempts::new(&self.config.retry_policy);
         loop {
             // This protocol doesn't say which parts of an answer are finished before all of it
@@ -125,7 +94,7 @@ impl Service {
                 structured: body.contains_key("response_format"),
                 ..Answer::default()
             };
-            match self.ask_once(body, answer, events).await {
+            match self.ask_once(&body, answer, events).await {
                 Ok(()) => return Ok(()),
                 Err(failure) => attempts.wait_after(failure, events).await?,
             }

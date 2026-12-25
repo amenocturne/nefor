@@ -47,7 +47,10 @@ use `arguments = { "--auth-header", "Its-Header" }`.
   at the same `base_url`, sends it on.
 - **Usage** has the usual token counts if the service reports them. What else it reports is in
   `usage.extensions`.
-- **Tools** are left out for a model of Ollama that refuses them, so that it can answer.
+- **What the model can't do** makes the request fail at once. The `code` of `failed` is then
+  `tools_unsupported`, `thinking_unsupported` or `effort_unsupported`, and the `message` is what
+  the service said. With the `reasoning_effort` `none` the request says nothing about thinking,
+  so a model that thinks by itself still does.
 - **A slow reader** loses nothing: the program reads on from the service when its own output has
   been read.
 
