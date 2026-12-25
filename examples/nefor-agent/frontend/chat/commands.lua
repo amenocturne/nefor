@@ -160,7 +160,9 @@ local function send(state, text)
     history_cursor = NONE,
   })
   if not busy then
-    next_state = with(next_state, { awaiting_answer = true, turn_started_at = clock.now_ms() })
+    -- An Esc from before this prompt was about something else.
+    next_state = with(escape.forget_presses(next_state),
+      { awaiting_answer = true, turn_started_at = clock.now_ms() })
   end
   return next_state, {
     common.scroll_to_end("transcript"),

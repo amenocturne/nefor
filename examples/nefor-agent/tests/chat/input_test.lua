@@ -249,6 +249,16 @@ do -- twice: the lead stops, and what was queued can be changed. Three times: so
   eq(chat.state.popup, nil)
 end
 
+do -- a new prompt starts the count again, however fast it comes
+  local chat = T.open()
+  chat.lead()
+  chat.sends("go")
+  eq(chat.press("escape", "escape"), { "chat.interrupt" })
+  chat.sends("something else")
+  eq(chat.press("escape"), {})
+  eq(chat.state.awaiting_answer, true)
+end
+
 do -- while the lead is idle, the third one still stops all; later it only closes the list of prompts
   local chat = T.open()
   eq(chat.press("escape", "escape"), {})
