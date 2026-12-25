@@ -4,14 +4,12 @@ use std::future::{pending, Future};
 use std::io::{self, ErrorKind};
 use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
-use std::pin::pin;
 use std::process::{ExitStatus, Stdio};
-use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use serde_json::{json, Map, Value};
 use tokio::process::Child;
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, watch};
 
 use crate::error::{object, ToolError};
 use crate::output::follow;
@@ -30,6 +28,11 @@ enum Stopped {
     TimedOut(Duration),
     /// The program quits.
     Quit,
+}
+
+enum Ended {
+    ByItself(ExitStatus),
+    Stopped(Stopped),
 }
 
 impl Command {
@@ -102,45 +105,28 @@ impl Command {
         most_output: usize,
     ) -> Result<Option<Value>, ToolError> {
         let mut child = self.spawn()?;
-        let mut group = Group(child.id());
         let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
-        let mut printed = pin!(printed(
-            follow(stdout, "stdout", call, most_output),
-            follow(stderr, "stderr", call, most_output),
-        ));
-        let mut output = None;
-        let stopped = tokio::select! {
-            stopped = stopped(cancelled, self.timeout) => stopped,
-            // The command itself can end before others that it started and that still print.
-            // It is reaped only after them: until then its ID can't name another group.
-            status = async { output = Some(printed.as_mut().await); child.wait().await } => {
-                group.0 = None;
-                let status = status.map_err(process_io("waiting for process"))?;
-                let (stdout, stderr) = output.transpose()?.unwrap_or_default();
-                return Ok(Some(json!({
-                    "stdout": stdout, "stderr": stderr, "termination": termination(status),
-                })));
+        let (running, ended) = watch::channel(());
+        let (end, stdout, stderr) = tokio::join!(
+            end_of(child, stopped(cancelled, self.timeout), running),
+            follow(stdout, "stdout", call, most_output, ended.clone()),
+            follow(stderr, "stderr", call, most_output, ended),
+        );
+        let stdout = stdout.map_err(process_io("reading stdout"))?;
+        let stderr = stderr.map_err(process_io("reading stderr"))?;
+        match end? {
+            Ended::ByItself(status) => Ok(Some(json!({
+                "stdout": stdout, "stderr": stderr, "termination": termination(status),
+            }))),
+            Ended::Stopped(Stopped::Quit) => Ok(None),
+            Ended::Stopped(Stopped::Cancelled) => {
+                Err(ToolError::ProcessCancelled { stdout, stderr })
             }
-        };
-        group.kill().await;
-        child
-            .wait()
-            .await
-            .map_err(process_io("reaping process after termination"))?;
-        if matches!(stopped, Stopped::Quit) {
-            return Ok(None);
-        }
-        let (stdout, stderr) = match output {
-            Some(output) => output?,
-            None => printed.await?,
-        };
-        match stopped {
-            Stopped::TimedOut(timeout) => Err(ToolError::ProcessTimeout {
+            Ended::Stopped(Stopped::TimedOut(timeout)) => Err(ToolError::ProcessTimeout {
                 timeout_ms: timeout.as_millis(),
                 stdout,
                 stderr,
             }),
-            _ => Err(ToolError::ProcessCancelled { stdout, stderr }),
         }
     }
 
@@ -154,11 +140,6 @@ impl Command {
             .stderr(Stdio::piped())
             .process_group(0)
             .kill_on_drop(true);
-        // macOS makes a pipe and only then marks it close-on-exec, so a child started in
-        // between inherits it, and its reader waits for that child too. Start one child at a
-        // time.
-        static SPAWNING: Mutex<()> = Mutex::new(());
-        let _one = SPAWNING.lock().unwrap_or_else(PoisonError::into_inner);
         command.spawn().map_err(|error| {
             let program = self.program.clone();
             match error.kind() {
@@ -226,15 +207,31 @@ async fn stopped(cancelled: oneshot::Receiver<()>, timeout: Option<Duration>) ->
     }
 }
 
-/// Everything about the pipes of a command.
-async fn printed(
-    stdout: impl Future<Output = io::Result<String>>,
-    stderr: impl Future<Output = io::Result<String>>,
-) -> Result<(String, String), ToolError> {
-    let (stdout, stderr) = tokio::join!(stdout, stderr);
-    let stdout = stdout.map_err(process_io("reading stdout"))?;
-    let stderr = stderr.map_err(process_io("reading stderr"))?;
-    Ok((stdout, stderr))
+/// Waits for the end of the command. If it is `stopped` before, its process group is killed.
+/// What it started and left running is on its own when it ends by itself, and always if it has
+/// left the group. Dropping `_running` says that the command has ended.
+async fn end_of(
+    mut child: Child,
+    stopped: impl Future<Output = Stopped>,
+    _running: watch::Sender<()>,
+) -> Result<Ended, ToolError> {
+    let mut group = Group(child.id());
+    let stopped = tokio::select! {
+        status = child.wait() => {
+            // It has been reaped, so its ID can name another group now.
+            group.0 = None;
+            return status
+                .map(Ended::ByItself)
+                .map_err(process_io("waiting for process"));
+        }
+        stopped = stopped => stopped,
+    };
+    group.kill().await;
+    child
+        .wait()
+        .await
+        .map_err(process_io("reaping process after termination"))?;
+    Ok(Ended::Stopped(stopped))
 }
 
 fn process_io(doing: &'static str) -> impl Fn(io::Error) -> ToolError {

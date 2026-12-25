@@ -35,11 +35,17 @@ An answer has `output` or `error`. A command also writes what it prints while it
 - **`process.exec`** `{ argv, cwd, timeout }`: runs a program with these arguments, no shell.
 - **`shell.script`** `{ script, cwd, timeout }`: runs `/bin/sh -c script`. For Bash,
   run `/bin/bash` with `process.exec`.
-- **`capability.cancel`**: stops the command with this `id`, and all it has started.
+- **`capability.cancel`**: stops the command with this `id` and its process group.
 
 A command has no input. `timeout` is `{ present, milliseconds }`; without one, the command may
 run forever. The result of a command has `stdout`, `stderr` and `termination`, an exit code or a
 signal. An exit code other than 0 is a result, not an error.
+
+A command is over when its program ends. What a script has started with `&` by then goes on by
+itself: nobody stops it, and what it prints is not in the result, so give a server a file to
+print to (`server >server.log 2>&1 &`), or it can fail when it prints. To wait for something in
+the background, end the script with `wait`. A command that is cancelled or takes too long is
+killed with its process group; only what has left the group on purpose goes on.
 
 ## Limits
 

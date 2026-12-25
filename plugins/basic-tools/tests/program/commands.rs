@@ -200,32 +200,55 @@ fn a_flood_of_output_is_shortened() {
     assert_eq!(whole["stdout"].as_str().unwrap().len(), 1024 * 1024);
 }
 
+/// Also with a full pipe, and while something that it started keeps its output open.
 #[test]
-fn a_command_is_over_when_all_that_print_there_are() {
+fn a_command_is_over_when_its_program_is_and_all_that_it_printed_is_there() {
     let mut program = Program::start();
     let started = Instant::now();
-    let quiet = program.run("sleep 60 >/dev/null 2>&1 & echo $!").unwrap();
+    let script = "sleep 60 & echo $! >pid; yes 123456789 | head -c 60000; printf END";
+    let answer = program.run(script).unwrap();
     assert!(started.elapsed() < Duration::from_secs(20));
-    let sleeping = quiet["stdout"].as_str().unwrap();
-    assert!(is_alive(sleeping), "it has not been stopped");
+    let expected = "123456789\n".repeat(6000) + "END";
+    assert!(answer == ended(&expected, "", 0));
+    let sleeping = program.folder.text("pid");
+    assert!(is_alive(&sleeping), "it has not been stopped");
     Command::new("kill").arg(sleeping.trim()).status().unwrap();
+}
 
-    let printing = program.run("(sleep 0.3; echo later) & echo now").unwrap();
-    assert_eq!(printing, ended("now\nlater\n", "", 0));
+/// `set -m` gives what is started with `&` a process group of its own.
+#[test]
+fn what_has_left_the_group_does_not_hold_up_the_end_of_a_stopped_command() {
+    let mut program = Program::start();
+    let script = "/bin/bash -c 'set -m; sleep 60 & echo $! >w; mv w pid'; printf a; sleep 60";
+    for (timeout_ms, how) in [(0, "cancelled"), (2000, "timed out after 2000ms")] {
+        program.start_script("1", script, timeout_ms);
+        wait_for("the command", || program.folder.get("pid"));
+        let sleeping = program.folder.text("pid");
+        if timeout_ms == 0 {
+            wait_for("its output", || {
+                program.hear().filter(|line| line["text"] == "a")
+            });
+            program.cancel("1");
+        }
+        let error = program.hear_answer("1").unwrap_err();
+        let expected = format!("process {how}; partial stdout: \"a\"; partial stderr: \"\"");
+        assert_eq!(error, expected);
+        assert!(is_alive(&sleeping), "it is on its own");
+        Command::new("kill").arg(sleeping.trim()).status().unwrap();
+        program.folder.rm("pid");
+    }
 }
 
 /// Scripts that go on until they are stopped, and what they have printed by then. Each writes
 /// the processes to be stopped into the file `$pids` when it is ready.
-const ENDLESS: [(&str, &str); 3] = [
-    ("printf a; sleep 60 & echo $$ $! >w; mv w $pids; wait", "a"),
+const ENDLESS: [(&str, &str); 2] = [
+    (
+        "printf 'a\\342'; sleep 60 & echo $$ $! >w; mv w $pids; wait",
+        "a\u{fffd}",
+    ),
     (
         "trap '' TERM INT HUP; printf a; sleep 60 & echo $$ $! >w; mv w $pids; wait",
         "a",
-    ),
-    // The first process is over when the command is stopped.
-    (
-        "printf 'a\\342'; sleep 60 & echo $! >w; mv w $pids",
-        "a\u{fffd}",
     ),
 ];
 
@@ -285,8 +308,7 @@ fn a_command_that_runs_too_long_is_stopped_in_the_same_way() {
     }
 }
 
-/// Each time the group is killed at another point of its forks. A child that escapes would
-/// keep the output open.
+/// Each time the group is killed at another point of its forks.
 #[test]
 fn children_that_are_just_being_started_are_stopped_too() {
     let mut program = Program::start();
@@ -322,24 +344,4 @@ fn a_slow_command_does_not_hold_up_others_and_ends_only_by_itself() {
     assert_eq!(program.hear_answer("fast").unwrap(), ended("", "", 2));
     program.folder.put("go", "");
     assert_eq!(program.hear_answer("slow").unwrap(), ended("", "", 1));
-}
-
-/// A command that holds a pipe of another one keeps that command's call waiting.
-#[test]
-fn commands_started_at_once_do_not_inherit_each_others_pipes() {
-    let mut program = Program::start();
-    let alone = program.run("echo /dev/fd/*").unwrap();
-    for _ in 0..5 {
-        for id in 0..30 {
-            program.start_script(&id.to_string(), "echo /dev/fd/*", 0);
-        }
-        let mut answers = 0;
-        while answers < 30 {
-            let line = program.hear().unwrap();
-            if line.get("stream").is_none() {
-                assert_eq!(line["output"], alone);
-                answers += 1;
-            }
-        }
-    }
 }

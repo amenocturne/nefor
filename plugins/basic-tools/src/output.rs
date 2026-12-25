@@ -1,9 +1,11 @@
 //! What a command prints: all of it for the result, and what is new for those who watch.
 
 use std::io;
+use std::os::fd::AsRawFd;
 use std::time::Duration;
 
 use tokio::io::{AsyncRead, AsyncReadExt};
+use tokio::sync::watch;
 use tokio::time::{interval, MissedTickBehavior};
 
 use crate::Call;
@@ -13,13 +15,15 @@ const LIVE_INTERVAL: Duration = Duration::from_millis(200);
 /// How much they get at once.
 const LIVE_BYTES: usize = 16 * 1024;
 
-/// Reads until everybody who can print there has closed it. Gives the text for the result: all
-/// of it, or its start and its end if it has more than `most` bytes.
+/// Reads what a command prints until it has ended, which the drop of the sender of `ended`
+/// says. Others that it has started can go on printing there, and nobody reads that. Gives the
+/// text for the result: all of it, or its start and its end if it has more than `most` bytes.
 pub(crate) async fn follow(
-    pipe: Option<impl AsyncRead + Unpin>,
+    pipe: Option<impl AsyncRead + AsRawFd + Unpin>,
     name: &str,
     call: &Call,
     most: usize,
+    mut ended: watch::Receiver<()>,
 ) -> io::Result<String> {
     let Some(mut pipe) = pipe else {
         return Ok(String::new());
@@ -40,6 +44,14 @@ pub(crate) async fn follow(
                 live.push(printed);
             }
             _ = ticks.tick() => live.report(name, call),
+            _ = ended.changed() => {
+                let mut rest = Vec::new();
+                let size = unread(&pipe)?;
+                pipe.take(size).read_to_end(&mut rest).await?;
+                kept.push(&rest);
+                live.push(&rest);
+                break;
+            }
         }
     }
     live.report(name, call);
@@ -47,6 +59,17 @@ pub(crate) async fn follow(
         call.stream(name, text(&live.unfinished), 0);
     }
     Ok(kept.into_text())
+}
+
+/// How many bytes are in the pipe now.
+fn unread(pipe: &impl AsRawFd) -> io::Result<u64> {
+    let mut size: libc::c_int = 0;
+    // SAFETY: the pipe is open, and the call writes one number to where `size` is.
+    let status = unsafe { libc::ioctl(pipe.as_raw_fd(), libc::FIONREAD, &mut size) };
+    if status < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(size as u64)
 }
 
 fn text(bytes: &[u8]) -> String {
