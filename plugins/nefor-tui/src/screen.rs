@@ -80,11 +80,7 @@ impl Screen {
                 value,
                 expected,
             }) => {
-                if let Some(Widget::TextInput(input)) = self.widget(&key) {
-                    if input.text() == expected {
-                        input.set_text(value);
-                    }
-                }
+                self.set_value(&key, value, &expected);
             }
             Ok(FromConfig::ScrollTo { key, y }) => self.scroll(&key, |list| list.scroll_to(y)),
             Ok(FromConfig::ScrollBy { key, delta }) => {
@@ -108,6 +104,24 @@ impl Screen {
     fn widget(&mut self, key: &str) -> Option<&mut Widget> {
         let node = self.view.as_mut()?.named(key)?;
         Some(&mut node.widget)
+    }
+
+    /// The config answers what it has been told, and meanwhile the person types on. Those letters
+    /// belong behind the new text, and the config hears what came of both.
+    fn set_value(&mut self, key: &str, value: String, expected: &str) {
+        let Some(Widget::TextInput(input)) = self.widget(key) else {
+            return;
+        };
+        let Some(typed_since) = input.text().strip_prefix(expected) else {
+            return;
+        };
+        if typed_since.is_empty() {
+            input.set_text(value);
+        } else {
+            let value = value + typed_since;
+            input.set_text(value.clone());
+            self.tell(&ToConfig::Change { value });
+        }
     }
 
     fn append(&mut self, key: &str, text: &str) {

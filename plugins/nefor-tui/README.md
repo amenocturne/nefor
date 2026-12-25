@@ -29,8 +29,9 @@ A screen is a tree of widgets:
   didn't change saves sending it again; the example's
   [`display.lua`](../../examples/nefor-agent/frontend/display.lua) makes such views.
 - **`append`** adds text to the text or Markdown widget with this `key`.
-- **`set_value`** `{ key, value, expected }` replaces what is typed in a `text_input`, if it still
-  is `expected`.
+- **`set_value`** `{ key, value, expected }` replaces `expected` in a `text_input` by `value`. What
+  the person typed after it meanwhile stays, behind the new text, and an `input.change` says so.
+  When something else is there, nothing happens.
 - **`scroll_to`** `{ key, y }`, **`scroll_by`** `{ key, delta }`, **`scroll_into_view`** `{ key }`
   and **`scroll_reveal`** `{ key, start, finish }` move a list: to a row, by some, to its end, or as
   far as needed to show some of its rows.

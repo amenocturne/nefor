@@ -19,8 +19,8 @@ local function translate(input)
   end
 end
 
--- The terminal edits the input by itself. When the chat changes it, say what it
--- should still hold, so that a key typed since isn't lost.
+-- The terminal edits the input by itself. When the chat changes it, say what the chat has
+-- seen of it. The terminal keeps what was typed since behind the new text.
 local function input_correction(before, after, message)
   if after.opening then return nil end
   local expected = before.input_value

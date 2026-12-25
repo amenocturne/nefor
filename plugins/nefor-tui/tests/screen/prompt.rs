@@ -298,12 +298,40 @@ fn a_draft_is_replaced_only_if_it_still_is_what_the_config_expects() {
     screen.press("shift+left");
     let set = |value, expected| json!({"kind": "set_value", "key": "prompt", "value": value, "expected": expected});
     screen.send(set("/model ", "/mo"));
-    screen.send(set("/new", "/mo"));
+    screen.send(set("/new", "/ne"));
     // The cursor is at its end.
     assert_eq!(value_after(&mut screen, "x"), "/model x");
     screen.press("left");
     screen.send(set("/model x", "/model x"));
     assert_eq!(value_after(&mut screen, "y"), "/model yx");
+}
+
+#[test]
+fn letters_typed_while_the_config_changes_the_draft_stay_behind_the_new_text() {
+    let unfocused = with(prompt(), json!({"focused": false}));
+    let mut screen = Screen::with(20, 3, unfocused);
+    // The config gives the prompt the focus, but the terminal hears of it only after two letters.
+    screen.press("/ q");
+    let keys = screen.inputs();
+    assert_eq!([&keys[0]["kind"], &keys[1]["kind"]], ["key./", "key.q"]);
+    screen.view(prompt());
+    screen.press("u i");
+    let set = |value, expected| json!({"kind": "set_value", "key": "prompt", "value": value, "expected": expected});
+    screen.send(set("/", ""));
+    screen.press("t");
+    screen.send(set("/q", "/"));
+    assert_eq!(screen.shown(), "/quit");
+    let told = screen.inputs().pop().unwrap();
+    assert_eq!([&told["kind"], &told["value"]], ["input.change", "/quit"]);
+
+    // What the config changes by itself doesn't have to be told to it.
+    screen.send(set("/quit now", "/quit"));
+    assert_eq!(screen.inputs(), Vec::<Value>::new());
+    // Something else was typed instead.
+    screen.press("ctrl+u");
+    screen.inputs();
+    screen.send(set("late", "/quit now"));
+    assert_eq!(screen.shown(), "");
 }
 
 #[test]

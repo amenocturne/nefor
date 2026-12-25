@@ -137,6 +137,16 @@ do -- while the sidebar has the keys, the input says how to come back
     { "write é", { { kind = "set_value", key = "input", expected = "write ", value = "write é" } } })
   chat.press("ctrl_x", "f5")
   eq(chat.state.input_value, "write é")
+
+  -- Then the terminal types by itself again. It adds what the chat had to say in the meantime, and
+  -- the chat doesn't change it back.
+  chat.types("")
+  chat.press("tab", "tab", "/", "q")
+  eq(chat.commands, { { kind = "set_value", key = "input", expected = "/", value = "/q" } })
+  for _, value in ipairs { "ui", "/ui", "/uit", "/quit" } do
+    chat.types(value)
+    eq({ chat.state.input_value, chat.commands }, { value, {} })
+  end
 end
 
 -- === Completion ===

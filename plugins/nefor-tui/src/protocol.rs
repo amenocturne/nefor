@@ -18,7 +18,8 @@ pub(crate) enum FromConfig {
         key: String,
         text: String,
     },
-    /// Replace what is typed in a text input, if it still is `expected`.
+    /// Replace `expected` in a text input. What the person has typed after it stays behind the new
+    /// text. When something else is there, nothing happens.
     SetValue {
         key: String,
         value: String,
