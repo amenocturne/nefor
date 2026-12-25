@@ -1,6 +1,8 @@
 //! Compiling for others: `mag.load`, and `mag.build` with its cache.
 
+use std::fs::OpenOptions;
 use std::path::Path;
+use std::process::Command;
 
 use serde_json::{json, Value};
 use tempfile::TempDir;
@@ -281,16 +283,21 @@ fn requests_are_answered_in_turn() {
 #[test]
 fn the_end_of_the_input_ends_unfinished_builds() {
     let mag = mag();
-    let slow =
-        "let list: fn(Int) -> List<Int> = |n| => if n == 0 {[0]} else {concat([n], list(n - 1))}\n";
-    let project = project(&format!("{slow}artifact(length(list(1000000)))"));
-    let cache = project.path().join("cache");
+    let project = project("");
+    let main = project.path().join("main.mag");
+    std::fs::remove_file(&main).unwrap();
+    // The compiler waits for the text of the program for as long as the pipe is open.
+    let made = Command::new("mkfifo").arg(&main).status().unwrap();
+    assert!(made.success());
     mag.send(
         "test",
-        &json!({"kind": "mag.build", "id": "slow", "project_root": project.path(),
-        "entry": "main.mag", "cache_dir": cache}),
+        &json!({"kind": "mag.build", "id": "waits", "project_root": project.path(),
+        "entry": "main.mag", "cache_dir": project.path().join("cache")}),
     );
+    // This waits until the compiler reads.
+    let text = OpenOptions::new().write(true).open(&main).unwrap();
     let (last, ended_well) = close(mag);
+    drop(text);
     assert!(ended_well);
     assert!(last.is_empty());
 }
