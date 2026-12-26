@@ -1,10 +1,10 @@
-// The same four steps for each way of writing the workflow. Only the test stage
+// The same steps for each way of writing the workflow. Only the test stage
 // supplies the models, the shell's answer and the small phase adapter.
 import core.types.{Either, Option, Result}
 import nefor.{
   &&&, >>>, AgentConfig, AgentError, Compaction, FixedModel, Model, Node, ProcessResult,
   ShellScriptParams, TextAnswer, Timeout, ToolApprovalPolicy, Toolset, agent, branch,
-  by_exit_code, exit, identity, node_named, on, script, source, wrap
+  by_exit_code, discard, exit, identity, node_named, on, script, source, wrap
 }
 import nefor.graph.{single}
 import nefor.loop.{counter}
@@ -15,7 +15,8 @@ type Work = Task(UserPrompt) | Revise(Feedback) | Reflect(Feedback)
 type Report = Done(ProcessResult) | Stuck(TextAnswer) | AgentFailed(AgentError)
 type Implemented = Submitted(TextAnswer) | Finished(Report)
 type Review = Approved(Unit) | Changes(String)
-type Reviewed = Approved(Unit) | Rejected(Feedback) | Failed(Report)
+type ReviewerOk = | Allow(Unit)
+type Reviewed = Approved(ReviewerOk) | Rejected(Feedback) | Failed(Report)
 type Exit = Passed(ProcessResult) | Failed(ProcessResult)
 type Checked = Passed(Report) | Failed(Feedback)
 
@@ -49,12 +50,12 @@ let reviewer: Node<TextAnswer, Reviewed> =
     branch("answer", [
       on("Error", wrap<AgentError, Report>("AgentFailed") >>> wrap("Failed")),
       on("Ok", branch<Review, Reviewed>("review", [
-        on("Approved", wrap<Unit, Reviewed>("Approved")),
+        on("Approved", wrap<Unit, ReviewerOk>("Allow") >>> wrap<ReviewerOk, Reviewed>("Approved")),
         on("Changes", wrap<String, Feedback>("Objection") >>> wrap("Rejected")),
       ])),
     ])
 
-let command = script("checks", ShellScriptParams {
+let command = discard<ReviewerOk>("approved") >>> script("checks", ShellScriptParams {
   script: "cargo test", cwd: ".", timeout: Timeout.Minutes(20),
 })
 let verdict = by_exit_code<Exit>("exit", [exit(0, "Passed")], "Failed")

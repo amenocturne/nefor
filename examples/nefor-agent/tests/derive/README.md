@@ -4,7 +4,11 @@ The implementer submits a patch. An objection sends the reason back to the
 implementer. Approval starts the checks. Only a passing script finishes with
 `Done`. A failing script sends its output and exit status back for revision.
 
-The [four steps](lib/review.mag) share **one budget of three retries**. For
+Only the user step accepts the workflow’s initial `Unit`. The checks require
+a distinct `ReviewerOk` so they can start only after approval. Both kinds of
+failure carry `Feedback`, so they converge on the same retry step.
+
+The [reviewer and script](lib/review.mag) share **one budget of three retries**. For
 example, after an objection, a failed check and another objection, the next
 failure asks the same implementer for one final explanation. The request
 includes the last failure. The answer becomes `Stuck` and goes straight to the

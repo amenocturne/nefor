@@ -1,10 +1,11 @@
 // Pick a consumer by the type it accepts. A node can be placed before its
 // producer here. The types still send only an approval to the script.
-import nefor.{>>>, Node}
+import nefor.{Node}
 import nefor.derive.{derive, step}
-import review.{Report, UserPrompt, checks, implementer, reviewer, retry, user}
+import review.{Report, checks, implementer, reviewer, retry, user}
 
-let run: fn(Int) -> Node<Unit, Report> = |limit| => user >>> derive<UserPrompt, Report>("work", [
+let run: fn(Int) -> Node<Unit, Report> = |limit| => derive<Unit, Report>("work", [
+  step(user),
   step(implementer),
   step(reviewer),
   step(checks),
