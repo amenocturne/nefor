@@ -23,6 +23,7 @@ It answers with a mock model that follows a script and needs no account.
 ## Read
 
 - [Using it](docs/using.md): the chat, sessions and workflows.
+- [A review loop](mag/review/README.md) with an implementer, a reviewer and a check command.
 - [Permissions](docs/permissions.md): what it may do without asking.
 - [Configuration](docs/configuration.md): models, prompts, skills, tools.
 - [CLI reference](../../docs/reference/cli.md): the options of `nefor` and `nefor exec`.

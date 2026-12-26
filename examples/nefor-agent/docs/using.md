@@ -39,6 +39,10 @@ The sources of the workflows are kept with the session, in `<session id>/mag/` o
 folder: `lead/` has those of the lead, `runs/` those of other agents.
 [The MAG book](../../../mag/book/README.md) teaches the language.
 
+For a worked example, [ask the lead to run the review loop](../mag/review/README.md#run-with-the-example-agent)
+with your task and check command. The [annotated workflow](../mag/lib/review/inferred.mag)
+shows why an objection and a failing check spend the same retry budget.
+
 ## Sessions
 
 Everything is saved while you talk. `/new` starts a session and `/resume` opens an earlier

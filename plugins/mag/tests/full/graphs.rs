@@ -47,8 +47,8 @@ fn the_programs_of_the_guide_compile() {
     }
     assert_eq!(
         guide.len(),
-        4,
-        "expected both shell examples, the one about written types and the worked development example"
+        5,
+        "expected two shell examples, development, retries and written types"
     );
 }
 
