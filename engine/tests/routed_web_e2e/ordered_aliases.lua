@@ -1,4 +1,4 @@
-package.path = table.concat({ ROOT .. '/lua/?.lua', ROOT .. '/lua/?/init.lua',
+package.path = table.concat({ ROOT .. '/examples/nefor-agent/?.lua', ROOT .. '/lua/?.lua', ROOT .. '/lua/?/init.lua',
   ROOT .. '/plugins/chatgpt/lua/?/init.lua', package.path }, ';')
 local actor = require('core.actor')
 local emit = require('core.envelope').emit_as
@@ -7,7 +7,7 @@ local protocol = require('nefor.provider_protocol')
 actor.install()
 
 for _, name in ipairs({ 'alias-a', 'alias-b' }) do
-  actor.spawn(require('libs.compositors.provider').new(name, function(hooks)
+  actor.spawn(require('runtime.provider_actor').new(name, function(hooks)
     return require('chatgpt').start { name = name, program = PROVIDER_BINARY, base_url = ENDPOINT,
       token = 'witness-' .. name, on_ready = hooks.on_ready, on_account = hooks.on_account }
   end, {}))

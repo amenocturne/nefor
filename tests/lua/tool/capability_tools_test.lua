@@ -1,12 +1,15 @@
 -- The way of a call to a file or a command: from the gate or from MAG, through
 -- the actions, to a line for the program that does it, and back.
-package.path = _repo_root .. "/plugins/basic-tools/lua/?/init.lua;" .. package.path
+package.path = _repo_root .. "/plugins/basic-tools/lua/?/init.lua;"
+  .. _repo_root .. "/plugins/tool-gate/lua/?/init.lua;" .. package.path
 local file_tools = require("runtime.files")
-local new_gate = require("libs.compositors.gate").new
+local new_gate = require("runtime.gate").new
 local private_bodies = require("libs.private-bodies")
 local action = require("nefor.action_protocol")
 local new_actions = require("libs.actions.actor").new
-local eq, json = dofile(_repo_root .. "/tests/lua/eq.lua"), nefor.json
+---@type fun(actual: any, expected: any, what?: string|number)
+local eq = dofile(_repo_root .. "/tests/lua/eq.lua")
+local json = nefor.json
 
 -- === One bus, with what is on it ===
 
@@ -539,9 +542,28 @@ end
 
 local GATE_LIMITS = { result_bytes = 32 * 1024, preview_bytes = 4 * 1024, instruction_files = 50, instruction_levels = 4 }
 
+do -- the client gives replies to its caller without publishing on the bus
+  empty_bus()
+  local reply
+  local client = require("tool-gate").new {
+    program = "binary", deny = { "shell", "delete" },
+    on_message = function(body) reply = body end,
+  }
+  local program = start(client)
+  eq(client.command, { "binary", "--deny", "shell", "--deny", "delete" })
+  program.says { ready = true }
+  eq(reply, nil)
+  local mode = { kind = "tool-gate.set_mode", mode = "safe" }
+  assert(client.tell("reader", mode))
+  eq(program.last(), { from = "reader", body = mode })
+  program.says { kind = "tool-gate.mode_changed", mode = "safe" }
+  eq(reply, { kind = "tool-gate.mode_changed", mode = "safe" })
+  eq(sent, {})
+end
+
 do -- it reads what concerns it, in order, with who said it; its lines are published under its name
   empty_bus()
-  local program = start(new_gate("tool-gate", {}, { cwd = "/repo", limits = GATE_LIMITS }))
+  local program = start(new_gate("tool-gate", "binary", { cwd = "/repo", limits = GATE_LIMITS }))
   program.says { ready = true }
   program.says { kind = "tool-gate.mode_changed", mode = "safe" }
   for i, kind in ipairs { "tool-gate.hello", "tool-gate.mode_changed" } do
@@ -583,7 +605,7 @@ local function lead_with_gate(options)
   file:write("Write tests.")
   fresh()
   git = nil
-  local actor = new_gate("tool-gate", {}, options)
+  local actor = new_gate("tool-gate", "binary", options)
   actor.read_old(options.saved or {})
   local program = start(actor)
   if options.starts then says("sessions", { kind = "sessions.session_start", session_id = "s", producer_id = "p" }) end

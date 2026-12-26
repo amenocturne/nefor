@@ -48,12 +48,12 @@ it says otherwise.
 3. **MAG** ([`plugins/mag`](../plugins/mag/README.md)) runs this graph, and those of workflows. It
    decides which node is due and moves values between them. What a node does, such as asking a model
    or running tool calls, is done by actors in [`nodes/`](../examples/nefor-agent/nodes/init.lua).
-4. **The provider** ([`compositors/provider`](../lua/libs/compositors/provider.lua)) is asked by
+4. **The provider** ([`runtime/provider_actor.lua`](../examples/nefor-agent/runtime/provider_actor.lua)) is asked by
    the node that needs a model. It builds the messages from its own copy of the conversation and
    calls the plugin's client.
 5. **Tool calls** in the answer go to the [gate](../plugins/tool-gate/README.md), which asks the
    tool what the call means, decides, and lets it run. Results go back to the model, until it answers without
-   a tool call.
+   a tool call. The [example](../examples/nefor-agent/runtime/gate.lua) adds reminders about instruction files.
 6. **The conversation** is what the bus says to and from the model. Whoever needs it puts it together
    from there and keeps a copy of its own: the chat, the provider, the nodes that ask a model. All of them
    use [`conversation-history`](../lua/libs/conversation-history.lua), so the copies are the same.

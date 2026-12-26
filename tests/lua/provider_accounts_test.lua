@@ -1,5 +1,5 @@
 -- What a provider counts of its accounts: a plan, and the cost of a session in two currencies.
-local agent_side = require("libs.compositors.provider").agent_side
+local agent_side = require("runtime.provider_actor").agent_side
 
 local sent = {}
 nefor.engine.send = function(payload)

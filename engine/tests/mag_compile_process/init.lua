@@ -30,7 +30,7 @@ local function wait_for_the_build(mock)
   until false
 end
 
-actor.spawn(require("libs.compositors.provider").new("gpt", function(hooks)
+actor.spawn(require("runtime.provider_actor").new("gpt", function(hooks)
   local mock = require("libs.mock-provider")
   return mock.start { name = "gpt", model = "gpt-test", chunk_codepoints = 262,
     on_ready = hooks.on_ready, on_exit = hooks.on_exit,

@@ -82,7 +82,7 @@ local function tell_providers(entry, body)
   local name = body.provider
   if name and not providers[name] then
     local client = kind == "table" and table_client() or plugin(name)
-    providers[name] = require("libs.compositors.provider").agent_side(name, client, {})
+    providers[name] = require("runtime.provider_actor").agent_side(name, client, {})
     providers[name].read_old(said, 0)
   end
   request_id = body.request_id

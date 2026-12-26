@@ -5,7 +5,7 @@ package.path = table.concat({ root .. "/examples/nefor-agent/?.lua",
 local actor = require("core.actor")
 actor.install()
 
-actor.spawn(require("libs.compositors.provider").new("gpt", function(hooks)
+actor.spawn(require("runtime.provider_actor").new("gpt", function(hooks)
   local options = dofile(DIR .. "/provider.lua")
   options.on_ready, options.on_exit = hooks.on_ready, hooks.on_exit
   return require("libs.mock-provider").start(options)

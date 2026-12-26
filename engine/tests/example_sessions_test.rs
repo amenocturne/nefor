@@ -259,6 +259,7 @@ async fn observe_session_file_actor(
             std::env::var_os("PATH").unwrap_or_else(|| "/usr/bin:/bin".into()),
         )
         .env("FIXTURE_LUA_ROOT", lua_dir())
+        .env("FIXTURE_EXAMPLE", example_dir())
         .env("FIXTURE_PHASE", phase)
         .env("NEFOR_LOG_STDERR", "1")
         .current_dir(root)
@@ -432,7 +433,13 @@ async fn configured_openrouter_session_total_reopens_from_the_session_file_alone
         .unwrap();
         let runtime = root.join("example/runtime");
         fs::create_dir_all(&runtime).unwrap();
-        for name in ["settings.lua", "providers.lua", "write_folders.lua"] {
+        for name in [
+            "settings.lua",
+            "providers.lua",
+            "provider_actor.lua",
+            "provider_accounts.lua",
+            "write_folders.lua",
+        ] {
             fs::copy(example_dir().join("runtime").join(name), runtime.join(name)).unwrap();
         }
         fs::write(

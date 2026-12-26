@@ -5,10 +5,23 @@ runs. It does not know what any tool does: the tool judges the call, and the gat
 an answer according to the caller's policy and the permission mode.
 
 It is a plain program with JSON lines. It writes `{"ready":true}`, reads bus messages as
-`{"from", "body"}` and writes bodies. Its actor,
-[`lua/libs/compositors/gate.lua`](../../lua/libs/compositors/gate.lua), carries both to
-and from the bus, and announces it as `tool-gate.hello`. The gate doesn't look at who sent a
-message: everything on the bus is trusted.
+`{"from", "body"}` and writes bodies. The [Lua client](lua/tool-gate/init.lua) calls
+`on_message` for each one. The gate trusts its input and ignores who sent a message.
+
+With the path to the tool-gate program in `binary`, start a client like this
+
+```lua
+local gate = assert(require("tool-gate").start {
+  program = binary, deny = { "delete" },
+  on_message = function(body) print(body.kind) end,
+})
+assert(gate.tell("reader", { kind = "tool-gate.set_mode", mode = "safe" }))
+```
+
+The [example's package list](../../examples/nefor-agent/config/packages.lua) loads
+`plugins/tool-gate` from the local nefor checkout in development and from the commit
+that built nefor when installed. Its [gate](../../examples/nefor-agent/runtime/gate.lua)
+handles bus messages, announces `tool-gate.hello`, adds instruction reminders and checks how the tools appear in the terminal.
 
 ## What happens to a call
 

@@ -2,7 +2,7 @@
 -- providers write it to their programs.
 package.path = _repo_root .. "/plugins/openai/lua/?/init.lua;" .. _repo_root .. "/plugins/chatgpt/lua/?/init.lua;"
   .. package.path
-local agent_side = require("libs.compositors.provider").agent_side
+local agent_side = require("runtime.provider_actor").agent_side
 local json = nefor.json
 
 local TALK, NAME = "wire", "chatgpt"

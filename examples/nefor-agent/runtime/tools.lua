@@ -92,15 +92,15 @@ function M.new(opts)
   actors[#actors + 1] = own
 
   local in_cwd = { folders = { { from = "cwd", arg = "cwd" } } }
-  gate = require("libs.compositors.gate").new(names.gate,
-    { opts.binaries["tool-gate"], "--file-tool-source", names.files }, {
-      session_id = opts.session_id,
-      cwd = folder,
-      limits = settings.limits,
-      publish_action_scope = opts.projects_have_skills,
-      -- The folder a command works in is the one it names.
-      action_contexts = { { name = "shell.script", context = in_cwd }, { name = "process.exec", context = in_cwd } },
-    })
+  gate = require("runtime.gate").new(names.gate, opts.binaries["tool-gate"], {
+    file_tool_source = names.files,
+    session_id = opts.session_id,
+    cwd = folder,
+    limits = settings.limits,
+    publish_action_scope = opts.projects_have_skills,
+    -- The folder a command works in is the one it names.
+    action_contexts = { { name = "shell.script", context = in_cwd }, { name = "process.exec", context = in_cwd } },
+  })
   actors[#actors + 1] = gate
 
   return {

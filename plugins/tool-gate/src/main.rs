@@ -2,8 +2,8 @@
 //!
 //! A JSON-lines program between the agents that call tools and the sources
 //! that run them. It reads one bus message per line, `{"from", "body"}`, and
-//! writes one message body per line. Its actor
-//! (`libs.compositors.gate`) carries both to and from the bus.
+//! writes one message body per line. The example carries these
+//! to and from the bus in runtime/gate.lua.
 //!
 //! ```text
 //! source  tools.advertise ─▶ [registry] ─▶ tool.register           what can be called

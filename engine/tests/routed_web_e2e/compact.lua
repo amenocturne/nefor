@@ -1,5 +1,6 @@
 -- A conversation is compacted and goes on, with the real program behind the provider.
 package.path = table.concat({
+  ROOT .. "/examples/nefor-agent/?.lua",
   ROOT .. "/lua/?.lua", ROOT .. "/lua/?/init.lua",
   ROOT .. "/plugins/chatgpt/lua/?/init.lua",
   package.path,
@@ -35,7 +36,7 @@ local function saved()
 end
 
 actor.install(saved())
-actor.spawn(require("libs.compositors.provider").new("p", function(hooks)
+actor.spawn(require("runtime.provider_actor").new("p", function(hooks)
   return require("chatgpt").start {
     name = "p", base_url = ENDPOINT, program = PROVIDER_BINARY, token = "synthetic-test-token",
     on_ready = hooks.on_ready, on_account = hooks.on_account, on_limits = hooks.on_limits,

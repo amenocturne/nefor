@@ -43,6 +43,7 @@ return function(checkouts)
     ["basic-tools"] = { nefor_url, ref = nefor_commit, dev = checkouts.nefor, folder = "plugins/basic-tools" },
     openai = { nefor_url, ref = nefor_commit, dev = checkouts.nefor, folder = "plugins/openai" },
     chatgpt = { nefor_url, ref = nefor_commit, dev = checkouts.nefor, folder = "plugins/chatgpt" },
+    ["tool-gate"] = { nefor_url, ref = nefor_commit, dev = checkouts.nefor, folder = "plugins/tool-gate" },
     mag = { "https://github.com/amenocturne/mag.git", ref = mag_commit, dev = checkouts.mag },
     da = { "https://github.com/amenocturne/da.git", ref = "v" .. da_version, build = build_da, dev = checkouts.da },
   }

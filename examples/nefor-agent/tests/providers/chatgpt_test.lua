@@ -205,7 +205,7 @@ assert(cancelled.cancelled == 1)
 -- === Another provider, that lists its models late and can't shorten anything ===
 
 local function other(table_client)
-  local side = require("libs.compositors.provider").agent_side("plan", table_client, {})
+  local side = require("runtime.provider_actor").agent_side("plan", table_client, {})
   return function(id, policy)
     side.handle { kind = conversation.compaction_prepare_request.kind, provider = "plan", request_id = id,
       model = "small", policy = policy }

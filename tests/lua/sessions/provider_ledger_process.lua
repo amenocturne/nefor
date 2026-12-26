@@ -1,5 +1,6 @@
 local lua_root = assert(os.getenv('FIXTURE_LUA_ROOT'))
-package.path = lua_root .. '/?.lua;' .. lua_root .. '/?/init.lua;' .. package.path
+local example = assert(os.getenv('FIXTURE_EXAMPLE'))
+package.path = example .. '/?.lua;' .. lua_root .. '/?.lua;' .. lua_root .. '/?/init.lua;' .. package.path
 local phase = assert(os.getenv('FIXTURE_PHASE'))
 local restored = os.getenv('FIXTURE_SESSION_ID')
 local actor = require('core.actor')
@@ -16,7 +17,7 @@ local request_id = 'probe-open'
 local opening = { session_id = restored, producer_id = sessions.producer_id(), request_id = request_id }
 local query_seen = false
 local meter, usage_id, recorded = 'meter', 'meter/session-total', 'meter.usage.cost_contribution.recorded'
-local provider = require('libs.compositors.provider').new(meter, function(hooks)
+local provider = require('runtime.provider_actor').new(meter, function(hooks)
   local client = {}
   function client:connect()
     nefor.engine.defer(hooks.on_ready)

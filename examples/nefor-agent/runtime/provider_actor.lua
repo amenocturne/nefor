@@ -23,7 +23,7 @@
 --   client:limits(reply)
 --
 -- What the provider's accounts have used lasts for the session and has its own
--- library, `provider-accounts`.
+-- library, `provider_accounts.lua`.
 
 local account_usage = require("nefor.account_usage_protocol")
 local chat_protocol = require("nefor.chat_protocol")
@@ -37,7 +37,7 @@ local unanswered = require("nefor.unanswered")
 local emit_as = require("core.envelope").emit_as
 local event = require("core.event")
 local json_decode = require("core.json_decode")
-local provider_accounts = require("libs.compositors.provider-accounts")
+local provider_accounts = require("runtime.provider_accounts")
 local replay = require("libs.sessions.replay")
 local conversation_history = require("libs.conversation-history")
 local tool = require("libs.tool")
@@ -329,7 +329,7 @@ end
 -- can be left out:
 --
 --   request_additions     fields added to every request to the upstream.
---   usage                 the accounts, as `provider-accounts` describes them.
+--   usage                 the accounts, as `provider_accounts.lua` describes them.
 function M.agent_side(name, client, opts)
   local histories = conversation_history.new()
   local function publish(body) emit_as(name, nil, body) end

@@ -1,22 +1,17 @@
--- The actor of the tool gate, the program that decides whether a call of a tool runs
--- (plugins/tool-gate).
+-- The gate decides whether a call may run. Here we add what an agent needs
+-- before it uses a tool and before it reads the answer.
 --
--- The program speaks JSON lines. It reads one `{ from, body }` for every message it has a use
--- for, and what it writes is published as said by the gate:
+--   call ──> instruction files ──> tool-gate
+--   tool-gate ──> save long results to a file ──> the agent
 --
---   bus ──> this actor ──> tool-gate ──> this actor ──> bus
---
--- On the way this actor does what needs files or Git:
---
---   * before a call goes in, its agent hears which instruction files the folder has, if it
---     is the first time that it uses this folder;
---   * the result of a call that is too long for a model goes to a file.
+-- Learning about the folder waits for Git. Calls and permission decisions
+-- must still reach the gate in the order the user made them.
 local chat_protocol = require("nefor.chat_protocol")
 local envelope = require("core.envelope")
 local event = require("core.event")
 local graph_protocol = require("nefor.graph_protocol")
 local invocations = require("libs.invocation")
-local json_lines_plugin = require("libs.json-lines-plugin")
+local tool_gate = require("tool-gate")
 local output_dump = require("libs.tool.output-dump")
 local permission_decided = require("nefor.approval_protocol").permission_decided
 local replay = require("libs.sessions.replay")
@@ -32,7 +27,9 @@ local function principal_of(caller)
   return table.concat({ "subagent", caller.session_id, caller.run_id, caller.actor_id }, ":")
 end
 
--- `name` is the gate's name on the bus and `command` its program. `opts`:
+-- `name` is the gate's name on the bus and `program` its executable. `opts`:
+--
+--   file_tool_source       the source of the file calls MAG runs after approval
 --
 --   cwd                    where a relative path starts
 --   session_id             the session that is opened again, if one is
@@ -44,7 +41,7 @@ end
 --                          the steps of a workflow. `context.folders` says which folders they use
 --   publish_action_scope   say on the bus which projects a conversation works in
 --                          (`tool.action_scope_entered`), for example for their skills
-function M.new(name, command, opts)
+function M.new(name, program, opts)
   local session_id = opts.session_id
   local bindings = require("libs.mag-run-bindings").new()
   local plugin
@@ -145,7 +142,7 @@ function M.new(name, command, opts)
   }
 
   local function forward(message)
-    local sent, problem = plugin.send(message)
+    local sent, problem = plugin.tell(message.from, message.body)
     -- Nobody else would answer a call that the gate never read. Everyone hears of a gate that
     -- is gone when it exits.
     if not sent and message.body.kind == INVOKE then
@@ -220,15 +217,16 @@ function M.new(name, command, opts)
     end
   end
 
-  plugin = json_lines_plugin.new {
-    name = name, command = command,
+  plugin = tool_gate.new {
+    program = program, file_tool_source = opts.file_tool_source,
     on_ready = function() publish({ kind = name .. ".hello" }) end,
-    on_line = from_gate,
+    on_message = from_gate,
     on_failed = function(id, problem)
       publish(tool_protocol.result { id = id, error = "Tool gate line could not be handled: " .. problem })
     end,
-    receive_msg = receive,
   }
+  plugin.name = name
+  plugin.receive_msg = receive
 
   function plugin.read_old(rows)
     for _, entry in ipairs(rows) do

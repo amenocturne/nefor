@@ -63,8 +63,6 @@ An agent and its workflows:
 
 | Module | What it does |
 | --- | --- |
-| [`libs.compositors.provider`](libs/compositors/provider.lua) | Makes a model provider for agents out of a client such as `plugins/openai`. |
-| [`libs.compositors.gate`](libs/compositors/gate.lua) | The actor of the tool gate. It also tells agents of the instruction files in a folder. |
 | [`libs.conversation-history`](libs/conversation-history.lua) | Puts conversations together from what the bus says, and makes the context of the next request from them. |
 | [`libs.lead-workflow`](libs/lead-workflow/README.md) | The tools with which an agent writes, starts and stops workflows. |
 | [`libs.mag-context`](libs/mag-context/init.lua) | What a model is told about MAG. |

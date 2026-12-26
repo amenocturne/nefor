@@ -49,7 +49,9 @@ fn write_config(
         r#"
 local ROOT = "{root}"
 package.path = table.concat({{
+  ROOT .. "/examples/nefor-agent/?.lua",
   ROOT .. "/lua/?.lua", ROOT .. "/lua/?/init.lua",
+  ROOT .. "/plugins/tool-gate/lua/?/init.lua",
   ROOT .. "/plugins/chatgpt/lua/?.lua",
   ROOT .. "/plugins/chatgpt/lua/?/init.lua",
   package.path,
@@ -59,7 +61,7 @@ local actor = require("core.actor")
 
 actor.install()
 local client
-actor.spawn(require("libs.compositors.provider").new("chatgpt", function(hooks)
+actor.spawn(require("runtime.provider_actor").new("chatgpt", function(hooks)
   client = require("chatgpt").start {{
     base_url = "{endpoint}", program = "{provider_binary}", token = "synthetic-test-token",
     on_ready = hooks.on_ready, on_account = hooks.on_account,
@@ -69,25 +71,24 @@ end, {{ conversations = {{}} }}))
 actor.spawn(require("libs.tool").actor {{
   gate = "tool-gate", source = require("libs.web-tools").source("chatgpt", client),
 }})
--- tool-gate reads `{{ from, body }}` lines and writes message bodies; this
--- actor carries the bus to it and publishes what it writes.
-local gate
-gate = require("libs.json-lines-plugin").new {{
-  name = "tool-gate", command = {{ "{gate_binary}" }},
+local gate = assert(require("tool-gate").start {{
+  program = "{gate_binary}",
   on_ready = function()
     require("core.envelope").emit_as("tool-gate", nil, {{ kind = "tool-gate.hello" }})
   end,
-  on_line = function(body) require("core.envelope").emit_as("tool-gate", nil, body) end,
+  on_message = function(body) require("core.envelope").emit_as("tool-gate", nil, body) end,
+}})
+actor.spawn {{
+  name = "tool-gate",
   receive_msg = function(entry)
     if entry.origin ~= "step"
         or (entry.target ~= nil and entry.target ~= "tool-gate") then return end
     local ev = require("core.event").decode(entry)
     if ev and ev.decoded.type == "event" and ev.decoded.from ~= "tool-gate" then
-      gate.send {{ from = ev.decoded.from, body = ev.body }}
+      assert(gate.tell(ev.decoded.from, ev.body))
     end
   end,
 }}
-actor.spawn(gate)
 
 local OUTER_ID = "r1/capability-outer"
 local state = {{ advertised = false, connected = false, invoked = false, inner_id = nil }}

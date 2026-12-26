@@ -1,9 +1,9 @@
 -- The actors of the model providers in config/providers.lua: which of them start, and what
 -- each is made with.
 --
--- A provider keeps its own copy of every conversation, so a request names only the
--- conversation. All of them stay up while the person switches between their models.
-local provider_actor = require("libs.compositors.provider")
+-- provider_actor.lua keeps each provider's copy of the conversations. All providers
+-- stay up when the person switches models. provider_accounts.lua tracks their usage.
+local provider_actor = require("runtime.provider_actor")
 
 local M = {}
 
