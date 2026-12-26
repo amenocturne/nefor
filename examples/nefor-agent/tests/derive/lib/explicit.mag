@@ -1,0 +1,32 @@
+// The author writes every route. Both kinds of feedback reach the same counter.
+import nefor.{>>>, Node, branch, on, wrap}
+import nefor.loop.{around}
+import nefor.node.{unpack_adt}
+import review.{Feedback, Report, Work, checks, implementer, reviewer, retry, user}
+
+type Outcome = Retry(Feedback) | Finish(Report)
+let finish = wrap<Report, Outcome>("Finish")
+let change = wrap<Feedback, Outcome>("Retry")
+
+let attempt: Node<Work, Outcome> = implementer >>> branch("implementation", [
+  on("Finished", finish),
+  on("Submitted", reviewer >>> branch("verdict", [
+    on("Failed", finish),
+    on("Rejected", change),
+    on("Approved", checks >>> branch("result", [
+      on("Failed", change),
+      on("Passed", finish),
+    ])),
+  ])),
+])
+
+type Decision = Again(Work) | End(Report)
+let run: fn(Int) -> Node<Unit, Report> = |limit| => {
+  let round: Node<Work, Decision> = attempt >>> branch("decision", [
+    on("Retry", retry(limit) >>> wrap<Work, Decision>("Again")),
+    on("Finish", wrap<Report, Decision>("End")),
+  ])
+  user >>> wrap("Task") >>> around("work", round, unpack_adt("again", "Again"), unpack_adt("end", "End"))
+}
+
+let workflow = run(3)

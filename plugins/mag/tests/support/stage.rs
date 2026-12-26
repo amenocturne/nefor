@@ -133,6 +133,10 @@ impl Stage {
 
     /// Plays on until the program has nothing more to say, and gives what happened.
     pub(crate) fn drain(&self) -> Vec<Event> {
+        self.drain_with(stub_answer)
+    }
+
+    pub(crate) fn drain_with(&self, stub: impl Fn(&Event) -> Event) -> Vec<Event> {
         let mut events = Vec::new();
         loop {
             events.append(&mut self.events.borrow_mut());
@@ -142,7 +146,7 @@ impl Stage {
             }
             for body in said {
                 if body["kind"] == "test.stub" {
-                    self.mag.done(&stub_answer(&body));
+                    self.mag.done(&stub(&body));
                 }
                 if body["kind"] == SHELL || body["kind"] == EXEC {
                     self.events.borrow_mut().push(body);

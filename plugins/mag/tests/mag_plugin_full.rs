@@ -13,6 +13,8 @@ mod stage;
 mod branches;
 #[path = "full/commands.rs"]
 mod commands;
+#[path = "full/derive.rs"]
+mod derive;
 #[path = "full/graphs.rs"]
 mod graphs;
 #[path = "full/models.rs"]

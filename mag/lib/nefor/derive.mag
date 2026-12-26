@@ -1,0 +1,130 @@
+// Build a node from a collection of steps. A step keeps the checked descriptions
+// of both ports, so one list can hold nodes of different types. Give each step
+// a distinct id. For a group g, g.input and g.result name its external ports.
+import nefor.basics.{==, constructors_of, distinct, is_empty, joined, type_name}
+import nefor.graph.{
+  Edge, Node, StoredNode, boundary, connect, identity, incompatible, onward, port_of, toward
+}
+import nefor.graph.check.{Link, left_out, reached}
+import nefor.graph.flat.{Feeds, comes_from, gives}
+import nefor.graph.steps.{item_at, pack_as, unpack_as}
+import nefor.mag.{Flow, Transform}
+import nefor.node.{combined, named}
+
+let step = nefor.graph.store_node
+
+// Each value (including the input) goes to one place (possibly the result).
+// First look for a consumer of the whole type, then a constructor that wraps it.
+// Otherwise each alternative of an enum must have a consumer of its payload.
+// A tie at any level is an error. Reordering steps cannot settle one. A cycle
+// needs a way out. What causes a step to take that way is up to the workflow.
+let derive<I, O>: fn(String, List<StoredNode>) -> Node<I, O> = |id, steps| =>
+  build<I, O>(id, sort_by(|part| => part.id, steps), |from, to| =>
+    flat_map(|part| => outgoing(part, to), from)
+  )
+
+// Local alternative for steps whose order matters. Like >>>, each adjacent
+// pair must agree exactly. The result can itself be a step of derive.
+let chain<I, O>: fn(String, List<StoredNode>) -> Node<I, O> = |id, steps| =>
+  build<I, O>(id, steps, |from, to| => indexed_map(
+    |index, part| => {
+      let next = item_at(to, index)
+      if part.output.type == next.input.type then wire(part, [], next) else {
+        fail([incompatible(str(part.id, " -> ", next.id), next.input.type, part.output.type)])
+      }
+    },
+    from,
+  ))
+
+let wire: fn(StoredNode, List<Transform>, StoredNode) -> Edge = |from, steps, to| => Edge {
+  from: from, output: from.output, steps: steps, to: to, input: to.input,
+}
+
+type Choice {to: StoredNode, steps: List<Transform>, name: String}
+
+let exact: fn(TypeDescriptor, List<StoredNode>) -> List<Choice> = |given, to| =>
+  map(
+    |part| => Choice {to: part, steps: [], name: part.id},
+    filter(|part| => given == part.input.type, to),
+  )
+
+let injections: fn(TypeDescriptor, List<StoredNode>) -> List<Choice> = |given, to| =>
+  flat_map(|part| => {
+    let owner = part.input.type
+    map(
+      |member| => Choice {
+        to: part,
+        steps: [pack_as(owner, member.name)],
+        name: str(part.id, " via ", type_name(owner), ".", member.name),
+      },
+      filter(|member| => member.type == given, constructors_of(owner)),
+    )
+  }, to)
+
+let choose: fn(String, TypeDescriptor, List<StoredNode>, List<Choice>) -> Choice =
+  |source, given, to, choices| => {
+    let value = str(source, " gives ", type_name(given))
+    if is_empty(choices) then {
+      let inputs = map(|part| => str(part.id, " takes ", type_name(part.input.type)), to)
+      fail([str(value, " with no consumer. Available: ", joined(", ", inputs))])
+    } else if count(choices) == 1 then first(choices) else {
+      fail([str(value, " with ambiguous consumers: ", joined(", ", map(|c| => c.name, choices)))])
+    }
+  }
+
+let outgoing: fn(StoredNode, List<StoredNode>) -> List<Edge> = |from, to| => {
+  let given = from.output.type
+  let direct = exact(given, to)
+  let whole = if is_empty(direct) then injections(given, to) else direct
+  let alternatives = constructors_of(given)
+  if or(not(is_empty(whole)), is_empty(alternatives)) then {
+    let target = choose(from.id, given, to, whole)
+    [wire(from, target.steps, target.to)]
+  } else {
+    // Don't erase one enum and silently relabel its payload as another.
+    map(|member| => {
+      let source = str(from.id, " ", type_name(given), ".", member.name)
+      let target = choose(source, member.type, to, exact(member.type, to))
+      wire(from, [unpack_as(given, member.name)], target.to)
+    }, alternatives)
+  }
+}
+
+let build<I, O>: fn(
+  String, List<StoredNode>, fn(List<StoredNode>, List<StoredNode>) -> List<Edge>,
+) -> Node<I, O> = |id, parts, strategy| => {
+  let input = step(identity<I>(str(id, ".input")))
+  let result = step(identity<O>(str(id, ".result")))
+  let from = concat([input], parts)
+  let to = concat(parts, [result])
+  let ids = map(|node| => node.id, concat(from, [result]))
+  if is_empty(parts) then fail([str(id, " needs at least one step")]) else {
+    if not(count(distinct(ids)) == count(ids)) then {
+      fail([str(id, " needs distinct step and boundary names: ", joined(", ", ids))])
+    } else {
+      let edges = strategy(from, to)
+      let started = reached(map(|e| => Link {from: e.from.id, to: e.to.id}, edges), [input.id])
+      let ending = reached(map(|e| => Link {from: e.to.id, to: e.from.id}, edges), [result.id])
+      let problems = concat(
+        left_out("step", "cannot be reached from the input", ids, started),
+        left_out("step", "has no path to the result", ids, ending),
+      )
+      if is_empty(problems) then assemble<I, O>(id, parts, edges, result) else fail(problems)
+    }
+  }
+}
+
+// The temporary input passes its value through. Following those paths to the
+// first actors gives the new input leaves. A path can also reach the result
+// without touching an actor, e.g. one alternative of a nested branch.
+let assemble<I, O>: fn(String, List<StoredNode>, List<Edge>, StoredNode) -> Node<I, O> =
+  |id, parts, edges, result| => {
+    let feeds = Feeds {edges: group_by(|e| => e.to.id, edges), after: []}
+    let entered = flat_map(|e| => {
+      let given = onward(comes_from(feeds, e), [Flow {steps: e.steps}])
+      toward(given.through, e.input)
+    }, edges)
+    let routes = flat_map(|e| => connect(comes_from(feeds, e), e.steps, e.input), edges)
+    let made = combined<I, O>(id, parts, routes, boundary(entered, []), port_of(gives(feeds, result)))
+    if is_empty(made.nodes) then made else named(id, made)
+  }

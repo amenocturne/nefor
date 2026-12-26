@@ -1,0 +1,32 @@
+// Compile this entry with the MAG core and nefor module roots.
+import core.types.{Either, Option}
+import nefor.artifact.{workflow_program}
+import nefor.basics.{==}
+import nefor.graph.{single}
+import nefor.loop.{repeat}
+import nefor.preview.{lines, topology}
+import nefor.workflow.{>>>, &&&, Node, fanout, source}
+
+let a = source("a", 1)
+let d = fanout("d", a, source("b", 2))
+let e = fanout("e", d, source("c", 3))
+let program = workflow_program(e).program
+let check: Node<Int, Either<Int, String>> =
+  single("check", "nefor.factory.stub", [], (), "in", "out")
+let retry = a >>> repeat("retry", Option.Some(2), check)
+
+let expect: fn(List<String>, List<String>) -> List<String> = |got, wanted| =>
+  if got == wanted then got else fail([str("expected ", canonical(wanted), ", got ", canonical(got))])
+
+artifact([
+  expect(lines(program, []), ["start → a · b · c", "a → result", "b → result", "c → result"]),
+  expect(lines(program, [["e", "d"]]), ["start → d · c", "d → result", "c → result"]),
+  expect(lines(workflow_program(a &&& a).program, []), ["start → a", "a → result"]),
+  expect(topology(workflow_program(retry).program, []), [
+    "start → a", "a → check", "check → retry.repeat", "retry.repeat → ↩ check · result",
+  ]),
+  expect(lines(workflow_program(retry).program, []), [
+    "start → a", "a → check", "check → retry.repeat",
+    "retry.repeat → ↩ check (Again) · result (Over)",
+  ]),
+])

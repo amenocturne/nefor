@@ -1,0 +1,114 @@
+// A separate view of a workflow. preview(workflow, []) shows the steps that do
+// work. Name a group by its path to see it as one step too. The executable keeps
+// every path, including those an agent uses for its working folder.
+import core.map.{}
+import nefor.artifact.{workflow_program}
+import nefor.basics.{==, and, any, contains, distinct, flatten, is_empty, joined}
+import nefor.graph.{Node, actor_of}
+import nefor.graph.taken.{choices_of}
+import nefor.mag.{LogicalNode, Program, ProgramEnvelope, StoredPort, Transform}
+
+type Path = List<String>
+type Preview {executable: ProgramEnvelope, preview: List<String>}
+
+let preview<O>: fn(Node<Unit, O>, List<Path>) -> Artifact = |workflow, groups| => {
+  let executable = workflow_program(workflow)
+  artifact(Preview {executable: executable, preview: topology(executable.program, groups)})
+}
+
+// A node with its own actors, such as an agent, includes the steps inside it.
+// Among the other groups only those chosen by the author stay together.
+type Home {actor: String, path: Path}
+let homes: fn(List<LogicalNode>, List<Path>) -> List<Home> = |nodes, groups| => {
+  let paths = map(|node| => node.path, nodes)
+  let missing = filter(|group| => not(contains(paths, group)), groups)
+  let shown = filter(|node| => or(not(is_empty(node.members)), contains(groups, node.path)), nodes)
+  if not(is_empty(missing)) then fail([str("unknown groups: ", canonical(missing))]) else {
+    flat_map(|node| => {
+      let parent = fold(|path, other| => if under(other.path, path) then other.path else path, node.path, shown)
+      map(|actor| => Home {actor: actor, path: parent}, node.members)
+    }, shown)
+  }
+}
+
+let under: fn(Path, Path) -> Bool = |parent, path| => parent == flat_map(
+  |part| => part,
+  indexed_map(|i, name| => if int_gt(count(parent), i) then [name] else [], path),
+)
+
+let last: fn(Path) -> String = |path| => fold(|_, name| => name, "", path)
+
+// Keep the whole name where dropping the parents would conflate two steps.
+let label: fn(List<Path>, Path) -> String = |paths, path| => {
+  let same = filter(|other| => last(other) == last(path), paths)
+  if int_gt(count(same), 1) then joined("/", path) else last(path)
+}
+
+// [] on the left starts the workflow; [] on the right is its result.
+type Arrow {from: Path, to: Path, via: List<String>}
+// An unpack can discard a value packed by an earlier step. Use the same
+// test as graph validation so those impossible routes never show up.
+let arrow: fn(Path, Path, List<Transform>) -> List<Arrow> = |from, to, steps| =>
+  map(|choices| => Arrow {from: from, to: to, via: map(|choice| => match choice {
+    case Constructor(name) => name,
+    case Part(index) => str("part ", index),
+  }, choices)}, choices_of(steps))
+
+let arrows: fn(Program, List<Home>) -> List<Arrow> = |program, homes_| => {
+  let by_actor = group_by(|home| => home.actor, homes_)
+  let at: fn(StoredPort) -> Path = |port| => first(core.map.get(by_actor, actor_of(port))).path
+  distinct(flatten([
+    flat_map(|message| => arrow([], at(message.to), message.transforms), program.messages),
+    flat_map(|route| => {
+      let from = at(route.from)
+      let to = at(route.to)
+      if and(from == to, not(actor_of(route.from) == actor_of(route.to))) then [] else {
+        arrow(from, to, route.transforms)
+      }
+    }, program.routes),
+    flat_map(|leaf| => arrow(at(leaf.port), [], leaf.steps), program.result.leaves),
+    flat_map(|way| => arrow([], [], way.steps), program.result.through),
+  ]))
+}
+
+// Prefer steps whose predecessors are all shown. In a cycle take a step that
+// already has an incoming arrow from outside. Each round consumes one step.
+type Order {seen: List<Path>, rest: List<Path>}
+let ordered: fn(List<Path>, List<Arrow>) -> List<Path> = |paths, edges| => {
+  let next: fn(Order, Path) -> Order = |order, _| => {
+    let incoming = filter(|edge| => contains(order.rest, edge.from), edges)
+    let ready = filter(|path| => not(any(|edge| => edge.to == path, incoming)), order.rest)
+    let reached = filter(|path| => any(
+      |edge| => and(edge.to == path, contains(order.seen, edge.from)), edges,
+    ), order.rest)
+    let path = first(concat(ready, concat(reached, order.rest)))
+    Order {seen: concat(order.seen, [path]), rest: filter(|other| => not(other == path), order.rest)}
+  }
+  fold(next, Order {seen: [[]], rest: paths}, paths).seen
+}
+
+// The preview shows each destination once. Use lines to inspect which
+// constructors and tuple parts choose each route.
+let topology: fn(Program, List<Path>) -> List<String> = |program, groups| => render(program, groups, false)
+let lines: fn(Program, List<Path>) -> List<String> = |program, groups| => render(program, groups, true)
+
+let render: fn(Program, List<Path>, Bool) -> List<String> = |program, groups, details| => {
+  let all = homes(program.nodes, groups)
+  let paths = distinct(map(|home| => home.path, all))
+  let edges = arrows(program, all)
+  let order = ordered(paths, edges)
+  indexed_map(|index, path| => {
+    let name = if is_empty(path) then "start" else label(paths, path)
+    let earlier = flat_map(|part| => part, indexed_map(
+      |i, p| => if int_gt(i, index) then [] else [p], order,
+    ))
+    let target: fn(Arrow) -> String = |edge| => {
+      let result = if is_empty(edge.to) then "result" else {
+        str(if contains(earlier, edge.to) then "↩ " else "", label(paths, edge.to))
+      }
+      if or(not(details), is_empty(edge.via)) then result else str(result, " (", joined(", ", edge.via), ")")
+    }
+    let out = filter(|edge| => edge.from == path, edges)
+    if is_empty(out) then name else str(name, " → ", joined(" · ", distinct(map(target, out))))
+  }, order)
+}

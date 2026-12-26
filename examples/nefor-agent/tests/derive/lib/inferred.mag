@@ -1,0 +1,14 @@
+// Pick a consumer by the type it accepts. A node can be placed before its
+// producer here. The types still send only an approval to the script.
+import nefor.{>>>, Node}
+import nefor.derive.{derive, step}
+import review.{Report, UserPrompt, checks, implementer, reviewer, retry, user}
+
+let run: fn(Int) -> Node<Unit, Report> = |limit| => user >>> derive<UserPrompt, Report>("work", [
+  step(implementer),
+  step(reviewer),
+  step(checks),
+  step(retry(limit)),
+])
+
+let workflow = run(3)

@@ -1,0 +1,3 @@
+import inferred.{workflow}
+import nefor.{compile_graph}
+compile_graph(workflow)

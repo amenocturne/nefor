@@ -10,12 +10,16 @@ import nefor.mag.{
 }
 
 // The workflow from Unit to the node's output.
-let compile_graph<O>: fn(Node<Unit, O>) -> Artifact = |workflow| => {
+let compile_graph<O>: fn(Node<Unit, O>) -> Artifact = |workflow| => artifact(workflow_program(workflow))
+
+let workflow_program<O>: fn(Node<Unit, O>) -> ProgramEnvelope = |workflow| => {
   let result = output<O>(str(workflow.id, " result"))
-  compile(|_| => graph_of([edge(workflow, result)]))
+  checked_program(|_| => graph_of([edge(workflow, result)]))
 }
 
-let compile: fn(fn(Graph) -> Graph) -> Artifact = |build| => {
+let compile: fn(fn(Graph) -> Graph) -> Artifact = |build| => artifact(checked_program(build))
+
+let checked_program: fn(fn(Graph) -> Graph) -> ProgramEnvelope = |build| => {
   let built = build(graph_of([]))
   let graph = flat(sound(graph_problems(built), built))
   let starts = map(
@@ -27,7 +31,7 @@ let compile: fn(fn(Graph) -> Graph) -> Artifact = |build| => {
     |_| => wiring_problems(graph.actors, graph.routes, starts, graph.result),
   ])
   let checked = sound(problems, graph)
-  artifact(ProgramEnvelope {
+  ProgramEnvelope {
     format: "nefor.mag",
     version: 5,
     program: Program {
@@ -37,7 +41,7 @@ let compile: fn(fn(Graph) -> Graph) -> Artifact = |build| => {
       nodes: checked.nodes,
       result: result_of(checked.result),
     },
-  })
+  }
 }
 
 let sound<T>: fn(List<String>, T) -> T = |problems, value| =>

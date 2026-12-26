@@ -266,6 +266,29 @@ async fn shipped_mag_corpus_compiles_with_runtime_contracts() {
     ];
     let fixture_root = root.join("plugins/mag/tests/fixtures/invalid");
     let book_root = root.join("mag/examples");
+    // These programs use a fixture node supplied by the test stage, or
+    // produce a preview instead of an executable. Compile them as MAG data.
+    let derive = example.join("tests/derive");
+    let derive_lib = derive.join("lib");
+    let preview = root.join("plugins/mag/tests/fixtures/preview");
+    let mut offline_roots = module_roots.clone();
+    offline_roots.push(derive_lib.clone());
+    let mut offline_files = mag_files(&derive);
+    offline_files.extend(mag_files(&preview));
+    for path in &offline_files {
+        if path.starts_with(&derive_lib) {
+            continue;
+        }
+        let source = fs::read_to_string(path).unwrap();
+        let request = mag::CompileRequest {
+            source: &source,
+            source_dir: path.parent().unwrap(),
+            module_roots: &offline_roots,
+            inputs: json!({"answer_corrections": 5, "agents_compact": false}),
+            options: mag::CompilerOptions::default(),
+        };
+        mag::compile(request, None).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    }
     let all_mag = mag_files(&root);
     let libraries = mag_files(&lib_root);
     let config_libraries = mag_files(&config_lib_root);
@@ -284,7 +307,7 @@ async fn shipped_mag_corpus_compiles_with_runtime_contracts() {
             test_programs.extend(
                 mag_files(&tests)
                     .into_iter()
-                    .filter(|path| !path.starts_with(&fixture_root)),
+                    .filter(|path| !path.starts_with(&fixture_root) && !path.starts_with(&preview)),
             );
         }
     }
@@ -292,6 +315,7 @@ async fn shipped_mag_corpus_compiles_with_runtime_contracts() {
         .iter()
         .filter(|path| {
             path.starts_with(&example)
+                && !path.starts_with(&derive)
                 && !path.starts_with(&lib_root)
                 && !config_libraries.contains(path)
         })
@@ -302,6 +326,7 @@ async fn shipped_mag_corpus_compiles_with_runtime_contracts() {
         .iter()
         .filter(|path| {
             !libraries.contains(path)
+                && !offline_files.contains(path)
                 && !config_libraries.contains(path)
                 && !fixtures.contains(path)
                 && !book_examples.contains(path)

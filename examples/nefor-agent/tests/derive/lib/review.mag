@@ -1,0 +1,78 @@
+// The same four steps for each way of writing the workflow. Only the test stage
+// supplies the models, the shell's answer and the small phase adapter.
+import core.types.{Either, Option, Result}
+import nefor.{
+  &&&, >>>, AgentConfig, AgentError, Compaction, FixedModel, Model, Node, ProcessResult,
+  ShellScriptParams, TextAnswer, Timeout, ToolApprovalPolicy, Toolset, agent, branch,
+  by_exit_code, exit, identity, node_named, on, script, source, wrap
+}
+import nefor.graph.{single}
+import nefor.loop.{counter}
+
+type UserPrompt {task: String}
+type Feedback = Objection(String) | ChecksFailed(ProcessResult)
+type Work = Task(UserPrompt) | Revise(Feedback) | Reflect(Feedback)
+type Report = Done(ProcessResult) | Stuck(TextAnswer) | AgentFailed(AgentError)
+type Implemented = Submitted(TextAnswer) | Finished(Report)
+type Review = Approved(Unit) | Changes(String)
+type Reviewed = Approved(Unit) | Rejected(Feedback) | Failed(Report)
+type Exit = Passed(ProcessResult) | Failed(ProcessResult)
+type Checked = Passed(Report) | Failed(Feedback)
+
+let user = source("user", UserPrompt {task: "Add a quiet option."})
+
+let config: fn(String) -> AgentConfig = |system| => AgentConfig {
+  model: Model.Fixed(FixedModel {
+    provider: "mock-provider", model: "mock-model", reasoning_effort: Option.None,
+  }),
+  role: Option.None, system: system, corrections: 1, compaction: Compaction.Never,
+  toolset: Toolset {policy: ToolApprovalPolicy.Default, tools: []},
+}
+
+// A task, a revision and a final explanation all reach the same model with
+// its history. Pair the reply with the request that prompted it. The adapter
+// routes the answer to Reflect to Stuck, regardless of what the model says.
+let worker = agent<Work, TextAnswer>("implementer", config(
+  str(
+    "Implement Task, revise on feedback. On Reflect, stop without making changes. ",
+    "Explain what blocks progress, which attempts failed and what assumption to reconsider ",
+    "or simpler approach to try.",
+  ),
+))
+let phase: Node<(Work, Result<AgentError, TextAnswer>), Implemented> =
+  single("phase", "nefor.factory.stub", [], (), "stub.In", "stub.Out")
+let implementer: Node<Work, Implemented> =
+  node_named("implement", (identity<Work>("request") &&& worker) >>> phase)
+
+let reviewer: Node<TextAnswer, Reviewed> =
+  agent<TextAnswer, Review>("reviewer", config("Review the patch. Approve or explain the changes needed.")) >>>
+    branch("answer", [
+      on("Error", wrap<AgentError, Report>("AgentFailed") >>> wrap("Failed")),
+      on("Ok", branch<Review, Reviewed>("review", [
+        on("Approved", wrap<Unit, Reviewed>("Approved")),
+        on("Changes", wrap<String, Feedback>("Objection") >>> wrap("Rejected")),
+      ])),
+    ])
+
+let command = script("checks", ShellScriptParams {
+  script: "cargo test", cwd: ".", timeout: Timeout.Minutes(20),
+})
+let verdict = by_exit_code<Exit>("exit", [exit(0, "Passed")], "Failed")
+let outcome: Node<Exit, Checked> = branch("status", [
+  on("Passed", wrap<ProcessResult, Report>("Done") >>> wrap("Passed")),
+  on("Failed", wrap<ProcessResult, Feedback>("ChecksFailed") >>> wrap("Failed")),
+])
+let checks = node_named("test", command >>> verdict >>> outcome)
+
+// Only failed attempts reach this counter, as Left(feedback). The counter
+// returns Again(feedback), or Over(Left(feedback)) when its budget runs out.
+let retry: fn(Int) -> Node<Feedback, Work> = |limit| => node_named("retry",
+  wrap<Feedback, Either<Feedback, Feedback>>("Left") >>> counter<Feedback, Feedback>("retry", limit) >>>
+    branch("budget", [
+      on("Again", wrap<Feedback, Work>("Revise")),
+      on("Over", branch<Either<Feedback, Feedback>, Work>("spent", [
+        on("Left", wrap<Feedback, Work>("Reflect")),
+        on("Right", wrap<Feedback, Work>("Reflect")),
+      ])),
+    ]),
+)

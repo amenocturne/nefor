@@ -3,6 +3,9 @@ use serde_json::{json, Value};
 use crate::program::{answer, compile, inputs, module_roots, Event, Mag};
 use crate::stage::{mag, Stage};
 
+#[path = "derivation.rs"]
+mod derivation;
+
 fn part<'a>(program: &'a Value, field: &str) -> &'a [Value] {
     program["program"][field].as_array().unwrap()
 }
