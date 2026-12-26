@@ -73,7 +73,7 @@ local function start()
     local all = {}
     for _, frame in ipairs(frames) do
       if frame.type == "turn_finished" then
-        all[#all + 1] = ("%s %s %s"):format(frame.request_id, frame.status, frame.answer or frame.error.code)
+        all[#all + 1] = ("%s %s %s"):format(table.concat(frame.request_ids, "+"), frame.status, frame.answer or frame.error.code)
       end
     end
     return table.concat(all, ", ")
@@ -117,6 +117,24 @@ do -- what the caller asks for goes to the bus as the keys and commands of the c
   assert(run.last().type == "projection" and run.last().state.content == "something")
 end
 
+do -- The lead can read several submissions in the same turn.
+  local run = start()
+  run.control("z", "prompt", "first")
+  run.control("a", "prompt", "second")
+  run.starts()
+  run.asks("a", "z")
+  run.answers("Yes.")
+  run.ends("Final")
+  assert(run.finished() == "z+a success Yes.", run.finished())
+  run.control("b", "prompt", "a different question")
+  run.starts()
+  run.asks("b")
+  run.answers("Yes.")
+  run.ends("Final")
+  assert(run.finished() == "z+a success Yes., b success Yes.")
+  assert(run.has_failed() == false)
+end
+
 do -- a prompt is answered when the lead has read it, and then has nothing more to do
   local run = start()
   run.control("a", "prompt", "hello")
@@ -150,14 +168,15 @@ do -- a turn that couldn't finish counts, also when the lead went on after that
   local run = start()
   run.control("a", "prompt", "hello")
   run.starts()
-  run.asks("a")
+  run.control("z", "prompt", "and this")
+  run.asks("a", "z")
   run.ends("Failed", { workflows = 1 })
   assert(run.finished() == "")
   run.starts()
   run.asks()
   run.answers("All is well.")
   run.ends("Final")
-  assert(run.finished() == "a error All is well." and run.last().error.message == "no luck")
+  assert(run.finished() == "a+z error All is well." and run.last().error.message == "no luck")
   run.control("b", "prompt", "again")
   run.starts()
   run.asks("b")
@@ -172,11 +191,12 @@ do -- a cancelled turn is no failure. What the lead had not read is cancelled wi
   run.control("a", "prompt", "hello")
   run.starts()
   run.asks("a")
+  run.answers("Working.")
   run.control("b", "prompt", "and this")
   run.control("c", "cancel")
   assert(run.finished() == "b interrupted interrupted")
   run.ends("Cancelled")
-  assert(run.finished() == "b interrupted interrupted, a interrupted interrupted")
+  assert(run.finished() == "b interrupted interrupted, a interrupted Working.")
   -- Only a workflow is left. Its end begins no turn.
   run.control("d", "prompt", "start one")
   run.starts()

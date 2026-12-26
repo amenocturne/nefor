@@ -247,7 +247,11 @@ impl Session<'_> {
                 }
             }
             (Some("turn_finished"), Phase::Live)
-                if self.options.one_shot && event["request_id"] == self.request_id(1) =>
+                if self.options.one_shot
+                    && event["request_ids"].as_array().is_some_and(|ids| {
+                        let first = self.request_id(1);
+                        ids.iter().any(|id| id == &first)
+                    }) =>
             {
                 let has_failed = event["status"] != "success";
                 self.stop(has_failed.into()).await?;

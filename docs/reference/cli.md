@@ -54,8 +54,12 @@ larger than the events. The example agent reports a
 successful turn as, for example:
 
 ```json
-{"type":"turn_finished","request_id":"exec-4211-1766600000000000000-1","session_id":"…","status":"success","answer":"Hello"}
+{"type":"turn_finished","request_ids":["exec-4211-1766600000000000000-1"],"session_id":"…","status":"success","answer":"Hello"}
 ```
+
+When the lead reads several prompts together, it gives one answer. The
+`request_ids` array lists those prompts in submission order, even for
+a single prompt. The control socket sends the same event.
 
 It comes when no turn runs any more and no workflow of the lead does. If one of
 the turns until then failed, `status` is `error` and `error` says why, also when

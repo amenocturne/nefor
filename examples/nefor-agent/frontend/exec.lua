@@ -26,7 +26,8 @@ local INTERRUPTED = { code = "interrupted", message = "The turn was interrupted"
 
 function M.new(opts)
   local phase = "opening"
-  local prompts = {} -- those without an answer: "sent", and "read" once the lead has it
+  local prompts = {} -- unanswered IDs in submission order
+  local state = {}   -- "sent", and "read" once the lead has it
   local send, publish, snapshot, flush, session_id
 
   -- What is known of the lead.
@@ -50,15 +51,27 @@ function M.new(opts)
 
   -- `error` is why there is no good answer.
   local function finish(which, status, error)
-    for id, state in pairs(prompts) do
-      if which == "all" or state == which then
-        prompts[id] = nil
-        send { type = "turn_finished", request_id = id, session_id = session_id, status = status,
-          answer = (status == "success" or answer ~= "") and answer or nil, error = error }
+    local ids, waiting = {}, {}
+    for _, id in ipairs(prompts) do
+      if state[id] == which then
+        ids[#ids + 1], state[id] = id, nil
+      else
+        waiting[#waiting + 1] = id
       end
+    end
+    prompts = waiting
+    if #ids > 0 then
+      send { type = "turn_finished", request_ids = ids, session_id = session_id, status = status,
+        answer = which == "read" and (status == "success" or answer ~= "") and answer or nil, error = error }
     end
     if which ~= "sent" then answer = "" end
     drain()
+  end
+
+  -- Unread prompts share the reason for stopping, never the lead's last answer.
+  local function finish_all(status, error)
+    finish("sent", status, error)
+    finish("read", status, error)
   end
 
   local function finish_if_done()
@@ -74,7 +87,7 @@ function M.new(opts)
       stopping = true
       finish("sent", "interrupted", INTERRUPTED)
     else
-      finish("all", "interrupted", INTERRUPTED)
+      finish_all("interrupted", INTERRUPTED)
     end
   end
 
@@ -84,7 +97,7 @@ function M.new(opts)
     if message.conversation_id ~= conversation_id then return end
     for _, said in ipairs(message.messages) do
       for _, id in ipairs(said.submission_ids or {}) do
-        if prompts[id] then prompts[id] = "read" end
+        if state[id] then state[id] = "read" end
       end
     end
   end
@@ -118,7 +131,7 @@ function M.new(opts)
     [lead.ended.kind] = function(body)
       has_ended, has_failed = true, true
       if phase == "opening" then report_error("The lead has ended", body.message) end
-      finish("all", "error", { code = "lead_ended", message = body.message })
+      finish_all("error", { code = "lead_ended", message = body.message })
     end,
 
     [chat.error_appended.kind] = function(body) report_error(body.title, body.message) end,
@@ -156,7 +169,7 @@ function M.new(opts)
     elseif frame.type == "control" then
       local control, id = frame.control, frame.request_id
       if control.type == "prompt" then
-        prompts[id] = "sent"
+        prompts[#prompts + 1], state[id] = id, "sent"
         publish(chat.submitted { submission_id = id, text = control.text })
       elseif control.type == "steer" then
         publish(chat.nudged { text = control.text })
@@ -211,7 +224,7 @@ function M.new(opts)
     if phase == "closed" then return end
     phase = "closed"
     if not next(prompts) then return fail(message) end
-    finish("all", "error", { code = code, message = message })
+    finish_all("error", { code = code, message = message })
     opts.shutdown.stop(1)
   end
 

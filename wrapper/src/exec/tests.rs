@@ -120,11 +120,11 @@ async fn one_signal_during_a_one_shot_flush_lets_it_finish() {
         let prompt = config.hear().await;
         // An answer to something else doesn't end it.
         config
-            .say(json!({"type": "turn_finished", "request_id": "another", "status": "error"}))
+            .say(json!({"type": "turn_finished", "request_ids": ["another"], "status": "error"}))
             .await;
         let id = &prompt["request_id"];
         config
-            .say(json!({"type": "turn_finished", "request_id": id, "status": "success", "answer": "hi"}))
+            .say(json!({"type": "turn_finished", "request_ids": [id], "status": "success", "answer": "hi"}))
             .await;
         assert_eq!(config.hear().await, json!({"type": "shutdown"}));
         signals.send(130).unwrap();

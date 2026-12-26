@@ -30,7 +30,7 @@ fn bad_input_and_a_failed_turn_do_not_end_it() {
     running.tell(json!({"type": "prompt", "text": "hello?"}));
     let answered = running.next_turn();
     assert_eq!(answered["answer"], "better now");
-    assert_ne!(answered["request_id"], failed["request_id"]);
+    assert_ne!(answered["request_ids"], failed["request_ids"]);
     running.tell(json!({"type": "stop"}));
     let seen = running.ends();
     assert_eq!(seen.code(), Some(1), "{seen:?}");
@@ -86,7 +86,7 @@ fn a_socket_shows_the_conversation_and_takes_prompts() {
     let (mut socket, mut events) = connect();
     writeln!(socket, "{}", json!({"type": "prompt", "text": "again"})).unwrap();
     let second = hear(&mut events, &mut String::new(), "turn_finished");
-    assert_ne!(second["request_id"], first["request_id"]);
+    assert_ne!(second["request_ids"], first["request_ids"]);
     assert_eq!(running.next_turn(), second);
     writeln!(socket, "{}", json!({"type": "stop"})).unwrap();
     assert_eq!(running.ends().code(), Some(0));
@@ -126,4 +126,60 @@ fn it_shows_what_the_commands_of_the_chat_say() {
     running.tell(json!({"type": "stop"}));
     let seen = running.ends();
     assert_eq!(seen.code(), Some(0), "{seen:?}");
+}
+
+/// Queue two prompts while the first answer is held. Equal answers to different turns
+/// must both reach stdout, while the combined answer only appears once.
+#[test]
+fn prompts_read_together_get_one_answer() {
+    if deadline::supervise() {
+        return;
+    }
+    let nefor = Nefor::new(
+        r#"local mock = require("libs.mock-provider")
+        return { respond = function(request)
+          local question = request.messages[#request.messages].content
+          if question == "first" then
+            assert(io.open("asked", "w")):write("ready\n"):close()
+            while not io.open("release", "r") do mock.sleep(10) end
+          else
+            assert(question == "second\nthird", question)
+          end
+          return mock.text("same")
+        end }"#,
+    );
+    nefor.hook(
+        r#"return function(phase, value)
+          if phase == "session-opening" then
+            nefor.bus.on_event("chat.input.submit", function(entry)
+              local body = nefor.json.decode(entry.payload).body
+              assert(io.open("ids", "a")):write(body.submission_id, "\n"):close()
+              if body.text == "third" then assert(io.open("release", "w")):close() end
+            end)
+          end
+          return value
+        end"#,
+    );
+    let running = nefor.start(&["--control-socket", "control", "first"]);
+    nefor.wait_for_line("asked");
+    env::set_current_dir(nefor.folder()).unwrap();
+    let mut socket = UnixStream::connect("control").unwrap();
+    let mut events = BufReader::new(socket.try_clone().unwrap());
+    let mut next = |text| hear(&mut events, &mut String::new(), text);
+    next("projection");
+    for text in ["second", "third"] {
+        writeln!(socket, "{}", json!({"type": "prompt", "text": text})).unwrap();
+    }
+    let first = next("turn_finished");
+    let both = next("turn_finished");
+    let submitted = nefor.read("ids");
+    let ids: Vec<_> = submitted.lines().collect();
+    assert_eq!(ids.len(), 3);
+    assert_eq!(first["request_ids"], json!([ids[0]]));
+    assert_eq!(both["request_ids"], json!([ids[1], ids[2]]));
+    assert_eq!(both["answer"], "same");
+    writeln!(socket, "{}", json!({"type": "stop"})).unwrap();
+    let seen = running.ends();
+    assert_eq!(seen.code(), Some(0), "{seen:?}");
+    assert_eq!(seen.stdout, "same\nsame\n");
 }
