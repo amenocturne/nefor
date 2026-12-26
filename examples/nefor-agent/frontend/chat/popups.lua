@@ -74,11 +74,9 @@ keys.info, keys.warning, keys.error = message_key, message_key, message_key
 function views.tool_permission(_state, popup)
   return {
     title = " permission requested · " .. popup.tool, style = STYLE.popup_warn, width = 60, height = 50,
-    children = {
-      -- Above what can be long, so that it is always in sight.
-      text("A / Enter permit · D / Esc deny", STYLE.status_warn, "word"),
-      text(popup.body, nil, "word"),
-    },
+    min_width = 60, min_height = 18,
+    children = { text(popup.body, nil, "word") },
+    footer = text("A / Enter permit · D / Esc deny", STYLE.status_warn, "word"),
   }
 end
 

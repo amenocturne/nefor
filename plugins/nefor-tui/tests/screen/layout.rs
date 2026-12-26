@@ -98,6 +98,31 @@ fn anchored_places_its_child() {
 }
 
 #[test]
+fn sidebar_and_popup_resize_without_replacing_the_view() {
+    let side =
+        json!({"kind": "constrained", "max_width": 8, "max_width_percent": 40, "child": fill("s")});
+    let mut screen = Screen::with(20, 1, row([expanded(1, fill("c")), side]));
+    let wide = screen.shown();
+    assert_eq!(wide, "ccccccccccccssssssss");
+    screen.resize(10, 1);
+    assert_eq!(screen.shown(), "ccccccssss");
+    screen.resize(20, 1);
+    assert_eq!(screen.shown(), wide);
+
+    let size = json!({"width": {"percent": 50}, "height": {"percent": 50},
+        "min_width": 6, "min_height": 2});
+    let mut screen = Screen::with(16, 6, anchored("center", size, fill("x")));
+    let wide = screen.shown();
+    assert_eq!(wide, "\n    xxxxxxxx\n    xxxxxxxx\n    xxxxxxxx");
+    screen.resize(8, 3);
+    assert_eq!(screen.shown(), " xxxxxx\n xxxxxx");
+    screen.resize(4, 1);
+    assert_eq!(screen.shown(), "xxxx");
+    screen.resize(16, 6);
+    assert_eq!(screen.shown(), wide);
+}
+
+#[test]
 fn a_popup_hides_what_is_in_its_rectangle() {
     let behind = text("aaaaaaaaaa\nbbbbbbbbbb\ncccccccccc");
     let over = |popup| shown(10, 3, json!({"kind": "stack", "children": [behind, popup]}));

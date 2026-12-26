@@ -177,8 +177,8 @@ function M.view(state)
   if #rows == 0 then add(nothing_running(state, now_ms)) end
 
   return tui.constrained {
-    min_width = 28,
     max_width = 36,
+    max_width_percent = 40,
     child = tui.scrollable {
       key = "sidebar",
       child = tui.padding { top = 1, right = 1, bottom = 1, left = 1, child = tui.column { children = lines } },

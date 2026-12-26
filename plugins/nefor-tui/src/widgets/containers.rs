@@ -26,6 +26,8 @@ pub(crate) struct Constrained {
     #[serde(default)]
     min_width: usize,
     max_width: Option<usize>,
+    /// Also leave room for siblings when the available width shrinks.
+    max_width_percent: Option<usize>,
     max_height: Option<usize>,
     pub(crate) child: Box<Node>,
 }
@@ -61,8 +63,11 @@ impl Padding {
 
 impl Constrained {
     pub(crate) fn lay_out(&mut self, limits: Limits) -> Size {
+        let available = self.max_width_percent.map_or(limits.max.width, |percent| {
+            limits.max.width * percent.min(100) / 100
+        });
         let max = limits.max.min(Size {
-            width: self.max_width.unwrap_or(usize::MAX),
+            width: available.min(self.max_width.unwrap_or(usize::MAX)),
             height: self.max_height.unwrap_or(usize::MAX),
         });
         // The view may ask for more than there is.

@@ -21,6 +21,8 @@
     { "match": "(?s)(?:\\[thinking.*● [0-9]+[smhd] lead |● [0-9]+[smhd] lead .*\\[thinking)" },
     { "enter": "Next turn please" },
     { "match": "(?s)\\[thinking[^\\n]*\\n.*?│Next turn please[^\\n]*\\n[^\\n]*\\n[^\\n]*╭" },
+    { "resize": [36, 10] },
+    { "see": "Next turn please" },
     { "resize": [182, 72] },
     { "match": "(?s)Original turn finished without follow-up.*Queued follow-up answered in a new turn" },
     { "match": "(?s)(?:Queued follow-up answered in a new turn.*tok/s.*○ idle lead|○ idle lead.*Queued follow-up answered in a new turn.*tok/s)" },
