@@ -33,13 +33,9 @@ local nefor_folder = checkout or download()
 
 package.path = nefor_folder .. "/plugins/nefor-pm/lua/?/init.lua;" .. package.path
 
--- And now it gets the rest.
+-- OpenAI lives in the same checkout. nefor-pm puts its Lua where `require` looks.
 assert(require("nefor-pm").setup {
-  {
-    github, ref = commit, folder = "plugins/openai",
-    dev = checkout,
-    build = { "cargo", "build", "--release", "--package", "openai-provider" },
-  },
+  { github, ref = commit, folder = "plugins/openai", dev = checkout },
 })
 
 -- Nothing in nefor knows about nefor-pm. Don't like it? Write your own.

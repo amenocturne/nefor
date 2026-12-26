@@ -6,7 +6,13 @@
 require("plugins") -- gets it, if it isn't here yet
 local openai = require("openai")
 
+-- Git brings the Lua. The program comes with nefor, beside the engine.
+local programs = assert(nefor.engine.executable()):match("^(.*)/")
+local provider = programs .. "/openai-provider"
+assert(nefor.fs.is_executable(provider), "There is no program " .. provider)
+
 local model = openai.start {
+  program = provider,
   base_url = "http://localhost:11434/v1", -- Ollama; any service that speaks OpenAI's protocol will do
   model = nefor.runtime.argv[2] or "gemma3",
 }
