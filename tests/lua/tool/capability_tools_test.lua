@@ -1,6 +1,7 @@
 -- The way of a call to a file or a command: from the gate or from MAG, through
 -- the actions, to a line for the program that does it, and back.
-local tools = require("libs.compositors.tools")
+package.path = _repo_root .. "/plugins/basic-tools/lua/?/init.lua;" .. package.path
+local file_tools = require("runtime.files")
 local new_gate = require("libs.compositors.gate").new
 local private_bodies = require("libs.private-bodies")
 local action = require("nefor.action_protocol")
@@ -81,7 +82,7 @@ local function fresh(options, action_options, starting)
       return "denied", "the destination is not scratch.txt"
     end }
   for key, value in pairs(options or {}) do settings[key] = value end
-  basic = tools.basic_actor_spec(settings)
+  basic = file_tools(settings)
   actors[1] = actions
   files = start(basic)
   says("tool-gate", { kind = "tool-gate.hello" })
@@ -103,7 +104,7 @@ local SLEEP = { script = "sleep 9", cwd = ".", timeout = NO_TIMEOUT }
 -- === Settings, and what is offered ===
 
 do -- a config has to say what a write means
-  local ok, problem = pcall(tools.basic_actor_spec, { gate = "tool-gate", binary = "/bin/basic-tools", limits = { result_bytes = 1 },
+  local ok, problem = pcall(file_tools, { gate = "tool-gate", binary = "/bin/basic-tools", limits = { result_bytes = 1 },
     actions = new_actions { name = "actions" } })
   assert(not ok)
   has(problem, "`write_file`: approval.Default.decide is not defined")

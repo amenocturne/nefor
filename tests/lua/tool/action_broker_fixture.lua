@@ -1,5 +1,6 @@
 local root = assert(os.getenv("FIXTURE_ROOT"))
-package.path = root .. "/lua/?.lua;" .. root .. "/lua/?/init.lua;"
+package.path = root .. "/examples/nefor-agent/?.lua;" .. root .. "/examples/nefor-agent/?/init.lua;"
+  .. root .. "/plugins/basic-tools/lua/?/init.lua;" .. root .. "/lua/?.lua;" .. root .. "/lua/?/init.lua;"
   .. package.path
 local runtime = require("core.actor")
 local sessions = assert(require("libs.sessions").new { root = nefor.fs.data_root() .. "/sessions" })
@@ -10,7 +11,7 @@ local event = require("core.event")
 
 local advertised = 0
 local actions = require("libs.actions.actor").new { name = "actions" }
-local adapter = require("libs.compositors.tools").basic_actor_spec {
+local adapter = require("runtime.files") {
   binary = "/bin/sh", actions = actions, gate = "gate", limits = { result_bytes = 1024 }, decide_write = "safe",
 }
 adapter.command = { "/bin/sh", "-c", [=[

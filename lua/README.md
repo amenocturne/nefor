@@ -53,7 +53,6 @@ Tools and their approval:
 | Module | What it does |
 | --- | --- |
 | [`libs.tool`](libs/tool/init.lua) | Makes a tool. |
-| [`libs.basic-tools`](libs/basic-tools/init.lua) | `read_file`, `read_image`, `write_file`. |
 | [`libs.read-only-tools`](libs/read-only-tools/init.lua) | Finds instruction files such as `AGENTS.md`, and loads skills. |
 | [`libs.instruction-files`](libs/instruction-files/init.lua) | The search behind `libs.read-only-tools`. |
 | [`libs.web-tools`](libs/web-tools/init.lua) | Web search and the like, for a provider that has them. |
@@ -66,7 +65,6 @@ An agent and its workflows:
 | --- | --- |
 | [`libs.compositors.provider`](libs/compositors/provider.lua) | Makes a model provider for agents out of a client such as `plugins/openai`. |
 | [`libs.compositors.gate`](libs/compositors/gate.lua) | The actor of the tool gate. It also tells agents of the instruction files in a folder. |
-| [`libs.compositors.tools`](libs/compositors/tools.lua) | The actor of `basic-tools`. |
 | [`libs.conversation-history`](libs/conversation-history.lua) | Puts conversations together from what the bus says, and makes the context of the next request from them. |
 | [`libs.lead-workflow`](libs/lead-workflow/README.md) | The tools with which an agent writes, starts and stops workflows. |
 | [`libs.mag-context`](libs/mag-context/init.lua) | What a model is told about MAG. |

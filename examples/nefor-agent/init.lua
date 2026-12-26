@@ -38,6 +38,7 @@
 --     launch_arguments.lua, settings.lua, packages.lua, programs.lua
 --                           what this start needs, checked
 --     prompts.lua, tools.lua, providers.lua               made for actors.lua
+--     files/                how the agent offers the basic-tools plugin to a model
 --     model_snapshot.lua    which models a workflow can use
 --     write_folders.lua     where files may be written
 --     process_loss.lua, program_output.lua, shutdown.lua

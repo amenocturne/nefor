@@ -5,7 +5,7 @@
 //! `read_file` tool and the second returns the final answer after observing the
 //! real file contents. It also plays the Lua basic-tools tool source: it advertises the Lua-owned tool
 //! definitions (the fixture `tests/lua/tool/capability_tools_test.lua` proves
-//! equal to `libs.basic-tools`) and turns the gate's forwarded invocation into
+//! equal to `runtime.files.tools`) and turns the gate's forwarded invocation into
 //! a real basic-tools request line. Provider native request/HTTP
 //! lowering is covered by the provider-owned suites.
 

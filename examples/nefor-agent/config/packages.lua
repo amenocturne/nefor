@@ -40,6 +40,7 @@ return function(checkouts)
     -- nefor's Lua libraries and what MAG programs import from nefor. Its programs are
     -- installed already, because one of them runs this.
     nefor = { nefor_url, ref = nefor_commit, dev = checkouts.nefor },
+    ["basic-tools"] = { nefor_url, ref = nefor_commit, dev = checkouts.nefor, folder = "plugins/basic-tools" },
     openai = { nefor_url, ref = nefor_commit, dev = checkouts.nefor, folder = "plugins/openai" },
     chatgpt = { nefor_url, ref = nefor_commit, dev = checkouts.nefor, folder = "plugins/chatgpt" },
     mag = { "https://github.com/amenocturne/mag.git", ref = mag_commit, dev = checkouts.mag },

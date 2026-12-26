@@ -2,9 +2,37 @@
 
 Reads and writes files, reads pictures and runs commands.
 
-It knows nothing about nefor and has no tools for a model. Those are made in Lua,
-[`lua/libs/basic-tools`](../../lua/libs/basic-tools/init.lua): `read_file`, `read_image`
-and `write_file`. Commands are steps of a workflow (`nefor.shell` and `nefor.process` in MAG).
+## From a config
+
+Give [nefor-pm](../nefor-pm/lua/nefor-pm/init.lua) both the nefor repository for its
+[`libs.json-lines-plugin`](../../lua/libs/json-lines-plugin/init.lua) and the folder
+`plugins/basic-tools` in the same repository. The program comes with nefor, beside the engine.
+
+```lua
+local bin = nefor.engine.executable():match("^(.*)/")
+local files
+files = assert(require("basic-tools").start {
+  program = bin .. "/basic-tools",
+  limits = { result_bytes = 1024, edited_file_bytes = 1024, image_file_bytes = 1024,
+    sent_image_bytes = 1024, command_output_bytes = 1024 },
+  on_result = function(id, reply)
+    print(id, reply.output or reply.error)
+    files.child:close()
+  end,
+  on_exit = function(code) nefor.engine.exit(code) end,
+})
+assert(files.invoke("notes", "read_file", { path = "notes.txt" }))
+```
+
+Give each call a string id of its own. `invoke` returns true once the request is queued,
+or nil and an error. For a command, `on_stream(id, line)` gets its output as it runs and
+`files.cancel(id)` stops it. [A complete config](tests/files.lua) writes a file and reads it.
+
+The [example agent](../../examples/nefor-agent/runtime/files/init.lua) uses
+[`basic-tools.new`](lua/basic-tools/init.lua) to start the same client with its other programs.
+It chooses `prepared_writes_only = true` so it can ask for approval before writing.
+The [tools a model sees](../../examples/nefor-agent/runtime/files/tools.lua) are the agent's.
+Commands are steps of a workflow (`nefor.shell` and `nefor.process` in MAG).
 
 ## Lines
 

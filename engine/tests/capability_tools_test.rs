@@ -13,10 +13,52 @@ fn repo_root() -> PathBuf {
         .to_path_buf()
 }
 
+async fn run_config(folder: &std::path::Path) -> std::process::Output {
+    nefor_process::output_within(
+        std::time::Duration::from_secs(8),
+        tokio::process::Command::new(
+            std::path::Path::new(env!("CARGO_BIN_EXE_nefor-engine")).with_file_name("nefor"),
+        )
+        .stdin(std::process::Stdio::null())
+        .env_clear()
+        .env("HOME", folder)
+        .env("FIXTURE_ROOT", repo_root())
+        .env("NEFOR_LOG_STDERR", "1")
+        .current_dir(folder)
+        .arg("--config")
+        .arg(folder)
+        .arg("--data-dir")
+        .arg(folder.join("data")),
+    )
+    .await
+    .expect("config did not finish")
+}
+
+#[tokio::test]
+async fn a_config_can_use_the_file_plugin_without_an_agent() {
+    let scratch = tempfile::tempdir().unwrap();
+    let folder = scratch.path();
+    std::fs::write(
+        folder.join("init.lua"),
+        include_str!("../../plugins/basic-tools/tests/files.lua"),
+    )
+    .unwrap();
+    let output = run_config(folder).await;
+    assert!(
+        output.status.success()
+            && String::from_utf8_lossy(&output.stdout).contains("read the note"),
+        "{output:?}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(folder.join("notes.txt")).unwrap(),
+        "one note"
+    );
+}
+
 #[tokio::test]
 async fn actions_follow_real_broker_replay_and_backend_lifecycle() {
     use serde_json::{json, Value};
-    use std::{fs, process::Stdio, time::Duration};
+    use std::fs;
 
     let root = repo_root();
     let scratch_root = root.join("tmp");
@@ -54,24 +96,7 @@ async fn actions_follow_real_broker_replay_and_backend_lifecycle() {
         format!("{header}\n{}\n", saved.join("\n")),
     )
     .unwrap();
-    let output = nefor_process::output_within(
-        Duration::from_secs(8),
-        tokio::process::Command::new(
-            std::path::Path::new(env!("CARGO_BIN_EXE_nefor-engine")).with_file_name("nefor"),
-        )
-        .stdin(Stdio::null())
-        .env_clear()
-        .env("HOME", scratch.path())
-        .env("FIXTURE_ROOT", &root)
-        .env("NEFOR_LOG_STDERR", "1")
-        .current_dir(scratch.path())
-        .arg("--config")
-        .arg(scratch.path())
-        .arg("--data-dir")
-        .arg(&data),
-    )
-    .await
-    .expect("action broker fixture timed out");
+    let output = run_config(scratch.path()).await;
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
         output.status.success() && stdout.contains("action broker fixture complete"),

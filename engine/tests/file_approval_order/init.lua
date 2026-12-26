@@ -1,5 +1,7 @@
-package.path = table.concat({ ROOT .. "/examples/nefor-agent/?.lua",
-  ROOT .. "/examples/nefor-agent/?/init.lua", ROOT .. "/lua/?.lua", ROOT .. "/lua/?/init.lua", package.path }, ";")
+local root = ROOT
+package.path = table.concat({ root .. "/examples/nefor-agent/?.lua",
+  root .. "/plugins/basic-tools/lua/?/init.lua",
+  root .. "/examples/nefor-agent/?/init.lua", root .. "/lua/?.lua", root .. "/lua/?/init.lua", package.path }, ";")
 local actor = require("core.actor")
 actor.install()
 
@@ -57,7 +59,7 @@ actor.spawn(mag)
 local actions = require("libs.actions.actor").new { name = "actions" }
 actor.spawn(actions)
 local prepared = CASE ~= 'mixed' and CASE ~= 'read-only' and CASE ~= 'alternate-owner'
-local basic = require("libs.compositors.tools").basic_actor_spec {
+local basic = require("runtime.files") {
   binary = BIN .. "/basic-tools", actions = actions, gate = "tool-gate",
   limits = { result_bytes = 1024, preview_bytes = 1024, edited_file_bytes = 1024, image_file_bytes = 1024, sent_image_bytes = 1024,
     command_output_bytes = 1024 },
@@ -113,7 +115,7 @@ end
 local advertised = basic.source
 if CASE == "alternate-owner" then
   local tool = require("libs.tool")
-  local definitions = require("libs.basic-tools").tools {
+  local definitions = require("runtime.files.tools") {
     max_read_bytes = 1024, decide_write = { "unsure", "alternate owner writes a file" },
     invoke = function(call, _, args)
       local file = assert(io.open(args.path, "w"))

@@ -1,7 +1,7 @@
 -- The tools for files and pictures, as a model sees them. The program `basic-tools` does
--- the work, and lua/libs/compositors/tools.lua brings the two together.
+-- the work, and runtime/files/init.lua brings the two together.
 --
---   require("libs.basic-tools").tools {
+--   require("runtime.files.tools") {
 --     max_read_bytes = N,                 how much one call of read_file can read, which the
 --                                         program is told too
 --     invoke = function(call, operation, args) end,
@@ -16,8 +16,6 @@ local tool = require("libs.tool")
 local approval = require("nefor.tool_approval")
 local tool_display = require("nefor.tool_display")
 local field = tool_display.field
-
-local M = {}
 
 -- For the gate: the folder of `path` has instruction files the agent should know.
 local FOLDERS = { folders = { { from = "file_path", arg = "path", cwd_arg = "cwd" } } }
@@ -57,7 +55,7 @@ local function of_write_args(decide)
   return function(args, call) return decide(write_args(args), call) end
 end
 
-function M.tools(opts)
+return function(opts)
   local read_only = { decide = { approval.denied, NO_WRITES }, describe = approval.read_only_rejection(NO_WRITES) }
   if opts.decide_own_write then
     read_only = { decide = of_write_args(opts.decide_own_write), describe = OWN_WRITES }
@@ -145,5 +143,3 @@ function M.tools(opts)
     },
   }
 end
-
-return M

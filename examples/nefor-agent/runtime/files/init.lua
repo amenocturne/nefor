@@ -1,64 +1,17 @@
--- The actor of `basic-tools`, the program for files, pictures and commands. It works for the
--- actions actor (lua/libs/actions/actor.lua).
+-- The agent's file tools. The plugin `basic-tools` does the work. What a model can
+-- ask for is in tools.lua and how to ask about a write in writes.lua.
+--
+--   model ──> gate ──> MAG ──> file tools ──> actions ──> basic-tools
+--   workflow ──────────────────────────────> actions ──> basic-tools
 local action = require("nefor.action_protocol")
 local tool_protocol = require("nefor.tool_protocol")
 local envelope = require("core.envelope")
 local event = require("core.event")
-local json_lines_plugin = require("libs.json-lines-plugin")
+local basic = require("basic-tools")
 local output_dump = require("libs.tool.output-dump")
 local tool = require("libs.tool")
 
-local M = {}
-
--- An actor around a program that does actions. It passes them on as `{ id, operation, args }`
--- and brings back what the program answers. `opts`:
---
---   name, command, actions
---   on_ready()                       the program takes work, and that is said on the bus
---   on_line(line)                    optional: true if the line is not about an action
---   receive_msg(entry)               optional
-local function program_of_actions(opts)
-  local name = opts.name
-  local plugin, reports
-  plugin = json_lines_plugin.new {
-    name = name, command = opts.command,
-    on_ready = function()
-      if not reports.ready() then return end
-      if opts.on_ready then opts.on_ready() end
-      envelope.emit_as(name, nil, { kind = name .. ".hello" })
-    end,
-    on_line = function(line)
-      if opts.on_line and opts.on_line(line) then return end
-      if line.stream ~= nil then return reports.stream(line.id, line) end
-      reports.result(line.id, line)
-    end,
-    on_failed = function(id, message)
-      reports.result(id, { error = "Capability result could not be handled: " .. message })
-    end,
-    receive_msg = opts.receive_msg,
-  }
-  reports = opts.actions.attach_peer(name, {
-    invoke = function(id, operation, args) return plugin.send { id = id, operation = operation, args = args } end,
-    cancel = function(id) return plugin.send { id = id, operation = "capability.cancel" } end,
-  })
-  return plugin
-end
-
-local function basic_tools_command(binary, limits, prepared_writes_only)
-  local command = {
-    binary,
-    "--read-file-max-bytes", tostring(limits.result_bytes),
-    "--edit-file-max-bytes", tostring(limits.edited_file_bytes),
-    "--image-file-max-bytes", tostring(limits.image_file_bytes),
-    "--sent-image-max-bytes", tostring(limits.sent_image_bytes),
-    "--command-output-max-bytes", tostring(limits.command_output_bytes),
-  }
-  if prepared_writes_only then command[#command + 1] = "--prepared-writes-only" end
-  return command
-end
-
--- The tools of lua/libs/basic-tools, and the program behind them. A call comes from one of
--- two sides, and either way it becomes an action:
+-- A call comes from one of two sides:
 --
 --   the gate   basic-tools.tool.prepare, .invoke, .cancel
 --   MAG        basic-tools.file.execute   a file call of a workflow that the gate has allowed.
@@ -73,15 +26,36 @@ end
 --                           can read, `preview_bytes` of a result that is too long,
 --                           `edited_file_bytes`, `image_file_bytes`, `sent_image_bytes` and
 --                           `command_output_bytes` (plugins/basic-tools/README.md)
---   decide_write            what a write means, see lua/libs/basic-tools
+--   decide_write            what a write means, see tools.lua
 --   prepared_writes         instead of it: decide about the file that a path leads to, see
---                           lua/libs/basic-tools/write-continuation.lua
+--                           writes.lua
 --   before_dispatch(request, go_on)   optional: what comes before a file call of MAG
 --   file_replies            optional: where MAG finds what was read (lua/libs/private-bodies.lua),
 --                           instead of on the bus
-function M.basic_actor_spec(options)
-  local name, gate = "basic-tools", options.gate
-  local plugin, source, writes
+return function(options)
+  local gate = options.gate
+  local name, reports, source, writes
+  local gate_ready, program_ready = false, false
+  local plugin = basic.new {
+    program = options.binary, limits = options.limits, prepared_writes_only = options.prepared_writes ~= nil,
+    on_ready = function()
+      if not reports.ready() then return end
+      if writes then writes.ready() end
+      program_ready = true
+      if gate_ready then source.advertise(gate) end
+      envelope.emit_as(name, nil, { kind = name .. ".hello" })
+    end,
+    on_result = function(id, line)
+      if writes and writes.answer(line) then return end
+      reports.result(id, line)
+    end,
+    on_stream = function(id, line) reports.stream(id, line) end,
+    on_failed = function(id, message)
+      reports.result(id, { error = "Capability result could not be handled: " .. message })
+    end,
+  }
+  name = plugin.name
+  reports = options.actions.attach_peer(name, plugin)
 
   -- === A call of a tool becomes an action ===
 
@@ -168,13 +142,13 @@ function M.basic_actor_spec(options)
     publish_file_result(file_call, body)
   end
 
-  writes = options.prepared_writes and require("libs.basic-tools.write-continuation").new {
+  writes = options.prepared_writes and require("runtime.files.writes").new {
     name = name, gate = gate, cwd = options.prepared_writes.cwd, decide = options.prepared_writes.decide,
     own_folder = options.prepared_writes.own_folder,
-    send = function(line) return plugin.send(line) end,
+    files = plugin,
     cancel = function(id) source.cancel { id = id } end,
   }
-  source = tool.source { name = name, emit = publish, tools = require("libs.basic-tools").tools {
+  source = tool.source { name = name, emit = publish, tools = require("runtime.files.tools") {
     max_read_bytes = options.limits.result_bytes, invoke = invoke, cancel = cancel,
     decide_write = writes and writes.assess or options.decide_write,
     decide_own_write = writes and options.prepared_writes.own_folder and writes.assess,
@@ -232,8 +206,6 @@ function M.basic_actor_spec(options)
 
   -- === The gate ===
 
-  local gate_ready, program_ready = false, false
-
   local function from_gate(body)
     if body.kind == gate .. ".hello" then
       gate_ready = true
@@ -257,24 +229,14 @@ function M.basic_actor_spec(options)
     if message and message.decoded.type == "event" then return message end
   end
 
-  plugin = program_of_actions {
-    name = name, actions = options.actions,
-    command = basic_tools_command(options.binary, options.limits, writes ~= nil),
-    on_ready = function()
-      if writes then writes.ready() end
-      program_ready = true
-      if gate_ready then source.advertise(gate) end
-    end,
-    on_line = writes and writes.answer,
-    receive_msg = function(entry)
-      local message = live_event(entry)
-      if not message then return end
-      local from = message.decoded.from
-      if from == gate then return from_gate(message.body) end
-      if from == "mag" then return from_mag(message.body) end
-      if from == options.actions.name then return from_actions(message.body) end
-    end,
-  }
+  function plugin.receive_msg(entry)
+    local message = live_event(entry)
+    if not message then return end
+    local from = message.decoded.from
+    if from == gate then return from_gate(message.body) end
+    if from == "mag" then return from_mag(message.body) end
+    if from == options.actions.name then return from_actions(message.body) end
+  end
 
   -- Only this process's gate can be ready. A call that is older than this actor isn't done.
   function plugin.read_old(rows, saved_count)
@@ -293,5 +255,3 @@ function M.basic_actor_spec(options)
   plugin.source = source
   return plugin
 end
-
-return M

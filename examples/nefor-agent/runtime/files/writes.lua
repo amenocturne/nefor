@@ -32,7 +32,7 @@ local NOT_ITS_FOLDER = "it writes a file outside your own folder"
 --   own_folder(call)
 --                   optional: the real path of the folder of the agent that makes this
 --                   call, with a slash at the end; or nil when it has none
---   send(line)      tell the program. Returns true, or nil and why not
+--   files           the basic-tools client
 --   cancel(id)      end the question of this id without an answer
 function M.new(opts)
   local questions = {} -- the writes that were asked about, by the id of the question …
@@ -41,11 +41,6 @@ function M.new(opts)
   local program_ready, orphaned = false, false
   local continuation = {}
 
-  local function send(operation, fields)
-    fields.operation = "write." .. operation
-    return opts.send(fields)
-  end
-
   local function forget(write)
     questions[write.id], writes[write.write_id] = nil, nil
     opts.cancel(write.id)
@@ -53,7 +48,7 @@ function M.new(opts)
 
   local function discard(write)
     forget(write)
-    if program_ready then send("discard", { id = write.id }) end
+    if program_ready then opts.files.discard_write(write.id) end
   end
 
   function continuation.ready() program_ready = true end
@@ -67,7 +62,7 @@ function M.new(opts)
     elseif writes[write_id] then
       call.err("Duplicate write preparation")
     else
-      local sent, problem = send("prepare", { id = call.id, args = args, cwd = opts.cwd })
+      local sent, problem = opts.files.prepare_write(call.id, opts.cwd, args)
       if sent then
         local write = { id = call.id, write_id = write_id, call = call, state = "looking up" }
         questions[write.id], writes[write_id] = write, write
@@ -105,7 +100,7 @@ function M.new(opts)
     end
     forget(write)
     executing[write.id] = call
-    local sent, problem = send("execute", { id = write.id, handle = write.handle, args = args })
+    local sent, problem = opts.files.execute_write(write.id, write.handle, args)
     if sent then return end
     executing[write.id] = nil
     call.err("Approved write refused: " .. problem.message)

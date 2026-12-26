@@ -15,7 +15,7 @@
 -- `judge` below.
 --
 -- To add a tool of your own, see tools.lua.
-local compositor = require("libs.compositors.tools")
+local file_tools = require("runtime.files")
 local tool = require("libs.tool")
 
 local M = {}
@@ -66,7 +66,7 @@ function M.new(opts)
   -- What was read doesn't go over the bus (actors.lua). The session keeps what the model
   -- could see of it.
   local file_replies = require("libs.private-bodies").new()
-  local files = compositor.basic_actor_spec {
+  local files = file_tools {
     binary = opts.binaries["basic-tools"],
     actions = actions,
     gate = names.gate,
