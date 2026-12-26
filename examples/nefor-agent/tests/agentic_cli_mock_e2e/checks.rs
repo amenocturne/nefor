@@ -119,14 +119,16 @@ fn the_review_workflow_reports_a_failed_check_to_the_lead() {
         return;
     }
     let program = r#"
-import nefor.{ShellScriptParams, Timeout, compile_graph}
+import nefor.{ShellScriptParams, Timeout}
+import nefor.preview.{preview}
 import review.steps.{Job}
 import review.inferred.{run}
-compile_graph(run(Job {
+let job = Job {
   task: "Write quiet in mode.txt.",
   test: ShellScriptParams {script: "grep quiet mode.txt", cwd: ".", timeout: Timeout.Seconds(5)},
   retries: 0,
-}))
+}
+preview(run(job), [["work", "implement"], ["work", "test"], ["work", "retry"]])
 "#;
     let model = r#"
 local mock = require("libs.mock-provider")
@@ -149,7 +151,16 @@ return { respond = function(request)
     local path = last.content:match("to this file, with `write_file`:%s+(%S+)")
     return mock.tool_call("write_file", { path = path, new_string = '{"constructor":"Approved","value":null}' })
   end
-  if last.content == "go" then return mock.tool_call("mag-apply", { file = "review.mag", content = program }) end
+  if last.content == "go" then return mock.tool_call("mag-write-file", { file = "review.mag", new_string = program }) end
+  if last.name == "mag-write-file" then return mock.tool_call("mag-preview", { file = "review.mag" }) end
+  if last.name == "mag-preview" then
+    local preview = nefor.json.decode(last.content)
+    if not preview.workflow_preview:find("retry → ↩ implement", 1, true)
+      or not preview.workflow_tree:find("implementer", 1, true) then
+      return mock.error("Expected both the loop and the full workflow")
+    end
+    return mock.tool_call("mag-apply", { file = "review.mag" })
+  end
   return mock.text(type(last.content) == "string" and last.content or nefor.json.encode(last.content))
 end }
 "#;

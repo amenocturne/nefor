@@ -3,13 +3,13 @@
 import nefor.{Node, TextAnswer, wrap}
 import nefor.derive.{+, chain, derive}
 import review.steps.{
-  Checked, Feedback, Job, Report, ReviewerOk, command, example, implementer, outcome,
+  Checked, Feedback, Job, Report, Reviewed, command, example, implementer, outcome,
   reviewer, retry, user, verdict
 }
 
 // Inside the script step the order matters. Each adjacent pair must agree.
-let checks: fn(Job) -> Node<ReviewerOk, Checked> = |job| =>
-  chain<ReviewerOk, Checked>("test", command(job) + verdict + outcome)
+let checks: fn(Job) -> Node<Reviewed.Approved, Checked> = |job| =>
+  chain<Reviewed.Approved, Checked>("test", command(job) + verdict + outcome)
 
 type Verdict = Revise(Feedback) | Finish(Report)
 let verify: fn(Job) -> Node<TextAnswer, Verdict> = |job| => derive<TextAnswer, Verdict>(

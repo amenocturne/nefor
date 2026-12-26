@@ -8,7 +8,7 @@
 // With >>> each step hands its answer to the very next step. Here a review
 // can lead to checks or to a revision, so we collect the steps with + and let
 // derive connect them by type. Try moving checks before reviewer. The checks
-// still need ReviewerOk, which only the reviewer can give.
+// still need Reviewed.Approved, which only the reviewer can give.
 //
 // An objection and a failed command both carry Feedback. There is only one
 // retry step for that type, so alternating failures spend the same budget.

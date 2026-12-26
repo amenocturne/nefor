@@ -14,8 +14,7 @@ type Work = Task(UserPrompt) | Revise(Feedback) | Reflect(Feedback)
 type Report = Done(ProcessResult) | Stuck(TextAnswer) | AgentFailed(AgentError)
 type Implemented = Submitted(TextAnswer) | Finished(Report)
 type Review = Approved(Unit) | Changes(String)
-type ReviewerOk = | Allow(Unit)
-type Reviewed = Approved(ReviewerOk) | Rejected(Feedback) | Failed(Report)
+type Reviewed = Approved | Rejected(Feedback) | Failed(Report)
 type Exit = Passed(ProcessResult) | Failed(ProcessResult)
 type Checked = Passed(Report) | Failed(Feedback)
 
@@ -62,19 +61,19 @@ let reviewer: Node<TextAnswer, Reviewed> =
     branch("answer", [
       on("Error", wrap<AgentError, Report>("AgentFailed") >>> wrap("Failed")),
       on("Ok", branch<Review, Reviewed>("review", [
-        on("Approved", wrap<Unit, ReviewerOk>("Allow") >>> wrap<ReviewerOk, Reviewed>("Approved")),
+        on("Approved", wrap<Unit, Reviewed>("Approved")),
         on("Changes", wrap<String, Feedback>("Objection") >>> wrap("Rejected")),
       ])),
     ])
 
-let command: fn(Job) -> Node<ReviewerOk, ProcessResult> = |job| =>
-  discard<ReviewerOk>("approved") >>> script("checks", job.test)
+let command: fn(Job) -> Node<Reviewed.Approved, ProcessResult> = |job| =>
+  discard<Reviewed.Approved>("approved") >>> script("checks", job.test)
 let verdict = by_exit_code<Exit>("exit", [exit(0, "Passed")], "Failed")
 let outcome: Node<Exit, Checked> = branch("status", [
   on("Passed", wrap<ProcessResult, Report>("Done") >>> wrap("Passed")),
   on("Failed", wrap<ProcessResult, Feedback>("ChecksFailed") >>> wrap("Failed")),
 ])
-let checks: fn(Job) -> Node<ReviewerOk, Checked> = |job| =>
+let checks: fn(Job) -> Node<Reviewed.Approved, Checked> = |job| =>
   node_named("test", command(job) >>> verdict >>> outcome)
 
 // Only failed attempts reach this counter, as Left(feedback). The counter

@@ -2,18 +2,22 @@
 import nefor.{>>>, Node, branch, on, wrap}
 import nefor.loop.{around}
 import nefor.node.{unpack_adt}
-import review.steps.{Feedback, Job, Report, Work, checks, example, implementer, reviewer, retry, user}
+import review.steps.{Feedback, Job, Report, Reviewed, Work, checks, example, implementer, reviewer, retry, user}
 
 type Outcome = Retry(Feedback) | Finish(Report)
 let finish = wrap<Report, Outcome>("Finish")
 let change = wrap<Feedback, Outcome>("Retry")
+
+// on gives the contents of the case (here Unit). Keep the approval tag
+// for the same checks step used in the other two examples.
+let approved = wrap<Unit, Reviewed.Approved>("Approved")
 
 let attempt: fn(Job) -> Node<Work, Outcome> = |job| => implementer >>> branch("implementation", [
   on("Finished", finish),
   on("Submitted", reviewer >>> branch("verdict", [
     on("Failed", finish),
     on("Rejected", change),
-    on("Approved", checks(job) >>> branch("result", [
+    on("Approved", approved >>> checks(job) >>> branch("result", [
       on("Failed", change),
       on("Passed", finish),
     ])),

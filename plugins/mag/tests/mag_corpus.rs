@@ -266,11 +266,10 @@ async fn shipped_mag_corpus_compiles_with_runtime_contracts() {
     ];
     let fixture_root = root.join("plugins/mag/tests/fixtures/invalid");
     let book_root = root.join("mag/examples");
-    // Previews are data, not executable programs.
+    // The preview fixture returns just a list of lines. The example workflows
+    // include an executable and are loaded by the plugin below.
     let preview = root.join("plugins/mag/tests/fixtures/preview");
-    let mut offline_files = mag_files(&preview);
-    offline_files
-        .extend(["preview.mag", "grouped.mag"].map(|file| example.join("mag/review").join(file)));
+    let offline_files = mag_files(&preview);
     for path in &offline_files {
         let source = fs::read_to_string(path).unwrap();
         let request = mag::CompileRequest {
@@ -308,7 +307,6 @@ async fn shipped_mag_corpus_compiles_with_runtime_contracts() {
         .iter()
         .filter(|path| {
             path.starts_with(&example)
-                && !offline_files.contains(path)
                 && !path.starts_with(&lib_root)
                 && !config_libraries.contains(path)
         })

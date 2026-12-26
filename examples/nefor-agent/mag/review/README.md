@@ -16,7 +16,7 @@ of earlier attempts.
 Start at [inferred.mag](../lib/review/inferred.mag). The `+` signs collect
 steps. To find out which step runs next, look at the types in
 [steps.mag](../lib/review/steps.mag). Only the user step accepts the initial
-`Unit`. Only the reviewer can give the `ReviewerOk` that starts the checks.
+`Unit`. Only the reviewer can give the `Reviewed.Approved` that starts the checks.
 
 The graph pairs the request kind with the answer using `distribute`. Even if
 the model asks to try again, a reply to `Reflect` goes straight to the
@@ -42,12 +42,25 @@ import nefor.{ShellScriptParams, Timeout, compile_graph}
 import review.steps.{Job}
 import review.inferred.{run}
 
-compile_graph(run(Job {
+let job = Job {
   task: "Add a quiet option.",
   test: ShellScriptParams {script: "cargo test", cwd: ".", timeout: Timeout.Minutes(20)},
   retries: 3,
-}))
+}
+
+compile_graph(run(job))
 ```
+
+To show the loop in the preview, import `nefor.preview.{preview}` and replace
+the last line with this expression.
+
+```mag
+preview(run(job), [["work", "implement"], ["work", "test"], ["work", "retry"]])
+```
+
+With `mag-preview`, the short version appears above the full workflow tree.
+Use `mag-apply` on the same file. The graph that gets checked for approval
+and run is unchanged.
 
 ## Check offline
 
@@ -59,17 +72,17 @@ simulates the shell command. It needs no model account.
 just --no-dotenv test rust mag_plugin_full -- derive::
 ```
 
-With a sibling MAG checkout at the commit pinned in Cargo.toml and its release
-CLI built, compile all five entrypoints from the repository root.
+Set `MAG_ROOT` to a MAG checkout at the commit pinned in Cargo.toml with its
+debug CLI built. Compile all five entrypoints from the repository root.
 
 ```sh
-mag=${MAG_ROOT:-$(git rev-parse --path-format=absolute --git-common-dir)/../../mag}
+mag=${MAG_ROOT:?Set MAG_ROOT to your MAG checkout}
 d=examples/nefor-agent/mag/review
 mkdir -p tmp/review
 echo 5 >tmp/review/corrections.json
 echo false >tmp/review/compact.json
 for entry in explicit inferred hierarchical preview grouped; do
-  "$mag/target/release/mag" compile "$entry.mag" --source-dir "$d" \
+  "$mag/target/debug/mag" compile "$entry.mag" --source-dir "$d" \
     --module-root "$mag/lib" --module-root mag/lib \
     --module-root examples/nefor-agent/mag/lib \
     --input answer_corrections=tmp/review/corrections.json \
