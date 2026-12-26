@@ -41,7 +41,7 @@ let begun = subgraph(start, [], [whole_output("out", start)])
 let result = graph.output<Failure>("result")
 let ended = subgraph(result, [whole_input("why", result)], [])
 
-artifacts.compile(|g| => graph.add_edges(g, [
+artifacts.compile(graph.graph([
   edge(begun, "out", you, "Listen"),
   edge(you, "Listen", you, "Listen"),
   edge(you, "Nudge", lead, "Nudge"),

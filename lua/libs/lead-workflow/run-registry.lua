@@ -22,8 +22,15 @@ function M.new()
   }, M)
 end
 
+function M:add_actor(run, actor)
+  if run.nodes[actor.id] then return end
+  run.nodes[actor.id] = { id = actor.id, factory = actor.factory, status = "pending" }
+  run.node_order[#run.node_order + 1] = actor.id
+end
+
 -- `run` comes with its `run_id`, `run_name`, `caller` and `logical_nodes`, the
--- tree the program declares. `nodes` are all it will ever have.
+-- tree the program declares. Its nodes are known before MAG starts them; those a
+-- template makes, which have no `id` yet, appear while it runs.
 function M:add(run, nodes)
   self.started = self.started + 1
   run.number = self.started
@@ -32,9 +39,8 @@ function M:add(run, nodes)
   run.updated_at = run.dispatched_at
   run.nodes, run.node_order = {}, {}
   run.mag_time = 0 -- MAG's clock, by which its nodes' work is measured
-  for i, node in ipairs(nodes) do
-    run.nodes[node.id] = { id = node.id, factory = node.factory, status = "pending" }
-    run.node_order[i] = node.id
+  for _, node in ipairs(nodes) do
+    if node.id then self:add_actor(run, node) end
   end
   self.runs[run.run_id], self.open[run.run_id] = run, run
   return run

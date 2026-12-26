@@ -109,8 +109,8 @@ pub(crate) fn message_through(to: &Value, ty: &Value, steps: Value, value: Value
 pub(crate) fn program(actors: &[Value], routes: &[Value], messages: &[Value]) -> Value {
     let home = |actor: &Value| json!({"path": [actor["id"]], "members": [actor["id"]]});
     let output = &actors[0]["outputs"][0];
-    json!({"format": "nefor.mag", "version": 5, "program": {
-        "actors": actors, "routes": routes, "messages": messages,
+    json!({"format": "nefor.mag", "version": 6, "program": {
+        "actors": actors, "routes": routes, "messages": messages, "operations": [],
         "nodes": actors.iter().map(home).collect::<Vec<_>>(),
         "result": result(&output["type"], &[(output, json!([]))])}})
 }

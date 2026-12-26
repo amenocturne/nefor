@@ -185,7 +185,7 @@ fn what_is_said_during_the_answer_makes_another_round() {
 import nefor.{*>, ShellScriptParams, Timeout, script}
 import nefor.agent as parts
 import nefor.artifact.{compile}
-import nefor.graph.{add_edges, output}
+import nefor.graph.{graph, output}
 import nefor.graph.named.{edge, input_alternative, subgraph, whole_output}
 import nefor.nudges.{NudgesConfig, Said}
 type Ended = Final(TextAnswer) | Failed(nefor.Failure) | Cancelled(Unit)
@@ -196,7 +196,7 @@ let later = script("later", ShellScriptParams {script: "", cwd: ".", timeout: Ti
 let ended = output<Ended>("ended")
 let ways = ["Final", "Failed", "Cancelled"]
 let end = subgraph(ended, map(|way| => input_alternative(way, ended, way), ways), [])
-compile(|graph| => add_edges(graph, concat([
+compile(graph(concat([
   edge(subgraph(task, [], [whole_output("text", task)]), "text", reader, "Prompt"),
   edge(subgraph(later, [], [whole_output("said", later)]), "said", reader, "Nudge"),
 ], map(|way| => edge(reader, way, end, way), ways))))"#,
@@ -482,12 +482,12 @@ fn the_first_result_ends_the_run_and_the_agent_that_is_still_at_work() {
         &[],
         r#"
 import nefor.artifact.{compile}
-import nefor.graph.{add_edges, edge, output}
+import nefor.graph.{graph, edge, output}
 let task = source("task", "Start")
 let first = agent<String, TextAnswer>("first", config)
 let second = agent<String, TextAnswer>("second", config)
 let result = output<Result<AgentError, TextAnswer>>("result")
-compile(|graph| => add_edges(graph, [
+compile(graph([
   edge(task, first), edge(task, second), edge(first, result), edge(second, result),
 ]))"#,
     );

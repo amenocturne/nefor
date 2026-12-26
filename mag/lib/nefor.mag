@@ -6,6 +6,7 @@
 import nefor.agent.{}
 import nefor.llm.{}
 import nefor.branch.{}
+import nefor.collections.{}
 import nefor.compact.{}
 import nefor.contracts.{}
 import nefor.path.{}
@@ -49,6 +50,11 @@ let branch = nefor.branch.branch
 let on = nefor.branch.on
 let otherwise = nefor.branch.otherwise
 let wrap = nefor.branch.wrap
+
+// nefor.collections: one copy of a worker per item, in input order.
+alias DynamicList<T> = nefor.collections.DynamicList<T>
+let traverse = nefor.collections.traverse
+let context = nefor.collections.context
 
 // nefor.contracts: what agents and commands take and return.
 alias TextAnswer = nefor.contracts.TextAnswer

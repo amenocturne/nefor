@@ -148,7 +148,7 @@ end
 
 do -- a program that isn't wholly understood is refused, with the place: something in it could go unjudged
   for problem, change in pairs {
-    ["must be a nefor.mag version 5 envelope"] = function(p) p.version = 4 end,
+    ["must be a nefor.mag version 6 envelope"] = function(p) p.version = 4 end,
     ["program envelope has unknown field more"] = function(p) p.more = {} end,
     ["program envelope requires program"] = function(p) p.program = nil end,
     ["program has unknown field extra"] = function(p) p.program.extra = {} end,

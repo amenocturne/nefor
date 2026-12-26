@@ -6,13 +6,14 @@ import nefor.graph.{
   Actor, Edge, Graph, StoredNode, address, connect, message, onward, passing
 }
 import nefor.mag.{
-  BoundaryLeaf, Flow, LogicalNode, Message, Route, StoredBoundary, StoredPort
+  BoundaryLeaf, Flow, LogicalNode, Message, ProgramOperation, Route, StoredBoundary, StoredPort
 }
 
 type FlatGraph {
   actors: List<Actor>,
   routes: List<Route>,
   messages: List<Message>,
+  operations: List<ProgramOperation>,
   nodes: List<LogicalNode>,
   result: StoredBoundary,
 }
@@ -48,6 +49,7 @@ let flat: fn(Graph) -> FlatGraph = |graph| => {
     routes: routes,
     // The routes inside a root don't count: a loop leads back to where it starts.
     messages: start_messages(starts, map(|route| => route.to, joints)),
+    operations: distinct(flat_map(|node| => node.operations, nodes)),
     nodes: distinct(flat_map(|node| => node.nodes, nodes)),
     result: gives(feeds, output_of(graph)),
   }

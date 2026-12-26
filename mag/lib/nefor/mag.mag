@@ -62,12 +62,25 @@ type StoredBoundary {
   through: List<Flow>,
 }
 
-// All of a run's graph: nothing is added to it or taken away while it runs.
-// 'messages' are the values that start it.
+// One worker of a traversal, including its inputs and its own tree of steps.
+// 'on' and 'collect' are the two ports of the enclosing graph. All the actors
+// and routes in between are local to one item.
+type ProgramOperation {
+  id: String,
+  on: StoredPort,
+  collect: StoredPort,
+  actors: List<ProgramActor>,
+  routes: List<Route>,
+  inputs: List<BoundaryLeaf>,
+  nodes: List<LogicalNode>,
+}
+
+// The graph and the workers it can run. 'messages' are the values that start it.
 type Program {
   actors: List<ProgramActor>,
   routes: List<Route>,
   messages: List<Message>,
+  operations: List<ProgramOperation>,
   nodes: List<LogicalNode>,
   result: StoredBoundary,
 }

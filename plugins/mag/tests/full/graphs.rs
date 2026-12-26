@@ -418,7 +418,7 @@ artifact(edge(
 const RECEIVING: &str = r#"
 import nefor.{&&&, Node}
 import nefor.artifact.{compile}
-import nefor.graph.{add_edges, output, single}
+import nefor.graph.{graph, output, single}
 import nefor.graph.named.{edge, input_alternative, subgraph, whole_input, whole_output}
 type Input = Flag(Bool) | Pair((String, Int))
 let stub<I, O>: fn(String) -> Node<I, O> = |id| =>
@@ -434,7 +434,7 @@ let receiving = subgraph(
   [input_alternative("flag", receiver, "Flag"), input_alternative("pair", receiver, "Pair")],
   [whole_output("out", receiver)],
 )
-compile(|graph| => add_edges(graph, [
+compile(graph([
   edge(pair_given, "out", receiving, "pair"),
   edge(flag_given, "out", receiving, "flag"),
   edge(receiving, "out", subgraph(result, [whole_input("in", result)], []), "in"),
@@ -473,13 +473,13 @@ fn an_edge_that_gives_one_half_of_a_pair_is_refused() {
     let source = r#"
 import nefor.{source}
 import nefor.artifact.{compile}
-import nefor.graph.{add_edges, output}
+import nefor.graph.{graph, output}
 import nefor.graph.named.{edge, subgraph, whole_input, whole_output}
 let text = source("text", "A")
 let number = source("number", 1)
 let result = output<(String, Int)>("result")
 let pair = subgraph(result, [whole_input("in", result)], [])
-compile(|graph| => add_edges(graph, [
+compile(graph([
   edge(subgraph(text, [], [whole_output("out", text)]), "out", pair, "in"),
   edge(subgraph(number, [], [whole_output("out", number)]), "out", pair, "in"),
 ]))"#;

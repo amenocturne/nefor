@@ -61,8 +61,8 @@ it says otherwise.
 
 The answer is complete when no turn runs and no workflow of the lead does. `nefor exec` ends then.
 
-A **workflow** is a graph like the lead's. It is complete when it is compiled: nothing adds
-to it while it runs. An agent writes it in MAG and starts it with `mag-apply`;
+A **workflow** is a graph like the lead's. A worker can be compiled once and run
+for each item of a list that a planner returns. An agent writes it in MAG and starts it with `mag-apply`;
 [`lead-workflow`](../lua/libs/lead-workflow/README.md) compiles it, has it approved as a whole
 and brings back its result. An agent in it is made like the lead
 ([`nefor/agent.mag`](../mag/lib/nefor/agent.mag)), of a few nodes of the config that the graph connects:

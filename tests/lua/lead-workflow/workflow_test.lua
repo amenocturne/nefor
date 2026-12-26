@@ -61,7 +61,7 @@ do -- a preview shows the nodes, runs nothing, and ends with what the compiler s
 
   call = T.call("mag-preview", { file = "a.mag" })
   T.compiled { format = "nefor.mag", version = 3 }
-  eq(call.result().error, "mag-preview: artifact must be a nefor.mag version 5 envelope")
+  eq(call.result().error, "mag-preview: artifact must be a nefor.mag version 6 envelope")
 end
 
 -- === Starting one ===

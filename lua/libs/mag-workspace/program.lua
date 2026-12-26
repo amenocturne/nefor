@@ -28,7 +28,8 @@ end
 -- === Reading one ===
 
 local ENVELOPE = { "format", "version", "program" }
-local PROGRAM = { "actors", "routes", "messages", "nodes", "result" }
+local PROGRAM = { "actors", "routes", "messages", "operations", "nodes", "result" }
+local WORKER = { "id", "on", "collect", "actors", "routes", "inputs", "nodes" }
 local PACKED = { "$mag", "value" }
 
 local function fields_problem(value, fields, place)
@@ -51,50 +52,87 @@ local function read_node(actor)
   return { id = actor.id, factory = actor.factory, params = packed.value }
 end
 
-local function read_nodes(actors)
+local function add_nodes(nodes, actors, location, traversal)
   -- `ipairs` stops at a gap in a list, and what comes after it would go unseen.
-  if not dense(actors) then return nil, "program.actors must be a list" end
-  local nodes, seen = {}, {}
+  if not dense(actors) then return location .. " must be a list" end
+  local seen = {}
   for i, actor in ipairs(actors) do
-    local place = ("program.actors[%d]"):format(i)
+    local place = ("%s[%d]"):format(location, i)
     local id = type(actor) == "table" and actor.id
-    if type(id) ~= "string" or id == "" or seen[id] then return nil, place .. " lacks a unique id" end
+    if type(id) ~= "string" or id == "" or seen[id] then return place .. " lacks a unique id" end
     seen[id] = true
     local node, problem = read_node(actor)
-    if not node then return nil, place .. "." .. problem end
-    nodes[i] = node
+    if not node then return place .. "." .. problem end
+    if traversal then
+      node.label = id .. " (each item of " .. traversal .. ")"
+      node.id = nil
+    end
+    nodes[#nodes + 1] = node
   end
-  return nodes
+end
+
+local function read_workers(nodes, operations)
+  if not dense(operations) then return nil, "program.operations must be a list" end
+  local workers = {}
+  for i, worker in ipairs(operations) do
+    local place = ("program.operations[%d]"):format(i)
+    local problem = fields_problem(worker, WORKER, place)
+    if problem then return nil, problem end
+    if type(worker.id) ~= "string" or worker.id == "" then return nil, place .. " lacks an id" end
+    problem = add_nodes(nodes, worker.actors, place .. ".actors", worker.id)
+    if problem then return nil, problem end
+    local endpoint = type(worker.on) == "table" and worker.on.endpoint
+    local value = type(endpoint) == "table" and endpoint.value
+    local trigger = type(value) == "table" and value.id
+    if type(trigger) ~= "string" or workers[trigger] then return nil, place .. " lacks a unique trigger" end
+    if not dense(worker.nodes) then return nil, place .. ".nodes must be a list" end
+    workers[trigger] = worker.nodes
+  end
+  return workers
 end
 
 -- What `artifact` would run, or nil and what is wrong with it:
 --
 --   tree   the nodes as the author named them, each { path, members }
---   nodes  every actor MAG would start, each { id, factory, params }. That is all of
---          them: a workflow that runs gets no others.
+--   nodes  every actor to judge. A worker's actors have a label in place of
+--          an id until the workflow gives them one for each item.
+--   workers  the steps behind each traversal, by the actor that takes the items
 function M.read(artifact)
-  if type(artifact) ~= "table" or artifact.format ~= "nefor.mag" or artifact.version ~= 5 then
-    return nil, "artifact must be a nefor.mag version 5 envelope"
+  if type(artifact) ~= "table" or artifact.format ~= "nefor.mag" or artifact.version ~= 6 then
+    return nil, "artifact must be a nefor.mag version 6 envelope"
   end
   local program = artifact.program
   local problem = fields_problem(artifact, ENVELOPE, "program envelope") or fields_problem(program, PROGRAM, "program")
   if problem then return nil, problem end
-  local nodes
-  nodes, problem = read_nodes(program.actors)
-  if not nodes then return nil, problem end
-  return { tree = program.nodes, nodes = nodes }
+  local nodes = {}
+  problem = add_nodes(nodes, program.actors, "program.actors")
+  if problem then return nil, problem end
+  local workers
+  workers, problem = read_workers(nodes, program.operations)
+  if not workers then return nil, problem end
+  return { tree = program.nodes, nodes = nodes, workers = workers }
 end
 
--- The tree as text, a line for each node.
-function M.tree_text(tree)
+-- Each worker appears once. Its copies only have names after the list arrives.
+function M.tree_text(program)
   local lines, seen = {}, {}
-  for _, node in ipairs(tree) do
-    local place = ""
-    for depth, name in ipairs(node.path) do
+  local function show(path, place, indent)
+    for depth, name in ipairs(path) do
       place = place .. "\0" .. name
       if not seen[place] then
         seen[place] = true
-        lines[#lines + 1] = ("  "):rep(depth - 1) .. "- " .. name
+        lines[#lines + 1] = ("  "):rep(indent + depth - 1) .. "- " .. name
+      end
+    end
+    return place
+  end
+  for _, node in ipairs(program.tree) do
+    local place = show(node.path, "", 0)
+    for _, actor in ipairs(node.members) do
+      local worker = program.workers[actor]
+      if worker then
+        local parent = show({ "[each item]" }, place, #node.path)
+        for _, step in ipairs(worker) do show(step.path, parent, #node.path + 1) end
       end
     end
   end

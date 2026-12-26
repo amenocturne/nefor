@@ -15,12 +15,9 @@ let first = nefor.shell.script(
 )
 let result = nefor.graph.output_for("result", first)
 let again = nefor.graph.identity<nefor.contracts.ProcessResult>("again")
-nefor.artifact.compile(|graph| => nefor.graph.add_edges(
-  graph,
-  [
-    nefor.graph.edge(start, first),
-    nefor.graph.edge(first, result),
-    nefor.graph.edge(result, again),
-    nefor.graph.edge(again, result),
-  ],
-))
+nefor.artifact.compile(nefor.graph.graph([
+  nefor.graph.edge(start, first),
+  nefor.graph.edge(first, result),
+  nefor.graph.edge(result, again),
+  nefor.graph.edge(again, result),
+]))

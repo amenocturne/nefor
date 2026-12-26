@@ -5,7 +5,7 @@
 // the steps a value takes there. So nodes combine without any actor of their own.
 import nefor.basics.{any, distinct, flatten, same, type_name, type_of}
 import nefor.mag.{
-  BoundaryLeaf, Endpoint, Flow, LogicalNode, Message, MessageContent, Route, StoredBoundary,
+  BoundaryLeaf, Endpoint, Flow, LogicalNode, Message, MessageContent, ProgramOperation, Route, StoredBoundary,
   StoredPort, Transform
 }
 
@@ -122,6 +122,7 @@ type Node<I, O> {
   is_output: Bool,
   actors: List<Actor>,
   routes: List<Route>,
+  operations: List<ProgramOperation>,
   nodes: List<LogicalNode>,
   input: Port<I>,
   output: Port<O>,
@@ -133,6 +134,7 @@ type StoredNode {
   is_output: Bool,
   actors: List<Actor>,
   routes: List<Route>,
+  operations: List<ProgramOperation>,
   nodes: List<LogicalNode>,
   input: StoredBoundary,
   output: StoredBoundary,
@@ -143,6 +145,7 @@ let store_node<I, O>: fn(Node<I, O>) -> StoredNode = |value| => StoredNode {
   is_output: value.is_output,
   actors: value.actors,
   routes: value.routes,
+  operations: value.operations,
   nodes: value.nodes,
   input: value.input.boundary,
   output: value.output.boundary,
@@ -158,6 +161,7 @@ let node<I, O>: fn(String, List<Actor>, List<Route>, Port<I>, Port<O>) -> Node<I
     is_output: false,
     actors: actors,
     routes: routes,
+    operations: [],
     nodes: [logical_node([id], actor_ids(actors))],
     input: input,
     output: output,

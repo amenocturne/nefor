@@ -43,9 +43,9 @@ several, or none. A late answer cannot settle a different firing. `Run::fire` in
 ## Lifecycle
 
 1. **On spawn the kernel registers the actor**: id, factory, params, input and
-   output ports. `mag.actor_spawned` is said here. All actors and routes of the
-   program are registered before its first message moves. They stay until the run
-   ends, and no other comes.
+   output ports. `mag.actor_spawned` is said here. The kernel registers the main
+   actors and routes before the first message moves. For each item sent to
+   `traverse` it registers another copy of the worker before delivering that item.
 2. **Each value that comes to the actor's input fires it.** What an input of a
    product type waits for is collected on the way to it, by the `Assemble` steps
    of its routes.
@@ -62,8 +62,8 @@ MAG publishes execution facts. The config decides which facts its actors use.
 - `mag.actor_spawned { run_id, id, factory, spec }` owns the immutable actor
   structure once: factory, type arguments, params, and input/output endpoints.
   Routes belong to the run topology, not this actor lifecycle fact.
-- `mag.nodes_declared { run_id, nodes }` is said once, before the spawn events,
-  and preserves authored logical node paths for
+- `mag.nodes_declared { run_id, nodes }` precedes the main spawn events and is
+  repeated for each worker instance. Append those paths to preserve authored logical node paths for
   recursive inspectors. It is presentation ownership only: actors never
   observe it, and dotted actor ids imply no hierarchy.
 - `mag.arrival { run_id, arrival_id, from, edge_id, wire,

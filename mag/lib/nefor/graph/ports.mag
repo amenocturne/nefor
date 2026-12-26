@@ -44,6 +44,7 @@ let network: fn(String, List<InputPort>, List<OutputPort>, List<Edge>) -> NamedN
         is_output: false,
         actors: flat_map(|member| => member.actors, members),
         routes: concat(flat_map(|member| => member.routes, members), flat_map(edge_routes, edges)),
+        operations: flat_map(|member| => member.operations, members),
         nodes: concat(
           [logical_node([id], [])],
           map(|node| => logical_node(concat([id], node.path), node.members), inner),

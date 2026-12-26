@@ -15,6 +15,7 @@ let combined<I, O>: fn(String, List<StoredNode>, List<Route>, Port<I>, Port<O>) 
     is_output: false,
     actors: flat_map(|part| => part.actors, parts),
     routes: concat(flat_map(|part| => part.routes, parts), joints),
+    operations: flat_map(|part| => part.operations, parts),
     nodes: flat_map(|part| => part.nodes, parts),
     input: input,
     output: output,

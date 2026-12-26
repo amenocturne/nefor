@@ -27,6 +27,9 @@
     },
     "run": {
       "send": "test.stub"
+    },
+    "template": {
+      "relocations": []
     }
   }
 ]

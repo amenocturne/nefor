@@ -12,10 +12,10 @@ actors finish out of order, and overlapping activations complete in FIFO order
 per slot. An empty list compiles to an `EmptyList` transform that emits `[]`
 once per input activation.
 
-The nodes of a graph are known when it is compiled. A list that a node returns is
-an ordinary value for the next node. When it says how much parallel work there
-is, the workflow ends with it, and the next workflow is written with one worker
-for each item.
+For a known list of workers use `sequence`. When a planner returns a
+`DynamicList<T>`, `traverse(id, worker)` starts an independent worker per
+item and returns the results in input order. See [the planner and its
+workers](../../../mag/examples/05-dynamic-workflow.mag).
 
 ## Products and ADTs
 

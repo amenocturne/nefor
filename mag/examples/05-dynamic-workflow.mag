@@ -1,0 +1,32 @@
+import agents.{}
+import core.types.{Result}
+import nefor.{
+  >>>, AgentError, DynamicList, ProviderInput, ToolApprovalPolicy, Toolset,
+  and_then, compile_graph, context, result_map, source, traverse
+}
+
+type WorkItem {task: String}
+type WorkResult {summary: String}
+type FinalSummary {summary: String}
+
+let toolset = Toolset {policy: ToolApprovalPolicy.ReadOnly, tools: ["discover_instruction_files"]}
+let plan = source("scope", "Review the repository instructions.") >>>
+  agents.agent<String, DynamicList<WorkItem>>("planner", agents.AgentConfig {
+    system: "Choose one task per topic in the instructions. Return an empty list if there are none.",
+    toolset: toolset,
+  })
+
+// Each item starts a separate conversation. One failed investigation is still
+// a result for the integrator, so it can say what remains unknown.
+let investigate = agents.agent<WorkItem, WorkResult>("investigator", agents.AgentConfig {
+  system: "Read the instructions and report what they say about this topic.",
+  toolset: toolset,
+})
+let gather = traverse("investigations", investigate) >>> context<Result<AgentError, WorkResult>>("results")
+let summarize = agents.agent<ProviderInput, FinalSummary>("integrator", agents.AgentConfig {
+  system: "Summarize the findings in order and flag any missing results.",
+  toolset: toolset,
+})
+
+// A failed planner gives no work list, so its error ends the workflow.
+compile_graph(and_then("review", result_map(plan, gather), summarize))

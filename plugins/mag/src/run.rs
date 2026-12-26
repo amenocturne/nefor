@@ -1,10 +1,11 @@
-//! One run of a program: its actors, which are there from its start to its end, and
-//! what they are doing. Values move through its graph as in [`routing`].
+//! One run of a program: its actors and what they are doing. Values move
+//! through its graph as in [`routing`].
 //!
 //! Each thing that happens is said as an event, with the run and its place in the
 //! run's order. What is for a node is said without them.
 
 mod routing;
+mod traversal;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -15,7 +16,7 @@ use serde_json::{json, Value};
 
 use crate::lines::Lines;
 use crate::nodes::{NodeType, NodeTypes, Work};
-use crate::program::{ActorSpec, InitialMessage, Program};
+use crate::program::{ActorSpec, InitialMessage, Program, Route};
 use crate::tools::{text, Body};
 use crate::transform::Assemblies;
 
@@ -69,6 +70,7 @@ pub(crate) struct Run {
     about: About,
     context: Value,
     program: Arc<Program>,
+    types: Arc<NodeTypes>,
     actors: BTreeMap<String, Actor>,
     assemblies: Assemblies,
     /// How the run has ended, once it has.
@@ -90,6 +92,8 @@ struct Counts {
 struct Actor {
     spec: Arc<ActorSpec>,
     node: Arc<NodeType>,
+    worker: Work,
+    routes: Vec<Arc<Route>>,
     /// Whether it has fired.
     ready: bool,
     /// The firings it has not answered, and since when it has had any.
@@ -104,11 +108,12 @@ impl Actor {
 }
 
 impl Run {
-    pub(crate) fn start(about: About, program: Arc<Program>, types: &NodeTypes) -> Self {
+    pub(crate) fn start(about: About, program: Arc<Program>, types: Arc<NodeTypes>) -> Self {
         let mut run = Self {
             context: about.context(),
             about,
             program: program.clone(),
+            types,
             actors: BTreeMap::new(),
             assemblies: Assemblies::default(),
             outcome: None,
@@ -118,7 +123,10 @@ impl Run {
         run.say_started();
         run.observe("mag.nodes_declared", json!({"nodes": program.nodes}));
         for spec in &program.actors {
-            run.spawn(spec, types);
+            run.spawn(spec);
+        }
+        for route in &program.routes {
+            run.connect(route.clone());
         }
         for message in &program.messages {
             run.send_initial(message);
@@ -174,8 +182,14 @@ impl Run {
             .collect()
     }
 
-    fn spawn(&mut self, spec: &Arc<ActorSpec>, types: &NodeTypes) {
-        let Some(node) = types.get(&spec.factory).cloned() else {
+    fn connect(&mut self, route: Arc<Route>) {
+        if let Some(actor) = self.actors.get_mut(&route.from.actor) {
+            actor.routes.push(route);
+        }
+    }
+
+    fn spawn(&mut self, spec: &Arc<ActorSpec>) {
+        let Some(node) = self.types.get(&spec.factory).cloned() else {
             return;
         };
         #[derive(Serialize)]
@@ -192,6 +206,8 @@ impl Run {
         self.observe("mag.actor_spawned", spawned);
         let actor = Actor {
             spec: spec.clone(),
+            worker: node.work.clone(),
+            routes: Vec::new(),
             node,
             ready: false,
             open_firings: Vec::new(),

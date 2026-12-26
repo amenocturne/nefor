@@ -8,7 +8,6 @@ fn repo_root() -> PathBuf {
 fn nefor_book_graph_example_compiles() {
     let repo = repo_root();
     let root = repo.join("mag/examples");
-    let entry = "05-parallel-workers.mag";
     let module_root = repo.join("mag/lib");
     let example = repo.join("examples/nefor-agent/mag/lib");
     let roots = [
@@ -17,17 +16,19 @@ fn nefor_book_graph_example_compiles() {
         module_root,
         example,
     ];
-    mag::compile_file(
-        mag::FileCompileRequest {
-            source_dir: &root,
-            entry,
-            inputs: crate::program::inputs(),
-            module_roots: &roots,
-            options: mag::CompilerOptions::default(),
-        },
-        None,
-    )
-    .unwrap_or_else(|error| panic!("MAG Book example {entry} failed: {error}"));
+    for entry in ["05-parallel-workers.mag", "05-dynamic-workflow.mag"] {
+        mag::compile_file(
+            mag::FileCompileRequest {
+                source_dir: &root,
+                entry,
+                inputs: crate::program::inputs(),
+                module_roots: &roots,
+                options: mag::CompilerOptions::default(),
+            },
+            None,
+        )
+        .unwrap_or_else(|error| panic!("MAG Book example {entry} failed: {error}"));
+    }
 }
 
 // Deliberately limited to the Book's top-level triple-backtick fences. Walk

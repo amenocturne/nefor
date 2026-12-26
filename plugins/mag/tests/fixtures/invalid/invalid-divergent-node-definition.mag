@@ -23,11 +23,8 @@ let operation_b = nefor.shell.script(
   },
 )
 let result = nefor.graph.output_for("result", operation_a)
-nefor.artifact.compile(|base| => nefor.graph.add_edges(
-  base,
-  [
-    nefor.graph.edge(start, operation_a),
-    nefor.graph.edge(start, operation_b),
-    nefor.graph.edge(operation_a, result),
-  ],
-))
+nefor.artifact.compile(nefor.graph.graph([
+  nefor.graph.edge(start, operation_a),
+  nefor.graph.edge(start, operation_b),
+  nefor.graph.edge(operation_a, result),
+]))

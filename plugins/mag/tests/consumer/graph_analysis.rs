@@ -80,7 +80,7 @@ fn names(list: &Value, field: &str) -> Vec<String> {
 /// Makes nodes of one actor each: `stub("id", type_tag<In>(), type_tag<Out>())`.
 const STUB: &str = r#"
 import nefor.artifact.{compile, compile_graph}
-import nefor.graph.{Graph, Node, actor, add_edges, edge, graph, identity, node, output, port, source, store_port}
+import nefor.graph.{Node, actor, edge, graph, identity, node, output, port, source, store_port}
 import nefor.workflow.{compose, fanout, node_named}
 let stub<I, O>: fn(String, TypeTag<I>, TypeTag<O>) -> Node<I, O> = |id, in_type, out_type| => {
   let input = port(id, in_type, "stub.In")
@@ -104,7 +104,7 @@ let start = source("z-start", "start")
 let middle = stub("m-middle", type_tag<String>(), type_tag<String>())
 let tail = stub("a-tail", type_tag<String>(), type_tag<String>())
 let result = output<String>("a-result")
-compile(|_| => graph([{edges}]))
+compile(graph([{edges}]))
 "#
             )),
         )
@@ -184,7 +184,7 @@ compile_graph(fanout("pair", left, right))
 let start = source("start", "private one")
 let done = stub("same", type_tag<String>(), type_tag<String>())
 let result = output<String>("result")
-compile(|_| => graph([
+compile(graph([
   edge(start, identity<String>("same")), edge(identity<String>("same"), result),
   edge(start, done), edge(done, result),
 ]))
@@ -219,7 +219,7 @@ let variants: List<Actor> = [
   (assoc(base, "outputs", [text]): Actor),
   made("test.other", [], 2),
 ]
-artifact(map(|variant| => conflicts([base, variant], []), variants))
+artifact(map(|variant| => conflicts([base, variant], [], []), variants))
 "#,
     );
     let expected = [
@@ -245,7 +245,7 @@ fn every_node_is_between_a_start_and_the_output() {
 let text = type_tag<String>()
 let start = source("start", "go")
 let result = output<String>("result")
-compile(|_| => graph([{edges}]))
+compile(graph([{edges}]))
 "#
         ));
         run_error(name, &source).replace("\\\"", "\"")
@@ -257,7 +257,7 @@ compile(|_| => graph([{edges}]))
 let text = type_tag<String>()
 let one = stub("one", text, text)
 let two = stub("two", text, text)
-compile(|_| => graph([
+compile(graph([
   edge(source("start", "go"), one), edge(one, two), edge(two, one), edge(two, output("result")),
 ]))
 "#,
@@ -333,7 +333,7 @@ compile_graph(stub(\"first\", type_tag<{ty}>(), type_tag<String>()))"
     let started = compile("unit-root", &program("Unit"));
     assert_eq!(started["messages"].as_array().unwrap().len(), 1);
     for ty in ["Maybe", "(Unit, String)"] {
-        let source = program(ty).replace("compile_graph(", "compile(|_| => graph([edge(");
+        let source = program(ty).replace("compile_graph(", "compile(graph([edge(");
         let source = format!(
             "{}, output(\"result\"))]))",
             source.strip_suffix(')').unwrap()
@@ -358,7 +358,7 @@ let one = stub("one", unit, text)
 let two = stub("two", unit, text)
 let joined = compose("joined", fanout("both", one, two), stub("join", type_tag<(String, String)>(), text))
 let result = output<String>("result")
-compile(|_| => graph([edge(stub("first", unit, unit), two), edge(two, result), edge(joined, result)]))
+compile(graph([edge(stub("first", unit, unit), two), edge(two, result), edge(joined, result)]))
 "#,
         ),
     );
@@ -419,9 +419,19 @@ fn a_program_states_its_format_and_version() {
         &with_stub(r#"compile_graph(source("start", "hello"))"#),
     );
     assert_eq!(program["format"], "nefor.mag");
-    assert_eq!(program["version"], 5);
+    assert_eq!(program["version"], 6);
     let parts: Vec<_> = program["program"].as_object().unwrap().keys().collect();
-    assert_eq!(parts, ["actors", "messages", "nodes", "result", "routes"]);
+    assert_eq!(
+        parts,
+        [
+            "actors",
+            "messages",
+            "nodes",
+            "operations",
+            "result",
+            "routes"
+        ]
+    );
 }
 
 #[test]
@@ -435,9 +445,7 @@ import nefor.contracts.{}
 import core.map.{}
 let start = nefor.graph.source("start", "hello")
 let result = nefor.graph.output_for("result", start)
-let close: fn(nefor.graph.Graph) -> nefor.graph.Graph = |graph| =>
-  nefor.graph.add_edges(graph, [nefor.graph.edge(start, result)])
-nefor.artifact.compile(close)
+nefor.artifact.compile(nefor.graph.graph([nefor.graph.edge(start, result)]))
 "#,
     );
     let convenient = run(
@@ -454,7 +462,7 @@ nefor.artifact.compile_graph(start)
 
     assert_eq!(convenient, explicit);
     assert_eq!(convenient["format"], "nefor.mag");
-    assert_eq!(convenient["version"], 5);
+    assert_eq!(convenient["version"], 6);
     assert_eq!(convenient["program"]["actors"].as_array().unwrap().len(), 1);
     assert_eq!(
         convenient["program"]["result"]["leaves"][0]["port"]["endpoint"]["value"]["id"],
@@ -950,7 +958,7 @@ fn nefor_facade_exports_exact_authoring_allowlist() {
             Some(name.to_owned())
         })
         .collect();
-    let expected: std::collections::BTreeSet<_> = "Node compile_graph source identity discard >>> compose *> then <* before &&& fanout *** parallel keep_left keep_right distribute sequence node_named rename lift and_then >=> result_map map_error branch on otherwise wrap TextAnswer ProviderInput Failure AgentError ToolApprovalPolicy Toolset Timeout ProcessExited ProcessSignaled ProcessTermination ProcessResult ShellScriptParams script ProcessExecParams exec exit by_exit_code cwd join repeat ToolCall ToolCalls ToolHandle tool_call tools read_only_tools general_tools Model FixedModel AgentConfig agent Compaction".split_whitespace().map(str::to_owned).collect();
+    let expected: std::collections::BTreeSet<_> = "Node compile_graph source identity discard >>> compose *> then <* before &&& fanout *** parallel keep_left keep_right distribute sequence node_named rename lift and_then >=> result_map map_error branch on otherwise wrap DynamicList traverse context TextAnswer ProviderInput Failure AgentError ToolApprovalPolicy Toolset Timeout ProcessExited ProcessSignaled ProcessTermination ProcessResult ShellScriptParams script ProcessExecParams exec exit by_exit_code cwd join repeat ToolCall ToolCalls ToolHandle tool_call tools read_only_tools general_tools Model FixedModel AgentConfig agent Compaction".split_whitespace().map(str::to_owned).collect();
     assert_eq!(actual, expected);
     for name in [
         "Task",

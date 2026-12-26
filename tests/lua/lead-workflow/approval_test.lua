@@ -46,6 +46,21 @@ do -- a workflow that only reads is safe, and runs without being compiled again
   eq(#T.all("mag.load"), 1)
 end
 
+do -- the command in the worker is judged before the planner has supplied any items
+  T.fresh { decide_capability = decide_capability }
+  local program = T.program({ { "work.input", "dynamic-each" } }, { { path = { "work" }, members = { "work.input" } } })
+  program.program.operations = { {
+    id = "work", on = { endpoint = { constructor = "ActorEndpoint", value = { id = "work.input" } } },
+    collect = {}, inputs = {}, routes = {}, nodes = { { path = { "worker" }, members = { "task" } } },
+    actors = T.program({ script("task", "rm -r build") }).program.actors,
+  } }
+  local call = T.prepare("items.mag", { policy = "ReadOnly", program = program })
+  eq(call.prepared.decision, "denied")
+  has(call.prepared.reason, "task (each item of work)")
+  has(call.prepared.reason, "rm -r build")
+  eq(T.last("mag.execute"), nil)
+end
+
 do -- a preview that omits a command has no say in approval
   T.fresh { decide_capability = decide_capability }
   local call = T.prepare("preview.mag", {

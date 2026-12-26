@@ -23,5 +23,7 @@ mod models;
 mod runs;
 #[path = "full/taken.rs"]
 mod taken;
+#[path = "full/traversal.rs"]
+mod traversal;
 #[path = "full/turns.rs"]
 mod turns;

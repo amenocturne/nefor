@@ -133,8 +133,8 @@ fn actor_free_program() -> Value {
         "through": [{"steps": [{"constructor": "EmptyList", "value": item}]}],
     });
     json!({
-        "format": "nefor.mag", "version": 5,
-        "program": {"actors": [], "messages": [], "routes": [], "nodes": [], "result": result},
+        "format": "nefor.mag", "version": 6,
+        "program": {"actors": [], "messages": [], "routes": [], "nodes": [], "operations": [], "result": result},
     })
 }
 

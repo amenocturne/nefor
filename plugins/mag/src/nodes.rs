@@ -33,7 +33,7 @@ pub(crate) struct NodeType {
 }
 
 /// Who does the work of a node.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) enum Work {
     /// Whoever in the config takes messages of this kind.
     Config(String),
@@ -53,6 +53,15 @@ struct Declaration {
     type_variables: Vec<String>,
     semantic: Option<Ports>,
     approval: approval::Approval,
+    template: Option<Template>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Template {
+    /// Parameters that name another actor in the same worker.
+    #[serde(deserialize_with = "list")]
+    relocations: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -206,6 +215,14 @@ impl NodeType {
             .map(|(port, _)| port.as_str())
     }
 
+    /// Only factories that declare their actor references can be copied.
+    pub(crate) fn relocations(&self) -> Option<&[String]> {
+        self.declaration
+            .template
+            .as_ref()
+            .map(|rules| rules.relocations.as_slice())
+    }
+
     /// Whether an actor's ports have the types that this node type gives them
     /// for the actor's type arguments.
     pub(crate) fn check_actor(&self, actor: &ActorSpec, errors: &mut Vec<String>) {
@@ -278,6 +295,16 @@ impl Declaration {
         self.approval
             .check(&self.params)
             .map_err(|problem| format!("approval: {problem}"))?;
+        if let Some(template) = &self.template {
+            let fields: HashSet<_> = template.relocations.iter().collect();
+            if fields.len() != template.relocations.len()
+                || fields
+                    .iter()
+                    .any(|name| self.params.get(*name).and_then(Value::as_str) != Some("string"))
+            {
+                return Err("template.relocations must list distinct string parameters".into());
+            }
+        }
         match &self.semantic {
             Some(ports) => self.check_ports(ports),
             None if self.type_variables.is_empty() => Ok(()),
@@ -373,10 +400,14 @@ fn contract(declaration: &Declaration, identity: &str, json: &Value) -> Value {
     if let Some(semantic) = json.get("semantic") {
         type_scheme["semantic"] = semantic.clone();
     }
-    json!({
+    let mut contract = json!({
         "identity": identity,
         "implementation": declaration.name,
         "params": declaration.params,
         "type_scheme": type_scheme,
-    })
+    });
+    if let Some(template) = json.get("template") {
+        contract["template"] = template.clone();
+    }
+    contract
 }

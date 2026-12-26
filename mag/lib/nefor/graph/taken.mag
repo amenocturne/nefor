@@ -5,14 +5,15 @@ import core.map.{}
 import core.type_shape.{type_shape}
 import nefor.basics.{==, any, flatten, is_empty, joined, type_name}
 import nefor.graph.{Actor, address}
-import nefor.mag.{Route, StoredBoundary, Transform}
+import nefor.mag.{Route, StoredBoundary, StoredPort, Transform}
 
-let untaken_problems: fn(List<Actor>, List<Route>, StoredBoundary) -> List<String> =
-  |actors, routes, result| => {
-    let ways = group_by(|way| => way.from, concat(
+let untaken_problems: fn(List<Actor>, List<Route>, List<StoredPort>, StoredBoundary) -> List<String> =
+  |actors, routes, items, result| => {
+    let ways = group_by(|way| => way.from, flatten([
       map(|route| => Way {from: address(route.from), steps: route.transforms}, routes),
+      map(|item| => Way {from: address(item), steps: []}, items),
       map(|leaf| => Way {from: address(leaf.port), steps: leaf.steps}, result.leaves),
-    ))
+    ]))
     flat_map(
       |actor| => flat_map(
         |port| => {

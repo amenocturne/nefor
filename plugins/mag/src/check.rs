@@ -9,7 +9,8 @@ use serde_json::Value;
 
 use crate::nodes::NodeTypes;
 use crate::program::{
-    read_program, ActorSpec, InitialMessage, Port, Program, ResultBoundary, Route, Transform,
+    read_program, ActorSpec, InitialMessage, LogicalNode, Port, Program, ResultBoundary, Route,
+    Transform, Traversal,
 };
 use crate::transform::transformed_type;
 use crate::types::Type;
@@ -17,8 +18,8 @@ use crate::types::Type;
 /// The program in `artifact`, once nothing in it can keep it from running.
 pub(crate) fn checked_program(artifact: &Value, types: &NodeTypes) -> Result<Program, String> {
     let program = read_program(artifact)?;
-    check_logical_nodes(&program)?;
-    let mut checker = Checker::new(&program)?;
+    check_logical_nodes(&program.actors, &program.nodes, false)?;
+    let mut checker = Checker::new(&program.actors)?;
     for route in &program.routes {
         checker.check_route(route)?;
     }
@@ -27,20 +28,42 @@ pub(crate) fn checked_program(artifact: &Value, types: &NodeTypes) -> Result<Pro
     }
     check_actors(types, &program.actors)?;
     checker.check_result(&program.result)?;
+    let mut triggers = HashSet::new();
+    let mut ids = HashSet::new();
+    for traversal in &program.operations {
+        if traversal.id.is_empty()
+            || !ids.insert(&traversal.id)
+            || !triggers.insert(&traversal.on.actor)
+        {
+            return Err("each traversal needs a unique name and trigger".into());
+        }
+        checker
+            .check_worker(types, traversal, &program.routes)
+            .map_err(|why| format!("traverse {:?}: {why}", traversal.id))?;
+    }
+    for actor in &program.actors {
+        if actor.factory == "nefor.factory.dynamic-each" && !triggers.contains(&actor.id) {
+            return Err(format!("traversal {:?} has no worker", actor.id));
+        }
+    }
     Ok(program)
 }
 
-fn check_logical_nodes(program: &Program) -> Result<(), String> {
+fn check_logical_nodes(
+    actors: &[Arc<ActorSpec>],
+    nodes: &[LogicalNode],
+    worker: bool,
+) -> Result<(), String> {
     let mut paths: HashSet<&[String]> = HashSet::new();
     let mut homeless: HashSet<&str> = HashSet::new();
-    for actor in &program.actors {
+    for actor in actors {
         if !homeless.insert(&actor.id) {
             return Err(format!("id collision: actor {:?} already exists", actor.id));
         }
     }
-    for node in &program.nodes {
+    for node in nodes {
         let path = node.path.join("/");
-        if node.path.is_empty() || node.path.iter().any(String::is_empty) {
+        if (!worker && node.path.is_empty()) || node.path.iter().any(String::is_empty) {
             return Err("a logical node needs a path of non-empty names".into());
         }
         if !paths.insert(&node.path) {
@@ -56,10 +79,13 @@ fn check_logical_nodes(program: &Program) -> Result<(), String> {
             }
         }
     }
+    if worker && !paths.contains(&[][..]) {
+        return Err("a worker needs a root logical node".into());
+    }
     if let Some(actor) = homeless.iter().min() {
         return Err(format!("actor {actor:?} has no logical node"));
     }
-    for node in &program.nodes {
+    for node in nodes {
         if let Some((_, parent)) = node.path.split_last() {
             if !parent.is_empty() && !paths.contains(parent) {
                 let path = node.path.join("/");
@@ -96,12 +122,12 @@ struct Checker<'a> {
 }
 
 impl<'a> Checker<'a> {
-    fn new(program: &'a Program) -> Result<Self, String> {
+    fn new(actors: &'a [Arc<ActorSpec>]) -> Result<Self, String> {
         let mut checker = Self {
             actors: HashMap::new(),
             known: HashMap::new(),
         };
-        for actor in &program.actors {
+        for actor in actors {
             checker.actors.insert(&actor.id, actor);
             for port in actor.outputs.iter().chain([&actor.input]) {
                 if port.actor != actor.id {
@@ -114,6 +140,69 @@ impl<'a> Checker<'a> {
             }
         }
         Ok(checker)
+    }
+
+    /// Only the trigger and the collector belong to the outer graph. Check
+    /// all other references in the worker's own namespace before approval.
+    fn check_worker(
+        &self,
+        types: &NodeTypes,
+        worker: &Traversal,
+        routes: &[Arc<Route>],
+    ) -> Result<(), String> {
+        self.check_output(&worker.on)?;
+        self.check_input(&worker.collect)?;
+        let each = self.actor(&worker.on.actor)?;
+        let collect = self.actor(&worker.collect.actor)?;
+        if each.factory != "nefor.factory.dynamic-each"
+            || worker.on.wire != "nefor.dynamic.Indexed"
+            || collect.factory != "nefor.factory.dynamic-output"
+            || !routes.iter().any(|route| {
+                route.from.is(&each.id, "nefor.dynamic.Complete") && route.to == worker.collect
+            })
+        {
+            return Err("expected the item and collector of one traversal".into());
+        }
+        check_logical_nodes(&worker.actors, &worker.nodes, true)?;
+        check_actors(types, &worker.actors)?;
+        let local = Checker::new(&worker.actors)?;
+        let mut indexes = worker
+            .actors
+            .iter()
+            .filter(|actor| actor.factory == "nefor.factory.dynamic-index");
+        let index = indexes.next().ok_or("no index for worker result")?;
+        if indexes.next().is_some()
+            || index.outputs.first().map(|port| &port.ty) != Some(&worker.collect.ty)
+        {
+            return Err("expected one index matching the collector".into());
+        }
+        for actor in &worker.actors {
+            let fields = types
+                .get(&actor.factory)
+                .and_then(|node| node.relocations())
+                .ok_or_else(|| format!("factory {:?} cannot be copied", actor.factory))?;
+            for field in fields {
+                let name = actor.params[field]
+                    .as_str()
+                    .ok_or_else(|| format!("expected actor id in {field}"))?;
+                local.actor(name)?;
+            }
+        }
+        for route in &worker.routes {
+            local.check_route(route)?;
+            if route.from.actor == index.id {
+                return Err("the index can only feed the collector".into());
+            }
+        }
+        if worker.inputs.is_empty() {
+            return Err("a worker needs an input".into());
+        }
+        let item = each.type_arguments.first().ok_or("missing item type")?;
+        for input in &worker.inputs {
+            local.check_input(&input.port)?;
+            check_steps(item, &input.steps, &input.port.ty, &describe(&input.port))?;
+        }
+        Ok(())
     }
 
     fn check_route(&self, route: &Route) -> Result<(), String> {

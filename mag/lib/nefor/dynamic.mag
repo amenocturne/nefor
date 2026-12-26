@@ -1,0 +1,112 @@
+// Each item gets the same graph with actors of its own.
+import nefor.artifact.{program_actor, program_route}
+import nefor.basics.{distinct, is_empty, type_of}
+import nefor.contracts.{ProviderInput}
+import nefor.graph.{
+  Node, actor, connect, logical_node, node, port, single, store_node, store_port
+}
+import nefor.graph.check.{conflicts, first_found, wiring_problems}
+import nefor.graph.steps.{pack_as, with_paths}
+import nefor.mag.{ProgramOperation, StoredPort}
+import nefor.node.{compose}
+
+type DynamicList<T> {items: List<T>}
+
+// What the nodes of one traverse tell each other.
+type Indexed<T> {collection: String, index: Int, value: T}
+type DynamicCount {collection: String, count: Int}
+type DynamicEvent<T> = Item(Indexed<T>) | Complete(DynamicCount)
+
+type DynamicParams {}
+
+// ---- Waiting for all items ----
+
+type DynamicContextParams {item_schema: TypeSchema}
+let context<T>: fn(String) -> Node<DynamicList<T>, ProviderInput> = |id| => single(
+  id,
+  "nefor.factory.dynamic-all",
+  [type_of<T>()],
+  DynamicContextParams {item_schema: type_schema(type_tag<T>())},
+  "nefor.dynamic.Input",
+  "generic-provider.ProviderOut",
+)
+
+// ---- Working on each item ----
+
+// '<id>.input' takes the list apart. Each item adds a copy of the worker to the
+// run, with an actor that puts the item's place on the result. '<id>.output' puts
+// the results in that order.
+let traverse<I, O>: fn(String, Node<I, O>) -> Node<DynamicList<I>, DynamicList<O>> =
+  |id, worker| => {
+    let input_id = str(id, ".input")
+    let input = port(input_id, type_tag<DynamicList<I>>(), "nefor.dynamic.Input")
+    let item = port(input_id, type_tag<Indexed<I>>(), "nefor.dynamic.Indexed")
+    let completed = port(input_id, type_tag<DynamicCount>(), "nefor.dynamic.Complete")
+    let each = actor(
+      input_id,
+      "nefor.factory.dynamic-each",
+      [type_of<I>()],
+      DynamicParams {},
+      store_port(input),
+      [store_port(item), store_port(completed)],
+    )
+    let collect: Node<DynamicEvent<O>, DynamicList<O>> = single(
+      str(id, ".output"),
+      "nefor.factory.dynamic-output",
+      [type_of<O>(), type_of<DynamicEvent<O>>()],
+      DynamicParams {},
+      "nefor.dynamic.Collect",
+      "nefor.dynamic.Output",
+    )
+    let completion = connect(
+      completed.boundary,
+      [pack_as(type_of<DynamicEvent<O>>(), "Complete")],
+      collect.input.boundary,
+    )
+    let operation = copy_for_each(id, worker, store_port(item), store_port(collect.input))
+    let made = node(id, concat([each], collect.actors), completion, input, collect.output)
+    assoc(made, "operations", [operation])
+  }
+
+type DynamicIndexParams {collection: String, index: Int}
+
+// The end of the worker marks each result with the place of its item. The
+// runtime fills in that place for each copy and sends the result to 'collect'.
+let copy_for_each<I, O>: fn(String, Node<I, O>, StoredPort, StoredPort) -> ProgramOperation =
+  |id, authored, item, collect| => {
+    let worker = checked_worker(id, authored)
+    let place: Node<O, DynamicEvent<O>> = single(
+      "traverse.result",
+      "nefor.factory.dynamic-index",
+      [type_of<O>(), type_of<DynamicEvent<O>>()],
+      DynamicIndexParams {collection: "", index: 0},
+      "nefor.dynamic.IndexInput",
+      "nefor.dynamic.Event",
+    )
+    let copied = store_node(compose(worker.id, worker, place))
+    ProgramOperation {
+      id: id,
+      on: item,
+      collect: collect,
+      actors: map(program_actor, distinct(copied.actors)),
+      routes: map(program_route, distinct(copied.routes)),
+      inputs: map(
+        |leaf| => assoc(leaf, "steps", with_paths(leaf.steps)),
+        copied.input.leaves,
+      ),
+      nodes: concat([logical_node([], [place.id])], distinct(worker.nodes)),
+    }
+  }
+
+let checked_worker<I, O>: fn(String, Node<I, O>) -> Node<I, O> = |traversal, worker| => {
+  let problems = first_found([
+    |_| => if is_empty(worker.operations) then [] else ["a worker cannot have a traverse in it"],
+    |_| => conflicts(worker.actors, [], worker.nodes),
+    |_| => wiring_problems(
+      worker.actors, worker.routes, worker.input.boundary.leaves, [], worker.output.boundary,
+    ),
+  ])
+  if is_empty(problems) then worker else {
+    fail(map(|problem| => str("traverse ", canonical(traversal), ": ", problem), problems))
+  }
+}

@@ -16,6 +16,7 @@
       "in": "nefor.task.In"
     },
     "name": "task",
+    "template": {"relocations": []},
     "run": {
       "send": "graph.node.task"
     },
@@ -121,6 +122,7 @@
       "in": "nefor.llm.In"
     },
     "name": "llm",
+    "template": {"relocations": []},
     "run": {
       "send": "graph.node.llm"
     },
@@ -155,6 +157,7 @@
       "in": "nefor.nudges.In"
     },
     "name": "nudges",
+    "template": {"relocations": ["llm"]},
     "run": {
       "send": "graph.node.nudges"
     },
@@ -186,6 +189,7 @@
       "in": "nefor.compact.In"
     },
     "name": "compact",
+    "template": {"relocations": ["llm"]},
     "run": {
       "send": "graph.node.compact"
     },
@@ -248,6 +252,7 @@
       "in": "nefor.tools.In"
     },
     "name": "tools",
+    "template": {"relocations": ["workflow_results"]},
     "run": {
       "send": "graph.node.tools"
     },
@@ -279,6 +284,7 @@
       "in": "nefor.check.In"
     },
     "name": "check",
+    "template": {"relocations": []},
     "run": {
       "send": "graph.node.check"
     },
@@ -379,6 +385,7 @@
       "result": "nefor.process.Result"
     },
     "name": "exit-code",
+    "template": {"relocations": []},
     "run": {
       "send": "graph.node.exit_code"
     },
@@ -440,6 +447,7 @@
       "value": "nefor.repeat.Input"
     },
     "name": "repeat",
+    "template": {"relocations": []},
     "run": {
       "send": "graph.node.repeat"
     },
@@ -499,6 +507,7 @@
       "value": "nefor.distribute.Input"
     },
     "name": "distribute",
+    "template": {"relocations": []},
     "run": {
       "send": "graph.node.distribute"
     },
@@ -557,6 +566,7 @@
       "pending_calls": "nefor.tools.ToolCalls"
     },
     "name": "run-tool",
+    "template": {"relocations": []},
     "outputs": [
       "generic-tool.ToolHandle"
     ],
@@ -625,6 +635,7 @@
       ]
     },
     "name": "process-exec",
+    "template": {"relocations": []},
     "run": {
       "send": "graph.node.process_exec"
     },
@@ -702,6 +713,7 @@
       ]
     },
     "name": "shell-script",
+    "template": {"relocations": []},
     "run": {
       "send": "graph.node.shell_script"
     },

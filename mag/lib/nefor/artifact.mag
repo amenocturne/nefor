@@ -14,13 +14,12 @@ let compile_graph<O>: fn(Node<Unit, O>) -> Artifact = |workflow| => artifact(wor
 
 let workflow_program<O>: fn(Node<Unit, O>) -> ProgramEnvelope = |workflow| => {
   let result = output<O>(str(workflow.id, " result"))
-  checked_program(|_| => graph_of([edge(workflow, result)]))
+  checked_program(graph_of([edge(workflow, result)]))
 }
 
-let compile: fn(fn(Graph) -> Graph) -> Artifact = |build| => artifact(checked_program(build))
+let compile: fn(Graph) -> Artifact = |built| => artifact(checked_program(built))
 
-let checked_program: fn(fn(Graph) -> Graph) -> ProgramEnvelope = |build| => {
-  let built = build(graph_of([]))
+let checked_program: fn(Graph) -> ProgramEnvelope = |built| => {
   let graph = flat(sound(graph_problems(built), built))
   let starts = map(
     |message| => BoundaryLeaf {port: message.to, steps: message.transforms},
@@ -28,16 +27,17 @@ let checked_program: fn(fn(Graph) -> Graph) -> ProgramEnvelope = |build| => {
   )
   let problems = first_found([
     |_| => unreachable_problems(built),
-    |_| => wiring_problems(graph.actors, graph.routes, starts, graph.result),
+    |_| => wiring_problems(graph.actors, graph.routes, starts, graph.operations, graph.result),
   ])
   let checked = sound(problems, graph)
   ProgramEnvelope {
     format: "nefor.mag",
-    version: 5,
+    version: 6,
     program: Program {
       actors: map(program_actor, checked.actors),
       routes: map(program_route, checked.routes),
       messages: map(program_message, checked.messages),
+      operations: checked.operations,
       nodes: checked.nodes,
       result: result_of(checked.result),
     },

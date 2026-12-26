@@ -332,16 +332,17 @@ type Port {{endpoint: Endpoint, `type`: TypeDescriptor, type_id: SemanticTypeId,
 type Leaf {{port: Port, steps: List<String>}}
 type Flow {{steps: List<String>}}
 type StoredBoundary {{`type`: TypeDescriptor, type_id: SemanticTypeId, leaves: List<Leaf>, through: List<Flow>}}
-type Program {{actors: List<String>, routes: List<String>, messages: List<String>, nodes: List<String>, result: StoredBoundary}}
+type Program {{actors: List<String>, routes: List<String>, messages: List<String>, nodes: List<String>, operations: List<String>, result: StoredBoundary}}
 type Envelope {{format: String, version: Int, program: Program}}
 artifact(Envelope {{
   format: "nefor.mag",
-  version: 5,
+  version: 6,
   program: Program {{
     actors: ([]: List<String>),
     routes: ([]: List<String>),
     messages: ([]: List<String>),
     nodes: ([]: List<String>),
+    operations: ([]: List<String>),
     result: StoredBoundary {{`type`: type_evidence(type_tag<{deep}>()), type_id: type_id(type_evidence(type_tag<{deep}>())), leaves: ([]: List<Leaf>), through: ([]: List<Flow>)}},
   }},
 }})"#

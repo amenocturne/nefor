@@ -1,0 +1,18 @@
+// Collections whose size is known only when the workflow runs.
+import nefor.contracts.{}
+import nefor.dynamic.{}
+import nefor.graph.{}
+
+// An ordered collection. A planner can return one by writing { "items": [...] }.
+alias DynamicList<T> = nefor.dynamic.DynamicList<T>
+
+// Run one copy of the worker for every item. The results keep the order of
+// the items, also when the workers finish in another order.
+let traverse<I, O>: fn(
+  String, nefor.graph.Node<I, O>,
+) -> nefor.graph.Node<DynamicList<I>, DynamicList<O>> = |id, worker| =>
+  nefor.dynamic.traverse(id, worker)
+
+// Give the whole list, even an empty one, to one agent as its input turn.
+let context<T>: fn(String) -> nefor.graph.Node<DynamicList<T>, nefor.contracts.ProviderInput> =
+  |id| => nefor.dynamic.context(id)

@@ -17,5 +17,4 @@ let worker = nefor.graph.actor(
 )
 let join = nefor.graph.node("join", [worker], [], input, output)
 let result = nefor.graph.output<MessageContent>("result")
-nefor.artifact.compile(|base| =>
-  nefor.graph.add_edges(base, [nefor.graph.edge(left, join), nefor.graph.edge(join, result)]))
+nefor.artifact.compile(nefor.graph.graph([nefor.graph.edge(left, join), nefor.graph.edge(join, result)]))

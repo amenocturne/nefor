@@ -124,8 +124,8 @@ function T.program(nodes, tree)
   for i, node in ipairs(nodes) do
     actors[i] = { id = node[1], factory = "nefor.factory." .. node[2], params = packed(node[3] or {}) }
   end
-  return { format = "nefor.mag", version = 5, program = {
-    actors = actors, routes = {}, messages = {}, nodes = tree or {},
+  return { format = "nefor.mag", version = 6, program = {
+    actors = actors, routes = {}, messages = {}, nodes = tree or {}, operations = {},
     result = { type = {}, type_id = "text", leaves = { { port = {}, steps = {} } }, through = {} },
   } }
 end

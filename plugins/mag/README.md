@@ -2,8 +2,8 @@
 
 Hosts the MAG runtime: compiles `.mag` programs (via the [MAG compiler](https://github.com/amenocturne/mag) pinned in [Cargo.toml](../../Cargo.toml)) into
 immutable versioned inline envelopes and runs them as constellations of
-lightweight in-memory actors. The graph of a run is that of its program from
-beginning to end. The lead writes tiny MAG programs ad-hoc during sessions; this plugin turns them into
+lightweight in-memory actors. A program can include workers that run once
+per item of a runtime list. The lead writes tiny MAG programs ad-hoc during sessions; this plugin turns them into
 running workflows.
 
 ## Kernel

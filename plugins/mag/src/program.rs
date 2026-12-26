@@ -9,27 +9,30 @@ use serde_json::Value;
 
 use crate::types::Type;
 
-/// A run has the graph of its program from its start to its end.
+/// The initial graph and the workers it can run for items of a list.
 #[derive(Debug, Clone, Deserialize)]
 pub(crate) struct Program {
     pub(crate) actors: Vec<Arc<ActorSpec>>,
-    pub(crate) routes: Vec<Route>,
+    pub(crate) routes: Vec<Arc<Route>>,
+    pub(crate) operations: Vec<Traversal>,
     /// The values that start the run.
     pub(crate) messages: Vec<InitialMessage>,
     pub(crate) nodes: Vec<LogicalNode>,
     pub(crate) result: ResultBoundary,
 }
 
-impl Program {
-    /// The routes from one output, in the order of the program.
-    pub(crate) fn routes_from<'a>(
-        &'a self,
-        actor: &'a str,
-        wire: &'a str,
-    ) -> impl Iterator<Item = &'a Route> {
-        let from_here = move |route: &&Route| route.from.is(actor, wire);
-        self.routes.iter().filter(from_here)
-    }
+/// An item enters at `inputs` and leaves by one index node. The worker's
+/// actor names are local. Only `on` and `collect` refer to the enclosing graph.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Traversal {
+    pub(crate) id: String,
+    pub(crate) on: Port,
+    pub(crate) collect: Port,
+    pub(crate) actors: Vec<Arc<ActorSpec>>,
+    pub(crate) routes: Vec<Route>,
+    pub(crate) inputs: Vec<BoundaryLeaf>,
+    pub(crate) nodes: Vec<LogicalNode>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -190,13 +193,13 @@ pub(crate) struct ResultBoundary {
     #[serde(rename = "type")]
     pub(crate) ty: Type,
     /// Actor outputs, each with the steps from it to the result.
-    pub(crate) leaves: Vec<ResultLeaf>,
+    pub(crate) leaves: Vec<BoundaryLeaf>,
     /// Results no actor has a part in: steps from `Unit`.
     pub(crate) through: Vec<ResultFlow>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
-pub(crate) struct ResultLeaf {
+pub(crate) struct BoundaryLeaf {
     pub(crate) port: Port,
     pub(crate) steps: Vec<Transform>,
 }
@@ -221,7 +224,7 @@ pub(crate) fn read_program(artifact: &Value) -> Result<Program, String> {
     if artifact["format"] != "nefor.mag" {
         return Err("the artifact is not a nefor.mag program envelope".into());
     }
-    if artifact["version"] != 5 {
+    if artifact["version"] != 6 {
         return Err("the artifact has an unsupported nefor.mag version".into());
     }
     Program::deserialize(&artifact["program"]).map_err(|error| format!("the program: {error}"))

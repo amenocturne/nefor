@@ -182,7 +182,7 @@ impl Service {
         let live = LiveRun {
             started_at: Instant::now(),
             request_id: text(body, "id").map(str::to_owned),
-            run: Run::start(about, program, &self.types),
+            run: Run::start(about, program, self.types.clone()),
         };
         self.runs.insert(run_id.clone(), live);
         self.settle(&run_id);

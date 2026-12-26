@@ -98,7 +98,20 @@ impl Run {
                 self.settle(arrival.clone(), &leaf.steps);
             }
         }
-        for route in program.routes_from(&arrival.from, &arrival.wire) {
+        for traversal in &program.operations {
+            if traversal.on.is(&arrival.from, &arrival.wire) {
+                if let Err(error) = self.start_worker(traversal, arrival.value()) {
+                    return self.fail(&arrival.from, "traverse", error);
+                }
+            }
+        }
+        let Some(actor) = self.actors.get(&arrival.from) else {
+            return;
+        };
+        for route in actor.routes.clone() {
+            if route.from.wire != arrival.wire {
+                continue;
+            }
             let destination = Destination::input(&route.to);
             let transformed =
                 (self.assemblies).transform(&destination, arrival.clone(), &route.transforms);
@@ -225,13 +238,13 @@ impl Run {
             return;
         };
         let first = !std::mem::replace(&mut actor.ready, true);
-        let (spec, node) = (actor.spec.clone(), actor.node.clone());
+        let spec = actor.spec.clone();
         self.counts.firings += 1;
         let firing_id = format!("firing:{}", self.counts.firings);
         let whole = spec.input.ty.is_product();
         let firing = json!({
             "id": id,
-            "port": node.input_port(&arrival.wire),
+            "port": actor.node.input_port(&arrival.wire),
             "shape": if whole { "product" } else { "single" },
             "arrivals": [{"arrival_id": arrival.id, "wire": arrival.wire}],
             "firing_id": firing_id,
@@ -241,7 +254,10 @@ impl Run {
         }
         self.observe("mag.firing", firing);
         self.open_firing(id, &firing_id);
-        match &node.work {
+        let Some(actor) = self.actors.get_mut(id) else {
+            return;
+        };
+        match &mut actor.worker {
             Work::Config(kind) => {
                 #[derive(Serialize)]
                 struct Work<'a> {
@@ -265,10 +281,15 @@ impl Run {
                 });
             }
             Work::Structural(structural) => {
-                let (wire, value) = structural.answer(&spec.params, arrival.value());
-                match self.output(id, wire, value) {
-                    Ok(arrival) => self.route(arrival),
-                    Err(error) => return self.fail(id, "typed-output", error),
+                let outputs = match structural.fire(id, &spec.params, arrival.value()) {
+                    Ok(outputs) => outputs,
+                    Err(error) => return self.fail(id, "structural", error.into()),
+                };
+                for (wire, value) in outputs {
+                    match self.output(id, wire, value) {
+                        Ok(arrival) => self.route(arrival),
+                        Err(error) => return self.fail(id, "typed-output", error),
+                    }
                 }
                 self.close_firing(id, &firing_id);
             }

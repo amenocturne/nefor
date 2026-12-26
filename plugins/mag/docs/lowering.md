@@ -23,7 +23,7 @@ namespaced modules
   -> ordinary typed node, boundary, and route values
   -> nefor.graph.Graph
   -> nefor.graph.check: does the graph start and end, and is every port served
-  -> Nefor-owned nefor.mag v5 program envelope
+  -> Nefor-owned nefor.mag v6 program envelope
   -> Artifact(opaque application value)
   -> runtime binding and defensive validation
 ```
@@ -80,11 +80,9 @@ input it comes to, after the transforms of its route. The runtime
 remains authoritative for typed firing, product slots, routing, lifecycle,
 failure handling, and result completion.
 
-Multi-node pipelines are full `.mag` programs: compose typed nodes through
-`nefor.workflow`, connect the resulting boundary to an output, then pass a
-`Graph -> Graph` function to `nefor.artifact.compile`. Each compilation
-applies that function to an empty graph and validates the result for a fresh
-run; it does not retrieve or mutate a stored graph.
+Compose typed nodes through `nefor.workflow` and call `compile_graph` on
+the result. When connecting ports by hand, include an output and pass the
+finished graph to `nefor.artifact.compile`. Each call validates a fresh graph.
 
 ## Module resolution
 

@@ -30,7 +30,7 @@ let second_of_pair = pair >>> nodes.project<(Int, Inner), Inner>("second", 1)
 
 /// What is wrong with a graph of these edges.
 fn problem(edges: &str) -> Option<String> {
-    let graph = "compile(|graph| => graphs.add_edges(graph, flatten([";
+    let graph = "compile(graphs.graph(flatten([";
     compile(&format!("{NAMES}\n{graph}{edges}])))")).err()
 }
 

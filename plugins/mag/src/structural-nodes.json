@@ -53,7 +53,10 @@
     },
     "type_variables": [
       "T"
-    ]
+    ],
+    "template": {
+      "relocations": []
+    }
   },
   {
     "approval": {
@@ -107,6 +110,284 @@
           "wire": "nefor.turn.WorkflowResult"
         }
       ]
+    },
+    "template": {
+      "relocations": []
     }
+  },
+  {
+    "approval": {
+      "cancel": {
+        "kind": "noop"
+      },
+      "judge": {
+        "kind": "noop"
+      },
+      "noun": "dynamic fan-out",
+      "permission": {
+        "kind": "noop"
+      }
+    },
+    "inputs": {
+      "effect": "nefor.dynamic.Input"
+    },
+    "name": "dynamic-each",
+    "outputs": [
+      "nefor.dynamic.Indexed",
+      "nefor.dynamic.Complete"
+    ],
+    "params": {},
+    "semantic": {
+      "input": {
+        "arguments": [
+          {
+            "kind": "variable",
+            "name": "T"
+          }
+        ],
+        "kind": "named",
+        "name": "nefor.dynamic.DynamicList"
+      },
+      "inputs": [
+        {
+          "type": {
+            "arguments": [
+              {
+                "kind": "variable",
+                "name": "T"
+              }
+            ],
+            "kind": "named",
+            "name": "nefor.dynamic.DynamicList"
+          },
+          "wire": "nefor.dynamic.Input"
+        }
+      ],
+      "output": {
+        "kind": "primitive",
+        "name": "JsonValue"
+      },
+      "outputs": [
+        {
+          "type": {
+            "arguments": [
+              {
+                "kind": "variable",
+                "name": "T"
+              }
+            ],
+            "kind": "named",
+            "name": "nefor.dynamic.Indexed"
+          },
+          "wire": "nefor.dynamic.Indexed"
+        },
+        {
+          "type": {
+            "arguments": {},
+            "kind": "named",
+            "name": "nefor.dynamic.DynamicCount"
+          },
+          "wire": "nefor.dynamic.Complete"
+        }
+      ]
+    },
+    "type_variables": [
+      "T"
+    ]
+  },
+  {
+    "approval": {
+      "cancel": {
+        "kind": "noop"
+      },
+      "judge": {
+        "kind": "noop"
+      },
+      "noun": "dynamic index",
+      "permission": {
+        "kind": "noop"
+      }
+    },
+    "inputs": {
+      "value": "nefor.dynamic.IndexInput"
+    },
+    "name": "dynamic-index",
+    "outputs": [
+      "nefor.dynamic.Event"
+    ],
+    "params": {
+      "collection": "string",
+      "index": "number"
+    },
+    "semantic": {
+      "input": {
+        "kind": "variable",
+        "name": "T"
+      },
+      "inputs": [
+        {
+          "type": {
+            "kind": "variable",
+            "name": "T"
+          },
+          "wire": "nefor.dynamic.IndexInput"
+        }
+      ],
+      "output": {
+        "kind": "variable",
+        "name": "R"
+      },
+      "outputs": [
+        {
+          "type": {
+            "kind": "variable",
+            "name": "R"
+          },
+          "wire": "nefor.dynamic.Event"
+        }
+      ]
+    },
+    "template": {
+      "relocations": []
+    },
+    "type_variables": [
+      "T",
+      "R"
+    ]
+  },
+  {
+    "approval": {
+      "cancel": {
+        "kind": "noop"
+      },
+      "judge": {
+        "kind": "noop"
+      },
+      "noun": "dynamic output",
+      "permission": {
+        "kind": "noop"
+      }
+    },
+    "inputs": {
+      "value": "nefor.dynamic.Collect"
+    },
+    "name": "dynamic-output",
+    "outputs": [
+      "nefor.dynamic.Output"
+    ],
+    "params": {},
+    "semantic": {
+      "input": {
+        "kind": "variable",
+        "name": "R"
+      },
+      "inputs": [
+        {
+          "type": {
+            "kind": "variable",
+            "name": "R"
+          },
+          "wire": "nefor.dynamic.Collect"
+        }
+      ],
+      "output": {
+        "arguments": [
+          {
+            "kind": "variable",
+            "name": "T"
+          }
+        ],
+        "kind": "named",
+        "name": "nefor.dynamic.DynamicList"
+      },
+      "outputs": [
+        {
+          "type": {
+            "arguments": [
+              {
+                "kind": "variable",
+                "name": "T"
+              }
+            ],
+            "kind": "named",
+            "name": "nefor.dynamic.DynamicList"
+          },
+          "wire": "nefor.dynamic.Output"
+        }
+      ]
+    },
+    "type_variables": [
+      "T",
+      "R"
+    ]
+  },
+  {
+    "approval": {
+      "cancel": {
+        "kind": "noop"
+      },
+      "judge": {
+        "kind": "noop"
+      },
+      "noun": "dynamic collector",
+      "permission": {
+        "kind": "noop"
+      }
+    },
+    "inputs": {
+      "effect": "nefor.dynamic.Input"
+    },
+    "name": "dynamic-all",
+    "outputs": [
+      "generic-provider.ProviderOut"
+    ],
+    "params": {
+      "item_schema": "table"
+    },
+    "semantic": {
+      "input": {
+        "arguments": [
+          {
+            "kind": "variable",
+            "name": "T"
+          }
+        ],
+        "kind": "named",
+        "name": "nefor.dynamic.DynamicList"
+      },
+      "inputs": [
+        {
+          "type": {
+            "arguments": [
+              {
+                "kind": "variable",
+                "name": "T"
+              }
+            ],
+            "kind": "named",
+            "name": "nefor.dynamic.DynamicList"
+          },
+          "wire": "nefor.dynamic.Input"
+        }
+      ],
+      "output": {
+        "arguments": {},
+        "kind": "named",
+        "name": "nefor.contracts.ProviderInput"
+      },
+      "outputs": [
+        {
+          "type": {
+            "arguments": {},
+            "kind": "named",
+            "name": "nefor.contracts.ProviderInput"
+          },
+          "wire": "generic-provider.ProviderOut"
+        }
+      ]
+    },
+    "type_variables": [
+      "T"
+    ]
   }
 ]

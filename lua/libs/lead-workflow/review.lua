@@ -41,7 +41,7 @@ local function judge_workflow(policy, program, approvals, decide_capability)
   local combined, listed, failed = approval.safe, {}, {}
   for _, node in ipairs(program.nodes) do
     local declared = approvals[node.factory]
-    local name = "- node `" .. node.id .. "`"
+    local name = "- node `" .. (node.id or node.label) .. "`"
     local result, reason, detail = judge_node(node, policy, declared.judge, decide_capability)
     local problem
     if result == nil and type(reason) == "string" and reason ~= "" then problem = reason

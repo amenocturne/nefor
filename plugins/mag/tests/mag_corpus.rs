@@ -834,7 +834,8 @@ let result = nefor.graph.output_for("result", operation)
 let first = nefor.graph.edge(start, operation)
 let second = nefor.graph.edge(operation, result)
 let absent = nefor.graph.edge(start, unused)
-nefor.artifact.compile(|base| => {expression})"#
+let base = nefor.graph.graph([])
+nefor.artifact.compile({expression})"#
         );
         fs::write(temp_root.join(&file_name), source).expect("write graph edge algebra regression");
         let result = load(

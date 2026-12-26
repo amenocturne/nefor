@@ -8,7 +8,7 @@ import nefor.basics.{
 import nefor.graph.{Actor, Graph, StoredNode, address}
 import nefor.graph.flat.{nodes_of, output_of, roots_of}
 import nefor.graph.taken.{untaken_problems}
-import nefor.mag.{BoundaryLeaf, LogicalNode, Route, StoredBoundary, StoredPort}
+import nefor.mag.{BoundaryLeaf, LogicalNode, ProgramOperation, Route, StoredBoundary, StoredPort}
 
 // What the first check that finds something finds. The ones after it may rely on
 // what the ones before it make sure of.
@@ -23,6 +23,7 @@ let graph_problems: fn(Graph) -> List<String> = |graph| => {
     |_| => if is_empty(graph.edges) then ["graph needs at least one edge"] else [],
     |_| => conflicts(
       flat_map(|node| => node.actors, nodes),
+      flat_map(|node| => node.operations, nodes),
       flat_map(|node| => node.nodes, nodes),
     ),
     |_| => different("node", |node| => node.id, |_first, _other| => "", nodes),
@@ -96,15 +97,18 @@ let reached: fn(List<Link>, List<String>) -> List<String> = |links, starts| => {
 
 // ---- One name for two things ----
 
-let conflicts: fn(List<Actor>, List<LogicalNode>) -> List<String> =
-  |actors, nodes| => {
+let conflicts: fn(List<Actor>, List<ProgramOperation>, List<LogicalNode>) -> List<String> =
+  |actors, operations, nodes| => {
     let places: fn(Actor) -> String = |actor| => {
       let homes = distinct(filter(|node| => contains(node.members, actor.id), nodes))
       joined(" and ", map(|node| => canonical(joined("/", node.path)), homes))
     }
     let difference: fn(Actor, Actor) -> String = |left, right| =>
       str(" at ", places(left), ": ", joined(", ", differing_fields(left, right)))
-    different("actor", |actor| => actor.id, difference, actors)
+    concat(
+      different("actor", |actor| => actor.id, difference, actors),
+      different("operation", |operation| => operation.id, |_first, _other| => "", operations),
+    )
   }
 
 let differing_fields: fn(Actor, Actor) -> List<String> = |left, right| => flatten([
@@ -139,19 +143,21 @@ let different<T>: fn(String, fn(T) -> String, fn(T, T) -> String, List<T>) -> Li
   }
 
 // ---- What the actors get and give ----
-// 'starts' are the inputs that the run itself feeds.
+// 'starts' are the inputs fed by the run, or by the item given to a worker.
 
 let wiring_problems: fn(
-  List<Actor>, List<Route>, List<BoundaryLeaf>, StoredBoundary,
-) -> List<String> = |actors, routes, starts, result| => {
+  List<Actor>, List<Route>, List<BoundaryLeaf>, List<ProgramOperation>, StoredBoundary,
+) -> List<String> = |actors, routes, starts, operations, result| => {
   let given = concat(map(|route| => route.to, routes), map(|start| => start.port, starts))
-  let taken = concat(
+  let items = map(|operation| => operation.on, operations)
+  let taken = flatten([
     map(|route| => route.from, routes),
+    items,
     map(|leaf| => leaf.port, result.leaves),
-  )
+  ])
   first_found([
     |_| => port_problems(actors, given, taken),
-    |_| => untaken_problems(actors, routes, result),
+    |_| => untaken_problems(actors, routes, items, result),
   ])
 }
 

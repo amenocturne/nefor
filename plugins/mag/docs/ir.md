@@ -36,13 +36,14 @@ Nefor's MAG library owns an explicit versioned application envelope:
 ```json
 {
   "format": "nefor.mag",
-  "version": 5,
+  "version": 6,
   "program": {
     "actors": [
       { "id": "answer", "factory": "nefor.factory.llm", "params": {} }
     ],
     "routes": [],
     "messages": [],
+    "operations": [],
     "nodes": [{ "path": ["answer"], "members": ["answer"] }],
     "result": {
       "type": {},
@@ -157,9 +158,12 @@ routing, or scheduling.
 
 ## Running a program
 
-The actors and routes of a run are those of its program from beginning to end.
-Nothing adds one or takes one away; what reaches a run while it goes on are
-replies of workflows (`mag.deferred_reply`), answers of its nodes, and requests to stop.
+`operations` holds one closed worker per `traverse`. Each entry names its `id`,
+trigger port `on` and collector port `collect`. Its `actors`, `routes`, `inputs` and
+logical `nodes` describe one item. The worker can refer only to its own actors.
+The runtime checks the recipe before the run, then gives each instance private
+actor ids and connects its indexed result to the collector. Different lists
+have distinct collections. Traversals can follow one another but cannot nest.
 
 Each capability actor is treated as a function: the kernel fires its input message,
 and the actor is a black box until it returns its output. The output follows
@@ -171,7 +175,8 @@ actor against its node type, that every route and message goes from and to a por
 that exists, that its steps make the type of the input, and that every actor has
 one logical node. A program that does not pass gives `mag.error` and no run. Then:
 
-1. Every actor is registered; `mag.actor_spawned` is said per actor.
+1. The runtime registers the main actors and emits `mag.actor_spawned` for
+   each. Workers follow the same steps when their items arrive.
 2. The messages are delivered. Each message that comes to an actor fires it. A
    structural node answers at once, so its outputs go on before the next message
    is delivered; any other node's firing goes to the config, which answers
@@ -192,7 +197,7 @@ runs, and routes and sends resolve within one run only.
 - **Every kernel→control-plane event carries `run_id`** — `mag.run_started`,
   `mag.nodes_declared`, `mag.actor_spawned/ready/killed`, `mag.run_complete`,
   `mag.run_failed` — so consumers key overlapping runs apart.
-- **Scope.** Two runs of the same program have the same actor ids, so each run has
+- **Scope.** Two runs of one program can reuse actor ids, so each run has
   a token `r<K>`, never used twice by one process. `mag.run_started` and the
   `context` of every firing carry it, and nodes put it into the ids that they
   make for the shared bus. Those strings are opaque downstream: consumers match

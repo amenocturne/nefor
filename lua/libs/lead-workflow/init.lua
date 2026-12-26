@@ -223,7 +223,7 @@ local function new(opts)
     compile(call, caller, folder, function(program, reply)
       compiling[call.load_id] = nil
       call.ok {
-        workflow_tree = mag_program.tree_text(program.tree),
+        workflow_tree = mag_program.tree_text(program),
         workflow_preview = reply.preview and table.concat(reply.preview, "\n"),
       }
     end)
@@ -291,9 +291,9 @@ local function new(opts)
     return snapshot, reason and ("invalid model snapshot: " .. reason)
   end
 
-  local function receipt(run, hash)
+  local function receipt(run, hash, program)
     return { status = "executing", run_id = run.run_id, run_name = run.run_name, hash = hash,
-      engine = "mag-kernel", workflow_tree = mag_program.tree_text(run.logical_nodes),
+      engine = "mag-kernel", workflow_tree = mag_program.tree_text(program),
       message = "Program submitted to the MAG actor kernel. This acknowledgment is not "
         .. "completion; stop this turn and wait for the normal owner-scoped completion "
         .. "notification. Do not call mag-status merely to wait. Synchronously terminal "
@@ -324,7 +324,7 @@ local function new(opts)
       principal = "subagent", invocation_label = file,
       artifact = judged.artifact, model_snapshot = model,
     })
-    local started = receipt(run, judged.hash)
+    local started = receipt(run, judged.hash, program)
     nefor.process.after(opts.quick_workflow_ms, function()
       if call.settled() then return end
       run.has_receipt = true
@@ -628,6 +628,10 @@ local function new(opts)
       refused(run, tostring(body.message or "MAG rejected the run before it started"))
     end,
     [graph.run_started.kind] = about_run(function(run) registry:mark_running(run) end),
+    [graph.nodes_declared.kind] = about_run(function(run, body)
+      run.logical_nodes = run_projection.merge_declared(run.logical_nodes, body.nodes)
+    end),
+    [graph.actor_spawned.kind] = about_run(function(run, body) registry:add_actor(run, body) end),
     [graph.actor_busy.kind] = node_change("busy"),
     [graph.actor_idle.kind] = node_change("idle"),
     [graph.actor_killed.kind] = node_change("killed"),

@@ -129,7 +129,9 @@ function M.saved(state, msg, now_ms)
 end
 
 function M.nodes_declared(state, msg)
-  return M.update(state, msg.run_id, function() return { logical_nodes = msg.nodes } end)
+  return M.update(state, msg.run_id, function(run)
+    return { logical_nodes = projection.merge_declared(run.logical_nodes, msg.nodes) }
+  end)
 end
 
 function M.actor_spawned(state, msg, now_ms)

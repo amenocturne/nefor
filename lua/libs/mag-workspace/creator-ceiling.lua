@@ -35,7 +35,7 @@ return function(program, policy, approvals)
   local problems = {}
   for _, node in ipairs(program.nodes) do
     local problem = node_problem(node, policy, approvals)
-    if problem then problems[#problems + 1] = "- node `" .. node.id .. "`: " .. problem end
+    if problem then problems[#problems + 1] = "- node `" .. (node.id or node.label) .. "`: " .. problem end
   end
   if #problems == 0 then return nil end
   return "the workflow does not satisfy its creator's approval ceiling:\n" .. table.concat(problems, "\n")

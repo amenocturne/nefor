@@ -35,7 +35,7 @@ function M.new()
   end
 
   fold[graph.nodes_declared.kind] = function(body, run)
-    run.declared = body.nodes
+    run.declared = projection.merge_declared(run.declared, body.nodes)
   end
 
   fold[graph.actor_spawned.kind] = function(body, run)

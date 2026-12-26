@@ -188,3 +188,57 @@ fn replay_after_retirement(fire: &Value, result: &Value) {
         assert(#sent == 2)
     "#).exec().unwrap();
 }
+
+/// The planner and both copies of the worker use the real answer-file tool.
+/// Each worker reports where it wrote so a shared folder cannot pass by luck.
+#[test]
+fn traversal_gives_each_worker_a_private_answer_file() {
+    if deadline::supervise() {
+        return;
+    }
+    let program = r#"
+import agents.{AgentConfig, agent}
+import nefor.{>>>, DynamicList, ToolApprovalPolicy, Toolset, compile_graph, result_map, source, traverse}
+type Answer {ticket: String, path: String}
+let tools = Toolset {policy: ToolApprovalPolicy.Default, tools: []}
+let plan = agent<String, DynamicList<String>>("plan", AgentConfig {
+  system: "Plan the tickets.", toolset: tools,
+})
+let worker = agent<String, Answer>("worker", AgentConfig {
+  system: "Handle one ticket.", toolset: tools,
+})
+compile_graph(result_map(source("start", "Plan") >>> plan, traverse("tickets", worker)))
+"#;
+    let model = r#"
+local mock = require("libs.mock-provider")
+local program = [=[__PROGRAM__]=]
+return { respond = function(request)
+  local last = request.messages[#request.messages]
+  if last.content == "go" then return mock.tool_call("mag-apply", {file="tickets.mag", content=program}) end
+  if last.name == "write_file" then return mock.text("Written.") end
+  local planning = request.system:find("Plan the tickets.", 1, true)
+  if planning or request.system:find("Handle one ticket.", 1, true) then
+    local path = assert(last.content:match("to this file, with `write_file`:%s+(%S+)"))
+    local answer = planning and {items = {"first", "second"}} or {ticket = last.content:match("^%a+"), path = path}
+    return mock.tool_call("write_file", {path = path, new_string = nefor.json.encode(answer)})
+  end
+  return mock.text(type(last.content) == "string" and last.content or nefor.json.encode(last.content))
+end }
+"#;
+    let nefor = Nefor::new(&model.replace("__PROGRAM__", program));
+    let seen = nefor.exec(&["--one-shot", "--json", "--permission-mode", "auto", "go"]);
+    let (_, report) = completed(&seen.answer());
+    let result = &report["value"];
+    assert_eq!(result["constructor"], "Ok", "{report}");
+    let answers = result["value"]["items"].as_array().unwrap();
+    assert_eq!(answers.len(), 2);
+    for (answer, ticket) in answers.iter().zip(["first", "second"]) {
+        assert_eq!(answer["constructor"], "Ok", "{answer}");
+        assert_eq!(answer["value"]["ticket"], ticket);
+        assert!(answer["value"]["path"]
+            .as_str()
+            .unwrap()
+            .ends_with("/answer.json"));
+    }
+    assert_ne!(answers[0]["value"]["path"], answers[1]["value"]["path"]);
+}

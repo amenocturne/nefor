@@ -99,7 +99,7 @@ import core.types.{Option}
 import nefor.{AgentConfig, Compaction, Failure, Model, TextAnswer, ToolApprovalPolicy, Toolset, source}
 import nefor.agent as parts
 import nefor.artifact.{compile}
-import nefor.graph.{add_edges, output}
+import nefor.graph.{graph, output}
 import nefor.graph.named.{edge, input_alternative, subgraph, whole_output}
 import nefor.nudges.{NudgesConfig}
 import core.map.{empty}
@@ -119,7 +119,7 @@ type Ended = Final(TextAnswer) | Failed(Failure) | Cancelled(Unit)
 let ended = output<Ended>("ended")
 let ways = ["Final", "Failed", "Cancelled"]
 let end = subgraph(ended, map(|way| => input_alternative(way, ended, way), ways), [])
-compile(|graph| => add_edges(graph, concat([
+compile(graph(concat([
   edge(subgraph(choice, [], [whole_output("choice", choice)]), "choice", worker, "Options"),
   edge(subgraph(task, [], [whole_output("text", task)]), "text", worker, "Prompt"),
 ], map(|way| => edge(worker, way, end, way), ways))))"#,
