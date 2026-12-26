@@ -266,24 +266,17 @@ async fn shipped_mag_corpus_compiles_with_runtime_contracts() {
     ];
     let fixture_root = root.join("plugins/mag/tests/fixtures/invalid");
     let book_root = root.join("mag/examples");
-    // These programs use a fixture node supplied by the test stage, or
-    // produce a preview instead of an executable. Compile them as MAG data.
-    let derive = example.join("tests/derive");
-    let derive_lib = derive.join("lib");
+    // Previews are data, not executable programs.
     let preview = root.join("plugins/mag/tests/fixtures/preview");
-    let mut offline_roots = module_roots.clone();
-    offline_roots.push(derive_lib.clone());
-    let mut offline_files = mag_files(&derive);
-    offline_files.extend(mag_files(&preview));
+    let mut offline_files = mag_files(&preview);
+    offline_files
+        .extend(["preview.mag", "grouped.mag"].map(|file| example.join("mag/review").join(file)));
     for path in &offline_files {
-        if path.starts_with(&derive_lib) {
-            continue;
-        }
         let source = fs::read_to_string(path).unwrap();
         let request = mag::CompileRequest {
             source: &source,
             source_dir: path.parent().unwrap(),
-            module_roots: &offline_roots,
+            module_roots: &module_roots,
             inputs: json!({"answer_corrections": 5, "agents_compact": false}),
             options: mag::CompilerOptions::default(),
         };
@@ -315,7 +308,7 @@ async fn shipped_mag_corpus_compiles_with_runtime_contracts() {
         .iter()
         .filter(|path| {
             path.starts_with(&example)
-                && !path.starts_with(&derive)
+                && !offline_files.contains(path)
                 && !path.starts_with(&lib_root)
                 && !config_libraries.contains(path)
         })

@@ -13,6 +13,14 @@ import nefor.node.{combined, named}
 
 let step = nefor.graph.store_node
 
+// Gather unlike steps into one list. The consumer (derive or chain) decides
+// how to connect them. A single step can also be given as [step(node)].
+infixl 5 +
+let (+)<A, B, C, D>: fn(Node<A, B>, Node<C, D>) -> List<StoredNode> = |left, right| =>
+  [step(left), step(right)]
+let (+)<I, O>: fn(List<StoredNode>, Node<I, O>) -> List<StoredNode> = |steps, node| =>
+  concat(steps, [step(node)])
+
 // Each value (including the input) goes to one place (possibly the result).
 // First look for a consumer of the whole type, then a constructor that wraps it.
 // Otherwise each alternative of an enum must have a consumer of its payload.

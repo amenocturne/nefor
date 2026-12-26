@@ -7,8 +7,8 @@ use crate::stage::mag;
 
 fn workflow(body: &str) -> Result<Value, String> {
     let names = r#"
-import nefor.{>>>, Node, compile_graph, discard, identity, source}
-import nefor.derive.{chain, derive, step}
+import nefor.{>>>, Node, compile_graph, discard, identity, source, wrap}
+import nefor.derive.{+, chain, derive, step}
 import nefor.graph.{single}
 "#;
     compile(&format!("{names}{body}"))
@@ -42,6 +42,33 @@ compile_graph(derive<Unit, String>("round", [{order}]))"#
         assert!(host.done(&answer(question, "stub.Out", response)));
     }
     assert_eq!(host.result("run")["value"], "done");
+}
+
+#[test]
+fn adding_steps_collects_them_without_choosing_their_routes() {
+    let program = |strategy: &str, steps: &str| {
+        workflow(&format!(
+            r#"
+let seed = source("start", 7)
+let reset = discard<Int>("reset") >>> source("word", "done")
+type End = | Done(String)
+let end = wrap<String, End>("Done")
+compile_graph({strategy}<Unit, End>("group", {steps}))"#
+        ))
+    };
+    let list = "[step(seed), step(reset), step(end)]";
+    let ordered = "seed + reset + end";
+    let reversed = "end + reset + seed";
+    let derived = program("derive", list).unwrap();
+    assert_eq!(derived, program("derive", ordered).unwrap());
+    assert_eq!(derived, program("derive", reversed).unwrap());
+    assert_eq!(
+        program("chain", list).unwrap(),
+        program("chain", ordered).unwrap()
+    );
+    assert!(program("chain", reversed)
+        .unwrap_err()
+        .contains("incompatible type"));
 }
 
 #[test]

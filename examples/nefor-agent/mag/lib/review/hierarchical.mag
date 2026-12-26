@@ -1,0 +1,23 @@
+// Review and checks form a single step. Outside it only the need for another
+// attempt or the final report matters. The feedback still identifies its cause.
+import nefor.{Node, TextAnswer, wrap}
+import nefor.derive.{+, chain, derive}
+import review.steps.{
+  Checked, Feedback, Job, Report, ReviewerOk, command, example, implementer, outcome,
+  reviewer, retry, user, verdict
+}
+
+// Inside the script step the order matters. Each adjacent pair must agree.
+let checks: fn(Job) -> Node<ReviewerOk, Checked> = |job| =>
+  chain<ReviewerOk, Checked>("test", command(job) + verdict + outcome)
+
+type Verdict = Revise(Feedback) | Finish(Report)
+let verify: fn(Job) -> Node<TextAnswer, Verdict> = |job| => derive<TextAnswer, Verdict>(
+  "verify", reviewer + checks(job) + wrap<Feedback, Verdict>("Revise") + wrap<Report, Verdict>("Finish"),
+)
+
+let run: fn(Job) -> Node<Unit, Report> = |job| => derive<Unit, Report>(
+  "work", user(job) + implementer + verify(job) + retry(job.retries),
+)
+
+let workflow = run(example)

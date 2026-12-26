@@ -4,7 +4,7 @@
 //
 // Every function that takes a String first uses it as the id of the node it
 // returns; ids must be unique within one program. The operators take no id.
-import core.types.{Result}
+import core.types.{Either, Result}
 import nefor.artifact.{}
 import nefor.basics.{is_empty, type_of}
 import nefor.branch.{branch_unnamed, on, wrap}
@@ -77,6 +77,23 @@ let parallel<A, B, C, D>: fn(String, Node<A, B>, Node<C, D>) -> Node<(A, C), (B,
 
 // The first half of a pair.
 let keep_left<A, B>: fn(String) -> Node<(A, B), A> = |id| => project(id, 0)
+
+// The second half of a pair.
+let keep_right<A, B>: fn(String) -> Node<(A, B), B> = |id| => project(id, 1)
+
+type DistributeConfig {}
+
+// Carry a value into the branch chosen by the other half of a pair.
+// (Left(a), t) gives Left((a, t)), and (Right(b), t) gives Right((b, t)).
+let distribute<A, B, T>: fn(String) -> Node<(Either<A, B>, T), Either<(A, T), (B, T)>> = |id| =>
+  nefor.graph.single(
+    id,
+    "nefor.factory.distribute",
+    [type_of<(Either<A, B>, T)>(), type_of<Either<(A, T), (B, T)>>()],
+    DistributeConfig {},
+    "nefor.distribute.Input",
+    "nefor.distribute.Result",
+  )
 
 // Give one input to every node of a list that is fixed when the program is
 // written; the outputs come back as a list in the same order.

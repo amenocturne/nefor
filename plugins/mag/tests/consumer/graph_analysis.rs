@@ -949,7 +949,7 @@ fn nefor_facade_exports_exact_authoring_allowlist() {
             Some(name.to_owned())
         })
         .collect();
-    let expected: std::collections::BTreeSet<_> = "Node compile_graph source identity discard >>> compose *> then <* before &&& fanout *** parallel keep_left sequence node_named rename lift and_then >=> result_map map_error branch on otherwise wrap TextAnswer ProviderInput Failure AgentError ToolApprovalPolicy Toolset Timeout ProcessExited ProcessSignaled ProcessTermination ProcessResult ShellScriptParams script ProcessExecParams exec exit by_exit_code cwd join repeat ToolCall ToolCalls ToolHandle tool_call tools read_only_tools general_tools Model FixedModel AgentConfig agent Compaction".split_whitespace().map(str::to_owned).collect();
+    let expected: std::collections::BTreeSet<_> = "Node compile_graph source identity discard >>> compose *> then <* before &&& fanout *** parallel keep_left keep_right distribute sequence node_named rename lift and_then >=> result_map map_error branch on otherwise wrap TextAnswer ProviderInput Failure AgentError ToolApprovalPolicy Toolset Timeout ProcessExited ProcessSignaled ProcessTermination ProcessResult ShellScriptParams script ProcessExecParams exec exit by_exit_code cwd join repeat ToolCall ToolCalls ToolHandle tool_call tools read_only_tools general_tools Model FixedModel AgentConfig agent Compaction".split_whitespace().map(str::to_owned).collect();
     assert_eq!(actual, expected);
     for name in [
         "Task",

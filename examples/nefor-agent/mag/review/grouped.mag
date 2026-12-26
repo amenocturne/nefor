@@ -1,5 +1,5 @@
 // Keep the review and the checks together, as one verification step.
-import hierarchical.{workflow}
+import review.hierarchical.{workflow}
 import nefor.preview.{preview}
 
 preview(workflow, [

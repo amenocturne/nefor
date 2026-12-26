@@ -114,6 +114,54 @@
       }
     },
     {
+      "identity": "nefor.factory.distribute",
+      "implementation": "distribute",
+      "params": {},
+      "type_scheme": {
+        "input_tags": [
+          "nefor.distribute.Input"
+        ],
+        "inputs": {
+          "value": "nefor.distribute.Input"
+        },
+        "outputs": [
+          "nefor.distribute.Result"
+        ],
+        "semantic": {
+          "input": {
+            "kind": "variable",
+            "name": "T"
+          },
+          "inputs": [
+            {
+              "type": {
+                "kind": "variable",
+                "name": "T"
+              },
+              "wire": "nefor.distribute.Input"
+            }
+          ],
+          "output": {
+            "kind": "variable",
+            "name": "R"
+          },
+          "outputs": [
+            {
+              "type": {
+                "kind": "variable",
+                "name": "R"
+              },
+              "wire": "nefor.distribute.Result"
+            }
+          ]
+        },
+        "variables": [
+          "T",
+          "R"
+        ]
+      }
+    },
+    {
       "identity": "nefor.factory.exit-code",
       "implementation": "exit-code",
       "params": {
@@ -699,6 +747,18 @@
     },
     "nefor.factory.compact": {
       "noun": "compact",
+      "permission": {
+        "kind": "noop"
+      },
+      "judge": {
+        "kind": "noop"
+      },
+      "cancel": {
+        "kind": "noop"
+      }
+    },
+    "nefor.factory.distribute": {
+      "noun": "branch",
       "permission": {
         "kind": "noop"
       },

@@ -490,6 +490,63 @@
       "judge": {
         "kind": "noop"
       },
+      "noun": "branch",
+      "permission": {
+        "kind": "noop"
+      }
+    },
+    "inputs": {
+      "value": "nefor.distribute.Input"
+    },
+    "name": "distribute",
+    "run": {
+      "send": "graph.node.distribute"
+    },
+    "outputs": [
+      "nefor.distribute.Result"
+    ],
+    "params": {},
+    "semantic": {
+      "input": {
+        "kind": "variable",
+        "name": "T"
+      },
+      "inputs": [
+        {
+          "type": {
+            "kind": "variable",
+            "name": "T"
+          },
+          "wire": "nefor.distribute.Input"
+        }
+      ],
+      "output": {
+        "kind": "variable",
+        "name": "R"
+      },
+      "outputs": [
+        {
+          "type": {
+            "kind": "variable",
+            "name": "R"
+          },
+          "wire": "nefor.distribute.Result"
+        }
+      ]
+    },
+    "type_variables": [
+      "T",
+      "R"
+    ]
+  },
+  {
+    "approval": {
+      "cancel": {
+        "kind": "noop"
+      },
+      "judge": {
+        "kind": "noop"
+      },
       "noun": "agent",
       "permission": {
         "kind": "agent",

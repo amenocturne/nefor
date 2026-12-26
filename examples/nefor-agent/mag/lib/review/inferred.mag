@@ -1,0 +1,26 @@
+// Start here. To change the task, command or retry count, edit the example
+// Job in review.steps, or pass your own Job to run. The graph stays the same.
+//
+//   user → implementer → reviewer → checks → Done
+//             ↑             │          │
+//             └── retry ←───┴──────────┘
+//
+// With >>> each step hands its answer to the very next step. Here a review
+// can lead to checks or to a revision, so we collect the steps with + and let
+// derive connect them by type. Try moving checks before reviewer. The checks
+// still need ReviewerOk, which only the reviewer can give.
+//
+// An objection and a failed command both carry Feedback. There is only one
+// retry step for that type, so alternating failures spend the same budget.
+// It sends Revise to the original implementer, which remembers earlier attempts.
+// When the budget runs out it sends Reflect instead. The implementer can then
+// explain what got in the way, but the reply cannot start another review.
+import nefor.{Node}
+import nefor.derive.{+, derive}
+import review.steps.{Job, Report, checks, example, implementer, reviewer, retry, user}
+
+let run: fn(Job) -> Node<Unit, Report> = |job| => derive<Unit, Report>(
+  "work", user(job) + implementer + reviewer + checks(job) + retry(job.retries),
+)
+
+let workflow = run(example)

@@ -1,0 +1,91 @@
+// The same steps for each way of writing the workflow.
+import agents.{AgentConfig, agent}
+import core.types.{Either, Result}
+import nefor.{
+  &&&, >>>, AgentError, Node, ProcessResult, ShellScriptParams, TextAnswer, Timeout,
+  ToolApprovalPolicy, Toolset, branch, by_exit_code, discard, distribute, exit, keep_right,
+  node_named, on, otherwise, script, source, wrap
+}
+import nefor.loop.{counter}
+
+type UserPrompt {task: String}
+type Feedback = Objection(String) | ChecksFailed(ProcessResult)
+type Work = Task(UserPrompt) | Revise(Feedback) | Reflect(Feedback)
+type Report = Done(ProcessResult) | Stuck(TextAnswer) | AgentFailed(AgentError)
+type Implemented = Submitted(TextAnswer) | Finished(Report)
+type Review = Approved(Unit) | Changes(String)
+type ReviewerOk = | Allow(Unit)
+type Reviewed = Approved(ReviewerOk) | Rejected(Feedback) | Failed(Report)
+type Exit = Passed(ProcessResult) | Failed(ProcessResult)
+type Checked = Passed(Report) | Failed(Feedback)
+
+type Job {task: String, test: ShellScriptParams, retries: Int}
+let example = Job {
+  task: "Add a quiet option.",
+  test: ShellScriptParams {script: "cargo test", cwd: ".", timeout: Timeout.Minutes(20)},
+  retries: 3,
+}
+
+let user: fn(Job) -> Node<Unit, UserPrompt> = |job| => source("user", UserPrompt {task: job.task})
+
+let worker = agent<Work, TextAnswer>("implementer", AgentConfig {
+  toolset: Toolset {policy: ToolApprovalPolicy.Default, tools: ["read_file", "write_file"]},
+  system: str(
+    "Implement Task, revise on feedback. Describe the changes and files to inspect. ",
+    "On Reflect, stop without making changes. Explain what blocks progress, which attempts ",
+    "failed and what assumption to reconsider or simpler approach to try.",
+  ),
+})
+
+// The request decides where the answer goes, whatever the implementer says.
+let phase: Node<Work, Either<Unit, Unit>> = branch("phase", [
+  on("Reflect", discard<Feedback>("reason") >>> wrap<Unit, Either<Unit, Unit>>("Right")),
+  otherwise(discard<Work>("request") >>> wrap<Unit, Either<Unit, Unit>>("Left")),
+])
+let reply: fn(Node<TextAnswer, Implemented>) -> Node<(Unit, Result<AgentError, TextAnswer>), Implemented> =
+  |success| => keep_right<Unit, Result<AgentError, TextAnswer>>("answer") >>> branch("reply", [
+    on("Error", wrap<AgentError, Report>("AgentFailed") >>> wrap("Finished")),
+    on("Ok", success),
+  ])
+let implementer: Node<Work, Implemented> = node_named("implement",
+  (phase &&& worker) >>> distribute("response") >>> branch("destination", [
+    on("Left", reply(wrap("Submitted"))),
+    on("Right", reply(wrap<TextAnswer, Report>("Stuck") >>> wrap("Finished"))),
+  ]),
+)
+
+let reviewer: Node<TextAnswer, Reviewed> =
+  agent<TextAnswer, Review>("reviewer", AgentConfig {
+    toolset: Toolset {policy: ToolApprovalPolicy.ReadOnly, tools: ["read_file"]},
+    system: "Review the patch. Approve or explain the changes needed.",
+  }) >>>
+    branch("answer", [
+      on("Error", wrap<AgentError, Report>("AgentFailed") >>> wrap("Failed")),
+      on("Ok", branch<Review, Reviewed>("review", [
+        on("Approved", wrap<Unit, ReviewerOk>("Allow") >>> wrap<ReviewerOk, Reviewed>("Approved")),
+        on("Changes", wrap<String, Feedback>("Objection") >>> wrap("Rejected")),
+      ])),
+    ])
+
+let command: fn(Job) -> Node<ReviewerOk, ProcessResult> = |job| =>
+  discard<ReviewerOk>("approved") >>> script("checks", job.test)
+let verdict = by_exit_code<Exit>("exit", [exit(0, "Passed")], "Failed")
+let outcome: Node<Exit, Checked> = branch("status", [
+  on("Passed", wrap<ProcessResult, Report>("Done") >>> wrap("Passed")),
+  on("Failed", wrap<ProcessResult, Feedback>("ChecksFailed") >>> wrap("Failed")),
+])
+let checks: fn(Job) -> Node<ReviewerOk, Checked> = |job| =>
+  node_named("test", command(job) >>> verdict >>> outcome)
+
+// Only failed attempts reach this counter, as Left(feedback). The counter
+// returns Again(feedback), or Over(Left(feedback)) when its budget runs out.
+let retry: fn(Int) -> Node<Feedback, Work> = |limit| => node_named("retry",
+  wrap<Feedback, Either<Feedback, Feedback>>("Left") >>> counter<Feedback, Feedback>("retry", limit) >>>
+    branch("budget", [
+      on("Again", wrap<Feedback, Work>("Revise")),
+      on("Over", branch<Either<Feedback, Feedback>, Work>("spent", [
+        on("Left", wrap<Feedback, Work>("Reflect")),
+        on("Right", wrap<Feedback, Work>("Reflect")),
+      ])),
+    ]),
+)

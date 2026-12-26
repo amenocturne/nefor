@@ -1,6 +1,6 @@
 // The same executable as hierarchical.mag. Show the reviewer, script and
 // retry separately, leaving the mechanics inside each step out of the picture.
-import hierarchical.{workflow}
+import review.hierarchical.{workflow}
 import nefor.preview.{preview}
 
 preview(workflow, [

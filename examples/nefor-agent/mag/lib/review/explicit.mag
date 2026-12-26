@@ -2,18 +2,18 @@
 import nefor.{>>>, Node, branch, on, wrap}
 import nefor.loop.{around}
 import nefor.node.{unpack_adt}
-import review.{Feedback, Report, Work, checks, implementer, reviewer, retry, user}
+import review.steps.{Feedback, Job, Report, Work, checks, example, implementer, reviewer, retry, user}
 
 type Outcome = Retry(Feedback) | Finish(Report)
 let finish = wrap<Report, Outcome>("Finish")
 let change = wrap<Feedback, Outcome>("Retry")
 
-let attempt: Node<Work, Outcome> = implementer >>> branch("implementation", [
+let attempt: fn(Job) -> Node<Work, Outcome> = |job| => implementer >>> branch("implementation", [
   on("Finished", finish),
   on("Submitted", reviewer >>> branch("verdict", [
     on("Failed", finish),
     on("Rejected", change),
-    on("Approved", checks >>> branch("result", [
+    on("Approved", checks(job) >>> branch("result", [
       on("Failed", change),
       on("Passed", finish),
     ])),
@@ -21,12 +21,12 @@ let attempt: Node<Work, Outcome> = implementer >>> branch("implementation", [
 ])
 
 type Decision = Again(Work) | End(Report)
-let run: fn(Int) -> Node<Unit, Report> = |limit| => {
-  let round: Node<Work, Decision> = attempt >>> branch("decision", [
-    on("Retry", retry(limit) >>> wrap<Work, Decision>("Again")),
+let run: fn(Job) -> Node<Unit, Report> = |job| => {
+  let round: Node<Work, Decision> = attempt(job) >>> branch("decision", [
+    on("Retry", retry(job.retries) >>> wrap<Work, Decision>("Again")),
     on("Finish", wrap<Report, Decision>("End")),
   ])
-  user >>> wrap("Task") >>> around("work", round, unpack_adt("again", "Again"), unpack_adt("end", "End"))
+  user(job) >>> wrap("Task") >>> around("work", round, unpack_adt("again", "Again"), unpack_adt("end", "End"))
 }
 
-let workflow = run(3)
+let workflow = run(example)

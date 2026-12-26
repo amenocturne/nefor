@@ -1,26 +1,22 @@
 //! Exercise the same conversation and retry budget through each wiring of the review workflow.
-use mlua::{Function, LuaSerdeExt};
 use serde_json::{json, Value};
 
-use crate::program::{answer, inputs, module_roots, repository, Event};
+use crate::program::{inputs, module_roots, repository, Event};
 use crate::stage::{dispatched, Stage, ASKED, EXEC, SHELL};
 
 const VARIANTS: [&str; 3] = ["explicit", "inferred", "hierarchical"];
 
 struct Trial {
     host: Stage,
-    phase: Function,
     conversation: Option<Value>,
     answers: Vec<String>,
 }
 
 impl Trial {
     fn new(name: &str, limit: Option<u32>) -> Self {
-        let dir = repository().join("examples/nefor-agent/tests/derive");
-        let mut roots = module_roots().to_vec();
-        roots.push(dir.join("lib"));
+        let dir = repository().join("examples/nefor-agent/mag/review");
         let source = if let Some(limit) = limit {
-            format!("import {name}.{{run}}\nimport nefor.{{compile_graph}}\ncompile_graph(run({limit}))")
+            format!("import review.{name}.{{run}}\nimport nefor.{{compile_graph}}\nimport review.steps.{{example}}\ncompile_graph(run(assoc(example, \"retries\", {limit})))")
         } else {
             std::fs::read_to_string(dir.join(format!("{name}.mag"))).unwrap()
         };
@@ -29,37 +25,26 @@ impl Trial {
                 source: &source,
                 source_dir: &dir,
                 inputs: inputs(),
-                module_roots: &roots,
+                module_roots: &module_roots(),
                 options: mag::CompilerOptions::default(),
             },
             None,
         )
         .unwrap_or_else(|e| panic!("{name}: {e}"));
         let host = Stage::new();
-        let phase = host
-            .nodes
-            .lua
-            .load(include_str!("phase.lua"))
-            .eval()
-            .unwrap();
-        host.start("review", &program);
+        host.execute("test", "review", &program, json!({
+            "model_snapshot": {"profiles": {"current": {"provider":"mock-provider", "model":"mock-model"}}}
+        })).unwrap();
         Self {
             host,
-            phase,
             conversation: None,
             answers: Vec::new(),
         }
     }
 
     fn requests(&self) -> Vec<Event> {
-        let lua = &self.host.nodes.lua;
         self.host
-            .drain_with(|event| {
-                assert_eq!(event["node_id"], "phase");
-                let input = lua.to_value(&event["input"]).unwrap();
-                let output = self.phase.call::<mlua::Value>(input).unwrap();
-                answer(event, "stub.Out", lua.from_value(output).unwrap())
-            })
+            .drain()
             .into_iter()
             .filter(|e| dispatched(e) || e["kind"] == SHELL || e["kind"] == EXEC)
             .collect()
@@ -181,8 +166,11 @@ fn no_retries_leaves_one_explanation() {
         let mut run = Trial::new(name, Some(0));
         run.implement(task(), "patch");
         run.review(changes("a missing test"));
-        run.implement(objection("Reflect", "a missing test"), "cannot proceed");
-        run.finish(json!({"constructor":"Stuck","value":"cannot proceed"}));
+        run.implement(
+            objection("Reflect", "a missing test"),
+            "I fixed it. Submit for another review.",
+        );
+        run.finish(json!({"constructor":"Stuck","value":"I fixed it. Submit for another review."}));
     }
 }
 

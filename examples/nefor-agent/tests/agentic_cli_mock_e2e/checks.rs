@@ -110,3 +110,55 @@ fn an_agent_that_fails_ends_the_workflow_with_its_error() {
     assert!(error.contains("the provider is down"), "{error}");
     assert_eq!(asked.len(), 2, "{asked:#?}");
 }
+
+/// A real file edit, the reviewer's private answer file, and a check that rejects
+/// the edit. The answer to Reflect cannot submit the work for another review.
+#[test]
+fn the_review_workflow_reports_a_failed_check_to_the_lead() {
+    if deadline::supervise() {
+        return;
+    }
+    let program = r#"
+import nefor.{ShellScriptParams, Timeout, compile_graph}
+import review.steps.{Job}
+import review.inferred.{run}
+compile_graph(run(Job {
+  task: "Write quiet in mode.txt.",
+  test: ShellScriptParams {script: "grep quiet mode.txt", cwd: ".", timeout: Timeout.Seconds(5)},
+  retries: 0,
+}))
+"#;
+    let model = r#"
+local mock = require("libs.mock-provider")
+local program = [=[__PROGRAM__]=]
+return { respond = function(request)
+  local last = request.messages[#request.messages]
+  if request.system:find("Implement Task", 1, true) then
+    if last.name == "write_file" then return mock.text("I wrote mode.txt.") end
+    local work = nefor.json.decode(last.content).value
+    if work.constructor == "Task" then
+      return mock.tool_call("write_file", { path = "mode.txt", new_string = "loud" })
+    end
+    if work.constructor == "Reflect" and work.value.constructor == "ChecksFailed" then
+      return mock.text("grep exited " .. work.value.value.termination.value.code .. ". Please review again.")
+    end
+    return mock.error("Unexpected request to the implementer")
+  end
+  if request.system:find("Review the patch.", 1, true) then
+    if last.name == "write_file" then return mock.text("Approved.") end
+    local path = last.content:match("to this file, with `write_file`:%s+(%S+)")
+    return mock.tool_call("write_file", { path = path, new_string = '{"constructor":"Approved","value":null}' })
+  end
+  if last.content == "go" then return mock.tool_call("mag-apply", { file = "review.mag", content = program }) end
+  return mock.text(type(last.content) == "string" and last.content or nefor.json.encode(last.content))
+end }
+"#;
+    let nefor = Nefor::new(&model.replace("__PROGRAM__", program));
+    let seen = nefor.exec(&["--one-shot", "--json", "--permission-mode", "auto", "go"]);
+    let (_, report) = completed(&seen.answer());
+    assert_eq!(
+        report["value"],
+        json!({"constructor":"Stuck","value":"grep exited 1. Please review again."})
+    );
+    assert_eq!(nefor.read("mode.txt"), "loud");
+}
