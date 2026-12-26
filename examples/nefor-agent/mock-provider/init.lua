@@ -41,8 +41,8 @@ import nefor.{&&&, >>>, AgentError, TextAnswer, compile_graph, identity, read_on
 
 type OctopusSummary {content: String}
 type LighthouseSummary {content: String}
-type OctopusResult = Result<AgentError, OctopusSummary>
-type LighthouseResult = Result<AgentError, LighthouseSummary>
+alias OctopusResult = Result<AgentError, OctopusSummary>
+alias LighthouseResult = Result<AgentError, LighthouseSummary>
 
 let octopus = agents.agent<String, OctopusSummary>("sx", agents.AgentConfig {
   system: "Summarise octopuses in one sentence.", toolset: read_only_tools,

@@ -525,7 +525,7 @@ import agents.{AgentConfig, agent}
 import core.types.{Result}
 import nefor.{>>>, AgentError, TextAnswer, compile_graph, read_only_tools, source}
 type Task {prompt: String}
-type Answer = Result<AgentError, TextAnswer>
+alias Answer = Result<AgentError, TextAnswer>
 let config = AgentConfig {system: "Answer.", toolset: read_only_tools}
 compile_graph(source("task", Task {prompt: "test"}) >>> agent<Task, Answer>("worker", config))
 "#,

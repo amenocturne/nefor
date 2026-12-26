@@ -16,7 +16,7 @@ import nefor.node.{project, side_by_side}
 // A step that consumes an I and produces an O. Opaque: build nodes with the
 // functions of the nefor modules and combine them here; never read or
 // construct its fields.
-type Node<I, O> = nefor.graph.Node<I, O>
+alias Node<I, O> = nefor.graph.Node<I, O>
 
 // Ends a program: turns the finished workflow into the artifact that is run.
 // The workflow must start from Unit, so begin it with source or with a step

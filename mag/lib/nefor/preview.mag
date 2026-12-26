@@ -8,7 +8,7 @@ import nefor.graph.{Node, actor_of}
 import nefor.graph.taken.{choices_of}
 import nefor.mag.{LogicalNode, Program, ProgramEnvelope, StoredPort, Transform}
 
-type Path = List<String>
+alias Path = List<String>
 type Preview {executable: ProgramEnvelope, preview: List<String>}
 
 let preview<O>: fn(Node<Unit, O>, List<Path>) -> Artifact = |workflow, groups| => {

@@ -49,7 +49,7 @@ type AgentConfig {
   compaction: Compaction,
 }
 
-type Answer<O> = Result<AgentError, O>
+alias Answer<O> = Result<AgentError, O>
 
 // Receives an I as its task and gives Ok(O), or Error(AgentError) when it ends without a
 // result. With O = TextAnswer that is what the agent says at the end. A value of any other
@@ -67,7 +67,7 @@ let agent<I, O>: fn(String, AgentConfig) -> Node<I, Answer<O>> = |id, config| =>
 
 // The agent and the check of its answer, over and over until the answer has the type. Left
 // is what the agent hears of its answer, and Right how it ended.
-type Corrected<O> = Either<String, Answer<O>>
+alias Corrected<O> = Either<String, Answer<O>>
 
 let correcting<O>: fn(String, AgentConfig) -> Node<String, Answer<O>> = |id, config| => {
   let toolset = with_tool("write_file", config.toolset)

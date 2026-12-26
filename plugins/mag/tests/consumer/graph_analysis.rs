@@ -940,6 +940,7 @@ fn nefor_facade_exports_exact_authoring_allowlist() {
         .filter_map(|line| {
             let declaration = line
                 .strip_prefix("let ")
+                .or_else(|| line.strip_prefix("alias "))
                 .or_else(|| line.strip_prefix("type "))?;
             let name = if let Some(operator) = declaration.strip_prefix('`') {
                 operator.split('`').next().unwrap()
@@ -994,7 +995,7 @@ fn nefor_facade_imports_specialize_and_construct() {
     // Exercise every exported alias as an imported value or concrete type.
     // Calls below additionally check generic forwarding and constructor access.
     for (index, line) in facade.lines().enumerate() {
-        if let Some(declaration) = line.strip_prefix("type ") {
+        if let Some(declaration) = line.strip_prefix("alias ") {
             let name = declaration.split(" = ").next().unwrap();
             source.push_str(&format!(
                 "import nefor.{{{}}}\n",

@@ -17,7 +17,7 @@ import nefor.toolsets.{}
 import nefor.workflow.{}
 
 // nefor.workflow: nodes, combining them, the Result channel.
-type Node<I, O> = nefor.workflow.Node<I, O>
+alias Node<I, O> = nefor.workflow.Node<I, O>
 let compile_graph = nefor.workflow.compile_graph
 let source = nefor.workflow.source
 let identity = nefor.workflow.identity
@@ -51,22 +51,22 @@ let otherwise = nefor.branch.otherwise
 let wrap = nefor.branch.wrap
 
 // nefor.contracts: what agents and commands take and return.
-type TextAnswer = nefor.contracts.TextAnswer
-type ProviderInput = nefor.contracts.ProviderInput
-type Failure = nefor.contracts.Failure
-type AgentError = nefor.contracts.AgentError
-type ToolApprovalPolicy = nefor.contracts.ToolApprovalPolicy
-type Toolset = nefor.contracts.Toolset
-type Timeout = nefor.contracts.Timeout
-type ProcessExited = nefor.contracts.ProcessExited
-type ProcessSignaled = nefor.contracts.ProcessSignaled
-type ProcessTermination = nefor.contracts.ProcessTermination
-type ProcessResult = nefor.contracts.ProcessResult
+alias TextAnswer = nefor.contracts.TextAnswer
+alias ProviderInput = nefor.contracts.ProviderInput
+alias Failure = nefor.contracts.Failure
+alias AgentError = nefor.contracts.AgentError
+alias ToolApprovalPolicy = nefor.contracts.ToolApprovalPolicy
+alias Toolset = nefor.contracts.Toolset
+alias Timeout = nefor.contracts.Timeout
+alias ProcessExited = nefor.contracts.ProcessExited
+alias ProcessSignaled = nefor.contracts.ProcessSignaled
+alias ProcessTermination = nefor.contracts.ProcessTermination
+alias ProcessResult = nefor.contracts.ProcessResult
 
 // nefor.shell, nefor.process, nefor.path: commands.
-type ShellScriptParams = nefor.shell.ShellScriptParams
+alias ShellScriptParams = nefor.shell.ShellScriptParams
 let script = nefor.shell.script
-type ProcessExecParams = nefor.process.ProcessExecParams
+alias ProcessExecParams = nefor.process.ProcessExecParams
 let exec = nefor.process.exec
 let exit = nefor.process.exit
 let by_exit_code = nefor.process.by_exit_code
@@ -77,9 +77,9 @@ let join = nefor.path.join
 let repeat = nefor.loop.repeat
 
 // nefor.tools: execute a batch without a model turn.
-type ToolCall = nefor.tools.ToolCall
-type ToolCalls = nefor.tools.ToolCalls
-type ToolHandle = nefor.tools.ToolHandle
+alias ToolCall = nefor.tools.ToolCall
+alias ToolCalls = nefor.tools.ToolCalls
+alias ToolHandle = nefor.tools.ToolHandle
 let tool_call = nefor.tools.tool_call
 let tools = nefor.tools.tools
 
@@ -89,8 +89,8 @@ let read_only_tools = nefor.toolsets.read_only
 let general_tools = nefor.toolsets.general
 
 // nefor.agent: agents, for a configuration's own agent module.
-type Model = nefor.llm.Model
-type FixedModel = nefor.llm.FixedModel
-type AgentConfig = nefor.agent.AgentConfig
+alias Model = nefor.llm.Model
+alias FixedModel = nefor.llm.FixedModel
+alias AgentConfig = nefor.agent.AgentConfig
 let agent = nefor.agent.agent
-type Compaction = nefor.compact.Compaction
+alias Compaction = nefor.compact.Compaction
