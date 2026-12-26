@@ -5,7 +5,7 @@ The tools with which an agent writes, checks, starts and stops workflows in MAG:
 | Tool | What it does |
 | --- | --- |
 | `mag-write-file {file, new_string, old_string?}` | Writes a source file, or replaces the one place that has `old_string`. |
-| `mag-preview {file}` | Compiles a file and shows the nodes it would run. |
+| `mag-preview {file}` | Compiles a file and shows the full node tree and any preview the author supplied. |
 | `mag-apply {file, content?}` | Writes `content` to the file if given, compiles it and runs it as a new workflow. |
 | `mag-status {run_id?}` | Says how workflows are doing, at once. |
 | `mag-terminate {run_id}` | Stops a workflow and waits until it has stopped. |
@@ -14,6 +14,12 @@ What a model is told about them is in [`tools.lua`](tools.lua).
 [`init.lua`](init.lua) explains how a call goes and which file does what.
 
 ## Results
+
+`mag-preview` always returns the complete `workflow_tree` for a valid workflow.
+If the file uses `nefor.preview.preview`, its text appears separately as
+`workflow_preview`. Treat it as the author's description. A group can hide
+steps in that description. Approval and execution still use every actor in
+the compiled program.
 
 A workflow that ends within a few seconds (the option `quick_workflow_ms`) is the result of the
 `mag-apply` call. A longer one gives back a `run_id` at once, and its result comes later:

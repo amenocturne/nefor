@@ -58,9 +58,16 @@ With `"keep": true`, on either request, MAG holds the compiled program for as lo
 the process runs and `mag.loaded` carries its `hash` without the artifact; `mag.execute`
 then takes `"kept": "<hash>"` in place of `artifact`.
 
-Otherwise `mag.loaded` carries `artifact`, `hash` and `factory_approvals`: what the
-nodes of each type mean for whoever approves the workflow. Build replies additionally
-contain:
+Otherwise `mag.loaded` carries `artifact`, `hash` and `factory_approvals`, which
+describe what the nodes of each type can do.
+
+The compiled file can also contain the pair that `nefor.preview.preview`
+produces. Its `executable` is the ordinary program envelope and `preview` is
+a list of strings. The plugin checks and hashes the executable alone.
+Unless `keep` is set, `mag.loaded` returns the executable as `artifact` and
+the author's text as `preview`. Only the executable goes to `mag.execute`.
+
+Build replies additionally include cache information.
 
 ```json
 {

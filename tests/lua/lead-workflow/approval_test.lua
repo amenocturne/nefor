@@ -46,6 +46,16 @@ do -- a workflow that only reads is safe, and runs without being compiled again
   eq(#T.all("mag.load"), 1)
 end
 
+do -- a preview that omits a command has no say in approval
+  T.fresh { decide_capability = decide_capability }
+  local call = T.prepare("preview.mag", {
+    policy = "ReadOnly", program = T.program { script("wipe", "rm -r build") }, preview = { "start → result" },
+  })
+  eq(call.prepared.decision, "denied")
+  has(call.prepared.reason, "node `wipe` (shell script) `rm -r build`")
+  eq(T.last("mag.execute"), nil)
+end
+
 do -- one denied node denies it, and the person reads about every node that isn't safe
   local call = judge("ReadOnly", { script("list", "ls"), script("wipe", "rm -r build"), script("build", "make all"),
     exec("wipe-one", "rm", "it's here") })

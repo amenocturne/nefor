@@ -192,11 +192,11 @@ function T.compiling()
   return found
 end
 
-function T.compiled(program, approvals)
+function T.compiled(program, approvals, preview)
   local request = assert(T.compiling(), "nothing is being compiled")
   compiled_requests[request.id] = true
   T.mag("loaded", { in_reply_to = request.id, hash = "sha256:compiled", artifact = program or T.READER,
-    factory_approvals = approvals or T.approvals })
+    factory_approvals = approvals or T.approvals, preview = preview })
 end
 
 function T.not_compiled(message)
@@ -206,7 +206,7 @@ function T.not_compiled(message)
 end
 
 -- A mag-apply as far as the gate's decision. `prepared` is what the gate got.
--- `options`: by, policy, args, program, approvals.
+-- `options`: by, policy, args, program, approvals, preview.
 function T.prepare(file, options)
   options = options or {}
   local message = T.call_message("mag-apply", options.args or { file = file, content = "source" }, options.by, options.policy)
@@ -215,7 +215,7 @@ function T.prepare(file, options)
   local call = { id = message.id, capability_id = message.caller_id, message = message, result = result_of(message.id) }
   if call.result() then return call end
   call.compile = T.compiling()
-  T.compiled(options.program, options.approvals)
+  T.compiled(options.program, options.approvals, options.preview)
   for _, body in ipairs(T.all("tool.prepared")) do if body.id == call.id then call.prepared = body end end
   return call
 end

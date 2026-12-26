@@ -66,6 +66,7 @@ pub(crate) struct Workflow {
     pub(crate) artifact: Value,
     pub(crate) hash: String,
     pub(crate) program: Program,
+    pub(crate) preview: Option<Vec<String>>,
     /// Whether the cache had it, and how long that took.
     pub(crate) build: Option<Value>,
 }
@@ -157,14 +158,35 @@ impl Job {
                 (artifact, Some(build))
             }
         };
+        let (artifact, preview) = split_preview(artifact)?;
         let program = checked_program(&artifact, types)?;
         Ok(Workflow {
             hash: format!("sha256:{:x}", Sha256::digest(artifact.to_string())),
             artifact,
             program,
+            preview,
             build,
         })
     }
+}
+
+// A preview is text supplied by the workflow author. Only the executable
+// determines what is checked, hashed, approved and run.
+fn split_preview(mut artifact: Value) -> Result<(Value, Option<Vec<String>>), String> {
+    let Value::Object(fields) = &mut artifact else {
+        return Ok((artifact, None));
+    };
+    if !fields.contains_key("executable") && !fields.contains_key("preview") {
+        return Ok((artifact, None));
+    }
+    let shape = "a workflow preview requires exactly executable and preview";
+    if fields.len() != 2 {
+        return Err(shape.into());
+    }
+    let executable = fields.remove("executable").ok_or(shape)?;
+    let lines = serde_json::from_value(fields.remove("preview").ok_or(shape)?)
+        .map_err(|_| "preview must be a list of strings")?;
+    Ok((executable, Some(lines)))
 }
 
 fn compile_files(files: &Files, inputs: &Value) -> Result<Value, Refusal> {

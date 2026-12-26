@@ -43,8 +43,16 @@ do -- a preview shows the nodes, runs nothing, and ends with what the compiler s
   T.fresh()
   T.ask("mag-write-file", { file = "a.mag", new_string = "source" })
   local call = T.call("mag-preview", { file = "a.mag" })
-  T.compiled(T.program({}, { { path = { "review" }, members = {} }, { path = { "review", "reader" }, members = {} } }))
+  local program = T.program({}, { { path = { "review" }, members = {} }, { path = { "review", "reader" }, members = {} } })
+  T.compiled(program)
   eq(call.result().output.workflow_tree, "- review\n  - reader")
+  eq(call.result().output.workflow_preview, nil)
+  eq(T.last("mag.execute"), nil)
+
+  call = T.call("mag-preview", { file = "a.mag" })
+  T.compiled(program, nil, { "start → review", "review → result" })
+  eq(call.result().output.workflow_tree, "- review\n  - reader")
+  eq(call.result().output.workflow_preview, "start → review\nreview → result")
   eq(T.last("mag.execute"), nil)
 
   call = T.call("mag-preview", { file = "a.mag" })
@@ -200,8 +208,11 @@ do -- a failure, with how far each part got
   T.fresh()
   local tree = { { path = { "build" }, members = {} }, { path = { "build", "compile" }, members = { "compile" } },
     { path = { "build", "test" }, members = { "test" } }, { path = { "report" }, members = { "report" } } }
-  local call = T.start("build.mag",
-    { program = T.program({ { "compile", "stub" }, { "test", "stub" }, { "report", "stub" } }, tree) })
+  local program = T.program({ { "compile", "stub" }, { "test", "stub" }, { "report", "stub" } }, tree)
+  local call = T.start("build.mag", { program = program, preview = { "build → report" } })
+  T.same(call.execute.artifact, program)
+  eq(call.result().output.workflow_tree, "- build\n  - compile\n  - test\n- report")
+  eq(call.result().output.workflow_preview, nil)
   local function node(change, id, at_ms, reason)
     T.mag("actor_" .. change, { run_id = call.run_id, id = id, at_ms = at_ms, reason = reason })
   end

@@ -102,11 +102,12 @@ return function(run, quick_ms)
       name = "mag-preview",
       description =
         "Validates and compiles a MAG source file in your own MAG workspace without running it, " ..
-        "and returns the complete node tree the workflow would run. Compilation errors are returned " ..
-        "as errors.",
+        "and returns the complete node tree the workflow would run. The author can also show " ..
+        "a compact view of how the steps connect. Compilation errors are returned as errors.",
       parameters = parameters({ file = file_parameter("Existing ") }, { "file" }),
       validate = file_problem,
       display = display("mag preview", FILE_FIELD, { kind = "content", fields = {
+        field("author preview", "result", "workflow_preview", "text", { omit = "missing" }),
         field("workflow", "result", "workflow_tree", "text"),
       } }, "delayed"),
       permission = "ReadOnly", approval = ALWAYS_SAFE,

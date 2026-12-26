@@ -159,6 +159,9 @@ impl Service {
         } else {
             loaded["artifact"] = workflow.artifact;
             loaded["factory_approvals"] = self.types.approvals();
+            if let Some(lines) = workflow.preview {
+                loaded["preview"] = json!(lines);
+            }
         }
         if let Some(build) = workflow.build {
             loaded["build"] = build;

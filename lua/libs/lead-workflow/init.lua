@@ -220,9 +220,12 @@ local function new(opts)
     if not caller then return end
     local found, reason = check_file(folder, args.file)
     if not found then return call.err("mag-preview: " .. reason) end
-    compile(call, caller, folder, function(program)
+    compile(call, caller, folder, function(program, reply)
       compiling[call.load_id] = nil
-      call.ok { workflow_tree = mag_program.tree_text(program.tree) }
+      call.ok {
+        workflow_tree = mag_program.tree_text(program.tree),
+        workflow_preview = reply.preview and table.concat(reply.preview, "\n"),
+      }
     end)
   end
 

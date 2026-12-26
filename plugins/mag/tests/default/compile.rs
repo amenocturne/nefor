@@ -9,7 +9,7 @@ use tempfile::TempDir;
 
 use crate::graph::workers;
 use crate::graphs::{mag, one_worker};
-use crate::program::{Event, Mag};
+use crate::program::{example_nodes, module_roots, Event, Mag};
 use crate::protocol::close;
 
 /// A directory with a `main.mag` that has this artifact.
@@ -61,6 +61,62 @@ fn a_loaded_workflow_comes_with_what_its_nodes_may_do() {
     assert!(loaded["hash"].as_str().unwrap().starts_with("sha256:"));
     assert_eq!(loaded["factory_approvals"], mag.hello["factory_approvals"]);
     assert!(!loaded.contains_key("build"));
+    assert!(!loaded.contains_key("preview"));
+}
+
+#[test]
+fn a_preview_from_the_library_returns_an_executable_program() {
+    let mag = Mag::with(&example_nodes(), &[]);
+    let dir = project(
+        r#"import nefor.preview.{preview}
+import nefor.workflow.{source}
+preview(source("seed", 7), [])"#,
+    );
+    let loaded = load(&mag, &dir, json!({"module_roots": module_roots()}));
+    assert_eq!(loaded["kind"], "mag.loaded", "{loaded:?}");
+    assert_eq!(loaded["preview"], json!(["start → seed", "seed → result"]));
+    mag.start("run", &loaded["artifact"]);
+    assert_eq!(mag.result("run")["value"], 7);
+}
+
+#[test]
+fn preview_text_never_changes_the_program_or_its_hash() {
+    let mag = mag();
+    let plain = load(&mag, &project_of(&one_worker()), json!({}));
+    let wrapped = json!({"executable": one_worker(), "preview": ["no workers"]});
+    let dir = project_of(&wrapped);
+    let cache = tempfile::tempdir().unwrap();
+    let check = |mut answer: Event| {
+        assert_eq!(answer.remove("preview"), Some(json!(["no workers"])));
+        assert_eq!(answer, plain);
+    };
+    check(load(&mag, &dir, json!({})));
+    for status in ["miss", "hit"] {
+        let mut built = build(&mag, &dir, cache.path(), false);
+        assert_eq!(built.remove("build").unwrap()["status"], status);
+        check(built);
+    }
+    let kept = load(&mag, &dir, json!({"keep": true}));
+    assert_eq!(kept["hash"], plain["hash"]);
+    assert!(!kept.contains_key("artifact") && !kept.contains_key("preview"));
+    assert!(mag.execute("test", "raw", &wrapped, json!({})).is_err());
+}
+
+#[test]
+fn a_preview_needs_both_valid_text_and_a_checked_program() {
+    let mag = mag();
+    for invalid in [
+        json!({"executable": one_worker()}),
+        json!({"preview": []}),
+        json!({"executable": one_worker(), "preview": [42]}),
+        json!({"executable": one_worker(), "preview": [], "extra": true}),
+    ] {
+        assert!(error(&load(&mag, &project_of(&invalid), json!({}))).contains("preview"));
+    }
+    let mut wrong = one_worker();
+    wrong["program"]["actors"][0]["factory"] = json!("nefor.factory.nobody");
+    let dir = project_of(&json!({"executable": wrong, "preview": ["valid"]}));
+    assert!(error(&load(&mag, &dir, json!({}))).contains("nobody"));
 }
 
 #[test]
