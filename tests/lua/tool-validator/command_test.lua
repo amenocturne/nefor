@@ -97,6 +97,16 @@ do -- without an answer of da there is an error, never a yes or a no
   eq(ask("Default", nil).answer, { nil, "there is no command text to classify" })
 end
 
+do -- a mistake stopping the program can't leave the workflow waiting for a verdict
+  local slow = ask("Default", "ls")
+  slow.da.kill = function() error("can't stop the classifier", 0) end
+  local ok, err = pcall(slow.timer.runs_out)
+  assert(not ok and err == "can't stop the classifier", tostring(err))
+  slow.da.exits(0)
+  assert(slow.answer and slow.answer[1] == nil, "the failed classifier should answer with an error")
+  has(slow.answer[2], err)
+end
+
 do -- a question that is given up stops its own da only
   local first, second = ask("Default", "one"), ask("Default", "two")
   first.stop()

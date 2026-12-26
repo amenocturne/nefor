@@ -169,6 +169,25 @@ do -- the program that judges commands may take its time; a call cancelled meanw
   eq(T.last("tool.prepared"), nil)
 end
 
+do -- a Lua error reading MAG's reply ends this call without approving it
+  T.fresh()
+  local message = T.call_message("mag-apply", { file = "broken.mag", content = "source" })
+  message.kind = "lead-workflow.tool.prepare"
+  T.say("tool-gate", message)
+  local program = require("libs.mag-workspace.program")
+  local read = program.read
+  local function broken() error("cannot read the workflow", 0) end
+  program.read = broken
+  local ok, err = pcall(T.compiled)
+  program.read = read
+  assert(not ok and err == "cannot read the workflow", tostring(err))
+  local result = assert(T.last("tool.result"), "the gate is still waiting for the decision")
+  eq(result.id, message.id)
+  has(result.error, err)
+  eq(T.last("tool.prepared"), nil)
+  eq(T.last("mag.execute"), nil)
+end
+
 do -- a workflow that doesn't compile: the agent reads what the compiler says
   T.fresh()
   local message = T.call_message("mag-apply", { file = "broken.mag", content = "nonsense" })

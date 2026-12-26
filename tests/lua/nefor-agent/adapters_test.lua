@@ -120,7 +120,31 @@ local function test_mag_publications()
   assert_eq(#lines_to_mag(), 0, "no echo")
 end
 
+local function test_a_bug_starting_the_lead_ends_it()
+  reset()
+  local lead = require("runtime.lead") {
+    root = "/config", compiler = { module_roots = {} },
+    session_id = function() error("cannot look up the session", 0) end,
+  }
+  local function hear(from, body)
+    lead.receive_msg { origin = "step", payload = json.encode { from = from, type = "event", body = body } }
+  end
+  hear("sessions", { kind = "sessions.session_start" })
+  local request = json.decode(_test.bus_log()[1].payload).body
+  local ok, err = pcall(hear, "mag", { kind = "mag.loaded", in_reply_to = request.id, hash = "compiled" })
+  assert(not ok and err == "cannot look up the session", tostring(err))
+  hear("nefor-tui", { kind = "chat.input.submit", text = "Hello" })
+  local log = _test.bus_log()
+  assert_eq(#log, 3)
+  for i = 2, 3 do
+    local answer = json.decode(log[i].payload).body
+    assert_eq(answer.kind, "lead.ended")
+    assert(answer.message:find(err, 1, true))
+  end
+end
+
 local tests = {
+  { name = "lead_start", fn = test_a_bug_starting_the_lead_ends_it },
   { name = "mag_addressed_inputs", fn = test_mag_addressed_inputs },
   { name = "mag_live_inputs", fn = test_mag_live_inputs },
   { name = "mag_publications", fn = test_mag_publications },

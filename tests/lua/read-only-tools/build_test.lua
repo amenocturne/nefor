@@ -90,6 +90,19 @@ do -- instruction files of the repository, which git finds. The tool waits for i
   eq({ sent[#sent].error_code, sent[#sent].output }, { "git_query", nil })
   assert(sent[#sent].error:find("cannot change to", 1, true), sent[#sent].error)
 
+  local display = require("nefor.instruction_display")
+  local format = display.format_discovery
+  local function broken() error("cannot display the files", 0) end
+  display.format_discovery = broken
+  local before = #sent
+  call({})
+  git.on_stdout(ROOT .. "/project")
+  local ok, err = pcall(git.on_exit, 0)
+  display.format_discovery = format
+  assert(not ok and err == "cannot display the files", tostring(err))
+  assert(#sent == before + 1 and sent[#sent].kind == "tool.result")
+  assert(sent[#sent].error:find(err, 1, true), sent[#sent].error)
+
   nefor.spawn = error
   assert(call({ scope = "subfolders" }).output:find("nested/CLAUDE.md", 1, true), "git has no say in this one")
 end

@@ -32,6 +32,7 @@ local graph = require("nefor.graph_protocol")
 local lead = require("nefor.lead_protocol")
 local session_protocol = require("nefor.session_protocol")
 local tool_protocol = require("nefor.tool_protocol")
+local unanswered = require("nefor.unanswered")
 local invocations = require("libs.invocation")
 local envelope = require("core.envelope")
 local event = require("core.event")
@@ -193,10 +194,14 @@ local function new(opts)
   local function compiled(body)
     local request = compiling[body.in_reply_to]
     if not request then return end
+    local function fail(reason)
+      compiling[body.in_reply_to] = nil
+      request.call.err(request.call.name .. ": " .. reason)
+    end
+    local _ <close> = unanswered.on_error(fail)
     local program, reason = mag_program.read(body.artifact)
-    if program then return request.finish(program, body) end
-    compiling[body.in_reply_to] = nil
-    request.call.err(request.call.name .. ": " .. reason)
+    if not program then return fail(reason) end
+    request.finish(program, body)
   end
 
   local function compile_failed(body)

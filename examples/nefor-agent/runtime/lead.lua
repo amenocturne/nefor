@@ -12,6 +12,7 @@ local graph = require("nefor.graph_protocol")
 local lead = require("nefor.lead_protocol")
 local program = require("libs.mag-workspace.program")
 local session = require("nefor.session_protocol")
+local unanswered = require("nefor.unanswered")
 
 local NAME, LOADING = "lead", "lead-program"
 
@@ -33,6 +34,7 @@ return function(opts)
   end
 
   local function compile()
+    local _ <close> = unanswered.on_error(ended)
     local request = program.compile_request(LOADING, opts.root, "mag/lead.mag", opts.compiler)
     -- MAG keeps it and answers with its name, so that the session doesn't have all of it.
     request.keep = true
@@ -40,6 +42,7 @@ return function(opts)
   end
 
   local function start(compiled)
+    local _ <close> = unanswered.on_error(ended)
     local session_id = opts.session_id()
     tell_mag(graph.execute { id = lead.RUN, run_id = lead.RUN, run_name = "lead", principal = "lead",
       session_id = session_id, conversation_id = session_id, kept = compiled, model_snapshot = opts.model })

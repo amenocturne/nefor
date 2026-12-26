@@ -2,7 +2,8 @@
 -- forever. This tells them that their request has failed. The error goes on to the executor as
 -- before, which logs it and shows it.
 --
--- It is about these requests: a tool call, a file or a command, and what a provider is asked.
+-- `guard` knows which requests an actor answers. In a later callback, the callback itself knows
+-- who is still waiting and can say what to send with `on_error`.
 local action = require("nefor.action_protocol")
 local conversation = require("nefor.conversation_protocol")
 local emit_as = require("core.envelope").emit_as
@@ -45,18 +46,24 @@ local function failure_of(name, body, message, from)
   end
 end
 
+--   local _ <close> = unanswered.on_error(call.err)
+-- Closing sees the error on its way, so the traceback in the log stays whole. A pcall would cut it.
+function M.on_error(fail)
+  return setmetatable({}, { __close = function(_, raised)
+    if raised ~= nil then fail(error_value.without_traceback(raised)) end
+  end })
+end
+
 -- `work`, for the actor `name`. When it raises, `asked` is given the same argument, and returns the
 -- request that it was working on and who sent that, or nothing.
 function M.guard(name, asked, work)
   local argument
-  -- Closing sees the error on its way, so the traceback in the log stays whole. A pcall would cut it.
-  local watch = setmetatable({}, { __close = function(_, raised)
-    if raised == nil then return end
+  local watch = M.on_error(function(problem)
     local body, from = asked(argument)
-    local message = ("%s has a bug in its Lua code: %s"):format(name, error_value.without_traceback(raised))
+    local message = ("%s has a bug in its Lua code: %s"):format(name, problem)
     local answer = body and failure_of(name, body, message, from)
     if answer then emit_as(name, nil, answer) end
-  end })
+  end)
   return function(given)
     argument = given
     local _ <close> = watch

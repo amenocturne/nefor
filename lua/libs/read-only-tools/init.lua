@@ -16,6 +16,7 @@ local tool = require("libs.tool")
 local display = require("nefor.tool_display")
 local instruction_display = require("nefor.instruction_display")
 local instruction_files = require("libs.instruction-files")
+local unanswered = require("nefor.unanswered")
 local field, fields = display.field, display.fields
 
 local NAME = "read-only-tools"
@@ -52,6 +53,7 @@ local function discover_tool(cwd, instructions)
     execute = function(args, call)
       local options = { cwd = cwd, only_below = args.scope == "subfolders" }
       instructions.discover(args.path or ".", options, function(found, err)
+        local _ <close> = unanswered.on_error(call.err)
         if err then return call.err(err.message, { error_code = err.kind }) end
         call.ok(instruction_display.format_discovery(found))
       end)
