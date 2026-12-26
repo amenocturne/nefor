@@ -325,11 +325,12 @@ local function new(opts)
       artifact = judged.artifact, model_snapshot = model,
     })
     local started = receipt(run, judged.hash, program)
-    nefor.process.after(opts.quick_workflow_ms, function()
+    function run.give_receipt()
       if call.settled() then return end
       run.has_receipt = true
       call.ok(started, { completion_delivery = "async" })
-    end)
+    end
+    nefor.process.after(opts.quick_workflow_ms, run.give_receipt)
   end
 
   -- Starts what was judged, whatever is in the file by now, or whatever arguments
@@ -655,6 +656,11 @@ local function new(opts)
     [gate_hello] = function() source.advertise(tool_gate) end,
     [tool_protocol.addressed(SOURCE, tool_protocol.prepare).kind] = source.prepare,
     [tool_protocol.addressed(SOURCE, tool_protocol.invoke).kind] = source.invoke,
+    [tool_protocol.addressed(SOURCE, tool_protocol.receipt_requested).kind] = function(body)
+      for _, run in ipairs(registry:open_runs()) do
+        if run.call.id == body.id then return run.give_receipt() end
+      end
+    end,
     [tool_protocol.addressed(SOURCE, tool_protocol.cancel).kind] = function(body)
       local call = source.cancel(body)
       if not call then return end

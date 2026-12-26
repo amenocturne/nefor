@@ -501,15 +501,11 @@ fn the_lead_can_be_talked_to_also_after_cancelled_turns() {
   local last = messages[#messages]
   if last.content == "one" then return mock.tool_call("read_file", { path = "notes.txt" }) end
   if last.content == "two" then mock.sleep(600000) end
-  if last.content == "four" then return mock.tool_call("mag-apply", { file = "child.mag", content = [=[
-import nefor.{ShellScriptParams, Timeout, compile_graph, script}
-compile_graph(script("child", ShellScriptParams {
-  script: "true", cwd: ".", timeout: Timeout.Seconds(30),
-}))
-]=] }) end
+  if last.content == "four" then return mock.tool_call("read_file", { path = "silent.txt" }) end
   return mock.text("I heard " .. last.content)"#,
     );
     nefor.write("notes.txt", "a note");
+    nefor.write("silent.txt", "not returned");
     let run = talk(&nefor, 7);
     let ended = nefor.read("outcomes.jsonl");
     let ended = ended.lines().map(|line| {
@@ -553,13 +549,71 @@ compile_graph(script("child", ShellScriptParams {
             "user",      // seven
         ]
     );
-    // The call that was running when the turn was cancelled has a result too.
-    let result = last_request[11]["content"].as_str().unwrap();
-    assert!(result.contains(r#""status":"completed""#), "{result}");
+    assert_eq!(last_request[11]["content"], "This tool was stopped halfway, so its work may be not done/partially done/fully done. Check before you run it again.");
+    assert_eq!(run.of_kind("basic-tools.file.detach").len(), 1);
     for (place, said) in [(13, "five"), (15, "six")] {
         assert_eq!(last_request[place]["content"], said);
     }
     for stopped in [6, 12, 16] {
         assert_eq!(last_request[stopped]["content"], "[interrupted by user]");
     }
+}
+
+/// A stopped lead takes the receipt before the worker can finish. Its next
+/// prompt includes the result, once.
+#[test]
+fn the_lead_stops_waiting_for_a_workflow_that_has_just_started() {
+    if deadline::supervise() {
+        return;
+    }
+    let nefor = with_lead(
+        r#"(messages, mock)
+  if messages[#messages].content ~= "start" then return mock.text("back") end
+  return mock.tool_call("mag-apply", { file = "child.mag", content = [=[
+import nefor.{ShellScriptParams, Timeout, compile_graph, script}
+compile_graph(script("child", ShellScriptParams {
+  script: "until test -e release; do sleep 0.05; done; echo child-finished", cwd: ".", timeout: Timeout.Seconds(30),
+}))
+]=] })"#,
+    );
+    nefor.hook(
+        r#"return function(phase, value)
+          if phase == "session-open" then
+            local say = require("core.envelope").emit_as
+            nefor.bus.on_event("lead-workflow.tool.invoke", function()
+              say("test", nil, {kind = "chat.interrupt"})
+            end)
+            nefor.bus.on_event("workflow.ended", function()
+              assert(io.open("ended", "w")):write("done\n"):close()
+            end)
+          end
+          return value
+        end"#,
+    );
+    let mut running = nefor.start(&["--json", "--permission-mode", "yolo", "start"]);
+    assert_eq!(running.next_turn()["status"], "interrupted");
+    nefor.write("release", "go");
+    nefor.wait_for_line("ended");
+    running.tell(json!({"type": "prompt", "text": "next"}));
+    assert_eq!(running.next_turn()["answer"], "back");
+    running.tell(json!({"type": "stop"}));
+    assert_eq!(running.ends().code(), Some(0));
+    let run = left_by(&nefor, &nefor.only_session());
+    assert_eq!(run.requests.len(), 2);
+    assert_eq!(run.of_kind("lead-workflow.tool.receipt_requested").len(), 1);
+    let next = run.requests[1].as_array().unwrap();
+    assert!(next[3]["content"]
+        .as_str()
+        .unwrap()
+        .contains(r#""status":"executing""#));
+    assert_eq!(
+        next.iter()
+            .filter(|message| message["role"] == "user"
+                && message["content"]
+                    .as_str()
+                    .unwrap()
+                    .contains("child-finished"))
+            .count(),
+        1
+    );
 }

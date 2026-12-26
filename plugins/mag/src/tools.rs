@@ -122,7 +122,11 @@ impl ToolCalls {
     /// Otherwise it goes on to its end.
     pub(crate) fn cancel(&mut self, body: &Body, lines: &mut Lines) {
         if let Some(id) = text(body, "id") {
-            lines.say(&json!({"kind": format!("{}.tool.cancel", self.gate), "id": id}));
+            let mut request = json!({"kind": format!("{}.tool.cancel", self.gate), "id": id});
+            if body.get("request_receipt") == Some(&Value::Bool(true)) {
+                request["request_receipt"] = true.into();
+            }
+            lines.say(&request);
         }
     }
 

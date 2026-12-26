@@ -85,6 +85,27 @@ local function about_each_running(node, message)
   return messages
 end
 
+-- A lead that the user stopped can't wait for the tools to answer. Its history
+-- still needs one result per call, even when the tool never replies.
+local function stop_lead(node)
+  local state, messages = node.state, {}
+  for id, place in pairs(state.places) do
+    if starts_workflows(node.config, state.calls[place]) then
+      -- Refuse the launch if still pending. Otherwise let the workflow run
+      -- and take its receipt now, so the agent knows to expect its result.
+      messages[#messages + 1] = tool.cancel { id = id, request_receipt = true }
+    else
+      messages[#messages + 1] = tool.kill { id = id }
+      state.places[id] = nil
+      state.replies[place] = { unanswered = true }
+    end
+  end
+  if next(state.places) then return { ask = messages } end
+  local done = finished(node)
+  done.say = messages
+  return done
+end
+
 return require("nodes.ports") {
   name = "tools",
   -- A notice comes first, so that it goes to the model together with the results.
@@ -136,10 +157,10 @@ return require("nodes.ports") {
   },
 
   hears = {
-    -- The gate refuses the calls that haven't started, and the others go on to their end.
-    -- Either way each has a result.
     [conversation.turn_stopped.kind] = function(node, stop)
-      if node.state.turn == stop.turn then return { ask = about_each_running(node, tool.cancel) } end
+      if node.state.turn ~= stop.turn or not next(node.state.places) then return end
+      if node.context.principal == "lead" then return stop_lead(node) end
+      return { ask = about_each_running(node, tool.cancel) }
     end,
 
     [tool.result.kind] = function(node, reply)

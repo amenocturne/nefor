@@ -110,7 +110,9 @@ impl Gate {
             ("tool-gate.tool.invoke", Some(id)) => {
                 self.calls.invoke(id, body, &self.registry, self.mode)
             }
-            ("tool-gate.tool.cancel", Some(id)) => self.calls.cancel(id),
+            ("tool-gate.tool.cancel", Some(id)) => {
+                self.calls.cancel(id, body["request_receipt"] == true)
+            }
             ("tool-gate.tool.kill", Some(id)) => self.calls.kill(id),
             ("tool.prepared", Some(id)) => self.calls.prepared(id, body, self.mode),
             ("tool.permission_response", Some(id)) => self.calls.answered(id, body),

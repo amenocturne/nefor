@@ -53,11 +53,23 @@ local function start()
     if not compacting then stop_turn() end
     compacting = true
   end)
-  -- The gate has allowed the call, so it goes to its end.
-  on("lead-workflow.tool.invoke", stop_turn)
+  on("basic-tools.file.execute", function(body)
+    if body.args.path == "silent.txt" then stop_turn() end
+  end)
 end
 
 return function(phase, value)
   if phase == "session-open" then start() end
+  -- A file tool that never replies to the fourth prompt.
+  if phase == "actor-start" then
+    for _, actor in ipairs(value) do
+      if actor.name == "basic-tools" then
+        actor.watch_write = function(line, program)
+          if line:find("silent.txt", 1, true) then return true end
+          return program:write(line)
+        end
+      end
+    end
+  end
   return value
 end

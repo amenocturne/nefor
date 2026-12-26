@@ -184,7 +184,7 @@ do -- one that MAG refuses to start ends the calls that started and stopped it
   eq(T.ask("mag-status", { run_id = call.run_id }).run.status, "rejected")
 end
 
-do -- a call that is cancelled while it compiles starts nothing; later it stops the workflow
+do -- a withdrawn launch starts nothing. Losing the caller altogether interrupts its workflow
   T.fresh()
   local message = T.call_message("mag-apply", { file = "a.mag", content = "source" })
   message.kind = "lead-workflow.tool.prepare"
@@ -200,6 +200,28 @@ do -- a call that is cancelled while it compiles starts nothing; later it stops 
   T.cancel(call)
   eq(T.last("mag.interrupt_run").run_id, call.run_id)
   eq(T.last("mag.interrupt_run").terminate, true)
+end
+
+do -- the lead stopped its turn between dispatch and the receipt
+  T.fresh()
+  local first, second = T.apply("first.mag"), T.apply("second.mag")
+  local function stop_waiting()
+    T.say("tool-gate", { kind = "lead-workflow.tool.receipt_requested", id = first.id })
+  end
+  stop_waiting()
+  eq(first.result().completion_delivery, "async")
+  eq(first.result().output.run_id, first.run_id)
+  eq(second.result(), nil)
+  T.ended(second.run_id, "completed", { result = { text = "quick" } })
+  T.say("tool-gate", { kind = "lead-workflow.tool.receipt_requested", id = second.id })
+  eq(second.result().completion_delivery, "sync")
+  stop_waiting()
+  T.after(3)
+  eq(T.last("mag.interrupt_run"), nil)
+  T.ended(first.run_id, "completed", { result = { text = "still here" } })
+  has(T.told(first.run_id), "still here")
+  eq(#T.all("mag.deferred_reply"), 1)
+  eq(#T.all("tool.result"), 2)
 end
 
 -- === What the lead reads about the end ===

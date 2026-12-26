@@ -65,7 +65,9 @@ unknown tool `bash`; available tools: read_file, mag-apply
 - `tool-gate.tool.cancel { id }`: the caller's turn is over. A call that hasn't started doesn't
   run any more, and its caller gets an error that says so. If the person is being asked about it,
   the question is taken back with `chat.tool.permission_closed { id }`. A call that runs goes on
-  to its end, and its caller gets the result.
+  to its end, and its caller gets the result. With `request_receipt: true`, the gate asks
+  the source of a running call for an early reply via `<source>.tool.receipt_requested { id }`.
+  A source that can hand back a receipt does so with its usual `tool.result`.
 - `tool-gate.tool.kill { id }`: the caller is gone. The call ends also when it runs, with
   `<source>.tool.cancel` to its source.
 - `tool.stream` is what a running tool prints; it is passed on to the caller.

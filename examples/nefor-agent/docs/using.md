@@ -14,8 +14,10 @@ prompt, lists all keys, and typing `/` lists the commands.
   `/raw N` shows the raw data of one call.
 
 What you send while the agent works waits until its turn is over. `Esc` hands it over
-earlier, after the model's current answer. `Esc Esc` stops the turn and gives you the text
-back, and once more stops the workflows too. In an idle chat, `Esc Esc` lets you go back to
+earlier, after the model's current answer. `Esc Esc` or `/stop` ends the lead's turn and gives
+you the text back. Check what an interrupted tool did before trying it again. A workflow
+that has started continues, even if its receipt hasn't arrived. A third `Esc` stops those
+workflows too. In an idle chat, `Esc Esc` lets you go back to
 an earlier message, change it and continue from there. Another model or effort and `/compact`
 wait for the end of the turn too, and count before the messages that wait.
 

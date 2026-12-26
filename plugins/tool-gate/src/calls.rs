@@ -243,13 +243,20 @@ impl Calls {
         vec![body]
     }
 
-    /// The caller's turn is over. A call that runs goes on to its end, because
-    /// nobody could say what half of it has done; any other doesn't run any
-    /// more.
-    pub(crate) fn cancel(&mut self, caller_id: &str) -> Vec<Value> {
-        self.end(caller_id, "the turn was cancelled", |call| {
+    /// A call that has already started can still answer with a receipt.
+    /// The gate only passes on the request. Its source owns the result.
+    pub(crate) fn cancel(&mut self, caller_id: &str, request_receipt: bool) -> Vec<Value> {
+        let mut lines = self.end(caller_id, "the turn was cancelled", |call| {
             call.phase != Phase::Running
-        })
+        });
+        if request_receipt {
+            for (id, call) in &self.open {
+                if call.caller_id == caller_id {
+                    lines.push(json!({"kind": format!("{}.tool.receipt_requested", call.source), "id": id}));
+                }
+            }
+        }
+        lines
     }
 
     /// The caller is gone, and what it started with it.

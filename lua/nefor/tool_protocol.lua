@@ -8,6 +8,7 @@ local M = {
   prepared = message("tool.prepared"),
   invoke = message("tool.invoke"),
   cancel = message("tool.cancel"), -- don't start it any more
+  receipt_requested = message("tool.receipt_requested"),
   kill = message("tool.kill"),     -- also stop it if it runs
   result = message("tool.result"),
   stream = message("tool.stream"),

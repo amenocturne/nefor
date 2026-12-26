@@ -72,6 +72,27 @@ fn a_cancelled_call_is_refused_before_it_runs_or_goes_to_its_end() {
     assert_eq!(gate.tell_one("files", &result)["output"], "done");
 }
 
+#[test]
+fn a_receipt_is_requested_only_for_work_already_started() {
+    let mut gate = Gate::with_tools(&[]);
+    let stop = json!({"kind": "tool-gate.tool.cancel","id": "a", "request_receipt": true});
+    for phase in ["preparing", "asked"] {
+        let id = gate.call_at("a", phase);
+        let replies = gate.tell("mag", &stop);
+        assert_eq!(replies[0], json!({"kind":"files.tool.cancel", "id":id}));
+        assert_eq!(replies.last().unwrap()["kind"], "tool.result");
+        assert!(gate.tell("files", &unsure(&id)).is_empty());
+    }
+    let id = gate.call_at("a", "running");
+    assert_eq!(
+        gate.tell_one("mag", &stop),
+        json!({"kind":"files.tool.receipt_requested","id":id})
+    );
+    let receipt = json!({"kind":"tool.result", "id":id, "completion_delivery":"async"});
+    assert_eq!(gate.tell_one("files", &receipt)["id"], "a");
+    assert!(gate.tell("mag", &stop).is_empty());
+}
+
 /// Nobody is left to read what the sources would still say.
 #[test]
 fn at_the_end_every_open_call_is_canceled() {
