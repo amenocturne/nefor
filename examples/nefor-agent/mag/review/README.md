@@ -32,10 +32,15 @@ For comparison, two other ways to write the same workflow are included.
 
 ## Run with the example agent
 
-In a Rust project, ask the lead to write this workflow to `review.mag` with
-`mag-write-file`, then use `mag-preview` to inspect it before `mag-apply`.
-Choose the task, command and retry count here. The workflow uses the current
-model, can change the working directory’s files and runs the command there.
+The [default mock](../../mock-provider/init.lua) follows a script. To try the
+loop with scripted answers, [check it offline](#check-offline). For your own
+task, [choose a model](../../docs/configuration.md#models) and start the agent
+in the project. The workflow can edit files there and runs the check there.
+
+Set the task, check command and retry count in the `Job` below. The initial attempt
+doesn't count as a retry. With `retries: 0`, the first objection or failed check sends
+the implementer straight to `Reflect`. Ask the lead to write the workflow to
+`review.mag` with `mag-write-file` and show you `mag-preview` before `mag-apply`.
 
 ```mag
 import nefor.{ShellScriptParams, Timeout, compile_graph}
@@ -51,8 +56,9 @@ let job = Job {
 compile_graph(run(job))
 ```
 
-To show the loop in the preview, import `nefor.preview.{preview}` and replace
-the last line with this expression.
+To show the loop in the preview, remove `compile_graph` from the first import,
+add `import nefor.preview.{preview}` beside it and replace the last line with
+this expression.
 
 ```mag
 preview(run(job), [["work", "implement"], ["work", "test"], ["work", "retry"]])
@@ -72,11 +78,17 @@ simulates the shell command. It needs no model account.
 just --no-dotenv test rust mag_plugin_full -- derive::
 ```
 
-Set `MAG_ROOT` to a MAG checkout at the commit pinned in Cargo.toml with its
-debug CLI built. Compile all five entrypoints from the repository root.
+For a real file edit and a failing `grep`, see [the scripted review
+test](../../tests/agentic_cli_mock_e2e/checks.rs). It shows what the lead,
+implementer and reviewer each need to answer to reach `Stuck` with no retries.
+
+To inspect the previews separately, set `MAG_ROOT` to a MAG checkout at the
+commit pinned in `Cargo.toml`. From the repository root, build its debug CLI
+and compile all five entrypoints.
 
 ```sh
 mag=${MAG_ROOT:?Set MAG_ROOT to your MAG checkout}
+cargo build --manifest-path "$mag/Cargo.toml" --bin mag
 d=examples/nefor-agent/mag/review
 mkdir -p tmp/review
 echo 5 >tmp/review/corrections.json

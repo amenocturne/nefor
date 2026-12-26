@@ -62,17 +62,33 @@ which skills that project has.
 
 ## Tools
 
-[`tools.lua`](../tools.lua) is the place for tools of your own and shows how to write one.
-Two files say who may use what:
+To give the lead a word counter, follow the example in [`tools.lua`](../tools.lua).
+Add `local tool = require("libs.tool")` beside the other import and put the
+`tool.define { ... },` block inside the `tools` list. Then add `"count_words"` to
+the `tools` of `lead` in [`mag/lib/nefor/toolsets.json`](../mag/lib/nefor/toolsets.json).
+If a tool named there is missing, the agent won't start.
 
-- `mag/lib/nefor/toolsets.json` lists the tools of the lead and of the agents in its
-  workflows, and whether an agent may only read (`ReadOnly`) or more (`Default`). It also names
-  the tool that starts workflows; an agent that has it waits for the workflows it starts.
-- [`config/mag-authoring.lua`](../config/mag-authoring.lua) lists what agents are told about
-  writing workflows: guides, MAG modules and toolsets. A module that isn't there can be
-  imported but isn't mentioned.
+The mock only calls tools its script asks for. To try yours, add this just after
+`local low = string.lower(user)` in [`mock-provider/init.lua`](../mock-provider/init.lua):
 
-A tool that a toolset names and nobody provides stops the start.
+```lua
+local text = user:match("^count words (.+)")
+if text then return mock.tool_call("count_words", { text = text }) end
+```
+
+Restart with the mock and type `count words one two three`. The mock passes the
+tool's answer back to you, so you should see `3`.
+
+The same JSON file defines two toolsets for workflows, `read_only` and `general`.
+Each lists tools and an approval policy (`ReadOnly` or `Default`). A workflow can
+also choose its own. In [the review loop](../mag/lib/review/steps.mag), the
+implementer can read and write project files and the reviewer can only read them.
+Changing `general` leaves both lists alone.
+
+`starts_workflows` names the tool that starts workflows. An agent that has it waits
+for the workflows it starts. [`config/mag-authoring.lua`](../config/mag-authoring.lua)
+lists the guides, MAG modules and toolsets agents hear about when writing workflows.
+A module that isn't there can be imported but isn't mentioned.
 
 A workflow can also depend on your settings: `actors.lua` passes a few of them on
 (`program_inputs`), and a MAG module reads one with `host_input("name", type_tag<Int>())`.
