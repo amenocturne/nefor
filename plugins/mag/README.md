@@ -6,6 +6,35 @@ lightweight in-memory actors. A program can include workers that run once
 per item of a runtime list. The lead writes tiny MAG programs ad-hoc during sessions; this plugin turns them into
 running workflows.
 
+## From a config
+
+Give [nefor-pm](../nefor-pm/lua/nefor-pm/init.lua) both the nefor repository for its
+[JSON lines client](../../lua/libs/json-lines-plugin/init.lua) and the folder
+`plugins/mag` in the same repository. The program comes with nefor, beside the engine.
+The [Lua client](lua/mag-plugin/init.lua) takes a path to the config's node declarations.
+For a workflow with only structural nodes, this file contains `[]`.
+
+```lua
+local bin = nefor.engine.executable():match("^(.*)/")
+local mag = assert(require("mag-plugin").start {
+  program = bin .. "/mag-plugin", nodes = NEFOR_CONFIG_DIR .. "/nodes.json",
+  on_message = function(body) print(body.kind, body.in_reply_to) end,
+})
+assert(mag.tell("reader", { kind = "mag.ping", id = "ping" }))
+```
+
+The program announces itself with `mag.hello`. The answer to the ping is `mag.pong`
+with `in_reply_to = "ping"`. The [standalone test](tests/client.lua) compiles and
+runs a workflow. For tools, `tool_gate` names the gate and `file_tool_source` names
+the source that runs approved file calls.
+
+The [example](../../examples/nefor-agent/nodes/mag_process.lua) uses `new` to start
+the program with its other actors. It decides which messages go on the bus and
+which stay private. Its [packages](../../examples/nefor-agent/config/packages.lua)
+load `mag-plugin` from the local nefor checkout during development or from the
+commit that built nefor when installed. The separate `mag` package supplies the
+MAG modules a workflow can import.
+
 ## Kernel
 
 `src/service.rs` is the list of messages the program takes and what it does with

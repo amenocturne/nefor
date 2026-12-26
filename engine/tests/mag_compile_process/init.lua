@@ -4,6 +4,7 @@
 -- of MAG meanwhile is answered in its order. Everything goes to `result.json`.
 local example = ROOT .. "/examples/nefor-agent"
 package.path = table.concat({ example .. "/?.lua", example .. "/?/init.lua",
+  ROOT .. "/plugins/mag/lua/?/init.lua",
   ROOT .. "/lua/?.lua", ROOT .. "/lua/?/init.lua", package.path }, ";")
 local actor = require("core.actor")
 local emit_as = require("core.envelope").emit_as
@@ -45,7 +46,7 @@ end, {}))
 -- === MAG ===
 
 local mag = require("nodes.mag_process")({
-  BIN .. "/mag-plugin", "--nodes", example .. "/nodes/declarations.json", "--tool-gate", "tool-gate",
+  program = BIN .. "/mag-plugin", nodes = example .. "/nodes/declarations.json", tool_gate = "tool-gate",
 }, require("libs.private-bodies").new())
 mag.on_exit = function(code) finish({ kind = "exit", code = code }, 1) end
 actor.spawn(mag)

@@ -38,6 +38,7 @@ impl ExampleNodes {
         for lib in [
             "plugins/chatgpt/lua",
             "plugins/openai/lua",
+            "plugins/mag/lua",
             "lua",
             "examples/nefor-agent",
         ] {

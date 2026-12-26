@@ -8,6 +8,51 @@ use std::time::Duration;
 
 use serde_json::Value;
 
+#[path = "support/nefor_process.rs"]
+mod nefor_process;
+
+#[tokio::test]
+async fn a_config_can_compile_and_run_a_workflow_without_an_agent() {
+    let scratch = tempfile::tempdir().unwrap();
+    let dir = scratch.path();
+    fs::write(
+        dir.join("init.lua"),
+        include_str!("../../plugins/mag/tests/client.lua"),
+    )
+    .unwrap();
+    fs::write(dir.join("nodes.json"), "[]").unwrap();
+    fs::write(
+        dir.join("hello.mag"),
+        r#"import nefor.workflow.{compile_graph, source}
+compile_graph(source("greeting", "hello from the workflow"))"#,
+    )
+    .unwrap();
+    let engine = PathBuf::from(env!("CARGO_BIN_EXE_nefor-engine"));
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
+    let output = nefor_process::output_within(
+        Duration::from_secs(15),
+        tokio::process::Command::new(engine.with_file_name("nefor"))
+            .stdin(Stdio::null())
+            .env_clear()
+            .env("HOME", dir)
+            .env("FIXTURE_ROOT", root.canonicalize().unwrap())
+            .env("FIXTURE_MAG_LIB", mag_checkout::root().join("lib"))
+            .env("NEFOR_LOG_STDERR", "1")
+            .current_dir(dir)
+            .arg("--config")
+            .arg(dir)
+            .arg("--data-dir")
+            .arg(dir.join("data")),
+    )
+    .await
+    .expect("config did not finish");
+    assert!(
+        output.status.success()
+            && String::from_utf8_lossy(&output.stdout).contains("hello from the workflow"),
+        "{output:?}"
+    );
+}
+
 /// Runs the story of init.lua, and returns what it has seen.
 fn build_beside_an_agent() -> Value {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))

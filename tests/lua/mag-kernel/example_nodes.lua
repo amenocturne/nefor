@@ -28,7 +28,7 @@ local function copy(value) return nefor.json.decode(nefor.json.encode(value)) en
 -- === The process ===
 
 local written -- the lines since the last look
-local mag = require("nodes.mag_process")({}, {})
+local mag = require("nodes.mag_process")({ program = "mag-plugin", nodes = "declarations.json" }, {})
 mag.child = { write = function(_, line)
   written = written or {}
   written[#written + 1] = nefor.json.decode(line)

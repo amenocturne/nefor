@@ -31,6 +31,7 @@ A config made from the `starter` of 0.4.0 does not start with this version: prog
 
 ### What breaks: Lua
 
+- **A config can compile and run workflows with [the MAG client](plugins/mag/README.md#from-a-config).** Use `require("mag-plugin").start` with a node declarations file.
 - **File operations are in [the `basic-tools` plugin](plugins/basic-tools/README.md).** Use `require("basic-tools").start` to read and write files. The example's tool definitions, permissions and actor moved from `libs.basic-tools` and `libs.compositors.tools` to `examples/nefor-agent/runtime/files/`.
 
 - **Start programs with `nefor.spawn { command, on_stdout, on_stderr, on_exit }`** instead of `nefor.plugins.spawn`. It returns a handle with `:write(line)`, `:close()` and `:kill()`. What a program writes goes only to your functions; without `on_stderr`, those lines are gone.

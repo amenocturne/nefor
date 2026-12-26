@@ -253,6 +253,7 @@ fn set_package_path(lua: &Lua) -> mlua::Result<()> {
         package.path = table.concat({{
           "{example}/?.lua",
           "{example}/?/init.lua",
+          "{mag_client}/?/init.lua",
           "{lua_root}/?.lua",
           "{lua_root}/?/init.lua",
           package.path,
@@ -264,6 +265,7 @@ fn set_package_path(lua: &Lua) -> mlua::Result<()> {
         "#,
         example = example_str,
         lua_root = lua_root_str,
+        mag_client = repo_root().join("plugins/mag/lua").display(),
     );
     lua.load(&script).exec()
 }

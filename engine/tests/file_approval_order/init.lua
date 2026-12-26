@@ -1,6 +1,7 @@
 local root = ROOT
 package.path = table.concat({ root .. "/examples/nefor-agent/?.lua",
   root .. "/plugins/basic-tools/lua/?/init.lua",
+  root .. "/plugins/mag/lua/?/init.lua",
   root .. "/examples/nefor-agent/?/init.lua", root .. "/lua/?.lua", root .. "/lua/?/init.lua", package.path }, ";")
 local actor = require("core.actor")
 actor.install()
@@ -49,8 +50,8 @@ local function kill()
 end
 
 local mag = require("nodes.mag_process")({
-  BIN .. "/mag-plugin", "--nodes", ROOT .. "/examples/nefor-agent/nodes/declarations.json",
-  "--tool-gate", "tool-gate", "--file-tool-source", "basic-tools",
+  program = BIN .. "/mag-plugin", nodes = ROOT .. "/examples/nefor-agent/nodes/declarations.json",
+  tool_gate = "tool-gate", file_tool_source = "basic-tools",
 }, require("libs.private-bodies").new())
 local delayed_approvals = {}
 local canceled, detached = false, false

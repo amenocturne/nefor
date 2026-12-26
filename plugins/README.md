@@ -7,7 +7,7 @@ chooses the ones it wants; [Writing a plugin](../docs/plugin-authoring.md) expla
 | --- | --- | --- |
 | [`openai`](openai/README.md) | Models of any service with OpenAI's chat completions, such as Ollama or OpenRouter. | in the plugin |
 | [`chatgpt`](chatgpt/README.md) | What a ChatGPT subscription offers: models, web search, pictures. | in the plugin |
-| [`mag`](mag/README.md) | Compiles MAG programs and runs them as workflows. | `lua/libs/lead-workflow`, `lua/libs/mag-*` |
+| [`mag`](mag/README.md) | Compiles MAG programs and runs them as workflows. | in the plugin |
 | [`tool-gate`](tool-gate/README.md) | Decides whether a call of a tool runs, is asked about or is refused. | in the plugin |
 | [`basic-tools`](basic-tools/README.md) | Reads and writes files, reads pictures, runs commands. | in the plugin |
 | [`nefor-tui`](nefor-tui/README.md) | Draws the terminal. A Rust library in `nefor`, not a program of its own. | `lua/libs/tui` |

@@ -131,10 +131,8 @@ return function(root, packages, programs, settings, providers, launch, sessions)
   -- === Graphs ===
 
   agent.mag = require("nodes.mag_process")({
-    programs["mag-plugin"],
-    "--nodes", root .. "/nodes/declarations.json",
-    "--tool-gate", GATE,
-    "--file-tool-source", FILES,
+    program = programs["mag-plugin"], nodes = root .. "/nodes/declarations.json",
+    tool_gate = GATE, file_tool_source = FILES,
   }, tools.file_replies)
   add(agent.mag)
   add(table.unpack(require("nodes")(agent.mag, {

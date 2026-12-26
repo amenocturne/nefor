@@ -45,8 +45,9 @@ end
 -- bodies out. It reads the bus itself.
 local function mag_owner()
   reset()
-  local mag = require("nodes.mag_process")({ "mag-plugin" }, { publish = function() return false end },
-    require("libs.private-bodies").new())
+  local mag = require("nodes.mag_process")({
+    program = "mag-plugin", nodes = "declarations.json",
+  }, require("libs.private-bodies").new())
   mag.child = { write = function(_, line) return nefor.engine.record_write(mag.name, line) end }
   return mag
 end

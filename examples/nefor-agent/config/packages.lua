@@ -44,6 +44,9 @@ return function(checkouts)
     openai = { nefor_url, ref = nefor_commit, dev = checkouts.nefor, folder = "plugins/openai" },
     chatgpt = { nefor_url, ref = nefor_commit, dev = checkouts.nefor, folder = "plugins/chatgpt" },
     ["tool-gate"] = { nefor_url, ref = nefor_commit, dev = checkouts.nefor, folder = "plugins/tool-gate" },
+    -- The Lua client talks to nefor's mag-plugin. The compiler's own package
+    -- supplies the MAG modules a workflow can import.
+    ["mag-plugin"] = { nefor_url, ref = nefor_commit, dev = checkouts.nefor, folder = "plugins/mag" },
     mag = { "https://github.com/amenocturne/mag.git", ref = mag_commit, dev = checkouts.mag },
     da = { "https://github.com/amenocturne/da.git", ref = "v" .. da_version, build = build_da, dev = checkouts.da },
   }
