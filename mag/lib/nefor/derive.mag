@@ -1,6 +1,7 @@
 // Build a node from a collection of steps. A step keeps the checked descriptions
 // of both ports, so one list can hold nodes of different types. Give each step
 // a distinct id. For a group g, g.input and g.result name its external ports.
+import core.type_shape.{case_type}
 import nefor.basics.{==, constructors_of, distinct, is_empty, joined, type_name}
 import nefor.graph.{
   Edge, Node, StoredNode, boundary, connect, identity, incompatible, onward, port_of, toward
@@ -23,7 +24,7 @@ let (+)<I, O>: fn(List<StoredNode>, Node<I, O>) -> List<StoredNode> = |steps, no
 
 // Each value (including the input) goes to one place (possibly the result).
 // First look for a consumer of the whole type, then a constructor that wraps it.
-// Otherwise each alternative of an enum must have a consumer of its payload.
+// Otherwise route each tagged case, or its payload if no other case shares it.
 // A tie at any level is an error. Reordering steps cannot settle one. A cycle
 // needs a way out. What causes a step to take that way is up to the workflow.
 let derive<I, O>: fn(String, List<StoredNode>) -> Node<I, O> = |id, steps| =>
@@ -65,7 +66,10 @@ let injections: fn(TypeDescriptor, List<StoredNode>) -> List<Choice> = |given, t
         steps: [pack_as(owner, member.name)],
         name: str(part.id, " via ", type_name(owner), ".", member.name),
       },
-      filter(|member| => member.type == given, constructors_of(owner)),
+      // A raw payload gives no evidence that one specific case occurred.
+      filter(|member| => if member.type == given then {
+        not(case_type(owner, member) == owner)
+      } else false, constructors_of(owner)),
     )
   }, to)
 
@@ -92,8 +96,19 @@ let outgoing: fn(StoredNode, List<StoredNode>) -> List<Edge> = |from, to| => {
     // Don't erase one enum and silently relabel its payload as another.
     map(|member| => {
       let source = str(from.id, " ", type_name(given), ".", member.name)
-      let target = choose(source, member.type, to, exact(member.type, to))
-      wire(from, [unpack_as(given, member.name)], target.to)
+      let unpack = unpack_as(given, member.name)
+      let tagged = case_type(given, member)
+      let cases = exact(tagged, to)
+      if not(is_empty(cases)) then {
+        let target = choose(source, tagged, to, cases)
+        wire(from, [unpack, pack_as(tagged, member.name)], target.to)
+      } else if count(filter(|other| => other.type == member.type, alternatives)) == 1 then {
+        let target = choose(source, member.type, to, exact(member.type, to))
+        wire(from, [unpack], target.to)
+      } else {
+        fail([str(source, " shares its ", type_name(member.type),
+          " payload with another case. Take the tagged case or route it explicitly.")])
+      }
     }, alternatives)
   }
 }

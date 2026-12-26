@@ -89,6 +89,82 @@ compile_graph(source("request", Input.{given}) >>> body)"#
 }
 
 #[test]
+fn the_consumer_receives_only_its_tagged_case_even_when_the_payloads_coincide() {
+    let host = mag();
+    for (tag, id) in [("Ok", "check"), ("Error", "retry")] {
+        let program = workflow(&format!(
+            r#"
+import core.types.{{Result}}
+let review = source("review", Result<Unit, Unit>.{tag}(()))
+let check: Node<Result.Ok<Unit, Unit>, String> =
+  single("check", "nefor.factory.stub", [], (), "stub.In", "stub.Out")
+let retry: Node<Result.Error<Unit, Unit>, String> =
+  single("retry", "nefor.factory.stub", [], (), "stub.In", "stub.Out")
+compile_graph(derive<Unit, String>("job", [step(retry), step(review), step(check)]))"#
+        ))
+        .unwrap();
+        host.start(id, &program);
+        let events = host.take_events();
+        let mut asked = events.iter().filter(|event| event["kind"] == "test.stub");
+        let question = asked.next().unwrap();
+        assert_eq!(question["node_id"], id);
+        assert_eq!(question["input"], json!({"constructor":tag, "value":null}));
+        assert!(asked.next().is_none());
+        assert!(host.done(&answer(question, "stub.Out", json!(id))));
+        assert_eq!(host.result(id)["value"], id);
+    }
+}
+
+#[test]
+fn a_case_cannot_be_invented_or_lost_by_matching_payloads() {
+    for (body, expected) in [
+        (
+            r#"
+let check = discard<Reviewed.Approved>("permit") >>> source("check", "passed")
+compile_graph(derive<Unit, String>("run", [step(check)]))"#,
+            "run.input gives Unit with no consumer",
+        ),
+        (
+            r#"
+let script = source("script", "passed")
+let job = derive<Reviewed, String>("run", [step(script)])
+compile_graph(source("review", Reviewed.Approved(())) >>> job)"#,
+            "Reviewed.Approved shares its Unit payload",
+        ),
+        (
+            r#"
+let check = discard<Reviewed.Approved>("permit") >>> source("check", "passed")
+let review = source("review", Reviewed.Approved(()))
+compile_graph(derive<Unit, String>("run", [step(review), step(check)]))"#,
+            "Reviewed.Rejected shares its Unit payload",
+        ),
+        (
+            r#"
+let review = source("review", Reviewed.Approved(()))
+let check = discard<Reviewed.Approved>("permit") >>> source("check", "passed")
+let retry = discard<Reviewed.Rejected>("deny") >>> source("retry", "retry")
+let stray = discard<Reviewed>("all") >>> source("answer", "done")
+compile_graph(derive<Unit, String>("run", [step(review), step(check), step(retry), step(stray)]))"#,
+            "cannot be reached from the input",
+        ),
+        (
+            r#"
+type Other = Approved(Unit) | Rejected(Unit)
+let check = discard<Other.Approved>("permit") >>> source("check", "passed")
+let review = source("review", Reviewed.Approved(()))
+compile_graph(derive<Unit, String>("run", [step(review), step(check)]))"#,
+            "Reviewed.Approved shares its Unit payload",
+        ),
+    ] {
+        let error = workflow(&format!(
+            "type Reviewed = Approved(Unit) | Rejected(Unit)\n{body}"
+        ))
+        .unwrap_err();
+        assert!(error.contains(expected), "{error}");
+    }
+}
+
+#[test]
 fn a_chain_inside_a_derived_node_can_choose_between_steps_of_the_same_type() {
     let commands = r#"
 type Report = Text(String) | Number(Int)
