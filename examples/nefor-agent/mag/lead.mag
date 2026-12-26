@@ -8,8 +8,13 @@
 //               │      Final, Failed, Cancelled
 //               └─ Fatal ──> result
 //
-// The nudges node of the lead decides when its model hears something. It begins a turn when the
-// user says something, and when a workflow has ended that the lead started.
+// Follow the Nudge edge below into agent_with_ports. Inside it, nudges sends your words
+// to the model. Tool results go back through nudges too (nodes/nudges.lua). Final lets
+// the user node release any prompts you typed while the lead was busy.
+//
+// A worker has to finish its workflows before it can return an answer to the next node.
+// The lead can answer while they run (waits_for_workflows below). It stays here to hear
+// the results, which can start another turn.
 import core.types.{Option}
 import nefor.agent.{AgentConfig, agent_with_ports}
 import nefor.artifact as artifacts

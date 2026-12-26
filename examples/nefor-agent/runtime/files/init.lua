@@ -1,8 +1,14 @@
 -- The agent's file tools. The plugin `basic-tools` does the work. What a model can
 -- ask for is in tools.lua and how to ask about a write in writes.lua.
 --
---   model ──> gate ──> MAG ──> file tools ──> actions ──> basic-tools
---   workflow ──────────────────────────────> actions ──> basic-tools
+-- MAG starts approved file calls in order. A call can finish even if the agent
+-- that asked for it has stopped. Follow `invoke` below for the two paths:
+--
+--   read_file, read_image ──> actions ──> basic-tools
+--   write_file ──> writes.lua ──────────> basic-tools
+--
+-- A write needs the handle the program made when it resolved the path for approval.
+-- That's why it goes back to the program with write.execute.
 local action = require("nefor.action_protocol")
 local tool_protocol = require("nefor.tool_protocol")
 local envelope = require("core.envelope")

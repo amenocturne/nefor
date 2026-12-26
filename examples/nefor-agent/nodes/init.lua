@@ -8,8 +8,8 @@
 --
 --   a node is due ── firing ──> its actor works ── graph.node.done ──> the graph goes on
 --
--- node.lua describes a firing and what an actor owes for it. These are the nodes, by
--- what a graph's author writes, with the actor that answers each:
+-- node.lua describes a firing and what an actor owes for it. ports.lua lets an actor
+-- use the same names for inputs and outputs as the graph. The actors are:
 --
 --   node                  file            what it does
 --   task                  task.lua        an agent's task as a prompt, and where its answer goes
@@ -19,7 +19,7 @@
 --   tools                 tools.lua       the tool calls of one reply, and their results
 --   user                  user.lua        what the user says to the lead
 --   check                 check.lua       whether the answer that an agent wrote has its type
---   distribute            distribute.lua    carry a second value into either branch
+--   distribute            distribute.lua  carry a second value into either branch
 --   repeat                repeat.lua      how often a loop goes round
 --   process-exec,         actions.lua     a program, a script
 --   shell-script
@@ -30,11 +30,15 @@
 -- actor (`run.send`, the kind of the firing). It belongs to nefor's MAG library
 -- (mag/lib/nefor), whose functions make these nodes, and has to match it.
 --
--- An agent of a workflow is made of the first six (mag/lib/nefor/agent.mag draws how), without
--- `compact` when the settings turn that off. Each of them does one thing. What they have in
--- common, their ports, is in ports.lua.
+-- Both the lead and a worker use the loop in nefor's mag/lib/nefor/agent.mag:
+-- nudges passes messages to llm, and tools sends results back to nudges. The lead has
+-- compact on the way to llm for /compact. Workers get it only with automatic compaction.
 --
--- The lead is made of the same nodes, with `user` in the place of a task (mag/lead.mag).
+-- The lead listens to user (mag/lead.mag). A worker gets a task (mag/lib/agents.mag).
+-- Look at MAG_PROGRAM in mock-provider/init.lua. The octopus worker owes an OctopusSummary,
+-- so task gives it the path of answer.json and check asks MAG to check the file. The graph
+-- adds write_file for this purpose. Even a ReadOnly worker can write in its own folder
+-- (runtime/files/writes.lua). The last worker owes a TextAnswer, so its words are enough.
 --
 -- To change what a node does, replace its actor: put a module of your own in its place in
 -- the list below. It is given the same firings and owes the same answers (node.lua), and no

@@ -1,27 +1,26 @@
 -- The tools of the agents, and what stands between an agent and a tool.
 --
--- An agent never runs a tool itself. Its call goes to the gate, which asks the tool what
--- it thinks of this call (safe, unsure or denied, with a reason) and applies the
--- permission mode: run it, ask the person, or refuse. Only what is allowed reaches the
--- actor that does it:
+-- Follow read_file from nodes/tools.lua. MAG asks the gate, and the gate asks the
+-- source of the tool to judge the call. In runtime/files/tools.lua a read is safe,
+-- so the gate tells MAG it can go ahead (runtime/files/init.lua).
 --
---   call ──> gate ──> basic-tools       files ───────────────> actions ──> a program
---                 ──> read-only-tools   instruction files         ^
---                 ──> own-tools         those of tools.lua        │
---                 ──> lead-workflow     workflows ──> their steps ┘
+-- For tools other than file calls, the gate asks the source to run the approved call.
+-- Some examples:
 --
--- The actions actor does things without knowing who asked. A step of a workflow, such as
--- a shell script, goes there directly: the workflow was approved as a whole, with
--- `judge` below.
+--   read-only-tools    discover_instruction_files
+--   own-tools          skill and the other tools in tools.lua
+--   lead-workflow      mag-apply and the other workflow tools (actors.lua)
 --
--- To add a tool of your own, see tools.lua.
+-- A shell script in a workflow goes straight to actions. The gate already decided
+-- about the whole workflow when it got mag-apply, using step_judge below.
 local file_tools = require("runtime.files")
 local tool = require("libs.tool")
 
 local M = {}
 
 -- What running a command means. `da`, a classifier that knows shell commands, answers
--- with the flags of config/classifier.lua.
+-- with the flags of config/classifier.lua. The same actor relays the gate's questions
+-- to the chat, even for calls that have nothing to do with commands (runtime/gate.lua).
 local function command_judge(settings, classifier)
   return require("libs.tool-validator").build {
     classifier = classifier,

@@ -1,8 +1,16 @@
 -- The gate decides whether a call may run. Here we add what an agent needs
 -- before it uses a tool and before it reads the answer.
 --
---   call ──> instruction files ──> tool-gate
---   tool-gate ──> save long results to a file ──> the agent
+-- For example, suppose the lead's workflow consists of a command judged "unsure". In /safe,
+-- tool-gate asks about mag-apply before the workflow starts. Follow the call id:
+--
+--   from_gate publishes chat.tool.permission_request
+--   libs.tool-validator turns it into chat.tool.popup_request
+--   frontend/chat/questions.lua answers with tool.permission_response
+--   to_gate passes that answer back to the program
+--
+-- Whether the user says yes or no, the model gets a result. A refusal tells it why
+-- the workflow didn't run. See docs/permissions.md for when the gate asks.
 --
 -- Learning about the folder waits for Git. Calls and permission decisions
 -- must still reach the gate in the order the user made them.

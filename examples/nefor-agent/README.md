@@ -17,7 +17,9 @@ from an installed agent. Changes in Lua and MAG files take effect at the next st
 
 To install it, see [Installation](docs/installation.md).
 
-It answers with a mock model that follows a script and needs no account.
+The [mock model](mock-provider/init.lua) follows a script and needs no account. Try
+`read readme` in the chat to see a file call and its answer. Then try
+`summarize octopuses and lighthouses` and open the workflow with `Ctrl+B`.
 [Choose a real one](docs/configuration.md#models) when you have seen enough of it.
 
 ## Read

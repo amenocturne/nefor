@@ -6,10 +6,11 @@
 --   bus ──request──► which conversation, which tools ──► client:stream
 --   bus ◄──events── cost, context window ◄────────────── on_event
 --
--- A request names a conversation instead of carrying its messages. The actor
--- keeps its own copy of each conversation (lua/libs/conversation-history.lua), folded
--- from the same rows everyone reads, and builds the model's context from it. Nothing behind the client
--- remembers anything between requests.
+-- A request from nodes/llm.lua names a conversation and carries only the new messages.
+-- For example, after read_file the new message is the result. The model also needs
+-- your prompt and its own call. Every provider follows the conversation on the bus
+-- (lua/libs/conversation-history.lua), even while another provider answers. So after
+-- /model the new provider can send the whole exchange to its client.
 --
 -- This is what the actor uses of a client:
 --

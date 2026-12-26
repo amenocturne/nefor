@@ -1,23 +1,28 @@
 -- How to build an agent with Nefor
 --
--- A person types in the terminal, or a script runs `nefor exec`. What they say goes to
--- the lead: a graph in MAG (mag/lead.mag) that runs for the whole session inside the
--- `mag` process. Each round, the lead asks the chosen provider for an answer. The tool
--- calls in it go to the gate, which decides about each one under the permission mode,
--- asks the person when the mode says so, and passes on what is allowed. The results go
--- back to the lead for the next round. An answer without tool calls ends the turn.
+-- Nefor runs programs and carries messages between them. Here we use Lua to build
+-- a coding agent you can talk to in the terminal or from a script. The agent you
+-- talk to is the lead. Its graph (mag/lead.mag) runs for the whole session.
 --
---   terminal or exec ──prompt──> lead (mag) <──────> provider
---                                 │      ^
---                      tool calls │      │ results
---                                 v      │
---                                  gate ──> basic-tools      files
---                                       ──> read-only-tools  instruction files
---                                       ──> own-tools        skills, and tools of your own
---                                       ──> lead-workflow    workflows
+-- From the root of the nefor checkout, run `just run-example nefor-agent` and type
+-- `read readme` to ask the mock model about the README.md there. Enter in the chat
+-- (frontend/chat/commands.lua) and `nefor exec` (frontend/exec.lua) put the same
+-- message on the bus, chat.input.submit. The user node picks it up.
 --
--- A workflow is another graph, with agents and programs as its nodes. The lead writes
--- one when the work is more than it should do itself, and `mag` runs it too.
+--   user ──Nudge──> nudges ──> compact ──> llm <──> provider
+--                     ^                     │
+--                     └── Results ── tools <┘ ToolCalls
+--
+-- Follow the graph in nodes/ up to llm.lua. It asks a provider (runtime/provider_actor.lua)
+-- for a reply. In mock-provider/init.lua, `respond` asks for read_file. Follow the call
+-- from nodes/tools.lua to runtime/tools.lua for approval and execution. The result goes
+-- back to the same llm node, so the model sees the file in the conversation where it
+-- asked for it. Now `after_tool` answers with a snippet.
+-- The chat shows the reply as the provider sends it (frontend/routes.lua).
+--
+-- Try `summarize octopuses and lighthouses` next. This time the model writes another
+-- graph with mag-write-file (MAG_PROGRAM in the mock) and starts it with mag-apply.
+-- The same `mag` process runs both graphs. See nodes/init.lua for how the workers answer.
 --
 -- All of this Lua runs inside nefor, in what its messages call the executor: it runs one
 -- function at a time, for each message. The programs, such as `mag` and the gate, are
@@ -37,7 +42,10 @@
 --
 --     launch_arguments.lua, settings.lua, packages.lua, programs.lua
 --                           what this start needs, checked
---     prompts.lua, tools.lua, providers.lua               made for actors.lua
+--     lead.lua              when the lead's graph starts
+--     prompts.lua           how the role, instructions and skills fit together
+--     tools.lua             who decides about a call and who carries it out
+--     providers.lua         which model clients to start
 --     provider_actor.lua, provider_accounts.lua          conversations and usage
 --     gate.lua              what to tell the agent about a folder before a tool runs
 --     files/                how the agent offers the basic-tools plugin to a model
@@ -55,9 +63,10 @@ local stop = launch_arguments.stop -- says what is wrong and ends the engine
 local argv, channel, argv_err = launch_arguments.split(nefor.runtime.argv)
 if argv_err then return stop(argv_err) end
 
--- First the libraries, and `da`, which knows what a shell command does. nefor-pm installs
--- them, so that nobody who tries the example has to look for matching copies. A checkout
--- named here is used instead of a download.
+-- config/packages.lua gives nefor-pm the folders to put on Lua's search path. For example,
+-- `require("tool-gate")` finds the client in plugins/tool-gate. Its program comes with
+-- nefor (runtime/programs.lua). The command classifier `da` has its own download.
+-- A checkout named here is used instead of a download.
 local checkouts = { nefor = os.getenv("NEFOR_DEV_DIR"), mag = os.getenv("NEFOR_TEST_MAG_DIR") }
 local installed, packages = pcall(dofile(ROOT .. "/runtime/packages.lua"), checkouts)
 if not installed then return stop { code = "packages", message = packages } end

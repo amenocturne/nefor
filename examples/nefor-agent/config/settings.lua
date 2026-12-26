@@ -14,10 +14,11 @@
 -- What else there is to change, each in a file of its own:
 --
 --   config/providers.lua         where the models are, and how long to wait for them
+--   mock-provider/init.lua       what the mock answers to a prompt
 --   config/classifier.lua        which commands count as safe
 --   prompt-sources/              what the lead and the workers are told
 --   tools.lua                    tools of your own
---   mag/lib/nefor/toolsets.json  which tools which agent may use
+--   mag/lib/nefor/toolsets.json  the tools and approval policy of each named toolset
 --   config/mag-authoring.lua     what agents learn about writing workflows
 --   frontend/chat/init.lua       the welcome text, @path completion, the status line
 --   frontend/chat/keys.lua       what a key does
@@ -54,13 +55,15 @@ return {
 
   -- === What needs a question first ===
   --
-  -- Everything an agent does counts as "safe", "unsure" or "denied". What follows from it
-  -- depends on the permission mode: /safe asks about "unsure", /auto refuses it, /yolo runs
-  -- it, and also what is "denied". An agent with the policy ReadOnly never gets more than
-  -- "safe", in any mode.
+  -- The toolset decides which calls an agent can make. For example, the lead has
+  -- read_file but no write_file, even in /yolo. For a tool it does have, the gate uses
+  -- the tool's judgement: /safe asks about "unsure", /auto refuses it, /yolo runs it
+  -- and also what is "denied". A ReadOnly agent gets only "safe" in every mode.
 
-  -- Files may be written in the folder nefor was started in, and in these. A path is
-  -- absolute or starts with ~/, and symbolic links are followed first.
+  -- For a Default agent, write_file says "safe" in the folder nefor was started in and
+  -- in these, "denied" outside. A worker can also write in its own folder, even with
+  -- ReadOnly, so it can leave an answer there. Use absolute paths or ~/ here. Symbolic
+  -- links are followed first (runtime/files/writes.lua).
   write_folders = {},
   -- Which commands are safe is said in config/classifier.lua.
 
