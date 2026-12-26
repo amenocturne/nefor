@@ -32,8 +32,11 @@ workflows: small programs in MAG that run commands and other agents. It gets the
 the workflow is done, and you can go on talking to it meanwhile. An agent in a workflow can
 start workflows of its own.
 
-`Ctrl+B` opens a sidebar with the workflows that run and their steps. `Tab` moves there,
-`Space` shows a step with what it got and gave, and `x` stops a workflow.
+The Workflows sidebar starts open. `Ctrl+B` hides it or shows it again. Press `Tab` to
+move there and use `↑` and `↓` to select a row. Press `Space` on a workflow to follow its
+activity or on a step to see what it received and returned. Press `q` to close the
+inspector and `Tab` to return to the prompt. To stop a running workflow, select it
+and press `x`.
 
 The sources of the workflows are kept with the session, in `<session id>/mag/` of the sessions
 folder: `lead/` has those of the lead, `runs/` those of other agents.
