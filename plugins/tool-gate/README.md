@@ -8,11 +8,14 @@ It is a plain program with JSON lines. It writes `{"ready":true}`, reads bus mes
 `{"from", "body"}` and writes bodies. The [Lua client](lua/tool-gate/init.lua) calls
 `on_message` for each one. The gate trusts its input and ignores who sent a message.
 
-With the path to the tool-gate program in `binary`, start a client like this
+Give [nefor-pm](../nefor-pm/lua/nefor-pm/init.lua) both the nefor repository for its
+[`libs.json-lines-plugin`](../../lua/libs/json-lines-plugin/init.lua) and the folder
+`plugins/tool-gate` in the same repository. The program comes with nefor, beside the engine.
 
 ```lua
+local bin = nefor.engine.executable():match("^(.*)/")
 local gate = assert(require("tool-gate").start {
-  program = binary, deny = { "delete" },
+  program = bin .. "/tool-gate", deny = { "delete" },
   on_message = function(body) print(body.kind) end,
 })
 assert(gate.tell("reader", { kind = "tool-gate.set_mode", mode = "safe" }))

@@ -1,11 +1,10 @@
--- A plugin that speaks JSON lines, owned by one actor.
+-- A client for a program that speaks JSON lines.
 --
 -- The plugin is a plain program that knows nothing about nefor: it reads one
 -- JSON object per line on stdin and writes one per line on stdout. By the
 -- repository's convention it writes `{"ready":true}` once it can take work.
--- This library carries those lines between the process and its owning actor,
--- and nothing else: the actor decides what reaches the bus, including whether
--- and when to announce the plugin as ready.
+-- The config decides what reaches the bus, including whether and when to
+-- announce the program as ready.
 --
 --   local plugin = require("libs.json-lines-plugin").new {
 --     name = "basic-tools", command = { binary },
@@ -62,6 +61,18 @@ function M.new(opts)
   end
 
   return plugin
+end
+
+-- A config that starts the program itself can use the client without an actor.
+-- Pass the client's process callbacks through to the executor.
+function M.start(client, options)
+  local child, err = nefor.spawn {
+    command = client.command, on_stdout = client.on_stdout,
+    on_stderr = options.on_stderr, on_exit = options.on_exit,
+  }
+  if not child then return nil, err end
+  client.child = child
+  return client
 end
 
 return M

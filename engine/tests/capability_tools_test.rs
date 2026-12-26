@@ -56,6 +56,23 @@ async fn a_config_can_use_the_file_plugin_without_an_agent() {
 }
 
 #[tokio::test]
+async fn a_config_can_use_the_gate_without_an_agent() {
+    let scratch = tempfile::tempdir().unwrap();
+    let folder = scratch.path();
+    std::fs::write(
+        folder.join("init.lua"),
+        include_str!("../../plugins/tool-gate/tests/deny.lua"),
+    )
+    .unwrap();
+    let output = run_config(folder).await;
+    assert!(
+        output.status.success()
+            && String::from_utf8_lossy(&output.stdout).contains("denied the call"),
+        "{output:?}"
+    );
+}
+
+#[tokio::test]
 async fn actions_follow_real_broker_replay_and_backend_lifecycle() {
     use serde_json::{json, Value};
     use std::fs;

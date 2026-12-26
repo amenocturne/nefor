@@ -30,14 +30,7 @@ local function new(options)
 end
 
 local function start(options)
-  local client = new(options)
-  local child, err = nefor.spawn {
-    command = client.command, on_stdout = client.on_stdout,
-    on_stderr = options.on_stderr, on_exit = options.on_exit,
-  }
-  if not child then return nil, err end
-  client.child = child
-  return client
+  return lines.start(new(options), options)
 end
 
 return { new = new, start = start }

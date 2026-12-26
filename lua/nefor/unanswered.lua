@@ -36,7 +36,7 @@ local failure = {
   end,
 }
 
--- These have the name of the actor in their kind. MAG sends the last one (libs/compositors/tools.lua).
+-- These have the name of the actor in their kind. MAG sends the last one to the file actor.
 local CALLS = { ".tool.prepare", ".tool.invoke", ".file.execute" }
 
 local function failure_of(name, body, message, from)

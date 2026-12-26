@@ -40,7 +40,7 @@ For any config:
 
 | Module | What it does |
 | --- | --- |
-| [`libs.json-lines-plugin`](libs/json-lines-plugin/init.lua) | An actor for a program that speaks JSON lines. |
+| [`libs.json-lines-plugin`](libs/json-lines-plugin/init.lua) | A client for a program that speaks JSON lines. |
 | [`libs.sessions`](libs/sessions/init.lua) | Saves the bus to a file, and reads it when a session is opened again. |
 | [`libs.tui.primitives`](libs/tui/primitives.lua) | Widgets for the terminal, such as text, a column and an input. |
 | [`libs.tui.box`](libs/tui/box.lua) | A border around a widget. |
