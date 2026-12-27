@@ -48,6 +48,22 @@ pub(crate) struct ActorSpec {
 }
 
 impl ActorSpec {
+    /// Only the parameters a factory declares as references follow its actors.
+    /// All other parameters, including strings equal to a name, are plain data.
+    pub(crate) fn relocate(
+        &mut self,
+        fields: &[String],
+        address: impl Fn(&str) -> String,
+    ) -> Result<(), String> {
+        for field in fields {
+            let slot = self.params[field]
+                .as_str()
+                .ok_or_else(|| format!("expected actor id in {field}"))?;
+            self.params[field] = Value::String(address(slot));
+        }
+        Ok(())
+    }
+
     pub(crate) fn output(&self, wire: &str) -> Option<&Port> {
         self.outputs.iter().find(|port| port.wire == wire)
     }

@@ -3,7 +3,7 @@
 // handing the finished workflow to compile_graph.
 //
 // Every function that takes a String first uses it as the id of the node it
-// returns; ids must be unique within one program. The operators take no id.
+// returns; ids are local to the enclosing instance. The operators take no id.
 import core.types.{Either, Result}
 import nefor.artifact.{}
 import nefor.basics.{is_empty, type_of}
@@ -11,7 +11,7 @@ import nefor.branch.{branch_unnamed, on, wrap}
 import nefor.graph.{StoredNode, pure, store_node}
 import nefor.graph.steps.{slot_of_list, slot_of_pair}
 import nefor.mag.{Transform}
-import nefor.node.{project, side_by_side}
+import nefor.node.{grouped, project, side_by_side}
 
 // A step that consumes an I and produces an O. Opaque: build nodes with the
 // functions of the nefor modules and combine them here; never read or
@@ -57,14 +57,14 @@ let `*>`<I, A, B>: fn(Node<I, A>, Node<Unit, B>) -> Node<I, B> = |left, right| =
   left >>> discard<A>(left.id) >>> right
 
 let then<I, A, B>: fn(String, Node<I, A>, Node<Unit, B>) -> Node<I, B> = |id, left, right| =>
-  node_named(id, left *> right)
+  grouped(id, left *> right)
 
 // left <* right: run the Unit-input right node after the left; keep the left result.
 let `<*`<I, A, B>: fn(Node<I, A>, Node<Unit, B>) -> Node<I, A> = |left, right| =>
   left >>> (identity<A>(left.id) &&& (discard<A>(left.id) >>> right)) >>> keep_left(left.id)
 
 let before<I, A, B>: fn(String, Node<I, A>, Node<Unit, B>) -> Node<I, A> = |id, left, right| =>
-  node_named(id, left <* right)
+  grouped(id, left <* right)
 
 // left &&& right: send one input to both nodes and pair their outputs. The
 // pair is emitted once both are done.
@@ -75,14 +75,14 @@ let `&&&`<I, A, B>: fn(Node<I, A>, Node<I, B>) -> Node<I, (A, B)> = |left, right
   ])
 
 let fanout<I, A, B>: fn(String, Node<I, A>, Node<I, B>) -> Node<I, (A, B)> = |id, left, right| =>
-  node_named(id, left &&& right)
+  grouped(id, left &&& right)
 
 // left *** right: map the two halves of a pair through two nodes.
 let `***`<A, B, C, D>: fn(Node<A, B>, Node<C, D>) -> Node<(A, C), (B, D)> = |left, right| =>
   (project<(A, C), A>(left.id, 0) >>> left) &&& (project<(A, C), C>(left.id, 1) >>> right)
 
 let parallel<A, B, C, D>: fn(String, Node<A, B>, Node<C, D>) -> Node<(A, C), (B, D)> =
-  |id, left, right| => node_named(id, left *** right)
+  |id, left, right| => grouped(id, left *** right)
 
 // The first half of a pair.
 let keep_left<A, B>: fn(String) -> Node<(A, B), A> = |id| => project(id, 0)
@@ -115,7 +115,7 @@ let sequence<I, O>: fn(List<Node<I, O>>) -> Node<I, List<O>> = |nodes| =>
     side_by_side(id, indexed_map(filling, nodes))
   }
 
-// Wrap a node as one named, expandable step of the run display.
+// A reusable instance with local actor names and its own expandable step.
 let node_named<I, O>: fn(String, Node<I, O>) -> Node<I, O> = |id, node| =>
   nefor.node.named(id, node)
 
@@ -128,7 +128,7 @@ let rename<I, O>: fn(String, Node<I, O>) -> Node<I, O> = |id, node| => nefor.nod
 
 // Put a node that cannot fail into the Result channel as Ok.
 let lift<I, E, O>: fn(String, Node<I, O>) -> Node<I, Result<E, O>> = |id, node| =>
-  node_named(id, node >>> ok<E, O>())
+  grouped(id, node >>> ok<E, O>())
 
 let ok<E, A>: fn() -> Node<A, Result<E, A>> = | | => wrap("Ok")
 let error<E, A>: fn() -> Node<E, Result<E, A>> = | | => wrap("Error")
@@ -137,7 +137,7 @@ let error<E, A>: fn() -> Node<E, Result<E, A>> = | | => wrap("Error")
 let and_then<I, E, A, B>: fn(
   String, Node<I, Result<E, A>>, Node<A, Result<E, B>>,
 ) -> Node<I, Result<E, B>> = |id, left, right| =>
-  node_named(id, left `>=>` right)
+  grouped(id, left `>=>` right)
 
 // left >=> right: and_then without an id of its own.
 let `>=>`<I, E, A, B>: fn(

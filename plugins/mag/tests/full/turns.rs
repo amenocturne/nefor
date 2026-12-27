@@ -80,9 +80,45 @@ fn asks_nobody(events: &[Event]) -> bool {
 }
 
 #[test]
+fn scoped_agents_keep_local_references_inside_each_traversal_worker() {
+    let host = Stage::new();
+    let graph = program(
+        &["mag-apply", "echo"],
+        r#"
+import nefor.{DynamicList, node_named, traverse, sequence}
+let reviewer = agent<String, TextAnswer>("rev/iew", assoc(config, "compaction", Compaction.BeforeFull))
+let checks = traverse("items", node_named("review", reviewer))
+let plan = source("plan", DynamicList<String> {items: ["rev/iew.llm"]})
+compile_graph(plan >>> sequence([node_named("a/b", checks), node_named("a", node_named("b", checks))]))
+"#,
+    );
+    host.start("review", &graph);
+    let events = host.drain();
+    let requests: Vec<_> = events.iter().filter(|e| e["kind"] == ASKED).collect();
+    assert_eq!(requests.len(), 2);
+    assert_ne!(
+        requests[0]["conversation_id"],
+        requests[1]["conversation_id"]
+    );
+    for request in &requests {
+        assert_eq!(request["messages"][0]["content"], "rev/iew.llm");
+        host.say(request, "done");
+    }
+    host.drain();
+    let ok = json!({"items": [{"constructor":"Ok", "value":"done"}]});
+    assert_eq!(host.result("review")["value"], json!([ok, ok]));
+}
+
+#[test]
 fn an_agent_hears_only_of_the_workflows_it_started() {
     let host = Stage::new();
-    let graph = worker(&["mag-apply", "echo"]);
+    let graph = program(
+        &["mag-apply", "echo"],
+        r#"
+import nefor.{node_named}
+let worker = node_named("outer", agent<String, TextAnswer>("rev/iew", config))
+compile_graph(source("task", "Start") >>> worker)"#,
+    );
     let start = |run: &str| {
         host.start(run, &graph);
         let calls = json!([call("apply", "mag-apply"), call("echo", "echo")]);

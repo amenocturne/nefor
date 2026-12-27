@@ -3,8 +3,9 @@
 import nefor.basics.{type_of}
 import nefor.graph.{
   Node, Port, StoredNode, boundary, connect, logical_node, passing, port_of, pure,
-  store_node, toward
+  segment, store_node, toward
 }
+import nefor.graph.scope.{scoped}
 import nefor.graph.steps as steps
 import nefor.mag.{Route}
 
@@ -59,10 +60,14 @@ let pack_adt<T, O>: fn(String, String) -> Node<T, O> = |id, constructor| =>
 let unpack_adt<I, T>: fn(String, String) -> Node<I, T> = |id, constructor| =>
   pure(id, [steps.unpack_as(type_of<I>(), constructor)])
 
+// An explicitly named instance owns the actors inside it.
+let named<I, O>: fn(String, Node<I, O>) -> Node<I, O> = |name, value| =>
+  grouped(name, scoped(segment(name), value))
+
 // ---- The tree of steps that a person sees ----
 
 // Puts the steps of a node under a step with this name.
-let named<I, O>: fn(String, Node<I, O>) -> Node<I, O> = |name, value| => {
+let grouped<I, O>: fn(String, Node<I, O>) -> Node<I, O> = |name, value| => {
   let inner = map(|node| => logical_node(concat([name], node.path), node.members), value.nodes)
   assoc(assoc(value, "id", name), "nodes", concat([logical_node([name], [])], inner))
 }

@@ -9,6 +9,10 @@ import nefor.mag.{
   StoredPort, Transform
 }
 
+// An actor address joins local names with '/'. Escape each segment as in
+// JSON Pointer, so a literal "a/b" can never name actor "b" in scope "a".
+let segment: fn(String) -> String = |id| => replace(replace(id, "~", "~0"), "/", "~1")
+
 // ---- Ports and boundaries ----
 
 type Port<T> {`type`: TypeTag<T>, boundary: StoredBoundary}
@@ -16,7 +20,7 @@ type Port<T> {`type`: TypeTag<T>, boundary: StoredBoundary}
 let port<T>: fn(String, TypeTag<T>, String) -> Port<T> = |actor, tag, wire| => {
   let descriptor = type_evidence(tag)
   let stored = StoredPort {
-    endpoint: Endpoint.ActorEndpoint(id: actor),
+    endpoint: Endpoint.ActorEndpoint(id: segment(actor)),
     `type`: descriptor,
     type_id: type_id(descriptor),
     wire: wire,
@@ -88,7 +92,7 @@ type Actor {
 
 let actor<P>: fn(String, String, List<TypeDescriptor>, P, StoredPort, List<StoredPort>) -> Actor =
   |id, factory, type_arguments, params, input, outputs| => Actor {
-    id: id,
+    id: segment(id),
     factory: factory,
     type_arguments: type_arguments,
     params: pack(params),

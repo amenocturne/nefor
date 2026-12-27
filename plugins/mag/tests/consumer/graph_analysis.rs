@@ -172,11 +172,11 @@ fn one_id_for_two_definitions_is_refused() {
         (
             "actor",
             r#"
-let left = node_named("left", source("same", "private one"))
-let right = node_named("right", source("same", "private two"))
+let left = source("same", "private one")
+let right = source("same", "private two")
 compile_graph(fanout("pair", left, right))
 "#,
-            r#"identity conflict: actor "same" has different definitions at "pair/left/same" and "pair/right/same": params. Use distinct IDs for different definitions."#,
+            r#"identity conflict: actor "same" has different definitions at "pair/same": params. Use distinct IDs for different definitions."#,
         ),
         (
             "node",
@@ -219,7 +219,7 @@ let variants: List<Actor> = [
   (assoc(base, "outputs", [text]): Actor),
   made("test.other", [], 2),
 ]
-artifact(map(|variant| => conflicts([base, variant], [], []), variants))
+artifact(concat(map(|variant| => conflicts([base, variant], [], []), variants), [conflicts(concat([base], variants), [], [])]))
 "#,
     );
     let expected = [
@@ -229,7 +229,9 @@ artifact(map(|variant| => conflicts([base, variant], [], []), variants))
         ": input.",
         ": outputs.",
         ": factory, params.",
+        ": factory, type_arguments, params, input, outputs.",
     ];
+    assert_eq!(differing.as_array().unwrap().len(), expected.len());
     for (errors, fields) in differing.as_array().unwrap().iter().zip(expected) {
         let errors = errors.as_array().unwrap();
         assert_eq!(errors.len(), 1, "{fields}: {errors:?}");
@@ -1149,7 +1151,7 @@ nefor.artifact.compile_graph(terminal)
     let initial = &artifact["program"];
     assert!(initial.get("junctions").is_none());
     assert_eq!(initial["actors"].as_array().unwrap().len(), 1);
-    assert_eq!(initial["actors"][0]["id"], "shared");
+    assert_eq!(initial["actors"][0]["id"], "terminal/shared");
     assert_eq!(initial["nodes"].as_array().unwrap().len(), 2);
     assert_eq!(initial["nodes"][0]["path"], json!(["terminal"]));
     assert_eq!(initial["nodes"][0]["members"], json!([]));

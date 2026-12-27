@@ -20,7 +20,7 @@ import nefor.branch.{branch_unnamed, on, wrap}
 import nefor.compact.{Compaction}
 import nefor.compact as compact_node
 import nefor.contracts.{AgentError, TextAnswer, Toolset}
-import nefor.graph.{Edge, Node, actor_ids, boundary, input_with_steps, logical_node, port_of}
+import nefor.graph.{Edge, Node, actor_ids, boundary, input_with_steps, logical_node, port_of, segment}
 import nefor.graph.named.{InputPort, NamedNode, edge, input_of, input_port, output_of, output_port}
 import nefor.graph.ports.{network}
 import nefor.graph.steps.{pack_as}
@@ -199,7 +199,7 @@ let shown_as_one<I, O>: fn(String, Node<I, O>) -> Node<I, O> = |id, value| => {
     let name = fold(|_, part| => part, "", path)
     if name == str(id, ".repeat") then "repeat" else name
   }
-  let itself = [str(id, ".nudges")]
+  let itself = [segment(str(id, ".nudges"))]
   let others = filter(|node| => not(node.members == itself), value.nodes)
   let steps = filter(|node| => not(is_empty(node.members)), others)
   assoc(assoc(value, "id", id), "nodes", concat(

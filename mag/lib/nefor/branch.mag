@@ -7,7 +7,7 @@ import nefor.graph.{
 }
 import nefor.graph.steps.{pack_as, unpack_as}
 import nefor.mag.{Flow}
-import nefor.node.{named, side_by_side}
+import nefor.node.{grouped, side_by_side}
 
 // One way of a branch: the node at its end, and which values go there. Opaque: made by
 // on and otherwise.
@@ -30,7 +30,7 @@ let otherwise<T, O>: fn(Node<T, O>) -> Case<O> = |node| =>
 // otherwise. The cases are a step of the run, with the nodes in them under it.
 let branch<T, O>: fn(String, List<Case<O>>) -> Node<T, O> = |id, cases| => {
   let made: Node<T, O> = branch_unnamed(id, cases)
-  if is_empty(made.nodes) then made else named(id, made)
+  if is_empty(made.nodes) then made else grouped(id, made)
 }
 
 // The same without a step of its own among those that a person sees.

@@ -3,7 +3,7 @@ import nefor.artifact.{program_actor, program_route}
 import nefor.basics.{distinct, is_empty, type_of}
 import nefor.contracts.{ProviderInput}
 import nefor.graph.{
-  Node, actor, connect, logical_node, node, port, single, store_node, store_port
+  Node, actor, connect, logical_node, node, port, segment, single, store_node, store_port
 }
 import nefor.graph.check.{conflicts, first_found, wiring_problems}
 import nefor.graph.steps.{pack_as, with_paths}
@@ -85,7 +85,7 @@ let copy_for_each<I, O>: fn(String, Node<I, O>, StoredPort, StoredPort) -> Progr
     )
     let copied = store_node(compose(worker.id, worker, place))
     ProgramOperation {
-      id: id,
+      id: segment(id),
       on: item,
       collect: collect,
       actors: map(program_actor, distinct(copied.actors)),

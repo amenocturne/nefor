@@ -1,0 +1,36 @@
+// Give one instance of a graph its own addresses. A path in the run display can
+// change independently. A traversal's worker already has a scope per item, so
+// only its trigger and collector live in this instance.
+import nefor.graph.{Actor, Node, Port, actor_of, logical_node}
+import nefor.mag.{Endpoint, ProgramOperation, Route, StoredPort}
+
+let scoped<I, O>: fn(String, Node<I, O>) -> Node<I, O> = |prefix, value| => {
+  let address: fn(String) -> String = |id| => str(prefix, "/", id)
+  let port: fn(StoredPort) -> StoredPort = |p| =>
+    assoc(p, "endpoint", Endpoint.ActorEndpoint(id: address(actor_of(p))))
+  let actor: fn(Actor) -> Actor = |a| => {
+    let placed = assoc(a, "id", address(a.id))
+    assoc(assoc(placed, "input", port(a.input)), "outputs", map(port, a.outputs))
+  }
+  let route: fn(Route) -> Route = |r| =>
+    Route {from: port(r.from), to: port(r.to), transforms: r.transforms}
+  let operation: fn(ProgramOperation) -> ProgramOperation = |op| => {
+    let placed = assoc(op, "id", address(op.id))
+    assoc(assoc(placed, "on", port(op.on)), "collect", port(op.collect))
+  }
+  Node<I, O> {
+    id: value.id,
+    is_output: value.is_output,
+    actors: map(actor, value.actors),
+    routes: map(route, value.routes),
+    operations: map(operation, value.operations),
+    nodes: map(|n| => logical_node(n.path, map(address, n.members)), value.nodes),
+    input: at(port, value.input),
+    output: at(port, value.output),
+  }
+}
+
+let at<T>: fn(fn(StoredPort) -> StoredPort, Port<T>) -> Port<T> = |port, value| => {
+  let leaves = map(|leaf| => assoc(leaf, "port", port(leaf.port)), value.boundary.leaves)
+  assoc(value, "boundary", assoc(value.boundary, "leaves", leaves))
+}

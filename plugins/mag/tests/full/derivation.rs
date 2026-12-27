@@ -107,7 +107,7 @@ compile_graph(derive<Unit, String>("job", [step(retry), step(review), step(check
         let events = host.take_events();
         let mut asked = events.iter().filter(|event| event["kind"] == "test.stub");
         let question = asked.next().unwrap();
-        assert_eq!(question["node_id"], id);
+        assert_eq!(question["node_id"], format!("job/{id}"));
         assert_eq!(question["input"], json!({"constructor":tag, "value":null}));
         assert!(asked.next().is_none());
         assert!(host.done(&answer(question, "stub.Out", json!(id))));

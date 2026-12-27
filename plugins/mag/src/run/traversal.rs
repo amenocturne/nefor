@@ -61,12 +61,7 @@ impl Run {
                 .get(&actor.factory)
                 .and_then(|node| node.relocations())
                 .ok_or("factory cannot be copied")?;
-            for field in fields {
-                let slot = actor.params[field]
-                    .as_str()
-                    .ok_or("missing actor reference")?;
-                actor.params[field] = Value::String(id(slot));
-            }
+            actor.relocate(fields, id)?;
             if actor.factory == "nefor.factory.dynamic-index" {
                 actor.params = json!({"collection": collection, "index": index});
                 let from = actor

@@ -81,6 +81,36 @@ fn nefor_mag_single_command_guide_executes_without_agent() {
 }
 
 #[test]
+fn separate_checks_can_both_call_their_script_scan() {
+    let host = Stage::new();
+    let workflow = compile(
+        r#"
+import nefor.{Node, ProcessResult, ShellScriptParams, Timeout, compile_graph, script, sequence}
+import nefor.derive.{derive, step}
+
+let check: fn(String, String) -> Node<Unit, ProcessResult> = |id, cmd| => {
+  let scan = script("scan", ShellScriptParams {
+    script: cmd, cwd: ".", timeout: Timeout.Seconds(5),
+  })
+  derive<Unit, ProcessResult>(id, [step(scan)])
+}
+
+compile_graph(sequence([check("a", "echo A"), check("b", "echo B")]))
+"#,
+    )
+    .unwrap();
+    host.start("checks", &workflow);
+    let events = host.drain();
+    assert_eq!(count_steps(&events), 2);
+    for id in ["b/scan", "a/scan"] {
+        run_command(&host, shell_step(&events, Some(id)));
+    }
+    let answers = &host.result("checks")["value"];
+    assert_eq!(answers[0]["stdout"], "A\n");
+    assert_eq!(answers[1]["stdout"], "B\n");
+}
+
+#[test]
 fn unit_accepting_roots_execute_once_and_dependencies_do_not_start_early() {
     let program = |operation: &str| {
         format!(

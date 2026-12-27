@@ -66,6 +66,35 @@ fn the_development_workflow_of_the_guide_runs() {
 }
 
 #[test]
+fn an_instance_scopes_even_a_fixed_name_without_changing_labels_or_values() {
+    let host = mag();
+    let graph = compile(
+        r#"
+import nefor.{compile_graph, node_named, rename, sequence, source}
+let fixed = node_named("job", source("scan", "scan"))
+let left = rename("first", node_named("a", fixed))
+let right = node_named("b", fixed)
+compile_graph(sequence([left, right, source("a/job/scan", "a/job/scan")]))
+"#,
+    )
+    .unwrap();
+    let ids: Vec<_> = part(&graph, "actors")
+        .iter()
+        .map(|actor| actor["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, ["a/job/scan", "b/job/scan", "a~1job~1scan"]);
+    assert!(part(&graph, "nodes")
+        .iter()
+        .any(|node| node["path"] == json!(["first", "job", "scan"])
+            && node["members"] == json!(["a/job/scan"])));
+    host.start("copies", &graph);
+    assert_eq!(
+        host.result("copies")["value"],
+        json!(["scan", "scan", "a/job/scan"])
+    );
+}
+
+#[test]
 fn fixed_operators_run_without_actors_of_their_own() {
     let host = Stage::new();
     let left = json!({"constructor": "Left", "value": 7});

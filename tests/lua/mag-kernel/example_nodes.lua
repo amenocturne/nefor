@@ -38,6 +38,7 @@ end }
 local actors = require("nodes")(mag, {
   actions = "actions",
   limits = { result_bytes = 32 * 1024, round_bytes = 96 * 1024, invalid_answers = 5 },
+  compaction_policy = { kind = "Disabled" },
   has_provider = function() return true end,
   system_prompt = function(config) return config.system end,
   agent_folder = function(run_id, node_id)

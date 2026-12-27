@@ -103,8 +103,10 @@ let conflicts: fn(List<Actor>, List<ProgramOperation>, List<LogicalNode>) -> Lis
       let homes = distinct(filter(|node| => contains(node.members, actor.id), nodes))
       joined(" and ", map(|node| => canonical(joined("/", node.path)), homes))
     }
-    let difference: fn(Actor, Actor) -> String = |left, right| =>
-      str(" at ", places(left), ": ", joined(", ", differing_fields(left, right)))
+    let difference: fn(Actor, List<Actor>) -> String = |actor, others| => {
+      let fields = distinct(flat_map(|other| => differing_fields(actor, other), others))
+      str(" at ", places(actor), ": ", joined(", ", fields))
+    }
     concat(
       different("actor", |actor| => actor.id, difference, actors),
       different("operation", |operation| => operation.id, |_first, _other| => "", operations),
@@ -119,24 +121,22 @@ let differing_fields: fn(Actor, Actor) -> List<String> = |left, right| => flatte
   if left.outputs == right.outputs then [] else ["outputs"],
 ])
 
-let different<T>: fn(String, fn(T) -> String, fn(T, T) -> String, List<T>) -> List<String> =
+let different<T>: fn(String, fn(T) -> String, fn(T, List<T>) -> String, List<T>) -> List<String> =
   |kind, id_of, difference, values| => {
     let by_id = group_by(id_of, values)
     flat_map(
       |id| => {
         let definitions = distinct(core.map.get(by_id, id))
-        map(
-          |other| => str(
-            "identity conflict: ",
-            kind,
-            " ",
-            canonical(id),
-            " has different definitions",
-            difference(first(definitions), other),
-            ". Use distinct IDs for different definitions.",
-          ),
-          remove_at(definitions, 0),
-        )
+        let others = remove_at(definitions, 0)
+        if is_empty(others) then [] else [str(
+          "identity conflict: ",
+          kind,
+          " ",
+          canonical(id),
+          " has different definitions",
+          difference(first(definitions), others),
+          ". Use distinct IDs for different definitions.",
+        )]
       },
       distinct(map(id_of, values)),
     )

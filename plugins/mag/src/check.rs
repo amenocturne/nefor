@@ -17,7 +17,11 @@ use crate::types::Type;
 
 /// The program in `artifact`, once nothing in it can keep it from running.
 pub(crate) fn checked_program(artifact: &Value, types: &NodeTypes) -> Result<Program, String> {
-    let program = read_program(artifact)?;
+    let mut program = read_program(artifact)?;
+    resolve_references(types, &mut program.actors)?;
+    for worker in &mut program.operations {
+        resolve_references(types, &mut worker.actors)?;
+    }
     check_logical_nodes(&program.actors, &program.nodes, false)?;
     let mut checker = Checker::new(&program.actors)?;
     for route in &program.routes {
@@ -47,6 +51,31 @@ pub(crate) fn checked_program(artifact: &Value, types: &NodeTypes) -> Result<Pro
         }
     }
     Ok(program)
+}
+
+// MAG cannot look inside packed parameters. Resolve local references once
+// we have unpacked them, using the same segments as nefor.graph.
+fn resolve_references(types: &NodeTypes, actors: &mut [Arc<ActorSpec>]) -> Result<(), String> {
+    for actor in actors {
+        let Some(fields) = types
+            .get(&actor.factory)
+            .and_then(|node| node.relocations())
+        else {
+            continue;
+        };
+        if fields.is_empty() {
+            continue;
+        }
+        let prefix = actor
+            .id
+            .rsplit_once('/')
+            .map_or(String::new(), |(path, _)| format!("{path}/"));
+        Arc::make_mut(actor).relocate(fields, |name| {
+            let segment = name.replace('~', "~0").replace('/', "~1");
+            format!("{prefix}{segment}")
+        })?;
+    }
+    Ok(())
 }
 
 fn check_logical_nodes(

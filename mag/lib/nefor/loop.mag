@@ -1,7 +1,7 @@
 // Doing something again until it is done.
 import core.types.{Either, Option}
 import nefor.graph.{Node, connect, single, store_node}
-import nefor.node.{combined, named, pack_adt, unpack_adt}
+import nefor.node.{combined, grouped, pack_adt, unpack_adt}
 import nefor.workflow.{>>>}
 
 // Runs body, and again with every Left it gives, until it gives a Right. With
@@ -10,7 +10,7 @@ import nefor.workflow.{>>>}
 // inside another loop is, has all its retries again.
 let repeat<S, O>: fn(
   String, Option<Int>, Node<S, Either<S, O>>,
-) -> Node<S, Either<S, O>> = |id, retries, body| => named(id, match retries {
+) -> Node<S, Either<S, O>> = |id, retries, body| => grouped(id, match retries {
   case None => around(
     id,
     body,
