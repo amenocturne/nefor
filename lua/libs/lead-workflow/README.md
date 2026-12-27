@@ -29,6 +29,11 @@ A workflow that ends within a few seconds (the option `quick_workflow_ms`) is th
 - to an agent inside a workflow in the same way. What such an agent answers while a workflow it
   started still runs isn't its result; the answer after the last one is.
 
+For a typed result the agent sees the MAG type name and the value. For example,
+`{"type":"List<Bool>","value":[true,false]}` is the `result` of a quick call or the
+output in a later message. A later `TextAnswer` comes as plain text. The session's
+`mag.run_result` keeps the full type definition and identifiers.
+
 When the user stops the lead’s turn, the gate withdraws a launch still awaiting approval.
 A workflow already launched gives its receipt immediately and delivers its result later.
 

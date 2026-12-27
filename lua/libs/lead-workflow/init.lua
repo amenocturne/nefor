@@ -57,18 +57,6 @@ local STOPPED_BY_USER = "user-tui-termination"
 local STOPPED_WITH_ALL = "interrupt-all"
 local CALL_CANCELLED = "dispatch-canceled"
 
--- What a workflow returned, as text for a model.
-local function answer_text(result)
-  if type(result) ~= "table" then return nil end
-  local semantic = result.semantic_type
-  if type(semantic) == "table" and semantic.name == "nefor.contracts.TextAnswer"
-      and type(result.value) == "string" then
-    return result.value
-  end
-  if type(result.text) == "string" and result.text ~= "" then return result.text end
-  return (nefor.json.encode(result))
-end
-
 -- === Settings ===
 
 local OPTIONS = {
@@ -468,12 +456,14 @@ local function new(opts)
   local function completed(run, body)
     registry:close(run, "completed")
     local tree = registry:final_tree(run, "done")
+    local result, text = result_text.for_agent(body.result)
     local output = {}
     for key, value in pairs(body) do output[key] = value end
+    output.result = result
     output.kind, output.in_reply_to = nil, nil
     output.run_name, output.invocation_label, output.workflow_tree = run.run_name, run.invocation_label, tree
     finish(run, { output = output, not_stopped = wrong_end(run, "completed"),
-      text = answer_text(body.result), tree = tree, duration_ms = body.duration_ms })
+      text = text, tree = tree, duration_ms = body.duration_ms })
   end
 
   -- It failed, or was interrupted, which MAG reports as a failure too.

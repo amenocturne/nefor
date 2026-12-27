@@ -226,6 +226,72 @@ end
 
 -- === What the lead reads about the end ===
 
+do -- The planner and each of its workers can succeed or fail independently.
+  local failure = { kind = "adt", name = "nefor.contracts.AgentError", arguments = {},
+    constructors = { { name = "AnswerDoesNotFit", payload = { kind = "primitive", name = "String" } } } }
+  local function answer(item)
+    return { kind = "adt", name = "core.types.Result", arguments = { failure, item },
+      constructors = { { name = "Error", payload = failure }, { name = "Ok", payload = item } } }
+  end
+  local regression = { kind = "named", name = "<program>.Regression", arguments = {}, body = {
+    kind = "record", fields = { { name = "semantic_type", type = { kind = "primitive", name = "String" } } },
+  } }
+  local worker = answer(regression)
+  local results = { kind = "named", name = "nefor.dynamic.DynamicList", arguments = { worker }, body = {
+    kind = "record", fields = { { name = "items", type = { kind = "list", item = worker } } },
+  } }
+  local value = { constructor = "Ok", value = { items = {
+    { constructor = "Ok", value = { semantic_type = "user data" } },
+    { constructor = "Error", value = { constructor = "AnswerDoesNotFit", value = "missing test" } },
+  } } }
+  local raw = { kind = "out", value = value, semantic_type = answer(results),
+    semantic_type_id = "type-id", constructor_id = "constructor-id", arrival_id = "arrival:42" }
+  local expected = { type = "Result<AgentError, DynamicList<Result<AgentError, Regression>>>", value = value }
+  local before = json.decode(assert(json.encode(raw)))
+  local view = require("nefor.mag_result_text").for_agent(raw)
+  T.same(view, expected)
+  T.same(raw, before)
+
+  T.fresh { max_result_bytes = 512 }
+  local quick = T.apply("quick.mag")
+  T.ended(quick.run_id, "completed", { result = raw })
+  local output = quick.result().output
+  T.same(output.result, expected)
+  eq(output.run_id, quick.run_id)
+  eq(output.workflow_tree, "✓ worker.llm")
+  local slow = T.start("slow.mag")
+  T.ended(slow.run_id, "completed", { result = raw })
+  local _, told = T.told(slow.run_id)
+  T.same(json.decode(told.text), expected)
+  eq(told.output_path.present, false)
+
+  T.fresh { max_result_bytes = 64 }
+  local large = T.start("large.mag")
+  T.ended(large.run_id, "completed", { result = raw })
+  local _, saved = T.told(large.run_id)
+  eq(T.read_file(saved.output_path.value), saved.text)
+  T.same(json.decode(saved.text), expected)
+end
+
+do -- A false value is an answer. Unit comes with no value.
+  local function returned(semantic, value)
+    T.fresh()
+    local call = T.start("result.mag")
+    T.ended(call.run_id, "completed", { result = { semantic_type = semantic, value = value } })
+    local _, told = T.told(call.run_id)
+    return told.text
+  end
+  T.same(json.decode(returned({ kind = "primitive", name = "Bool" }, false)), { type = "Bool", value = false })
+  T.same(json.decode(returned({ kind = "primitive", name = "Unit" })), { type = "Unit" })
+  eq(returned({ kind = "named", name = "nefor.contracts.TextAnswer" }, "plain answer"), "plain answer")
+  local shape = { kind = "product", items = {
+    { kind = "set", item = { kind = "named", name = "a.Item" } },
+    { kind = "map", key = { kind = "primitive", name = "Int" },
+      value = { kind = "list", item = { kind = "named", name = "b.Item" } } },
+  } }
+  eq(json.decode(returned(shape, { {}, {} })).type, "(Set<a.Item>, Map<Int, List<b.Item>>)")
+end
+
 do -- a failure, with how far each part got
   T.fresh()
   local tree = { { path = { "build" }, members = {} }, { path = { "build", "compile" }, members = { "compile" } },
