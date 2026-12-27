@@ -111,17 +111,18 @@ finished answer; it is never estimated.
 
 ## MAG modules
 
-MAG itself knows no agents. Its compiler turns a program into data, and nefor's library in
-[`mag/lib/nefor/`](../mag/lib/nefor.mag) says what the data means. The modules that authors
-write with are public: `contracts`, `workflow`, `branch`, `shell`, `process`, `path`
-and `loop`. `import nefor.{...}` gives their names. The others
-make nodes and connect their ports, and are not for authors ([the book](<../mag/book/02. nefor/07. Inside the Library.md>)). A private module may import a public one that only
-has types, never one with functions.
+MAG itself knows no agents. Its compiler turns a program into data, and nefor's library
+says what the data means. [`mag/lib/nefor.mag`](../mag/lib/nefor.mag) lists what a workflow
+can import from `nefor`, such as `traverse`. Some names come from other modules directly.
+The [review loop](../examples/nefor-agent/mag/lib/review/inferred.mag) imports `derive` from
+`nefor.derive`.
 
-"Public" means that a model is told about it. The list is
-[`config/mag-authoring.lua`](../examples/nefor-agent/config/mag-authoring.lua); a module that
-isn't on it can still be imported. Moving a type to another module makes it another
-type, for the running graphs too.
+The example agent's [`config/mag-authoring.lua`](../examples/nefor-agent/config/mag-authoring.lua)
+lists the modules its prompt shows the model, with the source of some and a path to the rest.
+A workflow can also import modules outside that list.
+[Inside the Library](<../mag/book/02. nefor/07. Inside the Library.md>) shows how to make
+nodes and connect their ports. Moving a type to another module makes it another type,
+for the running graphs too.
 
 Compiled programs are kept in `mag/cache` of the data folder, for all sessions.
 The compiler does one job at a time and lets a few wait; how graphs run is in
