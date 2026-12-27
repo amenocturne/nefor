@@ -1,12 +1,14 @@
 // Use the same approval and retry rules for a more specific review.
 import nefor.{Timeout, compile_graph}
-import nefor.lens as lens
+import nefor.lens.{%, @~, &}
 import review.inferred as loop
 import review.steps.{example, review_with}
 
 let original = loop.recipe(example)
 let focused = review_with("Review the tests for quiet mode. Approve or explain the changes needed.")
-let plan = lens.set(loop.reviewer, focused, original)
-let quick = lens.set(loop.test_timeout, Timeout.Seconds(10), plan)
+let duration = loop.job % loop.test % loop.timeout
+let quick = original &
+  (loop.reviewer @~ focused) &
+  (duration @~ Timeout.Seconds(10))
 
 compile_graph(loop.build("quick", quick))

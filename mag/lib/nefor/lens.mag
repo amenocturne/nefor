@@ -18,3 +18,15 @@ let compose<S, A, B>: fn(Lens<S, A>, Lens<A, B>) -> Lens<S, B> = |outer, inner| 
     get: |whole| => inner.get(outer.get(whole)),
     set: |whole, part| => outer.set(whole, inner.set(outer.get(whole), part)),
   }
+
+// Follow a path with % and read it with ^@. For example, plan ^@ (job % test).
+let (%) = compose
+let (^@)<S, A>: fn(S, Lens<S, A>) -> A = |whole, lens| => get(lens, whole)
+
+// Each edit is a function. Apply edits from left to right with &,
+// as in plan & (reviewer @~ replacement) & (duration %~ double).
+let (@~)<S, A>: fn(Lens<S, A>, A) -> fn(S) -> S = |lens, part| =>
+  |whole| => set(lens, part, whole)
+let (%~)<S, A>: fn(Lens<S, A>, fn(A) -> A) -> fn(S) -> S = |lens, change| =>
+  |whole| => modify(lens, change, whole)
+let (&)<S, A>: fn(S, fn(S) -> A) -> A = |whole, f| => f(whole)

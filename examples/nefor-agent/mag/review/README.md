@@ -42,18 +42,24 @@ each its own name with `sequence([loop.build("normal", original), loop.build("qu
 Choose independent tasks or separate working directories if both can edit files.
 
 A [lens](../../../../mag/lib/nefor/lens.mag) reads and replaces one part of a
-value. For example, `loop.test_timeout` follows the recipe's job, its test and
-the test's timeout. Here is how to change only timeouts given in minutes,
-using the imports and `original` from the custom review.
+value. In the example, `loop.job % loop.test % loop.timeout` follows three
+lenses to reach the timeout. The library also names this path `loop.test_timeout`.
+
+Use `^@` to read, `@~` to replace and `%~` to change the current value.
+Each edit is a function, so `&` applies the edits in order. To double only
+timeouts given in minutes, add `^@` and `%~` to the example's lens imports
+and try this with its `original` and `duration`.
 
 ```mag
-let duration = lens.compose(loop.job, lens.compose(loop.test, loop.timeout))
-let before = lens.get(duration, original)
-let longer = lens.modify(duration, |limit| => match limit {
+let before = original ^@ duration
+let longer = original & (duration %~ |limit| => match limit {
   case Minutes(n) => Timeout.Minutes(int_mul(n, 2)),
   case _ => limit,
-}, original)
+})
 ```
+
+The same operations are available as `lens.compose`, `lens.get`, `lens.set`
+and `lens.modify` with `import nefor.lens as lens`.
 
 ## Run with the example agent
 

@@ -238,6 +238,38 @@ artifact([
 }
 
 #[test]
+fn lens_operators_apply_nested_edits_in_order() {
+    let limits = compile(
+        r#"
+import nefor.{Timeout}
+import nefor.lens.{%, ^@, @~, %~, &}
+import review.inferred as loop
+import review.steps.{example}
+let original = loop.recipe(example)
+let duration = loop.job % loop.test % loop.timeout
+let longer = original & (duration %~ |limit| => match limit {
+  case Minutes(n) => Timeout.Minutes(int_mul(n, 2)),
+  case _ => limit,
+})
+let short = longer & (duration @~ Timeout.Seconds(10)) & (duration %~ |limit| => match limit {
+  case Seconds(n) => Timeout.Seconds(int_mul(n, 2)),
+  case _ => limit,
+})
+artifact([original ^@ duration, longer ^@ loop.test_timeout, short ^@ duration])
+"#,
+    )
+    .unwrap();
+    assert_eq!(
+        limits,
+        json!([
+            {"constructor":"Minutes","value":20},
+            {"constructor":"Minutes","value":40},
+            {"constructor":"Seconds","value":20},
+        ])
+    );
+}
+
+#[test]
 fn replacing_a_reviewer_requires_both_of_its_port_types() {
     for wrong in ["TextAnswer", "Reviewed"] {
         let error = compile(&format!(
