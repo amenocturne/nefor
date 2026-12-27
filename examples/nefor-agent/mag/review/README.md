@@ -30,6 +30,31 @@ For comparison, two other ways to write the same workflow are included.
 - [Hierarchical](../lib/review/hierarchical.mag) orders the script and its exit-code handling with
   `chain`, derives a verification step from it and the reviewer, then derives the outer loop.
 
+## Change one part of the loop
+
+The [custom review](custom.mag) replaces the reviewer and shortens the
+timeout. Both edits happen on a recipe, before `build` connects the steps.
+The reviewer must still accept `TextAnswer` and return `Reviewed`. A script
+returning a process result in its place would fail to compile.
+
+To run two recipes side by side, import `sequence` from `nefor` and give
+each its own name with `sequence([loop.build("normal", original), loop.build("quick", quick)])`.
+Choose independent tasks or separate working directories if both can edit files.
+
+A [lens](../../../../mag/lib/nefor/lens.mag) reads and replaces one part of a
+value. For example, `loop.test_timeout` follows the recipe's job, its test and
+the test's timeout. Here is how to change only timeouts given in minutes,
+using the imports and `original` from the custom review.
+
+```mag
+let duration = lens.compose(loop.job, lens.compose(loop.test, loop.timeout))
+let before = lens.get(duration, original)
+let longer = lens.modify(duration, |limit| => match limit {
+  case Minutes(n) => Timeout.Minutes(int_mul(n, 2)),
+  case _ => limit,
+}, original)
+```
+
 ## Run with the example agent
 
 The [default mock](../../mock-provider/init.lua) follows a script. To try the
@@ -84,7 +109,7 @@ implementer and reviewer each need to answer to reach `Stuck` with no retries.
 
 To inspect the previews separately, set `MAG_ROOT` to a MAG checkout at the
 commit pinned in `Cargo.toml`. From the repository root, build its debug CLI
-and compile all five entrypoints.
+and compile all six entrypoints.
 
 ```sh
 mag=${MAG_ROOT:?Set MAG_ROOT to your MAG checkout}
@@ -93,7 +118,7 @@ d=examples/nefor-agent/mag/review
 mkdir -p tmp/review
 echo 5 >tmp/review/corrections.json
 echo false >tmp/review/compact.json
-for entry in explicit inferred hierarchical preview grouped; do
+for entry in explicit inferred hierarchical custom preview grouped; do
   "$mag/target/debug/mag" compile "$entry.mag" --source-dir "$d" \
     --module-root "$mag/lib" --module-root mag/lib \
     --module-root examples/nefor-agent/mag/lib \

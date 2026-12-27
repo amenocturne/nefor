@@ -1,7 +1,7 @@
 //! Exercise the same conversation and retry budget through each wiring of the review workflow.
 use serde_json::{json, Value};
 
-use crate::program::{inputs, module_roots, repository, Event};
+use crate::program::{compile, inputs, module_roots, repository, Event};
 use crate::stage::{dispatched, Stage, ASKED, EXEC, SHELL};
 
 const VARIANTS: [&str; 3] = ["explicit", "inferred", "hierarchical"];
@@ -84,10 +84,14 @@ impl Trial {
             .as_str()
             .unwrap()
             .contains("reviewer"));
-        let path = self.host.data.path().join("review/reviewer/answer.json");
         let prompt = request["messages"][0]["content"].as_str().unwrap();
         assert!(prompt.contains(self.answers.last().unwrap()));
-        assert!(prompt.contains(path.to_str().unwrap()));
+        let path = prompt
+            .lines()
+            .map(|line| std::path::Path::new(line.trim()))
+            .find(|path| path.ends_with("answer.json"))
+            .unwrap();
+        assert!(path.starts_with(self.host.data.path().join("review")));
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, verdict.to_string()).unwrap();
         self.host.say(&request, "Review complete");
@@ -203,4 +207,96 @@ fn a_failed_review_does_not_request_changes_or_run_checks() {
         run.implement(task(), "patch");
         fail_agent(&run, "reviewer");
     }
+}
+
+#[test]
+fn a_composed_lens_preserves_the_rest_of_the_job() {
+    let laws = compile(
+        r#"
+import nefor.{Timeout}
+import nefor.lens as lens
+import review.inferred as loop
+import review.steps.{example}
+let focus = lens.compose(loop.test, loop.timeout)
+let before = lens.get(focus, example)
+let short = Timeout.Seconds(10)
+let changed = lens.set(focus, short, example)
+let longer = lens.modify(focus, |limit| => match limit {
+  case Minutes(n) => Timeout.Minutes(int_mul(n, 2)),
+  case _ => limit,
+}, example)
+artifact([
+  (=)(lens.set(focus, before, example), example),
+  (=)(lens.get(focus, changed), short),
+  (=)(lens.set(focus, before, changed), lens.set(focus, before, example)),
+  (=)(longer, lens.set(focus, Timeout.Minutes(40), example)),
+])
+"#,
+    )
+    .unwrap();
+    assert_eq!(laws, json!([true, true, true, true]));
+}
+
+#[test]
+fn replacing_a_reviewer_requires_both_of_its_port_types() {
+    for wrong in ["TextAnswer", "Reviewed"] {
+        let error = compile(&format!(
+            r#"
+import nefor.{{TextAnswer, compile_graph, identity}}
+import nefor.lens as lens
+import review.inferred as loop
+import review.steps.{{Reviewed, example}}
+let changed = lens.set(loop.reviewer, identity<{wrong}>("wrong"), loop.recipe(example))
+compile_graph(loop.build("work", changed))
+"#
+        ))
+        .unwrap_err();
+        assert!(error.contains("lens.set"), "{error}");
+    }
+}
+
+#[test]
+fn two_recipes_keep_their_own_reviewers() {
+    let graph = compile(
+        r#"
+import nefor.{compile_graph, sequence}
+import nefor.lens as lens
+import review.inferred as loop
+import review.steps.{example, review_with}
+let original = loop.recipe(example)
+let custom = lens.set(loop.reviewer, review_with("Review tests."), original)
+compile_graph(sequence([loop.build("normal", original), loop.build("quick", custom)]))
+"#,
+    )
+    .unwrap();
+    let actors = graph["program"]["actors"].as_array().unwrap();
+    let reviewer = |instructions: &str| {
+        actors
+            .iter()
+            .find(|actor| actor["params"]["value"]["system"] == instructions)
+            .unwrap()["id"]
+            .as_str()
+            .unwrap()
+    };
+    assert_ne!(
+        reviewer("Review the patch. Approve or explain the changes needed."),
+        reviewer("Review tests.")
+    );
+}
+
+#[test]
+fn a_replacement_reviewer_can_approve_a_shorter_check() {
+    let mut run = Trial::new("custom", None);
+    run.implement(task(), "quiet patch");
+    run.review(json!({"constructor":"Approved","value":null}));
+    let step = run.next(SHELL);
+    assert_eq!(step["params"]["timeout"]["milliseconds"], 10_000);
+    assert!(run.host.finish_shell(
+        &step,
+        &json!({"stdout":"ok", "stderr":"", "termination":{"kind":"code","code":0}})
+    ));
+    run.finish(json!({
+        "constructor":"Done",
+        "value":{"stdout":"ok", "stderr":"", "termination":{"constructor":"ProcessExited","value":{"code":0}}}
+    }));
 }

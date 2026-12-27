@@ -26,6 +26,7 @@ return function(roots)
       { path = nefor_lib .. "/nefor/workflow.mag", embed = false },
       { path = nefor_lib .. "/nefor/branch.mag", embed = false },
       { path = nefor_lib .. "/nefor/derive.mag", embed = false },
+      { path = nefor_lib .. "/nefor/lens.mag", embed = false },
       { path = nefor_lib .. "/nefor/preview.mag", embed = false },
       { path = example_lib .. "/review/inferred.mag", embed = false },
       { path = example_lib .. "/review/steps.mag", embed = false },

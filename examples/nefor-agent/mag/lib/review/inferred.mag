@@ -15,12 +15,38 @@
 // It sends Revise to the original implementer, which remembers earlier attempts.
 // When the budget runs out it sends Reflect instead. The implementer can then
 // explain what got in the way, but the reply cannot start another review.
-import nefor.{Node}
+import nefor.{Node, ShellScriptParams, TextAnswer, Timeout}
 import nefor.derive.{+, derive}
-import review.steps.{Job, Report, checks, example, implementer, reviewer, retry, user}
+import nefor.lens.{Lens, compose}
+import review.steps.{Job, Report, Reviewed, checks, example, implementer, retry, user}
 
-let run: fn(Job) -> Node<Unit, Report> = |job| => derive<Unit, Report>(
-  "work", user(job) + implementer + reviewer + checks(job) + retry(job.retries),
+// Keep the parts we want to vary typed until we have chosen them all.
+type Recipe {job: Job, reviewer: Node<TextAnswer, Reviewed>}
+let recipe: fn(Job) -> Recipe = |task| => Recipe {job: task, reviewer: review.steps.reviewer}
+
+let build: fn(String, Recipe) -> Node<Unit, Report> = |id, plan| => derive<Unit, Report>(
+  id, user(plan.job) + implementer + plan.reviewer + checks(plan.job) + retry(plan.job.retries),
 )
 
+let run: fn(Job) -> Node<Unit, Report> = |task| => build("work", recipe(task))
 let workflow = run(example)
+
+// The reviewer can be any node with this input and output. A lens can
+// also reach inside the job, all the way to the test command's timeout.
+let reviewer = Lens<Recipe, Node<TextAnswer, Reviewed>> {
+  get: |plan| => plan.reviewer,
+  set: |plan, replacement| => assoc(plan, "reviewer", replacement),
+}
+let job = Lens<Recipe, Job> {
+  get: |plan| => plan.job,
+  set: |plan, task| => assoc(plan, "job", task),
+}
+let test = Lens<Job, ShellScriptParams> {
+  get: |task| => task.test,
+  set: |task, command| => assoc(task, "test", command),
+}
+let timeout = Lens<ShellScriptParams, Timeout> {
+  get: |command| => command.timeout,
+  set: |command, duration| => assoc(command, "timeout", duration),
+}
+let test_timeout = compose(job, compose(test, timeout))

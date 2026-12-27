@@ -53,10 +53,10 @@ let implementer: Node<Work, Implemented> = node_named("implement",
   ]),
 )
 
-let reviewer: Node<TextAnswer, Reviewed> =
+let review_with: fn(String) -> Node<TextAnswer, Reviewed> = |instructions| =>
   agent<TextAnswer, Review>("reviewer", AgentConfig {
     toolset: Toolset {policy: ToolApprovalPolicy.ReadOnly, tools: ["read_file"]},
-    system: "Review the patch. Approve or explain the changes needed.",
+    system: instructions,
   }) >>>
     branch("answer", [
       on("Error", wrap<AgentError, Report>("AgentFailed") >>> wrap("Failed")),
@@ -65,6 +65,8 @@ let reviewer: Node<TextAnswer, Reviewed> =
         on("Changes", wrap<String, Feedback>("Objection") >>> wrap("Rejected")),
       ])),
     ])
+
+let reviewer = review_with("Review the patch. Approve or explain the changes needed.")
 
 let command: fn(Job) -> Node<Reviewed.Approved, ProcessResult> = |job| =>
   discard<Reviewed.Approved>("approved") >>> script("checks", job.test)

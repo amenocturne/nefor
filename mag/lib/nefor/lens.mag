@@ -1,0 +1,20 @@
+// A lens picks one part of a value. Reading back a replacement gives that
+// replacement. Putting back what was there changes nothing. Of two writes,
+// only the last matters.
+type Lens<S, A> {
+  get: fn(S) -> A,
+  set: fn(S, A) -> S,
+}
+
+let get<S, A>: fn(Lens<S, A>, S) -> A = |lens, whole| => lens.get(whole)
+let set<S, A>: fn(Lens<S, A>, A, S) -> S = |lens, part, whole| => lens.set(whole, part)
+
+let modify<S, A>: fn(Lens<S, A>, fn(A) -> A, S) -> S = |lens, change, whole| =>
+  lens.set(whole, change(lens.get(whole)))
+
+// Follow the outer lens first. A write rebuilds the two values in reverse order.
+let compose<S, A, B>: fn(Lens<S, A>, Lens<A, B>) -> Lens<S, B> = |outer, inner| =>
+  Lens<S, B> {
+    get: |whole| => inner.get(outer.get(whole)),
+    set: |whole, part| => outer.set(whole, inner.set(outer.get(whole), part)),
+  }
