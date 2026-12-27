@@ -27,6 +27,15 @@ let compile_graph<O>: fn(Node<Unit, O>) -> Artifact = |workflow| =>
 // A node that emits one fixed value: the workflow's literal input.
 let source<T>: fn(String, T) -> Node<Unit, T> = |id, value| => nefor.graph.source(id, value)
 
+// A value already produced in this session. Ask mag-status with outputs: true
+// for the arrival_id of the exact occurrence you want, even in a failed run.
+type Prior {run_id: String, arrival_id: String}
+let prior<T>: fn(String, String, String) -> Node<Unit, T> = |id, run, arrival| =>
+  nefor.graph.single(
+    id, "nefor.factory.prior", [type_of<T>()],
+    Prior {run_id: run, arrival_id: arrival}, "mag.Unit", "nefor.prior.Value",
+  )
+
 // A node that passes its input through unchanged; names a point to branch from.
 let identity<T>: fn(String) -> Node<T, T> = |id| => nefor.graph.identity(id)
 

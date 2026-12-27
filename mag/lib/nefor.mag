@@ -21,6 +21,7 @@ import nefor.workflow.{}
 alias Node<I, O> = nefor.workflow.Node<I, O>
 let compile_graph = nefor.workflow.compile_graph
 let source = nefor.workflow.source
+let prior = nefor.workflow.prior
 let identity = nefor.workflow.identity
 let discard = nefor.workflow.discard
 let `>>>` = nefor.workflow.`>>>`

@@ -122,6 +122,11 @@ do -- its rows come back, and what follows is added after them
   eq(after:sub(1, #before), before)
   local added = kinds()
   eq({ table.unpack(added, #saved + 2) }, { "before it opened", "sessions.session_start", "chat.input.submit" })
+  local found = {}
+  assert(bus.visit("chat.input.submit", { first = true, second = true }, function(from, body)
+    found[#found + 1] = { from, body.text }
+  end))
+  assert(#found == 2 and found[1][1] == "nefor-tui" and found[1][2] == "first" and found[2][2] == "second")
 end
 
 do -- a file that is damaged, or no session of this name, stays as it is, and the reason is told

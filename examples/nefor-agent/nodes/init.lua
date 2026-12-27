@@ -20,6 +20,7 @@
 --   user                  user.lua        what the user says to the lead
 --   check                 check.lua       whether the answer that an agent wrote has its type
 --   distribute            distribute.lua  carry a second value into either branch
+--   prior                 prior.lua       use an output of a previous workflow
 --   repeat                repeat.lua      how often a loop goes round
 --   process-exec,         actions.lua     a program, a script
 --   shell-script
@@ -56,6 +57,7 @@
 --                                  what the model of an agent is told first, for the `config` of
 --                                  its llm node
 --   agent_folder(run_id, node_id)  the folder of the agent that a node belongs to
+--   prior_value(run_id, previous, arrival_id)  an input selected by this workflow
 --   project_notice(folder)         what an agent hears of a project when it begins to work there
 --   has_provider(name)             whether this provider was started. A saved session, or a graph,
 --                                  can name another
@@ -79,6 +81,7 @@ return function(mag, config)
     mag.node(require("nodes.check"), services),
     mag.node(require("nodes.repeat")),
     mag.node(require("nodes.distribute")),
+    mag.node(require("nodes.prior"), config.prior_value),
     mag.node(require("nodes.actions"), config.actions),
     mag.node(require("nodes.exit_code")),
     mag.node(require("nodes.run_tool"), mag.tool_outputs),

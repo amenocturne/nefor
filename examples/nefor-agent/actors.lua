@@ -100,6 +100,7 @@ return function(root, packages, programs, settings, providers, launch, sessions)
     project_build = compiler_cache,
     sessions_root = settings.sessions_folder,
     current_session_id = agent.sessions.current_id,
+    visit_session = agent.sessions.visit,
   }
   if err then return nil, err end
   add(agent.workflows)
@@ -140,6 +141,7 @@ return function(root, packages, programs, settings, providers, launch, sessions)
     limits = settings.limits,
     compaction_policy = settings.compaction_policy,
     agent_folder = agent.workflows.agent_folder,
+    prior_value = agent.workflows.prior_value,
     -- What an agent hears of a project when it begins to work there.
     project_notice = skills_of_project or function() end,
     has_provider = function(name) return agent.provider_names[name] == true end,

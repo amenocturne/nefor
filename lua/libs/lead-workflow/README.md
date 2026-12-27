@@ -7,7 +7,7 @@ The tools with which an agent writes, checks, starts and stops workflows in MAG:
 | `mag-write-file {file, new_string, old_string?}` | Writes a source file, or replaces the one place that has `old_string`. |
 | `mag-preview {file}` | Compiles a file and shows the full node tree and any preview the author supplied. |
 | `mag-apply {file, content?}` | Writes `content` to the file if given, compiles it and runs it as a new workflow. |
-| `mag-status {run_id?}` | Says how workflows are doing, at once. |
+| `mag-status {run_id?, outputs?}` | Shows workflow status, or lists the outputs of one ended run. |
 | `mag-terminate {run_id}` | Stops a workflow and waits until it has stopped. |
 
 What a model is told about them is in [`tools.lua`](tools.lua).
@@ -43,6 +43,24 @@ source file never changes a workflow that runs.
 After a session is opened again, `mag-status` and the sidebar still list workflows that
 had ended, with their nodes and how each ended. A workflow that was cut off is not
 continued and not listed.
+
+## Reusing an output
+
+Ask `mag-status` with `{"run_id":"…","outputs":true}`. Each row names the
+actor, wire, MAG type and `arrival_id` of one output. A reviewer that answered
+twice has two distinct arrivals. The values stay in the session journal.
+
+With the example agent, import `prior` from `nefor`. It works like `source`.
+For example, given a reviewer that takes a `TextAnswer`, use
+`prior<TextAnswer>("report", run_id, arrival_id) >>> reviewer` to review
+the exact report again without repeating the work that produced it.
+
+Only confirmed endings count. A failed workflow can have useful outputs,
+including after reopening the session. A crash with no recorded ending
+leaves nothing eligible. Workers can read only workflows they started.
+Preview and apply check all references and exact MAG types before any node
+runs. A config supplies `visit_session` from its sessions actor and the
+`prior` node to enable this.
 
 ## Approval
 

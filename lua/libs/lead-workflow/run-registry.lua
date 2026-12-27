@@ -119,6 +119,7 @@ function M:stopping(run, reason)
 end
 
 function M:close(run, status, problem)
+  run.prior = nil
   run.status, run.error = status, problem
   run.updated_at = nefor.engine.now()
   self.open[run.run_id] = nil

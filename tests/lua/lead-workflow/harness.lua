@@ -269,6 +269,7 @@ function T.options(extra)
   local options = {
     tool_gate = "tool-gate", sessions_root = T.sessions_root,
     current_session_id = function() return T.session_id end,
+    visit_session = function() error("unexpected journal read") end,
     resolve_model_snapshot = function() return T.MODELS end,
     decide_capability = function() return "safe" end,
     max_result_bytes = 32 * 1024, quick_workflow_ms = 3000, status_pause_ms = 60000,

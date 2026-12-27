@@ -26,7 +26,9 @@
 --   review.lua            whether a workflow may start
 --   run-registry.lua      the workflows started since the session was opened
 --   terminal-history.lua  those that ended before that
+--   arrivals.lua          their outputs, when another workflow needs one
 
+local arrivals = require("libs.lead-workflow.arrivals")
 local chat_protocol = require("nefor.chat_protocol")
 local graph = require("nefor.graph_protocol")
 local lead = require("nefor.lead_protocol")
@@ -61,6 +63,7 @@ local CALL_CANCELLED = "dispatch-canceled"
 
 local OPTIONS = {
   tool_gate = "string", current_session_id = "function", sessions_root = "string",
+  visit_session = "function?",
   dependency_module_roots = "strings?", inputs = "table?", project_build = "table?",
   resolve_model_snapshot = "function", decide_capability = "function",
   max_result_bytes = "number", quick_workflow_ms = "number", status_pause_ms = "number",
@@ -70,6 +73,8 @@ local OPTIONS = {
 --
 --   tool_gate                the gate's name.
 --   current_session_id       () -> the open session's id.
+--   visit_session            (kind, ids, receive) -> true or nil and why reading the journal failed.
+--                            For prior outputs, receive(from, body) gets matching events.
 --   sessions_root            where the agents' MAG folders are.
 --   dependency_module_roots  folders of the MAG libraries every program can import.
 --   inputs                   what a program can ask of the config with `host_input`, by name.
@@ -179,6 +184,20 @@ local function new(opts)
       { module_roots = roots, inputs = opts.inputs, project_build = opts.project_build }))
   end
 
+  local function output_problem(run_id, caller)
+    local run, no = registry:find(run_id, caller)
+    if run then
+      if run.status == "completed" or run.status == "failed" then return end
+      return "workflow " .. run_id .. " has no confirmed ending"
+    end
+    if caller.principal == "lead" then
+      for _, summary in ipairs(saved.ended()) do
+        if summary.run_id == run_id then return end
+      end
+    end
+    return no.message
+  end
+
   local function compiled(body)
     local request = compiling[body.in_reply_to]
     if not request then return end
@@ -189,6 +208,10 @@ local function new(opts)
     local _ <close> = unanswered.on_error(fail)
     local program, reason = mag_program.read(body.artifact)
     if not program then return fail(reason) end
+    program.prior, reason = arrivals.bind(program.nodes, opts.visit_session, function(run_id)
+      return output_problem(run_id, request.caller)
+    end)
+    if not program.prior then return fail(reason) end
     request.finish(program, body)
   end
 
@@ -304,6 +327,7 @@ local function new(opts)
       invocation_label = file,
       caller = caller,
       logical_nodes = program.tree,
+      prior = program.prior,
       call = call,     -- waits for a quick end
       stop_calls = {}, -- asked it to stop, and wait until it has
     }, program.nodes)
@@ -566,12 +590,14 @@ local function new(opts)
     local caller, reason = caller_of(call.request)
     if not caller then return call.err("mag-status: " .. reason) end
     local run_id = args.run_id ~= "" and args.run_id or nil
+    if args.outputs and not run_id then return call.err("mag-status: outputs requires run_id") end
     local run, no
     if run_id then run, no = registry:find(run_id, caller) end
     if no and no.denied then
       return call.ok { active = false, run_id = run_id, status = no.code, error_code = no.code, notice = no.message }
     end
     local about = run_id and "run_id " .. run_id or "all runs"
+    if args.outputs then about = "outputs of " .. about end
     if asked_too_soon(caller, about) then
       return call.err("mag-status blocked for " .. about .. ": you called it less than "
         .. ("%g"):format(opts.status_pause_ms / 1000) .. "s ago. "
@@ -579,6 +605,13 @@ local function new(opts)
         .. "Stop calling mag-status and wait for the result to arrive, or address the user.")
     end
 
+    if args.outputs then
+      local refusal = output_problem(run_id, caller)
+      if refusal then return call.err("mag-status: " .. refusal) end
+      local list, why = arrivals.list(opts.visit_session, run_id)
+      if not list then return call.err("mag-status: " .. why) end
+      return call.ok { run_id = run_id, outputs = list }
+    end
     local earlier = caller.principal == "lead" and saved.ended() or {}
     if not run_id then
       local open, ended = registry:reachable(caller)
@@ -711,6 +744,9 @@ local function new(opts)
     source = source,
     -- The folder of the agent that an actor of a workflow belongs to, or nil and why not.
     agent_folder = function(run_id, actor_id) return made(agent_folder(run_id, actor_id)) end,
+    prior_value = function(run_id, previous, arrival_id)
+      return registry.open[run_id].prior[previous][arrival_id].value
+    end,
     -- The same for the agent that makes this call.
     caller_folder = function(request)
       local caller, reason = caller_of(request)

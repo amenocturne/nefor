@@ -49,7 +49,7 @@ local function read_node(actor)
   if fields_problem(packed, PACKED, "") or packed["$mag"] ~= "packed-value" then
     return nil, "params must be a compiler-owned packed value"
   end
-  return { id = actor.id, factory = actor.factory, params = packed.value }
+  return { id = actor.id, factory = actor.factory, params = packed.value, outputs = actor.outputs }
 end
 
 local function add_nodes(nodes, actors, location, traversal)

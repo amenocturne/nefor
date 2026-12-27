@@ -1,6 +1,27 @@
 [
   {
     "approval": {
+      "cancel": {"kind": "noop"},
+      "judge": {"kind": "noop"},
+      "noun": "prior output",
+      "permission": {"kind": "noop"}
+    },
+    "inputs": {"start": "mag.Unit"},
+    "name": "prior",
+    "template": {"relocations": []},
+    "run": {"send": "graph.node.prior"},
+    "outputs": ["nefor.prior.Value"],
+    "params": {"run_id": "string", "arrival_id": "string"},
+    "semantic": {
+      "input": {"kind": "primitive", "name": "Unit"},
+      "inputs": [{"type": {"kind": "primitive", "name": "Unit"}, "wire": "mag.Unit"}],
+      "output": {"kind": "variable", "name": "T"},
+      "outputs": [{"type": {"kind": "variable", "name": "T"}, "wire": "nefor.prior.Value"}]
+    },
+    "type_variables": ["T"]
+  },
+  {
+    "approval": {
       "cancel": {
         "kind": "noop"
       },

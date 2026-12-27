@@ -212,6 +212,31 @@ local function new(options)
     })
   end
 
+  -- Read one kind of event on demand, without holding the transcript or
+  -- replaying messages to live actors. Only the open session can be read.
+  local function visit(kind, ids, receive)
+    if failure then return nil, failure.message end
+    if not file then return nil, "this session has no saved transcript" end
+    local journal <close>, problem = io.open(path, "r")
+    if not journal then return nil, problem end
+    -- Kind and opaque ids are plain ASCII. Text mentioning an id also
+    -- matches, so the reader still checks the decoded event's identity.
+    local function candidate(line)
+      if not line:find(kind, 1, true) then return false end
+      for id in pairs(ids) do if line:find(id, 1, true) then return true end end
+      return false
+    end
+    for line in journal:lines() do
+      if candidate(line) then
+        local row = json.decode(line)
+        if not row then return nil, "invalid session row" end
+        local message = row.payload and event.decode(row)
+        if message and message.kind == kind then receive(message.decoded.from, message.body) end
+      end
+    end
+    return true
+  end
+
   -- === The bus ===
 
   local function answer_flush(request)
@@ -255,6 +280,7 @@ local function new(options)
     init = init,
     check_import = check_import,
     open_saved = open_saved,
+    visit = visit,
     refuse = refuse,
     finish_after_flush = finish_after_flush,
     producer_id = function() return producer_id end,

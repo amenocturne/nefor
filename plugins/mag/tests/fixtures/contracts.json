@@ -536,6 +536,59 @@
       }
     },
     {
+      "identity": "nefor.factory.prior",
+      "implementation": "prior",
+      "params": {
+        "arrival_id": "string",
+        "run_id": "string"
+      },
+      "template": {
+        "relocations": []
+      },
+      "type_scheme": {
+        "input_tags": [
+          "mag.Unit"
+        ],
+        "inputs": {
+          "start": "mag.Unit"
+        },
+        "outputs": [
+          "nefor.prior.Value"
+        ],
+        "semantic": {
+          "input": {
+            "kind": "primitive",
+            "name": "Unit"
+          },
+          "inputs": [
+            {
+              "type": {
+                "kind": "primitive",
+                "name": "Unit"
+              },
+              "wire": "mag.Unit"
+            }
+          ],
+          "output": {
+            "kind": "variable",
+            "name": "T"
+          },
+          "outputs": [
+            {
+              "type": {
+                "kind": "variable",
+                "name": "T"
+              },
+              "wire": "nefor.prior.Value"
+            }
+          ]
+        },
+        "variables": [
+          "T"
+        ]
+      }
+    },
+    {
       "identity": "nefor.factory.process-exec",
       "implementation": "process-exec",
       "params": {
@@ -1142,6 +1195,18 @@
     },
     "nefor.factory.nudges": {
       "noun": "nudges",
+      "permission": {
+        "kind": "noop"
+      },
+      "judge": {
+        "kind": "noop"
+      },
+      "cancel": {
+        "kind": "noop"
+      }
+    },
+    "nefor.factory.prior": {
+      "noun": "prior output",
       "permission": {
         "kind": "noop"
       },

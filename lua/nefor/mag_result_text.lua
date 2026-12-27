@@ -17,7 +17,7 @@ local function spell(ty, name)
   return label .. "<" .. list(ty.arguments) .. ">"
 end
 
-local function type_name(ty)
+function M.type_name(ty)
   local seen, ambiguous = {}, false
   local short = spell(ty, function(full)
     local name = full:match("[^.]+$")
@@ -35,7 +35,7 @@ function M.for_agent(result)
   if type(result) ~= "table" then return result end
   local semantic, answer = result.semantic_type, result
   if type(semantic) == "table" then
-    answer = { type = type_name(semantic), value = result.value }
+    answer = { type = M.type_name(semantic), value = result.value }
     if semantic.name == "nefor.contracts.TextAnswer" and type(result.value) == "string" then
       return answer, result.value
     end

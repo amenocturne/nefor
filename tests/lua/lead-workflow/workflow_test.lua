@@ -465,6 +465,71 @@ local function outer(settings)
   return T.worker(LATER.run_id), T.worker(LATER.run_id, "other.run-tool")
 end
 
+do -- one journal scan binds exact occurrences from failed and completed runs
+  local failed, done, reads = "", "", 0
+  local function visit(kind, ids, receive)
+    eq(kind, "mag.arrival")
+    reads = reads + 1
+    local function output(run, id, name, value)
+      receive("mag", { run_id = run, arrival_id = id, from = "worker", wire = "out",
+        semantic_type_id = name, semantic_type = { kind = "primitive", name = name }, value = { value = value } })
+    end
+    if ids[failed] then
+      output(failed, "arrival:1", "Bool", true)
+      output(failed, "arrival:2", "Bool", false)
+    end
+    if ids[done] then
+      output(done, "arrival:1", "Int", 0)
+      output(done, "arrival:2", "Unit", nil)
+    end
+    output("another", "arrival:2", "Bool", true)
+    return true
+  end
+  local worker, other = outer { visit_session = visit }
+  failed = T.apply("fail.mag", { by = worker }).run_id
+  done = T.apply("done.mag", { by = worker }).run_id
+  T.ended(failed, "failed", { error = "timeout" })
+  T.ended(done, "completed", { result = "ok" })
+  eq(T.ask("mag-status", { run_id = failed }, worker).outputs, nil)
+  eq(T.ask("mag-status", { run_id = failed, outputs = true }, other).error_code, "run_control_unauthorized")
+  eq(reads, 0)
+  local list = T.ask("mag-status", { run_id = failed, outputs = true }, worker).outputs
+  eq(#list, 2)
+  T.same(list[2], { from = "worker", wire = "out", arrival_id = "arrival:2", type = "Bool" })
+
+  local program = T.program {
+    { "flag", "prior", { run_id = failed, arrival_id = "arrival:2" } },
+    { "count", "prior", { run_id = done, arrival_id = "arrival:1" } },
+    { "finished", "prior", { run_id = done, arrival_id = "arrival:2" } },
+  }
+  for i, name in ipairs { "Bool", "Int", "Unit" } do
+    program.program.actors[i].outputs = { { type_id = name, type = { kind = "primitive", name = name } } }
+  end
+  local function refused(by, why)
+    local before = #T.all("mag.execute")
+    has(T.prepare("use.mag", { by = by, program = program }).result().error, why)
+    eq(#T.all("mag.execute"), before)
+  end
+  refused(other, "run_control_unauthorized")
+  eq(reads, 1)
+  local call = T.apply("use.mag", { by = worker, program = program })
+  eq(reads, 2)
+  local value = T.workflow.prior_value
+  eq(value(call.run_id, failed, "arrival:2"), false)
+  eq(value(call.run_id, done, "arrival:1"), 0)
+  eq(json.encode(value(call.run_id, done, "arrival:2")), "null")
+
+  local flag = program.program.actors[1]
+  flag.outputs[1].type_id = "another.Bool"
+  refused(worker, "different type IDs")
+  flag.params.value.arrival_id = "arrival:404"
+  refused(worker, "not a recorded output")
+  flag.params.value.run_id = "mag-run-unknown"
+  refused(worker, "run_unknown")
+  flag.params.value.run_id = call.run_id
+  refused(worker, "no confirmed ending")
+end
+
 do -- an agent sees and stops the workflows it started, and no others
   local worker, other = outer()
   local mine, theirs = T.start("mine.mag", { by = worker }).run_id, T.start("theirs.mag", { by = other }).run_id

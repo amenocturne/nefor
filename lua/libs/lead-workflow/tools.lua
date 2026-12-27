@@ -59,6 +59,9 @@ return function(run, quick_ms)
       parameters = parameters {
         run_id = { type = "string",
           description = "Optional graph run id. Omit to list all of them." },
+        outputs = { type = "boolean", description =
+          "With run_id, list typed outputs of an ended run, even a failed one. " ..
+          "Reuse one with prior<T>(id, run_id, arrival_id) from nefor." },
       },
       display = display("graph status", RUN_FIELD,
         { kind = "content", fields = { field("state", "result", "$", "structured") } }),
