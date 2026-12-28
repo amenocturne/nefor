@@ -9,6 +9,8 @@ local function git(...)
 end
 
 local function download(url, commit)
+  assert(commit and (#commit == 40 or #commit == 64),
+    "This build has no full Git commit. Set NEFOR_DEV_DIR to a nefor checkout.")
   local folder = nefor.fs.data_root() .. "/plugins/amenocturne/nefor"
   local installed = folder .. "/.nefor-ref" -- nefor-pm looks there too
   if nefor.fs.read(installed) == commit then return folder end

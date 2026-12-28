@@ -13,6 +13,16 @@ mkdir door-data
 doorman() { PATH="$1:$PATH" NEFOR_DATA_DIR="$PWD/door-data" door/start.sh model; }
 doorman "$CARGO_TARGET_DIR/debug"
 
+# Use the release stamp with the debug programs, then try the same commit with no tags
+# and with the development build's own version.
+for init in "$NEFOR_CONFIG_DIR/init.lua" door/init.lua; do
+  mv "$init" "$init.orig"
+  echo 'local version = os.getenv("NEFOR_FLOW_VERSION")' > "$init"
+  echo 'if version then nefor.engine.version = function() return version end end' >> "$init"
+  cat "$init.orig" >> "$init"
+done
+programs="$release/share/nefor/plugins"
+
 unset NEFOR_DEV_DIR CARGO_TARGET_DIR CARGO_HOME RUSTUP_HOME
 export GIT_CONFIG_COUNT=1 GIT_CONFIG_VALUE_0=https://github.com/amenocturne/nefor.git
 from() { export GIT_CONFIG_KEY_0="url.$1.insteadOf"; }
@@ -22,8 +32,16 @@ mkdir bin
 for command in git jq; do ln -s "$(command -v "$command")" bin/; done
 export PATH="$PWD/bin:/usr/bin:/bin"
 
-# When the download fails, Git's message is shown.
+# A build without a commit can't choose a download, even with an empty cache.
 from "$PWD/missing"
+export NEFOR_FLOW_VERSION="0.4.0"
+ends_with 2 "$release/bin/nefor" --prepare-packages 2> error.txt
+grep -Fq "Set NEFOR_DEV_DIR" error.txt
+ends_with 2 doorman "$programs" 2> error.txt
+grep -Fq "Set NEFOR_DEV_DIR" error.txt
+
+# When the download fails, Git's message is shown.
+export NEFOR_FLOW_VERSION="0.4.0-123-g$commit"
 ends_with 2 "$release/bin/nefor" --prepare-packages 2> error.txt
 grep -Fq "fatal: '$PWD/missing'" error.txt
 
@@ -35,12 +53,17 @@ grep -Fxq "Downloading https://github.com/amenocturne/nefor.git" messages.txt
 installed=$NEFOR_DATA_DIR/plugins/amenocturne/nefor
 [[ $(git -C "$installed" rev-parse HEAD) == "$commit" ]]
 
-programs="$release/share/nefor/plugins"
 doorman "$programs"
 [[ $(git -C door-data/plugins/amenocturne/nefor rev-parse HEAD) == "$commit" ]]
 
 # Now it is installed: nothing is downloaded, also when nefor is a link, as Homebrew makes one.
 from "$PWD/missing"
+export NEFOR_FLOW_VERSION=$commit
+"$release/bin/nefor" --prepare-packages
+doorman "$programs"
+
+unset NEFOR_FLOW_VERSION
+doorman "$programs"
 ln -s "$release/bin/nefor" bin/nefor
 turn_with bin/nefor
 answers answer.json '. == "Startup turn answered."'

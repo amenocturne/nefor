@@ -6,7 +6,9 @@
 
 local github = "https://github.com/amenocturne/nefor.git"
 -- The commit this nefor was built from, so that its plugins always fit.
-local commit = nefor.engine.version():match("commit%-g(%x+)")
+-- A release and a development build both end in -g<commit>. Without tags a release is just the commit.
+local version = nefor.engine.version()
+local commit = version:match("%-g(%x+)$") or version:match("^%x+$")
 
 local function git(...)
   local result = assert(nefor.engine.exec { "git", ... })
@@ -14,6 +16,8 @@ local function git(...)
 end
 
 local function download()
+  assert(commit and (#commit == 40 or #commit == 64),
+    "This build has no full Git commit. Set NEFOR_DEV_DIR to a nefor checkout.")
   local folder = nefor.fs.data_root() .. "/plugins/amenocturne/nefor"
   local installed = folder .. "/.nefor-ref" -- nefor-pm looks there too
   if nefor.fs.read(installed) == commit then return folder end

@@ -5,7 +5,9 @@
 -- init.lua says which.
 local nefor_url = "https://github.com/amenocturne/nefor.git"
 -- The commit this nefor was built from, so that its libraries and plugins always fit.
-local nefor_commit = nefor.engine.version():match("commit%-g(%x+)")
+-- A release and a development build both end in -g<commit>. Without tags a release is just the commit.
+local version = nefor.engine.version()
+local nefor_commit = version:match("%-g(%x+)$") or version:match("^%x+$")
 local da_version = "0.3.0"
 local da_releases = {
   ["Darwin arm64"] = { "aarch64-apple-darwin", "04fd66aba05497c954e729b8e48c5eaf87d6319292bbf75cc3b4f7967078e053" },
