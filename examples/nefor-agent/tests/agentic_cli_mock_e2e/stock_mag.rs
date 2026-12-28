@@ -279,3 +279,24 @@ end }
     }
     assert_ne!(answers[0]["value"]["path"], answers[1]["value"]["path"]);
 }
+
+#[test]
+fn the_script_only_review_can_recover_or_return_the_failed_check() {
+    if deadline::supervise() {
+        return;
+    }
+    let run = |node: &str| {
+        let program = format!(
+            "import nefor.{{compile_graph}}\nimport review.checks.{{run, workflow}}\ncompile_graph({node})"
+        );
+        let (answer, _) = apply_program(&program, "auto");
+        completed(&answer).1["value"].clone()
+    };
+    let approved = run("workflow");
+    assert_eq!(approved["constructor"], "Right");
+    assert_eq!(approved["value"]["stdout"], "approved\n");
+    let spent = run("run(0)");
+    assert_eq!(spent["constructor"], "Left");
+    assert_eq!(spent["value"]["constructor"], "Retry");
+    assert_eq!(spent["value"]["value"]["termination"]["value"]["code"], 1);
+}

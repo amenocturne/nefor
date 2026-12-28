@@ -177,9 +177,8 @@ do
   local own = context():compose("BASE", { workspace = "/session/mag/runs/mag-run-1/stage/worker" })
   assert(own:find("# MAG workspace\n\nWritable source directory: "
     .. "`/session/mag/runs/mag-run-1/stage/worker`\n\n", 1, true))
-  assert(own:find("This workspace is yours alone", 1, true))
-  assert(own:find("importable by programs in this workspace\nonly", 1, true),
-    "session-local modules are described as private to the workspace")
+  assert(own:find("a module root alongside the configured libraries", 1, true))
+  assert(own:find("checks/helpers.mag", 1, true) and own:find("checks.helpers", 1, true))
 
   assert(not context():compose("BASE"):find("# MAG workspace", 1, true),
     "no workspace section without a workspace")

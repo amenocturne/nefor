@@ -20,6 +20,11 @@ Before writing a file, try `{"query":"browse","target":"nefor"}` for a list of
 declarations, `{"query":"doc","target":"nefor.Node"}` for the definition, or
 `{"query":"source","target":"review.inferred"}` for a whole module.
 
+Each caller’s workspace is a module root alongside the configured libraries.
+For example, a caller can write `checks/helpers.mag` and import `checks.helpers`
+from another file. These roots govern module lookup. A manually linked module
+can still point outside the workspace.
+
 After writing `probe.mag`, ask `{"query":"type","target":"probe.mag"}` to see
 the inferred types of its bindings and final expression. Use `eval` to get
 the expression’s JSON value too. Both read the caller’s files with the same
@@ -30,8 +35,8 @@ imports and host inputs as a preview. Neither starts a workflow.
 `mag-preview` always returns the complete `workflow_tree` for a valid workflow.
 If the file uses `nefor.preview.preview`, its text appears separately as
 `workflow_preview`. Treat it as the author's description. A group can hide
-steps in that description. Approval and execution still use every actor in
-the compiled program.
+steps in that description. The tree shows grouping. Routes determine execution
+order. `mag-apply` checks permissions on the compiled program before starting it.
 
 Once work starts, the tree counts task and command firings, command exits,
 signals and timeouts. It shows the verdict names chosen by `by_exit_code`

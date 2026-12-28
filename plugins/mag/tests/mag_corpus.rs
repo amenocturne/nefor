@@ -265,9 +265,9 @@ async fn shipped_mag_corpus_compiles_with_runtime_contracts() {
     // The preview fixture returns just a list of lines. The example workflows
     // include an executable and are loaded by the plugin below.
     let preview = root.join("plugins/mag/tests/fixtures/preview");
-    // The origins experiment compiles these separately with a MAG CLI that
-    // supplies same_origin. No shipped modules depend on this experiment.
-    let experiment = [
+    // The origin fixtures use an extra library root. full/origins.rs compiles
+    // them with and without memoization and compares the resulting artifacts.
+    let origins = [
         "lib/origins.mag",
         "lib/investigation.mag",
         "edits.mag",
@@ -306,7 +306,7 @@ async fn shipped_mag_corpus_compiles_with_runtime_contracts() {
             test_programs.extend(mag_files(&tests).into_iter().filter(|path| {
                 !path.starts_with(&fixture_root)
                     && !path.starts_with(&preview)
-                    && !experiment.contains(path)
+                    && !origins.contains(path)
             }));
         }
     }
@@ -324,7 +324,7 @@ async fn shipped_mag_corpus_compiles_with_runtime_contracts() {
         .iter()
         .filter(|path| {
             !libraries.contains(path)
-                && !experiment.contains(path)
+                && !origins.contains(path)
                 && !offline_files.contains(path)
                 && !config_libraries.contains(path)
                 && !fixtures.contains(path)

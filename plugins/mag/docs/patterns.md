@@ -46,11 +46,11 @@ left value, waits for successful completion, and runs a `Node<Unit, O>`.
 
 ## Errors as values
 
-Agent results include `AgentError`; process nodes return `ProcessResult` with a
-typed exit-or-signal termination, which `by_exit_code` turns into an enum to
-`branch` on. These are semantic values. A workflow may
-route them, retry them, continue with partial evidence, or make them its final
-business result.
+Agent results include `AgentError`. Process nodes return a `ProcessResult` with
+a termination of `ProcessExited`, `ProcessSignaled` or `ProcessTimedOut`. A timeout
+keeps the command’s partial output and the other steps can still finish.
+`by_exit_code` routes unlisted codes, signals and timeouts to its `otherwise`
+constructor. A workflow can use `branch` to decide what to retry.
 
 `repeat` runs a node again with each `Left` it gives, until it gives a `Right` or
 its retries are used up. Unhandled factory failures instead escalate to

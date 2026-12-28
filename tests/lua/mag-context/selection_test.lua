@@ -24,7 +24,7 @@ assert(mag:compose(authored, { guide = guide, mag_context = true, workspace = "/
 
 local markers = { base, position, "# Reasoner mental model", guide,
   "# Nefor MAG in Five Minutes", "## Public modules",
-  "# MAG workspace", "This workspace is yours alone.", runtime, skills }
+  "# MAG workspace", "Each agent has its own workspace.", runtime, skills }
 
 local plain = mag:compose(authored, { guide = guide, mag_context = false, trailing_sections = trailing })
 assert(plain == table.concat({ base, position, runtime, skills }, sep), plain)

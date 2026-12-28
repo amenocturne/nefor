@@ -44,6 +44,7 @@ end }
         "# MAG in Five Minutes",
         "# Nefor MAG in Five Minutes",
         "## Public modules",
+        "`review.checks`",
         "`review.inferred`",
         "`nefor.workflow`",
         "# MAG workspace",

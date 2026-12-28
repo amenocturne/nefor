@@ -24,6 +24,7 @@ return function(roots)
       { path = nefor_lib .. "/nefor/derive.mag", purpose = "connect steps by type" },
       { path = nefor_lib .. "/nefor/lens.mag", purpose = "edit nested values" },
       { path = nefor_lib .. "/nefor/preview.mag", purpose = "choose which steps to show" },
+      { path = example_lib .. "/review/checks.mag", purpose = "a script-only correction loop with one retry" },
       { path = example_lib .. "/review/inferred.mag", purpose = "a reusable review loop with bounded retries" },
       { path = example_lib .. "/review/steps.mag", purpose = "the job, report and individual review steps" },
     },

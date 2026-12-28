@@ -170,10 +170,9 @@ local function read_guide(guide)
   return "# " .. guide.title .. "\n\n" .. text
 end
 
-local WORKSPACE_RULES = [[This workspace is yours alone. The MAG source tools take paths relative to
-it and reach no other workspace, and it is created by your first write.
-Source modules you write here are importable by programs in this workspace
-only; configured package roots remain immutable.]]
+local WORKSPACE_RULES = [[Each agent has its own workspace. Use relative paths with the MAG tools.
+Your workspace is a module root alongside the configured libraries.
+For example, write `checks/helpers.mag` and import it as `checks.helpers`.]]
 
 local function workspace_section(opts)
   if not opts.workspace then return nil end

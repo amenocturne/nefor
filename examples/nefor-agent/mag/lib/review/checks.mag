@@ -1,0 +1,45 @@
+// A correction loop you can run without a model or a checkout. Try this in a file:
+//
+//   import nefor.{compile_graph}
+//   import review.checks.{workflow}
+//   compile_graph(workflow)
+//
+// The draft fails a check, the correction passes it, then a script stands in
+// for the reviewer. Change the import to {run} and try compile_graph(run(0))
+// to see what happens when the check fails and no retries remain.
+import core.types.{Either, Option}
+import nefor.{
+  >>>, Node, ProcessResult, ShellScriptParams, Timeout, branch, by_exit_code,
+  discard, exit, on, repeat, script, source, wrap,
+}
+
+type Attempt = Draft | Retry(ProcessResult)
+type Check = Passed(ProcessResult) | Failed(ProcessResult)
+alias Outcome = Either<Attempt, ProcessResult>
+
+let command: fn(String, String) -> Node<Unit, ProcessResult> = |id, code| =>
+  script(id, ShellScriptParams {script: code, cwd: ".", timeout: Timeout.Seconds(5)})
+
+// Both commands ask the same question. Only the simulated input changes.
+// A real correction would read the failed check’s output. Here we discard it
+// because we already know how to fix the draft.
+let check = branch<Attempt, ProcessResult>("check", [
+  on("Draft", command("first", """printf 'draft\n' | grep -x ready""")),
+  on("Retry", discard<ProcessResult>("feedback") >>>
+    command("corrected", """printf 'ready\n' | grep -x ready""")),
+])
+let verdict = by_exit_code<Check>("verdict", [exit(0, "Passed")], "Failed")
+
+// repeat feeds Left back into check and returns Right immediately. If the
+// budget is spent, it returns Left(Retry(failedResult)) with the last failure.
+let retry = wrap<ProcessResult, Attempt>("Retry") >>> wrap<Attempt, Outcome>("Left")
+let review = discard<ProcessResult>("passed") >>> command("review", """printf 'approved\n'""")
+let decide = branch<Check, Outcome>("decide", [
+  on("Failed", retry),
+  on("Passed", review >>> wrap<ProcessResult, Outcome>("Right")),
+])
+
+let run: fn(Int) -> Node<Unit, Outcome> = |retries| =>
+  source("start", Attempt.Draft) >>> repeat("correct", Option.Some(retries), check >>> verdict >>> decide)
+
+let workflow = run(1)

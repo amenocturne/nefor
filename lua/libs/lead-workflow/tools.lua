@@ -89,8 +89,8 @@ return function(run, quick_ms)
         "- new_string only: becomes the file's complete contents, creating or replacing the file.\n" ..
         "- old_string and new_string: replaces the single exact occurrence of old_string. If it occurs " ..
         "zero or several times, the file is unchanged and an error is returned.\n\n" ..
-        "new_string may be empty. Paths are relative to your workspace, which no other caller can " ..
-        "reach through these tools; absolute paths, .. segments and symlinks are rejected.",
+        "new_string may be empty. Use paths relative to your workspace. This tool rejects " ..
+        "absolute paths, .. segments and symlinks.",
       parameters = parameters({
         file = file_parameter(),
         new_string = { type = "string", description = "Complete contents or replacement text; may be empty." },
@@ -122,9 +122,9 @@ return function(run, quick_ms)
     tool.define {
       name = "mag-preview",
       description =
-        "Validates and compiles a MAG source file in your own MAG workspace without running it, " ..
-        "and returns the complete node tree the workflow would run. The author can also show " ..
-        "a compact view of how the steps connect. Compilation errors are returned as errors.",
+        "Compiles a MAG file without running it. The tree shows how nodes are grouped. " ..
+        "It does not specify execution order or grant approval. A workflow may also provide a " ..
+        "compact view of its connections. mag-apply checks permissions before running.",
       parameters = parameters({ file = file_parameter("Existing ") }, { "file" }),
       validate = file_problem,
       display = display("mag preview", FILE_FIELD, { kind = "content", fields = {
@@ -137,10 +137,8 @@ return function(run, quick_ms)
     tool.define {
       name = "mag-apply",
       description =
-        "Runs MAG code. This is the easiest way to execute it: pass the code as content together " ..
-        "with a file name, and this tool writes the file, validates and compiles it, and runs the " ..
-        "workflow in one call. If validation or compilation fails, nothing runs and the error is " ..
-        "returned.\n\n" ..
+        "Compiles a MAG file, checks permissions and runs the workflow if allowed. " ..
+        "A compilation error or denied request starts no workflow.\n\n" ..
         "- file and content: writes content to file, replacing any existing contents, then runs it.\n" ..
         "- file only: runs the workflow already in that file.\n\n" ..
         "After a failed validation or compilation the file keeps what was written, so it can be fixed " ..
