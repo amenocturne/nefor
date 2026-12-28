@@ -66,6 +66,7 @@ To use the agent:
 To change nefor:
 
 - [Manifesto](docs/manifesto.md) and [principles](docs/principles.md): what belongs in nefor, and where.
+- [Developing Nefor](docs/development.md) covers coding conventions, checks and compatibility.
 - [Architecture](docs/architecture.md): the parts and the way through them.
 - [The bus and its processes](docs/protocol.md): what the engine promises.
 - [Tests](docs/testing.md), and [building and packaging](docs/source-install.md).

@@ -2,7 +2,7 @@
 
 How the rules of the [manifesto](manifesto.md) look in everyday work on this repository. If the two
 disagree, the manifesto is right. How code and comments are written is in
-[`AGENTS.md`](../AGENTS.md).
+[Developing Nefor](development.md).
 
 ## Before you add something
 
