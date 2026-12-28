@@ -82,6 +82,13 @@ function release() {
   }
 }
 
+for (const file of [".DS_Store", "nefor.mag"]) {
+  test(`the MAG plugin wins even if mag/lib/${file} remains after checkout`, () => {
+    write(`${checkout}/mag/lib/${file}`, "old");
+    release();
+  });
+}
+
 test("a revision from before the MAG move keeps its original paths", () => {
   renameSync(`${checkout}/plugins/mag`, `${checkout}/mag`);
   renameSync(`${checkout}/mag/docs`, `${checkout}/mag/book`);
@@ -93,11 +100,12 @@ test("a revision from before the MAG move keeps its original paths", () => {
   expect(existsSync(`${runtime}/plugins/mag/lib`)).toBe(false);
 });
 
-test("a revision missing the MAG library cannot be packaged", () => {
-  renameSync(`${checkout}/plugins/mag/lib`, `${root}/missing`);
+test("a revision missing both MAG entrypoints cannot be packaged", () => {
+  renameSync(`${checkout}/plugins/mag/lib/nefor.mag`, `${root}/missing`);
+  write(`${checkout}/mag/lib/.DS_Store`, "");
   const result = assemble();
   expect(result.ok).toBe(false);
-  expect(result.output).toContain("plugins/mag/lib");
+  expect(result.output).toContain("plugins/mag/lib/nefor.mag or mag/lib/nefor.mag");
 });
 
 test("a checkout is built and installed, with its example", () => {

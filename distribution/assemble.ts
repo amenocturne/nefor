@@ -2,7 +2,7 @@
 // and distribution/install.ts copies it. The flow F-startup starts one.
 //
 //   bun distribution/assemble.ts PROGRAMS FOLDER     from a folder with built programs, such as target/debug
-import { chmodSync, cpSync, existsSync, mkdirSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, readdirSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 
 export const example = "share/nefor/examples/nefor-agent";
@@ -50,14 +50,16 @@ export function assemble(repo: string, built: string, folder: string) {
   }
 
   copy("lua", "runtime/lua");
-  // The chosen revision may predate the move into the MAG plugin.
-  // Preserve the paths that revision's programs and config use.
-  if (existsSync(join(repo, "mag/lib"))) {
-    copy("mag", "runtime/mag");
-  } else {
+  // Old revisions use mag/. A checkout can leave that folder behind with only Finder metadata.
+  const hasLibrary = (root: string) => statSync(join(repo, root, "lib/nefor.mag"), { throwIfNoEntry: false })?.isFile();
+  if (hasLibrary("plugins/mag")) {
     for (const folder of ["lib", "docs", "examples"]) {
       copy(`plugins/mag/${folder}`, `runtime/plugins/mag/${folder}`);
     }
+  } else if (hasLibrary("mag")) {
+    copy("mag", "runtime/mag");
+  } else {
+    throw new Error(`Missing MAG library in ${repo}: expected plugins/mag/lib/nefor.mag or mag/lib/nefor.mag`);
   }
   for (const name of readdirSync(join(repo, "plugins"))) {
     if (existsSync(join(repo, "plugins", name, "lua"))) copy(`plugins/${name}/lua`, `runtime/plugins/${name}/lua`);
