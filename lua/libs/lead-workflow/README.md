@@ -109,7 +109,7 @@ policy, args)`, an option of `new`.
 
 ## Where the files are
 
-Each agent has a folder of its own in the session's folder, and its tools reach no other:
+Each agent has its own folder in the session directory.
 
 ```text
 <sessions folder>/<session id>/mag/
