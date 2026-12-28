@@ -67,6 +67,7 @@ alias Toolset = nefor.contracts.Toolset
 alias Timeout = nefor.contracts.Timeout
 alias ProcessExited = nefor.contracts.ProcessExited
 alias ProcessSignaled = nefor.contracts.ProcessSignaled
+alias ProcessTimedOut = nefor.contracts.ProcessTimedOut
 alias ProcessTermination = nefor.contracts.ProcessTermination
 alias ProcessResult = nefor.contracts.ProcessResult
 

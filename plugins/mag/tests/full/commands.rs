@@ -331,6 +331,10 @@ fn an_exit_code_chooses_the_constructor_that_holds_the_result() {
         (code(3), "AlreadyThere"),
         (code(1), "Failed"),
         (ended("ProcessSignaled", json!({"signal": 3})), "Failed"),
+        (
+            ended("ProcessTimedOut", json!({"milliseconds": 5})),
+            "Failed",
+        ),
     ] {
         let host = Stage::new();
         host.start("run", &program);

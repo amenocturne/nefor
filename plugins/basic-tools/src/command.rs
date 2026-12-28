@@ -114,20 +114,19 @@ impl Command {
         );
         let stdout = stdout.map_err(process_io("reading stdout"))?;
         let stderr = stderr.map_err(process_io("reading stderr"))?;
-        match end? {
-            Ended::ByItself(status) => Ok(Some(json!({
-                "stdout": stdout, "stderr": stderr, "termination": termination(status),
-            }))),
-            Ended::Stopped(Stopped::Quit) => Ok(None),
+        let termination = match end? {
+            Ended::ByItself(status) => termination(status),
+            Ended::Stopped(Stopped::Quit) => return Ok(None),
             Ended::Stopped(Stopped::Cancelled) => {
-                Err(ToolError::ProcessCancelled { stdout, stderr })
+                return Err(ToolError::ProcessCancelled { stdout, stderr })
             }
-            Ended::Stopped(Stopped::TimedOut(timeout)) => Err(ToolError::ProcessTimeout {
-                timeout_ms: timeout.as_millis(),
-                stdout,
-                stderr,
-            }),
-        }
+            Ended::Stopped(Stopped::TimedOut(timeout)) => {
+                json!({"kind": "timeout", "milliseconds": timeout.as_millis()})
+            }
+        };
+        Ok(Some(json!({
+            "stdout": stdout, "stderr": stderr, "termination": termination,
+        })))
     }
 
     fn spawn(&self) -> Result<Child, ToolError> {

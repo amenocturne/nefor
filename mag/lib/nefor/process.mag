@@ -32,8 +32,8 @@ let exit: fn(Int, String) -> Exit = |code, constructor| =>
 //   type Checks = Passed(ProcessResult) | Failed(ProcessResult)
 //   script("checks", params) >>> by_exit_code<Checks>("verdict", [exit(0, "Passed")], "Failed")
 //
-// 'otherwise' is the constructor for every code that isn't listed and for a program
-// that a signal ended. Each constructor holds the whole ProcessResult.
+// 'otherwise' handles unlisted codes, signals and timeouts. Each constructor
+// holds the whole ProcessResult.
 let by_exit_code<O>: fn(String, List<Exit>, String) -> Node<ProcessResult, O> =
   |id, exits, otherwise| => {
     let problems = exit_problems(type_of<O>(), exits, otherwise)

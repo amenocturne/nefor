@@ -30,10 +30,10 @@ let command = exec("probe", ProcessExecParams {
 })
 compile_graph(command)
 "#;
-    apply_program(&program.replace("__ARGV__", &argv.to_string()))
+    apply_program(&program.replace("__ARGV__", &argv.to_string()), "auto")
 }
 
-fn apply_program(program: &str) -> (String, Vec<Value>) {
+fn apply_program(program: &str, mode: &str) -> (String, Vec<Value>) {
     let nefor = Nefor::new(
         &r#"
 local mock = require("libs.mock-provider")
@@ -60,7 +60,7 @@ end }
     );
     nefor.hook(TRACE);
     nefor.write("sample.txt", "haystack\n");
-    let seen = nefor.exec(&["--one-shot", "--json", "--permission-mode", "auto", "probe"]);
+    let seen = nefor.exec(&["--one-shot", "--json", "--permission-mode", mode, "probe"]);
     let answer = seen.answer();
     let events = nefor
         .read("trace.jsonl")
@@ -163,6 +163,43 @@ fn gate_approves_before_process_dispatch_and_a_nonzero_exit_is_a_result() {
     });
     assert_eq!(body(finished)["outputs"][0]["value"], result);
     assert_eq!(output["value"], result);
+}
+
+#[test]
+fn a_timeout_keeps_partial_output_and_the_results_of_parallel_commands() {
+    if deadline::supervise() {
+        return;
+    }
+    let program = r#"
+import nefor.{Node, ProcessExecParams, ProcessResult, ShellScriptParams, Timeout, compile_graph, exec, script, sequence}
+let step: fn(String, String) -> Node<Unit, ProcessResult> = |name, command| => script(name, ShellScriptParams {
+  script: command, cwd: ".", timeout: Timeout.Seconds(1),
+})
+compile_graph(sequence([
+  step("one", "printf ok"),
+  step("two", "exit 7"),
+  exec("slow", ProcessExecParams {
+    argv: ["/bin/sh", "-c", "printf partial; printf warning >&2; sleep 30"],
+    cwd: ".", timeout: Timeout.Seconds(1),
+  }),
+  step("four", "exit 124"),
+]))
+"#;
+    let (answer, _) = apply_program(program, "yolo");
+    let (_, result) = completed(&answer);
+    let exit = |code: i32| json!({"constructor":"ProcessExited", "value":{"code":code}});
+    assert_eq!(
+        result["value"],
+        json!([
+            {"stdout":"ok", "stderr":"", "termination":exit(0)},
+            {"stdout":"", "stderr":"", "termination":exit(7)},
+            {"stdout":"partial", "stderr":"warning",
+                "termination":{"constructor":"ProcessTimedOut", "value":{"milliseconds":1000}}},
+            {"stdout":"", "stderr":"", "termination":exit(124)}
+        ])
+    );
+    assert!(answer.contains("slow ×1 · timeout 1000ms ×1"), "{answer}");
+    assert!(answer.contains("four ×1 · exit 124 ×1"), "{answer}");
 }
 
 // Actions removes its waiter on cancellation. Replay the actual firing and

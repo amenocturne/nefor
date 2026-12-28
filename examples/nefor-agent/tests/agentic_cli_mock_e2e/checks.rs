@@ -47,8 +47,12 @@ end }
 /// Runs the workflow with these checks, and with a provider that is down at one of the
 /// attempts. Returns its result, and everything that the workflow had asked in the
 /// conversation of the agent by its last attempt.
-fn work_until(checks: &str, provider_down: Option<u32>) -> (Value, Vec<Value>) {
-    let program = CHAPTER
+fn work_until(
+    chapter: &str,
+    checks: &str,
+    provider_down: Option<u32>,
+) -> (Value, Vec<Value>, String) {
+    let program = chapter
         .split("```")
         .find_map(|fence| fence.strip_prefix("mag\nimport agents.{}"))
         .expect("the chapter has the workflow");
@@ -58,14 +62,15 @@ fn work_until(checks: &str, provider_down: Option<u32>) -> (Value, Vec<Value>) {
     let model = MODEL.replace("__PROVIDER_DOWN__", &provider_down);
     let nefor = Nefor::new(&model.replace("__PROGRAM__", &program));
     let seen = nefor.exec(&["--one-shot", "--json", "--permission-mode", "yolo", "go"]);
-    let (_, result) = completed(&seen.answer());
+    let answer = seen.answer();
+    let (_, result) = completed(&answer);
     let asked: Vec<Value> = serde_json::from_str(&nefor.read("asked.json")).unwrap();
     let value_of = |task: &Value| {
         let task: Value = serde_json::from_str(task.as_str().unwrap()).unwrap();
         task["value"].clone()
     };
     let asked = asked.iter().map(value_of).collect();
-    (result["value"].clone(), asked)
+    (result["value"].clone(), asked, answer)
 }
 
 #[test]
@@ -73,7 +78,15 @@ fn checks_that_fail_twice_send_the_agent_back_with_what_they_printed() {
     if deadline::supervise() {
         return;
     }
-    let (result, asked) = work_until("ls attempt-* | tail -1; test -e attempt-3.txt", None);
+    let (result, asked, answer) = work_until(
+        CHAPTER,
+        "ls attempt-* | tail -1; test -e attempt-3.txt",
+        None,
+    );
+    assert!(answer.contains("task ×3"), "{answer}");
+    assert!(answer.contains("checks ×3"), "{answer}");
+    assert!(answer.contains("Failed ×2, Passed ×1"), "{answer}");
+    assert!(answer.contains("retries ×2"), "{answer}");
     assert_eq!(result["constructor"], "Right", "{result}");
     assert_eq!(result["value"]["constructor"], "Done", "{result}");
     assert_eq!(result["value"]["value"]["stdout"], "attempt-3.txt\n");
@@ -87,11 +100,32 @@ fn checks_that_fail_twice_send_the_agent_back_with_what_they_printed() {
 }
 
 #[test]
+fn a_timed_out_check_can_be_retried_with_its_partial_output() {
+    if deadline::supervise() {
+        return;
+    }
+    let short = CHAPTER.replace("Timeout.Minutes(20)", "Timeout.Seconds(1)");
+    let checks =
+        "if ! test -e attempt-2.txt; then printf partial; printf warning >&2; sleep 30; fi";
+    let (result, asked, answer) = work_until(&short, checks, None);
+    assert_eq!(result["value"]["constructor"], "Done", "{result}");
+    assert_eq!(asked.len(), 2);
+    assert_eq!(
+        asked[1],
+        json!({"constructor":"ChecksFailed", "value":{"stdout":"partial", "stderr":"warning",
+            "termination":{"constructor":"ProcessTimedOut", "value":{"milliseconds":1000}}}})
+    );
+    assert!(answer.contains("timeout 1000ms ×1"), "{answer}");
+    assert!(answer.contains("Failed ×1, Passed ×1"), "{answer}");
+    assert!(answer.contains("retries ×1"), "{answer}");
+}
+
+#[test]
 fn checks_that_never_pass_end_the_workflow_after_the_last_retry() {
     if deadline::supervise() {
         return;
     }
-    let (result, asked) = work_until("echo broken >&2; exit 1", None);
+    let (result, asked, _) = work_until(CHAPTER, "echo broken >&2; exit 1", None);
     assert_eq!(result["constructor"], "Left", "{result}");
     assert_eq!(result["value"]["constructor"], "ChecksFailed");
     assert_eq!(result["value"]["value"]["stderr"], "broken\n");
@@ -103,7 +137,7 @@ fn an_agent_that_fails_ends_the_workflow_with_its_error() {
     if deadline::supervise() {
         return;
     }
-    let (result, asked) = work_until("echo broken >&2; exit 1", Some(2));
+    let (result, asked, _) = work_until(CHAPTER, "echo broken >&2; exit 1", Some(2));
     assert_eq!(result["constructor"], "Right", "{result}");
     assert_eq!(result["value"]["constructor"], "AgentFailed", "{result}");
     let error = result["value"]["value"].to_string();

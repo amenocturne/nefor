@@ -201,13 +201,15 @@ impl Stage {
         true
     }
 
-    /// The end of a command `{stdout, stderr, termination: {kind, code|signal}}`.
+    /// The end of a command `{stdout, stderr, termination: {kind, code|signal|milliseconds}}`.
     /// Whether the run still waited for it.
     pub(crate) fn finish_shell(&self, step: &Event, result: &Value) -> bool {
         let termination = &result["termination"];
         let (constructor, key) = match termination["kind"].as_str() {
             Some("code") => ("ProcessExited", "code"),
-            _ => ("ProcessSignaled", "signal"),
+            Some("signal") => ("ProcessSignaled", "signal"),
+            Some("timeout") => ("ProcessTimedOut", "milliseconds"),
+            _ => panic!("unknown process termination: {termination}"),
         };
         let value = json!({
             "stdout": result["stdout"], "stderr": result["stderr"],

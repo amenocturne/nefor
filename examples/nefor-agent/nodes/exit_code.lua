@@ -2,7 +2,7 @@
 -- exit codes, each with a constructor of an enum. The result of the program goes on
 -- inside the one that fits, and edges choose their way by it.
 --
--- A program that a signal ended has no exit code and gets the constructor for the rest.
+-- Signals and timeouts have no exit code and get the constructor for the rest.
 local node = require("nodes.node")
 
 local function constructor_for(termination, params)

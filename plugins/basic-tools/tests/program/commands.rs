@@ -23,6 +23,11 @@ fn ended(stdout: &str, stderr: &str, code: i32) -> Value {
     json!({"stdout": stdout, "stderr": stderr, "termination": {"kind": "code", "code": code}})
 }
 
+fn timed_out(stdout: &str, stderr: &str, milliseconds: u64) -> Value {
+    json!({"stdout": stdout, "stderr": stderr,
+        "termination": {"kind": "timeout", "milliseconds": milliseconds}})
+}
+
 #[test]
 fn a_program_gets_its_arguments_as_they_are_and_its_failure_is_a_result() {
     let mut program = Program::start();
@@ -227,7 +232,7 @@ const SLEEP_IN_ITS_OWN_GROUP: &str = "LC_ALL=C perl -e 'setpgrp or die $!; exec 
 fn what_has_left_the_group_does_not_hold_up_the_end_of_a_stopped_command() {
     let mut program = Program::start();
     let script = format!("{SLEEP_IN_ITS_OWN_GROUP} & printf a; sleep 60");
-    for (timeout_ms, how) in [(0, "cancelled"), (2000, "timed out after 2000ms")] {
+    for timeout_ms in [0, 2000] {
         program.start_script("1", &script, timeout_ms);
         wait_for("the command", || program.folder.get("pid"));
         let sleeping = program.folder.text("pid");
@@ -236,10 +241,16 @@ fn what_has_left_the_group_does_not_hold_up_the_end_of_a_stopped_command() {
                 program.hear().filter(|line| line["text"] == "a")
             });
             program.cancel("1");
+            assert_eq!(
+                program.hear_answer("1").unwrap_err(),
+                r#"process cancelled; partial stdout: "a"; partial stderr: """#
+            );
+        } else {
+            assert_eq!(
+                program.hear_answer("1").unwrap(),
+                timed_out("a", "", timeout_ms)
+            );
         }
-        let error = program.hear_answer("1").unwrap_err();
-        let expected = format!("process {how}; partial stdout: \"a\"; partial stderr: \"\"");
-        assert_eq!(error, expected);
         assert!(is_alive(&sleeping), "it is on its own");
         Command::new("kill").arg(sleeping.trim()).status().unwrap();
         program.folder.rm("pid");
@@ -265,9 +276,7 @@ fn start_endless(program: &mut Program, id: &str, script: &str, timeout_ms: u64)
     program.start_script(id, &script, timeout_ms);
 }
 
-fn check_stopped(program: &Program, id: &str, how: &str, stdout: &str, error: &str) {
-    let expected = format!("process {how}; partial stdout: {stdout:?}; partial stderr: \"b\"");
-    assert_eq!(error, expected);
+fn check_stopped(program: &Program, id: &str) {
     for pid in program
         .folder
         .text(&format!("{id}.pids"))
@@ -286,7 +295,11 @@ fn a_cancelled_command_ends_with_all_it_has_started_and_keeps_what_it_printed() 
         wait_for("the command", || program.folder.get(&format!("{id}.pids")));
         program.cancel(&id);
         let error = program.hear_answer(&id).unwrap_err();
-        check_stopped(&program, &id, "cancelled", stdout, &error);
+        assert_eq!(
+            error,
+            format!("process cancelled; partial stdout: {stdout:?}; partial stderr: \"b\"")
+        );
+        check_stopped(&program, &id);
         // It is over, so there is nothing to stop.
         program.cancel(&id);
     }
@@ -309,8 +322,8 @@ fn a_command_that_runs_too_long_is_stopped_in_the_same_way() {
         }
         let id = line["id"].as_str().unwrap();
         let stdout = ENDLESS[id.parse::<usize>().unwrap()].1;
-        let error = line["error"].as_str().unwrap();
-        check_stopped(&program, id, "timed out after 5000ms", stdout, error);
+        assert_eq!(line["output"], timed_out(stdout, "b", 5000));
+        check_stopped(&program, id);
         stopped += 1;
     }
 }

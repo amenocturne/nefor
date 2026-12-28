@@ -35,12 +35,6 @@ pub(crate) enum ToolError {
         doing: &'static str,
         message: String,
     },
-    #[error("process timed out after {timeout_ms}ms; partial stdout: {stdout:?}; partial stderr: {stderr:?}")]
-    ProcessTimeout {
-        timeout_ms: u128,
-        stdout: String,
-        stderr: String,
-    },
     #[error("process cancelled; partial stdout: {stdout:?}; partial stderr: {stderr:?}")]
     ProcessCancelled { stdout: String, stderr: String },
 }

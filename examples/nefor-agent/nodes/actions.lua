@@ -7,12 +7,19 @@ local action = require("nefor.action_protocol")
 local node = require("nodes.node")
 
 -- A program that fails still has a result. What it means is the workflow's call.
+local function termination(ended)
+  if ended.kind == "code" then return { constructor = "ProcessExited", value = { code = ended.code } } end
+  if ended.kind == "signal" then return { constructor = "ProcessSignaled", value = { signal = ended.signal } } end
+  if ended.kind == "timeout" then
+    return { constructor = "ProcessTimedOut", value = { milliseconds = ended.milliseconds } }
+  end
+  error("unknown process termination: " .. tostring(ended.kind))
+end
+
 local function process_result(output)
-  local ended = output.termination
   return {
     stdout = output.stdout, stderr = output.stderr,
-    termination = ended.kind == "code" and { constructor = "ProcessExited", value = { code = ended.code } }
-      or { constructor = "ProcessSignaled", value = { signal = ended.signal } },
+    termination = termination(output.termination),
   }
 end
 

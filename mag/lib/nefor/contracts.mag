@@ -50,10 +50,15 @@ type ProcessExited {code: Int}
 // A command that was ended by a signal.
 type ProcessSignaled {signal: Int}
 
-type ProcessTermination = ProcessExited(ProcessExited) | ProcessSignaled(ProcessSignaled)
+// The configured limit that stopped the command.
+type ProcessTimedOut {milliseconds: Int}
 
-// What a command produced. A non-zero exit code is still a ProcessResult, not
-// a failure of the workflow.
+type ProcessTermination =
+  | ProcessExited(ProcessExited)
+  | ProcessSignaled(ProcessSignaled)
+  | ProcessTimedOut(ProcessTimedOut)
+
+// Includes what the command printed before a timeout or non-zero exit.
 type ProcessResult {stdout: String, stderr: String, termination: ProcessTermination}
 
 let no_identifier: fn() -> OptionalIdentifier = | | =>
