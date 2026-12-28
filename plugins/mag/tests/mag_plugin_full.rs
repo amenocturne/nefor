@@ -19,6 +19,8 @@ mod derive;
 mod graphs;
 #[path = "full/models.rs"]
 mod models;
+#[path = "full/origins.rs"]
+mod origins;
 #[path = "support/runs.rs"]
 mod runs;
 #[path = "full/taken.rs"]

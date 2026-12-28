@@ -1,0 +1,34 @@
+// Give the first occurrence of each record a node. Later references share
+// that node. Nothing about the caller's record is specific to Nefor.
+import nefor.graph.{Node}
+import nefor.basics.{is_empty}
+
+type Entry<P, I, O> {value: P, node: Node<I, O>}
+type Plan<P, I, O> {
+  nodes: List<Node<I, O>>,
+  resolve: fn(P) -> Node<I, O>,
+}
+
+let materialize<P, I, O>: fn(String, fn(String, P) -> Node<I, O>, List<P>) -> Plan<P, I, O> =
+  |prefix, make, values| => {
+    let matching: fn(List<Entry<P, I, O>>, P) -> List<Entry<P, I, O>> = |seen, value| =>
+      filter(|entry| => same_origin(entry.value, value), seen)
+
+    let add: fn(List<Entry<P, I, O>>, P) -> List<Entry<P, I, O>> = |seen, value| => {
+      let found = matching(seen, value)
+      let entry = if is_empty(found) then Entry<P, I, O> {
+        value: value,
+        node: make(str(prefix, "-", count(seen)), value),
+      } else first(found)
+      concat(seen, [entry])
+    }
+
+    let entries = fold(add, [], values)
+    Plan<P, I, O> {
+      nodes: map(|entry| => entry.node, entries),
+      resolve: |value| => {
+        let found = matching(entries, value)
+        if is_empty(found) then fail([str("no such record in ", prefix)]) else first(found).node
+      },
+    }
+  }

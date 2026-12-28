@@ -269,6 +269,17 @@ async fn shipped_mag_corpus_compiles_with_runtime_contracts() {
     // The preview fixture returns just a list of lines. The example workflows
     // include an executable and are loaded by the plugin below.
     let preview = root.join("plugins/mag/tests/fixtures/preview");
+    // The origins experiment compiles these separately with a MAG CLI that
+    // supplies same_origin. No shipped modules depend on this experiment.
+    let experiment = [
+        "lib/origins.mag",
+        "lib/investigation.mag",
+        "edits.mag",
+        "mapped.mag",
+        "replace.mag",
+        "shared-b.mag",
+    ]
+    .map(|name| root.join("plugins/mag/tests/fixtures/origins").join(name));
     let offline_files = mag_files(&preview);
     for path in &offline_files {
         let source = fs::read_to_string(path).unwrap();
@@ -296,11 +307,11 @@ async fn shipped_mag_corpus_compiles_with_runtime_contracts() {
     for entry in fs::read_dir(root.join("plugins")).expect("plugin directories") {
         let tests = entry.expect("plugin directory").path().join("tests");
         if tests.is_dir() {
-            test_programs.extend(
-                mag_files(&tests)
-                    .into_iter()
-                    .filter(|path| !path.starts_with(&fixture_root) && !path.starts_with(&preview)),
-            );
+            test_programs.extend(mag_files(&tests).into_iter().filter(|path| {
+                !path.starts_with(&fixture_root)
+                    && !path.starts_with(&preview)
+                    && !experiment.contains(path)
+            }));
         }
     }
     let entrypoints = all_mag
@@ -317,6 +328,7 @@ async fn shipped_mag_corpus_compiles_with_runtime_contracts() {
         .iter()
         .filter(|path| {
             !libraries.contains(path)
+                && !experiment.contains(path)
                 && !offline_files.contains(path)
                 && !config_libraries.contains(path)
                 && !fixtures.contains(path)

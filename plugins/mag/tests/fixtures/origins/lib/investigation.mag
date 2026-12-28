@@ -1,0 +1,10 @@
+import nefor.{Node, ProcessResult, ShellScriptParams, Timeout, script}
+
+type Investigation {params: ShellScriptParams}
+let investigate: fn(ShellScriptParams) -> Investigation = |params| => Investigation {params: params}
+
+let run: fn(String, Investigation) -> Node<Unit, ProcessResult> = |id, work| =>
+  script(id, work.params)
+
+let command: fn(String) -> ShellScriptParams = |text| =>
+  ShellScriptParams {script: text, cwd: ".", timeout: Timeout.Seconds(5)}

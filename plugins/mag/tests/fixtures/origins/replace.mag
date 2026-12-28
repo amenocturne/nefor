@@ -1,0 +1,17 @@
+import investigation.{Investigation, command, investigate, run}
+import nefor.{ShellScriptParams, compile_graph, sequence}
+import nefor.lens.{&, @~, Lens}
+import origins.{materialize}
+
+let params = Lens<Investigation, ShellScriptParams> {
+  get: |item| => item.params,
+  set: |item, value| => assoc(item, "params", value),
+}
+let original = investigate(command("uuidgen"))
+let plan = materialize("inspect", run, [
+  original,
+  original & (params @~ original.params),
+  original & (params @~ command("uuidgen")),
+  original & (params @~ command("uuidgen")),
+])
+compile_graph(sequence(plan.nodes))

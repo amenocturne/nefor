@@ -22,7 +22,7 @@ fn program(expression: &str) -> Value {
 }
 
 /// Runs the harmless command that a step asks for, and answers the step with its end.
-fn run_command(host: &Stage, step: &Event) {
+pub(super) fn run_command(host: &Stage, step: &Event) {
     let params = &step["params"];
     let output = std::process::Command::new("/bin/sh")
         .arg("-c")

@@ -1,0 +1,11 @@
+import investigation.{command, investigate, run}
+import nefor.{&&&, compile_graph, sequence}
+import origins.{materialize}
+
+let params = command("uuidgen")
+let b = investigate(params)
+let investigations = map(|p| => investigate(p), [params, params])
+let references = map(|p| => b, [params, params])
+
+let plan = materialize("inspect", run, concat(investigations, references))
+compile_graph(sequence(map(plan.resolve, investigations)) &&& sequence(map(plan.resolve, references)))

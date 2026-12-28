@@ -1,0 +1,67 @@
+// One worker fills both roles. Which parts still refer to the same values
+// after changing how the first role works?
+import nefor.lens.{Lens, %, ^@, @~, %~, &}
+
+type Mode = Slow | Fast
+type LlmConfig {model: String, mode: Mode}
+type Tools {can_write: Bool}
+type Worker {llm: LlmConfig, tools: Tools}
+type Workflow {worker: Worker, reviewer: Worker}
+
+let make: fn(String) -> Worker = |name| => Worker {
+  llm: LlmConfig {model: name, mode: Mode.Slow},
+  tools: Tools {can_write: false},
+}
+let worker = Lens<Workflow, Worker> {
+  get: |g| => g.worker,
+  set: |g, w| => assoc(g, "worker", w),
+}
+let llm = Lens<Worker, LlmConfig> {
+  get: |w| => w.llm,
+  set: |w, c| => assoc(w, "llm", c),
+}
+let mode = Lens<LlmConfig, Mode> {
+  get: |c| => c.mode,
+  set: |c, m| => assoc(c, "mode", m),
+}
+let speed = worker % llm % mode
+let shared = make("astra")
+let original = Workflow {worker: shared, reviewer: shared}
+let quick = original & (speed @~ Mode.Fast)
+let unchanged = original & (speed @~ Mode.Slow)
+let rebuilt = original & (worker % llm %~ |c| => assoc(c, "model", str(c.model, "")))
+let restored = quick & (speed @~ Mode.Slow)
+let replacement = make("astra")
+let split = original & (worker @~ replacement)
+
+// Equal inputs to a function can construct new workers or return a shared one.
+let each<A, B>: fn(fn(A) -> B, List<A>) -> List<B> = |f, xs| =>
+  fold(|out, x| => concat(out, [f(x)]), ([]: List<B>), xs)
+let made = each(make, ["astra", "astra"])
+let kept = each(|_| => shared, ["astra", "astra"])
+let same_pair: fn(List<Worker>) -> Bool = |xs| => same_origin(first(xs), first(remove_at(xs, 0)))
+let all: fn(List<Bool>) -> Bool = |xs| => fold(|ok, x| => if x then ok else false, true, xs)
+
+artifact {
+  mode: quick ^@ speed,
+  changed_path: all([
+    not(same_origin(quick, original)),
+    not(same_origin(quick.worker, shared)),
+    not(same_origin(quick.worker.llm, shared.llm)),
+  ]),
+  untouched: all([same_origin(quick.reviewer, shared), same_origin(quick.worker.tools, shared.tools)]),
+  same_mode: same_origin(unchanged, original),
+  same_model: same_origin(rebuilt, original),
+  undo: all([
+    (=)(restored, original), not(same_origin(restored, original)),
+    not(same_origin(restored.worker, shared)), same_origin(restored.reviewer, shared),
+  ]),
+  split: all([
+    (=)(split, original), not(same_origin(split, original)),
+    not(same_origin(split.worker, split.reviewer)),
+    same_origin(split.worker, replacement), same_origin(split.reviewer, shared),
+  ]),
+  returned: same_origin(original ^@ worker, shared),
+  fresh_calls: all([(=)(made, kept), not(same_pair(made))]),
+  shared_calls: all([same_pair(kept), same_origin(first(kept), shared)]),
+}
