@@ -106,6 +106,33 @@ compile_graph(items >>> traverse("work", worker))
 }
 
 #[test]
+fn one_item_starts_a_shared_worker_once_and_fills_both_results() {
+    let host = mag();
+    let graph = compile(
+        r#"
+import nefor.{>>>, DynamicList, Node, compile_graph, node_named, sequence, source, traverse}
+import nefor.graph.{single}
+let worker: Node<Int, String> =
+  single("worker", "nefor.factory.stub", [], (), "stub.In", "stub.Out")
+let pair = sequence([node_named("a", worker), node_named("b", worker)])
+let plan = source("plan", DynamicList<Int> {items: [1, 2]})
+compile_graph(plan >>> traverse("items", pair))
+"#,
+    )
+    .unwrap();
+    host.start("shared", &graph);
+    let steps = fired(&host);
+    assert_eq!(steps.len(), 2);
+    for step in steps {
+        host.done(&answer(&step, "stub.Out", json!(step["input"].to_string())));
+    }
+    assert_eq!(
+        host.result("shared")["value"],
+        json!({"items":[["1","1"],["2","2"]]})
+    );
+}
+
+#[test]
 fn the_worker_input_cannot_target_an_actor_in_the_enclosing_program() {
     let host = mag();
     let mut program = grouping();

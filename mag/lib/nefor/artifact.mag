@@ -1,9 +1,10 @@
 // The end of a workflow program: its graph, checked and written as the artifact
 // that a run is started with.
-import nefor.basics.{is_empty}
+import nefor.basics.{distinct, is_empty}
 import nefor.graph.{Actor, Graph, Node, edge, graph as graph_of, output}
-import nefor.graph.check.{first_found, graph_problems, unreachable_problems, wiring_problems}
-import nefor.graph.flat.{flat}
+import nefor.graph.check.{conflicts, first_found, graph_problems, unreachable_problems, wiring_problems}
+import nefor.graph.flat.{FlatGraph, flat, start_messages}
+import nefor.graph.scope.{at, moves, shared}
 import nefor.graph.steps.{with_paths}
 import nefor.mag.{
   BoundaryLeaf, Flow, Message, Program, ProgramActor, ProgramEnvelope, Route, StoredBoundary
@@ -20,10 +21,11 @@ let workflow_program<O>: fn(Node<Unit, O>) -> ProgramEnvelope = |workflow| => {
 let compile: fn(Graph) -> Artifact = |built| => artifact(checked_program(built))
 
 let checked_program: fn(Graph) -> ProgramEnvelope = |built| => {
-  let graph = flat(sound(graph_problems(built), built))
+  let graph = resolve(flat(sound(graph_problems(built), built)))
+  let messages = start_messages(graph.starts, graph.given)
   let starts = map(
     |message| => BoundaryLeaf {port: message.to, steps: message.transforms},
-    graph.messages,
+    messages,
   )
   let problems = first_found([
     |_| => unreachable_problems(built),
@@ -36,11 +38,31 @@ let checked_program: fn(Graph) -> ProgramEnvelope = |built| => {
     program: Program {
       actors: map(program_actor, checked.actors),
       routes: map(program_route, checked.routes),
-      messages: map(program_message, checked.messages),
+      messages: map(program_message, messages),
       operations: checked.operations,
       nodes: checked.nodes,
       result: result_of(checked.result),
     },
+  }
+}
+
+// Once all uses are known, move shared actors and all references together.
+let resolve: fn(FlatGraph) -> FlatGraph = |placed| => {
+  let changes = moves(placed.actors, placed.nodes)
+  if is_empty(changes) then placed else {
+    let p = shared(changes)
+    let actors = map(p.actor, placed.actors)
+    let nodes = p.nodes(placed.nodes)
+    let operations = map(p.operation, placed.operations)
+    sound(conflicts(actors, operations, nodes), FlatGraph {
+      actors: distinct(actors),
+      routes: distinct(map(p.route, placed.routes)),
+      starts: map(|leaf| => assoc(leaf, "port", p.port(leaf.port)), placed.starts),
+      given: map(p.port, placed.given),
+      operations: distinct(operations),
+      nodes: nodes,
+      result: at(p.port, placed.result),
+    })
   }
 }
 
@@ -49,11 +71,11 @@ let sound<T>: fn(List<String>, T) -> T = |problems, value| =>
 
 let program_actor: fn(Actor) -> ProgramActor = |actor| => ProgramActor {
   id: actor.id,
-  factory: actor.factory,
-  type_arguments: actor.type_arguments,
+  factory: actor.declaration.factory,
+  type_arguments: actor.declaration.type_arguments,
   input: actor.input,
   outputs: actor.outputs,
-  params: actor.params,
+  params: actor.declaration.params,
 }
 
 let program_route: fn(Route) -> Route = |route| =>

@@ -13,9 +13,10 @@ import nefor.graph.steps.{slot_of_list, slot_of_pair}
 import nefor.mag.{Transform}
 import nefor.node.{grouped, project, side_by_side}
 
-// A step that consumes an I and produces an O. Opaque: build nodes with the
-// functions of the nefor modules and combine them here; never read or
-// construct its fields.
+// A step that consumes an I and produces an O. Reusing the node shares its actors,
+// even across named groups. Its internal fields describe occurrences, so .actors
+// can list one actor twice. Import nefor.artifact.{} and inspect
+// nefor.artifact.workflow_program(workflow).program.actors for the actual actors.
 alias Node<I, O> = nefor.graph.Node<I, O>
 
 // Ends a program: turns the finished workflow into the artifact that is run.
@@ -115,7 +116,7 @@ let sequence<I, O>: fn(List<Node<I, O>>) -> Node<I, List<O>> = |nodes| =>
     side_by_side(id, indexed_map(filling, nodes))
   }
 
-// A reusable instance with local actor names and its own expandable step.
+// Scope fresh declarations and group the steps. References keep sharing their actors.
 let node_named<I, O>: fn(String, Node<I, O>) -> Node<I, O> = |id, node| =>
   nefor.node.named(id, node)
 

@@ -86,15 +86,7 @@ impl Trial {
             .contains("reviewer"));
         let prompt = request["messages"][0]["content"].as_str().unwrap();
         assert!(prompt.contains(self.answers.last().unwrap()));
-        let path = prompt
-            .lines()
-            .map(|line| std::path::Path::new(line.trim()))
-            .find(|path| path.ends_with("answer.json"))
-            .unwrap();
-        assert!(path.starts_with(self.host.data.path().join("review")));
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, verdict.to_string()).unwrap();
-        self.host.say(&request, "Review complete");
+        answer_review(&self.host, &request, verdict);
     }
 
     fn check(&self, code: u32, stderr: &str) -> Value {
@@ -115,6 +107,19 @@ impl Trial {
         assert!(extra.is_empty(), "unexpected requests: {extra:?}");
         assert_eq!(self.host.result("review")["value"], report);
     }
+}
+
+fn answer_review(host: &Stage, request: &Event, verdict: Value) {
+    let prompt = request["messages"][0]["content"].as_str().unwrap();
+    let path = prompt
+        .lines()
+        .map(|line| std::path::Path::new(line.trim()))
+        .find(|path| path.ends_with("answer.json"))
+        .unwrap();
+    assert!(path.starts_with(host.data.path().join("review")));
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, verdict.to_string()).unwrap();
+    host.say(request, "Review complete");
 }
 
 fn task() -> Value {
@@ -331,4 +336,60 @@ fn a_replacement_reviewer_can_approve_a_shorter_check() {
         "constructor":"Done",
         "value":{"stdout":"ok", "stderr":"", "termination":{"constructor":"ProcessExited","value":{"code":0}}}
     }));
+}
+
+#[test]
+fn independent_review_runs_keep_their_own_conversations_and_results() {
+    let graph = compile(
+        r#"
+import nefor.{compile_graph, sequence, node_named}
+import review.inferred.{run}
+import review.steps.{example}
+compile_graph(sequence(map(|id| => node_named(id, run(example)), ["a", "b"])))
+"#,
+    )
+    .unwrap();
+    let host = Stage::new();
+    host.execute("test", "review", &graph, json!({
+        "model_snapshot": {"profiles": {"current": {"provider":"mock-provider", "model":"mock-model"}}}
+    })).unwrap();
+    let requests = |kind: &str| {
+        let mut events: Vec<_> = host
+            .drain()
+            .into_iter()
+            .filter(|e| e["kind"] == kind)
+            .collect();
+        assert_eq!(events.len(), 2, "{kind}");
+        if kind == ASKED {
+            events.sort_by_key(|e| e["conversation_id"].to_string());
+            assert_ne!(events[0]["conversation_id"], events[1]["conversation_id"]);
+        }
+        events
+    };
+    let implementers = requests(ASKED);
+    host.say(&implementers[1], "second patch");
+    host.say(&implementers[0], "first patch");
+    let reviewers = requests(ASKED);
+    for (reviewer, expected) in reviewers.iter().zip(["first patch", "second patch"]) {
+        let prompt = reviewer["messages"][0]["content"].as_str().unwrap();
+        assert!(prompt.contains(expected), "{prompt}");
+        answer_review(
+            &host,
+            reviewer,
+            json!({"constructor":"Approved","value":null}),
+        );
+    }
+    for step in requests(SHELL).iter().rev() {
+        let id = step["node_id"].as_str().unwrap();
+        assert!(host.finish_shell(
+            step,
+            &json!({
+                "stdout":id, "stderr":"", "termination":{"kind":"code","code":0}
+            })
+        ));
+    }
+    host.drain();
+    let reports = host.result("review")["value"].clone();
+    assert_eq!(reports[0]["value"]["stdout"], "a/work/test/checks");
+    assert_eq!(reports[1]["value"]["stdout"], "b/work/test/checks");
 }

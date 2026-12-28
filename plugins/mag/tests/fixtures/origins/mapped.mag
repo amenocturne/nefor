@@ -1,11 +1,9 @@
-import investigation.{command, investigate, run}
-import nefor.{&&&, compile_graph, sequence}
-import origins.{materialize}
+import investigation.{command}
+import nefor.{&&&, compile_graph, node_named, script, sequence}
 
 let params = command("uuidgen")
-let b = investigate(params)
-let investigations = map(|p| => investigate(p), [params, params])
+let b = script("b", params)
+let investigations = map(|id| => node_named(id, script("scan", params)), ["a", "c"])
 let references = map(|p| => b, [params, params])
 
-let plan = materialize("inspect", run, concat(investigations, references))
-compile_graph(sequence(map(plan.resolve, investigations)) &&& sequence(map(plan.resolve, references)))
+compile_graph(sequence(investigations) &&& sequence(references))

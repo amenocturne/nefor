@@ -1,20 +1,17 @@
 import agents.{AgentConfig, agent}
 import core.types.{Result}
-import investigation.{command, investigate, run}
-import nefor.{&&&, >>>, AgentError, Node, ProcessResult, TextAnswer, compile_graph, node_named, read_only_tools}
-import origins.{materialize}
+import investigation.{command}
+import nefor.{&&&, >>>, AgentError, Node, ProcessResult, TextAnswer, compile_graph, node_named, read_only_tools, script}
 
-let a = investigate(command("printf A"))
-let b = investigate(command("printf B"))
-let c = investigate(command("printf C"))
-let plan = materialize("inspect", run, [a, b, c])
+let a = script("a", command("printf A"))
+let b = script("b", command("printf B"))
+let c = script("c", command("printf C"))
 
-let compare: fn(String) -> Node<(ProcessResult, ProcessResult), Result<AgentError, TextAnswer>> =
-  |id| => node_named(id, agent("compare", AgentConfig {
+let compare: fn() -> Node<(ProcessResult, ProcessResult), Result<AgentError, TextAnswer>> =
+  | | => agent("compare", AgentConfig {
     system: "Compare the two outputs.", toolset: read_only_tools,
-  }))
+  })
 
-// Scope the two consumers. Naming the entire pairs would also scope their inputs.
-let ab = (plan.resolve(a) &&& plan.resolve(b)) >>> compare("ab")
-let bc = (plan.resolve(b) &&& plan.resolve(c)) >>> compare("bc")
+let ab = node_named("ab", (a &&& b) >>> compare())
+let bc = node_named("bc", (b &&& c) >>> compare())
 compile_graph(ab &&& bc)

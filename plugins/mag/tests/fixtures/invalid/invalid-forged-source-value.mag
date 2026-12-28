@@ -1,21 +1,15 @@
 import nefor.artifact.{}
 import nefor.graph.{}
 
-// Actor parameter storage is compiler-packed. An ordinary named value cannot
-// forge the private existential package even when every other actor field is copied.
+// An ordinary record cannot forge the compiler's packed actor parameters.
 type ForgedParams {value: Int}
 let legitimate = nefor.graph.source("start", "valid")
 let original = first(legitimate.actors)
-let forged_actor = nefor.graph.Actor {
-  id: original.id,
-  factory: original.factory,
-  type_arguments: original.type_arguments,
+let forged = nefor.graph.Declaration {
+  name: original.declaration.name,
+  factory: original.declaration.factory,
+  type_arguments: original.declaration.type_arguments,
   params: ForgedParams {value: 42},
-  input: original.input,
-  outputs: original.outputs,
-  toolset: original.toolset,
-  fed_by_host: original.fed_by_host,
-  actor_params: original.actor_params,
 }
-let forged = nefor.graph.node("start", [forged_actor], [], legitimate.input, legitimate.output)
-nefor.artifact.compile_graph(forged)
+let actor = assoc(original, "declaration", forged)
+nefor.artifact.compile_graph(nefor.graph.node("start", [actor], [], legitimate.input, legitimate.output))

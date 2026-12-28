@@ -3,7 +3,7 @@
 import nefor.basics.{type_of}
 import nefor.graph.{
   Node, Port, StoredNode, boundary, connect, logical_node, passing, port_of, pure,
-  segment, store_node, toward
+  store_node, toward
 }
 import nefor.graph.scope.{scoped}
 import nefor.graph.steps as steps
@@ -60,9 +60,9 @@ let pack_adt<T, O>: fn(String, String) -> Node<T, O> = |id, constructor| =>
 let unpack_adt<I, T>: fn(String, String) -> Node<I, T> = |id, constructor| =>
   pure(id, [steps.unpack_as(type_of<I>(), constructor)])
 
-// An explicitly named instance owns the actors inside it.
+// A name scopes local declarations. The same declaration can occur in several scopes.
 let named<I, O>: fn(String, Node<I, O>) -> Node<I, O> = |name, value| =>
-  grouped(name, scoped(segment(name), value))
+  grouped(name, scoped(name, value))
 
 // ---- The tree of steps that a person sees ----
 

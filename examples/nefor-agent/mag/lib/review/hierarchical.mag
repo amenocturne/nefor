@@ -9,15 +9,15 @@ import review.steps.{
 
 // Inside the script step the order matters. Each adjacent pair must agree.
 let checks: fn(Job) -> Node<Reviewed.Approved, Checked> = |job| =>
-  chain<Reviewed.Approved, Checked>("test", command(job) + verdict + outcome)
+  chain<Reviewed.Approved, Checked>("test", command(job) + verdict() + outcome)
 
 type Verdict = Revise(Feedback) | Finish(Report)
 let verify: fn(Job) -> Node<TextAnswer, Verdict> = |job| => derive<TextAnswer, Verdict>(
-  "verify", reviewer + checks(job) + wrap<Feedback, Verdict>("Revise") + wrap<Report, Verdict>("Finish"),
+  "verify", reviewer() + checks(job) + wrap<Feedback, Verdict>("Revise") + wrap<Report, Verdict>("Finish"),
 )
 
 let run: fn(Job) -> Node<Unit, Report> = |job| => derive<Unit, Report>(
-  "work", user(job) + implementer + verify(job) + retry(job.retries),
+  "work", user(job) + implementer() + verify(job) + retry(job.retries),
 )
 
 let workflow = run(example)

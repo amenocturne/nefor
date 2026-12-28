@@ -86,7 +86,7 @@ fn two_comparisons_share_one_command() {
     }
     calls.sort();
     comparisons.sort();
-    assert_eq!(calls, ["inspect-0", "inspect-1", "inspect-2"]);
+    assert_eq!(calls, ["ab/a", "b", "bc/c"]);
     assert_eq!(comparisons, ["AB", "BC"]);
     let result = stage.result("compare");
     assert_eq!(
@@ -123,7 +123,7 @@ fn check_outputs(a: &Value, b: &Value, c: &Value, d: &Value) {
 #[test]
 #[ignore = "requires MAG_EXPERIMENT with same_origin"]
 fn map_distinguishes_fresh_values_from_a_capture() {
-    let result = run_uuids("mapped.mag", &["inspect-0", "inspect-1", "inspect-2"]);
+    let result = run_uuids("mapped.mag", &["a/scan", "b", "c/scan"]);
     check_outputs(&result[0][0], &result[0][1], &result[1][0], &result[1][1]);
 }
 

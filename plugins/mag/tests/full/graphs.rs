@@ -71,9 +71,9 @@ fn an_instance_scopes_even_a_fixed_name_without_changing_labels_or_values() {
     let graph = compile(
         r#"
 import nefor.{compile_graph, node_named, rename, sequence, source}
-let fixed = node_named("job", source("scan", "scan"))
-let left = rename("first", node_named("a", fixed))
-let right = node_named("b", fixed)
+let fixed = | | => node_named("job", source("scan", "scan"))
+let left = rename("first", node_named("a", fixed()))
+let right = node_named("b", fixed())
 compile_graph(sequence([left, right, source("a/job/scan", "a/job/scan")]))
 "#,
     )
@@ -92,6 +92,106 @@ compile_graph(sequence([left, right, source("a/job/scan", "a/job/scan")]))
         host.result("copies")["value"],
         json!(["scan", "scan", "a/job/scan"])
     );
+}
+
+#[test]
+fn same_name_and_contents_do_not_make_a_reference() {
+    for source in [
+        r#"import nefor.{&&&, compile_graph, source}
+compile_graph(source("b", 7) &&& source("b", 7))"#,
+        r#"import nefor.{source}
+import nefor.graph.{edge, graph, output}
+import nefor.artifact.{compile}
+let result = output<Int>("out")
+compile(graph([edge(source("b", 7), result), edge(source("b", 7), result)]))"#,
+    ] {
+        let problem = compile(source).unwrap_err();
+        assert!(
+            problem.contains("was constructed more than once"),
+            "{problem}"
+        );
+    }
+}
+
+#[test]
+fn a_shared_subgraph_keeps_the_scopes_inside_and_around_it() {
+    let host = mag();
+    let graph = compile(
+        r#"
+import nefor.{compile_graph, node_named, sequence, source}
+let fixed = node_named("job", source("scan", "scan"))
+let copies = sequence([node_named("a", fixed), node_named("b", fixed)])
+compile_graph(node_named("outer", copies))
+"#,
+    )
+    .unwrap();
+    let actors = part(&graph, "actors");
+    assert_eq!(actors.len(), 1);
+    assert_eq!(actors[0]["id"], "outer/job/scan");
+    host.start("copies", &graph);
+    assert_eq!(host.result("copies")["value"], json!(["scan", "scan"]));
+}
+
+#[test]
+fn separate_inputs_to_one_actor_are_still_separate_routes() {
+    let graph = compile(
+        r#"
+import nefor.{&&&, >>>, compile_graph, node_named, source}
+import nefor.graph.{single}
+let b = single<String, Int, Int>("b", "test.stub", [], "value", "in", "out")
+let left = node_named("left", source("input", 1) >>> b)
+let right = node_named("right", source("input", 2) >>> b)
+compile_graph(left &&& right)
+"#,
+    )
+    .unwrap();
+    let routes = part(&graph, "routes");
+    assert_eq!(routes.len(), 2);
+    assert_ne!(routes[0]["from"], routes[1]["from"]);
+    for route in routes {
+        assert_eq!(route["to"]["endpoint"]["value"]["id"], "b");
+    }
+}
+
+#[test]
+fn two_display_groups_can_use_the_same_source() {
+    let host = mag();
+    let graph = compile(
+        r#"
+import nefor.{&&&, compile_graph, fanout, source}
+let b = source("b", 2)
+let left = fanout("ab", source("a", 1), b)
+let right = fanout("bc", b, source("c", 3))
+compile_graph(left &&& right)
+"#,
+    )
+    .unwrap();
+    host.start("overlap", &graph);
+    assert_eq!(host.result("overlap")["value"], json!([[1, 2], [2, 3]]));
+}
+
+#[test]
+fn an_incoming_edge_on_one_alias_prevents_another_starting_early() {
+    let graph = compile(
+        r#"
+import nefor.{node_named, source}
+import nefor.artifact.{compile}
+import nefor.graph.{edge, graph, output}
+let gate = source("gate", nil)
+let step = source("script", "output")
+let left = node_named("left", step)
+let right = node_named("right", step)
+let out = output<String>("out")
+compile(graph([edge(gate, left), edge(left, out), edge(right, out)]))
+"#,
+    )
+    .unwrap();
+    let messages = part(&graph, "messages");
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0]["to"]["endpoint"]["value"]["id"], "gate");
+    let host = mag();
+    host.start("shared", &graph);
+    assert_eq!(host.result("shared")["value"], "output");
 }
 
 #[test]

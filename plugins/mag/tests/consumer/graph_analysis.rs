@@ -246,6 +246,8 @@ fn every_node_is_between_a_start_and_the_output() {
             r#"
 let text = type_tag<String>()
 let start = source("start", "go")
+let one = stub("one", text, text)
+let two = stub("two", text, text)
 let result = output<String>("result")
 compile(graph([{edges}]))
 "#
@@ -272,8 +274,7 @@ compile(graph([
         (
             "unreachable-cycle",
             r#"edge(start, result),
-               edge(stub("one", text, text), stub("two", text, text)),
-               edge(stub("two", text, text), stub("one", text, text))"#,
+               edge(one, two), edge(two, one)"#,
             r#"node "one" cannot be reached from a node that starts by itself"#,
         ),
         (
@@ -759,7 +760,7 @@ import nefor
 let duration = Timeout.{construction}
 let process = exec("process", ProcessExecParams {{argv: ["true"], cwd: ".", timeout: duration}})
 let shell = script("shell", ShellScriptParams {{script: "true", cwd: ".", timeout: duration}})
-artifact([first(process.actors).params, first(shell.actors).params])
+artifact([first(process.actors).declaration.params, first(shell.actors).declaration.params])
 "#
             ),
         );
@@ -852,7 +853,7 @@ artifact(nefor.shell.script("script", nefor.shell.ShellScriptParams {script: "tr
         } else {
             let node = result.unwrap();
             assert_eq!(
-                node["actors"][0]["params"]["value"]["timeout"],
+                node["actors"][0]["declaration"]["params"]["value"]["timeout"],
                 json!({"present": true, "milliseconds": 1000})
             );
         }
@@ -886,7 +887,7 @@ artifact {
         let mut actors = made[agent]["actors"].as_array().unwrap().iter();
         let id = format!("{agent}.{node}");
         let actor = actors.find(|actor| actor["id"] == id);
-        actor.map(|actor| actor["params"]["value"].clone())
+        actor.map(|actor| actor["declaration"]["params"]["value"].clone())
     };
     let some = |value: &str| json!({"constructor": "Some", "value": value});
     let none = json!({"constructor": "None", "value": null});

@@ -12,7 +12,8 @@ import nefor.mag.{
 type FlatGraph {
   actors: List<Actor>,
   routes: List<Route>,
-  messages: List<Message>,
+  starts: List<BoundaryLeaf>,
+  given: List<StoredPort>,
   operations: List<ProgramOperation>,
   nodes: List<LogicalNode>,
   result: StoredBoundary,
@@ -37,10 +38,11 @@ let output_of: fn(Graph) -> StoredNode = |graph| =>
 // 'graph' has one output, and its roots take Unit.
 let flat: fn(Graph) -> FlatGraph = |graph| => {
   let nodes = nodes_of(graph)
-  let feeds = Feeds {edges: group_by(|edge| => edge.to.id, graph.edges), after: []}
+  let edges = distinct(graph.edges)
+  let feeds = Feeds {edges: group_by(|edge| => edge.to.id, edges), after: []}
   let joints = flat_map(
     |edge| => connect(comes_from(feeds, edge), edge.steps, edge.input),
-    graph.edges,
+    edges,
   )
   let routes = distinct(concat(flat_map(|node| => node.routes, nodes), joints))
   let starts = flat_map(|root| => root.input.leaves, roots_of(graph))
@@ -48,7 +50,8 @@ let flat: fn(Graph) -> FlatGraph = |graph| => {
     actors: distinct(flat_map(|node| => node.actors, nodes)),
     routes: routes,
     // The routes inside a root don't count: a loop leads back to where it starts.
-    messages: start_messages(starts, map(|route| => route.to, joints)),
+    starts: starts,
+    given: map(|route| => route.to, joints),
     operations: distinct(flat_map(|node| => node.operations, nodes)),
     nodes: distinct(flat_map(|node| => node.nodes, nodes)),
     result: gives(feeds, output_of(graph)),

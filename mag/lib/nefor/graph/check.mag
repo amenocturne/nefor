@@ -18,11 +18,12 @@ let first_found: fn(List<fn(Unit) -> List<String>>) -> List<String> = |checks| =
 // ---- The nodes and edges of a graph ----
 
 let graph_problems: fn(Graph) -> List<String> = |graph| => {
+  let occurrences = flat_map(|edge| => [edge.from, edge.to], graph.edges)
   let nodes = nodes_of(graph)
   first_found([
     |_| => if is_empty(graph.edges) then ["graph needs at least one edge"] else [],
     |_| => conflicts(
-      flat_map(|node| => node.actors, nodes),
+      flat_map(|node| => node.actors, occurrences),
       flat_map(|node| => node.operations, nodes),
       flat_map(|node| => node.nodes, nodes),
     ),
@@ -108,15 +109,34 @@ let conflicts: fn(List<Actor>, List<ProgramOperation>, List<LogicalNode>) -> Lis
       str(" at ", places(actor), ": ", joined(", ", fields))
     }
     concat(
-      different("actor", |actor| => actor.id, difference, actors),
+      actor_conflicts(actors, difference),
       different("operation", |operation| => operation.id, |_first, _other| => "", operations),
     )
   }
 
+// Check construction identity before equal definitions are folded together.
+let actor_conflicts: fn(List<Actor>, fn(Actor, List<Actor>) -> String) -> List<String> =
+  |actors, difference| => {
+    let by_id = group_by(|actor| => actor.id, actors)
+    flat_map(|id| => {
+      let group = core.map.get(by_id, id)
+      let head = first(group)
+      let other = filter(|a| => not(same_origin(a.declaration, head.declaration)), group)
+      let definitions = distinct(group)
+      if int_gt(count(definitions), 1) then [str(
+        "identity conflict: actor ", canonical(id), " has different definitions",
+        difference(head, remove_at(definitions, 0)), ". Use distinct IDs for different definitions.",
+      )] else if is_empty(other) then [] else [str(
+        "identity conflict: actor ", canonical(id), " was constructed more than once. ",
+        "Reuse one binding or give the actors distinct IDs.",
+      )]
+    }, distinct(map(|a| => a.id, actors)))
+  }
+
 let differing_fields: fn(Actor, Actor) -> List<String> = |left, right| => flatten([
-  if left.factory == right.factory then [] else ["factory"],
-  if left.type_arguments == right.type_arguments then [] else ["type_arguments"],
-  if same(left.params, right.params) then [] else ["params"],
+  if left.declaration.factory == right.declaration.factory then [] else ["factory"],
+  if left.declaration.type_arguments == right.declaration.type_arguments then [] else ["type_arguments"],
+  if same(left.declaration.params, right.declaration.params) then [] else ["params"],
   if left.input == right.input then [] else ["input"],
   if left.outputs == right.outputs then [] else ["outputs"],
 ])

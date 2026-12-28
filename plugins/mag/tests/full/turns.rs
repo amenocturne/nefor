@@ -87,9 +87,9 @@ fn scoped_agents_keep_local_references_inside_each_traversal_worker() {
         r#"
 import nefor.{DynamicList, node_named, traverse, sequence}
 let reviewer = agent<String, TextAnswer>("rev/iew", assoc(config, "compaction", Compaction.BeforeFull))
-let checks = traverse("items", node_named("review", reviewer))
+let checks = | | => traverse("items", node_named("review", reviewer))
 let plan = source("plan", DynamicList<String> {items: ["rev/iew.llm"]})
-compile_graph(plan >>> sequence([node_named("a/b", checks), node_named("a", node_named("b", checks))]))
+compile_graph(plan >>> sequence([node_named("a/b", checks()), node_named("a", node_named("b", checks()))]))
 "#,
     );
     host.start("review", &graph);
@@ -104,6 +104,32 @@ compile_graph(plan >>> sequence([node_named("a/b", checks), node_named("a", node
         assert_eq!(request["messages"][0]["content"], "rev/iew.llm");
         host.say(request, "done");
     }
+    host.drain();
+    let ok = json!({"items": [{"constructor":"Ok", "value":"done"}]});
+    assert_eq!(host.result("review")["value"], json!([ok, ok]));
+}
+
+#[test]
+fn sharing_a_traversal_shares_its_trigger_and_collector() {
+    let host = Stage::new();
+    let graph = program(
+        &["mag-apply", "echo"],
+        r#"
+import nefor.{DynamicList, node_named, traverse, sequence}
+let reviewer = agent<String, TextAnswer>("review", config)
+let checks = traverse("items/items", reviewer)
+let plan = source("plan", DynamicList<String> {items: ["patch"]})
+compile_graph(plan >>> sequence([node_named("items/items", checks), node_named("other", checks)]))
+"#,
+    );
+    let operations = graph["program"]["operations"].as_array().unwrap();
+    assert_eq!(operations.len(), 1);
+    assert_eq!(operations[0]["id"], "items~1items");
+    host.start("review", &graph);
+    let events = host.drain();
+    let requests: Vec<_> = events.iter().filter(|e| e["kind"] == ASKED).collect();
+    assert_eq!(requests.len(), 1);
+    host.say(requests[0], "done");
     host.drain();
     let ok = json!({"items": [{"constructor":"Ok", "value":"done"}]});
     assert_eq!(host.result("review")["value"], json!([ok, ok]));

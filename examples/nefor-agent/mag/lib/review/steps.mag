@@ -27,7 +27,9 @@ let example = Job {
 
 let user: fn(Job) -> Node<Unit, UserPrompt> = |job| => source("user", UserPrompt {task: job.task})
 
-let worker = agent<Work, TextAnswer>("implementer", AgentConfig {
+// Each review gets its own agents. Reusing an already built agent here
+// would send the work of every review to one conversation.
+let worker = | | => agent<Work, TextAnswer>("implementer", AgentConfig {
   toolset: Toolset {policy: ToolApprovalPolicy.Default, tools: ["read_file", "write_file"]},
   system: str(
     "Implement Task, revise on feedback. Describe the changes and files to inspect. ",
@@ -46,8 +48,8 @@ let reply: fn(Node<TextAnswer, Implemented>) -> Node<(Unit, Result<AgentError, T
     on("Error", wrap<AgentError, Report>("AgentFailed") >>> wrap("Finished")),
     on("Ok", success),
   ])
-let implementer: Node<Work, Implemented> = node_named("implement",
-  (phase &&& worker) >>> distribute("response") >>> branch("destination", [
+let implementer: fn() -> Node<Work, Implemented> = | | => node_named("implement",
+  (phase &&& worker()) >>> distribute("response") >>> branch("destination", [
     on("Left", reply(wrap("Submitted"))),
     on("Right", reply(wrap<TextAnswer, Report>("Stuck") >>> wrap("Finished"))),
   ]),
@@ -66,17 +68,17 @@ let review_with: fn(String) -> Node<TextAnswer, Reviewed> = |instructions| =>
       ])),
     ])
 
-let reviewer = review_with("Review the patch. Approve or explain the changes needed.")
+let reviewer = | | => review_with("Review the patch. Approve or explain the changes needed.")
 
 let command: fn(Job) -> Node<Reviewed.Approved, ProcessResult> = |job| =>
   discard<Reviewed.Approved>("approved") >>> script("checks", job.test)
-let verdict = by_exit_code<Exit>("exit", [exit(0, "Passed")], "Failed")
+let verdict = | | => by_exit_code<Exit>("exit", [exit(0, "Passed")], "Failed")
 let outcome: Node<Exit, Checked> = branch("status", [
   on("Passed", wrap<ProcessResult, Report>("Done") >>> wrap("Passed")),
   on("Failed", wrap<ProcessResult, Feedback>("ChecksFailed") >>> wrap("Failed")),
 ])
 let checks: fn(Job) -> Node<Reviewed.Approved, Checked> = |job| =>
-  node_named("test", command(job) >>> verdict >>> outcome)
+  node_named("test", command(job) >>> verdict() >>> outcome)
 
 // Only failed attempts reach this counter, as Left(feedback). The counter
 // returns Again(feedback), or Over(Left(feedback)) when its budget runs out.

@@ -1,36 +1,126 @@
-// Give one instance of a graph its own addresses. A path in the run display can
-// change independently. A traversal's worker already has a scope per item, so
-// only its trigger and collector live in this instance.
-import nefor.graph.{Actor, Node, Port, actor_of, logical_node}
-import nefor.mag.{Endpoint, ProgramOperation, Route, StoredPort}
+// Named groups give each occurrence a provisional address. When the whole
+// graph is known, references to one declaration get a single address.
+import core.map.{}
+import nefor.basics.{==, all, and, any, distinct, is_empty, joined}
+import nefor.graph.{Actor, Node, Scope, actor_of, logical_node, segment}
+import nefor.mag.{Endpoint, LogicalNode, ProgramOperation, Route, StoredBoundary, StoredPort}
 
-let scoped<I, O>: fn(String, Node<I, O>) -> Node<I, O> = |prefix, value| => {
-  let address: fn(String) -> String = |id| => str(prefix, "/", id)
-  let port: fn(StoredPort) -> StoredPort = |p| =>
-    assoc(p, "endpoint", Endpoint.ActorEndpoint(id: address(actor_of(p))))
-  let actor: fn(Actor) -> Actor = |a| => {
-    let placed = assoc(a, "id", address(a.id))
-    assoc(assoc(placed, "input", port(a.input)), "outputs", map(port, a.outputs))
+type Placement {
+  actor: fn(Actor) -> Actor,
+  port: fn(StoredPort) -> StoredPort,
+  route: fn(Route) -> Route,
+  operation: fn(ProgramOperation) -> ProgramOperation,
+  nodes: fn(List<LogicalNode>) -> List<LogicalNode>,
+}
+
+// A traversal worker already has a scope per item. Only its trigger and
+// collector belong to the enclosing graph.
+let placement: fn(
+  fn(String) -> String, fn(Actor) -> List<Scope>, fn(ProgramOperation) -> String,
+  fn(List<LogicalNode>) -> List<LogicalNode>,
+) -> Placement = |address, scopes, operation_id, nodes| => {
+  let port: fn(StoredPort) -> StoredPort = |p| => {
+    let id = address(actor_of(p))
+    if id == actor_of(p) then p else assoc(p, "endpoint", Endpoint.ActorEndpoint(id: id))
   }
-  let route: fn(Route) -> Route = |r| =>
-    Route {from: port(r.from), to: port(r.to), transforms: r.transforms}
-  let operation: fn(ProgramOperation) -> ProgramOperation = |op| => {
-    let placed = assoc(op, "id", address(op.id))
-    assoc(assoc(placed, "on", port(op.on)), "collect", port(op.collect))
-  }
-  Node<I, O> {
-    id: value.id,
-    is_output: value.is_output,
-    actors: map(actor, value.actors),
-    routes: map(route, value.routes),
-    operations: map(operation, value.operations),
-    nodes: map(|n| => logical_node(n.path, map(address, n.members)), value.nodes),
-    input: at(port, value.input),
-    output: at(port, value.output),
+  Placement {
+    actor: |a| => {
+      let placed = assoc(assoc(a, "id", address(a.id)), "scopes", scopes(a))
+      assoc(assoc(placed, "input", port(a.input)), "outputs", map(port, a.outputs))
+    },
+    port: port,
+    route: |r| => assoc(assoc(r, "from", port(r.from)), "to", port(r.to)),
+    operation: |op| => {
+      let placed = assoc(op, "id", operation_id(op))
+      assoc(assoc(placed, "on", port(op.on)), "collect", port(op.collect))
+    },
+    nodes: nodes,
   }
 }
 
-let at<T>: fn(fn(StoredPort) -> StoredPort, Port<T>) -> Port<T> = |port, value| => {
-  let leaves = map(|leaf| => assoc(leaf, "port", port(leaf.port)), value.boundary.leaves)
-  assoc(value, "boundary", assoc(value.boundary, "leaves", leaves))
+let scoped<I, O>: fn(String, Node<I, O>) -> Node<I, O> = |name, value| => {
+  let prefix = Scope {name: name}
+  let address: fn(String) -> String = |id| => str(segment(name), "/", id)
+  move(placement(
+    address,
+    |a| => concat([prefix], a.scopes),
+    |op| => address(op.id),
+    |nodes| => map(|n| => logical_node(n.path, map(address, n.members)), nodes),
+  ), value)
+}
+
+let move<I, O>: fn(Placement, Node<I, O>) -> Node<I, O> = |p, value| => Node<I, O> {
+  id: value.id,
+  is_output: value.is_output,
+  actors: map(p.actor, value.actors),
+  routes: map(p.route, value.routes),
+  operations: map(p.operation, value.operations),
+  nodes: p.nodes(value.nodes),
+  input: assoc(value.input, "boundary", at(p.port, value.input.boundary)),
+  output: assoc(value.output, "boundary", at(p.port, value.output.boundary)),
+}
+
+let at: fn(fn(StoredPort) -> StoredPort, StoredBoundary) -> StoredBoundary = |port, value| =>
+  assoc(value, "leaves", map(|leaf| => assoc(leaf, "port", port(leaf.port)), value.leaves))
+
+// A shared declaration keeps the scopes that all references have in
+// common, including a named subgraph reused as a whole in two parents.
+type Move {old: Actor, scopes: List<Scope>, id: String}
+let path: fn(List<Scope>) -> List<String> = |scopes| => map(|s| => s.name, scopes)
+let prefix: fn(List<Scope>) -> String = |scopes| =>
+  if is_empty(scopes) then "" else str(joined("/", map(segment, path(scopes))), "/")
+
+let moves: fn(List<Actor>, List<LogicalNode>) -> List<Move> = |actors, nodes| => {
+  // Display groups can put one address in several places too.
+  let homes = group_by(|id| => id, flat_map(|n| => n.members, nodes))
+  let by_name = group_by(|a| => a.declaration.name, actors)
+  flat_map(|a| => {
+    let others = core.map.get(by_name, a.declaration.name)
+    let uses = filter(|b| => same_origin(a.declaration, b.declaration), others)
+    let repeated = int_gt(count(core.map.get_or(homes, a.id, [])), 1)
+    if and(count(uses) == 1, not(repeated)) then [] else {
+      let common = filter(|s| => all(|b| => any(|t| => same_origin(s, t), b.scopes), uses), a.scopes)
+      [Move {old: a, scopes: common, id: str(prefix(common), segment(a.declaration.name))}]
+    }
+  }, actors)
+}
+
+// Each logical node needs a parent, even if the group it came from was moved.
+type Paths {last: List<String>, all: List<List<String>>}
+let ancestors: fn(List<String>) -> List<List<String>> = |names| => {
+  let extend: fn(Paths, String) -> Paths = |seen, name| => {
+    let path = concat(seen.last, [name])
+    Paths {last: path, all: concat(seen.all, [path])}
+  }
+  fold(extend, Paths {last: [], all: []}, names).all
+}
+
+let shared: fn(List<Move>) -> Placement = |changes| => {
+  let by_id = group_by(|m| => m.old.id, changes)
+  let moved: fn(String) -> Bool = |id| => core.map.contains_key(by_id, id)
+  let get: fn(String) -> Move = |id| => first(core.map.get(by_id, id))
+  let address: fn(String) -> String = |id| => if moved(id) then get(id).id else id
+  let nodes: fn(List<LogicalNode>) -> List<LogicalNode> = |nodes| => {
+    let rest = map(|n| => logical_node(n.path, filter(|id| => not(moved(id)), n.members)), nodes)
+    let homes = map(|m| => logical_node(concat(path(m.scopes), [m.old.declaration.name]), [m.id]), changes)
+    let active = filter(|n| => not(is_empty(n.members)), concat(rest, homes))
+    let paths = distinct(flat_map(|n| => ancestors(n.path), active))
+    let by_path = group_by(|n| => canonical(n.path), active)
+    map(|p| => logical_node(p, flat_map(|n| => n.members, core.map.get_or(by_path, canonical(p), []))), paths)
+  }
+  placement(
+    address,
+    |a| => if moved(a.id) then get(a.id).scopes else a.scopes,
+    |op| => {
+      let trigger = actor_of(op.on)
+      if moved(trigger) then {
+        let m = get(trigger)
+        // The local segment is escaped, so it can never contain a prefix ending in '/'.
+        let prior = prefix(m.old.scopes)
+        let local = if prior == "" then op.id else replace(op.id, prior, "")
+        str(prefix(m.scopes), local)
+      } else op.id
+    },
+    nodes,
+  )
 }

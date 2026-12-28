@@ -22,10 +22,10 @@ import review.steps.{Job, Report, Reviewed, checks, example, implementer, retry,
 
 // Keep the parts we want to vary typed until we have chosen them all.
 type Recipe {job: Job, reviewer: Node<TextAnswer, Reviewed>}
-let recipe: fn(Job) -> Recipe = |task| => Recipe {job: task, reviewer: review.steps.reviewer}
+let recipe: fn(Job) -> Recipe = |task| => Recipe {job: task, reviewer: review.steps.reviewer()}
 
 let build: fn(String, Recipe) -> Node<Unit, Report> = |id, plan| => derive<Unit, Report>(
-  id, user(plan.job) + implementer + plan.reviewer + checks(plan.job) + retry(plan.job.retries),
+  id, user(plan.job) + implementer() + plan.reviewer + checks(plan.job) + retry(plan.job.retries),
 )
 
 let run: fn(Job) -> Node<Unit, Report> = |task| => build("work", recipe(task))

@@ -1,5 +1,5 @@
 // Nodes with a named port for everything they take and give.
-import nefor.basics.{constructors_of, distinct, type_of}
+import nefor.basics.{any, constructors_of, type_of}
 import nefor.graph.{
   Edge, Node, StoredNode, actor, boundary, edge_routes, logical_node, node, port, store_port
 }
@@ -36,7 +36,12 @@ let node_with_ports<I, P>: fn(
 // The nodes that these edges join, as one node with ports of its own.
 let network: fn(String, List<InputPort>, List<OutputPort>, List<Edge>) -> NamedNode =
   |id, in_ports, out_ports, edges| => {
-    let members = distinct(flat_map(|edge| => [edge.from, edge.to], edges))
+    let occurrences = flat_map(|edge| => [edge.from, edge.to], edges)
+    // Edges name their endpoints many times. Keep independent declarations
+    // for the conflict check, even when their contents are identical.
+    let include: fn(List<StoredNode>, StoredNode) -> List<StoredNode> = |seen, part| =>
+      if any(|other| => same_origin(other, part), seen) then seen else concat(seen, [part])
+    let members = fold(include, [], occurrences)
     let inner = flat_map(|member| => member.nodes, members)
     NamedNode {
       backing: StoredNode {

@@ -6,6 +6,7 @@ import nefor.graph.{
   Node, actor, connect, logical_node, node, port, segment, single, store_node, store_port
 }
 import nefor.graph.check.{conflicts, first_found, wiring_problems}
+import nefor.graph.scope.{move, moves, shared}
 import nefor.graph.steps.{pack_as, with_paths}
 import nefor.mag.{ProgramOperation, StoredPort}
 import nefor.node.{compose}
@@ -74,7 +75,9 @@ type DynamicIndexParams {collection: String, index: Int}
 // runtime fills in that place for each copy and sends the result to 'collect'.
 let copy_for_each<I, O>: fn(String, Node<I, O>, StoredPort, StoredPort) -> ProgramOperation =
   |id, authored, item, collect| => {
-    let worker = checked_worker(id, authored)
+    let changes = moves(distinct(authored.actors), distinct(authored.nodes))
+    let prepared = if is_empty(changes) then authored else move(shared(changes), authored)
+    let worker = checked_worker(id, prepared)
     let place: Node<O, DynamicEvent<O>> = single(
       "traverse.result",
       "nefor.factory.dynamic-index",
@@ -92,7 +95,7 @@ let copy_for_each<I, O>: fn(String, Node<I, O>, StoredPort, StoredPort) -> Progr
       routes: map(program_route, distinct(copied.routes)),
       inputs: map(
         |leaf| => assoc(leaf, "steps", with_paths(leaf.steps)),
-        copied.input.leaves,
+        distinct(copied.input.leaves),
       ),
       nodes: concat([logical_node([], [place.id])], distinct(worker.nodes)),
     }

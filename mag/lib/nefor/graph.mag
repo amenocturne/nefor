@@ -79,11 +79,14 @@ let input_with_steps<S, T>: fn(List<Transform>, Port<T>) -> Port<S> = |added, va
 
 // ---- Actors and routes ----
 
+// Naming a graph moves each actor to a new address. The declaration is
+// the same record wherever that actor is used.
+type Declaration {name: String, factory: String, type_arguments: List<TypeDescriptor>, params: PackedValue}
+type Scope {name: String}
 type Actor {
   id: String,
-  factory: String,
-  type_arguments: List<TypeDescriptor>,
-  params: PackedValue,
+  declaration: Declaration,
+  scopes: List<Scope>,
   input: StoredPort,
   outputs: List<StoredPort>,
   // Whether the host gives the actor its input. Only the compiler reads this.
@@ -93,9 +96,8 @@ type Actor {
 let actor<P>: fn(String, String, List<TypeDescriptor>, P, StoredPort, List<StoredPort>) -> Actor =
   |id, factory, type_arguments, params, input, outputs| => Actor {
     id: segment(id),
-    factory: factory,
-    type_arguments: type_arguments,
-    params: pack(params),
+    declaration: Declaration {name: id, factory: factory, type_arguments: type_arguments, params: pack(params)},
+    scopes: [],
     input: input,
     outputs: outputs,
     fed_by_host: false,
@@ -228,10 +230,11 @@ let edge_routes: fn(Edge) -> List<Route> = |edge| => connect(edge.output, edge.s
 let incompatible: fn(String, TypeDescriptor, TypeDescriptor) -> String = |edge, expected, got| =>
   str(edge, ": incompatible type; expected ", type_name(expected), ", got ", type_name(got))
 
-// A graph is a set of edges, in the order they were first added.
+// Keep every occurrence until the graph's declarations have been checked.
+// Otherwise structural equality can hide two fresh actors with one name.
 type Graph {edges: List<Edge>}
 
-let graph: fn(List<Edge>) -> Graph = |edges| => Graph {edges: distinct(edges)}
+let graph: fn(List<Edge>) -> Graph = |edges| => Graph {edges: edges}
 
 let add_edges: fn(Graph, List<Edge>) -> Graph = |value, added| => graph(concat(value.edges, added))
 
