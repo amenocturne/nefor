@@ -16,6 +16,7 @@ and sessions stay in `tmp/check-flows.*`.
 | Flow | What it checks |
 | --- | --- |
 | `F-demo` | The demo model that comes with the example, from the first prompt to Ctrl-C. |
+| `F-last-laugh` | The workshop's shared retries and nested graphs, the manager's generated programs and both clients with fake transports, and the supervisor's approval and call budget. |
 | `F-startup` | Options, mistakes in the settings, signing in; an unpacked release (`installed`) and a checkout (`dev-loader`). |
 | `F-plain-turn` | A question, a tool and an answer; the same with a service that speaks OpenAI's protocol (`openai`). |
 | `F-input-and-skills` | Writing, completion, commands; which skills and instructions the model is told of. |

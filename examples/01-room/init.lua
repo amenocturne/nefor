@@ -1,5 +1,6 @@
--- A room where programs talk to each other. None of them is an AI.
--- Open it with `just run-example room`.
+-- The Last Laugh is open. The parrot repeats everything and the diary
+-- remembers it. Both hear the same messages as anyone else in the room.
+-- Open it with `just run-example 01-room`.
 
 local json = nefor.json
 local here = NEFOR_CONFIG_DIR

@@ -7,7 +7,7 @@ release="$PWD/a release"
 export GIT_ALLOW_PROTOCOL=file
 
 # The doorman starts the same provider from a checkout and from a release.
-cp -R "$repo/examples/doorman" door
+cp -R "$repo/examples/02-doorman" door
 cp "$NEFOR_FLOW_DIR/doorman.lua" door/init.lua
 mkdir door-data
 doorman() { PATH="$1:$PATH" NEFOR_DATA_DIR="$PWD/door-data" door/start.sh model; }

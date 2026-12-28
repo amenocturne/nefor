@@ -25,7 +25,7 @@ mod fmt 'just/fmt.just'
 # Build programs and distribution archives.
 mod build 'just/build.just'
 
-# Build this checkout and run an example by its folder name: just run-example room
+# Build this checkout and run an example by its folder name: just run-example 01-room
 [positional-arguments]
 [no-exit-message]
 run-example *args:

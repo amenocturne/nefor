@@ -1,0 +1,27 @@
+// The Last Laugh can change managers during a shift. Only you can say yes.
+// A turn finishes before the next step starts, including the manager's own
+// workflows. The supervisor never becomes a program written by the manager.
+import nefor.workflow.{>>>, Node, compile_graph, identity, source}
+import nefor.branch.{branch, on}
+import nefor.graph.{single}
+
+type Choice = Replace(String) | Keep(Unit)
+let original = host_input("original", type_tag<String>())
+let propose: Node<String, String> =
+  single("propose", "nefor.factory.propose", [], (), "in", "out")
+let user: Node<String, Choice> =
+  single("user", "nefor.factory.user", [], (), "in", "out")
+
+let choose = branch<Choice, String>("decision", [
+  on("Replace", identity<String>("approved")),
+  on("Keep", source("keep", original)),
+])
+
+// Each turn hands the working program on to the next.
+type Request {prompt: String}
+let turn: fn(String, String) -> Node<String, String> = |id, prompt| =>
+  single(id, "nefor.factory.turn", [], Request {prompt: prompt}, "in", "out")
+
+compile_graph(source("opening", original) >>> propose >>> user >>> choose >>>
+  turn("guest", "Ask the doorman where to seat our guest.") >>>
+  turn("closing", "Who was our guest?"))

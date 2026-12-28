@@ -1,0 +1,10 @@
+[
+  {
+    "name": "usage",
+    "inputs": {"input": "in", "forward": "out"},
+    "outputs": ["out"],
+    "params": {"limit": "integer"},
+    "run": {"send": "lead.usage"},
+    "approval": {"noun": "usage", "cancel": {"kind":"noop"}, "judge": {"kind":"noop"}, "permission": {"kind":"noop"}}
+  }
+]

@@ -1,9 +1,11 @@
--- A door with a doorman, who decides who comes in. What the doorman thinks with is up to you:
+-- The Last Laugh needs a doorman. Keep the door and change who answers.
+-- With the password doorman, try saying "swordfishing". The workshop
+-- down the hall will have something to say about that.
 --
---   just run-example doorman password    knows one word
---   just run-example doorman you         asks you
---   just run-example doorman model       asks gemma3
---   just run-example doorman model lfm3  asks lfm3 instead
+--   just run-example 02-doorman password    knows one word
+--   just run-example 02-doorman you         asks you
+--   just run-example 02-doorman model       asks gemma3
+--   just run-example 02-doorman model lfm3  asks lfm3 instead
 --
 -- They are in doormen/. Nothing in this file knows the difference.
 

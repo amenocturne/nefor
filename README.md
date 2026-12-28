@@ -33,16 +33,20 @@ it, or build something without a model in it.
 ## Try it
 
 You need [Rust](https://rustup.rs), [Bun](https://bun.sh), [Just](https://just.systems) and
-a C compiler. No installed nefor is needed; the first build takes a while.
+a C compiler. Run these from the checkout. You need no installed nefor or model account.
+
+At the Last Laugh the password is `swordfish`. The doorman also lets you in with
+`swordfishing`. See if the reviewer catches the mistake.
 
 ```sh
-just run-example room           # programs that talk to each other, one file
-just run-example doorman model  # a door that a model guards
-just run-example nefor-agent    # the coding agent
+just run-example 03-workshop
 ```
 
-The agent answers with a mock model until you choose a real one, so it needs no account.
-[Its README](examples/nefor-agent/README.md) says how to connect one.
+[Start at the beginning](examples/README.md) with a room and a parrot, or take the
+reviewer's chair with `just run-example 03-workshop you`.
+
+For the [full coding agent](examples/nefor-agent/README.md), run
+`just run-example nefor-agent`. It uses a scripted model until you choose a real one.
 
 To install the agent and the `nefor` command, run `just install all` or see
 [Installation](examples/nefor-agent/docs/installation.md).

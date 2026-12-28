@@ -1,0 +1,6 @@
+// Who manages the Last Laugh? An agent like any it can hire.
+import nefor.workflow.{>>>, source, compile_graph}
+import manager.{agent}
+
+let request = source("request", host_input("prompt", type_tag<String>()))
+compile_graph(request >>> agent("lead", "You manage the Last Laugh."))

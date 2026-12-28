@@ -1,0 +1,17 @@
+[
+  {
+    "name": "manager-model",
+    "inputs": {"input": "in", "forward": "out"},
+    "outputs": ["out"],
+    "params": {"id": "string", "system": "string"},
+    "run": {"send": "manager.model"},
+    "approval": {"noun": "model", "cancel": {"kind":"noop"}, "judge": {"kind":"noop"}, "permission": {"kind":"noop"}}
+  },
+  {
+    "name": "manager-mag",
+    "inputs": {"input": "in", "forward": "out"},
+    "outputs": ["out"],
+    "run": {"send": "manager.mag"},
+    "approval": {"noun": "workflow", "cancel": {"kind":"noop"}, "judge": {"kind":"noop"}, "permission": {"kind":"noop"}}
+  }
+]

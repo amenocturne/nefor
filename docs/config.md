@@ -64,9 +64,9 @@ Everything the `nefor` table offers is listed in
 
 ## Running it
 
-From a checkout, `just run-example room` builds nefor and runs the config in
-`examples/room`. The name is any folder in `examples/`, so a copy of `examples/room` is a
-quick place to try something.
+From a checkout, `just run-example 01-room` builds nefor and runs the config in
+`examples/01-room`. Any folder in `examples/` with an `init.lua` can run. Copy
+`examples/01-room` to try something of your own.
 
 Without `just`, name the engine, the Lua executor, your config and a folder for data. Both
 folders are absolute paths, and what follows them comes to the config as
@@ -103,7 +103,7 @@ package.path = nefor_folder .. "/lua/?.lua;" .. nefor_folder .. "/lua/?/init.lua
 
 To download nefor and other plugins instead, use
 [`nefor-pm`](../plugins/nefor-pm/lua/nefor-pm/init.lua).
-[`examples/doorman/plugins.lua`](../examples/doorman/plugins.lua) shows how to get it. A plugin
+[`examples/02-doorman/plugins.lua`](../examples/02-doorman/plugins.lua) shows how to get it. A plugin
 is a line with the place where Git finds it and a `ref`, which is a tag, a commit or a branch:
 
 ```lua
@@ -166,13 +166,13 @@ work on files or run workflows. [Writing a plugin](plugin-authoring.md) explains
 The [wrapper](../wrapper/README.md) draws the terminal.
 
 They are made to be combined into an agent, but a small config can use one alone.
-[`examples/doorman/doormen/model.lua`](../examples/doorman/doormen/model.lua) asks a model a
+[`examples/02-doorman/doormen/model.lua`](../examples/02-doorman/doormen/model.lua) asks a model a
 question in 40 lines, with no agent around it.
 
 ## Three configs to read
 
-- [`examples/room`](../examples/room/init.lua): programs that talk to each other. One file.
-- [`examples/doorman`](../examples/doorman/init.lua): one part of the config is chosen by an
+- [`examples/01-room`](../examples/01-room/init.lua): programs that talk to each other. One file.
+- [`examples/02-doorman`](../examples/02-doorman/init.lua): one part of the config is chosen by an
   argument, and may be a model.
 - [`examples/nefor-agent`](../examples/nefor-agent/README.md): a complete coding agent with
   a screen, sessions, approvals and workflows. If you want an agent, copy it and

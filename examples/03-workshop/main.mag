@@ -1,0 +1,38 @@
+// In Doorman we changed who answered the door. Now we have a team.
+// We call Nefor's Node a Reasoner here. A Reasoner<I, O> takes an I
+// and gives us an O, whether a person, a script or a model does the work.
+import nefor.workflow.{Node as Reasoner, source, compile_graph}
+import nefor.derive.{+, derive}
+import nefor.graph.{single}
+
+type Work {reason: String}
+type Rule {whole_word: Bool, ignore_case: Bool}
+type Report {ok: Bool, message: String}
+
+type Proposal = Proposed(Rule) | Stuck(Report)
+type Verdict = Approved(Rule) | Changes(Work)
+type ResultOfCheck = Passed(Report) | Failed(Work)
+
+// The host asks Nefor which jobs nodes.json registered. If either is
+// missing, MAG can't build this record and nobody starts work.
+type Factory {identity: String}
+type Jobs {agent: Factory, visitors: Factory}
+let jobs = host_input("factories", type_tag<Jobs>())
+
+// A graph can put the workshop inside another graph. The agent's
+// path changes with it, but its role stays the same.
+type Agent {role: String}
+let worker<I, O>: fn(String) -> Reasoner<I, O> = |role| =>
+  single(role, jobs.agent.identity, [], Agent {role: role}, "in", "out")
+
+let start = source("ticket", Work {reason: "The doorman lets swordfishing in. Fix the rule."})
+let implementer: Reasoner<Work, Proposal> = worker("implementer")
+let reviewer: Reasoner<Rule, Verdict> = worker("reviewer")
+
+// Only approval can start the test. Both an objection and a failed
+// check carry Work back to the same implementer. Only Report ends it.
+let checks: Reasoner<Verdict.Approved, ResultOfCheck> =
+  single("checks", jobs.visitors.identity, [], (), "in", "out")
+
+let workflow = derive<Unit, Report>("workshop", start + implementer + reviewer + checks)
+compile_graph(workflow)

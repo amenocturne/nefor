@@ -4,7 +4,9 @@ import { existsSync, readdirSync } from "node:fs";
 const repo = process.cwd();
 const [example, ...args] = Bun.argv.slice(2);
 const examples = readdirSync(`${repo}/examples`, { withFileTypes: true })
-  .filter((entry) => entry.isDirectory()).map((entry) => entry.name).sort();
+  .filter((entry) => entry.isDirectory() && existsSync(`${repo}/examples/${entry.name}/init.lua`))
+  .map((entry) => entry.name)
+  .sort();
 if (!examples.includes(example)) {
   console.error(`Usage: just run-example <example> [arguments]\nExamples: ${examples.join(", ")}`);
   process.exit(2);

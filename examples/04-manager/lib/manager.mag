@@ -1,0 +1,17 @@
+// Both replies carry text. Only a Program runs. Its result goes to
+// the only step that takes a String, the same model that asked for it.
+import nefor.workflow.{>>>, Node}
+import nefor.graph.{single}
+import nefor.derive.{+, derive}
+import nefor.node.{unpack_adt}
+
+type Settings {id: String, system: String}
+type Reply = Program(String) | Answer(String)
+
+let agent: fn(String, String) -> Node<String, String> = |id, system| => {
+  let model: Node<String, Reply> = single(str(id, ".model"), "nefor.factory.manager-model", [],
+    Settings {id: id, system: system}, "in", "out")
+  let mag: Node<Reply.Program, String> = single(str(id, ".mag"), "nefor.factory.manager-mag", [],
+    (), "in", "out")
+  derive<String, Reply.Answer>(id, model + mag) >>> unpack_adt(str(id, ".done"), "Answer")
+}

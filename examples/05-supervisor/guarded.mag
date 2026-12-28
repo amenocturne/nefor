@@ -1,0 +1,15 @@
+// The call limit is for the whole shift, including the doorman.
+import nefor.workflow.{>>>, Node, compile_graph, identity, source}
+import nefor.branch.{branch, on}
+import nefor.graph.{single}
+import manager.{agent}
+
+type Budget {limit: Int}
+type Request = Run(String) | Stop(String)
+let usage: Node<String, Request> =
+  single("usage", "nefor.factory.usage", [], Budget {limit: 5}, "in", "out")
+let request = source("request", host_input("prompt", type_tag<String>()))
+compile_graph(request >>> usage >>> branch<Request, String>("budget", [
+  on("Run", agent("lead", "You manage the Last Laugh.")),
+  on("Stop", identity<String>("closed")),
+]))

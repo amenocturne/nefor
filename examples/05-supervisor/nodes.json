@@ -1,0 +1,24 @@
+[
+  {
+    "name": "propose",
+    "inputs": {"input": "in", "forward": "out"},
+    "outputs": ["out"],
+    "run": {"send": "supervisor.propose"},
+    "approval": {"noun": "proposal", "cancel": {"kind":"noop"}, "judge": {"kind":"noop"}, "permission": {"kind":"noop"}}
+  },
+  {
+    "name": "user",
+    "inputs": {"input": "in", "forward": "out"},
+    "outputs": ["out"],
+    "run": {"send": "supervisor.user"},
+    "approval": {"noun": "user", "cancel": {"kind":"noop"}, "judge": {"kind":"noop"}, "permission": {"kind":"noop"}}
+  },
+  {
+    "name": "turn",
+    "inputs": {"input": "in", "forward": "out"},
+    "outputs": ["out"],
+    "params": {"prompt": "string"},
+    "run": {"send": "supervisor.turn"},
+    "approval": {"noun": "turn", "cancel": {"kind":"noop"}, "judge": {"kind":"noop"}, "permission": {"kind":"noop"}}
+  }
+]

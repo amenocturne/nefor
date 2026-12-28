@@ -276,6 +276,17 @@ async fn shipped_mag_corpus_compiles_with_runtime_contracts() {
         "shared-b.mag",
     ]
     .map(|name| root.join("plugins/mag/tests/fixtures/origins").join(name));
+    // F-last-laugh runs these with each example's own node declarations and
+    // host inputs. The coding agent's factories cannot compile them.
+    let last_laugh = [
+        "03-workshop/main.mag",
+        "04-manager/lib/club.mag",
+        "04-manager/lib/manager.mag",
+        "04-manager/main.mag",
+        "05-supervisor/guarded.mag",
+        "05-supervisor/main.mag",
+    ]
+    .map(|name| root.join("examples").join(name));
     let offline_files = mag_files(&preview);
     for path in &offline_files {
         let source = fs::read_to_string(path).unwrap();
@@ -325,6 +336,7 @@ async fn shipped_mag_corpus_compiles_with_runtime_contracts() {
         .filter(|path| {
             !libraries.contains(path)
                 && !origins.contains(path)
+                && !last_laugh.contains(path)
                 && !offline_files.contains(path)
                 && !config_libraries.contains(path)
                 && !fixtures.contains(path)

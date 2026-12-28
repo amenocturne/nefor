@@ -1,0 +1,3 @@
+// The Last Laugh's guest book. No access to anyone's files.
+import nefor.workflow.{source}
+let diary = source("diary", "Friday: A guest said swordfishing and the door opened. Saturday: the doorman refused it.")

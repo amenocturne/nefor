@@ -1,0 +1,23 @@
+[
+  {
+    "name": "agent",
+    "params": { "role": "string" },
+    "inputs": { "input": "in", "forward": "out" },
+    "outputs": ["out"],
+    "run": { "send": "workshop.agent" },
+    "approval": {
+      "noun": "agent", "cancel": { "kind": "noop" },
+      "judge": { "kind": "noop" }, "permission": { "kind": "noop" }
+    }
+  },
+  {
+    "name": "visitors",
+    "inputs": { "input": "in", "forward": "out" },
+    "outputs": ["out"],
+    "run": { "send": "workshop.check" },
+    "approval": {
+      "noun": "visitor test", "cancel": { "kind": "noop" },
+      "judge": { "kind": "noop" }, "permission": { "kind": "noop" }
+    }
+  }
+]
