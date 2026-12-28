@@ -203,3 +203,52 @@ do -- Teardown retires a finished command, the one that failed, and a busy sibli
     T.same(saved[i + 1].counts, live[i].counts)
   end
 end
+
+-- An agent can answer without tools. Teardown must distinguish those unused
+-- tools from a tool call still running when a different step failed.
+for _, tool_running in ipairs { false, true } do
+  T.fresh()
+  local tree = {
+    { path = { "worker" }, members = { "worker.nudges" } },
+    { path = { "worker", "task" }, members = { "worker.task" } },
+    { path = { "worker", "llm" }, members = { "worker.llm" } },
+    { path = { "worker", "tools" }, members = { "worker.tools" } },
+    { path = { "test" }, members = { "test" } },
+  }
+  local program = T.program({
+    { "worker.nudges", "nudges" }, { "worker.task", "task" },
+    { "worker.llm", "llm", { tools = {} } },
+    { "worker.tools", "tools", { tools = {}, tool_approval_policy = { constructor = "Default" } } },
+    { "test", "shell-script", { script = "make test" } },
+  }, tree)
+  local call = T.apply("worker.mag", { program = program })
+  local saved = require("libs.lead-workflow.terminal-history").new()
+  saved.read("lead-workflow", call.execute)
+  local function event(kind, fields)
+    fields.run_id, fields.at_ms = call.run_id, 100
+    T.mag(kind, fields)
+    saved.read("mag", fields)
+  end
+  event("nodes_declared", { nodes = tree })
+  for _, actor in ipairs(program.program.actors) do
+    event("actor_spawned", { id = actor.id, factory = actor.factory })
+    if actor.id ~= "worker.tools" or tool_running then
+      event("firing", { id = actor.id })
+      event("actor_busy", { id = actor.id })
+      if actor.id ~= "worker.tools" then event("actor_idle", { id = actor.id }) end
+    end
+  end
+  event("run_failed", { from = "test", failure = "external-node", error = "spawn failed" })
+  for _, actor in ipairs(program.program.actors) do
+    event("actor_killed", { id = actor.id, reason = "run_failed" })
+  end
+  event("run_result", { status = "failed", error = "spawn failed" })
+  T.has(call.result().error, tool_running and "⊗ worker" or "✓ worker")
+  T.has(call.result().error, "✓ task ×1")
+  T.has(call.result().error, "✗ test ×1")
+  local expected = tool_running and "killed" or "done"
+  local restored = saved.ended()[1].logical_nodes
+  eq(restored[1].status, expected)
+  local projected = require("nefor.mag_run_projection").build_nodes { terminal_logical_nodes = restored }
+  eq(projected[1].status, expected)
+end

@@ -118,13 +118,15 @@ local function status_of_actors(members, run)
     local status = member.node.status
     if WORKING[status] then status = "running"
     elseif status == "error" then status = "failed"
-    elseif status == "idle" and started_at(member.node) then status = "done" end
+    elseif status == "idle" and started_at(member.node) then status = "done"
+    elseif status == "killed" and not started_at(member.node) then status = "unused" end
     is[status] = true
   end
   for _, status in ipairs { "running", "failed", "killed", "done" } do
     if is[status] then return status end
   end
-  return "pending"
+  -- Retiring a tool an agent never called doesn't interrupt the agent.
+  return is.unused and "killed" or "pending"
 end
 
 local function status_of_children(children)
@@ -158,10 +160,13 @@ local function sum_up(node, run)
   local activity = (run.group_activity or {})[node.key] or {}
   node.active_ms, node.active_since_ms = activity.active_ms or 0, activity.active_since_ms
   -- One with actors of its own, such as an agent, has parts that may never be needed.
-  if only_holds_others then
+  if node.declared.status then
+    -- Saved outcomes no longer have members to distinguish an agent from a group.
+    node.status = node.declared.status
+  elseif only_holds_others then
     node.status = status_of_children(node.children)
   else
-    node.status = node.declared.status or status_of_actors(node.members, run)
+    node.status = status_of_actors(node.members, run)
   end
   node.display_count = #node.children > 0 and #node.children or #node.members
   node.display_count = node.declared.display_count or node.display_count
