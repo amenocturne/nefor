@@ -1,4 +1,4 @@
-local mock = require('libs.mock-provider')
+local mock = require('mock')
 local gestures = dofile(assert(os.getenv('NEFOR_FLOW_DIR')) .. '/gestures.lua')
 
 local original = 'Finish before taking the follow-up'

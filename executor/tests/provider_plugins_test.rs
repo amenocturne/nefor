@@ -17,3 +17,11 @@ fn chatgpt_plugin_lifecycle() -> mlua::Result<()> {
         .set_name("plugins/chatgpt/tests/lifecycle.lua")
         .call(concat!(env!("CARGO_MANIFEST_DIR"), "/.."))
 }
+
+#[test]
+fn mock_plugin_lifecycle() -> mlua::Result<()> {
+    Lua::new()
+        .load(include_str!("../../plugins/mock/tests/lifecycle.lua"))
+        .set_name("plugins/mock/tests/lifecycle.lua")
+        .call(concat!(env!("CARGO_MANIFEST_DIR"), "/.."))
+}

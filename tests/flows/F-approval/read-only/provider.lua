@@ -1,4 +1,4 @@
-local mock = require('libs.mock-provider')
+local mock = require('mock')
 local worker = [=[
 import agents.{}
 import nefor.{TextAnswer, Toolset, ToolApprovalPolicy, compile_graph}

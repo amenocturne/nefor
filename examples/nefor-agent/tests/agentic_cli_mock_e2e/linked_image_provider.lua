@@ -1,4 +1,4 @@
-local mock = require('libs.mock-provider')
+local mock = require('mock')
 return { respond = function(request)
   local last = request.messages[#request.messages]
   local fresh = last.role == 'user' and last.content == 'fresh after linked image import'

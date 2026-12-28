@@ -1,4 +1,4 @@
-local mock = require('libs.mock-provider')
+local mock = require('mock')
 
 local order_prompt = 'Check tool result order'
 

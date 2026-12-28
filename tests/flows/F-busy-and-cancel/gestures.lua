@@ -1,4 +1,4 @@
-local mock = require('libs.mock-provider')
+local mock = require('mock')
 local M = {}
 local workflows = {
   ['Detach survivor'] = {name = 'survivor', width = 185},

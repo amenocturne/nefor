@@ -85,7 +85,7 @@ async fn actions_follow_real_broker_replay_and_backend_lifecycle() {
     fs::create_dir_all(data.join("sessions")).unwrap();
     fs::write(
         scratch.path().join("init.lua"),
-        include_str!("../../tests/lua/tool/action_broker_fixture.lua"),
+        include_str!("../../lua/libs/tool/tests/action_broker_fixture.lua"),
     )
     .unwrap();
     let record = |payload: String| {

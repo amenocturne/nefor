@@ -29,7 +29,7 @@ fn a_conversation_goes_on_with_its_history_and_its_model() {
     .unwrap();
     fs::write(
         nefor.config("other.lua"),
-        r#"local mock = require("libs.mock-provider")
+        r#"local mock = require("mock")
         return { respond = function() return mock.text("not the model of this session") end }"#,
     )
     .unwrap();
@@ -49,7 +49,7 @@ fn an_answer_that_failed_stays_as_far_as_it_was_read() {
         return;
     }
     let nefor = Nefor::new(
-        r#"local mock = require("libs.mock-provider")
+        r#"local mock = require("mock")
         return { respond = function(request)
           local asked = request.messages[#request.messages].content
           if asked == "fail" then return mock.error("no luck") end
@@ -144,7 +144,7 @@ fn what_was_done_is_not_done_again() {
     fs::remove_file(nefor.path("notes.txt")).unwrap();
     fs::remove_file(nefor.path("new.txt")).unwrap();
     nefor.model(
-        r#"local mock = require("libs.mock-provider")
+        r#"local mock = require("mock")
         return { respond = function(request)
           local results = {}
           for _, message in ipairs(request.messages) do
@@ -193,7 +193,7 @@ fn every_opening_adds_the_same_few_rows() {
         return;
     }
     let nefor = Nefor::new(
-        r#"local mock = require("libs.mock-provider")
+        r#"local mock = require("mock")
         return { respond = function() return mock.text("yes") end }"#,
     );
     let session = nefor.ask("hello").session();

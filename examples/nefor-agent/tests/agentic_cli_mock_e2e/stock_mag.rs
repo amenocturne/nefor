@@ -36,7 +36,7 @@ compile_graph(command)
 fn apply_program(program: &str, mode: &str) -> (String, Vec<Value>) {
     let nefor = Nefor::new(
         &r#"
-local mock = require("libs.mock-provider")
+local mock = require("mock")
 local program = [=[
 __PROGRAM__
 ]=]
@@ -247,7 +247,7 @@ let worker = agent<String, Answer>("worker", AgentConfig {
 compile_graph(result_map(source("start", "Plan") >>> plan, traverse("tickets", worker)))
 "#;
     let model = r#"
-local mock = require("libs.mock-provider")
+local mock = require("mock")
 local program = [=[__PROGRAM__]=]
 return { respond = function(request)
   local last = request.messages[#request.messages]

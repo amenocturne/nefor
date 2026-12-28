@@ -1,14 +1,15 @@
-//! The workflow of the book that works until its checks pass, with checks that a test can
+//! The example from the guide that works until its checks pass, with checks that a test can
 //! make fail. The agent writes how often it has been asked, and the checks look at that.
 
 use super::{deadline, nefor::Nefor, stock_mag::completed};
 use serde_json::{json, Value};
 
-const CHAPTER: &str = include_str!("../../../../mag/book/workflows/04. Development Workflows.md");
+const CHAPTER: &str =
+    include_str!("../../../../plugins/mag/docs/workflows/04. Development Workflows.md");
 const CHECKS: &str = "cargo check && cargo clippy -- -D warnings && cargo test";
 
 const MODEL: &str = r#"
-local mock = require("libs.mock-provider")
+local mock = require("mock")
 local program = [=[
 __PROGRAM__
 ]=]
@@ -165,7 +166,7 @@ let job = Job {
 preview(run(job), [["work", "implement"], ["work", "test"], ["work", "retry"]])
 "#;
     let model = r#"
-local mock = require("libs.mock-provider")
+local mock = require("mock")
 local program = [=[__PROGRAM__]=]
 return { respond = function(request)
   local last = request.messages[#request.messages]

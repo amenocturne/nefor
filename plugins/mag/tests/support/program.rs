@@ -209,7 +209,7 @@ pub(crate) fn repository() -> PathBuf {
 /// Where the programs of tests find the Nefor and example libraries. MAG supplies core.
 pub(crate) fn module_roots() -> [PathBuf; 2] {
     [
-        repository().join("mag/lib"),
+        repository().join("plugins/mag/lib"),
         repository().join("examples/nefor-agent/mag/lib"),
     ]
 }

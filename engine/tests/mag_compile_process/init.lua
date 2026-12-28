@@ -4,6 +4,7 @@
 -- of MAG meanwhile is answered in its order. Everything goes to `result.json`.
 local example = ROOT .. "/examples/nefor-agent"
 package.path = table.concat({ example .. "/?.lua", example .. "/?/init.lua",
+  ROOT .. "/plugins/mock/lua/?/init.lua",
   ROOT .. "/plugins/mag/lua/?/init.lua",
   ROOT .. "/lua/?.lua", ROOT .. "/lua/?/init.lua", package.path }, ";")
 local actor = require("core.actor")
@@ -32,7 +33,7 @@ local function wait_for_the_build(mock)
 end
 
 actor.spawn(require("runtime.provider_actor").new("gpt", function(hooks)
-  local mock = require("libs.mock-provider")
+  local mock = require("mock")
   return mock.start { name = "gpt", model = "gpt-test", chunk_codepoints = 262,
     on_ready = hooks.on_ready, on_exit = hooks.on_exit,
     respond = function()
@@ -63,7 +64,7 @@ end
 
 -- === The story ===
 
-local ROOTS = { ROOT .. "/mag/lib", ROOT .. "/examples/nefor-agent/mag/lib" }
+local ROOTS = { ROOT .. "/plugins/mag/lib", ROOT .. "/examples/nefor-agent/mag/lib" }
 
 local function emit(body) emit_as("test-driver", nil, body) end
 

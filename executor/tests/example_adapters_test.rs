@@ -2,7 +2,7 @@
 //!
 //! This harness installs a mock `nefor.engine` that records calls, plus a
 //! `_test` helper global for the Lua tests to drive it. It then loads and
-//! runs the files of `tests/lua/nefor-agent/`, which perform their own
+//! runs the files of `examples/nefor-agent/tests/lua/`, which perform their own
 //! `assert`s and error out on failure.
 
 use std::path::PathBuf;
@@ -63,11 +63,7 @@ fn run(name: &str) {
     install_mock_engine_and_test_helpers(&lua).expect("install mocks");
     set_package_path(&lua).expect("set package.path");
 
-    let test_file = repo_root()
-        .join("tests")
-        .join("lua")
-        .join("nefor-agent")
-        .join(name);
+    let test_file = example_dir().join("tests/lua").join(name);
     let src = std::fs::read_to_string(&test_file)
         .unwrap_or_else(|e| panic!("read {}: {e}", test_file.display()));
 

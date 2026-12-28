@@ -1,4 +1,4 @@
-//! A compiled workflow, as `mag/lib/nefor/mag.mag` writes it into an artifact: the
+//! A compiled workflow, as `plugins/mag/lib/nefor/mag.mag` writes it into an artifact: the
 //! graph of a run, what it starts with, and where its result comes from.
 
 use std::sync::Arc;

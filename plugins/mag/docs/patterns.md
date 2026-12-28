@@ -15,7 +15,7 @@ once per input activation.
 For a known list of workers use `sequence`. When a planner returns a
 `DynamicList<T>`, `traverse(id, worker)` starts an independent worker per
 item and returns the results in input order. See [the planner and its
-workers](../../../mag/examples/05-dynamic-workflow.mag).
+workers](../examples/dynamic-workflow.mag).
 
 ## Products and ADTs
 

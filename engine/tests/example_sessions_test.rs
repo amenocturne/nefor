@@ -27,12 +27,12 @@ fn repo_root() -> PathBuf {
 
 #[test]
 fn the_file_of_a_session() {
-    lua_file::run("sessions/session_file_test.lua");
+    lua_file::run("lua/libs/sessions/tests/session_file_test.lua");
 }
 
 #[test]
 fn several_readers_of_one_file() {
-    lua_file::run("sessions/readers_test.lua");
+    lua_file::run("lua/libs/sessions/tests/readers_test.lua");
 }
 
 #[tokio::test]
@@ -45,7 +45,7 @@ async fn fresh_engines_open_saved_sessions_once_without_repeating_effects() {
     std::fs::create_dir_all(&sessions).unwrap();
     std::fs::write(
         scratch.path().join("init.lua"),
-        include_str!("../../tests/lua/sessions/saved_session_process.lua"),
+        include_str!("../../lua/libs/sessions/tests/saved_session_process.lua"),
     )
     .unwrap();
     let mut ids = HashSet::new();
@@ -149,7 +149,7 @@ async fn live_session_rows_match_the_broker_log_including_pre_submit_and_shutdow
     let data = scratch.path().join("data");
     std::fs::write(
         scratch.path().join("init.lua"),
-        include_str!("../../tests/lua/sessions/live_bus_process.lua"),
+        include_str!("../../lua/libs/sessions/tests/live_bus_process.lua"),
     )
     .unwrap();
     let output = nefor_process::output_within(
@@ -293,7 +293,7 @@ async fn observe_session_file_actor(
 async fn provider_monetary_ledger_reopens_from_the_session_file_alone() {
     use serde_json::json;
     use std::fs;
-    let fixture = include_str!("../../tests/lua/sessions/provider_ledger_process.lua");
+    let fixture = include_str!("../../lua/libs/sessions/tests/provider_ledger_process.lua");
     let report = "ledger-observed.json";
     let live_root = tempfile::tempdir().unwrap();
     let live = observe_session_file_actor(live_root.path(), "live", None, fixture, report).await;
@@ -461,7 +461,7 @@ async fn configured_openrouter_session_total_reopens_from_the_session_file_alone
             })
     }
 
-    let fixture = include_str!("../../tests/lua/sessions/openrouter_ledger_process.lua");
+    let fixture = include_str!("../../lua/libs/sessions/tests/openrouter_ledger_process.lua");
     let report = "openrouter-observed.json";
     let live_root = tempfile::tempdir().unwrap();
     let settings = example_openrouter_settings().await;

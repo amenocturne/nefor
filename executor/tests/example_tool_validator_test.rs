@@ -5,7 +5,7 @@ mod lua_file;
 
 #[test]
 fn a_command_is_judged_by_da_and_a_question_reaches_the_chat() {
-    lua_file::run("tool-validator/command_test.lua");
+    lua_file::run("lua/libs/tool-validator/tests/command_test.lua");
 }
 
 /// Tests never download anything, so this one runs only when NEFOR_TEST_REAL_DA names
@@ -16,5 +16,5 @@ fn the_flags_of_the_example_mean_to_da_what_the_config_says() {
         eprintln!("skipped: NEFOR_TEST_REAL_DA is not set");
         return;
     }
-    lua_file::run("tool-validator/released_classifier_test.lua");
+    lua_file::run("lua/libs/tool-validator/tests/released_classifier_test.lua");
 }

@@ -1,5 +1,5 @@
 # Away from the terminal, with a time limit, and with nothing left running afterwards.
-export isolated := "bun --no-env-file tools/run-isolated.ts"
+export isolated := "bun --no-env-file tests/run-isolated.ts"
 
 _help:
     @"{{just_executable()}}" --list
@@ -29,13 +29,17 @@ mod build 'just/build.just'
 [positional-arguments]
 [no-exit-message]
 run-example *args:
-    @bun --no-env-file tools/run-example.ts "$@"
+    @bun --no-env-file examples/run-example.ts "$@"
 
 # Free the space of worktrees nobody uses and remove the landed ones; preview with --dry-run.
 [positional-arguments]
 prune-worktrees *args:
-    @bun --no-env-file "{{justfile_directory()}}/tools/prune-worktrees.ts" "$@"
+    @bun --no-env-file "{{justfile_directory()}}/dev/prune-worktrees.ts" "$@"
 
 # See in the browser what the saved sessions are made of. Port 0 takes a free one.
 inspect-sessions host="127.0.0.1" port="0":
-    NEFOR_SESSION_INSPECTOR_HOST={{host}} NEFOR_SESSION_INSPECTOR_PORT={{port}} bun tools/session-inspector/server.ts
+    NEFOR_SESSION_INSPECTOR_HOST={{host}} NEFOR_SESSION_INSPECTOR_PORT={{port}} bun dev/session-inspector/server.ts
+
+# Use this repository’s formatting and pre-push checks in local Git.
+enable-hooks:
+    git config --local core.hooksPath .githooks

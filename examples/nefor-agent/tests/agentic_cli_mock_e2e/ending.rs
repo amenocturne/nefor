@@ -10,7 +10,7 @@ use std::{collections::BTreeSet, net::TcpListener, thread};
 
 /// Starts a workflow that sleeps, and waits for it.
 const SLEEPS: &str = r#"
-local mock = require("libs.mock-provider")
+local mock = require("mock")
 return { respond = function(request)
   if request.messages[#request.messages].role ~= "user" then mock.sleep(600000) end
   return mock.tool_call("mag-apply", { file = "sleep.mag", content = [=[

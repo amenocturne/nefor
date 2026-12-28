@@ -6,7 +6,7 @@
 -- With a `COMPACT` the model has a window of 100 tokens, and this makes the checkpoints of
 -- conversations. What it gets is kept in compactions.jsonl. A checkpoint is one more message
 -- here, the first that the model reads.
-local mock = require("libs.mock-provider")
+local mock = require("mock")
 
 local function read(path)
   local file = io.open(path)

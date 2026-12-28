@@ -15,7 +15,7 @@ local function receive(body)
     assert(body.message:find("source_dir", 1, true))
     assert(mag.tell("reader", {
       kind = "mag.load", id = "load", source_dir = NEFOR_CONFIG_DIR, entry = "hello.mag",
-      module_roots = { root .. "/mag/lib" }, keep = true,
+      module_roots = { root .. "/plugins/mag/lib" }, keep = true,
     }))
   elseif body.kind == "mag.loaded" then
     assert(body.in_reply_to == "load")

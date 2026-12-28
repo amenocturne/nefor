@@ -8,7 +8,7 @@
 --   … the turn ends                              nothing runs any more; an error, if it failed
 --
 -- The chat keeps its own copy of the conversation in `state.histories`, from the same messages
--- (lua/libs/conversation-history.lua). It has what the model reads, and the transcript what the
+-- (lua/libs/conversation-history/init.lua). It has what the model reads, and the transcript what the
 -- user should see of it.
 --
 -- A saved session goes the same way, row by row (`replay`).

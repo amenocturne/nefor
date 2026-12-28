@@ -2,7 +2,7 @@
 # is downloaded.
 sources=$PWD/sources
 mkdir "$sources"
-git -C "$NEFOR_DEV_DIR" ls-files -z lua mag plugins | tar -C "$NEFOR_DEV_DIR" --null -cf - -T - | tar -xf - -C "$sources"
+git -C "$NEFOR_DEV_DIR" ls-files -z lua plugins | tar -C "$NEFOR_DEV_DIR" --null -cf - -T - | tar -xf - -C "$sources"
 export NEFOR_DEV_DIR=$sources
 
 nefor exec --one-shot --json 'Start the example' > answer.json

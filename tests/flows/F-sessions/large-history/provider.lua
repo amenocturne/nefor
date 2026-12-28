@@ -1,4 +1,4 @@
-local mock = require("libs.mock-provider")
+local mock = require("mock")
 local size = 1536 * 1024
 return {
   chunk_codepoints = size,

@@ -1,4 +1,4 @@
-local mock = require('libs.mock-provider')
+local mock = require('mock')
 local commands = {
   ['what is my cwd'] = {name = 'pwd', argv = {'pwd'}, prefix = 'Working directory: '},
   ['list files'] = {name = 'list', argv = {'ls', '-1'}, prefix = 'Files in cwd: '},

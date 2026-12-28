@@ -2,7 +2,7 @@
 -- provider asks again and the model begins from the start. Until it says something again, what
 -- came before is all there is. When the user stops the model then, or the answer fails for good,
 -- the user has read that, so it is what stays in the conversation (nodes/llm.lua of the example
--- agent, lua/libs/conversation-history.lua, and entry.lua of the chat for the screen).
+-- agent, lua/libs/conversation-history/init.lua, and entry.lua of the chat for the screen).
 local M = {}
 
 function M.new() return { pieces = {}, before = "" } end

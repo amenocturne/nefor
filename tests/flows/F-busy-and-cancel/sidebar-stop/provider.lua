@@ -1,4 +1,4 @@
-local mock = require('libs.mock-provider')
+local mock = require('mock')
 local prefix = 'Interrupted answer prefix'
 return {chunk_codepoints = #prefix, pace_ms = 60000, respond = function(request)
   local messages = request.messages

@@ -31,7 +31,7 @@ fn run(host: &Stage, source: &str) -> Vec<Event> {
 
 /// The programs of the guide that every agent gets.
 fn guide() -> Vec<&'static str> {
-    let guide = include_str!("../../../../mag/book/workflows/00. Nefor MAG in Five Minutes.md");
+    let guide = include_str!("../../docs/workflows/00. Nefor MAG in Five Minutes.md");
     guide
         .split("\n```mag\n")
         .skip(1)
@@ -468,17 +468,17 @@ nefor.artifact.compile_graph(nefor.workflow.map_error(start, {mapper}))"#
     }
 }
 
-/// The MAG program of the Book that follows `heading`.
-fn book_example(heading: &str) -> &'static str {
-    let book = include_str!("../../../../mag/book/workflows/07. Inside the Library.md");
-    let (_, section) = book.split_once(heading).unwrap();
+/// The workflow guide example following `heading`.
+fn guide_example(heading: &str) -> &'static str {
+    let guide = include_str!("../../docs/workflows/07. Inside the Library.md");
+    let (_, section) = guide.split_once(heading).unwrap();
     let (_, code) = section.split_once("```mag\n").unwrap();
     code.split_once("\n```").unwrap().0
 }
 
 #[test]
-fn the_books_examples_of_ports_compile_and_say_what_is_wrong() {
-    let named = book_example("## Named, typed ports");
+fn the_guides_examples_of_ports_compile_and_say_what_is_wrong() {
+    let named = guide_example("## Named, typed ports");
     compile(named).unwrap();
     for (from, to, message) in [
         (

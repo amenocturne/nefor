@@ -1,13 +1,13 @@
 -- The compiler supplies its own language guide. Here we choose what to teach
 -- about our libraries, including examples the agent can import or inspect.
 return function(roots)
-  local nefor_book = roots.nefor .. "/book/workflows"
+  local workflows = roots.nefor .. "/docs/workflows"
   local nefor_lib = roots.nefor .. "/lib"
   local example_lib = roots.example .. "/mag/lib"
 
   return {
     guides = {
-      { title = "Nefor MAG in Five Minutes", path = nefor_book .. "/00. Nefor MAG in Five Minutes.md" },
+      { title = "Nefor MAG in Five Minutes", path = workflows .. "/00. Nefor MAG in Five Minutes.md" },
     },
     -- Name the public modules in the prompt. The compiler can show the rest on demand.
     public_modules = {

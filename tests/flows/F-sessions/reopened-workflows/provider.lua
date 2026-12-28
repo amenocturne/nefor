@@ -1,6 +1,6 @@
 -- One workflow that ends, and one that still runs when nefor is closed. In the reopened session the
 -- agent asks for the state of the first.
-local mock = require('libs.mock-provider')
+local mock = require('mock')
 
 local finished = [=[
 import nefor.{ShellScriptParams, Timeout, compile_graph, node_named, script, *>}

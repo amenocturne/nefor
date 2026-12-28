@@ -29,9 +29,9 @@
 --
 -- declarations.json lists every node with the types of its values and says which need an
 -- actor (`run.send`, the kind of the firing). It belongs to nefor's MAG library
--- (mag/lib/nefor), whose functions make these nodes, and has to match it.
+-- (plugins/mag/lib/nefor), whose functions make these nodes, and has to match it.
 --
--- Both the lead and a worker use the loop in nefor's mag/lib/nefor/agent.mag:
+-- Both the lead and a worker use the loop in nefor's plugins/mag/lib/nefor/agent.mag:
 -- nudges passes messages to llm, and tools sends results back to nudges. The lead has
 -- compact on the way to llm for /compact. Workers get it only with automatic compaction.
 --

@@ -1,6 +1,7 @@
 local root = ROOT
 package.path = table.concat({ root .. "/examples/nefor-agent/?.lua",
   root .. "/plugins/basic-tools/lua/?/init.lua",
+  root .. "/plugins/mock/lua/?/init.lua",
   root .. "/plugins/mag/lua/?/init.lua",
   root .. "/examples/nefor-agent/?/init.lua", root .. "/lua/?.lua", root .. "/lua/?/init.lua", package.path }, ";")
 local actor = require("core.actor")
@@ -9,7 +10,7 @@ actor.install()
 actor.spawn(require("runtime.provider_actor").new("gpt", function(hooks)
   local options = dofile(DIR .. "/provider.lua")
   options.on_ready, options.on_exit = hooks.on_ready, hooks.on_exit
-  return require("libs.mock-provider").start(options)
+  return require("mock").start(options)
 end, {}))
 -- tool-gate reads `{ from, body }` lines and writes message bodies; this
 -- actor carries the bus to it and publishes what it writes.
@@ -280,6 +281,6 @@ actor.spawn { name = "test-driver", receive_msg = function(entry)
   if ready and registered and mode_ready and not started then
     started = true
     emit { kind = "mag.load", id = "load", source_dir = DIR, entry = "program.mag",
-      module_roots = { ROOT .. "/mag/lib", ROOT .. "/examples/nefor-agent/mag/lib" } }
+      module_roots = { ROOT .. "/plugins/mag/lib", ROOT .. "/examples/nefor-agent/mag/lib" } }
   end
 end }

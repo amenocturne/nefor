@@ -2,7 +2,7 @@
 # this repository, and then a turn works.
 repo=$NEFOR_DEV_DIR
 commit=$(git -C "$repo" rev-parse HEAD)
-bun --no-env-file "$repo/tools/distribution.ts" "$CARGO_TARGET_DIR/debug" 'a release'
+bun --no-env-file "$repo/distribution/assemble.ts" "$CARGO_TARGET_DIR/debug" 'a release'
 release="$PWD/a release"
 export GIT_ALLOW_PROTOCOL=file
 

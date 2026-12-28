@@ -1,6 +1,6 @@
 set working-directory := ".."
 
-rust_tests := "bun --no-env-file tools/rust-tests.ts"
+rust_tests := "bun --no-env-file tests/rust-tests.ts"
 
 _help:
     @"{{just_executable()}}" --list test
@@ -13,7 +13,7 @@ default: docs scripts (rust "default")
 full: docs scripts build-version
     #!/usr/bin/env bash
     set -euo pipefail
-    NEFOR_TEST_REAL_DA=$(bun --no-env-file tools/da.ts)
+    NEFOR_TEST_REAL_DA=$(bun --no-env-file tests/da.ts)
     export NEFOR_TEST_REAL_DA
     {{rust_tests}} full
     "{{just_executable()}}" check::flows F-demo F-workflows/sidebar-scroll F-status-and-errors F-input-and-skills
@@ -40,12 +40,12 @@ tui-chat:
 
 # The version a program says it has, after commits and tags, in a repository made for it.
 build-version:
-    tools/test-build-version.sh
+    tests/test-build-version.sh
 
 # The links between the documents.
 docs:
-    bun --no-env-file tools/check-markdown-links.ts
+    bun --no-env-file docs/check-markdown-links.ts
 
-# The scripts in tools/.
+# Test the local development, packaging and test scripts.
 scripts:
-    bun test --no-env-file --timeout 60000 ./tools
+    bun test --no-env-file --timeout 60000 ./dev ./distribution ./tests

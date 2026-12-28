@@ -1,10 +1,12 @@
 # Writing a plugin
 
-A plugin is a program that knows nothing about nefor, and some Lua that starts it and speaks
-for it. You need one when Lua isn't enough: for something slow, something that needs a library
-of another language, or something that shouldn't stop nefor when it crashes.
+A plugin is a folder with Lua that a config can load. The [mock provider](../plugins/mock/lua/mock/init.lua)
+answers from a Lua function. The [example agent](../examples/nefor-agent/mock-provider/init.lua)
+gives it a script so you can try the agent without an account.
 
-There are two ways to write the Lua, and the program is the same for both:
+A plugin can also start a separate program. This is useful for slow work, for a library in
+another language or for something that shouldn't stop nefor when it crashes. The program
+can stay independent of nefor. There are two common ways to write the Lua around it.
 
 - **A library** with functions that a config calls, such as `model:ask(question, reply)`. It
   works in any config. [`plugins/openai`](../plugins/openai/lua/openai/init.lua) and

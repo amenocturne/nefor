@@ -9,9 +9,15 @@
 | `just test` | Lists the recipes for one part, such as `just test provider`. |
 | `just check flows` | The built agent, used like a person does. |
 
+To enable the repository’s Git hooks, run `just enable-hooks`. A commit checks Rust
+formatting. A push runs Clippy and the default tests.
+
 ## Where a new test goes
 
 - What a crate offers to others: in its `tests/`. Private things: in a `tests.rs` beside the code.
+- Test a Lua library in its own `tests/` folder. Register each case in a Rust test that calls
+  [`lua_file::run`](../executor/tests/support/lua_file.rs) with the path from the repository root.
+  Each file gets a fresh Lua state. The distribution leaves these test folders out.
 - Whatever starts the example agent or loads its files: in `examples/nefor-agent/tests/`. The Rust
   ones there are targets of the executor's package, whose `Cargo.toml` lists them by path.
   An installed agent doesn't have this folder.
@@ -22,7 +28,7 @@
 - A test that isn't a Cargo target gets a recipe in `just/test.just`, and is added to
   `default` there.
 
-`tools/rust-tests.ts` builds the Rust tests once and runs several programs at a time, the slow
+`tests/rust-tests.ts` builds the Rust tests once and runs several programs at a time, the slow
 ones alone, because some measure time. After a failure the others still run, and the
 failed ones are named at the end.
 
@@ -42,7 +48,7 @@ NEFOR_TESTS_BUILT=1 just check flows F-sessions
 
 A program that draws a screen can open `/dev/tty` and take over the terminal the tests
 were started from, even when its output is redirected. So the recipes start every test through
-`tools/run-isolated.ts`:
+`tests/run-isolated.ts`:
 
 - The test gets a session of its own, which has no terminal.
 - When its time is up it is stopped, with a list of what still ran and exit code 124. Time in
@@ -53,7 +59,7 @@ were started from, even when its output is redirected. So the recipes start ever
 For a test command without a recipe:
 
 ```sh
-bun tools/run-isolated.ts --limit 600 cargo test -p nefor-tui
+bun tests/run-isolated.ts --limit 600 cargo test -p nefor-tui
 ```
 
 ## Without the network

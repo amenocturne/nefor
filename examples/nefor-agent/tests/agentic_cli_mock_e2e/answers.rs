@@ -17,7 +17,7 @@ fn a_script_gets_the_answer_and_nothing_else() {
     assert_eq!((&*seen.stdout, &*seen.stderr), ("hello\n", ""));
 
     nefor.model(
-        r#"local mock = require("libs.mock-provider")
+        r#"local mock = require("mock")
         return { respond = function() return mock.error("the model is on holiday") end }"#,
     );
     let seen = nefor.exec(&["--one-shot", "hello"]);

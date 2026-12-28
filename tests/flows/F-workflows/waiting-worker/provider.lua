@@ -1,6 +1,6 @@
 -- `Start <name>` runs a worker that starts one held workflow and answers at
 -- once. Each request a worker makes is one line in worker-calls.txt.
-local mock = require('libs.mock-provider')
+local mock = require('mock')
 
 local child = [=[
 import nefor.{ShellScriptParams, Timeout, compile_graph, script}

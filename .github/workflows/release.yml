@@ -222,7 +222,7 @@ jobs:
           SHA_MACOS_ARM64: ${{ needs.publish.outputs.sha_macos_arm64 }}
           SHA_LINUX_X86_64: ${{ needs.publish.outputs.sha_linux_x86_64 }}
           SHA_LINUX_ARM64: ${{ needs.publish.outputs.sha_linux_arm64 }}
-        run: bun --no-env-file nefor/tools/update-homebrew-formula.ts tap/Formula
+        run: bun --no-env-file nefor/distribution/update-homebrew-formula.ts tap/Formula
 
       - name: Commit + push
         working-directory: tap

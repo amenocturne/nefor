@@ -1,7 +1,7 @@
 -- One agent of a workflow, whose conversation is full after its first answer. The checkpoint
 -- comes once the driver has widened the terminal, and the agent goes on when it has been
 -- widened again.
-local mock = require('libs.mock-provider')
+local mock = require('mock')
 
 local source = [=[
 import agents.{}

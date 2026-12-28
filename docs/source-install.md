@@ -13,9 +13,9 @@ CMake isn't needed: aws-lc-sys, which has the cryptography, is
 built with the C compiler alone on these systems. When compiling for another system, or
 with other options of that library, it may want more.
 
-A build downloads crates from `index.crates.io` and `static.crates.io`; Rust itself comes from
-`static.rust-lang.org`. The first start of the example agent gets nefor, MAG and `da` from
-`github.com`, with Git, curl, tar and `sha256sum` or `shasum`.
+A build downloads Rust from `static.rust-lang.org`, crates from `index.crates.io`
+and `static.crates.io`, and the MAG compiler from GitHub. The example agent gets
+nefor and `da` from GitHub on first start using Git, curl, tar and `sha256sum` or `shasum`.
 
 ## An archive
 
@@ -38,14 +38,15 @@ What is in it:
 bin/nefor                       a link to share/nefor/plugins/nefor
 share/nefor/plugins/            all programs: nefor, nefor-engine, nefor-lua-executor and the plugins'
 share/nefor/plugins.manifest    their names
-share/nefor/runtime/            lua/, mag/ and the Lua of the plugins
+share/nefor/runtime/            Lua libraries, plugin clients and MAG workflows
 share/nefor/examples/nefor-agent/    the example agent
 RUNTIME.json, SHA256SUMS        what was built from what, and a checksum of every file
 ```
 
 The programs find each other beside their real path, so the folder can be anywhere and `bin/nefor` can be
 linked to. On macOS they are signed ad hoc: that shows that they are unchanged, not
-who made them. `da` and MAG aren't in the archive, so the first start needs the network.
+who made them. The MAG plugin includes the compiler and its core modules. The example agent
+still needs the network on first start to install its packages, including `da`.
 
 `just test scripts` checks the archive and that programs with libraries other Macs don't have are
 refused, and `just check flows F-startup/installed` that the agent runs from such a folder.

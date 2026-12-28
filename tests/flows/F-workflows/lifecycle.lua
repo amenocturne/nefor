@@ -1,5 +1,5 @@
 -- Additional mock exchanges. All markers live in the disposable workspace.
-local mock = require('libs.mock-provider')
+local mock = require('mock')
 local workspace = assert(os.getenv('NEFOR_FLOW_WORKSPACE')) .. '/directory-probe/'
 local M = {}
 

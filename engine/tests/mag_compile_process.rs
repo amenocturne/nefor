@@ -287,7 +287,7 @@ compile_graph(source("task", "begin"))
 "#;
     fs::write(dir.path().join("main.mag"), source).unwrap();
     let roots = [
-        root.join("mag/lib"),
+        root.join("plugins/mag/lib"),
         root.join("examples/nefor-agent/mag/lib"),
     ];
     let stderr = dir.path().join("stderr");

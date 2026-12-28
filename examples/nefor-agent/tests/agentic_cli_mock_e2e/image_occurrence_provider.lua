@@ -1,4 +1,4 @@
-local mock = require("libs.mock-provider")
+local mock = require("mock")
 local function record(kind, messages)
   local file = assert(io.open("image-provider.jsonl", "a"))
   assert(file:write(nefor.json.encode { phase = kind, messages = messages }, "\n"))

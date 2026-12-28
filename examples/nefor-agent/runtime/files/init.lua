@@ -36,7 +36,7 @@ local tool = require("libs.tool")
 --   prepared_writes         instead of it: decide about the file that a path leads to, see
 --                           writes.lua
 --   before_dispatch(request, go_on)   optional: what comes before a file call of MAG
---   file_replies            optional: where MAG finds what was read (lua/libs/private-bodies.lua),
+--   file_replies            optional: where MAG finds what was read (lua/libs/private-bodies/init.lua),
 --                           instead of on the bus
 return function(options)
   local gate = options.gate

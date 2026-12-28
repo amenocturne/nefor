@@ -1,5 +1,5 @@
 -- Answers with everything the person has said, " / " between the messages.
-local mock = require("libs.mock-provider")
+local mock = require("mock")
 
 return { respond = function(request)
   local said = {}

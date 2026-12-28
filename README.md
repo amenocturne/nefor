@@ -55,7 +55,7 @@ To write a config:
 - [`lua/meta/nefor.lua`](lua/meta/nefor.lua): every function of the `nefor` table.
 - [Lua libraries](lua/README.md) and [plugins](plugins/README.md): what you can build with.
 - [Writing a plugin](docs/plugin-authoring.md): when you need a program of your own.
-- [Workflows in MAG](mag/book/README.md): a book about giving work to several agents.
+- [Workflows in MAG](plugins/mag/docs/workflows/README.md) shows how to give work to several agents.
   The language itself has [its own repository](https://github.com/amenocturne/mag).
 
 To use the agent:

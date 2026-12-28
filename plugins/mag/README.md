@@ -47,7 +47,7 @@ outputs from the matching `graph.node.done`.
 
 ## Docs
 
-- [MAG inside Nefor](../../mag/book/workflows/README.md) — MAG as applied inside Nefor
+- [Writing workflows](docs/workflows/README.md) — compose and run nodes with the [workflow library](lib/)
 - [../../docs/architecture.md](../../docs/architecture.md) — the way from a prompt to its answer, and which file does what
 - [docs/actor-model.md](docs/actor-model.md) — actors, factories, lifecycle, contracts
 - [docs/ir.md](docs/ir.md) — the program envelope, runs, firing
@@ -64,7 +64,7 @@ declaration before writing a workflow, send a request like this one.
   "kind": "mag.inspect",
   "id": "question-1",
   "scope": "libraries",
-  "module_roots": ["/installed/nefor/mag/lib"],
+  "module_roots": ["/installed/nefor/plugins/mag/lib"],
   "query": "doc",
   "target": "nefor.Node"
 }
@@ -94,7 +94,7 @@ additive opt-in request; neither request starts actors. Both reply with
   "id": "compile-1",
   "project_root": "/installed/config",
   "entry": "mag/lead.mag",
-  "module_roots": ["/installed/nefor/mag/lib", "mag/lib"],
+  "module_roots": ["/installed/nefor/plugins/mag/lib", "mag/lib"],
   "cache_dir": "/writable/data/mag/cache",
   "no_cache": false
 }

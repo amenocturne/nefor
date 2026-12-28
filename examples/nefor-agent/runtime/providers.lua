@@ -207,8 +207,8 @@ function make.chatgpt(provider, program, agent, opts)
   return actor
 end
 
--- libs.mock-provider, which answers what a script says and has no program. The script gets
--- the name of the provider and returns the options of the mock.
+-- The mock runs in Lua. Its script receives the provider name and returns the
+-- options for the client.
 function make.mock(provider, _, agent, opts)
   local path = provider.mock_script
   if path:sub(1, 1) ~= "/" then path = opts.root .. "/" .. path end
@@ -222,7 +222,7 @@ function make.mock(provider, _, agent, opts)
   agent.has_key = true
   return provider_actor.new(provider.name, function(hooks)
     options.on_ready, options.on_exit = hooks.on_ready, hooks.on_exit
-    return require("libs.mock-provider").start(options)
+    return require("mock").start(options)
   end, agent)
 end
 

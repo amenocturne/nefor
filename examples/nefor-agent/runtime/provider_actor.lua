@@ -9,7 +9,7 @@
 -- A request from nodes/llm.lua names a conversation and carries only the new messages.
 -- For example, after read_file the new message is the result. The model also needs
 -- your prompt and its own call. Every provider follows the conversation on the bus
--- (lua/libs/conversation-history.lua), even while another provider answers. So after
+-- (lua/libs/conversation-history/init.lua), even while another provider answers. So after
 -- /model the new provider can send the whole exchange to its client.
 --
 -- This is what the actor uses of a client:

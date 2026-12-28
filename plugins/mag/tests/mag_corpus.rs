@@ -178,7 +178,7 @@ fn example_prompts_defer_mag_reference_material_to_ambient_context() {
         ("MAG guide", mag::GUIDE),
         (
             "Nefor guide",
-            include_str!("../../../mag/book/workflows/00. Nefor MAG in Five Minutes.md"),
+            include_str!("../docs/workflows/00. Nefor MAG in Five Minutes.md"),
         ),
         (
             "mock provider",
@@ -242,7 +242,7 @@ fn shipped_mag_sources_use_canonical_snake_case_identifiers() {
         ("MAG guide", mag::GUIDE),
         (
             "Nefor guide",
-            include_str!("../../../mag/book/workflows/00. Nefor MAG in Five Minutes.md"),
+            include_str!("../docs/workflows/00. Nefor MAG in Five Minutes.md"),
         ),
     ] {
         let source = guide
@@ -257,11 +257,11 @@ fn shipped_mag_sources_use_canonical_snake_case_identifiers() {
 async fn shipped_mag_corpus_compiles_with_runtime_contracts() {
     let root = repo_root();
     let example = root.join("examples/nefor-agent");
-    let lib_root = root.join("mag/lib");
+    let lib_root = root.join("plugins/mag/lib");
     let config_lib_root = example.join("mag/lib");
     let module_roots = vec![lib_root.clone(), config_lib_root.clone()];
     let fixture_root = root.join("plugins/mag/tests/fixtures/invalid");
-    let book_root = root.join("mag/examples");
+    let examples_root = root.join("plugins/mag/examples");
     // The preview fixture returns just a list of lines. The example workflows
     // include an executable and are loaded by the plugin below.
     let preview = root.join("plugins/mag/tests/fixtures/preview");
@@ -292,7 +292,7 @@ async fn shipped_mag_corpus_compiles_with_runtime_contracts() {
     let libraries = mag_files(&lib_root);
     let config_libraries = mag_files(&config_lib_root);
     let fixtures = mag_files(&fixture_root);
-    let book_examples = mag_files(&book_root);
+    let workflow_examples = mag_files(&examples_root);
     assert!(!fixtures.is_empty(), "no MAG failure fixtures found");
     // Programs that integration tests run as they are, such as the compaction
     // process acceptance program. They are shipped test inputs, so they must
@@ -328,7 +328,7 @@ async fn shipped_mag_corpus_compiles_with_runtime_contracts() {
                 && !offline_files.contains(path)
                 && !config_libraries.contains(path)
                 && !fixtures.contains(path)
-                && !book_examples.contains(path)
+                && !workflow_examples.contains(path)
                 && !test_programs.contains(path)
                 && !entrypoints.contains(path)
         })
@@ -344,8 +344,8 @@ async fn shipped_mag_corpus_compiles_with_runtime_contracts() {
     );
     assert!(!entrypoints.is_empty(), "no shipped MAG entrypoints found");
     assert!(
-        !book_examples.is_empty(),
-        "no standalone MAG Book examples found"
+        !workflow_examples.is_empty(),
+        "no standalone workflow examples found"
     );
 
     let missing_expectations = fixtures

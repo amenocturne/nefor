@@ -8,8 +8,6 @@ mod graph;
 mod graph_analysis;
 #[path = "default/graphs.rs"]
 mod graphs;
-#[path = "consumer/nefor_book.rs"]
-mod nefor_book;
 #[path = "default/nodes.rs"]
 mod nodes;
 #[path = "support/program.rs"]
@@ -22,3 +20,5 @@ mod refusals;
 mod runs;
 #[path = "default/tools.rs"]
 mod tools;
+#[path = "consumer/workflow_guide.rs"]
+mod workflow_guide;

@@ -20,14 +20,16 @@ Only the engine and the executor are always there. The rest is what a config sta
 | --- | --- | --- |
 | `engine/` | Processes, lines, the bus. | Anything about what the lines say: messages, Lua, sessions, agents. `just check engine-boundary` keeps Lua out. |
 | `executor/` | Lua and the `nefor` table. | What a single config wants. |
-| `plugins/` | Work for programs: HTTP, files, compiling, drawing. | Knowledge of the config or of other plugins. |
+| `plugins/` | Lua packages and the programs some of them start for HTTP, files or workflows. | Choices that belong to a config. |
 | `lua/` | What more than one config can use. | Choices. A library takes them as arguments. |
 | `examples/` | The choices: which parts, how they are connected, what is allowed. | |
-| `mag/lib/` | The types and functions workflows are written with. | |
-| `wrapper/` | `nefor`: command line, terminal, sockets, logs. | What the screen shows. |
+| `plugins/mag/lib/` | The types and functions workflows are written with. | |
+| `wrapper/` | `nefor`, its command line, terminal renderer, sockets and logs. | What a config chooses to show. |
 
-A test for a plugin: could you use it from a shell, for something else? If it names another
-plugin or decides something for the whole agent, that part belongs in Lua.
+Could another config use the plugin on its own? The [mock provider](../plugins/mock/lua/mock/init.lua)
+streams any answer a Lua function gives it. The [example](../examples/nefor-agent/mock-provider/init.lua)
+decides what that answer is. For a plugin with a program, a second question is whether
+you could use that program from a shell.
 The [manifesto](manifesto.md) has the reasons.
 
 ## A prompt and its answer
@@ -56,7 +58,7 @@ it says otherwise.
    a tool call. The [example](../examples/nefor-agent/runtime/gate.lua) adds reminders about instruction files.
 6. **The conversation** is what the bus says to and from the model. Whoever needs it puts it together
    from there and keeps a copy of its own: the chat, the provider, the nodes that ask a model. All of them
-   use [`conversation-history`](../lua/libs/conversation-history.lua), so the copies are the same.
+   use [`conversation-history`](../lua/libs/conversation-history/init.lua), so the copies are the same.
 7. **Sessions** ([`sessions`](../lua/libs/sessions/init.lua)) writes the bus to the session's file.
 
 The answer is complete when no turn runs and no workflow of the lead does. `nefor exec` ends then.
@@ -65,7 +67,7 @@ A **workflow** is a graph like the lead's. A worker can be compiled once and run
 for each item of a list that a planner returns. An agent writes it in MAG and starts it with `mag-apply`;
 [`lead-workflow`](../lua/libs/lead-workflow/README.md) compiles it, has it approved as a whole
 and brings back its result. An agent in it is made like the lead
-([`nefor/agent.mag`](../mag/lib/nefor/agent.mag)), of a few nodes of the config that the graph connects:
+([`nefor/agent.mag`](../plugins/mag/lib/nefor/agent.mag)), of a few nodes of the config that the graph connects:
 one asks the model, one runs the tools, one decides when the model hears something, one keeps the
 conversation short enough, and one checks an answer that has a type. Its commands run through the
 [actions actor](../lua/libs/actions/actor.lua), which also serves the file tools.
@@ -112,7 +114,7 @@ finished answer; it is never estimated.
 ## MAG modules
 
 MAG itself knows no agents. Its compiler turns a program into data, and nefor's library
-says what the data means. [`mag/lib/nefor.mag`](../mag/lib/nefor.mag) lists what a workflow
+says what the data means. [`plugins/mag/lib/nefor.mag`](../plugins/mag/lib/nefor.mag) lists what a workflow
 can import from `nefor`, such as `traverse`. Some names come from other modules directly.
 The [review loop](../examples/nefor-agent/mag/lib/review/inferred.mag) imports `derive` from
 `nefor.derive`.
@@ -122,7 +124,7 @@ gives the model a short index of modules and their purposes. The model can ask
 `mag-inspect` for declarations, documentation and source. Each caller’s workspace
 is a module root alongside the configured libraries. The index is a guide, so
 a workflow can also import modules outside that list.
-[Inside the Library](../mag/book/workflows/07.%20Inside%20the%20Library.md) shows how to make
+[Inside the Library](../plugins/mag/docs/workflows/07.%20Inside%20the%20Library.md) shows how to make
 nodes and connect their ports. Moving a type to another module makes it another type,
 for the running graphs too.
 

@@ -2,7 +2,7 @@
 --
 -- What the nodes of an agent are given, and what they answer, can be a whole prompt or
 -- a list of long results, and only MAG and the node need it. So the bus gets a receipt
--- in its place (lua/libs/private-bodies.lua).
+-- in its place (lua/libs/private-bodies/init.lua).
 local private_bodies = require("libs.private-bodies")
 
 local M = {

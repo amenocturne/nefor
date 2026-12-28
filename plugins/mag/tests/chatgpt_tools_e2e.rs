@@ -4,7 +4,7 @@
 //! lines. The harness plays the provider: the first response calls the shipped
 //! `read_file` tool and the second returns the final answer after observing the
 //! real file contents. It also plays the Lua basic-tools tool source: it advertises the Lua-owned tool
-//! definitions (the fixture `tests/lua/tool/capability_tools_test.lua` proves
+//! definitions (the fixture `lua/libs/tool/tests/capability_tools_test.lua` proves
 //! equal to `runtime.files.tools`) and turns the gate's forwarded invocation into
 //! a real basic-tools request line. Provider native request/HTTP
 //! lowering is covered by the provider-owned suites.
@@ -290,7 +290,7 @@ async fn chatgpt_projects_stale_allowlist_and_returns_tool_result_through_gate()
     );
     let advertisement: Value = serde_json::from_str(
         &std::fs::read_to_string(
-            repo_root().join("tests/lua/tool/fixtures/basic-tools-advertisement.json"),
+            repo_root().join("lua/libs/tool/tests/fixtures/basic-tools-advertisement.json"),
         )
         .expect("read Lua basic-tools advertisement fixture"),
     )
@@ -363,7 +363,7 @@ compile_graph(source("task", InvestigationInput {prompt: "read fixture"}) >>> an
         object(json!({
             "kind": "mag.load", "id": "load", "source_dir": temp.path(),
             "module_roots": [
-                repo_root().join("mag/lib"),
+                repo_root().join("plugins/mag/lib"),
                 repo_root().join("examples/nefor-agent/mag/lib")
             ], "entry": "tool.mag"
         })),

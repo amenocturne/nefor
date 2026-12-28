@@ -1,10 +1,10 @@
 -- What the mock provider answers, so that the example can be tried without an account.
 --
 -- Some inputs show a part of nefor: a tool call, a workflow, a long answer. Anything else
--- gets the help below. libs.mock-provider is the model that says it; this file
+-- gets the help below. The mock plugin streams each answer. This file
 -- only says what comes back (`respond`, near the end).
 
-local mock = require("libs.mock-provider")
+local mock = require("mock")
 
 -- The demo keeps the first summary while the second worker runs. It recognises
 -- its agents by their system instructions.

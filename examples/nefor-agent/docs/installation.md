@@ -45,9 +45,9 @@ cp -R "$(brew --prefix amenocturne/tap/nefor)/share/nefor/examples/nefor-agent" 
 
 ## What the first start downloads
 
-`config/packages.lua` names the versions of MAG and `da`; the libraries and plugins of nefor are always
-from the commit that `nefor` was built from. What is missing is downloaded into `plugins/` of the
-data folder; if that fails, the start stops and shows why. `nefor --prepare-packages` does only
+`config/packages.lua` pins `da` and loads nefor’s libraries and plugins from the commit
+that `nefor` was built from. The MAG plugin contains the compiler and core modules.
+What is missing is downloaded into `plugins/` of the data folder; if that fails, the start stops and shows why. `nefor --prepare-packages` does only
 this. When these versions are installed, a start needs no network for them.
 
 `da` decides which commands are safe. It comes as a finished program, from GitHub with

@@ -1,4 +1,4 @@
-local mock = require('libs.mock-provider')
+local mock = require('mock')
 local program = [=[
 import nefor.{ShellScriptParams, Timeout, compile_graph, script}
 compile_graph(script("write-approval-probe", ShellScriptParams {

@@ -1,7 +1,7 @@
 -- Installed through the example's fixture hook at the session opening.
 return function(fixture_phase, value)
 if fixture_phase == 'composition-start' then
-  local mock = require('libs.mock-provider')
+  local mock = require('mock')
   local start = mock.start
   mock.start = function(options)
     local client = start(options)

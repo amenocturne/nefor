@@ -1,4 +1,4 @@
-local mock = require('libs.mock-provider')
+local mock = require('mock')
 return {pace_ms = 0, respond = function(request)
   local last = request.messages[#request.messages]
   local subject = last.role == 'user' and type(last.content) == 'string' and last.content:match('^Remember the (.+)$')

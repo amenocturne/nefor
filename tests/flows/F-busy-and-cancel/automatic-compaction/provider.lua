@@ -1,6 +1,6 @@
 -- The first answer says that the context is almost full, so the next prompt compacts the
 -- conversation first. That compaction doesn't end by itself. The one after it does.
-local mock = require("libs.mock-provider")
+local mock = require("mock")
 local FRESH = "Human input after cancelling automatic compaction"
 local compactions = 0
 

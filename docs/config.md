@@ -160,9 +160,10 @@ If the actor was handling a tool call or a request to a model, that fails with t
 
 ## Plugins, tools and models
 
-A plugin is a program with some Lua beside it that starts it. [Writing a plugin](plugin-authoring.md)
-explains how; [`plugins/`](../plugins/README.md) lists the ones that come with nefor, among
-them model providers, file tools, and workflows.
+A plugin gives your config Lua it can load. The [mock provider](../plugins/mock/lua/mock/init.lua)
+works entirely in Lua. Other [plugins](../plugins/README.md) start a program to talk to a model,
+work on files or run workflows. [Writing a plugin](plugin-authoring.md) explains both approaches.
+The [wrapper](../wrapper/README.md) draws the terminal.
 
 They are made to be combined into an agent, but a small config can use one alone.
 [`examples/doorman/doormen/model.lua`](../examples/doorman/doormen/model.lua) asks a model a

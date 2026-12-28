@@ -1,4 +1,4 @@
-local mock = require("libs.mock-provider")
+local mock = require("mock")
 local seed_prompt = "Save the copper lantern"
 return {
   respond = function(request)

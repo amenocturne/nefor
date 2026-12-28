@@ -1,4 +1,4 @@
-local mock = require('libs.mock-provider')
+local mock = require('mock')
 local root = assert(os.getenv('NEFOR_FLOW_DIR'))
 local gestures = dofile(root .. '/../gestures.lua')
 local reopened = os.getenv('NEFOR_FLOW_REOPENED') == '1'

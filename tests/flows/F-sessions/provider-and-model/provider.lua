@@ -1,4 +1,4 @@
-local mock = require('libs.mock-provider')
+local mock = require('mock')
 local provider = ...
 return {
   model = provider == 'effortless' and 'effortless-model' or os.getenv('NEFOR_DEFAULT_MODEL'),

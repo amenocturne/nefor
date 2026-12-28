@@ -5,7 +5,7 @@ local message = require("nefor.message_type").new
 return {
   -- The conversation of an agent begins, and ends with the workflow `run_id`. That of the lead,
   -- whose `principal` is "lead", goes on when the session is opened again. Meanwhile it is made
-  -- of what a provider is asked and answers (lua/libs/conversation-history.lua), and of messages
+  -- of what a provider is asked and answers (lua/libs/conversation-history/init.lua), and of messages
   -- that are `added` without asking.
   opened = message("conversation.opened"),
   added = message("conversation.added"),

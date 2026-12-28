@@ -6,6 +6,7 @@ chooses the ones it wants; [Writing a plugin](../docs/plugin-authoring.md) expla
 | Plugin | What it does | Its Lua |
 | --- | --- | --- |
 | [`openai`](openai/README.md) | Models of any service with OpenAI's chat completions, such as Ollama or OpenRouter. | in the plugin |
+| [`mock`](mock/lua/mock/init.lua) | A scripted model for demos and tests, with no account or network. | Lua only |
 | [`chatgpt`](chatgpt/README.md) | What a ChatGPT subscription offers: models, web search, pictures. | in the plugin |
 | [`mag`](mag/README.md) | Compiles MAG programs and runs them as workflows. | in the plugin |
 | [`tool-gate`](tool-gate/README.md) | Decides whether a call of a tool runs, is asked about or is refused. | in the plugin |

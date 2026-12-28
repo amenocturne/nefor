@@ -1,4 +1,4 @@
-local mock = require("libs.mock-provider")
+local mock = require("mock")
 local retained = ("p"):rep(64 * 1024) .. "\n\nFirst page saved."
 
 -- What has to be said before each prompt, and the answer to it.

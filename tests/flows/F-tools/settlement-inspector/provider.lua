@@ -1,4 +1,4 @@
-local mock = require("libs.mock-provider")
+local mock = require("mock")
 local size = 30000
 local filler = "𝐀" -- Four UTF-8 bytes per terminal cell keep the popup scroll bounded.
 local first_marker = "[output truncated: original 30043 bytes; omitted 5632 bytes at zero-based half-open range [18308, 23940). Full output is unavailable (no persisted output path).]"

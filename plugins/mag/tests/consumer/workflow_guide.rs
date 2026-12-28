@@ -1,0 +1,137 @@
+use std::path::PathBuf;
+
+fn repo_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+#[test]
+fn workflow_guide_graph_example_compiles() {
+    let repo = repo_root();
+    let root = repo.join("plugins/mag/examples");
+    let module_root = repo.join("plugins/mag/lib");
+    let example = repo.join("examples/nefor-agent/mag/lib");
+    let roots = [root.clone(), module_root, example];
+    for entry in ["parallel-workers.mag", "dynamic-workflow.mag"] {
+        mag::compile_file(
+            mag::FileCompileRequest {
+                source_dir: &root,
+                entry,
+                inputs: crate::program::inputs(),
+                module_roots: &roots,
+                options: mag::CompilerOptions::default(),
+            },
+            None,
+        )
+        .unwrap_or_else(|error| panic!("workflow example {entry} failed: {error}"));
+    }
+}
+
+// Deliberately limited to the workflow guide's top-level triple-backtick fences. Walk
+// non-MAG fences too, so their contents aren't treated as opening fences.
+fn fences(markdown: &str) -> impl Iterator<Item = (usize, &str, &str)> {
+    let mut offset = 0;
+    let mut lines = markdown
+        .split_inclusive('\n')
+        .enumerate()
+        .map(move |(i, line)| {
+            let start = offset;
+            offset += line.len();
+            (i + 1, start, line)
+        });
+    std::iter::from_fn(move || {
+        let (start, body, info) = lines.find_map(|(i, offset, line)| {
+            line.trim_end()
+                .strip_prefix("```")
+                .map(|info| (i, offset + line.len(), info))
+        })?;
+        let end = lines
+            .find_map(|(_, offset, line)| (line.trim_end() == "```").then_some(offset))
+            .unwrap_or_else(|| panic!("unclosed Markdown fence at line {start}"));
+        Some((start, info, &markdown[body..end]))
+    })
+}
+
+#[test]
+fn workflow_guide_fences_match_compiler() {
+    let repo = repo_root();
+    let source_dir = repo.join("plugins/mag/docs/workflows");
+    let roots = [
+        repo.join("examples/nefor-agent/mag/lib"),
+        repo.join("plugins/mag/lib"),
+    ];
+    let mut paths: Vec<_> = std::fs::read_dir(&source_dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "md"))
+        .collect();
+    paths.sort();
+    let mut checked = 0;
+    let mut quick_guide_entrypoints = Vec::new();
+    let mut failures = Vec::new();
+    for path in paths {
+        let markdown = std::fs::read_to_string(&path).unwrap();
+        let chapter = path.file_name().unwrap().to_str().unwrap();
+        for (line, info, source) in fences(&markdown) {
+            if info != "mag" {
+                continue;
+            }
+            let location = format!("{chapter}:{line}");
+            let Some(source) = entry_source(chapter, source) else {
+                continue;
+            };
+            if chapter == "00. Nefor MAG in Five Minutes.md" {
+                quick_guide_entrypoints.push(source.lines().next().unwrap_or_default().to_owned());
+            }
+            let result = mag::compile(
+                mag::CompileRequest {
+                    source: &source,
+                    source_dir: &source_dir,
+                    inputs: crate::program::inputs(),
+                    module_roots: &roots,
+                    options: mag::CompilerOptions::default(),
+                },
+                None,
+            );
+            checked += 1;
+            if let Err(error) = result {
+                failures.push(format!("{location}: {error}"));
+            }
+        }
+    }
+    assert!(
+        quick_guide_entrypoints
+            .iter()
+            .any(|line| line == "import nefor.{ShellScriptParams, Timeout, compile_graph, script}"),
+        "the Nefor shell graph must be covered by the workflow guide test"
+    );
+    assert!(
+        quick_guide_entrypoints
+            .iter()
+            .any(|line| line == "import agents.{}"),
+        "the Nefor development workflow must be covered by the workflow guide test"
+    );
+    assert!(
+        checked > 0,
+        "no standalone MAG fences found in the workflow guide"
+    );
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+}
+
+// The guide also shows expressions and declarations that aren't entry files.
+// Match the start of each contextual fragment, not a moving line number. Where
+// a fragment is self-contained, close it here without editing the teaching text.
+fn entry_source<'a>(chapter: &str, source: &'a str) -> Option<std::borrow::Cow<'a, str>> {
+    let first = source.lines().next().unwrap_or_default();
+    let entry = match (chapter, first) {
+        ("01. MAG's Place Inside Nefor.md", "import nefor.{>>>, compile_graph}" | "type Program {") => return None,
+        ("03. Hierarchical Composition.md", "import agents.{}") => return None,
+        ("03. Hierarchical Composition.md", "import core.types.{Either, Option}") => "artifact(())",
+        ("04. Development Workflows.md", "import nefor.{>>>, ProcessResult, ShellScriptParams, Timeout, by_exit_code, exit, script}") => "import nefor.{compile_graph}\ncompile_graph(setup)",
+        ("06. Capability Nodes.md", line) if line.starts_with("import nefor.{ProcessExecParams,") || line.starts_with("import nefor.{ShellScriptParams,") || line == "import core.types.{Result}" && source.contains("by_exit_code") => {
+            let (imports, expression) = source.split_once("\n\n").unwrap();
+            return Some(format!("{imports}\nimport nefor.{{compile_graph}}\n\ncompile_graph({})\n", expression.trim_end()).into());
+        }
+        _ => return Some(source.into()),
+    };
+    Some(format!("{source}\n{entry}\n").into())
+}

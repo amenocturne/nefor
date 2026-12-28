@@ -4,7 +4,7 @@
 mod lua_file;
 
 fn run(file: &str) {
-    lua_file::run(&format!("../../examples/nefor-agent/tests/chat/{file}"));
+    lua_file::run(&format!("examples/nefor-agent/tests/chat/{file}"));
 }
 
 #[test]

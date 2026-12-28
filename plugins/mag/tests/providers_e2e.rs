@@ -350,7 +350,10 @@ async fn load(
 ) -> Value {
     let source = SOURCE.replace("PROVIDER", kind.name());
     std::fs::write(folder.join("agent.mag"), source).expect("write the MAG program");
-    let roots = [repo_root().join("mag/lib"), example_dir().join("mag/lib")];
+    let roots = [
+        repo_root().join("plugins/mag/lib"),
+        example_dir().join("mag/lib"),
+    ];
     let load = json!({"kind": "mag.load", "id": "load", "source_dir": folder,
         "module_roots": roots, "entry": "agent.mag"});
     send_event(stdin, "engine", object(load)).await;

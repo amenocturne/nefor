@@ -12,17 +12,17 @@ fn repo_root() -> PathBuf {
 
 #[test]
 fn example_mag_kernel_run_tool() {
-    run_lua_test("tests/lua/mag-kernel/run_tool_test.lua");
+    run_lua_test("examples/nefor-agent/tests/lua/nodes/run_tool_test.lua");
 }
 
 #[test]
 fn a_bug_in_the_code_of_a_node_fails_its_run() {
-    run_lua_test("tests/lua/mag-kernel/node_bug_test.lua");
+    run_lua_test("examples/nefor-agent/tests/lua/nodes/node_bug_test.lua");
 }
 
 #[test]
 fn example_mag_kernel_creator_ceiling() {
-    run_lua_test("tests/lua/mag-kernel/creator_ceiling_test.lua");
+    run_lua_test("lua/libs/mag-workspace/tests/creator_ceiling_test.lua");
 }
 
 fn run_lua_test(rel_path: &str) {
@@ -73,5 +73,5 @@ fn set_package_path(lua: &Lua) -> mlua::Result<()> {
 
 #[test]
 fn example_mag_kernel_compaction_policy() {
-    run_lua_test("tests/lua/mag-kernel/compaction_policy_test.lua");
+    run_lua_test("lua/nefor/tests/compaction_policy_test.lua");
 }

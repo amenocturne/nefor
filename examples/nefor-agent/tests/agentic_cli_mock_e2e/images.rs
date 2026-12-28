@@ -146,7 +146,7 @@ fn stage_image_terminal() -> Nefor {
     use std::fs;
     let mut nefor = Nefor::new(
         r#"
-local mock = require("libs.mock-provider")
+local mock = require("mock")
 return { respond = function(request)
   local last = request.messages[#request.messages]
   if last.role == "tool" then return mock.text("standalone image finished") end

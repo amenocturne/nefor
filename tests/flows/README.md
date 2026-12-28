@@ -35,7 +35,7 @@ A flow is a folder, and its parts are folders in it. Each has at least one of:
 - `headless.sh`: Bash, run in an empty folder. Every command is a check: the first that fails ends the
   flow. `flow.sh` has helpers such as `answers`.
 
-Beside them can be `provider.lua`, the script of the model (`libs.mock-provider`; without it, the
+Beside them can be `provider.lua`, the script of the model (`mock`; without it, the
 example's demo answers), and `fixture.lua`, which changes the running agent (`example-fixture.lua`).
 
 ```json

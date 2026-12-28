@@ -59,7 +59,7 @@ fn files_are_written_only_where_they_may_be() {
     assert!(written("shared-not/no.txt"));
 }
 
-/// The book's workflow with a Git worktree: an agent works in the worktree and a script checks
+/// The guide's workflow with a Git worktree: an agent works in the worktree and a script checks
 /// it, or Git's reason is the result.
 #[test]
 fn a_workflow_works_in_the_worktree_it_makes_or_says_why_there_is_none() {
@@ -68,7 +68,7 @@ fn a_workflow_works_in_the_worktree_it_makes_or_says_why_there_is_none() {
     }
     let nefor = Nefor::new(&format!(
         r#"local obeys = (function() {OBEYS} end)()
-        local mock = require("libs.mock-provider")
+        local mock = require("mock")
         return {{ respond = function(request)
           if not request.system:find("Do the task in the Git worktree", 1, true) then return obeys.respond(request) end
           if request.messages[#request.messages].role == "tool" then return mock.text("It is done.") end
@@ -87,8 +87,8 @@ fn a_workflow_works_in_the_worktree_it_makes_or_says_why_there_is_none() {
     git(&["init", "-q", "-b", "main"]);
     git(&["commit", "-q", "--allow-empty", "-m", "first"]);
 
-    let book = include_str!("../../../../mag/book/workflows/04. Development Workflows.md");
-    let (_, section) = book.split_once("## A worktree for the agent\n").unwrap();
+    let guide = include_str!("../../../../plugins/mag/docs/workflows/04. Development Workflows.md");
+    let (_, section) = guide.split_once("## A worktree for the agent\n").unwrap();
     let (_, program) = section.split_once("```mag\n").unwrap();
     let (program, _) = program.split_once("```").unwrap();
     let checks = r"git branch --show-current; cat work.txt; head -c 1000000 /dev/zero | tr '\\000' x; echo the end";
@@ -126,7 +126,7 @@ fn a_call_that_cannot_be_made_does_not_end_the_turn() {
         return;
     }
     let nefor = Nefor::new(
-        r#"local mock = require("libs.mock-provider")
+        r#"local mock = require("mock")
         local told = {}
         return { respond = function(request)
           local last = request.messages[#request.messages]
@@ -162,7 +162,7 @@ fn all_agents_have_the_model_that_the_person_chose() {
         return;
     }
     let nefor = Nefor::new(
-        r#"local mock = require("libs.mock-provider")
+        r#"local mock = require("mock")
         local program = [=[
 import agents.{}
 import nefor.{>>>, TextAnswer, compile_graph, read_only_tools, source}

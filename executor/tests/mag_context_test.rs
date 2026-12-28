@@ -1,4 +1,4 @@
-//! Tests for `lua/libs/mag-context`. Assertions live in `tests/lua/mag-context/`;
+//! Tests for `lua/libs/mag-context`. Assertions live in `lua/libs/mag-context/tests/`;
 //! this harness provides the engine JSON binding, a scratch directory, and
 //! `package.path`.
 
@@ -57,7 +57,7 @@ fn a_prompt_has_the_mag_context_only_when_it_is_selected() {
 }
 
 fn run(lua: &Lua, name: &str) {
-    let path = repo_root().join("tests/lua/mag-context").join(name);
+    let path = repo_root().join("lua/libs/mag-context/tests").join(name);
     let source =
         std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
     if let Err(error) = lua

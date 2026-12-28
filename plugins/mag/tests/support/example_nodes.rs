@@ -59,7 +59,7 @@ impl ExampleNodes {
             .unwrap();
         let receive = lua
             .load(include_str!(
-                "../../../../tests/lua/mag-kernel/example_nodes.lua"
+                "../../../../examples/nefor-agent/tests/lua/nodes/example_nodes.lua"
             ))
             .call((check_frame, log_error, lua.to_value(specs).unwrap(), kind))
             .unwrap();

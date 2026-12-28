@@ -9,7 +9,7 @@
 -- To compact a conversation is to put something shorter in the place of its older part, a
 -- checkpoint. Only the provider can make one, and only it knows how much is in use. Whoever
 -- has a copy of the conversation reads the checkpoint on the bus
--- (lua/libs/conversation-history.lua), so nothing of it comes through here.
+-- (lua/libs/conversation-history/init.lua), so nothing of it comes through here.
 --
 -- What counts as full is `compaction_policy` of config/settings.lua. From `soft_percent` on
 -- the model is told, again after every `step_percent`, and can ask for a compaction with the

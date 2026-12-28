@@ -1,6 +1,6 @@
 -- Makes the tool calls that the last prompt lists, one after the other, and answers with the
 -- list of their results: `[{"name": "read_file", "arguments": {"path": "a.txt"}}]`.
-local mock = require("libs.mock-provider")
+local mock = require("mock")
 
 return { respond = function(request)
   local calls, results

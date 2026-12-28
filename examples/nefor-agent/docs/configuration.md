@@ -68,6 +68,10 @@ Add `local tool = require("libs.tool")` beside the other import and put the
 the `tools` of `lead` in [`mag/lib/nefor/toolsets.json`](../mag/lib/nefor/toolsets.json).
 If a tool named there is missing, the agent won't start.
 
+The mock runs the example’s script by default. To try your own script, set
+`NEFOR_MOCK_PROVIDER_SCRIPT` to its absolute path. It gets the provider name and
+returns options for the [mock plugin](../../../plugins/mock/lua/mock/init.lua).
+
 The mock only calls tools its script asks for. To try yours, add this just after
 `local low = string.lower(user)` in [`mock-provider/init.lua`](../mock-provider/init.lua):
 

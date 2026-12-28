@@ -3,7 +3,7 @@
 -- An approval policy says what an agent may do with its tools. Policies form
 -- one sequence from the narrowest to the widest; this list is that order for
 -- Lua, and it repeats the constructor order of `ToolApprovalPolicy` in
--- `mag/lib/nefor/contracts.mag` (tests/lua/tool/approval_test.lua checks that
+-- `plugins/mag/lib/nefor/contracts.mag` (lua/libs/tool/tests/approval_test.lua checks that
 -- the two agree). Compare policies only through this module.
 --
 -- A tool's decision function answers, for one call under one policy, with one

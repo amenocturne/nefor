@@ -5,7 +5,7 @@ _help:
 
 # Every program and test. After it, NEFOR_TESTS_BUILT=1 runs tests without building (see docs/testing.md).
 tests:
-    bun --no-env-file tools/rust-tests.ts build
+    bun --no-env-file tests/rust-tests.ts build
 
 # Release build of the whole workspace into target/release/.
 release:
@@ -14,7 +14,7 @@ release:
 # Build and archive a native runtime from a committed revision into an absent directory.
 [positional-arguments]
 package target output revision="HEAD":
-    bun --no-env-file tools/package-release.ts "$@"
+    bun --no-env-file distribution/package-release.ts "$@"
 
 # Build a dependency-only Cargo target for new worktrees (macOS).
 [positional-arguments]

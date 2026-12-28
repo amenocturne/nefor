@@ -20,7 +20,7 @@ fn run(name: &str, source: &str) -> Value {
     )
     .unwrap();
     fs::write(root.join("main.mag"), source).unwrap();
-    let mag_lib = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../mag/lib");
+    let mag_lib = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("lib");
     mag::compile_file(
         mag::FileCompileRequest {
             source_dir: &root,
@@ -43,7 +43,7 @@ fn run_error(name: &str, source: &str) -> String {
     )
     .unwrap();
     fs::write(root.join("main.mag"), source).unwrap();
-    let mag_lib = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../mag/lib");
+    let mag_lib = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("lib");
     mag::compile_file(
         mag::FileCompileRequest {
             source_dir: &root,
@@ -534,7 +534,7 @@ artifact(empty)
 fn exact_unit_root_cache_preserves_actual_activation_evidence() {
     use mag::project_cache::{build, CachePolicy, CacheStatus};
     let root = workspace("exact-unit-cache");
-    let roots = [std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../mag/lib")];
+    let roots = [std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("lib")];
     fs::write(
         root.join("main.mag"),
         r#"
@@ -804,7 +804,7 @@ artifact({function}("operation", {params}))
 #[test]
 fn file_input_timeout_values_cannot_bypass_node_normalization() {
     let root = workspace("timeout-file-input");
-    let mag_lib = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../mag/lib");
+    let mag_lib = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("lib");
     fs::write(root.join("main.mag"), r#"
 import nefor.contracts.{}
 import nefor.shell.{}
@@ -928,7 +928,7 @@ artifact {
 #[test]
 fn nefor_facade_exports_exact_authoring_allowlist() {
     let source = fs::read_to_string(
-        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../mag/lib/nefor.mag"),
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("lib/nefor.mag"),
     )
     .unwrap();
     let actual: std::collections::BTreeSet<_> = source
@@ -984,7 +984,7 @@ fn nefor_facade_exports_exact_authoring_allowlist() {
 
 #[test]
 fn nefor_facade_imports_specialize_and_construct() {
-    let lib = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../mag/lib");
+    let lib = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("lib");
     let facade = fs::read_to_string(lib.join("nefor.mag")).unwrap();
     let mut source =
         String::from("import nefor.graph.{}\nimport nefor.contracts.{}\nimport nefor.wire.{}\n");
@@ -1240,7 +1240,7 @@ artifact {read_only: read_only_tools, general: general_tools}
         )
         .unwrap();
         fs::write(root.join("main.mag"), source).unwrap();
-        let mag_lib = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../mag/lib");
+        let mag_lib = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("lib");
         let error = mag::compile_file(
             mag::FileCompileRequest {
                 source_dir: &root,
@@ -1260,7 +1260,7 @@ artifact {read_only: read_only_tools, general: general_tools}
 #[test]
 fn fallible_nodes_compose_with_kleisli_semantics() {
     let root = workspace("node-kleisli-composition");
-    let mag_lib = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../mag/lib");
+    let mag_lib = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("lib");
     fs::write(
         root.join("main.mag"),
         r#"

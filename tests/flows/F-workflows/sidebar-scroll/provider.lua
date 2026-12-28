@@ -1,5 +1,5 @@
 -- A workflow of twenty steps, the first of which doesn't end.
-local mock = require("libs.mock-provider")
+local mock = require("mock")
 local steps = {}
 for i = 1, 20 do
   steps[i] = ('script("step-%02d", ShellScriptParams {script: "sleep 60", cwd: ".", timeout: Timeout.Unlimited})'):format(i)

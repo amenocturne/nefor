@@ -281,7 +281,7 @@ end
 -- === Agents ===
 --
 -- An agent is several actors whose names begin with its own (`group`): agent.task says what
--- agent.llm is asked, agent.nudges how its turn ended, and so on (mag/lib/nefor/agent.mag).
+-- agent.llm is asked, agent.nudges how its turn ended, and so on (plugins/mag/lib/nefor/agent.mag).
 
 local ENDED = { ["nefor.nudges.Final"] = true, ["nefor.nudges.Failed"] = true, ["nefor.nudges.Cancelled"] = true }
 

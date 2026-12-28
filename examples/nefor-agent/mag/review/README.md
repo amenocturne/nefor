@@ -41,7 +41,7 @@ To run two recipes side by side, import `sequence` from `nefor` and give
 each its own name with `sequence([loop.build("normal", original), loop.build("quick", quick)])`.
 Choose independent tasks or separate working directories if both can edit files.
 
-A [lens](../../../../mag/lib/nefor/lens.mag) reads and replaces one part of a
+A [lens](../../../../plugins/mag/lib/nefor/lens.mag) reads and replaces one part of a
 value. In the example, `loop.job % loop.test % loop.timeout` follows three
 lenses to reach the timeout. The library also names this path `loop.test_timeout`.
 
@@ -127,7 +127,7 @@ echo 5 >tmp/review/corrections.json
 echo false >tmp/review/compact.json
 for entry in explicit inferred hierarchical custom preview grouped; do
   mag compile "$entry.mag" --source-dir "$d" \
-    --module-root mag/lib \
+    --module-root plugins/mag/lib \
     --module-root examples/nefor-agent/mag/lib \
     --input answer_corrections=tmp/review/corrections.json \
     --input agents_compact=tmp/review/compact.json \

@@ -28,7 +28,7 @@ namespaced modules
   -> runtime binding and defensive validation
 ```
 
-The envelope schema lives in `mag/lib/nefor/mag.mag`; core MAG remains
+The envelope schema lives in `plugins/mag/lib/nefor/mag.mag`; core MAG remains
 schema-opaque. The envelope contains the whole graph: no executable MAG, source,
 bytecode or condition is in it, and compilation retains no environment.
 

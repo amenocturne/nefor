@@ -22,5 +22,5 @@ engine-boundary:
 # See and use the built agent like a person does (tests/flows/README.md): just check flows F-sessions
 [positional-arguments]
 flows *names:
-    bun --no-env-file tools/rust-tests.ts build
+    bun --no-env-file tests/rust-tests.ts build
     $isolated bun --no-env-file tests/flows/run.ts "$@"

@@ -14,7 +14,7 @@ fn the_lead_gets_the_compiler_guide_and_library_index() {
     }
     let nefor = Nefor::new(
         r#"
-local mock = require("libs.mock-provider")
+local mock = require("mock")
 return { respond = function(request)
   local worker = request.system:find("No workflow tools.", 1, true)
   local file = assert(io.open(worker and "worker.txt" or "prompt.txt", "w"))

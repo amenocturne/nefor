@@ -126,7 +126,7 @@ pub(super) struct Nefor {
 }
 
 impl Nefor {
-    /// `model` says what the model answers (lua/libs/mock-provider).
+    /// `model` says what the model answers (plugins/mock).
     pub(super) fn new(model: &str) -> Self {
         static MADE: AtomicUsize = AtomicUsize::new(0);
         let n = MADE.fetch_add(1, Ordering::Relaxed);

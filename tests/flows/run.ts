@@ -7,7 +7,7 @@ import {
 } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { da } from "../../tools/da.ts";
+import { da } from "../da.ts";
 
 const flows = import.meta.dir;
 const repo = resolve(flows, "../..");

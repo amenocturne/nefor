@@ -2,7 +2,7 @@
 -- call and its result go through the agent's `compact` node on their way to the model
 -- (nodes/compact.lua). That does it, and the model reads there what came of it.
 --
--- mag/lib/nefor/agent.mag gives an agent this tool together with that node. A toolset can't
+-- plugins/mag/lib/nefor/agent.mag gives an agent this tool together with that node. A toolset can't
 -- name it, since without the node a call would do nothing.
 local tool = require("libs.tool")
 local display = require("nefor.tool_display")

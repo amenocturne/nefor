@@ -1,6 +1,6 @@
 -- One agent, whose answer stops after its first piece until the driver widens the
 -- terminal. The driver does that once it has seen that piece on the screen.
-local mock = require('libs.mock-provider')
+local mock = require('mock')
 local first, rest = 'The violet half is written. ', 'The amber half came later.'
 
 local source = [=[

@@ -24,7 +24,7 @@ fn instructions(lua: &Lua, work: Function) -> mlua::Result<u64> {
     Ok(count.load(Ordering::Relaxed))
 }
 
-/// `file` is a path in `tests/lua`. The file finds the libraries and the example
+/// `file` is relative to the repository root. The file finds the libraries and the example
 /// config, `nefor.json`, `nefor.fs` with an empty data folder, and an engine
 /// that does nothing: it puts in whatever it wants to see.
 pub(crate) fn run(file: &str) {
@@ -65,7 +65,7 @@ pub(crate) fn run(file: &str) {
     .exec()
     .unwrap();
 
-    let path = root.join("tests/lua").join(file);
+    let path = root.join(file);
     let source = std::fs::read_to_string(&path).unwrap();
     if let Err(error) = lua
         .load(&source)

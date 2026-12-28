@@ -13,7 +13,7 @@ fn bad_input_and_a_failed_turn_do_not_end_it() {
         return;
     }
     let nefor = Nefor::new(
-        r#"local mock = require("libs.mock-provider")
+        r#"local mock = require("mock")
         local tired = true
         return { respond = function()
           if not tired then return mock.text("better now") end
@@ -61,7 +61,7 @@ fn a_socket_shows_the_conversation_and_takes_prompts() {
         return;
     }
     let nefor = Nefor::new(
-        r#"local mock = require("libs.mock-provider")
+        r#"local mock = require("mock")
         return { respond = function()
           assert(io.open("asked", "w")):write("\n"):close()
           return mock.text(("a long answer "):rep(100))
@@ -136,7 +136,7 @@ fn prompts_read_together_get_one_answer() {
         return;
     }
     let nefor = Nefor::new(
-        r#"local mock = require("libs.mock-provider")
+        r#"local mock = require("mock")
         return { respond = function(request)
           local question = request.messages[#request.messages].content
           if question == "first" then

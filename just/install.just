@@ -6,14 +6,14 @@ _help:
 # The programs and the example agent; channel is source, latest or nightly, mode is safe or force.
 [positional-arguments]
 all channel="source" mode="safe":
-    @bun --no-env-file tools/install.ts all "$@"
+    @bun --no-env-file distribution/install.ts all "$@"
 
 # Only the programs. An existing config stays as it is.
 [positional-arguments]
 nefor channel="source":
-    @bun --no-env-file tools/install.ts nefor "$@"
+    @bun --no-env-file distribution/install.ts nefor "$@"
 
 # Only the example agent, as the config; the installed one, or the one in the folder given.
 [positional-arguments]
 example mode="safe" agent="":
-    @bun --no-env-file tools/install.ts example "$@"
+    @bun --no-env-file distribution/install.ts example "$@"

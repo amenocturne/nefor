@@ -36,14 +36,15 @@ end
 
 return function(checkouts)
   return {
-    -- nefor's Lua libraries and what MAG programs import from nefor. Its programs are
-    -- installed already, because one of them runs this.
+    -- nefor's Lua libraries. The programs are already installed.
     nefor = { nefor_url, ref = nefor_commit, dev = checkouts.nefor },
     ["basic-tools"] = { nefor_url, ref = nefor_commit, dev = checkouts.nefor, folder = "plugins/basic-tools" },
+    mock = { nefor_url, ref = nefor_commit, dev = checkouts.nefor, folder = "plugins/mock" },
     openai = { nefor_url, ref = nefor_commit, dev = checkouts.nefor, folder = "plugins/openai" },
     chatgpt = { nefor_url, ref = nefor_commit, dev = checkouts.nefor, folder = "plugins/chatgpt" },
     ["tool-gate"] = { nefor_url, ref = nefor_commit, dev = checkouts.nefor, folder = "plugins/tool-gate" },
-    -- The plugin carries MAG’s core modules and language guide.
+    -- The binary carries MAG’s core modules and language guide. The package
+    -- adds Nefor’s workflow library and examples.
     ["mag-plugin"] = { nefor_url, ref = nefor_commit, dev = checkouts.nefor, folder = "plugins/mag" },
     da = { "https://github.com/amenocturne/da.git", ref = "v" .. da_version, build = build_da, dev = checkouts.da },
   }

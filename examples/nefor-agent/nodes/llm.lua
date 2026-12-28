@@ -6,7 +6,7 @@
 --
 -- The node doesn't know the user's words from the results of tools: what arrives is what is
 -- new in its conversation. The conversation is kept by whoever needs it, from the same
--- messages (lua/libs/conversation-history.lua). A node that a graph comes back to is the same
+-- messages (lua/libs/conversation-history/init.lua). A node that a graph comes back to is the same
 -- node, so it goes on with the same conversation.
 local answer_so_far = require("nefor.answer_so_far")
 local conversation = require("nefor.conversation_protocol")
