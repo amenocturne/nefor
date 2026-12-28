@@ -4,6 +4,7 @@
 -- and one without a saved end is left out: nobody knows how it ended.
 local graph = require("nefor.graph_protocol")
 local counts = require("libs.lead-workflow.counts")
+local Registry = require("libs.lead-workflow.run-registry")
 local projection = require("nefor.mag_run_projection")
 
 local M = {}
@@ -40,15 +41,25 @@ function M.new()
   end
 
   fold[graph.actor_spawned.kind] = function(body, run)
-    run.actors[body.id] = { factory = body.factory }
+    run.actors[body.id] = { factory = body.factory, status = "pending" }
   end
+
+  local function node_change(change)
+    return function(body, run) Registry.observe_actor(run.actors, change, body, body.at_ms) end
+  end
+  fold[graph.actor_busy.kind] = node_change("busy")
+  fold[graph.actor_idle.kind] = node_change("idle")
+  fold[graph.run_failed.kind] = node_change("failed")
+  fold[graph.actor_killed.kind] = node_change("killed")
 
   fold[graph.firing.kind] = function(body, run) counts.firing(run.actors, body) end
   fold[graph.arrival.kind] = function(body, run) counts.arrival(run.actors, body) end
 
   fold[graph.run_result.kind] = function(body, run)
     open[body.run_id] = nil
-    for _, actor in pairs(run.actors) do actor.status = NODE_STATUS[body.status] end
+    for _, actor in pairs(run.actors) do
+      if actor.status == "pending" or actor.status == "running" then actor.status = NODE_STATUS[body.status] end
+    end
     -- One that failed to start has nodes that never were.
     for _, node in ipairs(run.declared or {}) do
       for _, member in ipairs(node.members) do

@@ -706,6 +706,7 @@ local function new(opts)
     [graph.arrival.kind] = about_run(function(run, body) counts.arrival(run.nodes, body) end),
     [graph.actor_busy.kind] = node_change("busy"),
     [graph.actor_idle.kind] = node_change("idle"),
+    [graph.run_failed.kind] = node_change("failed"),
     [graph.actor_killed.kind] = node_change("killed"),
     [graph.run_result.kind] = about_run(function(run, body)
       local ending = endings[body.status]

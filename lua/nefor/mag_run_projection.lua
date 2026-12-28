@@ -255,7 +255,7 @@ function M.format_tree(run)
       .. counted(node.counts)
       .. (elapsed and (" (%.1fs active)"):format(elapsed / 1000) or "")
     for _, child in ipairs(node.children) do
-      if child.has_counts or stopped_in[child.key] then append(child, depth + 1) end
+      if child.has_counts or child.status == "failed" or stopped_in[child.key] then append(child, depth + 1) end
     end
   end
   for _, node in ipairs(M.build_nodes(run)) do append(node, 0) end

@@ -151,3 +151,55 @@ do -- The same attempts, however the caller hears of the end or reads it later.
     T.same(projected[1].children[4].counts, nodes[4].counts)
   end
 end
+
+do -- Teardown retires a finished command, the one that failed, and a busy sibling.
+  T.fresh()
+  local actors = { "compile", "test", "lint" }
+  local steps, tree = {}, { { path = { "build" }, members = {} } }
+  for i, id in ipairs(actors) do
+    steps[i] = { id, "shell-script", { script = "make " .. id } }
+    tree[i + 1] = { path = { "build", id }, members = { id } }
+  end
+  local call = T.apply("build.mag", { program = T.program(steps, tree) })
+  local rows = {}
+  local function event(from, body)
+    body.run_id = call.run_id
+    rows[#rows + 1] = { origin = "step", payload = json.encode { type = "event", from = from, body = body } }
+    if from == "mag" then T.say(from, body) end
+  end
+  event("lead-workflow", call.execute)
+  event("mag", { kind = "mag.nodes_declared", nodes = tree })
+  for _, id in ipairs(actors) do
+    event("mag", { kind = "mag.actor_spawned", id = id, factory = "nefor.factory.shell-script" })
+    event("mag", { kind = "mag.firing", id = id })
+    event("mag", { kind = "mag.actor_busy", id = id })
+  end
+  for _, id in ipairs { "compile", "test" } do
+    event("mag", { kind = "mag.actor_idle", id = id })
+    event("mag", { kind = "mag.arrival", from = id, wire = "nefor.process.Result",
+      value = { value = { termination = { constructor = "ProcessExited", value = { code = 0 } } } } })
+  end
+  event("mag", { kind = "mag.firing", id = "test" })
+  event("mag", { kind = "mag.actor_busy", id = "test" })
+  event("mag", { kind = "mag.actor_idle", id = "test" })
+  event("mag", { kind = "mag.run_failed", from = "test", failure = "external-node", error = "spawn failed" })
+  for _, id in ipairs(actors) do
+    event("mag", { kind = "mag.actor_killed", id = id, reason = "run_failed" })
+  end
+  event("mag", { kind = "mag.run_result", status = "failed", error = "spawn failed" })
+  local shown = call.result().error
+  T.has(shown, "✗ build")
+  T.has(shown, "✓ compile ×1 · exit 0 ×1")
+  T.has(shown, "✗ test ×2 · exit 0 ×1")
+  T.has(shown, "⊗ lint ×1")
+  local function status() return T.ask("mag-status", { run_id = call.run_id }).run end
+  local live = status().nodes
+  T.fresh()
+  T.workflow.read_old(rows)
+  local saved = status().logical_nodes
+  for i, expected in ipairs { "done", "failed", "killed" } do
+    eq(live[i].status, expected, actors[i])
+    eq(saved[i + 1].status, expected, actors[i])
+    T.same(saved[i + 1].counts, live[i].counts)
+  end
+end

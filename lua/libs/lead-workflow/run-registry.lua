@@ -76,36 +76,40 @@ end
 
 local node_changes = {}
 
-function node_changes.busy(_, node, _, now)
+function node_changes.busy(node, _, now)
   node.status = "running"
   node.started_at = node.started_at or now
   node.activation_started_at_ms = node.activation_started_at_ms or now
 end
 
 -- It has done what it was asked, and may be asked again.
-function node_changes.idle(_, node, _, now)
+function node_changes.idle(node, _, now)
   if unsettled(node) then settle(node, "done", now) end
 end
 
--- MAG ends all nodes of a workflow before it says how the workflow ended. Those
--- of one that completed are done. Of one that failed or was killed we note first
--- which parts were at work: that is where it went wrong.
-function node_changes.killed(run, node, body, now)
-  if body.reason == "run_complete" then
-    if unsettled(node) then settle(node, "done", now) end
-    return
-  end
-  run.active_at_terminal = run.active_at_terminal or projection.active_groups(run, run.nodes)
-  node.status = "killed"
-  node.completed_at = node.completed_at or now
+-- MAG closes a firing before it checks the answer. Even the actor named by
+-- run_failed may already have reported idle.
+function node_changes.failed(node, _, now)
+  settle(node, "failed", now)
+end
+
+-- Teardown retires every actor, including those that finished earlier.
+function node_changes.killed(node, body, now)
+  if unsettled(node) then settle(node, body.reason == "run_complete" and "done" or "killed", now) end
+end
+
+function M.observe_actor(actors, change, body, now)
+  local node = actors[change == "failed" and body.from or body.id]
+  if node then node_changes[change](node, body, now) end
 end
 
 function M:node_changed(run, change, body)
-  local node, now = run.nodes[body.id], run.mag_time
-  if not node then return end
-  node_changes[change](run, node, body, now)
+  if change == "killed" and body.reason ~= "run_complete" and not run.active_at_terminal then
+    run.active_at_terminal = projection.active_groups(run, run.nodes)
+  end
+  M.observe_actor(run.nodes, change, body, run.mag_time)
   run.updated_at = nefor.engine.now()
-  run.group_activity = projection.advance_group_activity(run, run.nodes, now)
+  run.group_activity = projection.advance_group_activity(run, run.nodes, run.mag_time)
 end
 
 -- === How a workflow ends ===
