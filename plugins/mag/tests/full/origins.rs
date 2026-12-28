@@ -1,46 +1,37 @@
-//! Compile with the experimental MAG CLI and execute on the ordinary plugin.
-use std::{fs, path::PathBuf, process::Command};
-
+//! References share the same work with or without compiler memoization.
+use mag::{CompilerLimits, CompilerOptions, FileCompileRequest};
 use serde_json::{json, Value};
 
 use crate::commands::run_command;
-use crate::program::{inputs, repository};
+use crate::program::{inputs, module_roots, repository};
 use crate::stage::{Stage, ASKED, SHELL};
 
 fn compile(file: &str) -> Value {
-    let mag = PathBuf::from(std::env::var_os("MAG_EXPERIMENT").expect("path to the MAG checkout"));
     let fixtures = repository().join("plugins/mag/tests/fixtures/origins");
-    let dir = tempfile::tempdir().unwrap();
-    let mut command = Command::new(mag.join("target/debug/mag"));
-    command.arg("compile").arg("--source-dir").arg(&fixtures);
-    for root in [
-        mag.join("lib"),
-        fixtures.join("lib"),
-        repository().join("mag/lib"),
-        repository().join("examples/nefor-agent/mag/lib"),
-    ] {
-        command.arg("--module-root").arg(root);
-    }
-    for (name, value) in inputs().as_object().unwrap() {
-        let path = dir.path().join(name);
-        fs::write(&path, value.to_string()).unwrap();
-        command
-            .arg("--input")
-            .arg(format!("{name}={}", path.display()));
-    }
-    let artifact = |cmd: &mut Command| {
-        let output = cmd.output().unwrap();
-        assert!(
-            output.status.success(),
-            "{file}: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        output.stdout
+    let [core, nefor, example] = module_roots();
+    let roots = [core, fixtures.join("lib"), nefor, example];
+    let artifact = |options| {
+        let request = FileCompileRequest {
+            source_dir: &fixtures,
+            entry: file,
+            inputs: inputs(),
+            module_roots: &roots,
+            options,
+        };
+        mag::compile_file(request, None).unwrap_or_else(|error| panic!("{file}: {error}"))
     };
-    let normal = artifact(command.arg(file));
-    let uncached = artifact(command.args(["--memoized-call-limit", "0"]));
-    assert!(normal == uncached, "memoization changed {file}");
-    serde_json::from_slice(&normal).unwrap()
+    let normal = artifact(CompilerOptions::default());
+    let uncached = artifact(CompilerOptions {
+        limits: CompilerLimits {
+            memoized_calls: 0,
+            ..CompilerLimits::default()
+        },
+    });
+    assert!(
+        serde_json::to_vec(&normal).unwrap() == serde_json::to_vec(&uncached).unwrap(),
+        "memoization changed {file}"
+    );
+    normal
 }
 
 fn start(program: &Value) -> Stage {
@@ -52,7 +43,6 @@ fn start(program: &Value) -> Stage {
 }
 
 #[test]
-#[ignore = "requires MAG_EXPERIMENT with same_origin"]
 fn two_comparisons_share_one_command() {
     let program = compile("shared-b.mag");
     let stage = start(&program);
@@ -121,21 +111,18 @@ fn check_outputs(a: &Value, b: &Value, c: &Value, d: &Value) {
 }
 
 #[test]
-#[ignore = "requires MAG_EXPERIMENT with same_origin"]
 fn map_distinguishes_fresh_values_from_a_capture() {
     let result = run_uuids("mapped.mag", &["a/scan", "b", "c/scan"]);
     check_outputs(&result[0][0], &result[0][1], &result[1][0], &result[1][1]);
 }
 
 #[test]
-#[ignore = "requires MAG_EXPERIMENT with same_origin"]
 fn only_the_no_op_edit_shares_the_original_command() {
     let result = run_uuids("replace.mag", &["inspect-0", "inspect-2", "inspect-3"]);
     check_outputs(&result[2], &result[3], &result[0], &result[1]);
 }
 
 #[test]
-#[ignore = "requires MAG_EXPERIMENT with same_origin"]
 fn nested_edits_preserve_the_untouched_values() {
     let result = compile("edits.mag");
     assert_eq!(result["mode"], json!({"constructor":"Fast", "value":null}));
