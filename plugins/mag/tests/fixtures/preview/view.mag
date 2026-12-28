@@ -1,4 +1,4 @@
-// Compile this entry with the MAG core and nefor module roots.
+// Compile this entry with Nefor’s module root.
 import core.types.{Either, Option}
 import nefor.artifact.{workflow_program}
 import nefor.basics.{==}

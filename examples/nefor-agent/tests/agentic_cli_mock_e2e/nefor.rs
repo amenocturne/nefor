@@ -10,7 +10,7 @@
 //!
 //! The programs are the real ones. Only the model differs, and where `da` is taken from.
 
-use super::{deadline, example_wrapper, mag_checkout};
+use super::{deadline, example_wrapper};
 use serde_json::Value;
 use std::{
     cell::Cell,
@@ -34,7 +34,6 @@ pub(super) const REMEMBERS: &str = include_str!("models/remembers.lua");
 pub(super) const OBEYS: &str = include_str!("models/obeys.lua");
 
 const PREPARED: &str = "NEFOR_HEADLESS_TESTS";
-const MAG: &str = "NEFOR_TEST_MAG_DIR";
 
 pub(super) fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -114,11 +113,8 @@ fn prepare() -> Result<PathBuf, String> {
 }
 
 /// What the process that starts a test (deadline.rs) hands to it.
-pub(super) fn prepared_environment() -> [(&'static str, PathBuf); 2] {
-    [
-        (PREPARED, prepared().to_owned()),
-        (MAG, mag_checkout::root().to_owned()),
-    ]
+pub(super) fn prepared_environment() -> [(&'static str, PathBuf); 1] {
+    [(PREPARED, prepared().to_owned())]
 }
 
 /// A folder with nothing in it but what nefor and the test put there. nefor is started in it as
@@ -267,7 +263,6 @@ impl Nefor {
             // The checkout around all this is not the project of the test.
             .env("GIT_CEILING_DIRECTORIES", self.folder.parent().unwrap())
             .env("OPENAI_PROVIDER_API_KEY", "offline-sentinel")
-            .env(MAG, mag_checkout::root())
             .env("NEFOR_MOCK_PROVIDER_SCRIPT", self.path("model.lua"))
             .env(
                 "NEFOR_TEST_EXAMPLE_FIXTURE",

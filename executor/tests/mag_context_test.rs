@@ -46,9 +46,6 @@ fn a_prompt_has_the_mag_context_only_when_it_is_selected() {
         .unwrap();
     lua.globals().set("nefor", nefor).unwrap();
     lua.globals()
-        .set("_mag_checkout", mag_checkout::root().display().to_string())
-        .unwrap();
-    lua.globals()
         .set("_repo_root", root)
         .expect("set repo root");
     lua.load(format!(
@@ -71,6 +68,3 @@ fn run(lua: &Lua, name: &str) {
         panic!("{name} failed:\n{error}");
     }
 }
-
-#[path = "../../tests/mag_checkout.rs"]
-mod mag_checkout;

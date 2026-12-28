@@ -26,11 +26,7 @@ fn run(name: &str, source: &str) -> Value {
             source_dir: &root,
             entry: "main.mag",
             inputs: json!({}),
-            module_roots: &[
-                crate::mag_checkout::root().join("lib"),
-                root.clone(),
-                mag_lib,
-            ],
+            module_roots: &[root.clone(), mag_lib],
             options: mag::CompilerOptions::default(),
         },
         None,
@@ -53,11 +49,7 @@ fn run_error(name: &str, source: &str) -> String {
             source_dir: &root,
             entry: "main.mag",
             inputs: json!({}),
-            module_roots: &[
-                crate::mag_checkout::root().join("lib"),
-                root.clone(),
-                mag_lib,
-            ],
+            module_roots: &[root.clone(), mag_lib],
             options: mag::CompilerOptions::default(),
         },
         None,
@@ -542,10 +534,7 @@ artifact(empty)
 fn exact_unit_root_cache_preserves_actual_activation_evidence() {
     use mag::project_cache::{build, CachePolicy, CacheStatus};
     let root = workspace("exact-unit-cache");
-    let roots = [
-        crate::mag_checkout::root().join("lib"),
-        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../mag/lib"),
-    ];
+    let roots = [std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../mag/lib")];
     fs::write(
         root.join("main.mag"),
         r#"
@@ -838,11 +827,7 @@ artifact(nefor.shell.script("script", nefor.shell.ShellScriptParams {script: "tr
                 source_dir: &root,
                 entry: "main.mag",
                 inputs: json!({}),
-                module_roots: &[
-                    crate::mag_checkout::root().join("lib"),
-                    root.clone(),
-                    mag_lib.clone(),
-                ],
+                module_roots: &[root.clone(), mag_lib.clone()],
                 options: mag::CompilerOptions::default(),
             },
             None,
@@ -1261,7 +1246,7 @@ artifact {read_only: read_only_tools, general: general_tools}
                 source_dir: &root,
                 entry: "main.mag",
                 inputs: json!({}),
-                module_roots: &[crate::mag_checkout::root().join("lib"), root.clone(), mag_lib],
+                module_roots: &[root.clone(), mag_lib],
                 options: mag::CompilerOptions::default(),
             },
             None,
@@ -1297,7 +1282,7 @@ artifact(composed)
             source_dir: &root,
             entry: "main.mag",
             inputs: json!({}),
-            module_roots: &[crate::mag_checkout::root().join("lib"), mag_lib],
+            module_roots: &[mag_lib],
             options: mag::CompilerOptions::default(),
         },
         None,

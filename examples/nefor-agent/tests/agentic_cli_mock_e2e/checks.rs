@@ -4,7 +4,7 @@
 use super::{deadline, nefor::Nefor, stock_mag::completed};
 use serde_json::{json, Value};
 
-const CHAPTER: &str = include_str!("../../../../mag/book/02. nefor/04. Development Workflows.md");
+const CHAPTER: &str = include_str!("../../../../mag/book/workflows/04. Development Workflows.md");
 const CHECKS: &str = "cargo check && cargo clippy -- -D warnings && cargo test";
 
 const MODEL: &str = r#"

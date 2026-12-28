@@ -63,7 +63,7 @@ end
 
 -- === The story ===
 
-local ROOTS = { MAG .. "/lib", ROOT .. "/mag/lib", ROOT .. "/examples/nefor-agent/mag/lib" }
+local ROOTS = { ROOT .. "/mag/lib", ROOT .. "/examples/nefor-agent/mag/lib" }
 
 local function emit(body) emit_as("test-driver", nil, body) end
 

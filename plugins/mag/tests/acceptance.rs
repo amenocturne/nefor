@@ -13,8 +13,6 @@ use tokio::process::Child;
 #[path = "support/example_nodes.rs"]
 mod example_nodes;
 
-#[path = "../../../tests/mag_checkout.rs"]
-mod mag_checkout;
 #[path = "support/nodes_process.rs"]
 mod nodes_process;
 #[path = "support/wire.rs"]
@@ -333,7 +331,7 @@ async fn run_authored_tools(
             "kind": "mag.build", "id": "build-tools", "project_root": project,
             "cache_dir": temp.path().join("cache"), "entry": "batch.mag",
             "module_roots": [
-            crate::mag_checkout::root().join("lib"), PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../mag/lib"),
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../mag/lib"),
             PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/nefor-agent/mag/lib"),
         ],
         })),

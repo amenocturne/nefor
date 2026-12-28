@@ -1,6 +1,8 @@
 local message_type = require("nefor.message_type")
 
 return {
+  inspect = message_type.new("mag.inspect"),
+  inspected = message_type.new("mag.inspected"),
   load = message_type.new("mag.load"),
   build = message_type.new("mag.build"),
   loaded = message_type.new("mag.loaded"),

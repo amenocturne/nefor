@@ -2,8 +2,6 @@
 
 #[path = "support/example_nodes.rs"]
 mod example_nodes;
-#[path = "../../../tests/mag_checkout.rs"]
-mod mag_checkout;
 #[path = "support/program.rs"]
 mod program;
 #[path = "support/stage.rs"]

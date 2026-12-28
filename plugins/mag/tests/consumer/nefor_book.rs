@@ -10,12 +10,7 @@ fn nefor_book_graph_example_compiles() {
     let root = repo.join("mag/examples");
     let module_root = repo.join("mag/lib");
     let example = repo.join("examples/nefor-agent/mag/lib");
-    let roots = [
-        crate::mag_checkout::root().join("lib"),
-        root.clone(),
-        module_root,
-        example,
-    ];
+    let roots = [root.clone(), module_root, example];
     for entry in ["05-parallel-workers.mag", "05-dynamic-workflow.mag"] {
         mag::compile_file(
             mag::FileCompileRequest {
@@ -60,12 +55,8 @@ fn fences(markdown: &str) -> impl Iterator<Item = (usize, &str, &str)> {
 fn nefor_book_fences_match_compiler() {
     let repo = repo_root();
     let source_dir = repo.join("examples/nefor-agent/mag/lib");
-    let roots = [
-        crate::mag_checkout::root().join("lib"),
-        source_dir.clone(),
-        repo.join("mag/lib"),
-    ];
-    let chapter_dir = repo.join("mag/book/02. nefor");
+    let roots = [source_dir.clone(), repo.join("mag/lib")];
+    let chapter_dir = repo.join("mag/book/workflows");
     let mut paths: Vec<_> = std::fs::read_dir(chapter_dir)
         .unwrap()
         .map(|entry| entry.unwrap().path())
@@ -117,7 +108,10 @@ fn nefor_book_fences_match_compiler() {
             .any(|line| line == "import agents.{}"),
         "the Nefor development workflow must be covered by the Nefor Book test"
     );
-    assert!(checked > 0, "no standalone MAG fences found in Part 2");
+    assert!(
+        checked > 0,
+        "no standalone MAG fences found in the workflow guide"
+    );
     assert!(failures.is_empty(), "{}", failures.join("\n\n"));
 }
 

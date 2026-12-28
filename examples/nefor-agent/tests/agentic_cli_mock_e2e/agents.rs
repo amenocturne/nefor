@@ -7,6 +7,55 @@ use super::{
 use serde_json::{json, Value};
 use std::{fs, thread, time::Duration};
 
+#[test]
+fn the_lead_gets_the_compiler_guide_and_library_index() {
+    if deadline::supervise() {
+        return;
+    }
+    let nefor = Nefor::new(
+        r#"
+local mock = require("libs.mock-provider")
+return { respond = function(request)
+  local worker = request.system:find("No workflow tools.", 1, true)
+  local file = assert(io.open(worker and "worker.txt" or "prompt.txt", "w"))
+  file:write(request.system)
+  file:close()
+  if worker then return mock.text("Read.") end
+  if request.messages[#request.messages].content == "hello" then
+    return mock.tool_call("mag-apply", { file = "reader.mag", content = [[
+import agents.{AgentConfig, agent}
+import nefor.{>>>, TextAnswer, Toolset, ToolApprovalPolicy, compile_graph, source}
+let config = AgentConfig {
+  system: "No workflow tools.",
+  toolset: Toolset { policy: ToolApprovalPolicy.ReadOnly, tools: [] },
+}
+compile_graph(source("task", "Read.") >>> agent<String, TextAnswer>("reader", config))
+]] })
+  end
+  return mock.text("Seen.")
+end }
+"#,
+    );
+    nefor.exec(&["--one-shot", "--json", "--permission-mode", "auto", "hello"]);
+    let prompt = nefor.read("prompt.txt");
+    let worker = nefor.read("worker.txt");
+    assert!(worker.contains("No workflow tools."));
+    for fragment in [
+        "# MAG in Five Minutes",
+        "# Nefor MAG in Five Minutes",
+        "## Public modules",
+        "`review.inferred`",
+        "`nefor.workflow`",
+        "# MAG workspace",
+    ] {
+        assert_eq!(prompt.matches(fragment).count(), 1, "{fragment}");
+        assert!(!worker.contains(fragment), "{fragment}");
+    }
+    assert!(prompt.contains("`mag-inspect`"));
+    assert!(!prompt.contains("/mag/lib/"));
+    assert!(!prompt.contains("type AgentConfig {"));
+}
+
 /// A nefor whose lead starts a workflow with one agent of `config`. The agent's answer is an
 /// `answer`, and its model is `model`: a Lua function of the messages it gets.
 pub(super) fn with_agent(answer: &str, model: &str) -> Nefor {

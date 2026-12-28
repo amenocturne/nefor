@@ -8,8 +8,8 @@ use crate::stage::{Stage, ASKED, SHELL};
 
 fn compile(file: &str) -> Value {
     let fixtures = repository().join("plugins/mag/tests/fixtures/origins");
-    let [core, nefor, example] = module_roots();
-    let roots = [core, fixtures.join("lib"), nefor, example];
+    let [nefor, example] = module_roots();
+    let roots = [fixtures.join("lib"), nefor, example];
     let artifact = |options| {
         let request = FileCompileRequest {
             source_dir: &fixtures,

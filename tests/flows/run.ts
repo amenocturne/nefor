@@ -8,7 +8,6 @@ import {
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { da } from "../../tools/da.ts";
-import { magCheckout } from "../../tools/mag-checkout.ts";
 
 const flows = import.meta.dir;
 const repo = resolve(flows, "../..");
@@ -133,7 +132,6 @@ const shared = {
   // In the home of a flow, rustup would install Rust again.
   CARGO_HOME: process.env.CARGO_HOME ?? join(homedir(), ".cargo"),
   RUSTUP_HOME: process.env.RUSTUP_HOME ?? join(homedir(), ".rustup"),
-  NEFOR_TEST_MAG_DIR: magCheckout(repo),
   NEFOR_FLOW_DA: join(root, "da"),
   // Moves an actor to the front: nothing may depend on the order in which they start.
   NEFOR_FLOW_GATE_FIRST: process.env.NEFOR_FLOW_GATE_FIRST ?? "",

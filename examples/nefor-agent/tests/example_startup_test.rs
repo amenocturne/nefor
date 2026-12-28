@@ -171,7 +171,6 @@ async fn run_example(fixture: &str, args: &[&str]) -> std::process::Output {
         .env_clear()
         .current_dir(scratch.path())
         .env("HOME", scratch.path())
-        .env("NEFOR_TEST_MAG_DIR", mag_checkout::root())
         .env("NEFOR_DEV_DIR", &root)
         .env("PATH", std::env::var_os("PATH").expect("Git on PATH"))
         .env("CARGO_TARGET_DIR", &target)
@@ -240,6 +239,3 @@ async fn bad_config_prevents_composition() {
         );
     }
 }
-
-#[path = "../../../tests/mag_checkout.rs"]
-mod mag_checkout;

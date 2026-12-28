@@ -34,7 +34,7 @@ do -- the gate learns of the tools when it starts
     required[i] = spec.name .. ": " .. table.concat(spec.parameters.required or {}, ", ")
   end
   eq(table.concat(required, "\n"),
-    "mag-status: \nmag-terminate: run_id\nmag-write-file: file, new_string\nmag-preview: file\nmag-apply: file")
+    "mag-status: \nmag-terminate: run_id\nmag-write-file: file, new_string\nmag-inspect: query, target\nmag-preview: file\nmag-apply: file")
   eq(T.ask("mag-apply", { file = "a.mag", run_id = "mag-run-1" }),
     "mag-apply: unknown argument `run_id`; accepted arguments: file, content")
 end

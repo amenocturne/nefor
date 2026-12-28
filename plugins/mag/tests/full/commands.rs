@@ -61,7 +61,7 @@ fn count_steps(events: &[Event]) -> usize {
 #[test]
 fn nefor_mag_single_command_guide_executes_without_agent() {
     let host = Stage::new();
-    let guide = include_str!("../../../../mag/book/02. nefor/00. Nefor MAG in Five Minutes.md");
+    let guide = include_str!("../../../../mag/book/workflows/00. Nefor MAG in Five Minutes.md");
     let source = guide
         .split_once("\n```mag\n")
         .and_then(|(_, rest)| rest.split_once("\n```\n").map(|(source, _)| source))

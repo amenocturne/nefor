@@ -2,16 +2,14 @@
 -- it, between the agent's own instructions and the sections at the end.
 local context = require("libs.mag-context")
 
+local guide = "# MAG in Five Minutes\n\nFrom the running compiler."
 local mag_root = _repo_root .. "/mag"
 local config = {
   reasoner_intro = "# Reasoner mental model\n\nFixture introduction.",
   guides = {
-    { title = "MAG in Five Minutes", path = _mag_checkout .. "/book/01. core/00. MAG in Five Minutes.md" },
-    { title = "Nefor MAG in Five Minutes", path = mag_root .. "/book/02. nefor/00. Nefor MAG in Five Minutes.md" },
+    { title = "Nefor MAG in Five Minutes", path = mag_root .. "/book/workflows/00. Nefor MAG in Five Minutes.md" },
   },
-  book_path = _mag_checkout .. "/book/01. core/README.md",
-  module_roots = { { name = "mag", path = _mag_checkout .. "/lib" },
-      { name = "nefor-mag", path = mag_root .. "/lib" } },
+  module_roots = { { name = "nefor-mag", path = mag_root .. "/lib" } },
   public_modules = { mag_root .. "/lib/nefor/contracts.mag" },
 }
 local mag = assert(context.new(config))
@@ -21,17 +19,17 @@ local authored = base .. sep .. position
 local runtime, skills = "# Runtime Context\n\nFixture runtime.", "# Skills\n\nFixture skills."
 local trailing = { runtime, skills }
 
-assert(mag:compose(authored, { mag_context = true, workspace = "/w" })
-  == mag:compose(authored, { workspace = "/w" }), "mag_context = true is the default")
+assert(mag:compose(authored, { guide = guide, mag_context = true, workspace = "/w" })
+  == mag:compose(authored, { guide = guide, workspace = "/w" }), "mag_context = true is the default")
 
-local markers = { base, position, "# Reasoner mental model", "# MAG in Five Minutes",
-  "# Nefor MAG in Five Minutes", "Full MAG Book:", "## Public modules",
+local markers = { base, position, "# Reasoner mental model", guide,
+  "# Nefor MAG in Five Minutes", "## Public modules",
   "# MAG workspace", "This workspace is yours alone.", runtime, skills }
 
-local plain = mag:compose(authored, { mag_context = false, trailing_sections = trailing })
+local plain = mag:compose(authored, { guide = guide, mag_context = false, trailing_sections = trailing })
 assert(plain == table.concat({ base, position, runtime, skills }, sep), plain)
 
-local selected = mag:compose(authored, { workspace = "/fixture/run/worker", trailing_sections = trailing })
+local selected = mag:compose(authored, { guide = guide, workspace = "/fixture/run/worker", trailing_sections = trailing })
 local last = 0
 for _, marker in ipairs(markers) do
   local at = assert(selected:find(marker, 1, true), marker)

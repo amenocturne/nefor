@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::thread;
 
 use mag::error::MagError as CompilerError;
+use mag::inspect;
 use mag::project_cache::CachePolicy;
 use mag::{CompilerOptions, FileCompileRequest};
 use serde::Deserialize;
@@ -32,6 +33,7 @@ pub(crate) struct Job {
 enum Source {
     Files(Files),
     Project(Project),
+    Inspect(Inspection),
 }
 
 /// `mag.load`.
@@ -39,7 +41,7 @@ enum Source {
 struct Files {
     source_dir: PathBuf,
     entry: String,
-    module_roots: Option<Value>,
+    module_roots: Option<Vec<PathBuf>>,
 }
 
 /// `mag.build`: with a `mag.toml`, and a cache.
@@ -54,11 +56,45 @@ struct Project {
     no_cache: bool,
 }
 
+/// Library queries also work before the caller creates a workspace.
+#[derive(Debug, Deserialize)]
+#[serde(tag = "scope", rename_all = "snake_case")]
+enum Scope {
+    Libraries,
+    Files { source_dir: PathBuf },
+    Project { project_root: PathBuf },
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Query {
+    Browse,
+    Doc,
+    Source,
+    Type,
+    Eval,
+}
+
+#[derive(Debug, Deserialize)]
+struct Inspection {
+    query: Query,
+    target: String,
+    #[serde(flatten)]
+    scope: Scope,
+    module_roots: Option<Vec<PathBuf>>,
+}
+
+#[derive(Debug)]
+pub(crate) enum Product {
+    Workflow(Box<Workflow>),
+    Answer(Value),
+}
+
 /// What came of a job.
 #[derive(Debug)]
 pub(crate) struct Compiled {
     pub(crate) job: Job,
-    pub(crate) result: Result<Workflow, Refusal>,
+    pub(crate) result: Result<Product, Refusal>,
 }
 
 #[derive(Debug)]
@@ -113,9 +149,21 @@ impl Job {
         let files = Files {
             source_dir: source_dir.into(),
             entry: entry.to_owned(),
-            module_roots: body.get("module_roots").cloned(),
+            module_roots: body
+                .get("module_roots")
+                .map(|roots| {
+                    serde_json::from_value(roots.clone())
+                        .map_err(|_| "mag.load module_roots must be an array of paths")
+                })
+                .transpose()?,
         };
         Self::new(body, Source::Files(files))
+    }
+
+    pub(crate) fn inspect(body: &Body) -> Result<Self, String> {
+        let inspection = Inspection::deserialize(body)
+            .map_err(|error| format!("mag.inspect invalid request: {error}"))?;
+        Self::new(body, Source::Inspect(inspection))
     }
 
     pub(crate) fn build(body: &Body) -> Result<Self, String> {
@@ -150,8 +198,9 @@ impl Job {
         })
     }
 
-    fn compile(&self, types: &NodeTypes) -> Result<Workflow, Refusal> {
+    fn compile(&self, types: &NodeTypes) -> Result<Product, Refusal> {
         let (artifact, build) = match &self.source {
+            Source::Inspect(request) => return request.answer(&self.inputs).map(Product::Answer),
             Source::Files(files) => (compile_files(files, &self.inputs)?, None),
             Source::Project(project) => {
                 let (artifact, build) = build_project(project, &self.inputs)?;
@@ -160,13 +209,13 @@ impl Job {
         };
         let (artifact, preview) = split_preview(artifact)?;
         let program = checked_program(&artifact, types)?;
-        Ok(Workflow {
+        Ok(Product::Workflow(Box::new(Workflow {
             hash: format!("sha256:{:x}", Sha256::digest(artifact.to_string())),
             artifact,
             program,
             preview,
             build,
-        })
+        })))
     }
 }
 
@@ -189,8 +238,41 @@ fn split_preview(mut artifact: Value) -> Result<(Value, Option<Vec<String>>), St
     Ok((executable, Some(lines)))
 }
 
+impl Inspection {
+    fn answer(&self, inputs: &Value) -> Result<Value, Refusal> {
+        let requested = self.module_roots.as_deref();
+        let (folder, roots) = match &self.scope {
+            Scope::Libraries => (None, requested.unwrap_or_default().to_vec()),
+            Scope::Files { source_dir } => (Some(source_dir), module_roots(requested, source_dir)?),
+            Scope::Project { project_root } => (
+                Some(project_root),
+                prepare(project_root, requested.unwrap_or_default())?.module_roots,
+            ),
+        };
+        let file = |query| -> Result<Value, Refusal> {
+            let folder =
+                folder.ok_or_else(|| "file inspection requires a MAG workspace".to_owned())?;
+            let request = FileCompileRequest {
+                source_dir: folder,
+                entry: &self.target,
+                module_roots: &roots,
+                inputs: inputs.clone(),
+                options: CompilerOptions::default(),
+            };
+            Ok(inspect::file(request, query, None)?)
+        };
+        match self.query {
+            Query::Browse => Ok(inspect::browse(&roots, &self.target)?.into()),
+            Query::Doc => Ok(inspect::doc(&roots, &self.target)?.into()),
+            Query::Source => Ok(inspect::source(&roots, &self.target)?.into()),
+            Query::Type => file(inspect::Query::Type),
+            Query::Eval => file(inspect::Query::Eval),
+        }
+    }
+}
+
 fn compile_files(files: &Files, inputs: &Value) -> Result<Value, Refusal> {
-    let roots = module_roots(files.module_roots.as_ref(), &files.source_dir)?;
+    let roots = module_roots(files.module_roots.as_deref(), &files.source_dir)?;
     let request = FileCompileRequest {
         source_dir: &files.source_dir,
         entry: &files.entry,
@@ -203,28 +285,26 @@ fn compile_files(files: &Files, inputs: &Value) -> Result<Value, Refusal> {
 
 /// The directories modules are looked for in: those asked for, or the source's own.
 /// A relative one is inside the source directory and stays there.
-fn module_roots(requested: Option<&Value>, source_dir: &Path) -> Result<Vec<PathBuf>, String> {
-    let requested = match requested {
-        None => return Ok(vec![source_dir.to_path_buf()]),
-        Some(Value::Array(roots)) => roots,
-        Some(_) => return Err("mag.load module_roots must be an array of paths".into()),
+fn module_roots(requested: Option<&[PathBuf]>, source_dir: &Path) -> Result<Vec<PathBuf>, String> {
+    let Some(requested) = requested else {
+        return Ok(vec![source_dir.to_path_buf()]);
     };
     let source_dir = source_dir
         .canonicalize()
-        .map_err(|error| format!("mag.load source_dir cannot be resolved: {error}"))?;
-    let resolve = |root: &Value| {
-        let root = root
-            .as_str()
-            .filter(|root| !root.is_empty())
-            .ok_or("mag.load module_roots entries must be non-empty strings")?;
+        .map_err(|error| format!("source_dir cannot be resolved: {error}"))?;
+    let resolve = |root: &PathBuf| {
+        if root.as_os_str().is_empty() {
+            return Err("module_roots entries must be non-empty paths".into());
+        }
         let path = source_dir.join(root);
         let resolved = path.canonicalize().map_err(|error| {
             let path = path.display();
-            format!("mag.load module root {path} cannot be resolved: {error}")
+            format!("module root {path} cannot be resolved: {error}")
         })?;
-        if Path::new(root).is_relative() && !resolved.starts_with(&source_dir) {
+        if root.is_relative() && !resolved.starts_with(&source_dir) {
             return Err(format!(
-                "mag.load relative module root {root} escapes source_dir"
+                "relative module root {} escapes source_dir",
+                root.display()
             ));
         }
         Ok(resolved)
@@ -232,12 +312,15 @@ fn module_roots(requested: Option<&Value>, source_dir: &Path) -> Result<Vec<Path
     requested.iter().map(resolve).collect()
 }
 
+fn prepare(root: &Path, roots: &[PathBuf]) -> Result<mag::project_config::PreparedProject, String> {
+    mag::project_config::prepare(root, roots).map_err(|error| {
+        let path = error.path.display();
+        format!("{}: {path}: {}", error.code, error.message)
+    })
+}
+
 fn build_project(project: &Project, inputs: &Value) -> Result<(Value, Value), Refusal> {
-    let prepared = mag::project_config::prepare(&project.project_root, &project.module_roots)
-        .map_err(|error| {
-            let path = error.path.display();
-            format!("{}: {path}: {}", error.code, error.message)
-        })?;
+    let prepared = prepare(&project.project_root, &project.module_roots)?;
     let request = FileCompileRequest {
         source_dir: &prepared.project_root,
         entry: &project.entry,

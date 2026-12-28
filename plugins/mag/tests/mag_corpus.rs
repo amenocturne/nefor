@@ -157,7 +157,7 @@ fn example_prompts_defer_mag_reference_material_to_ambient_context() {
         "## MAG programs",
         "A minimal agent program is",
         "## Public modules",
-        "Full MAG Book:",
+        "# MAG in Five Minutes",
         "Writable source directory:",
     ];
 
@@ -174,10 +174,16 @@ fn example_prompts_defer_mag_reference_material_to_ambient_context() {
         }
     }
 
-    let mut canonical_teaching = vec![
-        crate::mag_checkout::root().join("book/01. core/00. MAG in Five Minutes.md"),
-        root.join("mag/book/02. nefor/00. Nefor MAG in Five Minutes.md"),
-        root.join("examples/nefor-agent/mock-provider/init.lua"),
+    let canonical_teaching = [
+        ("MAG guide", mag::GUIDE),
+        (
+            "Nefor guide",
+            include_str!("../../../mag/book/workflows/00. Nefor MAG in Five Minutes.md"),
+        ),
+        (
+            "mock provider",
+            include_str!("../../../examples/nefor-agent/mock-provider/init.lua"),
+        ),
     ];
     let removed = [
         "(agent ",
@@ -192,18 +198,11 @@ fn example_prompts_defer_mag_reference_material_to_ambient_context() {
         "-> composes",
     ];
 
-    for path in canonical_teaching.drain(..) {
-        let source = fs::read_to_string(&path).unwrap_or_else(|error| {
-            panic!(
-                "read active MAG teaching source {}: {error}",
-                path.display()
-            )
-        });
+    for (name, source) in canonical_teaching {
         for obsolete in removed {
             assert!(
                 !source.contains(obsolete),
-                "active MAG teaching source {} contains obsolete form {obsolete:?}",
-                path.display()
+                "active MAG teaching source {name} contains obsolete form {obsolete:?}"
             );
         }
     }
@@ -239,17 +238,18 @@ fn shipped_mag_sources_use_canonical_snake_case_identifiers() {
         assert_only_necessary_backticks(&path.display().to_string(), &source);
     }
 
-    for path in [
-        crate::mag_checkout::root().join("book/01. core/00. MAG in Five Minutes.md"),
-        root.join("mag/book/02. nefor/00. Nefor MAG in Five Minutes.md"),
+    for (name, guide) in [
+        ("MAG guide", mag::GUIDE),
+        (
+            "Nefor guide",
+            include_str!("../../../mag/book/workflows/00. Nefor MAG in Five Minutes.md"),
+        ),
     ] {
-        let guide = fs::read_to_string(&path)
-            .unwrap_or_else(|error| panic!("read MAG guide {}: {error}", path.display()));
         let source = guide
             .split_once("```mag\n")
             .and_then(|(_, rest)| rest.split_once("\n```").map(|(source, _)| source))
-            .unwrap_or_else(|| panic!("{} has no complete MAG fence", path.display()));
-        assert_only_necessary_backticks(&path.display().to_string(), source);
+            .unwrap_or_else(|| panic!("{name} has no complete MAG fence"));
+        assert_only_necessary_backticks(name, source);
     }
 }
 
@@ -259,11 +259,7 @@ async fn shipped_mag_corpus_compiles_with_runtime_contracts() {
     let example = root.join("examples/nefor-agent");
     let lib_root = root.join("mag/lib");
     let config_lib_root = example.join("mag/lib");
-    let module_roots = vec![
-        crate::mag_checkout::root().join("lib"),
-        lib_root.clone(),
-        config_lib_root.clone(),
-    ];
+    let module_roots = vec![lib_root.clone(), config_lib_root.clone()];
     let fixture_root = root.join("plugins/mag/tests/fixtures/invalid");
     let book_root = root.join("mag/examples");
     // The preview fixture returns just a list of lines. The example workflows
@@ -1140,6 +1136,3 @@ nefor.artifact.compile_graph(operation)"#,
     shutdown(stdin, child).await;
     let _ = fs::remove_dir_all(temp_root);
 }
-
-#[path = "../../../tests/mag_checkout.rs"]
-mod mag_checkout;

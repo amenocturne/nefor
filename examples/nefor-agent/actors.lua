@@ -164,7 +164,7 @@ return function(root, packages, programs, settings, providers, launch, sessions)
       if not writes_workflows then return prompts.of_role(config.role.value, config.system) end
       local mag_folder, problem = agent.workflows.agent_folder(run_id, node_id)
       if not mag_folder then return nil, problem end
-      return prompts.of_role(config.role.value, config.system, mag_folder)
+      return prompts.of_role(config.role.value, config.system, mag_folder, agent.mag.guide())
     end,
   })))
 

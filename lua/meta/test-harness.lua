@@ -16,8 +16,6 @@ _repo_root = nil
 ---@type string
 _example_dir = nil
 ---@type string
-_mag_checkout = nil
----@type string
 _scratch = nil
 ---@type table
 _delivered_log = nil

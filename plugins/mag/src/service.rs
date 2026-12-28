@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::check::checked_program;
-use crate::compile::{Compiled, Job, Refusal};
+use crate::compile::{Compiled, Job, Product, Refusal};
 use crate::execute::read_about;
 use crate::lines::Lines;
 use crate::nodes::NodeTypes;
@@ -63,6 +63,7 @@ impl Service {
     pub(crate) fn say_hello(&mut self) {
         self.lines.say(&json!({
             "kind": "mag.hello",
+            "guide": mag::GUIDE,
             "version": env!("CARGO_PKG_VERSION"),
             "kernel": "mag-kernel",
             "factory_contracts": self.types.contracts(),
@@ -79,6 +80,7 @@ impl Service {
         match kind {
             "mag.ping" => self.reply(id, "mag.pong", json!({})),
             "mag.schema" => self.lines.say(&schema::answer(body)),
+            "mag.inspect" => self.compile(id, Job::inspect(body)),
             "mag.load" => self.compile(id, Job::load(body)),
             "mag.build" => self.compile(id, Job::build(body)),
             "mag.execute" => {
@@ -143,7 +145,10 @@ impl Service {
     pub(crate) fn loaded(&mut self, Compiled { job, result }: Compiled) {
         let id = job.id.as_deref();
         let workflow = match result {
-            Ok(workflow) => workflow,
+            Ok(Product::Workflow(workflow)) => workflow,
+            Ok(Product::Answer(answer)) => {
+                return self.reply(id, "mag.inspected", json!({"answer": answer}))
+            }
             Err(Refusal::Reason(error)) => return self.refuse(id, &error),
             Err(Refusal::Compiler(error)) => {
                 let mut fields = json!({"message": error.to_string()});

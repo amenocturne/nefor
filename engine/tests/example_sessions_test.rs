@@ -395,7 +395,6 @@ end
         .env_clear()
         .current_dir(scratch.path())
         .env("HOME", scratch.path())
-        .env("NEFOR_TEST_MAG_DIR", lua_file::mag_checkout::root())
         .env("NEFOR_DEV_DIR", repo_root())
         .env("PATH", std::env::var_os("PATH").expect("Git on PATH"))
         .env("GIT_CONFIG_NOSYSTEM", "1")

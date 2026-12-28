@@ -6,7 +6,6 @@
 local nefor_url = "https://github.com/amenocturne/nefor.git"
 -- The commit this nefor was built from, so that its libraries and plugins always fit.
 local nefor_commit = nefor.engine.version():match("commit%-g(%x+)")
-local mag_commit = "d1727fc67ed35404826fa4b2cb3b2d54df777fe2"
 local da_version = "0.3.0"
 local da_releases = {
   ["Darwin arm64"] = { "aarch64-apple-darwin", "04fd66aba05497c954e729b8e48c5eaf87d6319292bbf75cc3b4f7967078e053" },
@@ -44,10 +43,8 @@ return function(checkouts)
     openai = { nefor_url, ref = nefor_commit, dev = checkouts.nefor, folder = "plugins/openai" },
     chatgpt = { nefor_url, ref = nefor_commit, dev = checkouts.nefor, folder = "plugins/chatgpt" },
     ["tool-gate"] = { nefor_url, ref = nefor_commit, dev = checkouts.nefor, folder = "plugins/tool-gate" },
-    -- The Lua client talks to nefor's mag-plugin. The compiler's own package
-    -- supplies the MAG modules a workflow can import.
+    -- The plugin carries MAG’s core modules and language guide.
     ["mag-plugin"] = { nefor_url, ref = nefor_commit, dev = checkouts.nefor, folder = "plugins/mag" },
-    mag = { "https://github.com/amenocturne/mag.git", ref = mag_commit, dev = checkouts.mag },
     da = { "https://github.com/amenocturne/da.git", ref = "v" .. da_version, build = build_da, dev = checkouts.da },
   }
 end

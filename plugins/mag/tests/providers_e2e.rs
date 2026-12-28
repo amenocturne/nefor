@@ -350,11 +350,7 @@ async fn load(
 ) -> Value {
     let source = SOURCE.replace("PROVIDER", kind.name());
     std::fs::write(folder.join("agent.mag"), source).expect("write the MAG program");
-    let roots = [
-        mag_checkout::root().join("lib"),
-        repo_root().join("mag/lib"),
-        example_dir().join("mag/lib"),
-    ];
+    let roots = [repo_root().join("mag/lib"), example_dir().join("mag/lib")];
     let load = json!({"kind": "mag.load", "id": "load", "source_dir": folder,
         "module_roots": roots, "entry": "agent.mag"});
     send_event(stdin, "engine", object(load)).await;
@@ -482,6 +478,3 @@ async fn an_agent_with_a_model_behind_openai_chat_completions() {
 async fn an_agent_with_a_model_behind_chatgpt_responses() {
     an_agent_uses_a_tool_and_answers(ProviderKind::ChatGpt).await;
 }
-
-#[path = "../../../tests/mag_checkout.rs"]
-mod mag_checkout;

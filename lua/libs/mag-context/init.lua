@@ -1,17 +1,14 @@
--- What an agent that writes workflows is told about MAG: the guides, the book, the
--- public modules with their source, the toolsets, and where its own files are.
+-- What an agent that writes workflows is told about MAG. The compiler sends
+-- its own guide. The config chooses the libraries and examples to introduce.
 --
--- `new(opts)` reads all files once, when the config starts, and raises when one is
--- missing or wrong:
+-- `new(opts)` checks the configured files once, when the config starts.
 --
 --   reasoner_intro     the text before the guides
 --   guides             { { title, path }, ... }, whole and in order
---   book_path          where the full reference is
 --   module_roots       { { name, path }, ... }, the folders the compiler searches.
 --                      They give each public module the name it is imported by.
---   public_modules     { path | { path, embed = false }, ... }, the modules to write
---                      against, in order: with their source, or only with their path.
---                      Other modules can be imported too, but no agent is told of them.
+--   public_modules     { path | { path, purpose }, ... }, in prompt order.
+--                      Other modules can be imported too.
 --   toolsets           { manifest = path, names = { { key, name, ambient }, ... } }:
 --                      the file that MAG reads the toolsets from, and the expression
 --                      an author writes for each. With `ambient = false` one is
@@ -19,7 +16,7 @@
 --   trailing_sections  { text, ... }, at the end
 --
 -- `context:compose(base, opts)` gives a whole prompt that starts with `base`. Its
--- `opts` say where the agent's MAG files are: in `workspace`. An agent without tools
+-- `opts` give the compiler’s `guide` and the agent’s MAG `workspace`. An agent without tools
 -- for MAG gets `mag_context = false`: only `base` and the sections at the end.
 -- `opts.trailing_sections` come after those of `new`.
 
@@ -33,9 +30,14 @@ Context.__index = Context
 
 local function fail(message) error("mag-context: " .. message, 0) end
 
-local function read_file(path)
+local function open_file(path)
   local file, problem = io.open(path, "rb")
   if not file then fail("cannot read " .. problem) end
+  return file
+end
+
+local function read_file(path)
+  local file = open_file(path)
   local text = file:read("a")
   file:close()
   return text
@@ -67,37 +69,27 @@ local function read_public_modules(entries, roots)
     local name = module_name(entry.path, roots)
     if seen[name] then fail(("public_modules[%d] repeats module %s"):format(i, name)) end
     seen[name] = true
-    modules[i] = { name = name, path = entry.path, embed = entry.embed ~= false, source = read_file(entry.path) }
+    open_file(entry.path):close()
+    modules[i] = { name = name, purpose = entry.purpose }
   end
   return modules
 end
 
-local function fenced(source)
-  local longest = 2
-  for run in source:gmatch("`+") do
-    if #run > longest then longest = #run end
-  end
-  local fence = string.rep("`", longest + 1)
-  return fence .. "mag\n" .. source .. (source:sub(-1) == "\n" and "" or "\n") .. fence
-end
+local PUBLIC_MODULES_INTRO = [[Ask `mag-inspect` about the same modules your program imports. For example,
+`{"query":"browse","target":"nefor"}` lists declarations. Use `doc` with
+`nefor.Node` for one definition or `source` with a module name for its code
+and comments.
 
-local PUBLIC_MODULES_INTRO = [[These are the public MAG modules: the ones meant to be written against. Each is
-imported by the module name shown, and descriptions are comments next to its
-types and functions. The source of a module marked "source below" follows this
-list; a module marked "read when needed" is at the path shown. Modules that are
-not listed are internal details behind these.]]
+For your own code, write a file such as `probe.mag` in your MAG workspace.
+Use `type` with that filename for inferred types or `eval` for the value
+of its last expression. Each query starts fresh and runs no workflow.
+Import your other files and select the fields you need if the value is large.]]
 
 local function public_modules_section(modules)
   local lines = { "## Public modules", "", PUBLIC_MODULES_INTRO, "" }
   for _, module in ipairs(modules) do
-    lines[#lines + 1] = ("- `%s` — `%s` (%s)"):format(module.name, module.path,
-      module.embed and "source below" or "read when needed")
-  end
-  for _, module in ipairs(modules) do
-    if module.embed then
-      lines[#lines + 1] = ("\n### Module `%s` — `%s`\n"):format(module.name, module.path)
-      lines[#lines + 1] = fenced(module.source)
-    end
+    local purpose = module.purpose and " — " .. module.purpose or ""
+    lines[#lines + 1] = "- `" .. module.name .. "`" .. purpose
   end
   return table.concat(lines, "\n")
 end
@@ -189,7 +181,7 @@ local function workspace_section(opts)
 end
 
 local OPTIONS = {
-  reasoner_intro = "string", guides = "table", book_path = "string", module_roots = "table?",
+  reasoner_intro = "string", guides = "table", module_roots = "table?",
   public_modules = "table?", toolsets = "table?", trailing_sections = "strings?",
 }
 
@@ -197,11 +189,10 @@ function M.new(opts)
   local problem = settings.problem(opts, OPTIONS)
   if problem then fail(problem) end
 
-  local about_mag = { opts.reasoner_intro }
+  local about_mag = {}
   for _, guide in ipairs(opts.guides) do about_mag[#about_mag + 1] = read_guide(guide) end
 
-  local references = { "# MAG references", "Full MAG Book: `" .. opts.book_path .. "`",
-    "Read its index or the relevant chapter when the quick guides are insufficient." }
+  local references = { "# MAG references" }
   local modules = read_public_modules(opts.public_modules or {}, opts.module_roots or {})
   if #modules > 0 then references[#references + 1] = public_modules_section(modules) end
   local toolsets, workflow_tool = {}, nil
@@ -209,11 +200,12 @@ function M.new(opts)
     toolsets, workflow_tool = read_toolsets(opts.toolsets)
     references[#references + 1] = toolsets_section(toolsets)
   end
-  about_mag[#about_mag + 1] = table.concat(references, "\n\n")
+  if #references > 1 then about_mag[#about_mag + 1] = table.concat(references, "\n\n") end
 
   return setmetatable({
     selected_toolsets = toolsets, -- each { name, policy, tools }
     workflow_tool = workflow_tool, -- { name, file }: the tool that starts workflows, and who says so
+    reasoner_intro = opts.reasoner_intro,
     about_mag = about_mag,
     trailing_sections = opts.trailing_sections or {},
   }, Context)
@@ -227,6 +219,8 @@ function Context:compose(base, opts)
   end
   add(base)
   if opts.mag_context ~= false then
+    add(self.reasoner_intro)
+    add(opts.guide)
     for _, section in ipairs(self.about_mag) do add(section) end
     add(workspace_section(opts))
   end

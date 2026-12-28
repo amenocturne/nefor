@@ -393,3 +393,82 @@ fn the_end_of_the_input_ends_unfinished_builds() {
     assert!(ended_well);
     assert!(last.is_empty());
 }
+
+#[test]
+fn the_compiler_answers_about_libraries_before_the_first_file() {
+    let plugin = Mag::with(&example_nodes(), &[]);
+    assert_eq!(plugin.hello["guide"], mag::GUIDE);
+    let ask = |query: &str, target: &str| {
+        plugin.compile(json!({"kind":"mag.inspect", "scope":"libraries",
+            "module_roots": module_roots(), "query":query, "target":target}))
+    };
+    let declarations = ask("browse", "nefor");
+    assert_eq!(declarations["kind"], "mag.inspected");
+    assert!(declarations["answer"]
+        .as_str()
+        .unwrap()
+        .contains("compile_graph"));
+    let doc = ask("doc", "nefor.Node");
+    assert!(doc["answer"].as_str().unwrap().contains("workflow_program"));
+    assert_eq!(
+        ask("source", "agents")["answer"],
+        include_str!("../../../../examples/nefor-agent/mag/lib/agents.mag")
+    );
+    assert!(error(&ask("eval", "main.mag")).contains("workspace"));
+    assert!(error(&ask("run", "main.mag")).contains("run"));
+    assert!(error(&ask("source", "../secret")).contains("module"));
+}
+
+#[test]
+fn inspecting_a_project_uses_its_libraries_and_inputs_without_building_or_running_it() {
+    let plugin = Mag::with(&example_nodes(), &[]);
+    let dir = project(
+        r#"import agents.{AgentConfig}
+import nefor.{read_only_tools}
+import my.own.{answer}
+let role = AgentConfig { system: "Review.", toolset: read_only_tools }
+let count = host_input("answer_corrections", type_tag<Int>())
+(count, answer, ())"#,
+    );
+    let root = dir.path();
+    std::fs::write(
+        root.join("mag.toml"),
+        "version = 1\nmodule-roots = [\"extra\"]\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(root.join("extra/my")).unwrap();
+    let module = root.join("extra/my/own.mag");
+    std::fs::write(&module, "let answer = 12").unwrap();
+    let ask = |query: &str| {
+        plugin.compile(json!({"kind":"mag.inspect", "scope":"project",
+            "project_root":root, "module_roots":module_roots(), "inputs":crate::program::inputs(),
+            "query":query, "target":"main.mag"}))
+    };
+    let checked = ask("type");
+    assert_eq!(checked["kind"], "mag.inspected", "{checked:?}");
+    assert!(checked["answer"].get("value").is_none());
+    assert_eq!(
+        checked["answer"]["bindings"][1],
+        json!({"name":"count","type":"Int"})
+    );
+    assert_eq!(ask("eval")["answer"]["value"], json!([5, 12, null]));
+    std::fs::write(&module, "let answer = 24").unwrap();
+    assert_eq!(ask("eval")["answer"]["value"], json!([5, 24, null]));
+    std::fs::write(root.join("main.mag"), "let =").unwrap();
+    assert_eq!(ask("type")["diagnostic"]["source"], "let =");
+    assert_eq!(std::fs::read_dir(root).unwrap().count(), 3);
+}
+
+#[test]
+fn inspecting_files_resolves_the_same_modules_as_loading_files() {
+    let plugin = mag();
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::write(root.join("words.mag"), "let answer = 12").unwrap();
+    std::fs::write(root.join("probe.mag"), "import words.{answer}\nanswer").unwrap();
+    let mut request = json!({"kind":"mag.inspect", "scope":"files", "source_dir":root,
+        "query":"eval", "target":"probe.mag"});
+    assert_eq!(plugin.compile(request.clone())["answer"]["value"], 12);
+    request["module_roots"] = json!([".."]);
+    assert!(error(&plugin.compile(request)).contains("escapes source_dir"));
+}

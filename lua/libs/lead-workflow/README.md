@@ -5,6 +5,7 @@ The tools with which an agent writes, checks, starts and stops workflows in MAG:
 | Tool | What it does |
 | --- | --- |
 | `mag-write-file {file, new_string, old_string?}` | Writes a source file, or replaces the one place that has `old_string`. |
+| `mag-inspect {query, target}` | Reads declarations, docs, source, inferred types or the value of a file’s final expression. |
 | `mag-preview {file}` | Compiles a file and shows the full node tree and any preview the author supplied. |
 | `mag-apply {file, content?}` | Writes `content` to the file if given, compiles it and runs it as a new workflow. |
 | `mag-status {run_id?, outputs?}` | Shows workflow status, or lists the outputs of one ended run. |
@@ -12,6 +13,17 @@ The tools with which an agent writes, checks, starts and stops workflows in MAG:
 
 What a model is told about them is in [`tools.lua`](tools.lua).
 [`init.lua`](init.lua) explains how a call goes and which file does what.
+
+## Asking the compiler
+
+Before writing a file, try `{"query":"browse","target":"nefor"}` for a list of
+declarations, `{"query":"doc","target":"nefor.Node"}` for the definition, or
+`{"query":"source","target":"review.inferred"}` for a whole module.
+
+After writing `probe.mag`, ask `{"query":"type","target":"probe.mag"}` to see
+the inferred types of its bindings and final expression. Use `eval` to get
+the expression’s JSON value too. Both read the caller’s files with the same
+imports and host inputs as a preview. Neither starts a workflow.
 
 ## Results
 

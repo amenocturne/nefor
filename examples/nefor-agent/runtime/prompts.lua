@@ -32,23 +32,20 @@ function M.load(root, limits)
 end
 
 local function build(root, packages, skills, limits)
-  local authoring = require("config.mag-authoring") { mag = packages.mag, nefor = packages.nefor .. "/mag", example = root }
+  local authoring = require("config.mag-authoring") { nefor = packages.nefor .. "/mag", example = root }
   -- Where an `import` in a workflow looks, in this order. The compiler and the prompt use
   -- the same folders.
   local module_roots = {
-    { name = "mag", path = packages.mag .. "/lib" },
     { name = "nefor-mag", path = packages.nefor .. "/mag/lib" },
     { name = "config", path = root .. "/mag/lib" },
   }
   local docs, err = require("libs.mag-context").new {
     reasoner_intro = read(root, "reasoners"),
     guides = authoring.guides,
-    book_path = authoring.book_path,
     module_roots = module_roots,
     public_modules = authoring.public_modules,
     toolsets = authoring.toolsets,
     trailing_sections = {
-      "Nefor MAG Book: `" .. authoring.nefor_book_path .. "`",
       "\n\n# Runtime Context\n\n## Working directory\n\n`" .. nefor.engine.cwd() .. "`",
     },
   }
@@ -63,11 +60,12 @@ local function build(root, packages, skills, limits)
   -- The system prompt of an agent that starts, with one of the roles here and the skills that
   -- there are now, or nil and what is wrong. `system` are the agent's own instructions. One that
   -- can write workflows is taught MAG, and writes them in `mag_folder`.
-  function prompts.of_role(role, system, mag_folder)
+  function prompts.of_role(role, system, mag_folder, guide)
     local prompt = prompts[role]
     if type(prompt) ~= "string" then return nil, ("there is no prompt for the role %q"):format(role) end
     if system:match("%S") then prompt = prompt .. "\n\n---\n\n" .. system end
-    local whole = mag_folder and { workspace = mag_folder } or { mag_context = false }
+    if mag_folder and (not guide or guide == "") then return nil, "The MAG plugin did not send its guide." end
+    local whole = mag_folder and { workspace = mag_folder, guide = guide } or { mag_context = false }
     local available = skills.context()
     whole.trailing_sections = available ~= "" and { available } or nil
     return docs:compose(prompt, whole)
@@ -75,7 +73,7 @@ local function build(root, packages, skills, limits)
   return prompts
 end
 
--- `packages` say where MAG and nefor's MAG library are, and `skills.context()` lists the
+-- `packages` say where nefor's MAG library is, and `skills.context()` lists the
 -- skills an agent can load. A file that is missing or malformed is an error.
 function M.new(root, packages, skills, limits)
   local ok, prompts, err = pcall(build, root, packages, skills, limits)

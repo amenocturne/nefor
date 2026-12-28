@@ -87,7 +87,7 @@ fn a_workflow_works_in_the_worktree_it_makes_or_says_why_there_is_none() {
     git(&["init", "-q", "-b", "main"]);
     git(&["commit", "-q", "--allow-empty", "-m", "first"]);
 
-    let book = include_str!("../../../../mag/book/02. nefor/04. Development Workflows.md");
+    let book = include_str!("../../../../mag/book/workflows/04. Development Workflows.md");
     let (_, section) = book.split_once("## A worktree for the agent\n").unwrap();
     let (_, program) = section.split_once("```mag\n").unwrap();
     let (program, _) = program.split_once("```").unwrap();
@@ -190,4 +190,46 @@ compile_graph(source("task", "work") >>> agents.agent<String, TextAnswer>("worke
         assert_eq!(request["model"], "another", "{request}");
         assert_eq!(request["reasoning_effort"], "medium", "{request}");
     }
+}
+
+#[test]
+fn the_lead_and_a_worker_can_inspect_mag_in_their_own_workspaces() {
+    if deadline::supervise() {
+        return;
+    }
+    let nefor = Nefor::new(OBEYS);
+    let replies = results(
+        &nefor,
+        "auto",
+        json!([
+            {"name":"mag-inspect","arguments":{"query":"doc","target":"nefor.Node"}},
+            {"name":"mag-write-file","arguments":{"file":"probe.mag","new_string":"let x = 7\n(x, ())"}},
+            {"name":"mag-inspect","arguments":{"query":"eval","target":"probe.mag"}}
+        ]),
+    );
+    assert!(replies[0].contains("workflow_program"), "{replies:?}");
+    let answer: Value = serde_json::from_str(&replies[2]).unwrap();
+    assert_eq!(answer["value"], json!([7, null]));
+    assert_eq!(answer["bindings"], json!([{"name":"x","type":"Int"}]));
+
+    let worker = super::agents::with_agent(
+        "TextAnswer",
+        r#"(messages, mock)
+  local last = messages[#messages]
+  if last.name == "mag-write-file" then
+    return mock.tool_call("mag-inspect", { query = "type", target = "worker.mag" })
+  end
+  if last.name == "mag-inspect" then return mock.text(last.content) end
+  return mock.tool_call("mag-write-file", { file = "worker.mag", new_string = [=[
+import nefor.{read_only_tools}
+import agents.{AgentConfig}
+let reviewer = AgentConfig {system: "Review.", toolset: read_only_tools}
+reviewer
+]=] })"#,
+    );
+    let run = super::agents::run(&worker);
+    let response: Value = serde_json::from_str(run.result()["value"].as_str().unwrap()).unwrap();
+    assert_eq!(response["bindings"][0]["name"], "reviewer");
+    assert!(response["type"].as_str().unwrap().ends_with("AgentConfig"));
+    assert!(response.get("value").is_none());
 }

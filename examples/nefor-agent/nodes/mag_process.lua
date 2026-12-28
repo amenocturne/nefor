@@ -19,7 +19,7 @@ local NAME = "mag"
 
 local READ_BY_MAG = {
   -- What others ask of it.
-  [graph.load.kind] = true, [graph.build.kind] = true, [graph.execute.kind] = true,
+  [graph.inspect.kind] = true, [graph.load.kind] = true, [graph.build.kind] = true, [graph.execute.kind] = true,
   [graph.deferred_reply.kind] = true,
   [graph.kill_run.kind] = true, [graph.interrupt_run.kind] = true,
   ["mag.ping"] = true,
@@ -40,7 +40,7 @@ return function(options, file_replies)
   local nodes = {}    -- what the node modules do with a message, …
   local remember = {} -- … and those that also learn from the messages of a saved session
   local outputs = tool_outputs.new()
-  local mag
+  local mag, guide
 
   -- What was read from a file, in exchange for its receipt.
   local function send_file(from, receipt)
@@ -67,6 +67,10 @@ return function(options, file_replies)
   end
 
   local function from_process(body)
+    if body.kind == graph.hello.kind then
+      -- Prompts need the compiler's guide. The session journal doesn't.
+      guide, body.guide = body.guide, nil
+    end
     outputs.complete(body)
     if private_firings.keeps(body.kind) then return bodies.leave(NAME, private_firings.firing, body) end
     envelope.emit_as(NAME, nil, body)
@@ -77,6 +81,7 @@ return function(options, file_replies)
     tool_gate = options.tool_gate, file_tool_source = options.file_tool_source,
     on_message = from_process,
   }
+  function mag.guide() return guide end
   mag.receive_msg = to_process
   mag.tool_outputs = outputs
 

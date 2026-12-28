@@ -20,7 +20,7 @@ local function expect_error(fragment, build)
 end
 
 local AGENTS = "// Agents of this configuration.\nlet standard = 1\n"
-local FACADE = "// no trailing newline, with a ``` fence inside\nlet node = 2"
+local FACADE = "let node = 2"
 local INTERNAL = "let hidden = 3\n"
 
 local guide = write("guide.md", "# Guide\n\nGuide body.\n")
@@ -47,7 +47,6 @@ local function context(overrides)
   local opts = {
     reasoner_intro = "# Selected intro",
     guides = { { title = "Guide", path = guide } },
-    book_path = "/book/README.md",
     module_roots = {
       { name = "nefor-mag", path = core_root },
       { name = "config", path = config_root .. "/" },
@@ -59,10 +58,10 @@ end
 
 expect_error("reasoner_intro must be a string", function() context { reasoner_intro = false } end)
 
--- No public modules and no toolsets: the references name the book only.
+-- No public modules and no toolsets: only the guide is shown.
 do
   local text = context():compose("BASE", { workspace = "/session/mag" })
-  assert(text:find("Full MAG Book: `/book/README.md`", 1, true))
+  assert(not text:find("# MAG references", 1, true))
   assert(text:find("BASE\n\n---\n\n# Selected intro\n\n---\n\n# Guide", 1, true))
   assert(not text:find("Public modules", 1, true), "nothing is advertised by default")
   assert(not text:find("Toolsets", 1, true))
@@ -72,7 +71,7 @@ end
 
 do
   local text = context({
-    public_modules = { agents, { path = facade, embed = false }, { path = nested } },
+    public_modules = { agents, { path = facade, purpose = "build workflows" }, { path = nested } },
     toolsets = {
       manifest = manifest,
       names = {
@@ -90,21 +89,21 @@ do
   local base = at("BASE")
   local guide_at = at("# Guide")
   local references = at("# MAG references")
-  local list_agents = at("- `agents` — `" .. agents .. "` (source below)")
-  local list_facade = at("- `nefor` — `" .. facade .. "` (read when needed)")
-  local list_nested = at("- `nefor.extra.kit` — `" .. nested .. "` (source below)")
-  local source_agents = at("### Module `agents` — `" .. agents .. "`\n\n```mag\n" .. AGENTS .. "```")
-  local source_nested = at("### Module `nefor.extra.kit` — `" .. nested .. "`\n\n```mag\nlet kit = 1\n```")
+  at("`mag-inspect`")
+  at('{"query":"browse","target":"nefor"}')
+  local list_agents = at("- `agents`")
+  local list_facade = at("- `nefor` — build workflows")
+  local list_nested = at("- `nefor.extra.kit`")
   local toolsets = at("## Toolsets")
   local workspace = at("# MAG workspace")
   local trailing = at("TRAILING")
   assert(base < guide_at and guide_at < references and references < list_agents
     and list_agents < list_facade and list_facade < list_nested
-    and list_nested < source_agents and source_agents < source_nested
-    and source_nested < toolsets and toolsets < workspace and workspace < trailing,
+    and list_nested < toolsets and toolsets < workspace and workspace < trailing,
     "sections keep their order")
-  assert(not text:find("### Module `nefor` ", 1, true), "a listed-only module is not embedded")
-  assert(not text:find("let node = 2", 1, true))
+  for _, private in ipairs({ agents, facade, nested, AGENTS, FACADE, "let kit = 1" }) do
+    assert(not text:find(private, 1, true), "module paths and sources stay out of the prompt")
+  end
   assert(not text:find("nefor.graph", 1, true), "an unlisted module is not advertised")
   assert(not text:find("config:", 1, true), "root names are not rendered as headings")
 
@@ -116,12 +115,6 @@ do
   at("An agent is given one toolset: the tools it can call together with the\napproval policy")
 end
 
--- A source containing a fence is wrapped in a longer one and stays verbatim.
-do
-  local text = context({ public_modules = { facade } }):compose("")
-  assert(text:find("````mag\n" .. FACADE .. "\n````", 1, true), "longer fence, bytes unchanged")
-end
-
 expect_error("is inside none", function()
   context({ public_modules = { write("elsewhere/agents.mag", AGENTS) } })
 end)
@@ -129,13 +122,13 @@ expect_error("cannot read", function()
   context({ public_modules = { config_root .. "/missing.mag" } })
 end)
 expect_error("cannot read", function()
-  context({ public_modules = { { path = config_root .. "/missing.mag", embed = false } } })
+  context({ public_modules = { { path = config_root .. "/missing.mag", purpose = "build workflows" } } })
 end)
 expect_error("is not a .mag source", function()
   context({ public_modules = { manifest } })
 end)
 expect_error("repeats module agents", function()
-  context({ public_modules = { agents, { path = agents, embed = false } } })
+  context({ public_modules = { agents, { path = agents, purpose = "build workflows" } } })
 end)
 expect_error("is inside several", function()
   context({

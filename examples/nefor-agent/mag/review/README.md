@@ -113,20 +113,21 @@ For a real file edit and a failing `grep`, see [the scripted review
 test](../../tests/agentic_cli_mock_e2e/checks.rs). It shows what the lead,
 implementer and reviewer each need to answer to reach `Stuck` with no retries.
 
-To inspect the previews separately, set `MAG_ROOT` to a MAG checkout at the
-commit pinned in `Cargo.toml`. From the repository root, build its debug CLI
-and compile all six entrypoints.
+The lead can inspect the code with `mag-inspect`. Ask for
+`{"query":"source","target":"review.inferred"}` or name `review.steps`
+to see the individual steps. The example uses its own compiler plugin.
+
+With the [standalone MAG CLI](https://github.com/amenocturne/mag) on your
+path, you can also compile all six entrypoints from the repository root.
 
 ```sh
-mag=${MAG_ROOT:?Set MAG_ROOT to your MAG checkout}
-cargo build --manifest-path "$mag/Cargo.toml" --bin mag
 d=examples/nefor-agent/mag/review
 mkdir -p tmp/review
 echo 5 >tmp/review/corrections.json
 echo false >tmp/review/compact.json
 for entry in explicit inferred hierarchical custom preview grouped; do
-  "$mag/target/debug/mag" compile "$entry.mag" --source-dir "$d" \
-    --module-root "$mag/lib" --module-root mag/lib \
+  mag compile "$entry.mag" --source-dir "$d" \
+    --module-root mag/lib \
     --module-root examples/nefor-agent/mag/lib \
     --input answer_corrections=tmp/review/corrections.json \
     --input agents_compact=tmp/review/compact.json \

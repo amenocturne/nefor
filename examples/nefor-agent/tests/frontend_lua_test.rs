@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use mlua::Lua;
 
 #[test]
-fn example_agent_mag_pin_matches_the_locked_mag_commit() {
+fn example_agent_needs_only_the_plugin_for_mag() {
     let packages = include_str!("../config/packages.lua");
     let lua = Lua::new();
     lua.load("nefor = { engine = { version = function() return '' end } }")
@@ -17,31 +17,8 @@ fn example_agent_mag_pin_matches_the_locked_mag_commit() {
         .unwrap();
     let configure = lua.load(packages).eval::<mlua::Function>().unwrap();
     let configured: mlua::Table = configure.call(lua.create_table().unwrap()).unwrap();
-    let mag: mlua::Table = configured.get("mag").unwrap();
-
-    let lock = include_str!("../../../Cargo.lock");
-    let mag_package = lock
-        .split("[[package]]")
-        .find(|package| package.lines().any(|line| line.trim() == "name = \"mag\""))
-        .expect("Cargo.lock contains the mag package");
-    let source = mag_package
-        .lines()
-        .find_map(|line| {
-            line.trim()
-                .strip_prefix("source = \"git+")?
-                .strip_suffix('"')
-        })
-        .expect("locked mag package comes from the MAG Git repository");
-    let commit = source
-        .split_once('#')
-        .expect("locked MAG source includes its resolved commit")
-        .1;
-
-    assert_eq!(
-        mag.get::<String>("ref").unwrap(),
-        commit,
-        "example MAG pin must match Cargo.lock"
-    );
+    assert!(configured.contains_key("mag-plugin").unwrap());
+    assert!(!configured.contains_key("mag").unwrap());
 }
 
 fn repo_root() -> PathBuf {

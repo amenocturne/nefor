@@ -206,10 +206,9 @@ pub(crate) fn repository() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
-/// Where the programs of tests find MAG's library, nefor's and the example's.
-pub(crate) fn module_roots() -> [PathBuf; 3] {
+/// Where the programs of tests find the Nefor and example libraries. MAG supplies core.
+pub(crate) fn module_roots() -> [PathBuf; 2] {
     [
-        crate::mag_checkout::root().join("lib"),
         repository().join("mag/lib"),
         repository().join("examples/nefor-agent/mag/lib"),
     ]

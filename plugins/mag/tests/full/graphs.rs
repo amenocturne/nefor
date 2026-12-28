@@ -31,7 +31,7 @@ fn run(host: &Stage, source: &str) -> Vec<Event> {
 
 /// The programs of the guide that every agent gets.
 fn guide() -> Vec<&'static str> {
-    let guide = include_str!("../../../../mag/book/02. nefor/00. Nefor MAG in Five Minutes.md");
+    let guide = include_str!("../../../../mag/book/workflows/00. Nefor MAG in Five Minutes.md");
     guide
         .split("\n```mag\n")
         .skip(1)
@@ -48,7 +48,7 @@ fn the_programs_of_the_guide_compile() {
     assert_eq!(
         guide.len(),
         5,
-        "expected two shell examples, development, retries and written types"
+        "expected command, development, retries, written types and dynamic workers"
     );
 }
 
@@ -470,7 +470,7 @@ nefor.artifact.compile_graph(nefor.workflow.map_error(start, {mapper}))"#
 
 /// The MAG program of the Book that follows `heading`.
 fn book_example(heading: &str) -> &'static str {
-    let book = include_str!("../../../../mag/book/02. nefor/07. Inside the Library.md");
+    let book = include_str!("../../../../mag/book/workflows/07. Inside the Library.md");
     let (_, section) = book.split_once(heading).unwrap();
     let (_, code) = section.split_once("```mag\n").unwrap();
     code.split_once("\n```").unwrap().0

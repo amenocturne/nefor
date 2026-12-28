@@ -6,9 +6,6 @@ use std::sync::Arc;
 
 use mlua::{Function, HookTriggers, Lua, VmState};
 
-#[path = "../../../tests/mag_checkout.rs"]
-pub(crate) mod mag_checkout;
-
 /// Calls `work` and says how many instructions Lua ran for it, in thousands. Unlike the time,
 /// that is the same on a busy machine.
 fn instructions(lua: &Lua, work: Function) -> mlua::Result<u64> {
@@ -50,9 +47,6 @@ pub(crate) fn run(file: &str) {
     globals.set("nefor", nefor).unwrap();
     globals
         .set("_repo_root", root.display().to_string())
-        .unwrap();
-    globals
-        .set("_mag_checkout", mag_checkout::root().display().to_string())
         .unwrap();
     globals
         .set("_instructions", lua.create_function(instructions).unwrap())

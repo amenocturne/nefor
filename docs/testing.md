@@ -58,12 +58,11 @@ bun tools/run-isolated.ts --limit 600 cargo test -p nefor-tui
 
 ## Without the network
 
-Tests use no model and download nothing, with one exception. Two things have to be there before:
-
-- **`da`**, the classifier of commands. `just test full` and `just check flows` download the release
-  that `examples/nefor-agent/config/packages.lua` names once, check it and keep it in
-  `~/.cache/nefor-test`; `NEFOR_TEST_REAL_DA` names another one.
-- **MAG**, at the commit in `config/packages.lua`, which Cargo has fetched for the build.
+Tests use no model. Cargo builds MAG’s core modules and guide into the plugin.
+The only additional download is **`da`**, the command classifier. `just test full`
+and `just check flows` download the release from `examples/nefor-agent/config/packages.lua`
+once, check it and keep it in `~/.cache/nefor-test`. `NEFOR_TEST_REAL_DA` names
+another one.
 
 The example's tests run the real program with its real plugins, on a copy of the config. Only the model is a
 script, and in some tests the classifier.

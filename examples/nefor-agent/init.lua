@@ -67,7 +67,7 @@ if argv_err then return stop(argv_err) end
 -- `require("tool-gate")` finds the client in plugins/tool-gate. Its program comes with
 -- nefor (runtime/programs.lua). The command classifier `da` has its own download.
 -- A checkout named here is used instead of a download.
-local checkouts = { nefor = os.getenv("NEFOR_DEV_DIR"), mag = os.getenv("NEFOR_TEST_MAG_DIR") }
+local checkouts = { nefor = os.getenv("NEFOR_DEV_DIR") }
 local installed, packages = pcall(dofile(ROOT .. "/runtime/packages.lua"), checkouts)
 if not installed then return stop { code = "packages", message = packages } end
 if argv[1] == "--prepare-packages" then return nefor.engine.exit(0) end

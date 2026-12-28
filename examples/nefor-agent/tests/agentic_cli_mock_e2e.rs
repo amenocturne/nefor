@@ -20,8 +20,6 @@ mod example_wrapper;
 mod images;
 #[path = "agentic_cli_mock_e2e/listening.rs"]
 mod listening;
-#[path = "../../../tests/mag_checkout.rs"]
-mod mag_checkout;
 #[path = "agentic_cli_mock_e2e/nefor.rs"]
 mod nefor;
 #[path = "agentic_cli_mock_e2e/reopening.rs"]

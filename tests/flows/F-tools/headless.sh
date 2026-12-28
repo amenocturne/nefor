@@ -2,7 +2,7 @@ nefor exec --one-shot --json --permission-mode yolo 'Check unavailable writing t
 answers tools.json 'contains("unknown tool `write_file`")'
 answers tools.json 'capture("available tools: (?<names>[^\n]+)").names | split(", ") | sort ==
   (["read_file", "read_image", "discover_instruction_files", "skill", "mag-status", "mag-terminate",
-    "mag-write-file", "mag-preview", "mag-apply"] | sort)'
+    "mag-write-file", "mag-inspect", "mag-preview", "mag-apply"] | sort)'
 [[ ! -e must-not-exist.txt ]]
 
 # The results come back in the order of the calls, not in the order in which the tools end. Only here

@@ -8,6 +8,7 @@
       "discover_instruction_files",
       "skill",
       "mag-write-file",
+      "mag-inspect",
       "mag-preview",
       "mag-apply",
       "mag-status",
@@ -23,6 +24,7 @@
       "skill",
       "write_file",
       "mag-write-file",
+      "mag-inspect",
       "mag-preview",
       "mag-apply",
       "mag-status",
@@ -39,6 +41,7 @@
       "mag-status",
       "mag-terminate",
       "mag-write-file",
+      "mag-inspect",
       "mag-preview",
       "mag-apply"
     ]

@@ -363,7 +363,7 @@ compile_graph(source("task", InvestigationInput {prompt: "read fixture"}) >>> an
         object(json!({
             "kind": "mag.load", "id": "load", "source_dir": temp.path(),
             "module_roots": [
-                crate::mag_checkout::root().join("lib"), repo_root().join("mag/lib"),
+                repo_root().join("mag/lib"),
                 repo_root().join("examples/nefor-agent/mag/lib")
             ], "entry": "tool.mag"
         })),
@@ -564,6 +564,3 @@ compile_graph(source("task", InvestigationInput {prompt: "read fixture"}) >>> an
     gate.kill().await.ok();
     basic_tools.kill().await.ok();
 }
-
-#[path = "../../../tests/mag_checkout.rs"]
-mod mag_checkout;

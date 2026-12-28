@@ -71,6 +71,7 @@ do -- no path leads out of a folder, also not through a link
   } do
     has(T.ask("mag-write-file", { file = file, new_string = "x" }), problem)
     has(T.ask("mag-preview", { file = file }), problem)
+    has(T.ask("mag-inspect", { query = "eval", target = file }), problem)
     has(T.prepare(file, { args = { file = file, content = "x" } }).result().error, problem)
   end
   eq(T.read_file(outside .. "/secret.mag"), "")
@@ -108,6 +109,14 @@ do -- the lead keeps its folder for the session; an agent's follows its workflow
   eq(request.entry, "inner.mag")
   has(T.ask("mag-preview", { file = "inner.mag" }, T.worker(outer, "Plain.run-tool")), "source unavailable: inner.mag")
   has(T.ask("mag-preview", { file = "inner.mag" }), "source unavailable: inner.mag")
+  local inspect = { query = "type", target = "inner.mag" }
+  has(T.ask("mag-inspect", inspect), "source unavailable: inner.mag")
+  has(T.ask("mag-inspect", inspect, T.worker(outer, "Plain.run-tool")), "source unavailable: inner.mag")
+  T.call("mag-inspect", inspect, T.worker(outer, "reviewer.run-tool"))
+  local checked = T.last("mag.inspect")
+  eq(checked.scope, "files")
+  eq(checked.source_dir, request.source_dir)
+  T.same(checked.module_roots, request.module_roots)
 end
 
 do -- two names never share a folder, also where `A` and `a` are the same
@@ -136,6 +145,42 @@ do -- the config's libraries come before the agent's own files, and the build ca
   eq(request.project_root, T.lead_folder())
   eq(request.cache_dir, "/cache")
   eq(request.no_cache, true)
+end
+
+do -- looking up a library doesn't need the agent to create a project first
+  T.fresh { dependency_module_roots = { "/deps" }, inputs = { answer = 12 }, project_build = { cache_dir = "/cache" } }
+  local call = T.call("mag-inspect", { query = "doc", target = "nefor.Node" })
+  local request = T.last("mag.inspect")
+  eq(request.scope, "libraries")
+  T.same(request.module_roots, { "/deps" })
+  eq(nefor.fs.exists(T.lead_folder()), false)
+  T.mag("inspected", { in_reply_to = request.id, answer = "alias Node" })
+  eq(call.result().output, "alias Node")
+  has(T.ask("mag-inspect", { query = "eval", target = "data.json" }), "must name a MAG source")
+  has(T.ask("mag-inspect", { query = "eval", target = "work.mag" }), "source unavailable")
+  T.ask("mag-write-file", { file = "work.mag", new_string = "()" })
+  local eval = { query = "eval", target = "work.mag" }
+  call = T.call("mag-inspect", eval)
+  request = T.last("mag.inspect")
+  eq(request.scope, "project")
+  eq(request.project_root, T.lead_folder())
+  eq(request.cache_dir, nil)
+  T.same(request.inputs, { answer = 12 })
+  T.same(request.module_roots, { "/deps", T.lead_folder() })
+  local answer = nefor.json.decode('{"type":"Unit","value":null,"bindings":[]}')
+  T.mag("inspected", { in_reply_to = request.id, answer = answer })
+  T.same(call.result().output, answer)
+  call = T.call("mag-inspect", eval)
+  T.mag("error", { in_reply_to = T.last("mag.inspect").id, message = "no such name" })
+  eq(call.result().error, "mag-inspect: no such name")
+  assert(os.remove(T.lead_folder() .. "/mag.toml"))
+  call = T.call("mag-inspect", eval)
+  eq(T.last("mag.inspect").scope, "files")
+  eq(nefor.fs.exists(T.lead_folder() .. "/mag.toml"), false)
+  T.cancel(call)
+  T.mag("inspected", { in_reply_to = T.last("mag.inspect").id, answer = answer })
+  eq(call.result(), nil)
+  eq(T.last("mag.execute"), nil)
 end
 
 -- === Reading a compiled program ===

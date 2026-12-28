@@ -40,7 +40,10 @@ and press `x`.
 
 The sources of the workflows are kept with the session, in `<session id>/mag/` of the sessions
 folder: `lead/` has those of the lead, `runs/` those of other agents.
-[The MAG book](../../../mag/book/README.md) teaches the language.
+[Nefor MAG in Five Minutes](../../../mag/book/workflows/00.%20Nefor%20MAG%20in%20Five%20Minutes.md)
+shows how to go from a shell command to a workflow. Ask the lead to use
+`mag-inspect` to see what it can import or to evaluate a MAG file without
+running its workflow.
 
 For a worked example, [ask the lead to run the review loop](../mag/review/README.md#run-with-the-example-agent)
 with your task and check command. The [annotated workflow](../mag/lib/review/inferred.mag)

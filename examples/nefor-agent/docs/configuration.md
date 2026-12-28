@@ -87,8 +87,10 @@ Changing `general` leaves both lists alone.
 
 `starts_workflows` names the tool that starts workflows. An agent that has it waits
 for the workflows it starts. [`config/mag-authoring.lua`](../config/mag-authoring.lua)
-lists the guides, MAG modules and toolsets agents hear about when writing workflows.
-A module that isn't there can be imported but isn't mentioned.
+chooses the library tour, module descriptions and toolsets for workflow authors.
+The running MAG plugin supplies the language guide and core modules. The agent
+can inspect a module by its import name with `mag-inspect`, even if you leave
+it out of the tour.
 
 A workflow can also depend on your settings: `actors.lua` passes a few of them on
 (`program_inputs`), and a MAG module reads one with `host_input("name", type_tag<Int>())`.

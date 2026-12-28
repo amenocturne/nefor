@@ -102,6 +102,24 @@ return function(run, quick_ms)
       prepare = tool.nothing, execute = run.write,
     },
     tool.define {
+      name = "mag-inspect",
+      description =
+        "Ask the MAG compiler about a library or a file without running a workflow. " ..
+        "browse lists declarations, source reads the original module, doc follows a qualified name to its definition. " ..
+        "type shows inferred bindings and the final type. eval also returns the last expression’s JSON value.",
+      parameters = parameters({
+        query = { type = "string", enum = { "browse", "doc", "source", "type", "eval" } },
+        target = { type = "string", description =
+          "Module for browse/source (nefor), qualified name for doc (nefor.Node), " ..
+          "existing .mag file in your MAG workspace for type/eval (checks/inspect.mag)." },
+      }, { "query", "target" }),
+      display = display("mag inspect", { parts = {
+        field("query", "args", "query", "scalar"), { text = " " }, field("target", "args", "target", "scalar"),
+      } }, { kind = "content" }, "delayed"),
+      permission = "ReadOnly", approval = ALWAYS_SAFE,
+      prepare = tool.nothing, execute = run.inspect,
+    },
+    tool.define {
       name = "mag-preview",
       description =
         "Validates and compiles a MAG source file in your own MAG workspace without running it, " ..

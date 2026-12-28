@@ -32,8 +32,8 @@ The [example](../../examples/nefor-agent/nodes/mag_process.lua) uses `new` to st
 the program with its other actors. It decides which messages go on the bus and
 which stay private. Its [packages](../../examples/nefor-agent/config/packages.lua)
 load `mag-plugin` from the local nefor checkout during development or from the
-commit that built nefor when installed. The separate `mag` package supplies the
-MAG modules a workflow can import.
+commit that built nefor when installed. The plugin includes MAG’s core modules and the language guide.
+The config supplies the folders of Nefor and application modules.
 
 ## Kernel
 
@@ -47,12 +47,40 @@ outputs from the matching `graph.node.done`.
 
 ## Docs
 
-- [MAG inside Nefor](<../../mag/book/02. nefor/README.md>) — MAG as applied inside Nefor
+- [MAG inside Nefor](../../mag/book/workflows/README.md) — MAG as applied inside Nefor
 - [../../docs/architecture.md](../../docs/architecture.md) — the way from a prompt to its answer, and which file does what
 - [docs/actor-model.md](docs/actor-model.md) — actors, factories, lifecycle, contracts
 - [docs/ir.md](docs/ir.md) — the program envelope, runs, firing
 - [docs/lowering.md](docs/lowering.md) — MAG graph libraries → program: edges into routes, namespacing, shell defaults
 - [docs/patterns.md](docs/patterns.md) — canonical shipped shapes for MAG programs (dependencies, joins, cycles, failure repair, fanout/timeouts)
+
+## Asking the compiler
+
+The language guide is the `guide` field of `mag.hello`. To look up a library
+declaration before writing a workflow, send a request like this one.
+
+```json
+{
+  "kind": "mag.inspect",
+  "id": "question-1",
+  "scope": "libraries",
+  "module_roots": ["/installed/nefor/mag/lib"],
+  "query": "doc",
+  "target": "nefor.Node"
+}
+```
+
+The reply is `mag.inspected` with `in_reply_to` and `answer`, or `mag.error`.
+For a module name, `browse` lists declarations and `source` gives the original
+source. For a qualified name, `doc` follows aliases to their definitions.
+
+Use `scope: "files"` with `source_dir` for the same roots as `mag.load`, or
+`scope: "project"` with `project_root` to include the manifest’s roots as in
+`mag.build`. Both accept `inputs` and two more queries targeting a relative
+`.mag` file. The answer to `type` includes the inferred `bindings` and the
+final expression’s `type`, if present. The answer to `eval` also includes its
+JSON `value`. Each question reads the current files. It neither builds a
+cached artifact nor starts a workflow.
 
 ## Explicit project builds
 
@@ -66,7 +94,7 @@ additive opt-in request; neither request starts actors. Both reply with
   "id": "compile-1",
   "project_root": "/installed/config",
   "entry": "mag/lead.mag",
-  "module_roots": ["/installed/mag/lib", "/installed/nefor/mag/lib", "mag/lib"],
+  "module_roots": ["/installed/nefor/mag/lib", "mag/lib"],
   "cache_dir": "/writable/data/mag/cache",
   "no_cache": false
 }
@@ -132,7 +160,7 @@ not dispose an artifact.
 
 MAG speaks JSON lines with its owning actor
 (`examples/nefor-agent/nodes/mag_process.lua` in the example config). It first writes
-`{"ready":true}`, then `mag.hello` with the contracts and approvals of the node types.
+`{"ready":true}`, then `mag.hello` with the language guide, node contracts and approvals.
 Each line it reads is one bus message and its sender,
 `{"from": "<sender>", "body": {"kind": ..., ...}}`; each line it writes is the body of
 one message, which the actor publishes as sent by MAG. The message kinds are the bus kinds (`mag.execute`,

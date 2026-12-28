@@ -86,7 +86,7 @@ finished graph to `nefor.artifact.compile`. Each call validates a fresh graph.
 
 ## Module resolution
 
-With the MAG package's `lib/` as a module root, `core/types.mag` has identity
-`core.types`. Use `import core.types.{}` for qualified access. Each module
-must import its dependencies directly; each evaluates once. `mag.load.module_roots` is the
-complete ordered search path; ambiguous identities across roots are errors.
+MAG ships its core modules. Use `import core.types.{}` for qualified access.
+Each module imports its dependencies directly and evaluates once. The host
+lists additional library folders in `mag.load.module_roots`. Ambiguous names
+across those roots are errors.

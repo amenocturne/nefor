@@ -133,6 +133,12 @@ function M.new(options)
     return folder
   end
 
+  -- Library lookup can precede the first write. Don't create a workspace for it.
+  function folders.exists(folder)
+    if has_link(folder) then return nil, "workspace is a symlink" end
+    return fs.exists(folder)
+  end
+
   -- Makes a folder of an agent, unless it is there.
   function folders.make(folder)
     if has_link(folder) then return nil, "workspace is a symlink" end

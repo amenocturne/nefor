@@ -89,7 +89,7 @@ local function test_mag_addressed_inputs()
     local event = { type = "event", from = from or "mag-worker", body = { kind = kind } }
     return { origin = "step", target = target, payload = json.encode(event) }
   end
-  for _, entry in ipairs({ step("mag.load", "other"), step("mag.build", "mag"), step("mag.execute", "mag"),
+  for _, entry in ipairs({ step("mag.load", "other"), step("mag.inspect", "mag"), step("mag.build", "mag"), step("mag.execute", "mag"),
       step("mag.kill_run", "other"), step("graph.node.done"), step("mag.deferred_reply", "mag"),
       step("mag.ping", nil, "mag"),
       { origin = "engine", payload = json.encode { type = "event", from = "engine", body = { kind = "mag.ping" } } } }) do
@@ -97,12 +97,12 @@ local function test_mag_addressed_inputs()
   end
   local kinds = {}
   for _, line in ipairs(lines_to_mag()) do kinds[#kinds + 1] = line.body.kind end
-  assert_eq(table.concat(kinds, ","), "mag.build,mag.execute,graph.node.done,mag.deferred_reply")
+  assert_eq(table.concat(kinds, ","), "mag.inspect,mag.build,mag.execute,graph.node.done,mag.deferred_reply")
 end
 
 local function test_mag_publications()
   local spec = mag_owner()
-  local lines = { '{"ready":true}', json.encode { kind = "mag.hello", factory_contracts = { { identity = "custom" } },
+  local lines = { '{"ready":true}', json.encode { kind = "mag.hello", guide = "How to write MAG", factory_contracts = { { identity = "custom" } },
     factory_approvals = { custom = "safe" } } }
   local kinds = { "mag.actor_spawned", "custom.fire", "graph.node.cancel", "mag.actor_killed" }
   for _, kind in ipairs(kinds) do lines[#lines + 1] = json.encode { kind = kind, node_id = "node" } end
@@ -110,6 +110,8 @@ local function test_mag_publications()
   local log = _test.bus_log()
   assert_eq(#log, #kinds + 1)
   local hello = json.decode(log[1].payload).body
+  assert_eq(spec.guide(), "How to write MAG")
+  assert_eq(hello.guide, nil)
   assert_eq(hello.factory_approvals[hello.factory_contracts[1].identity], "safe")
   for i, kind in ipairs(kinds) do
     local env = json.decode(log[i + 1].payload)

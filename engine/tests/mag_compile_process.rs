@@ -36,7 +36,6 @@ compile_graph(source("greeting", "hello from the workflow"))"#,
             .env_clear()
             .env("HOME", dir)
             .env("FIXTURE_ROOT", root.canonicalize().unwrap())
-            .env("FIXTURE_MAG_LIB", mag_checkout::root().join("lib"))
             .env("NEFOR_LOG_STDERR", "1")
             .current_dir(dir)
             .arg("--config")
@@ -71,8 +70,7 @@ fn build_beside_an_agent() -> Value {
     let dir = scratch.path();
     let quoted = |path: &std::path::Path| serde_json::to_string(path).unwrap();
     let preamble = format!(
-        "MAG={}\nROOT={}\nBIN={}\nDIR={}\n",
-        quoted(mag_checkout::root()),
+        "ROOT={}\nBIN={}\nDIR={}\n",
         quoted(&root),
         quoted(bin),
         quoted(dir)
@@ -289,7 +287,6 @@ compile_graph(source("task", "begin"))
 "#;
     fs::write(dir.path().join("main.mag"), source).unwrap();
     let roots = [
-        crate::mag_checkout::root().join("lib"),
         root.join("mag/lib"),
         root.join("examples/nefor-agent/mag/lib"),
     ];
@@ -397,6 +394,3 @@ compile_graph(source("task", "begin"))
         "duplicate or abandoned compile reply"
     );
 }
-
-#[path = "../../tests/mag_checkout.rs"]
-mod mag_checkout;

@@ -6,7 +6,7 @@
     { "enter": "Check unavailable writing tool" },
     { "see": "unknown tool", "within": 30 },
     { "see": "available tools:" },
-    { "see": "read_file, read_image, discover_instruction_files, skill, mag-status, mag-terminate, mag-write-file, mag-preview, mag-apply" },
+    { "see": "read_file, read_image, discover_instruction_files, skill, mag-status, mag-terminate, mag-write-file, mag-inspect, mag-preview, mag-apply" },
     { "match": "Read-back: .*file not found: must-not-exist.txt" },
     { "enter": "/quit" },
     { "exit": 0 }

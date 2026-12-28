@@ -2,6 +2,7 @@
 -- what becomes of the workflows it starts.
 --
 --   mag-write-file   writes a MAG file in the agent's own folder
+--   mag-inspect      asks about a library or a file without running a workflow
 --   mag-preview      compiles one and shows the nodes it would run
 --   mag-apply        runs one
 --   mag-status       says how workflows are doing
@@ -174,13 +175,19 @@ local function new(opts)
     call.ok(receipt)
   end
 
-  -- `finish(program, reply)` is called when it compiled. If it didn't, the call
-  -- ends with what the compiler says.
-  local function compile(call, caller, folder, finish)
+  local function begin_compile(call, caller, folder, finish)
     call.load_id = "mag-load-" .. envelope.uuid_lite()
     compiling[call.load_id] = { call = call, caller = caller, finish = finish }
     local roots = { table.unpack(module_roots) }
-    roots[#roots + 1] = folder
+    if folder then roots[#roots + 1] = folder end
+    nefor.json.mark_array(roots)
+    return roots
+  end
+
+  -- `finish(program, reply)` is called when it compiled. If it didn't, the call
+  -- ends with what the compiler says.
+  local function compile(call, caller, folder, finish)
+    local roots = begin_compile(call, caller, folder, finish)
     publish("mag", mag_program.compile_request(call.load_id, folder, call.args.file,
       { module_roots = roots, inputs = opts.inputs, project_build = opts.project_build }))
   end
@@ -220,6 +227,7 @@ local function new(opts)
     local request = compiling[body.in_reply_to]
     if not request then return end
     compiling[body.in_reply_to] = nil
+    if request.call.name == "mag-inspect" then return request.call.err("mag-inspect: " .. body.message) end
     nefor.log.error("lead-workflow: MAG compilation failed", { message = tostring(body.message) })
     request.call.err("compilation failed:\n" .. tostring(body.message))
   end
@@ -230,6 +238,37 @@ local function new(opts)
     if not request then return end
     compiling[load_id] = nil
     if request.stop_judging then request.stop_judging() end
+  end
+
+  local function inspect(args, call)
+    local caller, folder = place_of(call)
+    if not caller then return end
+    if args.query == "type" or args.query == "eval" then
+      local name_problem = mag_folders.source_name_problem(args.target)
+      if name_problem then return call.err("mag-inspect: argument `target` " .. name_problem) end
+      local found, reason = folders.require_file(folder, args.target)
+      if not found then return call.err("mag-inspect: " .. reason) end
+    end
+    local exists, reason = folders.exists(folder)
+    if reason then return call.err("mag-inspect: " .. reason) end
+    local roots = begin_compile(call, caller, exists and folder)
+    local request = graph.inspect { id = call.load_id, query = args.query, target = args.target,
+      inputs = opts.inputs, module_roots = roots }
+    if not exists then
+      request.scope = "libraries"
+    elseif opts.project_build and nefor.fs.exists(folder .. "/mag.toml") then
+      request.scope, request.project_root = "project", folder
+    else
+      request.scope, request.source_dir = "files", folder
+    end
+    publish("mag", request)
+  end
+
+  local function inspected(body)
+    local request = compiling[body.in_reply_to]
+    if not request then return end
+    compiling[body.in_reply_to] = nil
+    request.call.ok(body.answer)
   end
 
   local function preview(args, call)
@@ -629,7 +668,7 @@ local function new(opts)
   end
 
   source = tool.source { name = SOURCE, tools = tools({
-    status = status, terminate = terminate, write = write, preview = preview,
+    status = status, terminate = terminate, write = write, inspect = inspect, preview = preview,
     prepare = prepare_apply, judge = judge_apply, apply = apply,
   }, opts.quick_workflow_ms) }
 
@@ -652,6 +691,7 @@ local function new(opts)
 
   local from_mag = {
     [graph.loaded.kind] = compiled,
+    [graph.inspected.kind] = inspected,
     [graph.error.kind] = function(body)
       local run = registry.open[body.in_reply_to]
       if not run then return compile_failed(body) end

@@ -1,7 +1,6 @@
 -- Only structural nodes, so the config needs no node actors. The process
 -- keeps what it compiled and we tell it which program to run by its hash.
 local root = assert(os.getenv("FIXTURE_ROOT"))
-local library = assert(os.getenv("FIXTURE_MAG_LIB"))
 package.path = root .. "/plugins/nefor-pm/lua/?/init.lua"
 assert(require("nefor-pm").setup {
   { root, dev = root },
@@ -16,7 +15,7 @@ local function receive(body)
     assert(body.message:find("source_dir", 1, true))
     assert(mag.tell("reader", {
       kind = "mag.load", id = "load", source_dir = NEFOR_CONFIG_DIR, entry = "hello.mag",
-      module_roots = { library, root .. "/mag/lib" }, keep = true,
+      module_roots = { root .. "/mag/lib" }, keep = true,
     }))
   elseif body.kind == "mag.loaded" then
     assert(body.in_reply_to == "load")

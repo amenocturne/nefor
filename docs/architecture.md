@@ -120,7 +120,7 @@ The [review loop](../examples/nefor-agent/mag/lib/review/inferred.mag) imports `
 The example agent's [`config/mag-authoring.lua`](../examples/nefor-agent/config/mag-authoring.lua)
 lists the modules its prompt shows the model, with the source of some and a path to the rest.
 A workflow can also import modules outside that list.
-[Inside the Library](<../mag/book/02. nefor/07. Inside the Library.md>) shows how to make
+[Inside the Library](../mag/book/workflows/07.%20Inside%20the%20Library.md) shows how to make
 nodes and connect their ports. Moving a type to another module makes it another type,
 for the running graphs too.
 
