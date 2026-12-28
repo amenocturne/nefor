@@ -2,7 +2,7 @@
 --
 --   tui.column { children = { tui.text { content = "Hello" }, tui.fill { char = "─" } } }
 --
--- What each can have is in plugins/nefor-tui/src/widgets, and each returns what is sent to the
+-- What each can have is in wrapper/tui/src/widgets, and each returns what is sent to the
 -- terminal. A color is "#rrggbb".
 local M = {}
 

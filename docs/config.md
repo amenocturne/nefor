@@ -81,7 +81,7 @@ nefor-engine nefor-lua-executor "$HOME/my-config" "$HOME/my-data" some arguments
 The `nefor` command is for a config with a screen, such as the example agent. It finds the
 config by itself (`--config`, then `NEFOR_CONFIG_DIR`, then `~/.config/nefor`), keeps the
 terminal and draws what the config sends. How a config talks to it is in the
-[terminal library's README](../plugins/nefor-tui/README.md), and its options are in the
+[terminal library's README](../wrapper/tui/README.md), and its options are in the
 [CLI reference](reference/cli.md).
 
 If nothing seems to happen, look at stderr: errors in your functions are logged there, with
@@ -162,7 +162,7 @@ If the actor was handling a tool call or a request to a model, that fails with t
 
 A plugin is a program with some Lua beside it that starts it. [Writing a plugin](plugin-authoring.md)
 explains how; [`plugins/`](../plugins/README.md) lists the ones that come with nefor, among
-them model providers, file tools, workflows and the terminal.
+them model providers, file tools, and workflows.
 
 They are made to be combined into an agent, but a small config can use one alone.
 [`examples/doorman/doormen/model.lua`](../examples/doorman/doormen/model.lua) asks a model a

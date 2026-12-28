@@ -35,7 +35,7 @@ provider:
 
 # The chat and how the terminal draws it.
 tui-chat:
-    {{rust_tests}} nefor-tui/unit screen terminal_termination \
+    {{rust_tests}} tui/unit screen terminal_termination \
       frontend_lua_test chat_workflow_controls_test plugin_libs_test
 
 # The version a program says it has, after commits and tags, in a repository made for it.

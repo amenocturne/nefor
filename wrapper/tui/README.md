@@ -12,7 +12,7 @@ How the terminal of the example agent is used is in
 `nefor` starts the config with `--channel PATH`, a Unix socket. The config connects with
 `nefor.process.connect_unix_lines` and sends and gets one JSON object per line. The example's
 [`connector.lua`](../../examples/nefor-agent/frontend/connector.lua) does it in 45 lines, and
-[`nefor`'s README](../../wrapper/README.md) says how a config hands over to its next session.
+[`nefor`'s README](../README.md) says how a config hands over to its next session.
 The terminal stays open meanwhile, with what the person has typed.
 
 ## What a config sends

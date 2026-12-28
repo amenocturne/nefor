@@ -12,7 +12,7 @@ sends `next_session` and waits for `accepted` before ending the session.
 `nefor` starts the replacement only after reaping the successful engine.
 The engine does not parse frontend arguments or display messages.
 
-- In a terminal, the first connection opens the [terminal](../plugins/nefor-tui/README.md)
+- In a terminal, the first connection opens the [terminal](tui/README.md)
   in the process of `nefor`. It stays open across session switches with what was typed
   meanwhile; only the engine and its session are replaced. When the person leaves,
   `nefor` tells Lua `frontend_quit` once the terminal is given back.

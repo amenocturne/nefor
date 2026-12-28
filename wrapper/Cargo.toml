@@ -6,7 +6,7 @@ publish = false
 default-run = "nefor"
 
 [dependencies]
-nefor-tui = { path = "../plugins/nefor-tui" }
+nefor-tui = { path = "tui" }
 clap.workspace = true
 anyhow.workspace = true
 serde.workspace = true
