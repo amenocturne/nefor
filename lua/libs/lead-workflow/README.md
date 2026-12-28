@@ -21,6 +21,12 @@ If the file uses `nefor.preview.preview`, its text appears separately as
 steps in that description. Approval and execution still use every actor in
 the compiled program.
 
+Once work starts, the tree counts task and command firings, command exits,
+signals and timeouts. It shows the verdict names chosen by `by_exit_code`
+and counts each retry (`Again`). These counts appear under `nodes[].counts`
+in the current session’s `mag-status` and `logical_nodes[].counts` after
+reopening it. A static preview or launch receipt shows the plan alone.
+
 A workflow that ends within a few seconds (the option `quick_workflow_ms`) is the result of the
 `mag-apply` call. A longer one gives back a `run_id` at once, and its result comes later:
 

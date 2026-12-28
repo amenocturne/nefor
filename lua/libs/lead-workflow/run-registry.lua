@@ -137,7 +137,7 @@ function M:final_tree(run, node_status)
     end
   end
   run.group_activity = projection.advance_group_activity(run, run.nodes, now)
-  return projection.format_tree(run, now)
+  return projection.format_tree(run)
 end
 
 -- === What an agent may know and stop ===
@@ -189,7 +189,7 @@ function M.node_summaries(run)
   local list = {}
   for i, id in ipairs(run.node_order) do
     local node = run.nodes[id]
-    list[i] = { id = id, role = node.factory, status = node.status,
+    list[i] = { id = id, role = node.factory, status = node.status, counts = node.counts,
       started_at = node.started_at, completed_at = node.completed_at, error = node.error }
   end
   return list

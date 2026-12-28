@@ -80,3 +80,74 @@ do -- an opened session: mag-status shows them, one that crashed is unknown, and
   eq(ended[1].run_id, "mag-run-done")
   eq(ended[2].run_id, call.run_id)
 end
+
+do -- The same attempts, however the caller hears of the end or reads it later.
+  local tree = {
+    { path = { "work" }, members = {} },
+    { path = { "work", "task" }, members = { "review.task" } },
+    { path = { "work", "model" }, members = { "review.llm" } },
+    { path = { "work", "checks" }, members = { "check" } },
+    { path = { "work", "verdict" }, members = { "exit" } },
+    { path = { "work", "revise" }, members = { "again" } },
+  }
+  local program = T.program({
+    { "review.task", "task" }, { "review.llm", "llm", { tools = {} } },
+    { "check", "shell-script", { script = "make test" } }, { "exit", "exit-code" }, { "again", "repeat" },
+  }, tree)
+  for _, start in ipairs { T.apply, T.start } do
+    T.fresh()
+    local call = start("check.mag", { program = program })
+    local rows = {}
+    local function record(from, body)
+      body.run_id = call.run_id
+      rows[#rows + 1] = { origin = "step", payload = json.encode { type = "event", from = from, body = body } }
+      if from == "mag" then T.say(from, body) end
+    end
+    local function fired(id) record("mag", { kind = "mag.firing", id = id }) end
+    local function output(actor, wire, value)
+      record("mag", { kind = "mag.arrival", from = actor, wire = wire, value = { value = value } })
+    end
+    record("lead-workflow", call.execute)
+    record("mag", { kind = "mag.nodes_declared", nodes = tree })
+    for _, actor in ipairs(program.program.actors) do
+      record("mag", { kind = "mag.actor_spawned", id = actor.id, factory = actor.factory })
+    end
+    for i, verdict in ipairs { "Failed", "Failed", "Accepted" } do
+      fired("review.task")
+      fired("review.llm")
+      fired("review.llm")
+      fired("check")
+      record("mag", { kind = "mag.actor_busy", id = "check", at_ms = i * 1000 })
+      record("mag", { kind = "mag.actor_idle", id = "check", at_ms = i * 1000 + 200 })
+      local ending = i == 1 and { constructor = "ProcessTimedOut", value = { milliseconds = 200 } }
+        or { constructor = "ProcessExited", value = { code = i == 2 and 3 or 7 } }
+      output("check", "nefor.process.Result", { termination = ending, stdout = "private" })
+      output("exit", "nefor.process.Outcome", { constructor = verdict })
+      output("again", "nefor.repeat.Result", { constructor = i == 3 and "Over" or "Again" })
+    end
+    record("mag", { kind = "mag.run_result", status = "completed", result = { text = "ok" } })
+    local shown = call.result().output.workflow_tree
+    if start == T.start then
+      eq(shown, "- work\n  - task\n  - model\n  - checks\n  - verdict\n  - revise")
+      local _, reply = T.told(call.run_id)
+      shown = reply.after
+    end
+    T.has(shown, "task ×3")
+    T.has(shown, "checks ×3 · exit 3 ×1, exit 7 ×1, timeout 200ms ×1 (0.6s active)")
+    T.has(shown, "verdict · Accepted ×1, Failed ×2")
+    T.has(shown, "revise · retries ×2")
+    assert(not shown:find("model") and not shown:find("private"))
+    local function status() return T.ask("mag-status", { run_id = call.run_id }).run end
+    local nodes = status().nodes
+    eq(nodes[1].counts.firings, 3)
+    eq(nodes[2].counts, nil)
+    T.same(nodes[4].counts, { Accepted = 1, Failed = 2 })
+    eq(nodes[5].counts.retries, 2)
+    T.fresh()
+    T.workflow.read_old(rows)
+    local restored = status().logical_nodes
+    for i, node in ipairs(nodes) do T.same(restored[i + 1].counts, node.counts) end
+    local projected = require("nefor.mag_run_projection").build_nodes { terminal_logical_nodes = restored }
+    T.same(projected[1].children[4].counts, nodes[4].counts)
+  end
+end

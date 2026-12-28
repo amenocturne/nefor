@@ -3,6 +3,7 @@
 -- knows nothing of them any more, so they can be looked at but not controlled,
 -- and one without a saved end is left out: nobody knows how it ended.
 local graph = require("nefor.graph_protocol")
+local counts = require("libs.lead-workflow.counts")
 local projection = require("nefor.mag_run_projection")
 
 local M = {}
@@ -39,8 +40,11 @@ function M.new()
   end
 
   fold[graph.actor_spawned.kind] = function(body, run)
-    run.actors[body.id] = {}
+    run.actors[body.id] = { factory = body.factory }
   end
+
+  fold[graph.firing.kind] = function(body, run) counts.firing(run.actors, body) end
+  fold[graph.arrival.kind] = function(body, run) counts.arrival(run.actors, body) end
 
   fold[graph.run_result.kind] = function(body, run)
     open[body.run_id] = nil

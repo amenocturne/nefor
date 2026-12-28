@@ -29,6 +29,7 @@
 --   arrivals.lua          their outputs, when another workflow needs one
 
 local arrivals = require("libs.lead-workflow.arrivals")
+local counts = require("libs.lead-workflow.counts")
 local chat_protocol = require("nefor.chat_protocol")
 local graph = require("nefor.graph_protocol")
 local lead = require("nefor.lead_protocol")
@@ -661,6 +662,8 @@ local function new(opts)
       run.logical_nodes = run_projection.merge_declared(run.logical_nodes, body.nodes)
     end),
     [graph.actor_spawned.kind] = about_run(function(run, body) registry:add_actor(run, body) end),
+    [graph.firing.kind] = about_run(function(run, body) counts.firing(run.nodes, body) end),
+    [graph.arrival.kind] = about_run(function(run, body) counts.arrival(run.nodes, body) end),
     [graph.actor_busy.kind] = node_change("busy"),
     [graph.actor_idle.kind] = node_change("idle"),
     [graph.actor_killed.kind] = node_change("killed"),

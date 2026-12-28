@@ -141,10 +141,18 @@ local function sum_up(node, run)
   local actors = run.nodes
   local only_holds_others = #node.children > 0 and #(node.declared.members or {}) == 0
   for _, id in ipairs(node.declared.members or {}) do
-    if actors[id] then node.members[#node.members + 1] = { id = id, node = actors[id] } end
+    local actor = actors[id]
+    if actor then node.members[#node.members + 1] = { id = id, node = actor } end
+    if actor and actor.counts then
+      node.counts = node.counts or {}
+      for label, n in pairs(actor.counts) do node.counts[label] = (node.counts[label] or 0) + n end
+    end
   end
+  node.counts = node.declared.counts or node.counts
+  node.has_counts = node.counts ~= nil
   for _, child in ipairs(node.children) do
     sum_up(child, run)
+    node.has_counts = node.has_counts or child.has_counts
     table.move(child.members, 1, #child.members, #node.members + 1, node.members)
   end
   local activity = (run.group_activity or {})[node.key] or {}
@@ -179,13 +187,13 @@ function M.build_nodes(run)
   return top
 end
 
--- What is saved of a tree for later: { path, status, display_count } of each node, without
--- the actors.
+-- What is saved of a tree for later, without the actors.
 function M.terminal_outcomes(logical_nodes, actors, status)
   local outcomes = {}
   local function append(nodes)
     for _, node in ipairs(nodes) do
-      outcomes[#outcomes + 1] = { path = node.path, status = node.status, display_count = node.display_count }
+      outcomes[#outcomes + 1] = { path = node.path, status = node.status, display_count = node.display_count,
+        counts = node.counts }
       append(node.children)
     end
   end
@@ -225,17 +233,29 @@ end
 
 local GLYPH = { pending = "○", running = "●", done = "✓", failed = "✗", killed = "⊗" }
 
--- The tree of a run that ended, as text. A completed one shows the nodes at the top, any
--- other also those in which it stopped.
-function M.format_tree(run, now_ms)
+local function counted(counts)
+  if not counts then return "" end
+  local parts = {}
+  for label, n in pairs(counts) do
+    if label ~= "firings" then parts[#parts + 1] = label .. " ×" .. n end
+  end
+  table.sort(parts)
+  return (counts.firings and " ×" .. counts.firings or "")
+    .. (#parts > 0 and " · " .. table.concat(parts, ", ") or "")
+end
+
+-- Show the steps that did work and where a failed run stopped.
+function M.format_tree(run)
   local lines, stopped_in = {}, run.active_at_terminal or {}
   local function append(node, depth)
-    local elapsed = M.group_elapsed_ms(node, now_ms)
+    -- One actor may fire several times. Its first and last timestamps include
+    -- the time it waited for the other steps between attempts.
+    local elapsed = ever_started(node) and node.active_ms or nil
     lines[#lines + 1] = ("  "):rep(depth) .. GLYPH[node.status] .. " " .. node.name
+      .. counted(node.counts)
       .. (elapsed and (" (%.1fs active)"):format(elapsed / 1000) or "")
-    if run.status == "completed" then return end
     for _, child in ipairs(node.children) do
-      if stopped_in[child.key] then append(child, depth + 1) end
+      if child.has_counts or stopped_in[child.key] then append(child, depth + 1) end
     end
   end
   for _, node in ipairs(M.build_nodes(run)) do append(node, 0) end
