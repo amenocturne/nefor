@@ -1,7 +1,7 @@
 // Installs a small stand-in for this repository into a temporary home, with stand-ins for cargo, curl and brew.
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import {
-  cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync,
+  cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { dirname } from "node:path";
@@ -62,10 +62,15 @@ function expectPrograms() {
   expect(realpathSync(`${home}/.local/bin/nefor`)).toBe(`${home}/.local/share/nefor/bin/nefor`);
 }
 
+function assemble() {
+  run("cargo", "build");
+  return run("bun", "--no-env-file", "distribution/assemble.ts", "target/release", `${root}/release`);
+}
+
 /** What a release has in it. */
 function release() {
-  run("cargo", "build");
-  expect(run("bun", "--no-env-file", "distribution/assemble.ts", "target/release", `${root}/release`).ok).toBe(true);
+  expect(assemble().ok).toBe(true);
+  expect(existsSync(`${root}/release/share/nefor/runtime/mag`)).toBe(false);
   for (const path of ["lib/nefor.mag", "docs/workflows/intro.md", "examples/check.mag"]) {
     expect(existsSync(`${root}/release/share/nefor/runtime/plugins/mag/${path}`)).toBe(true);
   }
@@ -76,6 +81,24 @@ function release() {
     writeFileSync(`${root}/release/${share}/examples/nefor-agent/init.lua`, "of the release");
   }
 }
+
+test("a revision from before the MAG move keeps its original paths", () => {
+  renameSync(`${checkout}/plugins/mag`, `${checkout}/mag`);
+  renameSync(`${checkout}/mag/docs`, `${checkout}/mag/book`);
+  expect(assemble().ok).toBe(true);
+  const runtime = `${root}/release/share/nefor/runtime`;
+  for (const path of ["lib/nefor.mag", "book/workflows/intro.md", "examples/check.mag"]) {
+    expect(existsSync(`${runtime}/mag/${path}`)).toBe(true);
+  }
+  expect(existsSync(`${runtime}/plugins/mag/lib`)).toBe(false);
+});
+
+test("a revision missing the MAG library cannot be packaged", () => {
+  renameSync(`${checkout}/plugins/mag/lib`, `${root}/missing`);
+  const result = assemble();
+  expect(result.ok).toBe(false);
+  expect(result.output).toContain("plugins/mag/lib");
+});
 
 test("a checkout is built and installed, with its example", () => {
   write(`${home}/.local/bin/other`, "of somebody else");

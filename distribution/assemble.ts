@@ -50,8 +50,14 @@ export function assemble(repo: string, built: string, folder: string) {
   }
 
   copy("lua", "runtime/lua");
-  for (const folder of ["lib", "docs", "examples"]) {
-    copy(`plugins/mag/${folder}`, `runtime/plugins/mag/${folder}`);
+  // The chosen revision may predate the move into the MAG plugin.
+  // Preserve the paths that revision's programs and config use.
+  if (existsSync(join(repo, "mag/lib"))) {
+    copy("mag", "runtime/mag");
+  } else {
+    for (const folder of ["lib", "docs", "examples"]) {
+      copy(`plugins/mag/${folder}`, `runtime/plugins/mag/${folder}`);
+    }
   }
   for (const name of readdirSync(join(repo, "plugins"))) {
     if (existsSync(join(repo, "plugins", name, "lua"))) copy(`plugins/${name}/lua`, `runtime/plugins/${name}/lua`);
