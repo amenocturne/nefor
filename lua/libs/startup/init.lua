@@ -47,9 +47,6 @@ function M.parse(argv, value_flags)
   if opts.frontend == "exec" then
     if opts.prompt or opts.picker then return nil, invalid("exec takes input over the private channel") end
     if opts.mode == "safe" then return nil, invalid("safe needs manual approvals; use auto or yolo") end
-    opts.mode = opts.mode or "auto"
-  else
-    opts.mode = opts.mode or "safe"
   end
   return opts
 end

@@ -28,8 +28,9 @@ nefor exec --one-shot --json resume --last 'What changed since then?'
 - `-m MODEL`, `--model MODEL`: choose `model` or `provider/model`.
 - `--effort LEVEL`: `none`, `low`, `medium`, `high` or `xhigh`. `none` turns
   thinking off.
-- `--permission-mode MODE`: `safe` (terminal default), `auto` (exec default)
-  or `yolo`. `safe` needs manual approvals, so `exec` rejects it before starting
+- `--permission-mode MODE`: `safe`, `auto` or `yolo`. Without this option, the
+  config chooses the mode. The example agent uses `safe` in the terminal and
+  `auto` in `exec`. `safe` needs manual approvals, so `exec` rejects it before starting
   the engine. In headless `auto`, the gate refuses uncertain calls without
   waiting for a person. The refusal is visible to the agent.
 - `--config DIR`, `--data-dir DIR`, `--log-file PATH`: see below.

@@ -56,7 +56,7 @@ struct Cli {
     model: Option<String>,
     #[arg(long, global = true, value_parser = ["none", "low", "medium", "high", "xhigh"])]
     effort: Option<String>,
-    /// Defaults to safe in the terminal and auto in exec
+    /// Override the permission mode chosen by the config
     #[arg(long, global = true, value_parser = ["safe", "auto", "yolo"])]
     permission_mode: Option<String>,
     /// Install missing packages without starting a session
@@ -137,7 +137,6 @@ pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Launch, 
         ));
     }
     let mut argv = Vec::new();
-    let mut default_mode = "safe";
     let frontend = match cli.command {
         None if cli.prepare_packages => {
             argv.push("--prepare-packages".into());
@@ -163,7 +162,6 @@ pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Launch, 
                     "safe mode requires manual approvals; use --permission-mode auto or yolo for exec",
                 ));
             }
-            default_mode = "auto";
             argv.push("--exec".into());
             let (options, session) = exec(options, command)?;
             argv.extend(session);
@@ -173,9 +171,8 @@ pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Launch, 
 
     let mut choices: Vec<OsString> = Vec::new();
     if !matches!(frontend, Frontend::Prepare) {
-        let mode = cli.permission_mode.or(Some(default_mode.into()));
         let given = [
-            ("--mode", mode),
+            ("--mode", cli.permission_mode),
             ("--model", cli.model),
             ("--effort", cli.effort),
         ];

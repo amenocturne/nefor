@@ -10,6 +10,10 @@ refuses() { # reason
   [[ ! -e $marker ]]
 }
 
+probe=default-uncertain marker=approval-default-uncertain.txt
+nefor exec --one-shot --json "Review workflow $probe" > "$probe.json"
+refuses 'auto mode refuses uncertain calls'
+
 review auto allowed; runs
 review yolo allowed; runs
 review auto uncertain; refuses 'auto mode refuses uncertain calls'; refuses 'not shown to be safe'

@@ -81,6 +81,8 @@ nefor.engine.refuse_sync_processes()
 -- later ones win, and a mistake in any of them ends the start here.
 local launch, launch_err = launch_arguments.read(argv, channel)
 if launch_err then return stop(launch_err) end
+-- The terminal can ask before a tool runs. In exec, auto refuses uncertain calls.
+launch.mode = launch.mode or (launch.frontend == "exec" and "auto" or "safe")
 local catalog = require("config.providers")
 local settings, settings_err = require("runtime.settings").resolve(require("config.settings"), catalog, launch)
 if settings_err then return stop(settings_err) end

@@ -11,18 +11,31 @@ fn launch(args: &[&str]) -> Launch {
 #[test]
 fn terminal_prompt_and_resume_are_config_inputs() {
     assert!(matches!(launch(&[]).frontend, Frontend::Tui));
-    assert_eq!(
-        launch(&["--", "--help"]).argv,
-        ["--mode", "safe", "--prompt", "--help"]
-    );
-    assert_eq!(launch(&["resume"]).argv, ["--picker", "--mode", "safe"]);
-    assert_eq!(
-        launch(&["resume", "--last"]).argv,
-        ["--last", "--mode", "safe"]
-    );
+    assert_eq!(launch(&["--", "--help"]).argv, ["--prompt", "--help"]);
+    assert_eq!(launch(&["resume"]).argv, ["--picker"]);
+    assert_eq!(launch(&["resume", "--last"]).argv, ["--last"]);
     assert_eq!(
         launch(&["resume", "abc", "--permission-mode", "yolo"]).argv,
         ["--resume", "abc", "--mode", "yolo"]
+    );
+}
+
+#[test]
+fn only_an_explicit_mode_overrides_the_config() {
+    let implicit = launch(&[]);
+    assert!(implicit.argv.is_empty());
+    assert!(implicit.args_for_another(None).is_empty());
+    assert_eq!(
+        implicit.args_for_another(Some("id".into())),
+        ["--resume", "id"]
+    );
+    let safe = launch(&["--permission-mode=safe"]);
+    assert_eq!(safe.argv, ["--mode", "safe"]);
+    assert_eq!(safe.args_for_another(None), ["--mode", "safe"]);
+    assert_eq!(launch(&["exec"]).argv, ["--exec"]);
+    assert_eq!(
+        launch(&["exec", "--permission-mode=auto"]).argv,
+        ["--exec", "--mode", "auto"]
     );
 }
 
@@ -86,7 +99,7 @@ fn exec_keeps_prompt_and_io_out_of_config_arguments() {
     ]);
     assert_eq!(
         l.argv,
-        ["--exec", "--last", "--mode", "auto", "--model", "p/m", "--effort", "none"]
+        ["--exec", "--last", "--model", "p/m", "--effort", "none"]
     );
     let Frontend::Exec(e) = l.frontend else {
         panic!()
@@ -110,7 +123,7 @@ fn server_prompt_is_optional_even_on_resume() {
         ));
     }
     let l = launch(&["exec", "resume", "id", "message"]);
-    assert_eq!(l.argv, ["--exec", "--resume", "id", "--mode", "auto"]);
+    assert_eq!(l.argv, ["--exec", "--resume", "id"]);
     assert!(matches!(l.frontend, Frontend::Exec(e) if e.prompt.as_deref() == Some("message")));
 }
 

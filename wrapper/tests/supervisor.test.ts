@@ -105,7 +105,7 @@ test("the engine gets nefor's folders, the channel and the config's own argument
   const nefor = startExec();
   const [executor, config, data, , , ...own] = await engineStarted();
   expect([executor, config, data]).toEqual([`${root}/nefor-lua-executor`, `${root}/config`, `${root}/data`]);
-  expect(own).toEqual(["--exec", "--mode", "auto"]);
+  expect(own).toEqual(["--exec"]);
   expect(existsSync(`${root}/inherited-a-file`)).toBe(false);
   expect(read("request-id")).toBe("");
   nefor.kill("SIGTERM");

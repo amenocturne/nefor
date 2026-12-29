@@ -38,8 +38,10 @@ end
 
 do
   assert_eq(parse({ "--mode", "yolo", "--resume", "s1" }).mode, "yolo")
-  assert_eq(parse({ "--resume", "s1" }).mode, "safe", "a resumed session does not keep its mode")
-  assert_eq(parse({ "--exec" }).mode, "auto")
+  assert_eq(launch.read({ "--resume", "s1" }, "channel").mode, nil)
+  assert_eq(launch.read({ "--exec" }).mode, nil)
+  assert_eq(launch.read({ "--mode", "safe" }, "channel").mode, "safe")
+  assert_eq(launch.read({ "--exec", "--mode", "auto" }).mode, "auto")
 end
 
 assert_error({ "--mode" }, "--mode requires one of: safe, auto, yolo")
@@ -63,7 +65,7 @@ end
 local empty, empty_err = parse({})
 assert_eq(empty_err, nil, "empty arguments return no error")
 assert_eq(empty.frontend, "tui", "default frontend remains TUI")
-assert_eq(empty.mode, "safe")
+assert_eq(empty.mode, nil)
 assert_eq(empty.prompt, nil)
 assert_eq(empty.session_id, nil)
 local cli = parse({ "--exec", "--resume", "s1" })
