@@ -10,7 +10,7 @@
 | `just check flows` | The built agent, used like a person does. |
 
 To enable the repository’s Git hooks, run `just enable-hooks`. A commit checks Rust
-formatting. A push runs Clippy and the default tests.
+formatting. A push checks `AGENTS.md`, then runs Clippy and the default tests.
 
 ## Where a new test goes
 

@@ -25,6 +25,7 @@ jobs:
       - uses: oven-sh/setup-bun@v2
 
       - uses: taiki-e/install-action@just
+      - run: just check agents
       - uses: taiki-e/install-action@v2
         with:
           tool: ripgrep

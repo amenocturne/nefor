@@ -43,3 +43,14 @@ inspect-sessions host="127.0.0.1" port="0":
 # Use this repository’s formatting and pre-push checks in local Git.
 enable-hooks:
     git config --local core.hooksPath .githooks
+
+# Regenerate AGENTS.md after editing the Zen or working instructions.
+agents:
+    @"{{just_executable()}}" _agent-instructions > AGENTS.md
+
+_agent-instructions:
+    @echo '<!-- Generated from docs/zen.md and docs/agent-instructions.md by just agents. -->'
+    @echo
+    @cat docs/zen.md
+    @echo
+    @cat docs/agent-instructions.md

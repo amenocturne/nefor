@@ -8,7 +8,7 @@ default: static
     "{{just_executable()}}" test::default
 
 # The part of `default` that runs no tests: formatting, lints and the engine boundary.
-static: engine-boundary
+static: agents engine-boundary
     "{{just_executable()}}" fmt::check lint::rust lint::lua
 
 # Keep Lua and config loading out of the engine.
@@ -24,3 +24,12 @@ engine-boundary:
 flows *names:
     bun --no-env-file tests/rust-tests.ts build
     $isolated bun --no-env-file tests/flows/run.ts "$@"
+
+# Check the instructions seen by agents without rewriting them.
+agents:
+    #!/usr/bin/env bash
+    set -eo pipefail
+    "{{just_executable()}}" _agent-instructions | diff -u AGENTS.md - || {
+        echo 'Check the instruction sources and run just agents.' >&2
+        exit 1
+    }

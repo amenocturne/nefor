@@ -13,38 +13,18 @@
 - Comments only for non-obvious _why_; code is self-documenting for _what_.
 - No `#[allow(dead_code)]` once a feature is implemented: delete the dead code instead. Unfinished work in progress may carry it temporarily, but it must be gone before the change lands.
 
-## Comments
+## Comments and documentation
 
-A comment says why, or what the code itself cannot say. Do not restate what the
-code already does.
+Follow the [design principles](principles/general.md#leave-good-examples).
+Prefer a type or a state machine to a comment asserting an invariant. Keep API
+documentation close to the interface. In examples, explain the choices a reader
+can make rather than narrating the code. Leave task IDs, counts that drift and
+change history out of comments. Fix stale comments as you touch the code.
+Use `TODO: ...` for concrete unfinished work and say when it is needed.
 
-- **Invariants and contracts go into code first.** Prose stating an invariant or
-  contract is a signal to check whether the code can enforce it, not a keeper.
-  First try to express it as a unit test, a state machine, or a type-level
-  restriction; prose drifts and breaks as code changes.
-- **Library documentation stays.** Comments that read as real library
-  documentation (in the style of `tokio`'s docs) stay and may grow; that is the
-  place for nuances.
-- **No task, phase, decision, or spec-section IDs in code.** Work organization
-  is internal; never reference those IDs in code or comments (for example,
-  `Task 4` or `§3.2`).
-- **No change history.** Git has it; do not describe what the code used to do or
-  what a commit changed.
-- **Past incidents behind surprising behavior.** Decide case by case whether the
-  incident belongs in a comment or only in git.
-- **No numbers the code can change.** Do not put counts or limits in comments
-  that drift when the code changes (for example, `"the four handlers"`).
-- **Test comments.** Comment a test only when its intent is not clear from its
-  name; do not narrate test steps (for example, `// arrange`).
-- **Banners and dividers.** Use them (for example, `// === Helpers ===`) only
-  where code teaches how it works, such as `examples/`. Elsewhere, do not add
-  them; a file that needs banners to navigate probably needs splitting.
-- **The example config has its own standards.** `examples/nefor-agent/` reads
-  like a guide to how Nefor works, with as many comments as that takes.
-- **What is left for later** is `TODO: ...`, saying what has to be done and when.
-  The push hook lists them all.
-- **Wrong comments.** Delete or fix any wrong comment in the change that touches
-  the code.
+After editing [the Zen](zen.md) or [working instructions](agent-instructions.md),
+run `just agents` and commit the regenerated `AGENTS.md`. `just check agents`
+checks for drift without editing files.
 
 ## Lua style
 
@@ -88,11 +68,10 @@ for full debugger information, use `CARGO_PROFILE_DEV_DEBUG=2`.
 
 `just prune-worktrees` goes through `.worktrees/` and leaves alone what a program has open or what changed within a day. Of the rest it removes the worktrees whose work is in main, and deletes `target/` and `tmp/` of the others, so keep nothing in `tmp/` that somebody needs later. `just prune-worktrees NAME` removes one that was given up. Branches stay, and so does a worktree with uncommitted files. `--dry-run` only says what would go.
 
-## Compatibility policy (pre-public)
-
-Compatibility guarantees apply to published releases: `0.y.x` stays backwards compatible with `0.y.0`, while a new minor release may break compatibility. Prefer the clean shape over migration paths, compat shims, or old-session support: do not build fallbacks for prior wire formats, session layouts, or config shapes; delete replaced code instead of deprecating it. Old sessions failing to resume across a minor bump is acceptable. This holds until the project goes public and gains daily-driver users.
-
 ## Versioning
+
+Follow the [compatibility rule](principles/general.md#change-one-design-deliberately).
+Describe breaking changes and what to use instead in the changelog.
 
 Keep the workspace version in `Cargo.toml` at the last published release, currently `0.4.0`, while developing. Identify unreleased work by its Git commit; do not assign the next release version to work in progress.
 
