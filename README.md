@@ -6,6 +6,9 @@ Most programs let you change the parts their authors thought of. nefor is the ot
 round: a small engine that starts programs and carries lines between them, and an `init.lua`
 of yours that decides everything else. Think of Neovim without the editor.
 
+The bundled agent is one application. You can use the shipped libraries, replace
+individual parts or skip them entirely. You don’t need a model to use nefor.
+
 ```lua
 local json = nefor.json
 
@@ -70,7 +73,8 @@ To use the agent:
 To change nefor:
 
 - [The Zen of Nefor](docs/zen.md) and [design principles](docs/principles/general.md): what belongs in nefor, and where.
-- [Developing Nefor](docs/development.md) covers coding conventions, checks and compatibility.
+- [Runtime](docs/principles/runtime.md), [plugins](docs/principles/plugins.md) and [configuration](docs/principles/configuration.md): design choices specific to each.
+- [Developing Nefor](docs/development.md) and [commands](docs/commands.md): conventions, checks and releases.
 - [Architecture](docs/architecture.md): the parts and the way through them.
 - [The bus and its processes](docs/protocol.md): what the engine promises.
 - [Tests](docs/testing.md), and [building and packaging](docs/source-install.md).

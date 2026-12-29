@@ -1,88 +1,33 @@
-# Developing Nefor
+## Developing Nefor
 
-## Conventions (enforced)
+### Rust
 
-- Errors: `thiserror` for domain errors, `anyhow` only at the top boundary (`main.rs`).
-- No `unwrap()` / `expect()` outside tests.
-- Tests live beside the code, not in it. What a crate makes public is tested under its `tests/`; tests that need private items have a file of their own (`#[cfg(test)] mod tests;`).
-- Newtype what must not be mixed up, such as `ProcessName` and `DataDir`.
-- Enums (ADTs) for state; no boolean flags alongside sentinel variants.
-- Immutability by default; I/O only at boundaries.
-- No YAML/TOML/JSON config schema in core — config is `init.lua`.
-- A plugin may be Lua alone. If it needs a separate process, its Lua client talks to that process and the config connects it to the bus. The TUI renderer is a library linked into `nefor`, not a plugin process.
-- Comments only for non-obvious _why_; code is self-documenting for _what_.
-- No `#[allow(dead_code)]` once a feature is implemented: delete the dead code instead. Unfinished work in progress may carry it temporarily, but it must be gone before the change lands.
+Use newtypes for values that must not mix and enums for states. Prefer immutable
+values and keep I/O at the edges. Use `thiserror` for domain errors, `anyhow`
+only at the top level. No `unwrap()` or `expect()` outside tests. Delete unused
+code rather than suppressing warnings. Test public APIs in `tests/` and private
+items in a separate test module beside the code.
 
-## Comments and documentation
+### Lua style
 
-Follow the [design principles](principles/general.md#leave-good-examples).
-Prefer a type or a state machine to a comment asserting an invariant. Keep API
-documentation close to the interface. In examples, explain the choices a reader
-can make rather than narrating the code. Leave task IDs, counts that drift and
-change history out of comments. Fix stale comments as you touch the code.
-Use `TODO: ...` for concrete unfinished work and say when it is needed.
+Initialize top-level bindings once. Keep mutable state inside the smallest
+function that needs it. Run `just diagnostics lua <path>` on changed Lua files
+and fix issues you introduce. Declare new injected globals in `lua/meta/`.
 
-After editing [the Zen](zen.md) or [working instructions](agent-instructions.md),
-run `just agents` and commit the regenerated `AGENTS.md`. `just check agents`
-checks for drift without editing files.
+### Documentation
 
-## Lua style
+Document public behavior close to the interface. Keep examples runnable.
+Leave task IDs and history out of code. Fix stale comments as you go.
+Use `TODO:` for concrete unfinished work and say when it's needed.
 
-- **What a file defines at its top level doesn't change.** Give a variable its
-  value where it is declared, and don't assign to it or fill it from elsewhere
-  in the file. A bare `local door` that some function sets later makes a reader
-  look for everyone who can touch it. Pass the value to the functions that need
-  it, or declare it before them.
-- **What has to change is local to the smallest function that needs it.**
-  Filling a table in the loop right below it and only reading it afterwards is
-  fine. State that lasts, such as an actor's, belongs inside the function that
-  makes the actor.
-- `just lint lua` finds the variables that break this, except in tests. The few
-  that are right as they are, such as a cache the whole process shares, say why
-  in a comment, with `-- ast-grep-ignore: changing-file-variable` on the line
-  above the variable.
+### Verification and Git
 
-## Commands
+Run targeted checks while working. Before an ordinary code commit run
+`just check default` once. For docs only, check the affected docs. Reserve
+`just test full` for workspace-wide changes, release validation or an explicit
+request. See `docs/commands.md` for details.
 
-- Verification breadth is part of this repository's workflow, not a generic completion ritual. During development, run only tests targeted at the code and behavior that changed.
-- For an ordinary scoped code commit, run the relevant targeted tests and then `just check default` once. This is the repository-defined completion lane; do not add broader suites merely because the work is being committed. Documentation-only changes need only their relevant documentation checks.
-- Run subsystem recipes such as `just test example`, `just test tui-chat`, only when the affected behavior requires them. Reserve `just test full` for changes with an actual cross-workspace blast radius, release validation, or an explicit assignment naming that breadth. Reaching the end of a work unit, verification phase, or commit is not itself a trigger for any broader check. Do not run multiple broad recipes as cumulative reassurance.
-- `just run-example <example>` — build this checkout and run `examples/<example>` with it (debug build), for example `01-room` or `nefor-agent`. Sets `NEFOR_DEV_DIR`, so the example agent installs nefor from this checkout.
-- `just check default` — formatting, clippy with warnings as errors (as in CI), selene Lua lint and `just test default`; the ordinary scoped pre-commit check.
-- `just check static` — only the formatting, lints and engine boundary of `just check default`; together with `just test default` it covers all of it.
-- `just test default` — every quick Rust test, the same ones as bare `cargo test --workspace`, plus the checks that are not Cargo targets. The pre-push hook runs it.
-- `just test rust NAME...` — some Rust tests, such as `just test rust liveness openai/program`; arguments for them follow `--`.
-- `just check flows [F-NAME]` — the built agent, used like a person does, in a terminal and from a command line. See [Flows](../tests/flows/README.md).
-- `just test full` — also the slow Rust tests (`test = false` in `Cargo.toml`) and some flows. See [Tests](testing.md), also for running several test commands at a time.
-- `just lint rust` — workspace-wide Clippy with `-D warnings`, as CI runs it; `just check default` already includes it.
-- `just lint lua` — selene over every tracked Lua file, and our own [ast-grep rules](../lint/rules) (also part of `just check default`); `just lint deps` — cargo-machete for unused Cargo dependencies (CI).
-- `just diagnostics lua [paths]` / `just diagnostics rust` — editor diagnostics (lua-language-server per `.luarc.json`, rust-analyzer); informational, not in CI or any gate. Run `just diagnostics lua <path>` on Lua files you touch and fix what you introduce. `nefor.*` and test-harness globals are declared in `lua/meta/`; a new injected global needs a declaration there. Rust results carry known false positives (inactive code, generated modules).
-- `just fmt rust` — rustfmt; `just fmt all` also formats Markdown with Prettier.
-- `just build release` — release build into `target/release/`.
-
-Development builds omit debug information for workspace crates and dependencies.
-For source-level backtraces, opt in with `CARGO_PROFILE_DEV_DEBUG=line-tables-only`;
-for full debugger information, use `CARGO_PROFILE_DEV_DEBUG=2`.
-
-### Worktree cleanup
-
-`just prune-worktrees` goes through `.worktrees/` and leaves alone what a program has open or what changed within a day. Of the rest it removes the worktrees whose work is in main, and deletes `target/` and `tmp/` of the others, so keep nothing in `tmp/` that somebody needs later. `just prune-worktrees NAME` removes one that was given up. Branches stay, and so does a worktree with uncommitted files. `--dry-run` only says what would go.
-
-## Versioning
-
-Follow the [compatibility rule](principles/general.md#change-one-design-deliberately).
-Describe breaking changes and what to use instead in the changelog.
-
-Keep the workspace version in `Cargo.toml` at the last published release, currently `0.4.0`, while developing. Identify unreleased work by its Git commit; do not assign the next release version to work in progress.
-
-Change the version or create and publish a stable release tag only when the user explicitly requests a release. Ordinary commits and pushes do not create releases. For a requested release, select the version relative to the last published release: breaking changes require a new minor version; compatible changes use a patch version. Release tags use `v0.x.y`.
-
-## Warm builds in new worktrees (macOS)
-
-For a batch of worktrees on the same APFS volume, run `just build seed <directory>`
-once with a new absolute path outside the worktrees. Before the first build in
-each new checkout, run `just build warm <directory>` with that same path. It
-requires an absent `target/` and the standard Cargo target location. Build and
-run checks as usual. The seed contains external dependencies, not workspace
-binaries; Cargo checks freshness in each private copy. Make a new seed after
-toolchain or dependency changes. Never use a seed as a writable Cargo target.
+Check `git log --oneline -10` before committing. Use short one-line subjects
+without conventional prefixes, emoji or co-author trailers. Rebase before
+integration; fast-forward only. Change versions or publish tags only on an
+explicit release request.
