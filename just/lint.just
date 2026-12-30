@@ -14,6 +14,7 @@ rust:
 # ast-grep calls every `ast-grep-ignore` in Lua unused, also those it needs, so that report is off.
 # Lint Lua files with selene and with our own rules in lint/rules.
 lua:
+    "{{just_executable()}}" diagnostics::lua
     git ls-files -z '*.lua' | xargs -0 -r selene --quiet --no-summary
     {{ast_grep}} test --skip-snapshot-tests
     {{ast_grep}} scan --off=unused-suppression

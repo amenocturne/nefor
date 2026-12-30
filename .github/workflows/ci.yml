@@ -59,5 +59,15 @@ jobs:
       - name: Install selene with Lua 5.4 syntax
         run: cargo install selene --locked --version 0.33.0 --features selene-lib/lua52,selene-lib/lua53,selene-lib/lua54
 
+      - name: Install LuaLS
+        run: |
+          version=3.18.2
+          folder="$RUNNER_TEMP/luals"
+          mkdir -p "$folder"
+          curl -fsSL "https://github.com/LuaLS/lua-language-server/releases/download/$version/lua-language-server-$version-darwin-arm64.tar.gz" -o "$folder/server.tar.gz"
+          tar -xzf "$folder/server.tar.gz" -C "$folder"
+          echo "$folder/bin" >> "$GITHUB_PATH"
+          jq --version
+
       - name: Lua lint
         run: just lint lua
