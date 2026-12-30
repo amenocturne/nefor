@@ -7,28 +7,33 @@ _help:
 [positional-arguments]
 lua *paths:
     #!/usr/bin/env bash
-    set -uo pipefail
+    set -euo pipefail
     server="$(command -v lua-language-server || true)"
     [ -n "$server" ] || server="$HOME/.local/share/nvim/mason/bin/lua-language-server"
-    [ -x "$server" ] || { echo "lua-language-server not found (install it or put it on PATH)"; exit 0; }
+    [ -x "$server" ] || { echo "lua-language-server not found (install it or put it on PATH)" >&2; exit 1; }
     out="$(mktemp -d)"; trap 'rm -rf "$out"' EXIT
-    "$server" --check . --logpath "$out/log" --check_out_path "$out/report.json" >/dev/null 2>&1
-    [ -s "$out/report.json" ] || { echo "no Lua diagnostics"; exit 0; }
-    root="file://$PWD/"
-    filter='"."'
-    if [ "$#" -gt 0 ]; then
-      filter="$(printf '%s\n' "$@" | jq -R . | jq -sc 'map(sub("/$";""))')"
-    fi
-    jq -r --arg root "$root" --argjson only "$filter" '
-      to_entries
-      | map(.key |= sub("^" + $root; ""))
-      | map(select($only == "." or (.key as $k | any($only[]; . as $p | $k == $p or ($k | startswith($p + "/"))))))
-      | map(.key as $f | .value[] | "\($f):\(.range.start.line + 1): [\(.code)] \(.message | split("\n")[0])")
-      | .[]' "$out/report.json" | sort > "$out/lines"
+    # LuaLS exits 1 for workspace findings, even outside the selected paths.
+    status=0
+    "$server" --check . --logpath "$out/log" --check_out_path "$out/report.json" >/dev/null || status=$?
+    [ "$status" -le 1 ] || { echo "lua-language-server failed ($status)" >&2; exit "$status"; }
+    [ -s "$out/report.json" ] || { echo "lua-language-server produced no report" >&2; exit 1; }
+    jq -sr --arg root "$PWD" --argjson status "$status" --args '
+      def relative:
+        ltrimstr("file://") | . + "/" | ltrimstr($root + "/")
+        | split("/") | map(select(. != "" and . != ".")) | join("/");
+      ($ARGS.positional | map(relative)) as $only
+      | if length != 1 or (.[0] != [] and (.[0] | type) != "object") then error("invalid LuaLS report") else .[0] end
+      | if any(.[]; type != "array") then error("invalid LuaLS diagnostics") else . end
+      | if $status == 1 and all(.[]; length == 0) then error("LuaLS failed without findings") else . end
+      | to_entries[] | (.key | relative) as $f | .value[]
+      | if (.range.start.line | type) != "number" or (.code | type) != "string" or (.message | type) != "string"
+        then error("invalid LuaLS finding") else . end
+      | select($only == [] or any($only[]; . as $p | $p == "" or $f == $p or ($f | startswith($p + "/"))))
+      | "\($f):\(.range.start.line + 1): [\(.code)] \(.message | split("\n")[0])"' -- "$@" < "$out/report.json" | sort > "$out/lines"
     cat "$out/lines"
     echo "--- Lua diagnostics: $(wc -l < "$out/lines" | tr -d ' ') total"
     sed -E 's/^[^[]*\[([^]]*)\].*/\1/' "$out/lines" | sort | uniq -c | sort -rn
-    exit 0
+    [ ! -s "$out/lines" ]
 
 # Editor diagnostics for Rust (rust-analyzer). Slow: loads the whole workspace.
 rust:

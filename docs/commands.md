@@ -14,7 +14,8 @@
 - `just test full` — also the slow Rust tests (`test = false` in `Cargo.toml`) and some flows. See [Tests](testing.md), also for running several test commands at a time.
 - `just lint rust` — workspace-wide Clippy with `-D warnings`, as CI runs it; `just check default` already includes it.
 - `just lint lua` — selene over every tracked Lua file, and our own [ast-grep rules](../lint/rules) (also part of `just check default`); `just lint deps` — cargo-machete for unused Cargo dependencies (CI).
-- `just diagnostics lua [paths]` / `just diagnostics rust` — editor diagnostics (lua-language-server per `.luarc.json`, rust-analyzer); informational, not in CI or any gate. Run `just diagnostics lua <path>` on Lua files you touch and fix what you introduce. `nefor.*` and test-harness globals are declared in `lua/meta/`; a new injected global needs a declaration there. Rust results carry known false positives (inactive code, generated modules).
+- `just diagnostics lua [paths]` — runs lua-language-server with `.luarc.json` and requires `jq`. Exits nonzero on findings in the selected files or directories (default: whole workspace), tool failure or an invalid report. Not part of CI or `just check default`. Run `just diagnostics lua <path>` on Lua files you touch and fix what you introduce. `nefor.*` and test-harness globals are declared in `lua/meta/`; a new injected global needs a declaration there.
+- `just diagnostics rust` — informational rust-analyzer results; not in CI or any gate. Results carry known false positives (inactive code, generated modules).
 - `just fmt rust` — rustfmt; `just fmt all` also formats Markdown with Prettier.
 - `just build release` — release build into `target/release/`.
 
