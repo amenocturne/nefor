@@ -7,7 +7,7 @@ use std::io;
 use std::path::{absolute, Path, PathBuf};
 use std::sync::Mutex;
 
-use anyhow::{Context, Result};
+use thiserror::Error;
 use tracing_subscriber::fmt::writer::BoxMakeWriter;
 use tracing_subscriber::EnvFilter;
 
@@ -24,22 +24,38 @@ pub(crate) fn choose(flag: Option<&Path>, data: &Path) -> io::Result<Option<Path
     }
 }
 
-pub(crate) fn open(file: &Path) -> Result<File> {
+#[derive(Debug, Error)]
+pub(crate) enum LogError {
+    #[error("creating directory {directory} for log file {file}: {source}")]
+    CreateDirectory {
+        directory: PathBuf,
+        file: PathBuf,
+        source: io::Error,
+    },
+    #[error("opening log file {file}: {source}")]
+    Open { file: PathBuf, source: io::Error },
+}
+
+pub(crate) fn open(file: &Path) -> Result<File, LogError> {
     if let Some(directory) = file.parent() {
-        create_dir_all(directory).with_context(|| {
-            let (directory, file) = (directory.display(), file.display());
-            format!("creating directory {directory} for log file {file}")
+        create_dir_all(directory).map_err(|source| LogError::CreateDirectory {
+            directory: directory.to_owned(),
+            file: file.to_owned(),
+            source,
         })?;
     }
     File::options()
         .create(true)
         .append(true)
         .open(file)
-        .with_context(|| format!("opening log file {}", file.display()))
+        .map_err(|source| LogError::Open {
+            file: file.to_owned(),
+            source,
+        })
 }
 
 /// Write the warnings, errors and panics of `nefor` itself there.
-pub(crate) fn write_diagnostics(file: Option<&Path>) -> Result<()> {
+pub(crate) fn write_diagnostics(file: Option<&Path>) -> Result<(), LogError> {
     let writer = match file {
         Some(file) => BoxMakeWriter::new(Mutex::new(open(file)?)),
         None => BoxMakeWriter::new(io::stderr),

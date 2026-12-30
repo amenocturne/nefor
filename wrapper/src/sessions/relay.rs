@@ -3,13 +3,12 @@
 
 use std::io;
 
-use anyhow::{anyhow, Result};
 use serde::Deserialize;
 use tokio::io::{
     split, AsyncBufReadExt as _, AsyncRead, AsyncWrite, AsyncWriteExt as _, BufReader,
 };
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
-use tokio::task::{spawn_local, JoinHandle};
+use tokio::task::{spawn_local, JoinError, JoinHandle};
 
 /// The config wants another session after this one.
 #[derive(Deserialize)]
@@ -32,6 +31,14 @@ const ACCEPTED: &[u8] = b"{\"accepted\":true}\n";
 /// The person has left, and the terminal is given back.
 const QUIT: &[u8] = b"{\"frontend_quit\":true}\n";
 
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum RelayError {
+    #[error(transparent)]
+    Join(#[from] JoinError),
+    #[error("terminal: {0}")]
+    Terminal(#[from] io::Error),
+}
+
 pub(super) struct Terminal {
     /// What the person did. Between two sessions it waits here.
     inputs: UnboundedReceiver<String>,
@@ -52,18 +59,18 @@ impl Terminal {
         }
     }
 
-    pub(super) async fn close(mut self) -> Result<()> {
+    pub(super) async fn close(mut self) -> Result<(), RelayError> {
         drop(self.display);
         end_of(&mut self.task).await
     }
 }
 
 /// Wait until the terminal is given back. When this is dropped before, it can be called again.
-async fn end_of(task: &mut Option<JoinHandle<io::Result<()>>>) -> Result<()> {
+async fn end_of(task: &mut Option<JoinHandle<io::Result<()>>>) -> Result<(), RelayError> {
     if let Some(running) = task {
         let ended = running.await;
         *task = None;
-        ended?.map_err(|error| anyhow!("terminal: {error}"))?;
+        ended??;
     }
     Ok(())
 }
@@ -73,7 +80,7 @@ pub(super) async fn relay(
     config: impl AsyncRead + AsyncWrite,
     terminal: &mut Terminal,
     next: &mut Option<Session>,
-) -> Result<()> {
+) -> Result<(), RelayError> {
     let (from_config, mut to_config) = split(config);
     let mut from_config = BufReader::new(from_config);
     let mut line = Vec::new();

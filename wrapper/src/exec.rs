@@ -5,27 +5,36 @@ mod controls;
 
 use std::fs::File;
 use std::io::{self, Write as _};
+use std::path::PathBuf;
 use std::process::{ExitCode, ExitStatus};
 use std::time::SystemTime;
 
-use anyhow::{Context as _, Result};
 use serde_json::{json, Value};
+use thiserror::Error;
 use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader, Lines};
 use tokio::net::UnixStream;
 use tokio::process::Child;
 
-use self::controls::{Command, Control, Controls};
+use self::controls::{Command, Control, Controls, SocketError};
 use crate::args::{ExecOptions, Launch};
-use crate::engine::{kill, terminate, Engine, Programs, Stops};
+use crate::engine::{kill, terminate, Engine, Programs, StartError, Stops};
+
+#[derive(Debug, Error)]
+pub(crate) enum PrepareError {
+    #[error("output file {path}: {source}")]
+    Output { path: PathBuf, source: io::Error },
+    #[error(transparent)]
+    Socket(#[from] SocketError),
+}
 
 /// Find what is wrong with the options before a model is paid for an answer.
-pub(crate) fn prepare(options: &ExecOptions) -> Result<Controls> {
+pub(crate) fn prepare(options: &ExecOptions) -> Result<Controls, PrepareError> {
     check_output_file(options)?;
-    Controls::open(options)
+    Controls::open(options).map_err(PrepareError::from)
 }
 
 /// The answer that is in it stays until there is a new one, and no empty file appears.
-fn check_output_file(options: &ExecOptions) -> Result<()> {
+fn check_output_file(options: &ExecOptions) -> Result<(), PrepareError> {
     let Some(path) = &options.output_last_message else {
         return Ok(());
     };
@@ -37,7 +46,20 @@ fn check_output_file(options: &ExecOptions) -> Result<()> {
         }
         Err(error) => Err(error),
     }
-    .with_context(|| format!("output file {}", path.display()))
+    .map_err(|source| PrepareError::Output {
+        path: path.clone(),
+        source,
+    })
+}
+
+#[derive(Debug, Error)]
+pub(crate) enum ExecError {
+    #[error(transparent)]
+    Start(#[from] StartError),
+    #[error(transparent)]
+    Io(#[from] io::Error),
+    #[error(transparent)]
+    Json(#[from] serde_json::Error),
 }
 
 pub(crate) async fn run(
@@ -46,7 +68,7 @@ pub(crate) async fn run(
     options: &ExecOptions,
     controls: Controls,
     mut stops: Stops,
-) -> Result<ExitCode> {
+) -> Result<ExitCode, ExecError> {
     let mut engine = Engine::start(programs.engine_command(None), &launch.argv)?;
     let code = run_session(&mut engine, options, controls, &mut stops).await?;
     Ok(code.into())
@@ -58,7 +80,7 @@ async fn run_session(
     options: &ExecOptions,
     controls: Controls,
     stops: &mut Stops,
-) -> Result<u8> {
+) -> Result<u8, ExecError> {
     let (config, _) = tokio::select! {
         biased;
         connection = engine.channel.accept() => connection?,
@@ -142,7 +164,7 @@ enum End {
     Killed(u8),
 }
 
-async fn end_of(engine: &mut Child, stops: &mut Stops, mut was_stopped: bool) -> Result<End> {
+async fn end_of(engine: &mut Child, stops: &mut Stops, mut was_stopped: bool) -> io::Result<End> {
     loop {
         tokio::select! {
             biased;
@@ -193,13 +215,13 @@ struct Session<'a> {
 }
 
 impl Session<'_> {
-    async fn send(&mut self, message: Value) -> Result<()> {
+    async fn send(&mut self, message: Value) -> io::Result<()> {
         let config = self.config.get_mut().get_mut();
         config.write_all(format!("{message}\n").as_bytes()).await?;
         Ok(())
     }
 
-    async fn request(&mut self, control: Control) -> Result<()> {
+    async fn request(&mut self, control: Control) -> io::Result<()> {
         self.requests += 1;
         let id = self.request_id(self.requests);
         self.send(json!({"type": "control", "request_id": id, "control": control}))
@@ -211,13 +233,13 @@ impl Session<'_> {
     }
 
     /// Ask the config to save the session and end.
-    async fn stop(&mut self, code: u8) -> Result<()> {
+    async fn stop(&mut self, code: u8) -> io::Result<()> {
         self.phase = Phase::Stopping(code);
         self.send(json!({"type": "shutdown"})).await
     }
 
     /// Something has happened in the session.
-    async fn hear(&mut self, line: &str) -> Result<()> {
+    async fn hear(&mut self, line: &str) -> Result<(), ExecError> {
         let event: Value = serde_json::from_str(line)?;
         let kind = event["type"].as_str();
         if kind == Some("projection") {
@@ -231,11 +253,11 @@ impl Session<'_> {
         }
         if let Err(error) = print(self.options, line, &event) {
             if !self.output_failed {
-                eprintln!("nefor: writing output: {error:#}");
+                eprintln!("nefor: writing output: {error}");
                 self.output_failed = true;
             }
             if self.phase.is_open() {
-                return self.stop(1).await;
+                return self.stop(1).await.map_err(ExecError::from);
             }
             self.phase = Phase::Stopping(1);
         }
@@ -267,7 +289,7 @@ impl Session<'_> {
     }
 
     /// The caller wants something.
-    async fn obey(&mut self, command: Command) -> Result<()> {
+    async fn obey(&mut self, command: Command) -> io::Result<()> {
         let is_one_shot = self.options.one_shot;
         match command {
             Command::Attach => {
@@ -285,20 +307,33 @@ impl Session<'_> {
     }
 }
 
+#[derive(Debug, Error)]
+enum OutputError {
+    #[error(transparent)]
+    Stdout(#[from] io::Error),
+    #[error("missing answer")]
+    MissingAnswer,
+    #[error("{path}: {source}")]
+    File { path: PathBuf, source: io::Error },
+}
+
 /// Print an event, or what a person should know of it.
-fn print(options: &ExecOptions, line: &str, event: &Value) -> Result<()> {
+fn print(options: &ExecOptions, line: &str, event: &Value) -> Result<(), OutputError> {
     let is_for_screen = !event["kind"].is_null();
     if options.json && (options.screen || !is_for_screen) {
         writeln!(io::stdout(), "{line}")?;
     }
     match event["type"].as_str() {
         Some("turn_finished") if event["status"] == "success" => {
-            let answer = event["answer"].as_str().context("missing answer")?;
+            let answer = event["answer"].as_str().ok_or(OutputError::MissingAnswer)?;
             if !options.json {
                 writeln!(io::stdout(), "{answer}")?;
             }
             if let Some(path) = &options.output_last_message {
-                std::fs::write(path, answer).with_context(|| path.display().to_string())?;
+                std::fs::write(path, answer).map_err(|source| OutputError::File {
+                    path: path.clone(),
+                    source,
+                })?;
             }
         }
         Some("turn_finished") if !options.json => match event["error"]["message"].as_str() {

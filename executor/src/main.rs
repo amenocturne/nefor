@@ -3,56 +3,72 @@
 //! `nefor.runtime.argv`.
 
 use std::{
+    error::Error,
     fs::File,
     io,
     os::fd::{AsFd, AsRawFd},
     path::Path,
 };
 
-use anyhow::Context;
 use nefor_lua_executor::{paths::DataDir, ConfigError, RunError};
 use tokio::net::UnixStream;
 
 /// The exit status for a mistake in the config, also when it finds it itself.
 const CONFIG_MISTAKE: i32 = 2;
 
-fn main() -> anyhow::Result<()> {
+#[derive(Debug, thiserror::Error)]
+enum ExecutorError {
+    #[error("non-UTF-8 argument")]
+    NonUtf8Argument,
+    #[error("expected a config folder and a data folder")]
+    MissingDirectories,
+    #[error("expected absolute config and data directories")]
+    RelativeDirectory,
+    #[error(transparent)]
+    Tracing(#[from] Box<dyn Error + Send + Sync>),
+    #[error(transparent)]
+    Io(#[from] io::Error),
+    #[error("nefor-engine starts this program, with a socket as its standard input")]
+    EngineSocket(#[source] io::Error),
+    #[error(transparent)]
+    Run(#[from] RunError),
+}
+
+fn main() {
     let code = match run() {
-        Err(error)
-            if matches!(
-                error.downcast_ref(),
-                Some(RunError::Config(
-                    ConfigError::Unreadable(_) | ConfigError::Raised(_)
-                ))
-            ) =>
-        {
+        Ok(()) => 0,
+        Err(ExecutorError::Run(RunError::Config(
+            error @ (ConfigError::Unreadable(_) | ConfigError::Raised(_)),
+        ))) => {
             eprintln!("nefor: {error}");
             CONFIG_MISTAKE
         }
-        result => {
-            result?;
-            0
+        Err(error) => {
+            eprintln!("Error: {error}");
+            if let Some(source) = error.source() {
+                eprintln!("\nCaused by:\n    {source}");
+            }
+            1
         }
     };
     std::process::exit(code);
 }
 
-fn run() -> anyhow::Result<()> {
+fn run() -> Result<(), ExecutorError> {
     let args = std::env::args_os()
         .skip(1)
         .map(|arg| {
             arg.into_string()
-                .map_err(|_| anyhow::anyhow!("non-UTF-8 argument"))
+                .map_err(|_| ExecutorError::NonUtf8Argument)
         })
-        .collect::<anyhow::Result<Vec<_>>>()?;
+        .collect::<Result<Vec<_>, _>>()?;
     let [config, data, argv @ ..] = args.as_slice() else {
-        anyhow::bail!("expected a config folder and a data folder");
+        return Err(ExecutorError::MissingDirectories);
     };
     let (config, data) = (Path::new(config), Path::new(data));
-    anyhow::ensure!(
-        config.is_absolute() && data.is_absolute(),
-        "expected absolute config and data directories"
-    );
+    if !config.is_absolute() || !data.is_absolute() {
+        return Err(ExecutorError::RelativeDirectory);
+    }
     // SAFETY: no runtime or threads have been started.
     unsafe {
         std::env::set_var("NEFOR_CONFIG_DIR", config);
@@ -65,14 +81,11 @@ fn run() -> anyhow::Result<()> {
         )
         .with_ansi(false)
         .with_writer(std::io::stderr)
-        .try_init()
-        .map_err(anyhow::Error::from_boxed)?;
+        .try_init()?;
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
-    let Some(socket) = take_socket()
-        .context("nefor-engine starts this program, with a socket as its standard input")?
-    else {
+    let Some(socket) = take_socket().map_err(ExecutorError::EngineSocket)? else {
         return Ok(());
     };
     runtime.block_on(async {

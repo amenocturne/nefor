@@ -21,7 +21,6 @@ bench = false
 nefor = { path = "../engine" }
 mlua = { workspace = true }
 tokio = { workspace = true }
-anyhow = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber.workspace = true

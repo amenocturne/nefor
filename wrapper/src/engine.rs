@@ -7,7 +7,6 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::Stdio;
 
-use anyhow::{Context, Result};
 use tempfile::TempDir;
 use tokio::net::UnixListener;
 use tokio::process::{Child, Command};
@@ -53,16 +52,27 @@ pub(crate) struct Engine {
     _directory: TempDir,
 }
 
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum StartError {
+    #[error(transparent)]
+    TempDir(io::Error),
+    #[error(transparent)]
+    Bind(io::Error),
+    #[error("launching private engine: {0}")]
+    Spawn(#[source] io::Error),
+}
+
 impl Engine {
     /// Run `command` with a channel and the arguments for the config.
-    pub(crate) fn start(mut command: Command, args: &[OsString]) -> Result<Self> {
+    pub(crate) fn start(mut command: Command, args: &[OsString]) -> Result<Self, StartError> {
         // Not in `TMPDIR`, whose path may be longer than that of a socket can be.
         let directory = tempfile::Builder::new()
             .prefix("nefor-")
             .permissions(Permissions::from_mode(0o700))
-            .tempdir_in("/tmp")?;
+            .tempdir_in("/tmp")
+            .map_err(StartError::TempDir)?;
         let path = directory.path().join("channel");
-        let channel = UnixListener::bind(&path)?;
+        let channel = UnixListener::bind(&path).map_err(StartError::Bind)?;
         let process = command
             .arg("--channel")
             .arg(path)
@@ -72,7 +82,7 @@ impl Engine {
             .process_group(0)
             .kill_on_drop(true)
             .spawn()
-            .context("launching private engine")?;
+            .map_err(StartError::Spawn)?;
         Ok(Self {
             process,
             channel,

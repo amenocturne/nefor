@@ -4,8 +4,8 @@
 use std::io::{self, BufRead as _};
 use std::path::PathBuf;
 
-use anyhow::{ensure, Context as _, Result};
 use serde::{Deserialize, Serialize};
+use thiserror::Error;
 use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader, Lines};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::mpsc;
@@ -51,12 +51,22 @@ impl Drop for SocketFile {
     }
 }
 
+#[derive(Debug, Error)]
+#[error("control socket {path}: {source}")]
+pub(crate) struct SocketError {
+    path: PathBuf,
+    source: io::Error,
+}
+
 impl Controls {
-    pub(super) fn open(options: &ExecOptions) -> Result<Self> {
+    pub(super) fn open(options: &ExecOptions) -> Result<Self, SocketError> {
         if let Some(path) = &options.control_socket {
-            let listener = UnixListener::bind(path);
+            let listener = UnixListener::bind(path).map_err(|source| SocketError {
+                path: path.clone(),
+                source,
+            })?;
             return Ok(Self::Socket {
-                listener: listener.with_context(|| format!("control socket {}", path.display()))?,
+                listener,
                 client: None,
                 _file: SocketFile(path.clone()),
             });
@@ -80,7 +90,7 @@ impl Controls {
     }
 
     /// The next one that is valid.
-    pub(super) async fn next(&mut self) -> Result<Command> {
+    pub(super) async fn next(&mut self) -> io::Result<Command> {
         loop {
             let Some(line) = self.next_line().await? else {
                 return Ok(Command::Attach);
@@ -93,7 +103,7 @@ impl Controls {
     }
 
     /// Or nothing, when somebody has connected.
-    async fn next_line(&mut self) -> Result<Option<String>> {
+    async fn next_line(&mut self) -> io::Result<Option<String>> {
         match self {
             Self::None => {}
             Self::Stdin(lines) => {
@@ -136,10 +146,20 @@ impl Controls {
     }
 }
 
-fn parse(line: &str) -> Result<Control> {
+#[derive(Debug, Error)]
+enum ParseError {
+    #[error(transparent)]
+    Json(#[from] serde_json::Error),
+    #[error("empty text")]
+    EmptyText,
+}
+
+fn parse(line: &str) -> Result<Control, ParseError> {
     let control = serde_json::from_str(line)?;
     if let Control::Prompt { text } | Control::Steer { text } = &control {
-        ensure!(!text.trim().is_empty(), "empty text");
+        if text.trim().is_empty() {
+            return Err(ParseError::EmptyText);
+        }
     }
     Ok(control)
 }

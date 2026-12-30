@@ -10,12 +10,26 @@ use std::path::Path;
 use std::pin::pin;
 use std::process::{ExitCode, ExitStatus};
 
-use anyhow::{Context, Result};
-
-use self::relay::{relay, Terminal};
+use self::relay::{relay, RelayError, Terminal};
 use crate::args::Launch;
-use crate::engine::{kill, terminate, Engine, Programs, Stops};
+use crate::engine::{kill, terminate, Engine, Programs, StartError, Stops};
 use crate::log;
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum SessionError {
+    #[error(transparent)]
+    Start(#[from] StartError),
+    #[error(transparent)]
+    Log(#[from] log::LogError),
+    #[error(transparent)]
+    Io(#[from] io::Error),
+    #[error("relaying private channel: {0}")]
+    Accept(#[source] io::Error),
+    #[error("relaying private channel: {0}")]
+    Relay(#[source] RelayError),
+    #[error(transparent)]
+    Close(RelayError),
+}
 
 /// Returns the exit status of the last engine. All of them write their trouble into `log`, or on
 /// stderr without it.
@@ -24,7 +38,7 @@ pub(crate) async fn run(
     programs: &Programs,
     log: Option<&Path>,
     mut stops: Stops,
-) -> Result<ExitCode> {
+) -> Result<ExitCode, SessionError> {
     // It opens when a config connects.
     let mut terminal = None;
     let ended = run_engines(launch, programs, log, &mut stops, &mut terminal).await;
@@ -35,7 +49,7 @@ pub(crate) async fn run(
     };
     let (status, log_start) = ended?;
     if status.success() {
-        closed?;
+        closed.map_err(SessionError::Close)?;
     } else if let Some(log) = log {
         let path = log.display();
         eprintln!("nefor: engine exited with {status}; see {path} for details");
@@ -65,7 +79,7 @@ async fn run_engines(
     log: Option<&Path>,
     stops: &mut Stops,
     terminal: &mut Option<Terminal>,
-) -> Result<(ExitStatus, u64)> {
+) -> Result<(ExitStatus, u64), SessionError> {
     let mut args = launch.argv.clone();
     let mut request_id = None;
     loop {
@@ -83,16 +97,22 @@ async fn run_engines(
         let mut was_stopped = false;
         let status = {
             let mut relay = pin!(async {
-                let (config, _) = engine.channel.accept().await?;
+                let (config, _) = engine
+                    .channel
+                    .accept()
+                    .await
+                    .map_err(SessionError::Accept)?;
                 let terminal = terminal.get_or_insert_with(Terminal::open);
-                relay(config, terminal, &mut next).await
+                relay(config, terminal, &mut next)
+                    .await
+                    .map_err(SessionError::Relay)
             });
             let mut is_connected = true;
             loop {
                 tokio::select! {
                     biased;
                     end = &mut relay, if is_connected => {
-                        end.context("relaying private channel")?;
+                        end?;
                         is_connected = false;
                     }
                     status = engine.process.wait() => break status?,

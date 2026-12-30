@@ -8,14 +8,36 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{absolute, Path, PathBuf};
 use std::process::ExitCode;
 
-use anyhow::{ensure, Context, Result};
+use thiserror::Error;
 
 use crate::args::{self, Frontend, Launch};
 use crate::engine::{Programs, Stops};
 use crate::{exec, log, sessions};
 
+#[derive(Debug, Error)]
+#[error(transparent)]
+pub struct LaunchError(#[from] Failure);
+
+#[derive(Debug, Error)]
+enum Failure {
+    #[error(transparent)]
+    Io(#[from] io::Error),
+    #[error("missing or non-executable {path}; nefor needs its sibling {name}")]
+    MissingProgram { path: PathBuf, name: &'static str },
+    #[error(transparent)]
+    Log(#[from] log::LogError),
+    #[error(transparent)]
+    Session(#[from] sessions::SessionError),
+    #[error(transparent)]
+    Exec(#[from] exec::ExecError),
+}
+
 /// Run `nefor` with the arguments of this process.
-pub fn launch() -> Result<ExitCode> {
+pub fn launch() -> Result<ExitCode, LaunchError> {
+    try_launch().map_err(LaunchError::from)
+}
+
+fn try_launch() -> Result<ExitCode, Failure> {
     let launch = match args::parse(env::args_os().skip(1)) {
         Ok(launch) => launch,
         // Help and the version come this way too.
@@ -27,12 +49,14 @@ pub fn launch() -> Result<ExitCode> {
     if let Some(directory) = &launch.cd {
         if let Err(error) = env::set_current_dir(directory) {
             let directory = directory.display();
-            return usage_error(format!("cannot change directory to {directory}: {error}"));
+            return Ok(usage_error(format_args!(
+                "cannot change directory to {directory}: {error}"
+            )));
         }
     }
     let (config, data) = match directories(&launch) {
         Ok(directories) => directories,
-        Err(error) => return usage_error(format!("{error:#}")),
+        Err(error) => return Ok(usage_error(error)),
     };
     let programs = programs(config, data)?;
     close_on_exec()?;
@@ -42,56 +66,85 @@ pub fn launch() -> Result<ExitCode> {
     tokio::task::LocalSet::new().block_on(&runtime, run(&launch, &programs))
 }
 
-async fn run(launch: &Launch, programs: &Programs) -> Result<ExitCode> {
+async fn run(launch: &Launch, programs: &Programs) -> Result<ExitCode, Failure> {
     // Before a control socket is made, so that a signal doesn't leave it behind.
     let stops = Stops::from_signals()?;
     match &launch.frontend {
         Frontend::Tui => {
             let log = log::choose(launch.log_file.as_deref(), &programs.data)?;
             log::write_diagnostics(log.as_deref())?;
-            sessions::run(launch, programs, log.as_deref(), stops).await
+            sessions::run(launch, programs, log.as_deref(), stops)
+                .await
+                .map_err(Failure::from)
         }
-        Frontend::Prepare => sessions::run(launch, programs, None, stops).await,
+        Frontend::Prepare => sessions::run(launch, programs, None, stops)
+            .await
+            .map_err(Failure::from),
         Frontend::Exec(options) => match exec::prepare(options) {
-            Ok(controls) => exec::run(launch, programs, options, controls, stops).await,
-            Err(error) => usage_error(format!("{error:#}")),
+            Ok(controls) => exec::run(launch, programs, options, controls, stops)
+                .await
+                .map_err(Failure::from),
+            Err(error) => Ok(usage_error(error)),
         },
     }
 }
 
-fn usage_error(message: String) -> Result<ExitCode> {
+fn usage_error(message: impl std::fmt::Display) -> ExitCode {
     eprintln!("nefor: {message}");
-    Ok(ExitCode::from(2))
+    ExitCode::from(2)
 }
 
-/// Of the config, and of the data.
-fn directories(launch: &Launch) -> Result<(PathBuf, PathBuf)> {
+#[derive(Debug, Error)]
+enum DirectoryError {
+    #[error("cannot resolve a default directory without HOME")]
+    MissingHome,
+    #[error(
+        "no init.lua found at {0}. Set NEFOR_CONFIG_DIR or pass --config <DIR> pointing at a \
+         directory that contains init.lua. See README for install instructions."
+    )]
+    MissingInit(PathBuf),
+    #[error("resolving config directory {path}: {source}")]
+    ResolveConfig { path: PathBuf, source: io::Error },
+    #[error("creating data directory {path}: {source}")]
+    CreateData { path: PathBuf, source: io::Error },
+    #[error(transparent)]
+    Io(#[from] io::Error),
+}
+
+fn directories(launch: &Launch) -> Result<(PathBuf, PathBuf), DirectoryError> {
     let flag = launch.config.as_deref();
     let config = directory(flag, "NEFOR_CONFIG_DIR", "XDG_CONFIG_HOME", ".config")?;
     let init = config.join("init.lua");
-    ensure!(
-        init.is_file(),
-        "no init.lua found at {}. Set NEFOR_CONFIG_DIR or pass --config <DIR> pointing at a \
-         directory that contains init.lua. See README for install instructions.",
-        init.display()
-    );
+    if !init.is_file() {
+        return Err(DirectoryError::MissingInit(init));
+    }
     let config = config
         .canonicalize()
-        .with_context(|| format!("resolving config directory {}", config.display()))?;
+        .map_err(|source| DirectoryError::ResolveConfig {
+            path: config,
+            source,
+        })?;
 
     let flag = launch.data_dir.as_deref();
     let data = directory(flag, "NEFOR_DATA_DIR", "XDG_DATA_HOME", ".local/share")?;
-    fs::create_dir_all(&data)
-        .with_context(|| format!("creating data directory {}", data.display()))?;
+    fs::create_dir_all(&data).map_err(|source| DirectoryError::CreateData {
+        path: data.clone(),
+        source,
+    })?;
     Ok((config, data.canonicalize()?))
 }
 
-fn directory(flag: Option<&Path>, own: &str, xdg: &str, in_home: &str) -> Result<PathBuf> {
+fn directory(
+    flag: Option<&Path>,
+    own: &str,
+    xdg: &str,
+    in_home: &str,
+) -> Result<PathBuf, DirectoryError> {
     let path = match flag.map(PathBuf::from).or_else(|| path_from_env(own)) {
         Some(path) => path,
         None => path_from_env(xdg)
             .or_else(|| Some(path_from_env("HOME")?.join(in_home)))
-            .context("cannot resolve a default directory without HOME")?
+            .ok_or(DirectoryError::MissingHome)?
             .join("nefor"),
     };
     Ok(absolute(path)?)
@@ -103,15 +156,13 @@ fn path_from_env(name: &str) -> Option<PathBuf> {
 }
 
 /// The engine and the Lua executor are installed beside `nefor` itself.
-fn programs(config: PathBuf, data: PathBuf) -> Result<Programs> {
+fn programs(config: PathBuf, data: PathBuf) -> Result<Programs, Failure> {
     let nefor = env::current_exe()?.canonicalize()?;
-    let beside = |name: &str| -> Result<PathBuf> {
+    let beside = |name: &'static str| -> Result<PathBuf, Failure> {
         let path = nefor.with_file_name(name);
-        ensure!(
-            fs::metadata(&path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0),
-            "missing or non-executable {}; nefor needs its sibling {name}",
-            path.display()
-        );
+        if !fs::metadata(&path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0) {
+            return Err(Failure::MissingProgram { path, name });
+        }
         Ok(path.canonicalize()?)
     };
     Ok(Programs {

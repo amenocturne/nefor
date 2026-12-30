@@ -14,4 +14,4 @@ mod launch;
 mod log;
 mod sessions;
 
-pub use launch::launch;
+pub use launch::{launch, LaunchError};

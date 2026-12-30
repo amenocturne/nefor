@@ -1438,7 +1438,6 @@ checksum = "27b02d87554356db9e9a873add8782d4ea6e3e58ea071a9adb9a2e8ddb884a8b"
 name = "nefor"
 version = "0.4.0"
 dependencies = [
- "anyhow",
  "futures",
  "libc",
  "serde",
@@ -1455,7 +1454,6 @@ dependencies = [
 name = "nefor-lua-executor"
 version = "0.4.0"
 dependencies = [
- "anyhow",
  "libc",
  "mag",
  "mlua",
@@ -1511,7 +1509,6 @@ dependencies = [
 name = "nefor-wrapper"
 version = "0.4.0"
 dependencies = [
- "anyhow",
  "clap",
  "libc",
  "mlua",
@@ -1519,6 +1516,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "thiserror 2.0.18",
  "tokio",
  "tracing",
  "tracing-subscriber",
