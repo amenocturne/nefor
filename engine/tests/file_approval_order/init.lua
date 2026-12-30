@@ -1,3 +1,9 @@
+-- Injected by oracle.rs.
+---@type string
+local CASE = rawget(_G, "CASE")
+---@type string
+local DIR = rawget(_G, "DIR")
+
 local root = ROOT
 package.path = table.concat({ root .. "/examples/nefor-agent/?.lua",
   root .. "/plugins/basic-tools/lua/?/init.lua",

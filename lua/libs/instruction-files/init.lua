@@ -122,6 +122,7 @@ end
 function M.new(opts)
   local agents = {}   -- by principal: the files it has `read`, and what it was `reminded` of
   local contexts = {} -- which folders the calls of a tool use, by its name
+  ---@type fun(principal: string, kind: 'read'|'reminder', path: string, scope?: string)
   local on_learned = opts.on_learned or function() end
   local instructions = {}
 

@@ -2,6 +2,9 @@
 --
 -- The Rust side holds the manifest back until the workflow of the agent has ended. What was asked
 -- of MAG meanwhile is answered in its order. Everything goes to `result.json`.
+---@type string
+local DIR = rawget(_G, "DIR")
+
 local example = ROOT .. "/examples/nefor-agent"
 package.path = table.concat({ example .. "/?.lua", example .. "/?/init.lua",
   ROOT .. "/plugins/mock/lua/?/init.lua",

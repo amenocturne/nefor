@@ -1,3 +1,9 @@
+-- Injected by oracle.rs.
+---@type string
+local CASE = rawget(_G, "CASE")
+---@type string
+local DIR = rawget(_G, "DIR")
+
 local mock = require("mock")
 local round = 0
 
