@@ -14,3 +14,4 @@ rust:
 # Format every Rust file with rustfmt, every markdown file with prettier.
 all: rust
     bunx prettier@latest --write '**/*.md'
+    "{{just_executable()}}" agents

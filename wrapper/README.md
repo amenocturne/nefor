@@ -26,3 +26,10 @@ On exec shutdown, Lua settles work and waits for the matching journal flush.
 The frontend acknowledges `flushed` with `flush_received` so Lua knows the
 last queued writes reached the frontend before stopping the engine. A turn
 completion alone is not evidence of a clean exit.
+
+## Principles
+
+**Keep display and CLI plumbing separate from config policy.** `wrapper/` owns
+the `nefor` command line, session lifecycle, sockets, logs and terminal
+rendering—never what a config chooses to show, how an agent behaves or any
+application-specific workflow rules.

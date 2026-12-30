@@ -25,11 +25,22 @@ flows *names:
     bun --no-env-file tests/rust-tests.ts build
     $isolated bun --no-env-file tests/flows/run.ts "$@"
 
-# Check the instructions seen by agents without rewriting them.
+# Check all generated AGENTS.md files without rewriting them.
 agents:
     #!/usr/bin/env bash
-    set -eo pipefail
-    "{{just_executable()}}" _agent-instructions | diff -u AGENTS.md - || {
+    set -euo pipefail
+    failed=0
+    check() {
+        local target="$1"; shift
+        if ! "$@" | diff -u "$target" -; then
+            failed=1
+        fi
+    }
+    check AGENTS.md "{{just_executable()}}" _root-agent-instructions
+    while IFS= read -r dir; do
+        check "$dir/AGENTS.md" "{{just_executable()}}" _dir-agent-instructions "$dir"
+    done < <("{{just_executable()}}" _agent-dirs)
+    if [ "$failed" -ne 0 ]; then
         echo 'Check the instruction sources and run just agents.' >&2
         exit 1
-    }
+    fi

@@ -27,3 +27,23 @@ client when the client ends. The other programs then see their stdin end.
 The client writes to the stdout and stderr of the engine itself, and the
 engine logs to stderr. The wrapper `nefor` sends stderr to a file while the
 terminal is in use.
+
+## Principles
+
+**Protect the engine.** The engine runs processes, carries lines and orders the
+bus; it knows nothing about the application being built. Follow the placement
+ladder before changing anything here:
+
+1. the config that needs it,
+2. a Lua library, when more than one config shares the mechanism,
+3. a plugin, when it needs a separate program or standalone unit,
+4. the executor, for host, OS or codec capabilities Lua lacks,
+5. the engine, only when no ordinary component can provide the general mechanism
+   with equal authority.
+
+Design any engine change explicitly before editing code. Identify the missing
+general mechanism and explain why no ordinary component can provide it. Speed,
+convenience and use by every current example are not sufficient reasons.
+
+Could a program with no concept of a chat, a model or a tool use the engine
+unchanged?

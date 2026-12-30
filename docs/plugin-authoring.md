@@ -85,9 +85,10 @@ require("core.actor").spawn(shouter)
 Begin the kinds of your messages with the name of the plugin, so that they can't be confused
 with somebody else's.
 
-Two programs here, `mag` and `tool-gate`, get whole bus messages instead of requests, as
-`{"from", "body"}`, and answer with bodies that their actor publishes. That saves
-translating when nearly every message of the program is one of the bus.
+Keep each plugin's vocabulary independent and translate at the boundary in Lua (see
+[plugin principles](../plugins/README.md#principles)). Existing plugins `mag` and
+`tool-gate` still pass whole bus messages `{"from", "body"}` directly—treat that as
+legacy behavior pending refactor, not a pattern to copy.
 
 ## Shipping it
 

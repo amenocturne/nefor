@@ -1,11 +1,12 @@
 # Development commands
 
-`just agents` rebuilds `AGENTS.md` from [the Zen](zen.md), [working instructions](agent-instructions.md),
-[general principles](principles/general.md) and [development conventions](development.md).
-Commit the result alongside source edits. `just check agents` detects drift.
+`just agents` rebuilds root `AGENTS.md` (from [the Zen](zen.md), [working instructions](agent-instructions.md),
+[design principles](principles.md) and [development conventions](development.md)) and each directory's
+`AGENTS.md` (from the `## Principles` section of its `README.md`). Commit the result alongside source edits.
+`just check agents` detects drift.
 
 - `just run-example <example>` — build this checkout and run `examples/<example>` with it (debug build), for example `01-room` or `nefor-agent`. Sets `NEFOR_DEV_DIR`, so the example agent installs nefor from this checkout.
-- `just check default` — formatting, clippy with warnings as errors (as in CI), selene Lua lint and `just test default`; the ordinary scoped pre-commit check.
+- `just check default` — `just check static` and `just test default`; the ordinary scoped pre-commit check.
 - `just check static` — check generated instructions, formatting, lints and the engine boundary of `just check default`; together with `just test default` it covers all of it.
 - `just test default` — every quick Rust test, the same ones as bare `cargo test --workspace`, plus the checks that are not Cargo targets. The pre-push hook runs it.
 - `just test rust NAME...` — some Rust tests, such as `just test rust liveness openai/program`; arguments for them follow `--`.
@@ -27,7 +28,7 @@ for full debugger information, use `CARGO_PROFILE_DEV_DEBUG=2`.
 
 ## Versioning
 
-Follow the [compatibility rule](principles/general.md).
+Follow the [compatibility rule](principles.md).
 Describe breaking changes and what to use instead in the changelog.
 
 Keep the workspace version in `Cargo.toml` at the last published release, currently `0.4.0`, while developing. Identify unreleased work by its Git commit; do not assign the next release version to work in progress.

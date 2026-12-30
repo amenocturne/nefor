@@ -1,4 +1,4 @@
-# What a file defines at its top level doesn't change (docs/development.md, "Lua style").
+# What a file defines at its top level doesn't change (docs/development.md, "Lua").
 #
 # Two variables of the same name can't be mixed up here: selene's `shadowing` lint, which
 # runs next to this one, doesn't let a function reuse the name of a file's variable.

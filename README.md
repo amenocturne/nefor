@@ -72,8 +72,8 @@ To use the agent:
 
 To change nefor:
 
-- [The Zen of Nefor](docs/zen.md) and [design principles](docs/principles/general.md): what belongs in nefor, and where.
-- [Runtime](docs/principles/runtime.md), [plugins](docs/principles/plugins.md) and [configuration](docs/principles/configuration.md): design choices specific to each.
+- [The Zen of Nefor](docs/zen.md) and [design principles](docs/principles.md): shared rules across the codebase.
+- Component-specific principles live beside the code in [engine](engine/README.md#principles), [executor](executor/README.md#principles), [wrapper](wrapper/README.md#principles), [lua](lua/README.md#principles), [plugins](plugins/README.md#principles) and [examples](examples/README.md#principles).
 - [Developing Nefor](docs/development.md) and [commands](docs/commands.md): conventions, checks and releases.
 - [Architecture](docs/architecture.md): the parts and the way through them.
 - [The bus and its processes](docs/protocol.md): what the engine promises.

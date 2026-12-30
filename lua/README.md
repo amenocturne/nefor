@@ -71,3 +71,19 @@ An agent and its workflows:
 What isn't listed are helpers of these.
 
 [`meta/nefor.lua`](meta/nefor.lua) describes the `nefor` table, for editors and people.
+
+## Principles
+
+**Keep the libraries optional.** A config can use a shipped library, replace
+part of it or work directly with processes and messages. Shipping an
+implementation gives it no special access. Depend on declared behavior, never
+an implementation's identity or private state. A replacement need not use the
+same technology to do the same job.
+
+**Provide mechanisms, not product decisions.** Libraries take choices, settings
+and dependencies as arguments rather than hiding defaults or holding module-wide
+state.
+
+**Separate replay from action.** When a library supports session replay, past
+messages rebuild local knowledge only; only live work may cause new external
+effects, and accumulated state is released when the work it describes ends.

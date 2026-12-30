@@ -30,7 +30,7 @@ Could another config use the plugin on its own? The [mock provider](../plugins/m
 streams any answer a Lua function gives it. The [example](../examples/nefor-agent/mock-provider/init.lua)
 decides what that answer is. For a plugin with a program, a second question is whether
 you could use that program from a shell.
-The [design principles](principles/general.md) explain why.
+The [plugin principles](../plugins/README.md#principles) and [general principles](principles.md) explain why.
 
 ## A prompt and its answer
 
