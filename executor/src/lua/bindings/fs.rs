@@ -3,7 +3,7 @@
 //! the value, or nil and the reason.
 
 use std::{
-    ffi::{CString, OsStr},
+    ffi::OsStr,
     fs,
     io::{self, Write},
     os::unix::{ffi::OsStrExt, fs::PermissionsExt},
@@ -104,11 +104,7 @@ pub(super) fn true_or_reason(result: io::Result<()>) -> Result<bool, String> {
 }
 
 fn is_executable(path: &Path) -> bool {
-    let Ok(name) = CString::new(path.as_os_str().as_bytes()) else {
-        return false;
-    };
-    // SAFETY: the name is a valid string that ends with a zero.
-    path.is_file() && unsafe { libc::access(name.as_ptr(), libc::X_OK) } == 0
+    path.is_file() && rustix::fs::access(path, rustix::fs::Access::EXEC_OK).is_ok()
 }
 
 /// Fails for a path that is missing or not UTF-8, so that a list of allowed

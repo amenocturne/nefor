@@ -2,13 +2,7 @@
 //! run the `init.lua` of that folder. It finds the arguments in
 //! `nefor.runtime.argv`.
 
-use std::{
-    error::Error,
-    fs::File,
-    io,
-    os::fd::{AsFd, AsRawFd},
-    path::Path,
-};
+use std::{error::Error, fs::File, io, os::fd::AsFd, path::Path};
 
 use nefor_lua_executor::{paths::DataDir, ConfigError, RunError};
 use tokio::net::UnixStream;
@@ -115,9 +109,6 @@ fn take_socket() -> io::Result<Option<std::os::unix::net::UnixStream>> {
     };
     socket.set_nonblocking(true)?;
     let null = File::open("/dev/null")?;
-    // SAFETY: both descriptors are open.
-    if unsafe { libc::dup2(null.as_raw_fd(), libc::STDIN_FILENO) } == -1 {
-        return Err(io::Error::last_os_error());
-    }
+    rustix::stdio::dup2_stdin(null)?;
     Ok(Some(socket))
 }

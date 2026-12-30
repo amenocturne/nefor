@@ -7,12 +7,11 @@
 use std::ffi::{CString, OsStr};
 use std::fs::{self, File, Metadata};
 use std::io::{self, ErrorKind, Read, Seek, Write as _};
-use std::mem::MaybeUninit;
-use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 
+use rustix::fs::{openat, statat, AtFlags, FileType, Mode, OFlags};
 use serde_json::Value;
 
 use crate::error::ToolError;
@@ -20,9 +19,9 @@ use crate::write::{bad_args, check_edited, Write};
 
 /// For opening a file only to know which one it is.
 #[cfg(target_os = "macos")]
-const HOLD: libc::c_int = libc::O_EVTONLY;
+const HOLD: OFlags = OFlags::from_bits_retain(libc::O_EVTONLY as u32);
 #[cfg(target_os = "linux")]
-const HOLD: libc::c_int = libc::O_PATH;
+const HOLD: OFlags = OFlags::PATH;
 
 pub(crate) struct PreparedWrite {
     /// As the call has it.
@@ -207,9 +206,9 @@ impl Target {
         let parent = &self.parent.file;
         let name = file_name(&self.resolved)?;
         match &self.file {
-            None => open_at(parent, name, libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL),
-            Some(file) if to_read => open_regular(parent, name, libc::O_RDWR, file.identity),
-            Some(file) => open_regular(parent, name, libc::O_WRONLY, file.identity),
+            None => open_at(parent, name, OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL),
+            Some(file) if to_read => open_regular(parent, name, OFlags::RDWR, file.identity),
+            Some(file) => open_regular(parent, name, OFlags::WRONLY, file.identity),
         }
     }
 }
@@ -217,11 +216,11 @@ impl Target {
 fn open_regular(
     folder: &File,
     name: &OsStr,
-    access: libc::c_int,
+    access: OFlags,
     expected: Identity,
 ) -> io::Result<File> {
     // Opening what has become a pipe or a terminal must do nothing.
-    let file = open_at(folder, name, access | libc::O_NONBLOCK | libc::O_NOCTTY)?;
+    let file = open_at(folder, name, access | OFlags::NONBLOCK | OFlags::NOCTTY)?;
     let opened = file.metadata()?;
     if !opened.is_file() || identity(&opened) != expected {
         return Err(changed());
@@ -248,43 +247,23 @@ fn open_parent(resolved: &Path) -> io::Result<File> {
         let Component::Normal(name) = component else {
             return Err(changed());
         };
-        folder = open_at(&folder, name, HOLD | libc::O_DIRECTORY)?;
+        folder = open_at(&folder, name, HOLD | OFlags::DIRECTORY)?;
     }
     Ok(folder)
 }
 
 /// `name` is one component. A link is an error.
-fn open_at(folder: &File, name: &OsStr, flags: libc::c_int) -> io::Result<File> {
+fn open_at(folder: &File, name: &OsStr, flags: OFlags) -> io::Result<File> {
     let name = CString::new(name.as_bytes())?;
-    let flags = flags | libc::O_NOFOLLOW | libc::O_CLOEXEC;
-    let mode: libc::c_int = 0o666;
-    // SAFETY: the folder is open, and the name ends with a NUL.
-    let file = unsafe { libc::openat(folder.as_raw_fd(), name.as_ptr(), flags, mode) };
-    if file < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    // SAFETY: the file has just been opened, and nobody else has it.
-    Ok(unsafe { File::from_raw_fd(file) })
+    let flags = flags | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let mode = Mode::from_raw_mode(0o666);
+    Ok(File::from(openat(folder, name.as_c_str(), flags, mode)?))
 }
 
 fn is_regular_entry(folder: &File, name: &OsStr) -> io::Result<bool> {
     let name = CString::new(name.as_bytes())?;
-    let mut entry = MaybeUninit::<libc::stat>::uninit();
-    // SAFETY: the folder is open, the name ends with a NUL, and there is room for the entry.
-    let status = unsafe {
-        libc::fstatat(
-            folder.as_raw_fd(),
-            name.as_ptr(),
-            entry.as_mut_ptr(),
-            libc::AT_SYMLINK_NOFOLLOW,
-        )
-    };
-    if status != 0 {
-        return Err(io::Error::last_os_error());
-    }
-    // SAFETY: the call has succeeded.
-    let mode = unsafe { entry.assume_init() }.st_mode;
-    Ok(mode & libc::S_IFMT == libc::S_IFREG)
+    let entry = statat(folder, name.as_c_str(), AtFlags::SYMLINK_NOFOLLOW)?;
+    Ok(FileType::from_raw_mode(entry.st_mode) == FileType::RegularFile)
 }
 
 #[cfg(test)]

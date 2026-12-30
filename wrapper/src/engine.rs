@@ -7,6 +7,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::Stdio;
 
+use rustix::process::{kill_process, kill_process_group, Pid, Signal};
 use tempfile::TempDir;
 use tokio::net::UnixListener;
 use tokio::process::{Child, Command};
@@ -93,24 +94,17 @@ impl Engine {
 
 /// Ask the engine to end.
 pub(crate) fn terminate(engine: &Child) {
-    if let Some(number) = engine.id() {
-        send_signal(number as libc::pid_t, libc::SIGTERM);
+    if let Some(pid) = engine.id().and_then(|id| Pid::from_raw(id as i32)) {
+        let _ = kill_process(pid, Signal::TERM);
     }
 }
 
-/// End the engine and all it has started at once.
+/// End the engine and its process group at once.
 pub(crate) fn kill(engine: &Child) {
-    if let Some(number) = engine.id() {
+    if let Some(pid) = engine.id().and_then(|id| Pid::from_raw(id as i32)) {
         // It leads a process group, which has the same number.
-        send_signal(-(number as libc::pid_t), libc::SIGKILL);
+        let _ = kill_process_group(pid, Signal::KILL);
     }
-}
-
-/// It is no failure if nobody is left to get it.
-fn send_signal(target: libc::pid_t, signal: libc::c_int) {
-    // SAFETY: an engine has a number only until it was waited for, and no other process can get
-    // the same one before.
-    unsafe { libc::kill(target, signal) };
 }
 
 /// Signals that ask `nefor` to end, as the exit status that each asks for. The first one ends the

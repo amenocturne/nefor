@@ -1,7 +1,7 @@
 //! What a command prints: all of it for the result, and what is new for those who watch.
 
 use std::io;
-use std::os::fd::AsRawFd;
+use std::os::fd::AsFd;
 use std::time::Duration;
 
 use tokio::io::{AsyncRead, AsyncReadExt};
@@ -19,7 +19,7 @@ const LIVE_BYTES: usize = 16 * 1024;
 /// says. Others that it has started can go on printing there, and nobody reads that. Gives the
 /// text for the result: all of it, or its start and its end if it has more than `most` bytes.
 pub(crate) async fn follow(
-    pipe: Option<impl AsyncRead + AsRawFd + Unpin>,
+    pipe: Option<impl AsyncRead + AsFd + Unpin>,
     name: &str,
     call: &Call,
     most: usize,
@@ -46,7 +46,7 @@ pub(crate) async fn follow(
             _ = ticks.tick() => live.report(name, call),
             _ = ended.changed() => {
                 let mut rest = Vec::new();
-                let size = unread(&pipe)?;
+                let size = rustix::io::ioctl_fionread(&pipe)?;
                 pipe.take(size).read_to_end(&mut rest).await?;
                 kept.push(&rest);
                 live.push(&rest);
@@ -59,17 +59,6 @@ pub(crate) async fn follow(
         call.stream(name, text(&live.unfinished), 0);
     }
     Ok(kept.into_text())
-}
-
-/// How many bytes are in the pipe now.
-fn unread(pipe: &impl AsRawFd) -> io::Result<u64> {
-    let mut size: libc::c_int = 0;
-    // SAFETY: the pipe is open, and the call writes one number to where `size` is.
-    let status = unsafe { libc::ioctl(pipe.as_raw_fd(), libc::FIONREAD, &mut size) };
-    if status < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(size as u64)
 }
 
 fn text(bytes: &[u8]) -> String {

@@ -8,6 +8,7 @@ use std::{
 };
 
 use futures::{future::BoxFuture, FutureExt};
+use rustix::process::{kill_process_group, Pid, Signal};
 use tokio::{
     net::UnixStream,
     process::{Child, ChildStderr, ChildStdin, ChildStdout, Command},
@@ -35,15 +36,11 @@ pub(crate) struct Program {
     pub(crate) exit: Exit,
 }
 
-pub(crate) struct ProcessGroup(libc::pid_t);
+pub(crate) struct ProcessGroup(Pid);
 
 impl ProcessGroup {
     pub(crate) fn kill(&self) -> io::Result<()> {
-        // SAFETY: killpg takes no pointers.
-        if unsafe { libc::killpg(self.0, libc::SIGKILL) } == -1 {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(())
+        kill_process_group(self.0, Signal::KILL).map_err(Into::into)
     }
 }
 
@@ -77,7 +74,12 @@ pub(crate) fn start_program(name: &ProcessName, command: &[String]) -> Result<Pr
             stdin: child.stdin.take().ok_or_else(missing)?,
             stdout: child.stdout.take().ok_or_else(missing)?,
             stderr: child.stderr.take().ok_or_else(missing)?,
-            group: ProcessGroup(child.id().ok_or_else(missing)? as libc::pid_t),
+            group: ProcessGroup(
+                child
+                    .id()
+                    .and_then(|id| Pid::from_raw(id as i32))
+                    .ok_or_else(|| io::Error::other("missing process ID"))?,
+            ),
             exit: wait(child),
         })
     };

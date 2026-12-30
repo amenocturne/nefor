@@ -7,6 +7,7 @@ use std::path::Path;
 use std::process::{ExitStatus, Stdio};
 use std::time::Duration;
 
+use rustix::process::{kill_process_group, Pid, Signal};
 use serde_json::{json, Map, Value};
 use tokio::process::Child;
 use tokio::sync::{oneshot, watch};
@@ -214,7 +215,7 @@ async fn end_of(
     stopped: impl Future<Output = Stopped>,
     _running: watch::Sender<()>,
 ) -> Result<Ended, ToolError> {
-    let mut group = Group(child.id());
+    let mut group = Group(child.id().and_then(|id| Pid::from_raw(id as i32)));
     let stopped = tokio::select! {
         status = child.wait() => {
             // It has been reaped, so its ID can name another group now.
@@ -249,7 +250,7 @@ fn termination(status: ExitStatus) -> Value {
 
 /// The process group of a command, by the ID of its first process, which must not be reaped
 /// yet: otherwise the ID could name another group.
-struct Group(Option<u32>);
+struct Group(Option<Pid>);
 
 impl Group {
     /// macOS misses a child that is being forked at that moment, so repeat it until nobody is
@@ -266,8 +267,7 @@ impl Group {
         let Some(group) = self.0 else {
             return false;
         };
-        // SAFETY: it only takes numbers.
-        unsafe { libc::killpg(group as libc::pid_t, libc::SIGKILL) == 0 }
+        kill_process_group(group, Signal::KILL).is_ok()
     }
 }
 
