@@ -17,7 +17,7 @@ function T.eq(actual, expected, message)
   end
 end
 
-T.same = dofile(_repo_root .. "/tests/lua/eq.lua") -- the same for tables
+T.same = require("tests.lua.eq") -- the same for tables
 
 function T.has(text, part)
   if type(text) ~= "string" or not text:find(part, 1, true) then

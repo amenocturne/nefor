@@ -56,6 +56,7 @@ pub(crate) fn run(file: &str) {
         package.path = table.concat({
           _repo_root .. "/examples/nefor-agent/?.lua", _repo_root .. "/examples/nefor-agent/?/init.lua",
           _repo_root .. "/lua/?.lua", _repo_root .. "/lua/?/init.lua", package.path,
+          _repo_root .. "/?.lua",
         }, ";")
         local function ignore() end
         nefor.log = { debug = ignore, info = ignore, warn = ignore, error = ignore }

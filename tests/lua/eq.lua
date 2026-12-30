@@ -1,7 +1,7 @@
 -- eq(actual, expected, what): raises an error when two values aren't the same. Tables are
 -- compared by what is in them. `what` begins the message.
 --
---   local eq = dofile(_repo_root .. "/tests/lua/eq.lua")
+--   local eq = require("tests.lua.eq")
 local function show(value)
   return type(value) == "table" and nefor.json.encode(value) or tostring(value)
 end

@@ -8,7 +8,7 @@ local private_bodies = require("libs.private-bodies")
 local action = require("nefor.action_protocol")
 local new_actions = require("libs.actions.actor").new
 ---@type fun(actual: any, expected: any, what?: string|number)
-local eq = dofile(_repo_root .. "/tests/lua/eq.lua")
+local eq = require("tests.lua.eq")
 local json = nefor.json
 
 -- === One bus, with what is on it ===

@@ -1,6 +1,6 @@
 -- When a first request can go, and whom the person hears is missing.
 local readiness = require("libs.startup-readiness")
-local eq = dofile(_repo_root .. "/tests/lua/eq.lua")
+local eq = require("tests.lua.eq")
 
 local hear, give_notice
 nefor.bus = { on_event = function(_, listener) hear = listener end }

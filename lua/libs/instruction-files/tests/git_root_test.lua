@@ -1,5 +1,5 @@
 -- Which repository a folder is in, asked of the real git.
-local eq = dofile(_repo_root .. "/tests/lua/eq.lua")
+local eq = require("tests.lua.eq")
 local git_root = require("libs.instruction-files.git-root")
 local quote = require("nefor.shell").quote
 
