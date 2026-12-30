@@ -1,12 +1,11 @@
 //! MAG, the tool-gate and the providers read `{"from": <sender>, "body":
 //! <message>}` lines and write each message body as its own line, after a
 //! first `{"ready":true}` line.
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value};
 
-/// One input line for a JSON-lines plugin.
-pub(crate) fn line(from: &str, body: Map<String, Value>) -> String {
-    json!({"from": from, "body": body}).to_string()
-}
+#[path = "input.rs"]
+mod input;
+pub(crate) use input::line;
 
 /// The message body of an output line, or `None` for the
 /// `{"ready":true}` line.

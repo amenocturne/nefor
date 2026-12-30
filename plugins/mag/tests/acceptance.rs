@@ -13,11 +13,10 @@ use tokio::process::Child;
 #[path = "support/example_nodes.rs"]
 mod example_nodes;
 
+#[path = "support/input.rs"]
+mod input;
 #[path = "support/nodes_process.rs"]
 mod nodes_process;
-#[path = "support/wire.rs"]
-#[allow(dead_code)]
-mod wire;
 use tokio::time::timeout;
 
 fn binary_path() -> PathBuf {
@@ -80,7 +79,7 @@ async fn send_from(
     from: &str,
     body: Map<String, Value>,
 ) {
-    write_line(stdin, &wire::line(from, body)).await;
+    write_line(stdin, &input::line(from, body)).await;
 }
 
 /// MAG's first line is `{"ready":true}`; nothing is sent back.

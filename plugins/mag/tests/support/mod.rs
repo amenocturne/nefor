@@ -52,6 +52,4 @@ pub(crate) fn require_prepared_binaries(
     binaries
 }
 
-// Each test target uses a different subset of these.
-#[allow(dead_code)]
 pub(crate) mod wire;

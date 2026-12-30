@@ -5,8 +5,6 @@ use serde_json::{Map, Value};
 use std::path::{Path, PathBuf};
 
 pub(crate) struct ExampleNodes {
-    // Not every test looks into it.
-    #[allow(dead_code)]
     pub(crate) lua: Lua,
     receive: Function,
 }
