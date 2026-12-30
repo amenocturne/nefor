@@ -2,7 +2,13 @@
 //! run the `init.lua` of that folder. It finds the arguments in
 //! `nefor.runtime.argv`.
 
-use std::{error::Error, fs::File, io, os::fd::AsFd, path::Path};
+use std::{
+    error::Error,
+    fs::File,
+    io::{self, Write},
+    os::fd::AsFd,
+    path::Path,
+};
 
 use nefor_lua_executor::{paths::DataDir, ConfigError, RunError};
 use tokio::net::UnixStream;
@@ -34,13 +40,13 @@ fn main() {
         Err(ExecutorError::Run(RunError::Config(
             error @ (ConfigError::Unreadable(_) | ConfigError::Raised(_)),
         ))) => {
-            eprintln!("nefor: {error}");
+            let _ = writeln!(io::stderr(), "nefor: {error}");
             CONFIG_MISTAKE
         }
         Err(error) => {
-            eprintln!("Error: {error}");
+            let _ = writeln!(io::stderr(), "Error: {error}");
             if let Some(source) = error.source() {
-                eprintln!("\nCaused by:\n    {source}");
+                let _ = writeln!(io::stderr(), "\nCaused by:\n    {source}");
             }
             1
         }
@@ -74,7 +80,9 @@ fn run() -> Result<(), ExecutorError> {
                 .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("warn")),
         )
         .with_ansi(false)
-        .with_writer(std::io::stderr)
+        .with_writer(io::stderr)
+        // Reporting a failed stderr write back to stderr can panic.
+        .log_internal_errors(false)
         .try_init()?;
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()

@@ -1,6 +1,7 @@
 //! `nefor-engine <command> [arguments]`: run the command as the engine's client.
 
 use std::error::Error;
+use std::io::{self, Write};
 use std::process::ExitCode;
 
 #[derive(Debug, thiserror::Error)]
@@ -19,9 +20,9 @@ fn main() -> ExitCode {
     match run() {
         Ok(code) => std::process::exit(code),
         Err(error) => {
-            eprintln!("Error: {error}");
+            let _ = writeln!(io::stderr(), "Error: {error}");
             if let Some(cause) = error.source() {
-                eprintln!("\nCaused by:\n    {cause}");
+                let _ = writeln!(io::stderr(), "\nCaused by:\n    {cause}");
             }
             ExitCode::FAILURE
         }
@@ -39,7 +40,9 @@ fn run() -> Result<i32, StartupError> {
                 .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("warn")),
         )
         .with_ansi(false)
-        .with_writer(std::io::stderr)
+        .with_writer(io::stderr)
+        // Reporting a failed stderr write back to stderr can panic.
+        .log_internal_errors(false)
         .try_init()?;
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
