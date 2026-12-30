@@ -24,14 +24,21 @@ pub enum ConfigError {
     Lua(#[from] mlua::Error),
 }
 
+fn lua_for_trusted_config() -> Lua {
+    // SAFETY: Exception to the no-unsafe-outside-tests rule: mlua requires
+    // unsafe for `debug` and native module loading. We trust the config and
+    // all code it loads to preserve mlua's registry and userdata invariants
+    // and to follow the Lua C API. This state must not run untrusted code.
+    unsafe { Lua::unsafe_new_with(StdLib::ALL, LuaOptions::default()) }
+}
+
 pub(super) fn new_lua(
     engine: EngineClient,
     data_dir: DataDir,
     argv: &[String],
     callbacks: mpsc::UnboundedSender<Callback>,
 ) -> mlua::Result<Lua> {
-    // SAFETY: a config is trusted. It may load native modules and use `debug`.
-    let lua = unsafe { Lua::unsafe_new_with(StdLib::ALL, LuaOptions::default()) };
+    let lua = lua_for_trusted_config();
     Host::install(&lua, engine);
     let nefor = lua.create_table()?;
     nefor.set("version", env!("NEFOR_VERSION"))?;
