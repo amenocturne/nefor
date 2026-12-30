@@ -8,7 +8,7 @@ unset $(git rev-parse --local-env-vars)
 just check agents
 
 echo "pre-push: running clippy..."
-cargo clippy --workspace --all-targets -- -D warnings
+just lint rust
 
 echo "pre-push: running tests..."
 just test default

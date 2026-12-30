@@ -9,6 +9,7 @@ _help:
 rust:
     cargo clippy --workspace --all-targets --locked -- -D warnings
     cargo clippy --workspace --test '*' --locked -- -D warnings
+    cargo clippy --workspace --lib --bins --locked -- -D warnings -D clippy::unwrap_used -D clippy::expect_used
 
 # ast-grep calls every `ast-grep-ignore` in Lua unused, also those it needs, so that report is off.
 # Lint Lua files with selene and with our own rules in lint/rules.
