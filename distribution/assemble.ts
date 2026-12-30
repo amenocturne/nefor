@@ -36,7 +36,7 @@ export function assemble(repo: string, built: string, folder: string) {
   const share = join(folder, "share/nefor");
   const copy = (from: string, to: string) => cpSync(join(repo, from), join(share, to), {
     recursive: true,
-    filter: path => basename(path) !== "tests",
+    filter: path => !["tests", "AGENTS.md"].includes(basename(path)),
   });
   mkdirSync(join(folder, "bin"), { recursive: true });
   mkdirSync(join(folder, programs), { recursive: true });
