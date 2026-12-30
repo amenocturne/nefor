@@ -20,12 +20,13 @@ end
 -- A provider that has read the conversation, and the lines that its plugin has written.
 local function reader(plugin, bodies)
   local lines = {}
-  nefor.spawn = function()
+  local function spawn()
     return { write = function(_, line)
       lines[#lines + 1] = line
       return true
     end }
   end
+  nefor.spawn = spawn
   local side = agent_side(NAME, require(plugin).start { name = NAME, base_url = "http://unused" }, {})
   for _, body in ipairs(bodies) do
     side.read { origin = "step", payload = json.encode { type = "event", from = "someone", body = body } }
@@ -107,7 +108,8 @@ check("openai", bodies, WHOLE)
 -- When an answer can't be handled because of a bug, its request has failed, unless it was cancelled.
 local function after_a_bug(cancelled)
   local hear, said
-  nefor.engine.send = function(payload) said = json.decode(payload).body end
+  local function record(payload) said = json.decode(payload).body end
+  nefor.engine.send = record
   local client = { stream = function(_, _, on_event)
     hear = on_event
     return { cancel = function() end }

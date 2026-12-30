@@ -36,6 +36,7 @@ assert(problem("Default", agent("writer", "Default"), command, node("publish", "
 
 local found = problem("ReadOnly", node("publish", "release"), agent("writer", "Default"), command,
   agent("reader", "ReadOnly"))
+assert(found)
 has(found, "- node `publish`: it publishes a release (requires Default)")
 has(found, "- node `writer`: the agent's approval policy is wider than its creator's (requires Default)")
 assert(select(2, found:gsub("\n", "")) == 2 and not found:find("the command", 1, true))

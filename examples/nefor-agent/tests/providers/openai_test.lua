@@ -24,9 +24,10 @@ local actor = assert(providers.actors({ entry }, {
   settings = { provider = "other" },
 }))[1]
 
+local published = assert(rawget(_test, "sent"))
 local function said() -- on the bus since the last look
   local bodies = {}
-  for i, sent in ipairs(_test.sent()) do
+  for i, sent in ipairs(published()) do
     assert(sent.from == "lab")
     bodies[i] = sent.body
   end

@@ -170,6 +170,7 @@ local function model_requests(provider)
 
     local context, unavailable = conversation_history.context(provider.histories, body.conversation_id)
     if not context then
+      assert(unavailable, "Missing history error")
       return refuse("provider_history_unavailable", "Provider history is unavailable: " .. unavailable.code)
     end
     local own_tools, no_policy = tool.request_tool_specs(body.tools, registered_tools, body.approval_policy)

@@ -68,17 +68,17 @@ local function screen(answers, clock)
   } }
 end
 assert(display.update(screen({ 'one', 'two' }, '01s'), screen({ 'one', 'two' }, '01s')) == nil)
-local tick = display.update(screen({ 'one', 'two' }, '01s'), screen({ 'one', 'two' }, '02s'))
+local tick = assert(display.update(screen({ 'one', 'two' }, '01s'), screen({ 'one', 'two' }, '02s')))
 assert(tick.kind == 'view' and tick.root.kind == 'row' and #tick.root.children == 2)
 assert(tick.root.children[1].kind == 'kept' and tick.root.children[2].content == '02s')
-local grown = display.update(screen({ 'one', 'two' }, '01s'), screen({ 'one', 'two', 'three' }, '01s'))
+local grown = assert(display.update(screen({ 'one', 'two' }, '01s'), screen({ 'one', 'two', 'three' }, '01s')))
 local list = grown.root.children[1].child.children
 assert(list[1].kind == 'kept' and list[2].kind == 'kept' and list[3].source == 'three')
 assert(grown.root.children[2].kind == 'kept')
-local shrunk = display.update(screen({ 'one', 'two' }, '01s'), screen({ 'one' }, '01s'))
+local shrunk = assert(display.update(screen({ 'one', 'two' }, '01s'), screen({ 'one' }, '01s')))
 assert(#shrunk.root.children[1].child.children == 1)
 -- Added text goes alone only when nothing else changed.
-local both = display.update(screen({ 'one' }, '01s'), screen({ 'one more' }, '02s'))
+local both = assert(display.update(screen({ 'one' }, '01s'), screen({ 'one more' }, '02s')))
 assert(both.kind == 'view' and both.root.children[1].child.children[1].source == 'one more')
 running.show(events.live)
 running.show(events.next)

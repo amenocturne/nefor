@@ -77,7 +77,7 @@ do -- the list names the replies; a task and the result of a workflow carry what
   reply(asked[1], { output = { text = "content" }, output_path = "a.output" })
   local handle = reply(asked[2], { output = image })[1].outputs[1].value
   assert(handle.results[1].output == nil)
-  local function copy() return nefor.json.decode(nefor.json.encode(handle)) end
+  local function copy() return nefor.json.decode(assert(nefor.json.encode(handle))) end
   assert(outputs.of_task("run", { value = copy() }).value.results[1].output.text == "content")
   assert(outputs.of_task("another", copy()).results[1].output == nil)
   local result = { kind = "mag.run_result", run_id = "run", result = { value = copy() } }

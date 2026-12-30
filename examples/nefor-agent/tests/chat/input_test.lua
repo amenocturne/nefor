@@ -154,12 +154,13 @@ end
 do -- paths, one folder at a time, without what nobody wants to name
   local listed = {}
   local list_dir = nefor.fs.list_dir
-  nefor.fs.list_dir = function(path)
+  local function listing(path)
     listed[#listed + 1] = path
     if path == "./notes/" then return { { name = "other.txt" }, { name = "alpine.txt" }, { name = "alpha.txt" } } end
     return { { name = ".hidden" }, { name = "a.py" }, { name = "node_modules", is_dir = true }, { name = "notes", is_dir = true },
       { name = "two words.md" } }
   end
+  nefor.fs.list_dir = listing
   local chat = T.open()
   local function offered()
     local names = {}
@@ -510,11 +511,12 @@ do -- the sessions to choose from, the last used first, each with its first prom
   save("long", ("😀Ж"):rep(1000))
   save("empty")
   local list_dir = nefor.fs.list_dir
-  nefor.fs.list_dir = function(path)
-    local files = list_dir(path)
+  local function listing(path)
+    local files = assert(list_dir(path))
     for _, file in ipairs(files) do file.modified_at = file.name == "long.jsonl" and 2 or 1 end
     return files
   end
+  nefor.fs.list_dir = listing
   local chat = T.open(nil, { saved_sessions = require("frontend.chat.session_picker").new(root) })
   chat.sends("/resume")
   nefor.fs.list_dir = list_dir

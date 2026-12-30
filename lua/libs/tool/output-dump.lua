@@ -38,7 +38,7 @@ end
 function M.shorten(result, session_id, limits)
   local text = result.output
   if text == nil or image_media.is_image_media(text) then return end
-  if type(text) ~= "string" then text = nefor.json.encode(text) end
+  if type(text) ~= "string" then text = assert(nefor.json.encode(text)) end
   if #text <= limits.result_bytes then return end
   local path, err = M.save(session_id or "_unscoped", result.id, text)
   if not path then

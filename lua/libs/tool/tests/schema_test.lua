@@ -20,7 +20,7 @@ for problem, property in pairs { -- a schema that a provider wouldn't take, or t
   [".pattern is not supported"] = '{"type":"string","pattern":"(?=x)"}',
 } do
   local ok, err = schema.check { type = "object", properties = { a = json.decode(property) } }
-  assert(not ok and err:find(problem, 1, true), problem .. ": " .. tostring(err))
+  assert(not ok and err and err:find(problem, 1, true), problem .. ": " .. tostring(err))
 end
 for problem, parameters in pairs {
   ["parameters.type must be \"object\""] = '{"type":"string"}',
@@ -30,7 +30,7 @@ for problem, parameters in pairs {
   ["properties must be an object"] = '{"type":"object","properties":[]}',
 } do
   local ok, err = schema.check(json.decode(parameters))
-  assert(not ok and err:find(problem, 1, true), problem .. ": " .. tostring(err))
+  assert(not ok and err and err:find(problem, 1, true), problem .. ": " .. tostring(err))
 end
 
 local parameters = json.decode [[{ "type": "object", "required": ["file"], "properties": {

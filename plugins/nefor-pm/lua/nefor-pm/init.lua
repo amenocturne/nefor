@@ -29,7 +29,7 @@ end
 local function run(command, folder)
   local result, err = nefor.engine.exec(command, { cwd = folder })
   if err then return nil, "This failed: " .. table.concat(command, " ") .. "\n" .. err end
-  return result.stdout
+  return assert(result).stdout
 end
 
 local function clone(url, ref, folder)
@@ -67,7 +67,7 @@ end
 
 local function prepare(plugin)
   local checkout, err = get_checkout(plugin)
-  if err then return nil, err end
+  if not checkout then return nil, err end
   local folder = plugin.folder and checkout .. "/" .. plugin.folder or checkout
   if not fs.is_dir(folder) then return nil, "There is no folder " .. folder end
 

@@ -1,6 +1,7 @@
 -- The chat of a session with a thousand turns. An entry of the transcript is found and changed
 -- without looking at the others, so the work for a turn doesn't grow with the session.
 local T = dofile(_repo_root .. "/examples/nefor-agent/tests/chat/harness.lua")
+local count_instructions = assert(rawget(_G, "_instructions"))
 
 -- What `work` costs: thousands of instructions of Lua, and the kilobytes that it writes. A copy
 -- of a list is a single instruction, so only the second shows it.
@@ -8,7 +9,7 @@ local function cost(work)
   collectgarbage()
   collectgarbage("stop")
   local before = collectgarbage("count")
-  local instructions = _instructions(work)
+  local instructions = count_instructions(work)
   local written = collectgarbage("count") - before
   collectgarbage("restart")
   return instructions, written

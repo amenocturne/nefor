@@ -203,6 +203,7 @@ local function new(opts)
         if summary.run_id == run_id then return end
       end
     end
+    assert(no, "missing run must have a refusal")
     return no.message
   end
 
@@ -664,6 +665,7 @@ local function new(opts)
     for _, summary in ipairs(earlier) do
       if summary.run_id == run_id then return call.ok { active = false, run_id = run_id, run = summary } end
     end
+    assert(no, "missing run must have a refusal")
     call.ok { active = false, run_id = run_id, status = no.code, error_code = no.code, notice = no.message }
   end
 

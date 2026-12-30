@@ -41,7 +41,7 @@ local function read_rows(file, session_id)
     local number = #lines + 1
     local line, problem = file:read("L")
     if problem then return nil, "cannot read session JSONL line " .. number .. ": " .. problem end
-    if not line and number > 1 then return rows, lines end
+    if not line and number > 1 then return { rows = rows, lines = lines } end
     if not line then return nil, "invalid session header at line 1" end
     if line:sub(-1) ~= "\n" then return nil, "unterminated session JSONL line " .. number end
     lines[number] = line
@@ -52,8 +52,8 @@ local function read_rows(file, session_id)
         return nil, "invalid session header at line 1"
       end
     else
-      local ok, invalid = nefor.engine.check_log_entry(row)
-      if not ok then return nil, ("invalid session row at line %d: %s"):format(number, invalid.message) end
+      local _, invalid = nefor.engine.check_log_entry(row)
+      if invalid then return nil, ("invalid session row at line %d: %s"):format(number, invalid.message) end
       local target = type(row.target) == "string" and row.target or nil
       rows[number - 1] = { ts = row.ts, origin = row.origin, target = target, payload = row.payload }
     end
@@ -169,28 +169,29 @@ local function new(options)
     local saved, problem, errno = io.open(root .. "/" .. id .. ".jsonl", "r")
     if not saved and errno == 2 then return nil, ("session '%s' does not exist"):format(id) end
     if not saved then return nil, "Failed to acquire session reader: " .. problem end
-    local rows, lines = read_rows(saved, id)
+    local loaded, read_error = read_rows(saved, id)
     saved:close()
-    if not rows then return nil, "Session import failed: " .. lines end
-    local _, invalid = validate(rows)
+    if not loaded then return nil, "Session import failed: " .. read_error end
+    local _, invalid = validate(loaded.rows)
     if invalid then
       return nil, "Session import failed: " .. (type(invalid) == "table" and invalid.message or invalid)
     end
-    return rows, lines
+    return loaded
   end
 
   -- Why this session can't be opened, or nil. `validate(rows)` returns nil and a problem
   -- when the config can't go on from these rows.
   local function check_import(id, validate)
-    local rows, problem = load(id, validate)
-    if not rows then return problem end
+    local _, problem = load(id, validate)
+    if problem then return problem end
   end
 
   -- Reads a saved session, and nothing changes yet. Returns its `rows`, for whoever goes on
   -- from them, `activate(request_id)`, which opens it, and `discard()`, which doesn't.
   local function open_saved(id, validate)
-    local rows, lines = load(id, validate)
-    if not rows then return nil, lines end
+    local loaded, load_error = load(id, validate)
+    if not loaded then return nil, load_error end
+    local rows, lines = loaded.rows, loaded.lines
     local saved_path = root .. "/" .. id .. ".jsonl"
     -- Somebody may have written to it since.
     local saved, problem = nefor.fs.open_verified_append(saved_path, lines)

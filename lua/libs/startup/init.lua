@@ -38,7 +38,7 @@ function M.parse(argv, value_flags)
       i = i + 1
     elseif arg == "--last" or arg == "--picker" then
       if opts.session_id or opts.last or opts.picker then return nil, invalid("contradictory session selectors") end
-      opts[arg:sub(3)] = true
+      if arg == "--last" then opts.last = true else opts.picker = true end
       i = i + 1
     else
       return nil, invalid("unknown startup arg: " .. tostring(arg))

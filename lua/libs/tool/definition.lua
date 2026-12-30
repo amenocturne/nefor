@@ -103,7 +103,7 @@ function M.define(spec)
   local approvals
   local problem = field_problem(spec)
   if not problem then approvals, problem = read_approval(spec.approval) end
-  if problem then error(("tool.define: `%s`: %s"):format(tostring(spec.name), problem), 2) end
+  if not approvals then error(("tool.define: `%s`: %s"):format(tostring(spec.name), problem), 2) end
 
   local name, validate = spec.name, spec.validate
   local parameters = json_data.copy(spec.parameters)

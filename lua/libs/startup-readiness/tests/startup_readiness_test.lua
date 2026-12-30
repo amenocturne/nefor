@@ -3,11 +3,12 @@ local readiness = require("libs.startup-readiness")
 local eq = require("tests.lua.eq")
 
 local hear, give_notice
-nefor.bus = { on_event = function(_, listener) hear = listener end }
-nefor.process = { after = function(delay_ms, run)
+local bus = { on_event = function(_, listener) hear = listener end }
+local process = { after = function(delay_ms, run)
   eq(delay_ms, 500)
   give_notice = run
 end }
+nefor.bus, nefor.process = bus, process
 
 local function say(from, body, target)
   hear { origin = "step", target = target, payload = nefor.json.encode { type = "event", from = from, body = body } }

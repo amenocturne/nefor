@@ -77,7 +77,7 @@ local function read_skills(folder, names)
   local parts = {}
   for index, name in ipairs(names) do
     local text, problem = read_skill(folder, name)
-    parts[index] = "--- skill: " .. name .. " ---\n" .. (text or "[error: " .. problem .. "]")
+    parts[index] = "--- skill: " .. name .. " ---\n" .. (text or ("[error: " .. problem .. "]"))
   end
   return table.concat(parts, "\n\n")
 end

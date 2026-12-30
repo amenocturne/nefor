@@ -16,7 +16,8 @@ write("project/AGENTS.md", "Rules.")
 write("project/nested/CLAUDE.md", "More rules.")
 
 local sent
-nefor.engine.send = function(payload) sent[#sent + 1] = json.decode(payload).body end
+local function capture(payload) sent[#sent + 1] = json.decode(payload).body end
+nefor.engine.send = capture
 
 local function start(options)
   options.gate, options.skills_dir, options.instruction_cwd = "gate", ROOT .. "/skills", ROOT .. "/project"
@@ -73,10 +74,11 @@ end
 do -- instruction files of the repository, which git finds. The tool waits for it
   local tools = start { include = { "discover_instruction_files" }, most_instruction_files = 50, instruction_levels = 4 }
   local git
-  nefor.spawn = function(options)
+  local function start_git(options)
     git = options
     return {}
   end
+  nefor.spawn = start_git
   local function call(args) return tools.call("discover_instruction_files", args) end
   local waiting = call({ path = "nested/CLAUDE.md" })
   assert(waiting == nil or waiting.kind ~= "tool.result", "it answers before git does")

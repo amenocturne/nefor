@@ -53,7 +53,7 @@ return function(root, packages, programs, settings, providers, launch, sessions)
   prompts, err = require("runtime.prompts").new(root, packages, {
     context = function() return skills.context(settings.skills_folders, folder) end,
   }, settings.limits)
-  if err then return nil, err end
+  if not prompts then return nil, err end
   agent.module_roots = prompts.module_roots
   local compiler_cache = { cache_dir = nefor.fs.data_root() .. "/mag/cache" }
   -- What the MAG programs know of the settings: they ask for these with `host_input`. When
@@ -82,7 +82,7 @@ return function(root, packages, programs, settings, providers, launch, sessions)
     folder = folder, projects_have_skills = skills_of_project ~= nil,
     folder_of = function(call) return agent.workflows.caller_folder(call) end,
   }
-  if err then return nil, err end
+  if not tools then return nil, err end
   agent.tools = tools
   add(table.unpack(tools.actors))
 

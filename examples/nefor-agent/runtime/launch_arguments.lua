@@ -37,7 +37,7 @@ end
 -- effort, session_id, last, picker, request_id }.
 function M.read(argv, channel)
   local launch, err = require("libs.startup").parse(argv, M.value_flags)
-  if err then return nil, err end
+  if not launch then return nil, err end
   launch.channel = channel
   if launch.frontend == "tui" then
     if not channel then return problem("The TUI frontend runs only through the nefor program's channel") end

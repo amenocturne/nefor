@@ -120,7 +120,7 @@ function T.open(opening, given)
   -- The same, of one that the session file keeps too. The chat reads it as it comes from JSON.
   function chat.reads(from, body)
     chat.saves(body, from)
-    return chat.hears(json.decode(json.encode(body)))
+    return chat.hears(json.decode(assert(json.encode(body))))
   end
 
   -- Presses these keys one after the other, and says what the last one did.

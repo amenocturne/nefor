@@ -49,7 +49,8 @@ end
 --   folder_of(call)       the folder of the agent that makes this call
 function M.new(opts)
   local names, settings, folder = opts.names, opts.settings, opts.folder
-  local actors, gate = {}, nil
+  local actors = {}
+  local gate
 
   local commands, commands_err = command_judge(settings, opts.classifier)
   if not commands then return nil, commands_err end

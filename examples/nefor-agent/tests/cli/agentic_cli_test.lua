@@ -13,8 +13,9 @@ local function start()
   local frames, sent, exits, flushes = {}, {}, {}, 0
   local receive, observe
   nefor.engine.defer = function(f) f() end
-  nefor.process = { after = function() end }
-  nefor.bus = { on_event = function(_, f) observe = f end }
+  local process = { after = function() end }
+  local bus = { on_event = function(_, f) observe = f end }
+  nefor.process, nefor.bus = process, bus
   local submit = require("frontend.chat.commands").build { usage_ids = { "quota" }, has_provider = function() return true end }
   local commands = require("frontend.chat.state").new()
   local exec = exec_module.new {

@@ -28,7 +28,7 @@ end
 assert(p and p.kind == 'openai')
 local providers = require('runtime.providers')
 assert(providers.usage_id(p) == usage_id)
-package.preload.openai = function()
+local function load_openai()
   local client = {}
   function client:stream(request, on_event)
     local out = assert(io.open(data .. '/completion-requests.jsonl', 'a'))
@@ -49,6 +49,7 @@ package.preload.openai = function()
     return client
   end }
 end
+package.preload.openai = load_openai
 local provider = assert(providers.actors({ p }, { binaries = {}, settings = { provider = 'another' } }))[1]
 
 local ready, opened, started, asked, snapshot

@@ -108,10 +108,12 @@ function M.new(opts)
 
   -- What the program found is the real path, so a link can't lead out of the folder.
   local function decision(call, path)
-    local result, reason = approval.denied, NOT_ITS_FOLDER
+    local result, reason
     if call.policy == approval.Default then
       result, reason = approval.ask("prepared_writes.decide", opts.decide, path)
       if result == approval.safe then return result, reason end
+    else
+      result, reason = approval.denied, NOT_ITS_FOLDER
     end
     local own = opts.own_folder and opts.own_folder(call.request)
     if own and path:sub(1, #own) == own then return approval.safe end

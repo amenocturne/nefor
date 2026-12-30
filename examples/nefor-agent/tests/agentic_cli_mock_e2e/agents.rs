@@ -70,7 +70,9 @@ pub(super) fn with_agent(answer: &str, model: &str) -> Nefor {
 
 pub(super) fn with_workflow(workflow: &str, model: &str) -> Nefor {
     let provider = include_str!("agents_provider.lua");
-    let nefor = Nefor::new(&format!("local function AGENT{model}\nend\n{provider}"));
+    let nefor = Nefor::new(&format!(
+        "local function AGENT{model}\nend\nlocal function provider(...)\n{provider}\nend\nreturn provider(AGENT, COMPACT)"
+    ));
     let header = r#"
 import agents.{AgentConfig, agent}
 import nefor.{>>>, TextAnswer, compile_graph, general_tools, read_only_tools, source}

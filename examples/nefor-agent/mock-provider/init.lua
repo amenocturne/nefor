@@ -218,12 +218,13 @@ end
 local function process_answer(result, process)
   local value = type(result) == "table" and result.value
   local termination = type(value) == "table" and value.termination
+  local stdout = type(value) == "table" and value.stdout
   if type(termination) ~= "table" or termination.constructor ~= "ProcessExited"
       or type(termination.value) ~= "table" or termination.value.code ~= 0
-      or type(value.stdout) ~= "string" then
+      or type(stdout) ~= "string" then
     return mock.text("Process did not complete successfully: " .. text_of(value or result))
   end
-  return mock.text(PROCESS_DEMOS[process].prefix .. value.stdout:gsub("%s+$", ""))
+  return mock.text(PROCESS_DEMOS[process].prefix .. stdout:gsub("%s+$", ""))
 end
 
 local function after_tool(tool, user)

@@ -3,7 +3,8 @@ local tool = require("libs.tool")
 local eq, json = require("tests.lua.eq"), nefor.json
 
 local sent = {}
-nefor.engine.send = function(payload) sent[#sent + 1] = json.decode(payload).body end
+local function capture(payload) sent[#sent + 1] = json.decode(payload).body end
+nefor.engine.send = capture
 
 local function has(text, part)
   if not tostring(text):find(part, 1, true) then error(("expected %q in: %s"):format(part, tostring(text)), 2) end
@@ -84,7 +85,7 @@ do -- a named set of tools can't have more than its policy allows, or a tool tha
   } do
     local ok, err = check(table.unpack(case, 2, 4))
     eq(ok, nil, case[1])
-    has(err.message, case[1])
+    has(assert(err).message, case[1])
   end
   eq(check("Default", "read", "write"), { required_tools = { "read", "write" }, tool_sources = { files = { "read", "write" } } })
 end

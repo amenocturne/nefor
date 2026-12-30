@@ -75,7 +75,7 @@ assert(roles(said) == "system user user" and said[2].content == "Listen.")
 
 -- A conversation ends with the workflow of its agent, and one that nobody opened isn't known.
 local gone, problem = history.context(after { kind = "workflow.ended", run_id = "run" }, "c")
-assert(not gone and problem.code == "conversation_not_found")
+assert(not gone and problem and problem.code == "conversation_not_found")
 assert(history.has(after { kind = "workflow.ended", run_id = "another" }, "c"))
 assert(not history.context(after(), "another") and not history.used(after(), "another"))
 
@@ -102,7 +102,7 @@ assert(#history.context(histories, "c", true).messages == 6 and not history.cont
 history.observe(histories, compacted("k"))
 assert(not history.used(histories, "c"))
 history.observe(histories, ask("3", "Go on."))
-local context = history.context(histories, "c")
+local context = assert(history.context(histories, "c"))
 assert(context.compaction.checkpoint == "checkpoint of k")
 assert(roles(context.short_messages) == "system system user" and context.short_messages[2] == skills)
 assert(roles(context.messages) == "system user assistant system system assistant user")
@@ -111,11 +111,11 @@ assert(roles(context.messages) == "system user assistant system system assistant
 local calling = { role = "assistant", content = "", tool_calls = { { id = "a", name = "read_file", arguments = {} } } }
 history.observe(histories, answer("3", calling, 80))
 history.observe(histories, compact("l"))
-local part = history.context(histories, "c", true)
+local part = assert(history.context(histories, "c", true))
 assert(#part.messages == 7 and roles(part.short_messages) == "system system user")
 history.observe(histories, compacted("l"))
 history.observe(histories, tell("4", { role = "tool", tool_call_id = "a", content = "found" }))
-context = history.context(histories, "c")
+context = assert(history.context(histories, "c"))
 assert(context.compaction.checkpoint == "checkpoint of l")
 assert(roles(context.short_messages) == "system system assistant tool")
 
@@ -164,11 +164,11 @@ assert(#messages_after(ask("1", "One."), answer("1", full), compact("k"), event_
 histories = after(ask("1", "One."), answer("1", full, 70), compact("k"), compacted("k"),
   ask("2", "Two."), answer("2", full, 40), ask("3", "Three."), answer("3", full, 80), compact("l"), compacted("l"))
 history.observe(histories, rewind(7, 5))
-context = history.context(histories, "c")
+context = assert(history.context(histories, "c"))
 assert(context.compaction.checkpoint == "checkpoint of k" and history.used(histories, "c") == 40)
 assert(roles(context.short_messages) == "system user assistant")
 history.observe(histories, rewind(5, 1))
-context = history.context(histories, "c")
+context = assert(history.context(histories, "c"))
 assert(not context.compaction and not history.used(histories, "c") and #context.messages == 1)
 
 -- === A session that is opened again ===

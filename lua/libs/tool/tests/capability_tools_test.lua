@@ -26,12 +26,13 @@ local function run()
   running = false
 end
 
-nefor.engine.send = function(payload, target)
+local function publish(payload, target)
   local message = json.decode(payload)
   message.payload = payload
   sent[#sent + 1] = message
   waiting[#waiting + 1] = { origin = "step", target = target, payload = payload }
 end
+nefor.engine.send = publish
 local function says(from, body)
   nefor.engine.send(json.encode { type = "event", from = from, body = body })
   run()
@@ -195,15 +196,17 @@ end
 
 do -- a shell step of a workflow
   fresh()
-  local asked, steps = nil, require("nodes.actions")
-  local step = steps.new(function(body) asked = body end, "actions")
+  local messages, steps = {}, require("nodes.actions")
+  local step = steps.new(function(body) messages[#messages + 1] = body end, "actions")
   step { kind = "graph.node.shell_script", run_id = "run", node_id = "tests", firing_id = "1",
     params = { script = "just test", cwd = "/tree", timeout = NO_TIMEOUT }, context = { scope = "run" } }
+  local asked = assert(messages[1])
   says(steps.name, asked)
   eq({ files.last().operation, files.last().args.script, files.last().args.cwd }, { "shell.script", "just test", "/tree" })
   files.answers { stdout = "ok", stderr = "", termination = { kind = "code", code = 0 } }
   step(last("action.result", asked.id))
-  eq({ asked.kind, asked.outputs[1].value.stdout }, { "graph.node.done", "ok" })
+  local done = assert(messages[2])
+  eq({ done.kind, done.outputs[1].value.stdout }, { "graph.node.done", "ok" })
 end
 
 do -- each caller has ids of its own
@@ -401,7 +404,7 @@ do -- with a place to leave it, MAG gets what was read there
   files.answers("the text")
   local receipt = last("tool.result.pending", "read")
   eq({ receipt.failed, answer("read") }, { false, {} })
-  local reply = replies.take(receipt)
+  local reply = assert(replies.take(receipt))
   eq({ reply.id, reply.name, reply.output, replies.take(receipt) }, { "read", "read_file", "the text" })
 
   execute("left", "read_file", { path = "x" })
@@ -574,7 +577,8 @@ do -- it reads what concerns it, in order, with who said it; its lines are publi
   eq(program.lines, {})
 
   local warn, warnings = nefor.log.warn, {}
-  nefor.log.warn = function(message) warnings[#warnings + 1] = message end
+  local function record_warning(message) warnings[#warnings + 1] = message end
+  nefor.log.warn = record_warning
   says("nefor-tui", { kind = "tool.permission_response", id = "one", decision = "deny" })
   says("tool-gate", { kind = "tool.permission_response", id = "own", decision = "approve" })
   says("mag", { kind = "basic-tools.file.detach", id = "none of its business" })
@@ -594,10 +598,11 @@ end
 -- A gate that reads this folder, an MAG run of the lead's, and a tool that takes a path.
 local FOLDER = nefor.fs.data_root() .. "/repo"
 local git -- what git was asked last, until a test lets it answer
-nefor.spawn = function(options)
+local function capture_git(options)
   git = options
   return {}
 end
+nefor.spawn = capture_git
 local function lead_with_gate(options)
   options.cwd, options.limits = FOLDER, GATE_LIMITS
   assert(nefor.fs.mkdir_p(FOLDER))

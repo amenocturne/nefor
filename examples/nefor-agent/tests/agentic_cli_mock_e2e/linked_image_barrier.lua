@@ -3,7 +3,7 @@ return function(fixture_phase, value)
 if fixture_phase == 'composition-start' then
   local mock = require('mock')
   local start = mock.start
-  mock.start = function(options)
+  local function tapped_start(options)
     local client = start(options)
     local stream = client.stream
     client.stream = function(self, request, on_event)
@@ -12,6 +12,7 @@ if fixture_phase == 'composition-start' then
     end
     return client
   end
+  mock.start = tapped_start
 end
 if fixture_phase ~= 'session-opening' then return value end
 local sessions_root = value.sessions_root

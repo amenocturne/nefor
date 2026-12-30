@@ -20,10 +20,13 @@ local function enqueue(payload, target)
   queue[#queue + 1] = payload
   return true
 end
-nefor.engine = { now = function() return "test" end, check_frame = check_frame, send = enqueue, try_send = enqueue }
-nefor.log = { error = log_error, warn = function() end }
+local engine = { now = function() return "test" end, check_frame = check_frame, send = enqueue, try_send = enqueue }
+nefor.engine = engine
+local log = { error = log_error, warn = function() end }
 
-local function copy(value) return nefor.json.decode(nefor.json.encode(value)) end
+nefor.log = log
+
+local function copy(value) return nefor.json.decode(assert(nefor.json.encode(value))) end
 
 -- === The process ===
 
@@ -70,9 +73,10 @@ local function table_client()
 end
 
 local function plugin(name)
-  nefor.spawn = function()
+  local function spawn()
     return { write = function(_, line) return deliver(nefor.json.decode(line).body) end }
   end
+  nefor.spawn = spawn
   return require(kind).start { name = name, base_url = "http://unused" }
 end
 

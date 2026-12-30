@@ -53,7 +53,7 @@ do -- a mistake in how an entry is drawn costs that entry, and is reported once
   state.entries:replace(2, { role = "system", kind = "error", title = {}, message = "broken" })
   local reported = {}
   for _ = 1, 2 do
-    local screen = nefor.json.encode(spec.view(state, function(reason) reported[#reported + 1] = reason end))
+    local screen = assert(nefor.json.encode(spec.view(state, function(reason) reported[#reported + 1] = reason end)))
     for _, part in ipairs { "before", "after", "couldn't draw this entry: " } do assert(screen:find(part, 1, true), part) end
   end
   eq(#reported, 1)

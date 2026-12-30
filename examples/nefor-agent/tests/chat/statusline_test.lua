@@ -62,9 +62,9 @@ do -- the used part fills up from the left, and nothing else moves
 end
 
 do -- a provider can leave the sum to nefor; the cost of a whole operation is no answer's
-  local from_response = require("nefor.context_usage").from_response
-  eq(from_response({ prompt_tokens = 80, completion_tokens = 20 }).total_tokens, 100)
-  eq(from_response { total_tokens = 12, billing_components = {} }, nil)
+  local usage = require("nefor.context_usage")
+  eq(usage.total(usage.from_response({ prompt_tokens = 80, completion_tokens = 20 })), 100)
+  eq(usage.from_response { total_tokens = 12, billing_components = {} }, nil)
 end
 
 -- === The line ===

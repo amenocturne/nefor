@@ -5,7 +5,7 @@ local mock = require("mock")
 return { respond = function(request)
   local calls, results
   for _, message in ipairs(request.messages) do
-    local text = type(message.content) == "string" and message.content or nefor.json.encode(message.content)
+    local text = type(message.content) == "string" and message.content or assert(nefor.json.encode(message.content))
     if message.role == "tool" then
       results[#results + 1] = text
     elseif message.role == "user" then

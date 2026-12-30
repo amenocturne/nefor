@@ -12,11 +12,13 @@ nefor.engine.check_log_entry = function(row)
 end
 
 local bus, sent -- the sessions actor that hears the bus, and all that was on it
-nefor.engine.send = function(payload, target)
+local function send(payload, target)
   local row = { ts = "2026-01-01T00:00:0" .. #sent % 10 .. ".000Z", origin = "step", target = target, payload = payload }
   sent[#sent + 1] = row
   if bus then bus.receive_msg(row) end
 end
+
+nefor.engine.send = send
 
 local function start(options)
   sent = {}
@@ -96,7 +98,7 @@ do -- each session has a file of its own
   start()
   assert(bus.init() ~= one)
   local none, err = Sessions.new { root = "" }
-  eq({ none, err.message }, { nil, "sessions.new: root must not be empty" })
+  eq({ none, assert(err).message }, { nil, "sessions.new: root must not be empty" })
 end
 
 -- === Opening again ===

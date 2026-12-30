@@ -17,7 +17,7 @@ local function order_response(messages, prompt_index)
   for i = prompt_index + 1, #messages do
     local message = messages[i]
     if message.role == 'tool' then
-      local content = type(message.content) == 'string' and message.content or nefor.json.encode(message.content)
+      local content = type(message.content) == 'string' and message.content or assert(nefor.json.encode(message.content))
       results[#results + 1] = {id = message.tool_call_id, content = content}
     end
   end
@@ -39,7 +39,7 @@ local function respond(request)
     return mock.tool_call('write_file', {path = 'must-not-exist.txt', new_string = 'unavailable write executed'})
   end
   if last.role == 'tool' then
-    local content = type(last.content) == 'string' and last.content or nefor.json.encode(last.content)
+    local content = type(last.content) == 'string' and last.content or assert(nefor.json.encode(last.content))
     if last.name == 'write_file' and content:find('unknown tool', 1, true) then
       return mock.tool_call('read_file', {path = 'must-not-exist.txt'})
     end
@@ -47,7 +47,7 @@ local function respond(request)
       for i = #request.messages - 1, 1, -1 do
         local message = request.messages[i]
         if message.role == 'tool' and message.name == 'write_file' then
-          local diagnostic = type(message.content) == 'string' and message.content or nefor.json.encode(message.content)
+          local diagnostic = type(message.content) == 'string' and message.content or assert(nefor.json.encode(message.content))
           return mock.text(diagnostic .. '\n\nRead-back: ' .. content)
         end
       end

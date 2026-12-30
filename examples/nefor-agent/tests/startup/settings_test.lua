@@ -1,10 +1,11 @@
 -- A wrong setting stops the start with a message that names it and where it was set.
-nefor.fs = {
+local fs = {
   data_root = function() return "/data" end,
   canonical_dir = function(folder) if folder ~= "/no-such-folder" then return folder end end,
 }
-nefor.log = { warn = function() end, error = function() end }
-local config = root .. "/examples/nefor-agent"
+local log = { warn = function() end, error = function() end }
+nefor.fs, nefor.log = fs, log
+local config = assert(rawget(_G, "root")) .. "/examples/nefor-agent"
 package.path = config .. "/?.lua;" .. package.path
 
 local defaults = dofile(config .. "/config/settings.lua")
@@ -26,8 +27,9 @@ local function start(given)
   local file = assert(io.open(own_file, "w"))
   file:write(given.own or "return {}")
   file:close()
-  package.searchpath = function(name, ...) return name == "config.local" and own_file or searchpath(name, ...) end
-  os.getenv = function(name) return (given.variables or {})[name] end
+  local function find_config(name, ...) return name == "config.local" and own_file or searchpath(name, ...) end
+  local function variable(name) return (given.variables or {})[name] end
+  package.searchpath, os.getenv = find_config, variable
   local resolved, err = settings.resolve(with(given.settings or {}), given.catalog or catalog, given.launch or {})
   if resolved then
     local _
@@ -88,7 +90,7 @@ refused({ catalog = { { kind = "mock" } } }, "config/providers.lua: every provid
 -- Which place wins, and that the model goes with the provider.
 local function runs(given, provider, model)
   local resolved, err = start(given)
-  assert(not err, err and err.message)
+  assert(resolved and not err, err and err.message)
   assert(resolved.provider == provider and resolved.model == model, resolved.provider .. "/" .. resolved.model)
   return resolved
 end
@@ -106,9 +108,9 @@ local function without(name)
   rest[name] = nil
   return settings.resolve(rest, catalog, {})
 end
-assert(without("reasoning_effort").reasoning_effort == nil)
+assert(assert(without("reasoning_effort")).reasoning_effort == nil)
 local _, missing = without("limits")
-assert(missing.message == "config/settings.lua: `limits` is missing")
+assert(missing and missing.message == "config/settings.lua: `limits` is missing")
 
 -- Another place can change one limit alone.
 local limits = runs({ own = "return { limits = { result_bytes = 5 } }" }, "mock-plugin", "mock-model").limits

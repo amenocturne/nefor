@@ -7,7 +7,8 @@ local conversation = require("nefor.conversation_protocol")
 local protocol = require("nefor.provider_protocol")
 local session = require("nefor.session_protocol")
 
-local given, sign_ins, sign_outs, limits_reply, models_reply = nil, 0, 0, nil, nil
+local given, limits_reply, models_reply
+local sign_ins, sign_outs = 0, 0
 local running -- the last request: { request, on_event, cancelled }
 local windows = { small = 100 }
 local function run(_, request, on_event)
@@ -27,9 +28,11 @@ function client:connect() return self end
 package.loaded.chatgpt = { start = function(options) given = options; return client end }
 
 local later -- what `nefor.process.after` was last asked to do
-nefor.process = { after = function(ms, act) later = { ms = ms, act = act } end }
+local process = { after = function(ms, act) later = { ms = ms, act = act } end }
+nefor.process = process
 local warnings = {}
-nefor.log.warn = function(message, fields) table.insert(warnings, { message = message, fields = fields }) end
+local function warn(message, fields) table.insert(warnings, { message = message, fields = fields }) end
+nefor.log.warn = warn
 
 local entry = { name = "plan", kind = "chatgpt", base_url = "http://localhost", response_headers_timeout_ms = 5,
   stream_idle_timeout_ms = 6, connect_timeout_ms = 7, short_request_timeout_ms = 8, max_delay_ms = 9, extra_args = { "--more" } }
@@ -38,9 +41,10 @@ local actor = assert(require("runtime.providers").actors({ entry }, {
   settings = { provider = "plan", compaction_policy = { kind = "Thresholds" } },
 }))[1]
 
+local published = assert(rawget(_test, "sent"))
 local function said() -- on the bus since the last look
   local bodies = {}
-  for i, sent in ipairs(_test.sent()) do
+  for i, sent in ipairs(published()) do
     assert(sent.from == "plan")
     bodies[i] = sent.body
   end
@@ -59,6 +63,7 @@ end
 -- === The start, and the account ===
 
 tell(conversation.opened { conversation_id = "talk", run_id = "lead", principal = "lead", system = "" })
+assert(given)
 assert(given.name == "plan" and given.base_url == "http://localhost" and given.program == "/bin/chatgpt-provider")
 assert(given.response_headers_timeout_ms == 5 and given.stream_idle_timeout_ms == 6 and given.arguments == entry.extra_args)
 assert(given.connect_timeout_ms == 7 and given.short_request_timeout_ms == 8 and given.max_delay_ms == 9)
@@ -93,7 +98,7 @@ assert(only(account_usage.values).values[1].usage.plan == "pro")
 limits_reply = nil
 assert(later.ms == 300000)
 later.act()
-limits_reply(nil, { code = "network", message = "offline" })
+assert(limits_reply)(nil, { code = "network", message = "offline" })
 silent()
 tell(account_usage.query { usage_ids = { "plan/subscription", "other/subscription" } })
 assert(only(account_usage.values).values[1].usage.plan == "pro", "the last known limits stay")
@@ -169,7 +174,7 @@ local function ended(id, how)
 end
 
 local checkpoint = { provider = "plan", model = "small", format = "f", artifact = "sealed" }
-local done = compact("done")
+local done = assert(compact("done"))
 assert(#done.request.messages == 2 and done.request.messages[1].content == "one" and done.request.model == "small")
 assert(done.request.conversation == "talk" and not done.request.shortened)
 silent()
@@ -189,13 +194,13 @@ assert(#second.request.shortened.messages == 1 and second.request.shortened.mess
 assert(second.request.messages[1].content == "one", "the client chooses; a checkpoint can be of no use to it")
 answers(second.on_event, "yes")
 
-compact("fails").on_event { kind = "failed", code = "request_shape_invalid", message = "bad request", detail = { field = "model" } }
+assert(compact("fails")).on_event { kind = "failed", code = "request_shape_invalid", message = "bad request", detail = { field = "model" } }
 local failure = ended("fails", "failed").error
 assert(failure.code == "request_shape_invalid" and failure.message == "bad request" and failure.detail.field == "model")
-compact("dies").on_event { kind = "lost", message = "it died" }
+assert(compact("dies")).on_event { kind = "lost", message = "it died" }
 assert(ended("dies", "failed").error.outcome == "unknown")
 
-local cancelled = compact("cancelled")
+local cancelled = assert(compact("cancelled"))
 cancel("another")
 assert(cancelled.cancelled == 0)
 cancel("cancelled")
@@ -218,7 +223,7 @@ prepare_late("b", THRESHOLDS)
 silent()
 assert(asked == 1, "nothing is guessed before the list arrives, and it is asked for once")
 models_reply(listed)
-bodies = said()
+local bodies = said()
 assert(#bodies == 3 and bodies[1].outcome.regular_window == 100 and bodies[2].request_id == "b")
 assert(late.compaction_capability.kind == "supported")
 prepare_late, late = other { compact = run, models = function(_, reply) models_reply = reply end }
@@ -240,5 +245,5 @@ assert(only(protocol.event).error.message == "context compaction is not supporte
 
 actor.tools.receive_msg { origin = "step", payload = nefor.json.encode { type = "event", from = "gate",
   body = { kind = "gate.hello" } } }
-local advertised = _test.sent()[1]
+local advertised = published()[1]
 assert(advertised.from == "plan-web" and advertised.kind == "gate.tools.advertise" and #advertised.body.tools == 6)

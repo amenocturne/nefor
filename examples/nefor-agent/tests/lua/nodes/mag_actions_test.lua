@@ -111,8 +111,8 @@ for _, ms in ipairs({25, 9223372036854775807, 9223372036854775000, 9223372036854
   local input = fire('bounded', '1')
   input.params.timeout = {present=true, milliseconds=ms}
   input.input = {content='must not become stdin'}
-  receive(nefor.json.decode(nefor.json.encode(input)))
-  local request = nefor.json.decode(nefor.json.encode(sent[1]))
+  receive(nefor.json.decode(assert(nefor.json.encode(input))))
+  local request = nefor.json.decode(assert(nefor.json.encode(sent[1])))
   assert(request.kind == 'action.request' and request.args.stdin == nil)
   assert(request.args.timeout.present and request.args.timeout.milliseconds == ms)
   assert(math.type(request.args.timeout.milliseconds) == 'integer')

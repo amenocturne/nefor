@@ -19,8 +19,5 @@
     "ignoreDir": ["target", ".worktrees", "node_modules", "tmp"],
     "checkThirdParty": false
   },
-  "diagnostics": {
-    "disable": ["need-check-nil", "missing-fields"]
-  },
   "telemetry": { "enable": false }
 }

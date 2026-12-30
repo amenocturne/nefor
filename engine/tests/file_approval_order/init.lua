@@ -120,7 +120,6 @@ basic.on_stdout = function(raw_line)
       basic_lines(raw_line)
     end
 end
-local advertised = basic.source
 if CASE == "alternate-owner" then
   local tool = require("libs.tool")
   local definitions = require("runtime.files.tools") {
@@ -132,8 +131,9 @@ if CASE == "alternate-owner" then
       call.ok("alternate owner wrote " .. args.path)
     end,
   }
-  basic.source.advertise = function() end
-  advertised = tool.source { name = "alternate-files", tools = definitions }
+  local function skip_advertisement() end
+  basic.source.advertise = skip_advertisement
+  local advertised = tool.source { name = "alternate-files", tools = definitions }
   actor.spawn(tool.actor { source = advertised, gate = "tool-gate" })
 end
 actor.spawn(basic)
@@ -218,7 +218,7 @@ actor.spawn { name = "test-driver", receive_msg = function(entry)
     end
   elseif b.kind == "basic-tools.file.execute" then
     if CASE == "approval-first" and not b.test_duplicate then
-      local duplicate = nefor.json.decode(nefor.json.encode(b))
+      local duplicate = nefor.json.decode(assert(nefor.json.encode(b)))
       duplicate.test_duplicate = true
       require("core.envelope").emit_as("mag", nil, duplicate)
     end

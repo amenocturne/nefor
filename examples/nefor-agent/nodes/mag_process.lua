@@ -110,8 +110,12 @@ return function(options, file_replies)
       local message = event.decode(entry)
       if not message or message.decoded.type ~= "event" then return end
       local body = message.body
-      if body.kind == private_firings.firing then body = bodies.take(body, module.kinds) end
-      if body then receive(body) end
+      if body.kind == private_firings.firing then
+        local firing = bodies.take(body, module.kinds)
+        if firing then receive(firing) end
+      else
+        receive(body)
+      end
     end }
   end
 

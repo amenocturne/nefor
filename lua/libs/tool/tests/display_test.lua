@@ -62,6 +62,7 @@ do -- a mistake is named
     ["display.result.text is only valid for a receipt"] = { result = { kind = "content", text = "x", fields = {} } },
     ["display.lifecycle must be `delayed` when present"] = { lifecycle = "slow" },
   } do
+    ---@type table<string, string|table>
     local contract = display.generic("read")
     for part, value in pairs(wrong) do contract[part] = value end
     eq({ display.validate(contract) }, { nil, problem })

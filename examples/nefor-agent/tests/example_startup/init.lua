@@ -20,19 +20,21 @@ if fixture == "provider-retry" then
   -- Every live provider is enabled; those that speak OpenAI's protocol share one policy
   -- for trying again.
   local getenv = os.getenv
-  os.getenv = function(key)
+  local function enabled_provider_env(key)
     if key == "NEFOR_ENABLE_OPENROUTER" or key == "NEFOR_ENABLE_OLLAMA"
       or key == "NEFOR_ENABLE_CHATGPT" then return "1" end
     return getenv(key)
   end
+  os.getenv = enabled_provider_env
   package.path = root .. "/lua/?.lua;" .. root .. "/lua/?/init.lua;" .. package.path
   local policies, chatgpt = {}, 0
-  package.preload["openai"] = function()
+  local function openai()
     return { start = function(options)
       policies[#policies + 1] = options.retry
       return {}
     end }
   end
+  package.preload["openai"] = openai
   package.preload["chatgpt"] = function()
     return { start = function(options)
       chatgpt = chatgpt + 1

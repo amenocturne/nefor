@@ -55,7 +55,7 @@ local function respond(request)
       if value and value.termination.constructor == 'ProcessExited' and value.termination.value.code == 0 then
         return mock.text('ReadOnly ran ' .. value.stdout:gsub('%s+$', ''))
       end
-      local text = type(last.content) == 'string' and last.content or nefor.json.encode(last.content)
+      local text = type(last.content) == 'string' and last.content or assert(nefor.json.encode(last.content))
       local reason = text:find('not shown to be read-only', 1, true) and 'uncertain'
         or text:find('forbidden by the command classifier', 1, true) and 'denied'
       if reason and text:find('your approval policy is ReadOnly', 1, true)

@@ -71,17 +71,18 @@ local function ctrl_c(message, state)
   return next_state, quits and { { kind = "exit" } } or {}
 end
 
--- What a key or a line does without a session. Nothing means the same as always.
-local function input_without_session(message, state)
+-- Delegate to the regular reducer when the input doesn't need special handling.
+local function handle_input(message, state, update)
   local kind, opening = message.kind, state.opening
-  if kind == "input.changed" then return nil end
-  if not opening and state.session_id and not state.broken then return nil end
+  if kind == "input.changed" or (not opening and state.session_id and not state.broken) then
+    return update(message, state)
+  end
 
   local command = kind == "input.submit" and slash.parse(message.value)
   if kind == "key.ctrl_c" then return ctrl_c(message, state) end
   if kind == "key.ctrl_d" or QUIT[command] then return state, { { kind = "exit" } } end
   local answers_popup = state.popup and kind:match("^key%.")
-  if not opening and state.refused and (RETRY[command] or answers_popup) then return nil end
+  if not opening and state.refused and (RETRY[command] or answers_popup) then return update(message, state) end
   -- The input has just got the focus: nefor was started now, or the other session was picked in a
   -- popup.
   local typed = not state.broken and kind:match("^key%.") and prompt.type_late(kind, state)
@@ -129,8 +130,7 @@ end
 function M.wrap(update)
   return function(message, state)
     if is_input(message.kind) then
-      local next_state, effects = input_without_session(message, state)
-      if next_state then return next_state, effects end
+      return handle_input(message, state, update)
     elseif on[message.kind] then
       return on[message.kind](message, state)
     elseif state.broken then

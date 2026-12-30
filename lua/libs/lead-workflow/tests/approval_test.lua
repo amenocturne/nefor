@@ -144,7 +144,7 @@ do -- what can't be judged doesn't run, and the agent is told why
 
   local approvals = {}
   for name, approval in pairs(T.approvals) do approvals[name] = approval end
-  local shell = json.decode(json.encode(approvals["nefor.factory.shell-script"]))
+  local shell = json.decode(assert(json.encode(approvals["nefor.factory.shell-script"])))
   shell.judge.arguments = { "script", "script" }
   approvals["nefor.factory.shell-script"] = shell
   has(judge("Default", list, nil, approvals).error, "node `list`: judge.arguments must list distinct parameters")

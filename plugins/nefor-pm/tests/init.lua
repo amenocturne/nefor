@@ -10,7 +10,7 @@ local function sh(script)
     cwd = NEFOR_CONFIG_DIR,
     env = { GIT_CONFIG_GLOBAL = "/dev/null", GIT_CONFIG_NOSYSTEM = "1" },
   })
-  assert(not err, err)
+  assert(result and not err, err)
   return (result.stdout:gsub("\n$", ""))
 end
 
@@ -27,6 +27,7 @@ end
 local function fails(plugin, ...)
   local folders, err = setup { plugin }
   assert(folders == nil)
+  assert(err)
   for _, part in ipairs { ... } do assert(err:find(part, 1, true), err) end
 end
 
@@ -81,7 +82,9 @@ local plugins = {
   end },
 }
 local folders, build_err = setup(plugins)
-assert(not folders and build_err:find("Cannot install plugins/two. This failed: sh -c test", 1, true), build_err)
+assert(not folders)
+assert(build_err)
+assert(build_err:find("Cannot install plugins/two. This failed: sh -c test", 1, true), build_err)
 assert(build_err:find("sh exited 3\nno compiler", 1, true), build_err)
 assert(setup(plugins) and setup(plugins))
 assert(fs.read(checkout .. "/one") == "x\n")
@@ -97,6 +100,8 @@ fails({ repo, ref = "nowhere" }, "git checkout")
 fails({ repo }, "no `ref`")
 fails({ repo, ref = "v1", folder = "plugins/three" }, "no folder")
 local both, versions_err = setup { { repo, ref = "v1" }, { repo, ref = first } }
-assert(not both and versions_err:find("two versions of " .. repo, 1, true), versions_err)
+assert(not both)
+assert(versions_err)
+assert(versions_err:find("two versions of " .. repo, 1, true), versions_err)
 
 nefor.engine.exit(0)

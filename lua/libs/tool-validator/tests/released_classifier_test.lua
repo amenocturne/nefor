@@ -28,7 +28,7 @@ end
 local version = run { DA, "--version" }
 assert(version == "da 0.3.0\n", DA .. " is " .. version)
 
-local validator = build(require("config.classifier"))
+local validator = assert(build(require("config.classifier")))
 for _, case in ipairs {
   { "ReadOnly", "ls -la", "safe" }, { "Default", "ls -la", "safe" }, { "ReadOnly", "ls -la\n\n", "safe" },
   { "ReadOnly", "git log", "safe" }, { "ReadOnly", "git push", "unsure" }, { "Default", "git push", "safe" },
@@ -46,5 +46,5 @@ for _, case in ipairs {
 end
 
 -- da refuses a flag it doesn't know: that is an error, not an answer.
-local result, problem = build({ ReadOnly = {}, Default = { "--no-such-flag" } }).classify_command("Default", "ls")
-assert(result == nil and problem:find("status 64", 1, true), problem)
+local result, problem = assert(build({ ReadOnly = {}, Default = { "--no-such-flag" } })).classify_command("Default", "ls")
+assert(result == nil and problem and problem:find("status 64", 1, true), problem)

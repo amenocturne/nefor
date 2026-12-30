@@ -2,10 +2,11 @@
 local agent_side = require("runtime.provider_actor").agent_side
 
 local sent = {}
-nefor.engine.send = function(payload)
+local function record(payload)
   local message = nefor.json.decode(payload)
   sent[#sent + 1] = { from = message.from, kind = message.body.kind, body = message.body }
 end
+nefor.engine.send = record
 -- What was published since the last call.
 local function published()
   local new = sent

@@ -48,11 +48,12 @@ end
 do
   local actor, previous_bus = fresh_actors(), nefor.bus
   local deliver
-  nefor.bus = { on_entry = function(handler, start)
+  local function on_entry(handler, start)
     assert_eq(start, 1)
     deliver = handler
     return 1
-  end }
+  end
+  nefor.bus = { on_entry = on_entry, on_event = error }
   local seen = {}
   actor.install({ { payload = "saved" } })
   actor.spawn { name = "history", read_old = function(rows, count)
@@ -70,13 +71,15 @@ do
   local actor = fresh_actors()
   local previous_spawn, previous_bus = nefor.spawn, nefor.bus
   local children, subscriptions = {}, 0
-  nefor.spawn = function(options)
+  local function spawn(options)
     if options.command[1] == "missing" then return nil, "missing program" end
     local child = { options = options }
     children[#children + 1] = child
     return child
   end
-  nefor.bus = { on_entry = function() subscriptions = subscriptions + 1 end }
+  nefor.spawn = spawn
+  local function on_entry() subscriptions = subscriptions + 1; return 0 end
+  nefor.bus = { on_entry = on_entry, on_event = error }
   actor.install()
   local function start(name)
     local spec = { name = name, command = { "/bin/cat" }, receive_msg = function() end }
@@ -108,10 +111,12 @@ end
 
 -- When an actor raises, whoever asked it hears that the request has failed, and the error goes on.
 do
-  local actor, previous_bus, previous_engine = fresh_actors(), nefor.bus, nefor.engine
+  local actor, previous_bus, previous_send = fresh_actors(), nefor.bus, nefor.engine.send
   local deliver, said
-  nefor.bus = { on_entry = function(handler) deliver = handler end }
-  nefor.engine = { now = function() return "now" end, send = function(payload) said = json.decode(payload) end }
+  local function on_entry(handler) deliver = handler; return 0 end
+  nefor.bus = { on_entry = on_entry, on_event = error }
+  local function capture(payload) said = json.decode(payload) end
+  nefor.engine.send = capture
   actor.install()
   actor.spawn { name = "clumsy", receive_msg = function(entry)
     if not entry.payload:find("harmless", 1, true) then error("it stumbles") end
@@ -128,21 +133,21 @@ do
   end
 
   for _, kind in ipairs { "clumsy.tool.prepare", "clumsy.tool.invoke", "clumsy.file.execute" } do
-    local result = answer_to { kind = kind, id = "call" }
+    local result = assert(answer_to { kind = kind, id = "call" })
     assert_eq(result.kind .. " " .. result.id, "tool.result call")
     check_told(result.error)
   end
   for _, kind in ipairs { "conversation.provider.invoke", "conversation.provider.compact" } do
-    local failed = answer_to { kind = kind, provider = "clumsy", request_id = "r", conversation_id = "c" }
+    local failed = assert(answer_to { kind = kind, provider = "clumsy", request_id = "r", conversation_id = "c" })
     assert_eq(failed.kind .. " " .. failed.event, "conversation.provider.event failed")
     assert_eq(failed.request_id .. failed.conversation_id .. failed.provider, "rcclumsy")
     assert_eq(failed.error.message, failed.message)
     check_told(failed.message)
   end
-  local prepared = answer_to { kind = "conversation.compaction.prepare.request", provider = "clumsy", request_id = "p" }
+  local prepared = assert(answer_to { kind = "conversation.compaction.prepare.request", provider = "clumsy", request_id = "p" })
   assert_eq(prepared.kind .. prepared.request_id, "conversation.compaction.preparedp")
   check_told(prepared.outcome.error.message)
-  local result = answer_to { kind = "action.request", executor = "clumsy", id = "a" }
+  local result = assert(answer_to { kind = "action.request", executor = "clumsy", id = "a" })
   assert_eq(result.kind .. " " .. result.id .. " " .. result.caller, "action.result a asker")
   check_told(result.error)
 
@@ -153,7 +158,7 @@ do
   assert_eq(answer_to { kind = "sessions.session_start" }, nil)
   deliver { payload = json.encode { type = "event", body = { kind = "clumsy.tool.invoke", id = "harmless" } } }
   assert_eq(said, nil)
-  nefor.bus, nefor.engine = previous_bus, previous_engine
+  nefor.bus, nefor.engine.send = previous_bus, previous_send
 end
 
 -- Actors own decoded values through nefor.json_copy; a copied [] stays an array.

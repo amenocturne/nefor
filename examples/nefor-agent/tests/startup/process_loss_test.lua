@@ -1,13 +1,14 @@
 local sent = {}
-nefor.engine = {
+local engine = {
   now = function() return 0 end,
   send = function(payload, target)
     sent[#sent + 1] = { payload = nefor.json.decode(payload), target = target }
   end,
 }
+nefor.engine = engine
 
 local function noop() end
-local report = dofile(root .. "/examples/nefor-agent/runtime/process_loss.lua") {
+local report = dofile(assert(rawget(_G, "root")) .. "/examples/nefor-agent/runtime/process_loss.lua") {
   tools = { files = { name = "file-source", dependency_lost = noop }, gate = { name = "tool-gate" },
     actions = { process_lost = noop } },
 }

@@ -45,7 +45,7 @@ local function layout(state)
   local function add_provider(name)
     local provider, waiting = state.providers[name], popup.awaiting[name]
     local connected = provider.status == "connected"
-    add(name .. "  " .. (TAG[provider.status] or "[" .. (provider.status or "unknown") .. "]"),
+    add(name .. "  " .. (TAG[provider.status] or ("[" .. (provider.status or "unknown") .. "]")),
       connected and STYLE.status_ok or STYLE.status_danger)
     local failure = not waiting and provider.list_error
     if failure then add("  couldn't load the list: " .. failure:gsub("%s+", " "), STYLE.status_danger) end

@@ -16,12 +16,14 @@ do -- a config with a mistake is told which setting is wrong
       max_result_bytes = false } do
     local actor, problem = require("libs.lead-workflow").new(T.options { [name] = value })
     eq(actor, nil, name)
+    assert(problem)
     eq(problem.code, "invalid_lead_workflow_config")
     has(problem.message, name)
   end
   for _, roots in ipairs { "/not/a/list", { "" }, { [1] = "/a", [3] = "/c" }, { "/a", named = "/b" } } do
     local actor, problem = require("libs.lead-workflow").new(T.options { dependency_module_roots = roots })
     eq(actor, nil)
+    assert(problem)
     has(problem.message, "dependency_module_roots must be a list of non-empty strings")
   end
 end
@@ -94,7 +96,7 @@ do -- the model is the one in use now; without a usable one nothing starts
   local copy = require("nefor.model_snapshot").copy
   local function small(model) return { profiles = { small = model } } end
   local good = small { provider = "p", model = "s", reasoning_effort = "low", provider_options = { tier = "fast" } }
-  local kept = copy(good)
+  local kept = assert(copy(good))
   T.same(kept, good)
   good.profiles.small.provider_options.tier = "slow"
   eq(kept.profiles.small.provider_options.tier, "fast")

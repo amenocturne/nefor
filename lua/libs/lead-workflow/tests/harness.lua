@@ -27,7 +27,7 @@ end
 
 -- === The bus ===
 
-nefor.engine = {
+local engine = {
   now = function() return "2026-05-08T00:00:00.000Z" end,
   send = function(payload, target)
     local message = json.decode(payload)
@@ -35,6 +35,7 @@ nefor.engine = {
     return true
   end,
 }
+nefor.engine = engine
 
 local function hear()
   while read < #log do
@@ -91,7 +92,8 @@ os.time = function(at) return at and real_time(at) or clock end ---@diagnostic d
 function T.wait(seconds) clock = clock + seconds end
 
 local timers
-nefor.process = { after = function(delay_ms, run) timers[#timers + 1] = { delay_ms = delay_ms, run = run } end }
+local process = { after = function(delay_ms, run) timers[#timers + 1] = { delay_ms = delay_ms, run = run } end }
+nefor.process = process
 
 -- Runs what was put off by this long.
 function T.after(seconds)
@@ -225,6 +227,7 @@ function T.run(call)
   local before = #T.all("mag.execute")
   call.message.kind = "lead-workflow.tool.invoke"
   T.say("tool-gate", call.message)
+  ---@type {run_id: string}[]
   local started = T.all("mag.execute")
   call.execute = #started > before and started[#started] or nil
   call.run_id = call.execute and call.execute.run_id

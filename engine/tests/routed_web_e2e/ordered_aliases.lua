@@ -22,7 +22,7 @@ local function finish(code, reason)
   io.stderr:write(reason, '\n')
   nefor.engine.exit(code)
 end
-local observed = assert(io.open(TRACE, 'w'))
+local observed = assert(io.open(assert(TRACE), 'w'))
 local ready, launched = {}, false
 local target = { first = 'alias-a', second = 'alias-b' }
 actor.spawn { name = 'ordered-alias-driver', receive_msg = function(entry)

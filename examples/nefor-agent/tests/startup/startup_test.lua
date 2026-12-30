@@ -1,5 +1,5 @@
 local startup = require("libs.startup")
-local launch = dofile(root .. "/examples/nefor-agent/runtime/launch_arguments.lua")
+local launch = dofile(assert(rawget(_G, "root")) .. "/examples/nefor-agent/runtime/launch_arguments.lua")
 local function parse(argv, flags)
   return startup.parse(argv, flags or launch.value_flags)
 end
@@ -14,6 +14,7 @@ end
 local function assert_error(argv, expected)
   local options, err = parse(argv)
   assert_eq(options, nil, "invalid arguments return no options")
+  assert(err)
   assert_eq(err.code, "invalid_startup_arguments")
   assert_eq(err.message, expected, "invalid arguments return a diagnostic")
 end
@@ -21,13 +22,14 @@ end
 do
   local opts, err = parse({ "--prompt", "hello", "--mode", "auto", "--resume", "s1" })
   assert_eq(err, nil, "valid arguments return no error")
+  assert(opts)
   assert_eq(opts.prompt, "hello", "prompt parses in arbitrary order")
   assert_eq(opts.session_id, "s1", "session parses in arbitrary order")
   assert_eq(opts.mode, "auto", "mode parses")
 end
 
 do
-  local opts = parse({ "--prompt", "--help", "--model", "mock/org/model", "--effort", "high" })
+  local opts = assert(parse({ "--prompt", "--help", "--model", "mock/org/model", "--effort", "high" }))
   assert_eq(opts.prompt, "--help", "flag-like prompt is literal")
   assert_eq(opts.provider, "mock")
   assert_eq(opts.model, "org/model")
@@ -56,23 +58,25 @@ do
     ["--text"] = { field = "text", requires = "text", allow_flag_like = true },
     ["--prompt"] = { field = "prompt", requires = "a prompt" },
   }
-  local opts = parse({ "--text", "--help" }, flags)
+  local opts = assert(parse({ "--text", "--help" }, flags))
   assert_eq(opts.text, "--help")
   local _, err = parse({ "--prompt", "--help" }, flags)
+  assert(err)
   assert_eq(err.message, "--prompt requires a prompt")
 end
 
 local empty, empty_err = parse({})
 assert_eq(empty_err, nil, "empty arguments return no error")
+assert(empty)
 assert_eq(empty.frontend, "tui", "default frontend remains TUI")
 assert_eq(empty.mode, nil)
 assert_eq(empty.prompt, nil)
 assert_eq(empty.session_id, nil)
-local cli = parse({ "--exec", "--resume", "s1" })
+local cli = assert(parse({ "--exec", "--resume", "s1" }))
 assert_eq(cli.frontend, "exec")
 assert_eq(cli.session_id, "s1")
 assert_eq(cli.prompt, nil, "exec waits for a control message")
-local latest = parse({ "--exec", "--last" })
+local latest = assert(parse({ "--exec", "--last" }))
 assert(launch.choose_session(latest, { list_recent = function(limit)
   assert_eq(limit, 1)
   return { { id = "newest" } }
@@ -80,7 +84,7 @@ end }))
 assert_eq(latest.session_id, "newest")
 local _, missing = launch.choose_session(parse({ "--last" }), { list_recent = function() return {} end })
 assert_eq(missing.code, "no_session")
-local picker = parse({ "--picker" })
+local picker = assert(parse({ "--picker" }))
 local popup = { variant = "session_picker" }
 assert(launch.choose_session(picker, { picker = function() return popup end }))
 assert_eq(picker.popup, popup)

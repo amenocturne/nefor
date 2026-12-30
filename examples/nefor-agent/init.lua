@@ -80,12 +80,12 @@ nefor.engine.refuse_sync_processes()
 -- From config/settings.lua, the environment, config/local.lua and the command line. The
 -- later ones win, and a mistake in any of them ends the start here.
 local launch, launch_err = launch_arguments.read(argv, channel)
-if launch_err then return stop(launch_err) end
+if not launch then return stop(launch_err) end
 -- The terminal can ask before a tool runs. In exec, auto refuses uncertain calls.
 launch.mode = launch.mode or (launch.frontend == "exec" and "auto" or "safe")
 local catalog = require("config.providers")
 local settings, settings_err = require("runtime.settings").resolve(require("config.settings"), catalog, launch)
-if settings_err then return stop(settings_err) end
+if not settings then return stop(settings_err) end
 local providers = require("runtime.providers")
 local chosen_providers, chosen_err = providers.choose(catalog, settings)
 if chosen_err then return stop(chosen_err) end
@@ -108,7 +108,7 @@ if programs_err then return stop(programs_err) end
 local sessions, recorder_err = require("libs.sessions").new {
   root = settings.sessions_folder, allow_empty_handoff = launch.channel ~= nil,
 }
-if recorder_err then return stop(recorder_err) end
+if not sessions then return stop(recorder_err) end
 local function open_saved()
   if launch.session_id then
     return sessions.open_saved(launch.session_id, require("frontend.saved_session").check)
@@ -119,7 +119,7 @@ local saved, problem = open_saved()
 -- === Who does it ===
 
 local agent, agent_err = require("actors")(ROOT, packages, programs, settings, chosen_providers, launch, sessions)
-if agent_err then
+if not agent then
   if saved then saved.discard() end
   return stop(agent_err)
 end
@@ -140,7 +140,7 @@ local frontend = require("frontend.startup").prepare {
 local actor = require("core.actor")
 local report_loss = require("runtime.process_loss") { tools = tools, mag = mag }
 local output, output_err = require("runtime.program_output").open(nefor.fs.data_root() .. "/logs")
-if output_err then return stop(output_err) end
+if not output then return stop(output_err) end
 
 -- Only a clean exit after our own EOF is expected. Without the gate or the file tools
 -- the chat can go on. Without any other program it can't, and says why. `nefor exec` fails

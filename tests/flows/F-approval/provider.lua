@@ -44,11 +44,11 @@ return {pace_ms = 0, respond = function(request)
     end
   end
   if last.role == 'tool' and last.name == 'read_file' then
-    local result = type(last.content) == 'string' and last.content or nefor.json.encode(last.content)
+    local result = type(last.content) == 'string' and last.content or assert(nefor.json.encode(last.content))
     return mock.text('Refusal read-back: ' .. result)
   end
   if last.role == 'tool' and last.name == 'mag-apply' then
-    local text = type(last.content) == 'string' and last.content or nefor.json.encode(last.content)
+    local text = type(last.content) == 'string' and last.content or assert(nefor.json.encode(last.content))
     local receipt = text:match('^%s*{') and nefor.json.decode(text)
     if receipt and receipt.status == 'executing' then return mock.text('Workflow running') end
     if receipt and receipt.status == 'completed' then return answer(receipt.result) end

@@ -1,10 +1,11 @@
 -- Mirror the native bus: ordered append, one cursor per subscriber, and
 -- callbacks for emitted entries run on the next pass.
 local log, subscribers, draining = {}, {}, false
-nefor.bus = { on_entry = function(receive, start)
+local function on_entry(receive, start)
   subscribers[#subscribers + 1] = { receive = receive, next = start or #log + 1 }
   return #log
-end }
+end
+nefor.bus = { on_entry = on_entry, on_event = error }
 local function publish(payload)
   log[#log + 1] = { payload = payload, origin = "step" }
   if draining then return end
@@ -18,11 +19,9 @@ local function publish(payload)
   end
   draining = false
 end
-nefor.engine = {
-  now = function() return "now" end,
-  send = publish,
-  try_send = function(payload) publish(payload); return true end,
-}
+local function try_send(payload) publish(payload); return true end
+nefor.engine.send = publish
+nefor.engine.try_send = try_send
 
 local runtime = require("core.actor")
 local actor = require("nefor.actor")
@@ -40,10 +39,10 @@ local duplicate, definition_err = actor.define {
   name = "duplicate", init = noop,
   receive = { [input] = noop, [message_type.new(input.kind)] = noop },
 }
-assert(duplicate == nil and definition_err.code == "actor_definition_invalid")
+assert(duplicate == nil and definition_err and definition_err.code == "actor_definition_invalid")
 assert(definition_err.message == "actor.define: duplicate message kind fixture.input")
 local missing_receive, missing_err = actor.define { name = "missing receive", init = noop }
-assert(missing_receive == nil and missing_err.code == "actor_definition_invalid")
+assert(missing_receive == nil and missing_err and missing_err.code == "actor_definition_invalid")
 
 local definition, define_err = actor.define {
   name = "fixture",

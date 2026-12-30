@@ -33,7 +33,7 @@ local function build(changes)
   for name, value in pairs(changes or {}) do options[name] = value or nil end
   return require("libs.tool-validator").build(options)
 end
-local validator = build()
+local validator = assert(build())
 
 -- Asks about a command, or about a program with its arguments. The answer comes when da
 -- ends, and no second one is taken.
@@ -134,14 +134,14 @@ for problem, changes in pairs { -- what a config forgot is said when it starts
 } do
   local built, err = build(changes)
   eq(built, nil, problem)
-  has(err.message, problem)
+  has(assert(err).message, problem)
 end
 
 -- === A program with its arguments, as a command ===
 
 do -- a shell reads the very same arguments back, and runs nothing that is in them
   local arguments = { "my file", "it's 'quoted'", "a;b", "$(echo no)", "`id`", "$HOME", "FOO=bar", "", "x\ny", "*" }
-  local output = assert(io.popen(shell.quote_argv { "printf", "%s|", table.unpack(arguments) })):read("a")
+  local output = assert(io.popen(assert(shell.quote_argv { "printf", "%s|", table.unpack(arguments) }))):read("a")
   eq(output, table.concat(arguments, "|") .. "|")
   eq(shell.quote_argv { "FOO=bar", "ls" }, "'FOO=bar' 'ls'", "that is the name of a program, not a variable")
 end
@@ -157,7 +157,8 @@ eq({ shell.quote_argv { name = "ls" } }, { nil, "argv must be a list of strings"
 
 do -- the chat gets it with all the gate said, and the validator answers nothing itself
   local sent = {}
-  nefor.engine.send = function(payload) sent[#sent + 1] = json.decode(payload).body end
+  local function capture(payload) sent[#sent + 1] = json.decode(payload).body end
+  nefor.engine.send = capture
   local function gate_says(body)
     validator.receive_msg { origin = "tool-gate", payload = json.encode { type = "event", from = "tool-gate", body = body } }
   end

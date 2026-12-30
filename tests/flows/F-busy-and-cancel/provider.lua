@@ -22,7 +22,7 @@ end
 
 local function read_brass(message)
   if not message or message.role ~= 'tool' or message.name ~= 'read_file' then return false end
-  local content = type(message.content) == 'string' and message.content or nefor.json.encode(message.content)
+  local content = type(message.content) == 'string' and message.content or assert(nefor.json.encode(message.content))
   return content:find('brass', 1, true) ~= nil
 end
 
